@@ -10,7 +10,7 @@ fn parse_seq(seq: &[u8]) -> Vec<TerminalOutput> {
     parser.push(seq)
 }
 
-/// --- BASIC ATTRIBUTE TESTS -------------------------------------------------
+// --- BASIC ATTRIBUTE TESTS -------------------------------------------------
 
 #[test]
 fn sgr_basic_attributes_toggle_correctly() {
@@ -31,7 +31,7 @@ fn sgr_basic_attributes_toggle_correctly() {
     }
 }
 
-/// --- 256-COLOR PATHS -------------------------------------------------------
+// --- 256-COLOR PATHS -------------------------------------------------------
 
 #[test]
 fn sgr_256_color_foreground_and_background() {
@@ -48,7 +48,7 @@ fn sgr_256_color_foreground_and_background() {
     );
 }
 
-/// --- TRUECOLOR PATHS ------------------------------------------------------
+// --- TRUECOLOR PATHS ------------------------------------------------------
 
 #[test]
 fn sgr_truecolor_foreground_and_background() {
@@ -65,7 +65,7 @@ fn sgr_truecolor_foreground_and_background() {
     );
 }
 
-/// --- COMBINED ATTRIBUTES --------------------------------------------------
+// --- COMBINED ATTRIBUTES --------------------------------------------------
 
 #[test]
 fn sgr_combined_attributes_apply_in_one_sequence() {
@@ -78,7 +78,7 @@ fn sgr_combined_attributes_apply_in_one_sequence() {
     );
 }
 
-/// --- RESET SEMANTICS ------------------------------------------------------
+// --- RESET SEMANTICS ------------------------------------------------------
 
 #[test]
 fn sgr_reset_restores_default_attributes() {
@@ -97,7 +97,7 @@ fn sgr_reset_restores_default_attributes() {
     );
 }
 
-/// --- MALFORMED INPUTS -----------------------------------------------------
+// --- MALFORMED INPUTS -----------------------------------------------------
 
 #[test]
 fn sgr_malformed_sequences_are_ignored_or_graceful() {

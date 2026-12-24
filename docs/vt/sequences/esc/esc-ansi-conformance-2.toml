@@ -5,7 +5,7 @@ status = "stub"
 summary = "Recognised and ignored; freminal does not change its parsing to ANSI conformance level 2."
 internal_notes = '''
 `standard.rs:186` dispatches to `TerminalOutput::AnsiConformanceLevelTwo`;
-`terminal_handler/mod.rs:2095` warn-logs "AnsiConformanceLevelTwo not yet
+the `AnsiConformanceLevelTwo` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) warn-logs "AnsiConformanceLevelTwo not yet
 implemented (ignored)". No GAPS row exists for this; importance follows
 R183.8's default.
 '''

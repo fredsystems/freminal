@@ -1,20 +1,25 @@
 family = "sgr"
 name = "Subscript"
 syntax = "CSI 74 m"
-status = "stub"
-summary = "Renders following text as subscript; freminal recognises this but does not render it."
+status = "done"
+summary = "Draws following text at half size, aligned to the bottom of the cell."
 codes = "74"
+concepts = ["sgr-decorations"]
+description = '''
+Characters are drawn at half size, left-aligned in their cell. If both SGR 73 and SGR 74 are set, the small characters are centred vertically. Text inside a text-sizing block keeps the block's own scale, and SGR 73/74 have no effect there. Decorations such as underline stay on the full-size cell. SGR 0 clears it. SGR 75 clears it.
+'''
 internal_notes = '''
-Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:159`
-(`74 => Self::Subscript`); `terminal_handler/sgr.rs:278` is the
-catch-all no-op arm. ECMA-48 8.3.117 enumerates SGR parameters only up
-to 65 and does not define 74, so no ECMA-48 citation applies; mintty's
-Tips wiki page (`mintty-tips`) documents it, as for the SGR 73 entry.
+`Subscript::On`; see SGR 73 for placement and the independent-flag rule. Reported by DECRQSS as 74.
 '''
 
 [[reference]]
 source = "mintty-tips"
-anchor = "text-attributes-and-rendering"
+anchor = "user-content-text-attributes-and-rendering"
 
-[gap]
-importance = "not-planned"
+[[reference]]
+source = "wezterm-escape-sequences"
+anchor = "graphic-rendition-sgr"
+
+[[reference]]
+source = "kitty-text-sizing"
+anchor = "fractional-scaling"

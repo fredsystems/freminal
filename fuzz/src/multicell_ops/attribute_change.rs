@@ -71,7 +71,7 @@ pub fn apply_choice(choice: AttributeChoice, tag: &mut FormatTag) {
                 ..FormatTag::default()
             };
         }
-        AttributeChoice::Bold => tag.font_weight = FontWeight::Bold,
+        AttributeChoice::Bold => tag.attributes.set_font_weight(FontWeight::Bold),
         AttributeChoice::Background(color) => tag.colors.set_background_color(color),
     }
 }

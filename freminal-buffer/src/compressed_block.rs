@@ -291,10 +291,8 @@ mod tests {
         row_a.insert_text(0, &[TChar::Ascii(b'a'), TChar::Ascii(b'b')], &red_tag);
 
         let mut row_b = Row::new(10);
-        let bold_tag = freminal_common::buffer_states::format_tag::FormatTag {
-            font_weight: FontWeight::Bold,
-            ..freminal_common::buffer_states::format_tag::FormatTag::default()
-        };
+        let mut bold_tag = freminal_common::buffer_states::format_tag::FormatTag::default();
+        bold_tag.attributes.set_font_weight(FontWeight::Bold);
         row_b.insert_text(0, &[TChar::Ascii(b'c'), TChar::Ascii(b'd')], &bold_tag);
 
         assert_block_round_trip_exact(&[row_a, row_b]);

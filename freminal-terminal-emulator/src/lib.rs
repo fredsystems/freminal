@@ -65,6 +65,10 @@ pub use freminal_buffer::placement_store::{
 // every snapshot carries, so the GUI can follow its row anchors through a
 // reflow without depending on `freminal-buffer` directly.
 pub use freminal_buffer::buffer::{MappedCell, ReflowRemap, UnitCell, UnitExtent, UnitText};
+
+// The cursor wrap state the snapshot publishes, re-exported so the GUI need
+// not depend on `freminal-buffer`.
+pub use freminal_buffer::buffer::WrapState;
 pub use reflow_log::{
     MAX_REFLOW_LOG_ENTRIES, ReflowEntry, ReflowGeneration, ReflowLog, ReflowSince,
 };

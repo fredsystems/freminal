@@ -21,7 +21,7 @@ use std::{
 use crate::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
 use crate::reflow_log::{ReflowGeneration, ReflowLog, ReflowSince};
 use freminal_buffer::{
-    buffer::{HistoryEpoch, UnitExtent},
+    buffer::{HistoryEpoch, UnitExtent, WrapState},
     image_store::InlineImage,
     placement_store::{PlaceholderRun, ResolvedPlacement},
     row::RowJoin,
@@ -55,8 +55,10 @@ use freminal_common::{
         pointer_shape::PointerShape,
         program_status::{ProgramStatusApp, ProgramStatusId, ReportedState},
         progress::ProgressReport,
+        prompt_click::PromptClickTarget,
         row_number::RowNumber,
         tchar::TChar,
+        word_characters::WordCharacters,
     },
     colors::{
         ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors,
@@ -260,6 +262,13 @@ pub struct TerminalSnapshot {
     /// on the clean path) and never changes under the GUI.
     pub clusters: ClusterTableView,
 
+    /// The rule the buffer's double-click word walk uses, carried so the GUI's
+    /// walk inside its window applies the same one.
+    ///
+    /// The buffer's own `Arc`, so a rule replaced on the PTY thread reaches the
+    /// next snapshot and nothing is copied.
+    pub word_characters: Arc<WordCharacters>,
+
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
     /// The GUI reads this to stay in sync with the PTY thread's view.  New
@@ -295,6 +304,22 @@ pub struct TerminalSnapshot {
     /// Cursor position in screen coordinates (0-indexed, relative to the top
     /// of the visible window).
     pub cursor_pos: CursorPos,
+
+    /// Whether the cursor has written the last column of its row and the next
+    /// print wraps ([`WrapState::Pending`]), or sits on an ordinary column.
+    ///
+    /// `cursor_pos` is the cell the cursor is drawn on either way, so this is
+    /// the only way to tell a cursor that is on the last column from one that
+    /// has just filled it: the text it will write next starts after that
+    /// cell.
+    pub cursor_wrap: WrapState,
+
+    /// The prompt a click may move the cursor in, as the shell's newest
+    /// `A` or `N` marker described it; `None` when no prompt asked for it.
+    ///
+    /// The rows are logical row numbers, resolved against `row_base` like
+    /// `prompt_rows`; a prompt row below `row_base` is no longer retained.
+    pub prompt_click: Option<PromptClickTarget>,
 
     /// Whether the cursor should be painted.
     pub show_cursor: bool,
@@ -871,11 +896,14 @@ impl TerminalSnapshot {
             visible_widths: Arc::new(Vec::new()),
             visible_tags: Arc::new(Vec::new()),
             clusters: ClusterTableView::default(),
+            word_characters: Arc::new(WordCharacters::default()),
             scroll_offset: 0,
             max_scroll_offset: 0,
             window_extra_rows: 0,
             height: 0,
             cursor_pos: CursorPos { x: 0, y: 0 },
+            cursor_wrap: WrapState::Settled,
+            prompt_click: None,
             show_cursor: false,
             cursor_visual_style: CursorVisualStyle::default(),
             active_screen: BufferType::Primary,

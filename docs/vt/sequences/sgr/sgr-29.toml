@@ -6,7 +6,7 @@ summary = "Turns off strikethrough."
 codes = "29"
 internal_notes = '''
 `freminal-common/src/sgr.rs:108` (`29 => Self::NotStrikethrough`);
-`terminal_handler/sgr.rs:214-218`.
+the `NotStrikethrough` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 
 [[reference]]

@@ -6,84 +6,70 @@ Every sequence freminal does not fully support, most important first, then in th
 `ESCAPE_SEQUENCE_COVERAGE.md`. The data lives in `docs/vt/`; edit it and run
 `cargo xtask vt render`, not this file.
 
-| Sequence                                      | Name                                                        | Family    | Status  | Importance  | Planned |
-| --------------------------------------------- | ----------------------------------------------------------- | --------- | ------- | ----------- | ------- |
-| `ESC W (0x97)`                                | EPA — End of Guarded Area                                   | c1        | missing | low         | —       |
-| `ESC ^ (0x9E)`                                | PM — Privacy Message                                        | c1        | missing | low         | —       |
-| `ESC X (0x98)`                                | SOS — Start of String                                       | c1        | missing | low         | —       |
-| `ESC V (0x96)`                                | SPA — Start of Guarded Area                                 | c1        | missing | low         | —       |
-| `ESC SP L`                                    | ANSI Conformance Level 1                                    | esc       | stub    | low         | —       |
-| `ESC SP M`                                    | ANSI Conformance Level 2                                    | esc       | stub    | low         | —       |
-| `ESC SP N`                                    | ANSI Conformance Level 3                                    | esc       | stub    | low         | —       |
-| `CSI > SP c`                                  | Unassigned (private-marker and SP-intermediate combination) | csi       | missing | low         | —       |
-| `CSI Ps q`                                    | DECLL — Load LEDs                                           | csi       | missing | low         | —       |
-| `CSI Ps SP u`                                 | DECSMBV — Set Margin Bell Volume                            | csi       | missing | low         | —       |
-| `CSI < number u`                              | Kitty Keyboard: Pop Flags                                   | csi       | partial | low         | —       |
-| `CSI > flags u`                               | Kitty Keyboard: Push Flags                                  | csi       | partial | low         | —       |
-| `CSI ? u`                                     | Kitty Keyboard: Query Flags                                 | csi       | partial | low         | —       |
-| `CSI = flags ; mode u`                        | Kitty Keyboard: Set Flags                                   | csi       | partial | low         | —       |
-| `CSI Ps SP @`                                 | SL — Scroll Left                                            | csi       | missing | low         | —       |
-| `CSI > Ps ; Pv m`                             | XTMODKEYS — Set Key Modifier Options                        | csi       | partial | low         | —       |
-| `CSI 51 m`                                    | Framed                                                      | sgr       | stub    | low         | —       |
-| `CSI 52 m`                                    | Encircled                                                   | sgr       | stub    | low         | —       |
-| `CSI 53 m`                                    | Overlined                                                   | sgr       | stub    | low         | —       |
-| `CSI 54 m`                                    | Neither Framed Nor Encircled                                | sgr       | stub    | low         | —       |
-| `CSI 55 m`                                    | Not Overlined                                               | sgr       | stub    | low         | —       |
-| `OSC 113 ST`                                  | Reset the Pointer Foreground Color                          | osc       | stub    | low         | —       |
-| `OSC 114 ST`                                  | Reset the Pointer Background Color                          | osc       | stub    | low         | —       |
-| `OSC 115 ST`                                  | Reset the Tektronix Foreground Color                        | osc       | stub    | low         | —       |
-| `OSC 116 ST`                                  | Reset the Tektronix Background Color                        | osc       | stub    | low         | —       |
-| `OSC 118 ST`                                  | Reset the Tektronix Cursor Color                            | osc       | stub    | low         | —       |
-| `OSC 13 ; spec ST`                            | Set or Query the Pointer Foreground Color                   | osc       | stub    | low         | —       |
-| `OSC 133 ; A [ ; aid=id ] [ ; k=kind ] ST`    | FTCS_PROMPT — Prompt Start                                  | osc       | partial | low         | —       |
-| `OSC 133 ; L ST`                              | FTCS_FRESH_LINE — Fresh Line                                | osc       | stub    | low         | —       |
-| `OSC 133 ; N [ ; aid=id ] [ ; k=kind ] ST`    | FTCS_NEW_COMMAND — New Command                              | osc       | partial | low         | —       |
-| `OSC 14 ; spec ST`                            | Set or Query the Pointer Background Color                   | osc       | stub    | low         | —       |
-| `OSC 15 ; spec ST`                            | Set or Query the Tektronix Foreground Color                 | osc       | stub    | low         | —       |
-| `OSC 16 ; spec ST`                            | Set or Query the Tektronix Background Color                 | osc       | stub    | low         | —       |
-| `OSC 18 ; spec ST`                            | Set or Query the Tektronix Cursor Color                     | osc       | stub    | low         | —       |
-| `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
-| `OSC 777 ; notify ; title ; body ST`          | rxvt-unicode Extension Command (Desktop Notification)       | osc       | partial | low         | —       |
-| `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
-| `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
-| `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |
-| `0x01-0x04, 0x06, 0x10-0x17, 0x19, 0x1C-0x1F` | Unassigned C0 (ground state)                                | c0        | stub    | not-planned | —       |
-| `ESC % @`                                     | Select Default Character Set                                | esc       | stub    | not-planned | —       |
-| `ESC % G`                                     | Select UTF-8 Character Set                                  | esc       | stub    | not-planned | —       |
-| `ESC F`                                       | Cursor to Lower-Left Corner                                 | esc       | stub    | not-planned | —       |
-| `ESC ~`                                       | LS1R — Locking Shift One Right                              | esc       | partial | not-planned | —       |
-| `ESC }`                                       | LS2R — Locking Shift Two Right                              | esc       | partial | not-planned | —       |
-| `ESC \|`                                      | LS3R — Locking Shift Three Right                            | esc       | partial | not-planned | —       |
-| `ESC l`                                       | Memory Lock                                                 | esc       | stub    | not-planned | —       |
-| `ESC m`                                       | Memory Unlock                                               | esc       | stub    | not-planned | —       |
-| `ESC - C`                                     | G1 Character Set Designation, 96-Character Sets             | esc       | stub    | not-planned | —       |
-| `ESC . C`                                     | G2 Character Set Designation, 96-Character Sets             | esc       | stub    | not-planned | —       |
-| `ESC / C`                                     | G3 Character Set Designation, 96-Character Sets             | esc       | stub    | not-planned | —       |
-| `CSI Pt ; Pl ; Pb ; Pr ; Pm $ t`              | DECRARA — Reverse Attributes in Rectangular Area            | csi       | missing | not-planned | —       |
-| `CSI Ps " q`                                  | DECSCA — Select Character Protection Attribute              | csi       | missing | not-planned | —       |
-| `CSI > Pm T`                                  | XTRMTITLE — Reset Title Mode Features                       | csi       | stub    | not-planned | —       |
-| `CSI > Pm t`                                  | XTSMTITLE — Set Title Mode Features                         | csi       | stub    | not-planned | —       |
-| `CSI 10 m`                                    | Primary (Default) Font                                      | sgr       | stub    | not-planned | —       |
-| `CSI 11–19 m`                                 | Alternative Font                                            | sgr       | stub    | not-planned | —       |
-| `CSI 20 m`                                    | Fraktur (Gothic)                                            | sgr       | stub    | not-planned | —       |
-| `CSI 26 m`                                    | Proportional Spacing                                        | sgr       | stub    | not-planned | —       |
-| `CSI 28 m`                                    | Reveal                                                      | sgr       | stub    | not-planned | —       |
-| `CSI 50 m`                                    | Disable Proportional Spacing                                | sgr       | stub    | not-planned | —       |
-| `CSI 60 m`                                    | Ideogram Underline or Right Side Line                       | sgr       | stub    | not-planned | —       |
-| `CSI 61 m`                                    | Ideogram Double Underline, or Double Line on the Right Side | sgr       | stub    | not-planned | —       |
-| `CSI 62 m`                                    | Ideogram Overline or Left Side Line                         | sgr       | stub    | not-planned | —       |
-| `CSI 63 m`                                    | Ideogram Double Overline, or Double Line on the Left Side   | sgr       | stub    | not-planned | —       |
-| `CSI 64 m`                                    | Ideogram Stress Marking                                     | sgr       | stub    | not-planned | —       |
-| `CSI 65 m`                                    | No Ideogram Attributes                                      | sgr       | stub    | not-planned | —       |
-| `CSI 73 m`                                    | Superscript                                                 | sgr       | stub    | not-planned | —       |
-| `CSI 74 m`                                    | Subscript                                                   | sgr       | stub    | not-planned | —       |
-| `CSI 75 m`                                    | Neither Superscript Nor Subscript                           | sgr       | stub    | not-planned | —       |
-| `CSI 8 m`                                     | Conceal or Hide                                             | sgr       | stub    | not-planned | —       |
-| `OSC 133 ; k ; ... ST`                        | FTCS_KITTY_PROMPT_MARK — Kitty Prompt Mark                  | osc       | stub    | not-planned | —       |
-| `OSC 133 ; Z ST`                              | FTCS_COMMAND_END_ALT — Command End (Z)                      | osc       | stub    | not-planned | —       |
-| `DCS @kitty-… ST`                             | Kitty Kitten Transport                                      | dcs       | stub    | not-planned | —       |
-| `CSI ? 1001 h`                                | Hilite Mouse Tracking                                       | dec-mode  | stub    | not-planned | —       |
-| `CSI ? 1034 h`                                | Meta Sets the Eighth Bit                                    | dec-mode  | stub    | not-planned | —       |
-| `CSI ? 4 h`                                   | DECSCLM — Scrolling Mode                                    | dec-mode  | stub    | not-planned | —       |
-| `CSI 12 h`                                    | SRM — Send/Receive Mode                                     | ansi-mode | stub    | not-planned | —       |
-| `CSI 2 h`                                     | KAM — Keyboard Action Mode                                  | ansi-mode | stub    | not-planned | —       |
+| Sequence                                                                                                     | Name                                                        | Family    | Status  | Importance  | Planned |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- | --------- | ------- | ----------- | ------- |
+| `ESC W (0x97)`                                                                                               | EPA — End of Guarded Area                                   | c1        | missing | low         | —       |
+| `ESC ^ (0x9E)`                                                                                               | PM — Privacy Message                                        | c1        | missing | low         | —       |
+| `ESC X (0x98)`                                                                                               | SOS — Start of String                                       | c1        | missing | low         | —       |
+| `ESC V (0x96)`                                                                                               | SPA — Start of Guarded Area                                 | c1        | missing | low         | —       |
+| `ESC SP L`                                                                                                   | ANSI Conformance Level 1                                    | esc       | stub    | low         | —       |
+| `ESC SP M`                                                                                                   | ANSI Conformance Level 2                                    | esc       | stub    | low         | —       |
+| `ESC SP N`                                                                                                   | ANSI Conformance Level 3                                    | esc       | stub    | low         | —       |
+| `CSI > SP c`                                                                                                 | Unassigned (private-marker and SP-intermediate combination) | csi       | missing | low         | —       |
+| `CSI Ps q`                                                                                                   | DECLL — Load LEDs                                           | csi       | missing | low         | —       |
+| `CSI Ps SP u`                                                                                                | DECSMBV — Set Margin Bell Volume                            | csi       | missing | low         | —       |
+| `CSI < number u`                                                                                             | Kitty Keyboard: Pop Flags                                   | csi       | partial | low         | —       |
+| `CSI > flags u`                                                                                              | Kitty Keyboard: Push Flags                                  | csi       | partial | low         | —       |
+| `CSI ? u`                                                                                                    | Kitty Keyboard: Query Flags                                 | csi       | partial | low         | —       |
+| `CSI = flags ; mode u`                                                                                       | Kitty Keyboard: Set Flags                                   | csi       | partial | low         | —       |
+| `CSI Ps SP @`                                                                                                | SL — Scroll Left                                            | csi       | missing | low         | —       |
+| `CSI > Ps ; Pv m`                                                                                            | XTMODKEYS — Set Key Modifier Options                        | csi       | partial | low         | —       |
+| `OSC 113 ST`                                                                                                 | Reset the Pointer Foreground Color                          | osc       | stub    | low         | —       |
+| `OSC 114 ST`                                                                                                 | Reset the Pointer Background Color                          | osc       | stub    | low         | —       |
+| `OSC 115 ST`                                                                                                 | Reset the Tektronix Foreground Color                        | osc       | stub    | low         | —       |
+| `OSC 116 ST`                                                                                                 | Reset the Tektronix Background Color                        | osc       | stub    | low         | —       |
+| `OSC 118 ST`                                                                                                 | Reset the Tektronix Cursor Color                            | osc       | stub    | low         | —       |
+| `OSC 13 ; spec ST`                                                                                           | Set or Query the Pointer Foreground Color                   | osc       | stub    | low         | —       |
+| `OSC 133 ; A [ ; aid=id ] [ ; k=kind ] [ ; cl=value ] [ ; click_events=1\|2 ] [ ; freminal_move_keys=1 ] ST` | FTCS_PROMPT — Prompt Start                                  | osc       | partial | low         | —       |
+| `OSC 133 ; L ST`                                                                                             | FTCS_FRESH_LINE — Fresh Line                                | osc       | stub    | low         | —       |
+| `OSC 133 ; N [ ; aid=id ] [ ; k=kind ] [ ; cl=value ] [ ; click_events=1\|2 ] [ ; freminal_move_keys=1 ] ST` | FTCS_NEW_COMMAND — New Command                              | osc       | partial | low         | —       |
+| `OSC 14 ; spec ST`                                                                                           | Set or Query the Pointer Background Color                   | osc       | stub    | low         | —       |
+| `OSC 15 ; spec ST`                                                                                           | Set or Query the Tektronix Foreground Color                 | osc       | stub    | low         | —       |
+| `OSC 16 ; spec ST`                                                                                           | Set or Query the Tektronix Background Color                 | osc       | stub    | low         | —       |
+| `OSC 18 ; spec ST`                                                                                           | Set or Query the Tektronix Cursor Color                     | osc       | stub    | low         | —       |
+| `OSC 72 ; … ST`                                                                                              | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
+| `OSC 777 ; notify ; title ; body ST`                                                                         | rxvt-unicode Extension Command (Desktop Notification)       | osc       | partial | low         | —       |
+| `APC Pt ST`                                                                                                  | Other APC Sub-command                                       | apc       | stub    | low         | —       |
+| `CSI ? 1039 h`                                                                                               | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
+| `CSI ? 42 h`                                                                                                 | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |
+| `0x01-0x04, 0x06, 0x10-0x17, 0x19, 0x1C-0x1F`                                                                | Unassigned C0 (ground state)                                | c0        | stub    | not-planned | —       |
+| `ESC % @`                                                                                                    | Select Default Character Set                                | esc       | stub    | not-planned | —       |
+| `ESC % G`                                                                                                    | Select UTF-8 Character Set                                  | esc       | stub    | not-planned | —       |
+| `ESC F`                                                                                                      | Cursor to Lower-Left Corner                                 | esc       | stub    | not-planned | —       |
+| `ESC ~`                                                                                                      | LS1R — Locking Shift One Right                              | esc       | partial | not-planned | —       |
+| `ESC }`                                                                                                      | LS2R — Locking Shift Two Right                              | esc       | partial | not-planned | —       |
+| `ESC \|`                                                                                                     | LS3R — Locking Shift Three Right                            | esc       | partial | not-planned | —       |
+| `ESC l`                                                                                                      | Memory Lock                                                 | esc       | stub    | not-planned | —       |
+| `ESC m`                                                                                                      | Memory Unlock                                               | esc       | stub    | not-planned | —       |
+| `ESC - C`                                                                                                    | G1 Character Set Designation, 96-Character Sets             | esc       | stub    | not-planned | —       |
+| `ESC . C`                                                                                                    | G2 Character Set Designation, 96-Character Sets             | esc       | stub    | not-planned | —       |
+| `ESC / C`                                                                                                    | G3 Character Set Designation, 96-Character Sets             | esc       | stub    | not-planned | —       |
+| `CSI Pt ; Pl ; Pb ; Pr ; Pm $ t`                                                                             | DECRARA — Reverse Attributes in Rectangular Area            | csi       | missing | not-planned | —       |
+| `CSI Ps " q`                                                                                                 | DECSCA — Select Character Protection Attribute              | csi       | missing | not-planned | —       |
+| `CSI > Pm T`                                                                                                 | XTRMTITLE — Reset Title Mode Features                       | csi       | stub    | not-planned | —       |
+| `CSI > Pm t`                                                                                                 | XTSMTITLE — Set Title Mode Features                         | csi       | stub    | not-planned | —       |
+| `CSI 10 m`                                                                                                   | Primary (Default) Font                                      | sgr       | stub    | not-planned | —       |
+| `CSI 11–19 m`                                                                                                | Alternative Font                                            | sgr       | stub    | not-planned | —       |
+| `CSI 20 m`                                                                                                   | Fraktur (Gothic)                                            | sgr       | stub    | not-planned | —       |
+| `CSI 26 m`                                                                                                   | Proportional Spacing                                        | sgr       | stub    | not-planned | —       |
+| `CSI 28 m`                                                                                                   | Reveal                                                      | sgr       | stub    | not-planned | —       |
+| `CSI 50 m`                                                                                                   | Disable Proportional Spacing                                | sgr       | stub    | not-planned | —       |
+| `CSI 8 m`                                                                                                    | Conceal or Hide                                             | sgr       | stub    | not-planned | —       |
+| `OSC 133 ; k ; ... ST`                                                                                       | FTCS_KITTY_PROMPT_MARK — Kitty Prompt Mark                  | osc       | stub    | not-planned | —       |
+| `OSC 133 ; Z ST`                                                                                             | FTCS_COMMAND_END_ALT — Command End (Z)                      | osc       | stub    | not-planned | —       |
+| `DCS @kitty-… ST`                                                                                            | Kitty Kitten Transport                                      | dcs       | stub    | not-planned | —       |
+| `CSI ? 1001 h`                                                                                               | Hilite Mouse Tracking                                       | dec-mode  | stub    | not-planned | —       |
+| `CSI ? 1034 h`                                                                                               | Meta Sets the Eighth Bit                                    | dec-mode  | stub    | not-planned | —       |
+| `CSI ? 4 h`                                                                                                  | DECSCLM — Scrolling Mode                                    | dec-mode  | stub    | not-planned | —       |
+| `CSI 12 h`                                                                                                   | SRM — Send/Receive Mode                                     | ansi-mode | stub    | not-planned | —       |
+| `CSI 2 h`                                                                                                    | KAM — Keyboard Action Mode                                  | ansi-mode | stub    | not-planned | —       |

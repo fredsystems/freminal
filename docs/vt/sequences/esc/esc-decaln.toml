@@ -13,8 +13,9 @@ origin mode is turned off.
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first.
 
-Text attributes are reset: bold, faint, italic, every underline style, blink, reverse video and
-strikethrough are cleared, so text printed afterwards has none of them. The foreground, background
+Text attributes are reset: bold, faint, italic, every underline style, blink, reverse video,
+strikethrough, overline, framed and encircled, the ideogram lines and stress marking, and
+superscript and subscript are cleared, so text printed afterwards has none of them. The foreground, background
 and underline colours, and an open hyperlink, are kept. Lines in the scrollback and on the other
 screen are not touched.
 '''
@@ -33,7 +34,9 @@ format lives there. The bottom row is reset too, which xterm's `row < max_row` l
 
 Difference from xterm: `resetRendition` also clears xterm's direct-colour flags, which turns a
 24-bit colour into an index into the palette. That is a side effect of how xterm stores colours,
-so freminal keeps the colour as it was set.
+so freminal keeps the colour as it was set. xterm stores none of SGR 51-55, 60-65 or 73-75;
+`resetRendition` clears every SGR attribute xterm stores, so freminal clears those too (the handler
+resets the whole `TextAttributes` word).
 '''
 
 [[reference]]

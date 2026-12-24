@@ -844,16 +844,25 @@ fn debug_output_of_a_handler_with_an_unfinished_write_shows_no_content() {
             shown.contains("WriteInFlight"),
             "the write is in the handler's Debug output"
         );
-        for leaked in ["SECRETPAYLOA", "[83, 69", "hushed", "tagsecret"] {
+        for leaked in ["SECRETPAYLOA", "hushed", "tagsecret"] {
             assert!(
                 !shown.contains(leaked),
                 "{leaked:?} leaked into the Debug output"
             );
         }
-        assert!(
-            !shown.contains("83,\n"),
-            "no byte list in the pretty output either"
-        );
+        // The payload as a byte list, in either Debug form: "SECRET" is
+        // 83, 69, 67, 82, 69, 84. With whitespace removed, the compact and
+        // the pretty layout read the same, so one check covers both. Neither
+        // check can be met by a lone number elsewhere in the output: the
+        // process-wide generation counters print whatever value the other
+        // tests in this binary have advanced them to, as `Generation(83,)`.
+        let squeezed: String = shown.chars().filter(|c| !c.is_whitespace()).collect();
+        for leaked in ["[83,69", "83,69,67,82,69,84"] {
+            assert!(
+                !squeezed.contains(leaked),
+                "the payload's bytes ({leaked}) leaked into the Debug output"
+            );
+        }
     }
 }
 

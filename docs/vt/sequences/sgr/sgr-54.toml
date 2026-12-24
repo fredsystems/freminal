@@ -1,21 +1,17 @@
 family = "sgr"
 name = "Neither Framed Nor Encircled"
 syntax = "CSI 54 m"
-status = "stub"
-summary = "Cancels framed (SGR 51) and encircled (SGR 52); freminal recognises this but neither has a visual effect to cancel."
+status = "done"
+summary = "Cancels framed (SGR 51) and encircled (SGR 52)."
 codes = "54"
+concepts = ["sgr-decorations"]
+description = '''
+Clears the single state that SGR 51 and SGR 52 share.
+'''
 internal_notes = '''
-SGR.md completion "missing"; the code recognises and ignores it (not
-`Unknown`), so status follows the code (R183.6): `stub`.
-`freminal-common/src/sgr.rs:143` (`54 => Self::NotFramedOrEncircled`);
-`terminal_handler/sgr.rs:270` is the catch-all no-op arm. Neither
-SGR.md nor GAPS.md marks this `not planned`, so importance is `low`
-per R183.8.
+Sets `Framing::None`; it does not touch the overline or the ideogram attributes.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
-
-[gap]
-importance = "low"

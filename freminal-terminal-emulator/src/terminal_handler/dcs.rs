@@ -373,6 +373,8 @@ impl TerminalHandler {
             "Se" => Some("\x1b[0 q"),
             // Ss — set cursor style (DECSCUSR)
             "Ss" => Some("\x1b[%p1%d q"),
+            // Smol — enable the overline attribute (SGR 53; SGR 55 turns it off)
+            "Smol" => Some("\x1b[53m"),
             // Smulx — extended underline (SGR 4:N for curly, dotted, etc.)
             "Smulx" => Some("\x1b[4:%p1%dm"),
             // Setulc — set underline color (colon sub-parameter syntax per
@@ -1197,6 +1199,27 @@ mod tests {
 
         let response = recv_pty_response(&rx);
         let expected_val_hex = TerminalHandler::hex_encode("\x1b[%p1%d q");
+        assert_eq!(
+            response,
+            format!("\x1bP1+r{hex_name}={expected_val_hex}\x1b\\")
+        );
+    }
+
+    #[test]
+    fn xtgettcap_known_capability_smol() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let hex_name = TerminalHandler::hex_encode("Smol");
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"+q");
+        payload.extend_from_slice(hex_name.as_bytes());
+        let dcs = build_dcs_payload(&payload);
+        handler.handle_device_control_string(&dcs);
+
+        let response = recv_pty_response(&rx);
+        let expected_val_hex = TerminalHandler::hex_encode("\x1b[53m");
         assert_eq!(
             response,
             format!("\x1bP1+r{hex_name}={expected_val_hex}\x1b\\")

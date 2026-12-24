@@ -7,7 +7,7 @@ summary = "Holds back drawing the screen until a program has finished writing a 
 internal_notes = """
 Mode stored in `TerminalModes.synchronized_updates`; while set (`DontDraw`), `build_snapshot()` suppresses
 the frame draw. A 200 ms auto-resume timeout clears it if the application never resets the mode
-(`interface.rs:163,342-385`), matching the spec's warning that a terminal holding back drawing should give
+(`build_snapshot` and the `SYNC_UPDATES_TIMEOUT_MS` check in `interface.rs`), matching the spec's warning that a terminal holding back drawing should give
 up after a time limit.
 """
 

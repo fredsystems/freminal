@@ -1612,6 +1612,14 @@ pub struct ViewState {
     ///   a click after a triple click is counted as `1` again.
     pub click_count: u8,
 
+    /// Whether the latest primary press could begin a click that moves the
+    /// shell's cursor. Decided at the press, read at the release.
+    pub prompt_click_press: PromptClickPress,
+
+    /// When this pane last saw its window gain focus. A press soon after it is
+    /// the click that focused the window, not one meant for the prompt.
+    pub window_focused_at: Option<Instant>,
+
     // ── Context menu ─────────────────────────────────────────────────
     /// Logical cell of the most-recent right-click that should open the
     /// context menu.
@@ -1783,6 +1791,35 @@ pub enum PrimaryOffer {
     Owed,
 }
 
+/// How long after its window gains focus a press is still the click that
+/// focused it: one and a half double-click intervals.
+fn focus_click_grace() -> Duration {
+    DOUBLE_CLICK_TIMEOUT + DOUBLE_CLICK_TIMEOUT / 2
+}
+
+/// Whether a moment is within the grace after the window gained focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusGrace {
+    /// The window gained focus too recently for a click to be told apart from
+    /// the click that focused it.
+    Within,
+    /// The window has had focus long enough, or has not been seen gaining it.
+    Elapsed,
+}
+
+/// Whether a primary press could begin a click that moves the shell's cursor.
+///
+/// A press that held a modifier, or that landed right after the window gained
+/// focus, never does; the release still has the rest of the click to check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PromptClickPress {
+    /// The press may begin a prompt click.
+    Eligible,
+    /// The press may not.
+    #[default]
+    Ineligible,
+}
+
 impl Default for ViewState {
     fn default() -> Self {
         Self {
@@ -1805,6 +1842,8 @@ impl Default for ViewState {
             last_click_time: None,
             last_click_pos: None,
             click_count: 0,
+            prompt_click_press: PromptClickPress::Ineligible,
+            window_focused_at: None,
             context_menu_cell: None,
             context_menu_pos: None,
             zoom_delta: 0.0,
@@ -2177,6 +2216,39 @@ impl ViewState {
         self.last_click_time = Some(now);
         self.last_click_pos = Some(coord);
         self.click_count
+    }
+
+    /// Record the window gaining focus at `now`.
+    pub const fn note_window_focus_gained(&mut self, now: Instant) {
+        self.window_focused_at = Some(now);
+    }
+
+    /// Whether `now` is within one and a half double-click intervals of the
+    /// window gaining focus, which is how long the click that focused it may
+    /// still be arriving.
+    #[must_use]
+    pub fn focus_grace_at(&self, now: Instant) -> FocusGrace {
+        match self.window_focused_at {
+            Some(at) if now.saturating_duration_since(at) < focus_click_grace() => {
+                FocusGrace::Within
+            }
+            _ => FocusGrace::Elapsed,
+        }
+    }
+
+    /// Decide at `now` whether a primary press made with `modifiers` could
+    /// begin a click that moves the shell's cursor.
+    ///
+    /// Not when a modifier is held, and not within one and a half
+    /// double-click intervals of the window gaining focus, which is how long
+    /// the click that focused it may still be arriving.
+    pub fn note_primary_press(&mut self, modifiers: egui::Modifiers, now: Instant) {
+        self.prompt_click_press =
+            if modifiers.is_none() && self.focus_grace_at(now) == FocusGrace::Elapsed {
+                PromptClickPress::Eligible
+            } else {
+                PromptClickPress::Ineligible
+            };
     }
 
     // ── Kitty animated image playback ──────────────────
@@ -2856,6 +2928,94 @@ mod tests {
         let late = t0 + DOUBLE_CLICK_TIMEOUT + Duration::from_millis(1);
         assert_eq!(vs.register_click(coord(2, 1), late), 1);
         assert_eq!(vs.register_click(coord(2, 1), late), 2);
+    }
+
+    #[test]
+    fn a_press_is_not_a_prompt_click_until_it_is_judged() {
+        assert_eq!(
+            ViewState::new().prompt_click_press,
+            PromptClickPress::Ineligible
+        );
+    }
+
+    #[test]
+    fn a_bare_press_with_no_recent_focus_may_begin_a_prompt_click() {
+        let mut vs = ViewState::new();
+        vs.note_primary_press(egui::Modifiers::NONE, Instant::now());
+        assert_eq!(vs.prompt_click_press, PromptClickPress::Eligible);
+    }
+
+    #[test]
+    fn a_press_with_a_modifier_may_not_begin_a_prompt_click() {
+        for modifiers in [
+            egui::Modifiers::CTRL,
+            egui::Modifiers::ALT,
+            egui::Modifiers::SHIFT,
+            egui::Modifiers::MAC_CMD,
+        ] {
+            let mut vs = ViewState::new();
+            vs.note_primary_press(modifiers, Instant::now());
+            assert_eq!(
+                vs.prompt_click_press,
+                PromptClickPress::Ineligible,
+                "{modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_bare_press_is_judged_afresh() {
+        let mut vs = ViewState::new();
+        let now = Instant::now();
+        vs.note_primary_press(egui::Modifiers::CTRL, now);
+        vs.note_primary_press(egui::Modifiers::NONE, now);
+        assert_eq!(vs.prompt_click_press, PromptClickPress::Eligible);
+        vs.note_primary_press(egui::Modifiers::SHIFT, now);
+        assert_eq!(vs.prompt_click_press, PromptClickPress::Ineligible);
+    }
+
+    #[test]
+    fn a_press_within_one_and_a_half_double_click_intervals_of_focus_is_the_focusing_click() {
+        let mut vs = ViewState::new();
+        let focused = Instant::now();
+        vs.note_window_focus_gained(focused);
+        // 1.5 x 400 ms = 600 ms: a press up to the last millisecond before it
+        // is still the click that focused the window.
+        let inside = focused + Duration::from_millis(599);
+        vs.note_primary_press(egui::Modifiers::NONE, inside);
+        assert_eq!(vs.prompt_click_press, PromptClickPress::Ineligible);
+
+        let at = focused + Duration::from_millis(600);
+        vs.note_primary_press(egui::Modifiers::NONE, at);
+        assert_eq!(vs.prompt_click_press, PromptClickPress::Eligible);
+    }
+
+    #[test]
+    fn the_focus_grace_is_within_until_one_and_a_half_intervals_have_passed() {
+        let mut vs = ViewState::new();
+        let now = Instant::now();
+        assert_eq!(vs.focus_grace_at(now), FocusGrace::Elapsed, "never focused");
+        vs.note_window_focus_gained(now);
+        assert_eq!(vs.focus_grace_at(now), FocusGrace::Within);
+        assert_eq!(
+            vs.focus_grace_at(now + Duration::from_millis(599)),
+            FocusGrace::Within
+        );
+        assert_eq!(
+            vs.focus_grace_at(now + Duration::from_millis(600)),
+            FocusGrace::Elapsed
+        );
+    }
+
+    #[test]
+    fn the_latest_focus_gain_is_the_one_that_counts() {
+        let mut vs = ViewState::new();
+        let first = Instant::now();
+        vs.note_window_focus_gained(first);
+        let second = first + Duration::from_secs(30);
+        vs.note_window_focus_gained(second);
+        vs.note_primary_press(egui::Modifiers::NONE, second + Duration::from_millis(10));
+        assert_eq!(vs.prompt_click_press, PromptClickPress::Ineligible);
     }
 
     #[test]

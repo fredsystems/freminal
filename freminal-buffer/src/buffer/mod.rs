@@ -18,6 +18,7 @@ use freminal_common::buffer_states::{
     tchar::TChar,
     unicode_cells::Cluster,
     url::Url,
+    word_characters::WordCharacters,
 };
 
 use crate::{
@@ -429,6 +430,14 @@ pub struct Buffer {
     /// [`Buffer::set_auto_detect_urls`], which invalidates the flatten cache
     /// so subsequent snapshots reflect the new setting.
     pub(in crate::buffer) auto_detect_urls: bool,
+
+    /// What a double-click counts as a word character.
+    ///
+    /// Configuration, like `auto_detect_urls`: a full reset keeps it and a
+    /// screen switch does not touch it. Only the on-demand word walk reads it,
+    /// so replacing it changes no row and invalidates no cache. Shared so the
+    /// snapshot can carry the same value to the GUI's walk.
+    pub(in crate::buffer) word_characters: Arc<WordCharacters>,
 
     /// Which screen is active.
     ///
@@ -881,6 +890,18 @@ impl Buffer {
     pub const fn with_auto_detect_urls(mut self, enabled: bool) -> Self {
         self.auto_detect_urls = enabled;
         self
+    }
+
+    /// The rule the double-click word walk applies.
+    #[must_use]
+    pub const fn word_characters(&self) -> &Arc<WordCharacters> {
+        &self.word_characters
+    }
+
+    /// Replace the word-character rule. No row changes and no cache is
+    /// invalidated: the rule is read only when a word is resolved.
+    pub fn set_word_characters(&mut self, rule: Arc<WordCharacters>) {
+        self.word_characters = rule;
     }
 
     /// Return whether plain URLs are auto-detected in terminal output.
@@ -1820,11 +1841,7 @@ impl Buffer {
 /// Compare two `FormatTag` values by their visual formatting only, ignoring
 /// the `start` and `end` byte-position fields.
 pub(in crate::buffer) fn tags_same_format(a: &FormatTag, b: &FormatTag) -> bool {
-    a.colors == b.colors
-        && a.font_weight == b.font_weight
-        && a.font_decorations == b.font_decorations
-        && a.url == b.url
-        && a.blink == b.blink
+    a.colors == b.colors && a.attributes == b.attributes && a.url == b.url
 }
 
 // ============================================================================
@@ -3267,10 +3284,12 @@ mod insert_space_tests {
         // Change tag via your actual API.
         // If you don't have color-changing yet, just clone + toggle an attribute.
         let mut new_tag = tag1.clone();
-        new_tag.font_weight = match new_tag.font_weight {
-            FontWeight::Normal => FontWeight::Bold,
-            FontWeight::Bold => FontWeight::Normal,
-        };
+        new_tag
+            .attributes
+            .set_font_weight(match new_tag.attributes.font_weight() {
+                FontWeight::Normal => FontWeight::Bold,
+                FontWeight::Bold => FontWeight::Normal,
+            });
         buf.current_tag = new_tag.clone();
 
         // Insert D E using new tag2
@@ -4332,7 +4351,7 @@ mod visible_as_tchars_and_tags_tests {
             "tags must not be empty for an empty buffer"
         );
         assert_eq!(
-            tags[0].font_weight,
+            tags[0].attributes.font_weight(),
             FontWeight::Normal,
             "default tag must have Normal weight"
         );
@@ -4383,8 +4402,10 @@ mod visible_as_tchars_and_tags_tests {
         // depends on newlines).  The key invariant is that no two consecutive
         // tags in the run covering A/B/C have different format.
         assert!(
-            tags.iter()
-                .any(|t| t.font_weight == FontWeight::Normal && t.font_decorations.is_empty()),
+            tags.iter().any(|t| {
+                t.attributes.font_weight() == FontWeight::Normal
+                    && t.attributes.decorations().is_empty()
+            }),
             "at least one default-format tag must cover A/B/C"
         );
     }

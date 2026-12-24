@@ -10,7 +10,7 @@ use proptest::{prop_assert, prop_assert_eq, proptest};
 use std::convert::TryFrom;
 use std::num::NonZeroUsize;
 
-/// ---------- Deterministic Unit Tests ----------
+// ---------- Deterministic Unit Tests ----------
 
 #[test]
 fn basic_variants_without_payload() {

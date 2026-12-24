@@ -105,7 +105,7 @@ re-decomposed at activation.
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
 | 206 | Spawn Error Details                         | v0.13.3   | S     | Complete    | 198                                |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
+| 200 | SGR Decoration Completion                   | v0.13.4   | L     | Complete    | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Complete    | 104                                |
@@ -113,7 +113,7 @@ re-decomposed at activation.
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                            | v0.13.4   | M     | Complete    | 59                                 |
-| 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Stub        | 145                                |
+| 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Complete    | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Complete    | 52, 183                            |
@@ -122,7 +122,7 @@ re-decomposed at activation.
 | 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Complete    | 218; Lane E, after 181             |
-| 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | In progress | 194; Lane A after 193              |
+| 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Complete    | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
@@ -131,6 +131,10 @@ re-decomposed at activation.
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
 | 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
+| 252 | Kitty Clipboard Debug Test Counter Flake    | v0.13.4   | S     | Complete    | 146                                |
+| 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
+| 247 | Seeded Random Source for Clipboard Fuzz     | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
+| 244 | Double-Click Word Characters                | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 246 | Torn Text-Sizing Block's Scrollback Rows    | v0.13.4   | S     | In progress | 142; Lane A after 220              |
 | 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | v0.13.4   | S     | Stub        | 104; Lane A after 250              |

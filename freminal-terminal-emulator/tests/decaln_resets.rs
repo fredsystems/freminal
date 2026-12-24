@@ -18,6 +18,7 @@ use crossbeam_channel::Receiver;
 use freminal_buffer::row::LineWidth;
 use freminal_common::buffer_states::cursor::ReverseVideo;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
+use freminal_common::buffer_states::text_attributes::TextAttributes;
 use freminal_common::colors::TerminalColor;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
@@ -124,9 +125,12 @@ fn the_rendition_is_cleared_and_the_colours_are_kept() {
     // a 24-bit foreground, an indexed background and an indexed underline colour.
     let (state, _rx) = run(b"\x1b[1;2;3;4:3;5;7;9;38;2;10;20;30;48;5;100;58;5;7m\x1b#8\x1b[1;1HZ");
     let format = state.handler.current_format();
-    assert_eq!(format.font_weight, FontWeight::Normal);
-    assert_eq!(format.font_decorations, FontDecorationFlags::empty());
-    assert_eq!(format.blink, BlinkState::None);
+    assert_eq!(format.attributes.font_weight(), FontWeight::Normal);
+    assert_eq!(
+        format.attributes.decorations(),
+        FontDecorationFlags::empty()
+    );
+    assert_eq!(format.attributes.blink(), BlinkState::None);
     assert_eq!(format.colors.reverse_video, ReverseVideo::Off);
     assert_eq!(format.colors.color, TerminalColor::Custom(10, 20, 30));
     assert_eq!(
@@ -148,7 +152,20 @@ fn the_rendition_is_cleared_and_the_colours_are_kept() {
 #[test]
 fn a_rapid_blink_is_cleared_too() {
     let (state, _rx) = run(b"\x1b[6m\x1b#8");
-    assert_eq!(state.handler.current_format().blink, BlinkState::None);
+    assert_eq!(
+        state.handler.current_format().attributes.blink(),
+        BlinkState::None
+    );
+}
+
+#[test]
+fn overline_framing_ideogram_and_script_attributes_are_cleared_too() {
+    // Overline, encircled, ideogram double underline, ideogram overline,
+    // stress marking, superscript and subscript, with a palette foreground.
+    let (state, _rx) = run(b"\x1b[53;52;61;62;64;73;74;38;5;100m\x1b#8");
+    let format = state.handler.current_format();
+    assert_eq!(format.attributes, TextAttributes::DEFAULT);
+    assert_eq!(format.colors.color, TerminalColor::PaletteIndex(100));
 }
 
 #[test]

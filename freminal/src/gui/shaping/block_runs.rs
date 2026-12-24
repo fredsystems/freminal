@@ -240,7 +240,8 @@ fn block_runs(
         .filter(|text| !text.is_empty())
         .unwrap_or("\u{FFFD}");
     let widths = cell_char_widths(text, block.sizing);
-    let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
+    let style =
+        GlyphStyle::from_format(&tag.attributes.font_weight(), tag.attributes.decorations());
     let total: usize = widths.iter().sum();
 
     // The cells (a width then the zero widths after it) as char ranges, with
@@ -274,13 +275,13 @@ fn block_runs(
                 col_count: usize::from(block.columns),
                 face_id,
                 style,
-                font_weight: tag.font_weight,
-                font_decorations: tag.font_decorations,
+                font_weight: tag.attributes.font_weight(),
+                font_decorations: tag.attributes.decorations(),
                 colors: tag.colors,
                 url: tag.url.clone(),
                 text: text[begin_byte..end_byte].to_owned(),
                 char_widths,
-                blink: tag.blink,
+                blink: tag.attributes.blink(),
                 block: Some(BlockPlacement {
                     sizing: block.sizing,
                     columns: block.columns,
@@ -425,6 +426,7 @@ fn cell_char_widths(text: &str, sizing: TextSizing) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::shaping::GlyphCharacters;
     use freminal_common::buffer_states::text_sizing::{FractionalScale, TextScale};
 
     fn sizing(scale: u8, fraction: Option<(u8, u8)>) -> TextSizing {
@@ -612,6 +614,7 @@ mod tests {
             is_color: false,
             cell_width,
             source_char: 'a',
+            characters: GlyphCharacters::One,
         }
     }
 

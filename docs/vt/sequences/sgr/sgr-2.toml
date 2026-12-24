@@ -6,7 +6,7 @@ summary = "Renders following text at reduced intensity."
 codes = "2"
 internal_notes = '''
 SGR.md note: "May be implemented as a light font weight like bold."
-`freminal-common/src/sgr.rs:81` (`2 => Self::Faint`); `terminal_handler/sgr.rs:195`
+`freminal-common/src/sgr.rs:81` (`2 => Self::Faint`); the `Faint` arm of `apply_sgr` (`terminal_handler/sgr.rs`)
 sets the faint font decoration.
 '''
 

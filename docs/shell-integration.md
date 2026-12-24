@@ -16,6 +16,7 @@ For bash, zsh and fish you do not have to set anything up. Freminal loads the sc
 - **Fold and unfold output.** Clicking the placeholder row of a folded block unfolds it, and `Ctrl+Shift+U` unfolds every block. The fold actions `fold_previous_command` and `fold_all` have no default key; bind them under `[keybindings]` if you want them.
 - **A new tab or split opens where you were.** The shell reports its working directory at every prompt, so a new tab or split starts in the directory you `cd`'d to. Without the integration, freminal falls back to asking the operating system for the shell's directory.
 - **Quick command history.** `Ctrl+Shift+M` opens a searchable list of your shell history and this session's commands. The scripts tell freminal which history file your shell really uses. Picking an entry types it at the prompt without running it.
+- **Click to move the cursor.** A plain left click on the line you are typing moves the cursor there. See [Click to move the cursor](#click-to-move-the-cursor).
 - **Notifications.** See [Get notified when a command finishes](#get-notified-when-a-command-finishes).
 - **`sudo` keeps the terminfo entry.** See [Keep TERMINFO under sudo](#keep-terminfo-under-sudo).
 
@@ -85,18 +86,54 @@ It also shows up in the Settings window, on the Shell Integration tab.
 
 ## Choose what runs
 
-Two other settings in `[shell_integration]` are independent of each other:
+Three other settings in `[shell_integration]` are independent of each other:
 
 ```toml
 [shell_integration]
 sudo_preserve_terminfo = true
 reset_input_modes_on_command_end = true
+click_to_move_cursor = true
 ```
 
 - `sudo_preserve_terminfo` controls the `sudo` wrapper below. It only has an effect while `set_term_program` is `true`, and applies to panes opened afterwards.
 - `reset_input_modes_on_command_end` turns off the mouse, focus-reporting, kitty keyboard, `modifyOtherKeys`, in-band resize and application-escape modes a crashed program can leave on, as soon as the command ends, whether the shell reports its end or the next prompt starts. This is what stops stray characters appearing at the prompt after a program is killed. It acts on running panes immediately and works with any tool's OSC 133 markers that freminal is accepting.
+- `click_to_move_cursor` controls [clicking to move the cursor](#click-to-move-the-cursor). It applies to panes that are already open.
 
 To switch command blocks off without turning off the scripts, set `enabled = false` under `[command_blocks]`; `gutter = "off"` hides only the strip. Every option is listed on the [configuration reference](/docs/config/).
+
+## Click to move the cursor
+
+With freminal's integration in bash, zsh or fish, a plain left click on the line you are typing moves the cursor to the character you clicked. Click in the middle of a long command to fix a typo without holding down the arrow key.
+
+- The click is a single left click with no modifier keys. Dragging, double and triple clicks, and a click that only clears a selection do nothing to your command line. A click made right after you focus the window is ignored too, so the click that brings freminal to the front does not move the cursor.
+- It works on the line the cursor is on, including a long command that wraps onto several rows. A click before the start of your input moves to the start (in fish before 4.1, which reports the start of the input before the prompt text, a click in the prompt moves to the start of the input and the shell may beep), and a click past the end moves to the end. It does not move between separate lines of a multi-line command.
+- Wide characters, such as CJK text or emoji, count as one character. A letter with a combining accent counts as one character, as does an emoji sequence in fish. In bash and in zsh, a ZWJ emoji sequence (a family emoji, for example) takes two keypresses to cross, so a click after one can land one character off.
+- It does nothing while a program has turned on mouse reporting (a full-screen editor or `htop`), on the alternate screen, or while you are scrolled back in history.
+- The scripts ask for it on every prompt. Other shells get it only if they ask for it themselves through OSC 133, as fish 4.1 and later do when freminal has not loaded its scripts into them. A shell that marks its prompts but does not ask is left alone, so a program that uses the arrow keys for something else, such as a history browser, is never sent keys it did not expect.
+
+To turn it off, set `click_to_move_cursor` to `false` under `[shell_integration]`. The change applies to panes that are already open. It is also on the Shell Integration tab of the Settings window.
+
+```toml
+[shell_integration]
+click_to_move_cursor = false
+```
+
+With freminal's integration, a click moves the cursor without triggering what your own arrow keys are bound to. In zsh or fish, for example, a click does not accept an autosuggestion the way pressing Right at the end of the line would. Freminal sends the shell a private pair of keys that the integration binds to plain "move one character" actions, and the shell's own line editor does the moving. A few limits apply:
+
+- A shell that asks for clicks without freminal's integration gets ordinary Left and Right arrow keys, so there an arrow-key binding such as accepting a suggestion can run. Freminal sends one arrow press for each character it draws, which is only an approximation for a shell that moves over something other than a code point.
+- zsh draws a combining mark (an accent that follows its letter) as `<0301>`-style markup unless you set `COMBINING_CHARS` (`setopt COMBINING_CHARS`). The line is then wider on screen than freminal's grid shows, so a click after such a character lands too far to the right.
+- In bash, and in zsh with `COMBINING_CHARS`, a ZWJ emoji sequence takes two keypresses to cross where freminal counts one character, so a click after one can land one character off.
+- If you remove freminal's key bindings after the integration has loaded (zsh puts them back at every prompt), a click types stray characters into your command line.
+- fish older than 3.1 gets ordinary arrow keys.
+- A zsh that does not load freminal's integration but inherits an exported `PROMPT` from a freminal zsh (rare) types stray characters on a click. bash does not have this problem.
+- A click over a greyed autosuggestion moves the cursor to the end of your input. The suggestion is not accepted, and the shell may beep.
+
+This differs from kitty in a few ways:
+
+- kitty moves the cursor for every prompt that is marked; freminal only does for prompts that ask for it.
+- kitty ignores the terminal bell for a second after a click. Freminal does not. It stops at the end of your input instead.
+- The number of keys is worked out from where freminal last saw the cursor. If you click again before the shell has redrawn (over a slow ssh link, for example), the second click can land off by the distance the first one moved. kitty has the same limitation.
+- A right-hand prompt (zsh's `RPROMPT`, for example) is not visible to freminal. A click in the gap between your input and the right prompt can send the cursor to the end of the input, and if the shell has nothing further to move to it may beep.
 
 ## Keep TERMINFO under sudo
 
