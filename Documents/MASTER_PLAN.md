@@ -1038,7 +1038,7 @@ Update this section as tasks complete:
 | 201  | 2026-12-22 | 2026-12-23 | R201.1-11; 201.1-201.5, C1-C26 (C25/C26 to 228); merged via PR #710 (`e99302cf`)                          |
 | 214  | 2026-12-22 | 2026-12-23 | R214.1 ruled (`ColorScheme`); os_dark_mode bool replaced; merged via PR #711 (`fe5b377c`)                 |
 | 215  | 2026-12-22 |            | Activated 2026-12-22; R215.2–R215.10 ruled; PR pending                                                    |
-| 247  | 2026-12-23 |            | Promoted from B.69 2026-12-23; R247.1 ruled; PR pending                                                   |
+| 247  | 2026-12-23 |            | R247.1 ruled; 247.1-247.3, C1-C6 (from B.69); PR pending                                                  |
 
 ---
 
