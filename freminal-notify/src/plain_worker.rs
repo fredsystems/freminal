@@ -121,7 +121,10 @@ fn windows_toast(notification: &PlainNotification) -> tauri_winrt_notification::
 #[cfg(target_os = "windows")]
 fn show_platform_notification(notification: &PlainNotification) {
     if let Err(e) = windows_toast(notification).show() {
-        tracing::warn!("failed to show desktop notification: {e}");
+        tracing::warn!(
+            "failed to show desktop notification: {}",
+            crate::error_log::LoggedError::winrt(&e)
+        );
     }
 }
 
@@ -131,8 +134,11 @@ fn show_platform_notification(notification: &PlainNotification) {
 /// feeds: never from a test.
 #[cfg(target_os = "macos")]
 fn show_platform_notification(notification: &PlainNotification) {
-    if let Err(e) = macos_notification(notification).show() {
-        tracing::warn!("failed to show desktop notification: {e}");
+    if macos_notification(notification).show().is_err() {
+        tracing::warn!(
+            "failed to show desktop notification: {}",
+            crate::error_log::NOTIFY_RUST
+        );
     }
 }
 

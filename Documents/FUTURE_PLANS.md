@@ -1037,24 +1037,8 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
 
-`freminal-notify` logs the `Display` of errors from `notify-rust` and `zbus`
-(`untracked.rs`, `plain_worker.rs`, `linux/plain.rs`, `linux/mod.rs`, for example
-`Notify failed: {e}`). A D-Bus method error carries the notification daemon's own
-description string, so a daemon that echoed a notification's title or body in an error would
-put notification text in a freminal log line. No daemon is known to do this, and the daemon
-is a local service rather than a program in the terminal, but the payload-free-logs rule
-(`freminal-trust-boundary`) holds at every level. The D-Bus error _name_ is not safe either:
-the daemon chooses it (for example `org.example.Error.SecretTitle`), and the D-Bus
-specification only restricts its syntax.
-
-**Approach:** log the error's variant rather than its `Display`, through one helper in
-`freminal-notify`. Log a D-Bus error name only when it is on an allowlist of well-known names
-(`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the Desktop
-Notifications specification defines, checked at activation); log a fixed fallback for any
-other name, and keep the description behind a length. **Trigger:** the next change to the notification backends, or a report of a
-daemon whose errors echo content. **Scope:** Small (the backends' error log calls; a unit test
-per helper arm). The trade-off is diagnostic value: a daemon's description is often the only
-clue to why a notification failed, which is why this was not changed in Task 241.
+Promoted to Task 245 (2026-12-23). See `PLAN_VERSION_130_4.md`, "Task 245 — Notification
+Backend Errors Logged by Kind", for the rulings (R245.1–R245.3) and the work.
 
 ---
 

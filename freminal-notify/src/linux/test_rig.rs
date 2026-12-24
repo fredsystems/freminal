@@ -154,6 +154,9 @@ pub struct DaemonLog {
     pub reply_sender: Mutex<Option<String>>,
     /// What `GetNameOwner` answers.
     pub name_owner: Mutex<NameOwnerAnswer>,
+    /// Method members the daemon answers with an error reply instead of their
+    /// normal answer: the member, then the error's name and description.
+    pub error_replies: Mutex<HashMap<String, (String, String)>>,
 }
 
 /// Reply to the call `header` belongs to, with the body `build` makes,
@@ -349,6 +352,17 @@ async fn answer_call(
     stamp: Option<&str>,
 ) -> zbus::Result<()> {
     let header = message.header();
+    let scripted_error = log
+        .error_replies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(member)
+        .cloned();
+    if let Some((name, description)) = scripted_error {
+        return daemon
+            .reply_error(&header, name.as_str(), &description.as_str())
+            .await;
+    }
     match member {
         "Notify" => fake_notify(daemon, log, message, stamp).await,
         "GetCapabilities" => {
@@ -381,6 +395,8 @@ async fn answer_call(
 ///   [`CloseAnswer`] says to stay silent, to fail or to never reply.
 /// - `GetCapabilities` answers the log's capabilities.
 /// - `GetNameOwner` answers as the log's [`NameOwnerAnswer`] says.
+/// - A member listed in the log's `error_replies` is answered with that error
+///   instead, whatever it would normally do.
 ///
 /// Replies carry the log's `reply_sender`. `messages` must have been
 /// created before the client could send its first call: a message stream
@@ -438,6 +454,10 @@ pub struct Rig {
     /// Receives one `()` when the fake daemon's serve loop has returned, which
     /// it does once the client's end of the connection is closed.
     pub daemon_stopped: Receiver<()>,
+    /// A second handle on the daemon's end of the socket pair, for writing
+    /// bytes no daemon would send (see `Rig::write_raw_to_client`).
+    #[cfg(test)]
+    pub(super) raw_peer: UnixStream,
 }
 
 pub(super) fn rig(advertised: &[&str]) -> Result<Rig, Box<dyn Error>> {
@@ -449,6 +469,8 @@ pub(super) fn rig_with(
     method_timeout: Option<Duration>,
 ) -> Result<Rig, Box<dyn Error>> {
     let (server_stream, client_stream) = UnixStream::pair()?;
+    #[cfg(test)]
+    let raw_peer = server_stream.try_clone()?;
     let guid = zbus::Guid::generate();
 
     // The handshake needs both ends running at once.
@@ -494,6 +516,8 @@ pub(super) fn rig_with(
         daemon,
         log,
         daemon_stopped,
+        #[cfg(test)]
+        raw_peer,
     })
 }
 

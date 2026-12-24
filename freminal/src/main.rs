@@ -35,7 +35,7 @@ use tracing::Level;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{
     EnvFilter, Layer,
-    filter::Directive,
+    filter::{Directive, FilterExt},
     fmt::{self, layer},
     layer::SubscriberExt,
     util::SubscriberInitExt,
@@ -45,7 +45,10 @@ use tracing_subscriber::{
 // (`lib.rs`). Declaring them again here with `mod` would compile the whole GUI
 // module tree a second time into the binary and run its unit tests twice.
 use anyhow::Result;
-use freminal::{fd_passing_probe, gui, recording_exit, shell_integration};
+use freminal::{
+    fd_passing_probe, gui, notification_log_cap::notification_library_cap, recording_exit,
+    shell_integration,
+};
 use freminal_common::{
     args::Args,
     config,
@@ -193,7 +196,14 @@ fn main() {
     //   - File layer:   config-specified level (default DEBUG), always on
     //
     // Both layers share framework silencers (winit, wgpu, egui = off)
-    // unless --show-all-debug is set.
+    // unless --show-all-debug is set; that flag lifts them.
+    //
+    // The notification-library cap is never lifted. Those libraries log whole
+    // notifications at trace and debug level, and notification text comes from
+    // programs in the terminal, so it must not reach a log. The cap is a
+    // separate filter combined with each layer's EnvFilter because a RUST_LOG
+    // directive with a more specific target could override an EnvFilter
+    // directive.
 
     // Stdout filter: INFO default, RUST_LOG override, framework silencers.
     let stdout_filter = if args.show_all_debug {
@@ -249,7 +259,7 @@ fn main() {
         .with_line_number(true)
         .with_span_events(fmt::format::FmtSpan::ACTIVE)
         .compact()
-        .with_filter(stdout_filter);
+        .with_filter(stdout_filter.and(notification_library_cap()));
 
     // Always-on file appender targeting the platform log directory.
     let log_dir_path = config::log_dir();
@@ -265,7 +275,7 @@ fn main() {
                 layer()
                     .with_ansi(false)
                     .with_writer(appender)
-                    .with_filter(file_filter),
+                    .with_filter(file_filter.and(notification_library_cap())),
             ),
             Err(e) => {
                 early_warnings.push(format!("Failed to create file appender: {e}"));

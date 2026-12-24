@@ -105,7 +105,7 @@ re-decomposed at activation.
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
 | 206 | Spawn Error Details                         | v0.13.3   | S     | Complete    | 198                                |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                   | v0.13.4   | L     | In progress | 104, 140                           |
+| 200 | SGR Decoration Completion                   | v0.13.4   | L     | Complete    | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Complete    | 104                                |
@@ -131,6 +131,7 @@ re-decomposed at activation.
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
 | 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
+| 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | In progress | None; Lane F; R245.1–R245.3 ruled  |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

@@ -38,6 +38,8 @@ activation found that the injected bash reads no system startup file, and Task 2
 the same day (R218.1). Task 241 (a clipboard fuzz oracle false positive from a nightly run) was
 added and activated by the orchestrator on 2026-12-22. Task 242 (typos gate clean on `main`) was
 added and activated on 2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on
+`main`. Task 245 (notification backend errors logged by kind) was promoted from
+`FUTURE_PLANS.md` B.59 and activated by the maintainer on 2026-12-23.
 `main`. Task 248 (file-transfer symlink mtime panic) was added and activated by the orchestrator
 on 2026-12-23, from a CI fuzz-smoke crash.
 Every task is an enriched stub, decomposed at activation.
@@ -122,7 +124,7 @@ Why each lane is ordered as it is:
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                 | v0.13.4   | L     | In progress | 104, 140                           |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Complete    | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
@@ -153,6 +155,7 @@ Why each lane is ordered as it is:
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
+| 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | In progress | None; Lane F; R245.1–R245.3 ruled  |
 
 ---
 
@@ -12776,6 +12779,239 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 245 — Notification Backend Errors Logged by Kind (v0.13.4; activated 2026-12-23)
+
+**Goal.** `freminal-notify` logs an error from its notification libraries (zbus on Linux/BSD,
+`notify-rust` on macOS, `tauri-winrt-notification` on Windows) by its kind, never by its
+`Display`, through one helper. A D-Bus error reply carries a name and a description that the
+notification daemon chooses, so a daemon that echoed a notification's title or body in either
+would put notification text in a freminal log line, against the payload-free-logs rule
+(`freminal-trust-boundary`). Promoted from `FUTURE_PLANS.md` B.59 (first recorded as cleanup
+entry 241.C3) by the maintainer on 2026-12-23; Lane F. Warn-level log lines a user can read
+change (they lose the daemon's description), so the change carries a changelog fragment
+(245.C2).
+
+### Rulings (Task 245)
+
+- **R245.1 (maintainer, 2026-12-23).** Log each error's kind (its variant), not its `Display`,
+  through one helper. Log a D-Bus error name only when it is on an allowlist of well-known
+  names (`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the
+  Desktop Notifications specification defines); log a fixed fallback for any other name. Keep
+  the daemon's description, capped to a fixed length. The loss of diagnostic detail is
+  accepted. The description cap is **superseded by R245.2**, and the allowlist's shape is
+  settled by R245.3.
+- **R245.2 (maintainer, 2026-12-23): option (b), the description's length only.** The task
+  lead's evidence was that a cap bounds how much text is logged, not what it is: a daemon that
+  echoed a title would still put its first N characters in the log, which is exactly the case
+  B.59 is about, so a capped description does not meet the rule that notification text "is
+  logged as a length or a failure kind". The daemon sources read on 2026-12-23:
+  - mako (`dbus/xdg.c`) fails every method with an errno, which sd-bus turns into an
+    `org.freedesktop.DBus.Error.*` reply carrying the OS error text: no notification content.
+  - dunst (`src/dbus.c`) fails `Notify` with the fixed text "Cannot decode notification!" under
+    the name `org.freedesktop.Notifications.Error`, which no specification defines. Its own
+    control methods put the caller's argument into the description (`There is no rule named
+    "%s"`), so echoing caller input in a description is a pattern real daemons use.
+  - GNOME Shell (GJS) returns a JavaScript exception from a method handler as an
+    `org.gnome.gjs.JSError.*` reply whose description is the exception message, which can
+    quote values (from the task lead's knowledge of GJS, not read in source).
+
+  No daemon is known to echo notification text from `Notify` today, but nothing stops one.
+  The options put to the maintainer were (a) the cap as R245.1 said, as a documented exception
+  to `freminal-trust-boundary`; (b) the length only; (c) the description for bus-driver errors
+  only, which zbus cannot tell apart for its `FDO` errors. Ruled (b): the helper logs the
+  error kind, the allowlisted name or the fixed fallback, and the description's length.
+- **R245.3 (maintainer, 2026-12-23): the allowlist is an exact list.** Only the names the
+  D-Bus specification defines, which is the set zbus 6.8's `fdo::Error` maps (48 names under
+  `org.freedesktop.DBus.Error.`, the `Spawn.*` ones included). No prefix match: with one, a
+  daemon could choose `org.freedesktop.DBus.Error.SecretTitle`. The Desktop Notifications
+  Specification (version 1.3, 2024-08-18, section 9 "D-Bus Protocol") defines no error names;
+  for `CloseNotification` it says only that "an empty D-Bus Error message is sent back". So
+  the allowlist holds no `org.freedesktop.Notifications.*` name, and dunst's
+  `org.freedesktop.Notifications.Error` logs the fixed fallback.
+- **R245.4 (orchestrator, 2026-12-23): the notification libraries' own log records are
+  capped.** The same rule, notification text in the log at any level, covers what the
+  libraries log themselves through `tracing-log`. Fixed in this task (245.C6) rather than
+  scheduled: the log filter caps their records at a level that cannot carry a notification,
+  under any `RUST_LOG` and with `--show-all-debug`.
+- **R245.5 (orchestrator, 2026-12-24): the end-to-end log tests are done in this task.** Both
+  PR #719 review threads asked for them. Deferring them had been only about avoiding a new
+  dependency, and a dev-dependency is acceptable for a trust-boundary regression test. They
+  are 245.C7 and 245.C8, and the `FUTURE_PLANS.md` entry that held them is removed.
+
+### Audit (Task 245)
+
+Every log call in `freminal-notify` that formats an error was read (2026-12-23, `f9357e1d`).
+The audit scope was approved by the orchestrator on 2026-12-23.
+
+- **Changed: notification-library errors.** `linux/mod.rs` (the service failing to start or
+  reconnect, which logs `StartError`; closing a connection; `Notify`; closing a replaced
+  notification; `CloseNotification`; `GetCapabilities`; `GetNameOwner`), `linux/pump.rs` (the
+  signal stream failing, which B.59 did not list), `linux/plain.rs` (a plain `Notify`),
+  `plain_worker.rs` (the Windows and macOS plain show) and `untracked.rs` (the macOS and
+  Windows OSC 99 show).
+- **macOS.** `notify_rust::Error` keeps its kind private, so the helper logs a fixed kind.
+  `notify-rust`'s macOS `show()` does not fail in practice (the send happens when the handle
+  drops, and its error is discarded there).
+- **Windows.** `tauri_winrt_notification::Error` is `Os` (a Windows API error, logged as its
+  HRESULT) or `Io` (logged as its `std::io::ErrorKind` and OS error code).
+- **Unchanged, with reasons.** `std::io::Error` from spawning a thread (`linux/mod.rs`,
+  `plain_worker.rs`, `untracked.rs`, `icons/lookup.rs`): its text is the OS error message. The
+  icon temp-file sites (`icons/tempfiles.rs`, `untracked.rs`): the paths are freminal's own
+  temp directories and the error is an OS file error. The crossbeam send error in
+  `linux/mod.rs`'s `EventSink::emit`: its text is fixed. The Windows icon path that cannot be a
+  toast image source (`untracked.rs`): a temp file freminal wrote. None of these carries text
+  that a daemon or a program in the terminal chose.
+
+### Subtasks (Task 245)
+
+- **245.1 — Plan bookkeeping and rulings.** Task rows in `MASTER_PLAN.md`,
+  `PLAN_VERSION_130.md` and this document; this section; B.59 replaced by a pointer here.
+  **Done** (2026-12-23).
+- **245.2 — The helper and its callers.** A new module `freminal-notify/src/error_log.rs`
+  holds `LoggedError`, a `Display` value made only of fixed text and numbers: the error's
+  kind and, per kind, a well-known D-Bus error name or the fixed fallback, a description's or
+  message's length in bytes, a `std::io::ErrorKind` and OS error code, or an HRESULT. Its
+  constructors: one per zbus error (an `FDO` error under its name, an `fdo::Error::ZBus`
+  through the error it wraps, a `MethodError` or `DBus` error under its name when that is on
+  the allowlist), one for a `std::io::Error`, one for a Windows notification error, and a fixed
+  kind for `notify-rust`. Every changed site logs through it; `StartError` gains `for_log()`
+  and its `Display` no longer prints its source. Verification: a unit test per helper arm
+  (each error kind, an allowlisted name, a non-allowlisted name, dunst's name, a prefix-only
+  name, a long description logged as its length), a test that every allowlisted name arrives
+  from zbus as an `FDO` error and that every `fdo::Error` variant's name is on the list, none
+  needing a D-Bus daemon; `cargo xtask test`, clippy, `check-windows`. **Done** (2026-12-23):
+  review sent back an inaccurate module doc and inconsistent imports, both fixed. The
+  macOS-only lines (a fixed kind) are not compiled by any gate, because `check-macos` excludes
+  `freminal-notify`; they were checked by reading against `notify-rust` 4.19.1.
+
+### Cleanup entries (Task 245)
+
+- **245.C1 — Library logging can still carry notification text (final review R2).** Found by
+  the final review of the branch: `tracing-subscriber`'s default `tracing-log` feature
+  forwards the `log` crate into freminal's log (`freminal/src/main.rs`), and on macOS
+  `notify-rust` 4.19.1 logs the whole notification, title and body, at `log::trace!` when its
+  handle drops (`macos/nsusernotifications.rs`). It shows under `RUST_LOG=trace` or
+  `--show-all-debug`. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.4.
+  Status: fixed in this task as 245.C6.
+- **245.C2 — The change is user-visible in the log (final review R1).** The goal first said
+  no user-visible change and no fragment; warn-level lines such as `OSC 99: Notify failed:`
+  lose the daemon's description, and `freminal-changelog` says to write the fragment when in
+  doubt. Fix: `changelog.d/notification-errors-by-kind.toml` (`kind = "changed"`,
+  `area = "notifications"`). Status: fixed in this task.
+- **245.C3 — Review test gaps and a field name (final review R3, R6, R8).** `LoggedError::winrt`
+  had no test; only three of the kind-only zbus arms were tested; `Detail::Io`'s field
+  `kind` read like `LoggedError::kind`. Fix: a Windows-only test of `winrt`, a test over every
+  kind-only arm (all 25), and the field renamed `io_kind`. The Windows test covers the `Io`
+  arm; the `Os` arm needs a `windows::core::Error`, which `freminal-notify` does not depend on
+  and `tauri-winrt-notification` does not re-export, so its formatting is pinned by the
+  `hresult` test. The Windows test is compiled locally by `check-windows` (`--workspace
+  --all-targets`) and runs on Windows CI. Status: fixed in this task.
+- **245.C4 — No test guards the log calls themselves (final review R7).** The tests pin
+  `LoggedError` and `StartError`, but nothing fails if a later change logs `{e}` again at one
+  of the changed sites. A log-capture test needs `tracing-subscriber` (or a capture layer) as
+  a `freminal-notify` dev-dependency and the fake daemon answering with an error that holds a
+  marker. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.5. Status: fixed
+  in this task as 245.C7.
+- **245.C5 — The dependency column disagreed (final review R5).** `MASTER_PLAN.md` gave
+  "Task 241 (B.59)" where the version plans give none; B.59 is the task's origin, not a
+  dependency. Fix: "None". Status: fixed in this task.
+- **245.C6 — The notification libraries' own records are capped (R245.4, from 245.C1).** What
+  they log, read in source on 2026-12-23:
+  - `notify-rust` 4.19.1 is built on macOS only, with no features. It logs at trace the whole
+    notification when its handle drops and the system's response. Its one warn record is
+    fixed text, and its `error!` calls are behind `preview-macos-un`, which is off.
+  - `mac-notification-sys` 0.6.16 logs at trace and debug only, including the response,
+    which can carry an action button's label.
+  - zbus prints messages through `Message`'s `Debug`, which shows the body's signature, not
+    its contents. So zbus keeps its existing silencer, unchanged.
+  - `tracing-log` 0.2 checks a forwarded record with its real `log` target
+    (`notify_rust::macos::…`) before dispatching it, so a metadata-target filter sees it.
+
+  Fix: `freminal/src/notification_log_cap.rs` holds `notification_library_cap()`. It is a
+  per-layer filter that drops `notify_rust` and `mac_notification_sys` records (and their
+  submodules') below warn. `freminal/src/main.rs` combines it with both layers' `EnvFilter`s
+  in every branch. The framework silencers stay as they were: noise controls that
+  `--show-all-debug` lifts. The cap is deliberately different, a trust-boundary rule that is
+  never lifted. It is a separate filter rather than an `EnvFilter` directive, because a
+  `RUST_LOG` directive with a more specific target (`notify_rust::macos=trace`) would
+  override an added `notify_rust=warn`.
+
+  Verification: unit tests of the predicate (both targets bare and with a submodule, every
+  level, and a prefix-only target), and two tests that send events through a scoped
+  subscriber into an in-memory writer. One uses `EnvFilter::new("trace")`, the other
+  `trace,notify_rust::macos=trace`. Both drop the marker, keep the warn record and keep an
+  unrelated trace record. The `log` forwarding path itself is not exercised, since neither
+  `log` nor `tracing-log` is a dependency of `freminal`; it was checked in the `tracing-log`
+  source. Status: fixed in this task.
+- **245.C7 — Log-capture tests for the backend call sites (PR #719 review, R245.5).**
+  `freminal-notify/src/linux/log_capture_tests.rs` captures the crate's log lines in memory,
+  with a `tracing-subscriber` `fmt` layer under a thread-scoped subscriber. It drives each call
+  site on the test thread. Capture is per thread, so a line logged on the dispatcher or a pump
+  thread would not be seen.
+
+  The fake daemon (`linux/test_rig.rs`) can now refuse a chosen member with an error whose
+  name (`org.example.Error.SECRETMARKER`) and description hold a marker. Each test asserts
+  exactly one line, holding the fixed message and the kind, and neither marker.
+
+  Sites driven:
+  - a plain `Notify` and the OSC 99 `Notify`;
+  - closing a replaced notification, and `CloseNotification`;
+  - both `GetCapabilities` arms (no daemon, and another error);
+  - `GetNameOwner`;
+  - the service failing to start, and failing to reconnect (`StartError` through
+    `run_dispatcher` and `reconnect`);
+  - the signal stream failing (`pump.rs`, fed bytes that are not D-Bus, so its error is
+    `IncorrectEndian`, which holds no text).
+
+  Not driven, see 245.C9: the three connection-close failures and `StartError::PumpThread`.
+  The macOS and Windows sites call the operating system's notification APIs and run in no
+  test. Windows CI compiles them, and runs the Windows-only `winrt` test. macOS CI compiles
+  them.
+
+  Mutation check: logging `e` instead of `LoggedError::dbus(&e)` in `show_plain` fails the
+  plain test. Dev-dependency: `tracing-subscriber` (workspace 0.3.24, already in the lock
+  file) in `freminal-notify`. Status: fixed in this task.
+- **245.C8 — A real `log::Record` through `tracing-log` (PR #719 review, R245.5).** Two
+  tests in `freminal/src/notification_log_cap.rs` forward real records through
+  `tracing_log::format_trace`, under the filter composition `main.rs` builds (a permissive
+  `EnvFilter`, `trace` and `trace,notify_rust::macos=trace`, combined with
+  `notification_library_cap()`).
+
+  `format_trace` checks `enabled` against the record's own target before dispatching it. So
+  the marker record (`notify_rust::macos::nsusernotifications`, trace) is dropped, while a
+  fixed warning (`notify_rust::macos`, warn) and an unrelated trace record are kept. This
+  fails if the check moves to `event_enabled` or keys on the bridged event's `log` target.
+  Removing the cap fails all four cap tests.
+
+  Dev-dependencies: `log` (workspace 0.4.35) and `tracing-log` (workspace 0.2.0), both
+  already in the lock file, in `freminal`. Status: fixed in this task.
+- **245.C9 — Three close failures and `StartError::PumpThread` are not driven by a test.**
+  - The connection-close failures: in `connect_and_subscribe` after a pump-spawn failure,
+    and the two in `serve`.
+  - `StartError::PumpThread`.
+
+  zbus's `Connection::close` (a unix `shutdown`) returned `Ok` in every attempt, and a
+  pump-thread spawn failure cannot be forced. Reaching these sites needs a test-only seam in
+  production code (an injectable close or spawn).
+
+  They log through the same `LoggedError::dbus` and `LoggedError::io` calls that the driven
+  sites and the unit tests cover. `StartError::for_log` has its own unit test.
+
+  The same holds for the macOS and Windows show-failure branches (`plain_worker.rs`,
+  `untracked.rs`), raised in the PR #719 review: macOS logs a fixed kind with no error data,
+  and Windows logs only `LoggedError::winrt`, whose format the `hresult` and `winrt` tests pin.
+
+  Status: closed with no change (orchestrator, 2026-12-24): a production seam only for log
+  coverage of identical calls costs more than it protects.
+
+- **245.C10 — macOS-only clippy failure in the OSC 99 show path.** Found by CI (`Check macos-latest
+  stable`) on PR #719: `show_on_platform` in `untracked.rs` matched `Ok`/`Err(_)` on the macOS
+  `show()` result, which `clippy::single_match_else` rejects. Local gates cannot catch it:
+  `check-macos` excludes `freminal-notify` and the default dev shell has no macOS target. Fix:
+  `if let Ok(handle) … else`. Verified by the macOS CI job. Status: fixed in this task.
 
 ---
 

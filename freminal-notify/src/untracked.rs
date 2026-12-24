@@ -565,9 +565,13 @@ fn macos_notification(
 /// send, so a delivery failure is not observable here.
 #[cfg(target_os = "macos")]
 fn show_on_platform(request: &DeliveryRequest, icon_path: Option<&Path>) {
-    match macos_notification(request, icon_path).show() {
-        Ok(handle) => drop(handle),
-        Err(e) => tracing::warn!("failed to show OSC 99 desktop notification: {e}"),
+    if let Ok(handle) = macos_notification(request, icon_path).show() {
+        drop(handle);
+    } else {
+        tracing::warn!(
+            "failed to show OSC 99 desktop notification: {}",
+            crate::error_log::NOTIFY_RUST
+        );
     }
 }
 
@@ -740,7 +744,10 @@ fn show_on_platform(request: &DeliveryRequest, icon_path: Option<&Path>) {
     }
 
     if let Err(e) = toast.show() {
-        tracing::warn!("failed to show OSC 99 desktop notification: {e}");
+        tracing::warn!(
+            "failed to show OSC 99 desktop notification: {}",
+            crate::error_log::LoggedError::winrt(&e)
+        );
     }
 }
 
