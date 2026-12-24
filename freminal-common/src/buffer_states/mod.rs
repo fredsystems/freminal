@@ -58,6 +58,7 @@ pub mod osc_notify_99;
 pub mod pointer_shape;
 pub mod program_status;
 pub mod progress;
+pub mod prompt_click;
 pub mod row_number;
 /// Sixel graphics types.
 pub mod sixel;

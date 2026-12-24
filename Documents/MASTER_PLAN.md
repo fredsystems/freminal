@@ -1039,7 +1039,7 @@ Update this section as tasks complete:
 | 214  | 2026-12-22 | 2026-12-23 | R214.1 ruled (`ColorScheme`); os_dark_mode bool replaced; merged via PR #711 (`fe5b377c`)                 |
 | 215  | 2026-12-22 | 2026-12-23 | R215.1-10; 215.1-215.6, C1-C15 (C1 B.61, C10 B.62); merged via PR #712 (`f9357e1d`)                       |
 | 219  | 2026-12-22 |            | 219.1-219.9, C1-C11, C13-C15 (C11 ruled by maintainer, C12 to 237); PR pending                            |
-| 211  | 2026-12-23 |            | Activated 2026-12-23; R211.1-R211.10; Q211.1-Q211.2 to the maintainer                                     |
+| 211  | 2026-12-23 |            | Activated 2026-12-23; R211.1-R211.12 (R211.11/R211.12 maintainer)                                         |
 
 ---
 

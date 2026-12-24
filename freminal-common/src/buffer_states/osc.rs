@@ -901,6 +901,7 @@ mod tests {
         let s = AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         })
         .to_string();
         assert!(s.contains("Ftcs"), "got: {s}");

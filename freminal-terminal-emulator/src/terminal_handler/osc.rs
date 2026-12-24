@@ -670,6 +670,7 @@ mod tests {
         handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
             key: foreign(),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&ftcs(FtcsMarker::OutputStart { key: foreign() }));
         handler.handle_osc(&ftcs(FtcsMarker::CommandFinished {
@@ -692,11 +693,13 @@ mod tests {
         handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("freminal-1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         let foreign = || MarkerKey::foreign(Some("other".to_owned()));
         handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
             key: foreign(),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&ftcs(FtcsMarker::OutputStart { key: foreign() }));
         handler.handle_osc(&ftcs(FtcsMarker::CommandFinished {
@@ -719,6 +722,7 @@ mod tests {
         handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("a"),
             kind: PromptKind::Initial,
+            click: None,
         }));
 
         handler.handle_osc(&finished("a"));
@@ -740,6 +744,7 @@ mod tests {
         handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("a"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&finished("a"));
         // The first answer is never read; the next `D` must overwrite it.

@@ -8385,11 +8385,25 @@ selects pager items) on such a click, and locates its prompt with a cursor posit
   did not type; kitty lets users remove it (`mouse_map`), and a missed click on a selection
   attempt is the obvious complaint.
 
+**Rulings (maintainer, 2026-12-23).** R211.1–R211.10 and B.71 for 211.C1 approved.
+
+- **R211.11 (Q211.1): option (a).** Only prompts whose `A`/`N` asks (`cl=` or `click_events=`)
+  get click-to-move. The difference from kitty (which acts on every marked prompt) is documented
+  in `docs/` and in `KITTY_PROTOCOL_REFERENCE.md`.
+- **R211.12 (Q211.2): option (a).** A new `[shell_integration] click_to_move_cursor` option,
+  default `true`, applied live, covering every emitter, with a Settings entry, wired in full per
+  `freminal-config-options` (including the `config_reference` `OPTION_REFERENCES` row with
+  `V0_13_4`).
+
 #### 211 — Subtasks
 
-Strictly sequential; each leaves `cargo xtask test` green. 211.3 depends on Q211.2.
+Strictly sequential; each leaves `cargo xtask test` green.
 
 ##### 211.1 — Click options: types and parser
+
+**Done (2026-12-23).** Review found nothing to send back. Callgrind Ir against `5395acb2`
+(scratch driver through `handle_incoming_data`): `osc_prompts` +0.17%, `osc_prompts_cl` +0.21%,
+`ascii` +0.04%.
 
 Scope: new `freminal-common/src/buffer_states/prompt_click.rs` (and its `mod` line in
 `buffer_states/mod.rs`); `freminal-common/src/buffer_states/ftcs.rs`; every constructor of
@@ -8431,12 +8445,14 @@ after a print to the last column.
 
 Verification: `cargo xtask test`; clippy; callgrind (211.7).
 
-##### 211.3 — The setting (only if Q211.2 is ruled (a))
+##### 211.3 — The setting (R211.12)
 
 Scope: per `freminal-config-options` (config struct, `ConfigPartial`/`apply_partial`,
-`config_example.toml`, Settings, Nix modules, site data, tests).
+`config_example.toml`, Settings, Nix modules, the `config_reference` `OPTION_REFERENCES` row with
+`V0_13_4`, site data, tests).
 
-What: `[shell_integration] click_to_move_cursor: bool`, default `true`, read live by the GUI.
+What: `[shell_integration] click_to_move_cursor: bool`, default `true`, read live by the GUI
+(211.5 checks it before sending anything).
 
 ##### 211.4 — The click logic (GUI module)
 
@@ -8463,7 +8479,7 @@ Scope: `freminal/src/gui/terminal/input.rs` (one call at the single-click releas
 
 What: at the in-rect primary release that collapsed a single click (no selection kept, anchor ==
 end, `click_count == 1`, no modifiers at press or release), check the event-side preconditions of
-R211.3 and R211.7, call `prompt_click_input`, and send `CursorKeys` through the key path's input
+R211.3 and R211.7 and that `click_to_move_cursor` is on, call `prompt_click_input`, and send `CursorKeys` through the key path's input
 gate as `InputEvent::Key` or `ClickReport` as `InputEvent::PointerInput`, recording either.
 
 Deliverable: `ShowHarness`-style tests: a click sends the bytes; a drag, a double click, a

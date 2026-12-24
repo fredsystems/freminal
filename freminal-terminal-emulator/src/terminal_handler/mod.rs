@@ -4626,6 +4626,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("sm1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
 
@@ -4657,6 +4658,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::NoCode,
@@ -4673,6 +4675,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptProperty(
             PromptKind::Initial,
