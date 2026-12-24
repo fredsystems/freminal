@@ -1826,6 +1826,23 @@ impl SettingsModal {
              prompt.  Bracketed paste and the cursor and keypad modes are left \
              alone.  On by default.  Applies to open panes immediately.",
         );
+        ui.add_space(8.0);
+
+        // Read at click time, so it does not depend on `set_term_program`.
+        ui.checkbox(
+            &mut self.draft.shell_integration.click_to_move_cursor,
+            "Click to move the cursor at a prompt",
+        )
+        .clickable();
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Clicking in a shell prompt's input line moves the shell's cursor \
+             there, for prompts whose shell asks for it through OSC 133 (the \
+             `cl=` option, or kitty's `click_events=` that fish 4.1+ sends).  \
+             Takes a plain left click with no modifier keys while mouse \
+             reporting is off.  On by default.  Applies immediately.",
+        );
 
         ui.add_space(16.0);
         ui.separator();

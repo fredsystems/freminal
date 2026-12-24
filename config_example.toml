@@ -454,6 +454,16 @@ limit = 10000
 # Default: true.
 # reset_input_modes_on_command_end = true
 
+# When true, clicking in a shell prompt's input line moves the shell's cursor
+# there.  This works for prompts whose shell asks for it through OSC 133: the
+# `cl=` option on the prompt marker (sent by freminal's bash and zsh
+# integration, and by other shells) or kitty's `click_events=` (sent by fish
+# 4.1 and later).  It takes a plain left click with no modifier keys, while the
+# running program has mouse reporting off.
+# Takes effect immediately, including in open panes.
+# Default: true.
+# click_to_move_cursor = true
+
 ## ##############################################################################
 # COMMAND BLOCKS (OSC 133 visualization)
 ## ##############################################################################

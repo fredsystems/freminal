@@ -8454,6 +8454,10 @@ Verification: `cargo xtask test`; clippy; callgrind (211.7).
 
 ##### 211.3 — The setting (R211.12)
 
+**Done (2026-12-23).** The fourth bool on `ShellIntegrationConfig` takes the same
+`struct_excessive_bools` allow as the four other config sections (TOML toggles are a correct
+bool). `nixos-module.nix` does not mirror `[shell_integration]`; no dispatch arm is needed.
+
 Scope: per `freminal-config-options` (config struct, `ConfigPartial`/`apply_partial`,
 `config_example.toml`, Settings, Nix modules, the `config_reference` `OPTION_REFERENCES` row with
 `V0_13_4`, site data, tests).
