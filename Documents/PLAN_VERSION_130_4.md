@@ -167,6 +167,7 @@ Why each lane is ordered as it is:
 | 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
+| 257 | Tab Group Line and Chip Count Legibility  | v0.13.4   | S     | In progress | 180                                |
 
 ---
 
@@ -16011,3 +16012,149 @@ Changes to protocols that already have a task are recorded on that task's stub, 
   truthfully issue none and answer `EPERM`.
 - The drag-and-drop `T=` (symlink target type, advertised as `T=1` in the `t=q` reply) and
   `o=` (action on drag finished) keys fold into Task 105.
+
+## Task 257 — Tab Group Line and Chip Count Legibility (v0.13.4; activated 2026-12-24)
+
+**Goal.** Two legibility fixes to Task 180's tab groups, from the maintainer's use of the merged
+build. Branch `task-257/group-line-chip-count`, cut from `main` at `c0db8bac` (Task 180 merged in
+PR #725).
+
+**The maintainer's report (2026-12-24).**
+
+1. On the **active** tab the group-colour underline is close to invisible. The line is 2 pt
+   (`GROUP_LINE_THICKNESS`, `freminal/src/gui/menu.rs`), drawn inside the tab frame by
+   `group_line_rect`, so on the active tab it sits on the accent fill. The default red group
+   colour on the active blue fill has almost no contrast.
+2. The tab **count on a collapsed group chip** is too small (11 pt, against the name's 13 pt).
+
+### 257 — Rulings
+
+- **R257.1 — maintainer, 2026-12-24 (option A).** The group line moves off the tab fill. It runs
+  along the bar's background **below** the tab frames, separated from every frame (the active
+  tab's accent fill included) by a gap of bar background of 1–2 pt, chosen and justified by the
+  task lead. Adjacent tabs of one group read as one continuous line under the whole group, as in
+  Chrome, across the gaps between them. The bell underline stays inside the frame, so the two
+  never touch. The task lead decides and records the behaviour for the dragged or floating tab,
+  the hovered tab, a collapsed chip and the overflow menu; whether the bar needs extra height,
+  and if so that it does not shift the terminal area unexpectedly; damage and repaint
+  (`freminal-damage-model`); and the hover-reach hit testing of R180.20. Anything a user would
+  notice that the ruling does not settle goes to the maintainer with a recommendation.
+- **R257.2 — maintainer, 2026-12-24 (inverted pill).** A collapsed chip's count is drawn at the
+  **group name's text size**, inside a small rounded pill **filled with the chip's text colour**,
+  with the digits in the **group colour**: the chip name's own, already contrast-checked pair,
+  swapped. A contrast test covers every theme and every group colour at 3:1 (as 180.C4 used) and
+  fails if the colours are not swapped. The layout is checked: the chip's width calculation and
+  `CHIP_MIN_WIDTH`, truncation of long names, and two- and three-digit counts.
+- **Contrast for R257.1.** A test holds the group line's colour against the **bar background** to
+  3:1 for every theme and group colour. Failing combinations are reported to the maintainer, not
+  met by weakening the threshold.
+
+### 257 — Task-lead decisions (R257.1's open points)
+
+Recorded here, and shown to the maintainer on the hands-on build.
+
+- **Gap: 2 pt** (`GROUP_LINE_GAP`), with the line still 2 pt thick. At 1 pt, egui's
+  anti-aliasing feather on the pill's rounded bottom edge and on the line's own edge leaves less
+  than one physical pixel of pure bar colour at a 1.25 scale factor, so the line would still seem
+  to touch the active fill, which is the reported fault. 2 pt leaves at least two clear physical
+  pixels at 1.0 and 2.5 at 1.25.
+- **Extra height: yes, a constant band.** The bar reserves `GROUP_LINE_GAP +
+  GROUP_LINE_THICKNESS` = 4 pt below the tab row under both profiles, **whether or not the window
+  has groups**: `Modern` 27 → 31 pt, `Retro` 37 → 41 pt. So creating the first group or removing
+  the last never moves the terminal area or reflows it. The terminal moves once, by 4 pt, on the
+  upgrade, and otherwise only where it already does (the bar shown or hidden, a profile change).
+  The alternative, a band only while the window has groups, saves 4 pt in a window without groups
+  but moves and reflows every pane whenever the first group is made or the last one goes.
+- **Shape of the line.** One segment per run of consecutive drawn members of a group: from the
+  left edge of the group's expanded chip (or of its first drawn tab, when the run starts inside
+  the group) to the right edge of its last drawn tab, across the gaps between them. Ends rounded
+  by half the thickness. Ungrouped tabs have none. On a bottom bar the band and the line are
+  still below the tabs (Task 180's decision).
+- **Collapsed chip: no line.** The chip is already filled with the group colour, and the line
+  marks which tabs belong to a group; a collapsed group shows none.
+- **Hovered tab: unchanged.** The line is outside every frame, so the hover fill never meets it.
+- **Dragged tab.** The floating tab carries its own segment in its group's colour, under it,
+  never joined to the neighbours'. The tabs that stay join as above at their animated places. A
+  dragged chip block carries one segment across the chip and its tabs.
+- **Overflow menu: unchanged.** Its group header rows already carry a swatch.
+- **Bell underline.** It stays inside the frame at the bottom edge. The `lift` that raised it
+  above the inner group line is no longer needed and goes.
+- **Hit testing (R180.20).** The band is part of the bar's panel, so it is inside the head rect
+  the hover reach grows from. A pointer in the band counts as over chrome, and the reach now ends
+  5 pt below the band. That only over-reports (an extra frame), which is the safe direction. The
+  line is not interactive.
+- **Damage.** No new trigger and no new sampled state. The line is a function of what
+  `TabBarSample` already samples (tab ids, the active tab, membership, group colours and collapse),
+  the drag and popup signals, and `ChromeLayoutSample`'s head rects (the bar's height). Any change
+  to the line is therefore already a chrome `Changed` frame, presented in full: the existing
+  tab-bar classification. The one-off height change is a head-rect change.
+
+### 257 — Decomposition
+
+Verification for every code subtask, each run as
+`cd /home/fred/GitHub/freminal-257 && nix develop . --command …`: `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo machete`. Each
+code subtask runs the callgrind gate on `tab_bar/*` and `damage_decision/stage_chrome_steady_frame`
+against the base build (`c0db8bac`) before the next one starts.
+
+| #     | Subtask                                                               | Status      |
+|-------|-----------------------------------------------------------------------|-------------|
+| 257.0 | Bench baseline at the base commit                                     | Done        |
+| 257.1 | Group line below the tab frames, continuous per group (R257.1)        | Planned     |
+| 257.2 | Collapsed chip count in an inverted pill (R257.2)                     | Planned     |
+| 257.3 | `docs/tabs.md`, `DESIGN_DECISIONS.md`, changelog fragment, site data  | Planned     |
+| 257.4 | Hands-on build, gates, spec and adversarial reviews                   | Planned     |
+
+- **257.0 — Baseline.** Done (2026-12-24). The `tab_bar_bench` and `render_loop_bench` binaries
+  built at `c0db8bac` are kept for the gates. Callgrind instructions per call (`--toggle-collect`
+  on `TabBarFixture::frame` and on `stage_chrome_frame`, `--profile-time 1`):
+
+  | ID                                          | Ir per call |
+  | ------------------------------------------- | ----------- |
+  | `tab_bar/few_tabs/4`                        | 280,430     |
+  | `tab_bar/overflow/40`                       | 545,248     |
+  | `tab_bar/groups/12`                         | 685,524     |
+  | `tab_bar/overflow_groups/40`                | 690,206     |
+  | `tab_bar/long_titles/8`                     | 481,143     |
+  | `tab_bar/mid_drag/8`                        | 481,277     |
+  | `damage_decision/stage_chrome_steady_frame` | 517         |
+
+- **257.1 — Group line below the frames (R257.1).**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/tab_geometry.rs`,
+    `freminal/src/gui/chrome_preview.rs`, `freminal/examples/chrome_gallery.rs`, and
+    `freminal/src/gui/app_impl/window_bench.rs` only if a bar-height constant there must follow.
+  - The line, the band and the bell underline as in the decisions above.
+  - Tests:
+    - the line is outside every tab and chip frame, at least the gap below each, and inside the
+      bar's panel; one continuous segment per group across its chip, tabs and the gaps between
+      them; separate segments for separate groups; none for ungrouped tabs or a collapsed chip;
+    - on the active tab the line never overlaps the accent fill, and hover changes no line;
+    - the bar is 31 pt (`Modern`) and 41 pt (`Retro`) tall, with and without groups;
+    - the bell underline is inside the frame and clear of the line;
+    - on a bottom bar the line is below the tabs;
+    - mid-drag, the floating tab carries its own segment, and a dragged chip block one;
+    - the line's colour against the bar background is at least 3:1 for every bundled theme and
+      group colour, under both profiles.
+  - `chrome_gallery` shows a group, its chip and two tabs, one of them active, with the line.
+- **257.2 — Collapsed chip count (R257.2).**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/tab_strip_entries.rs` (only if the
+    count's type or width calculation needs it), `freminal/src/gui/chrome_preview.rs`,
+    `freminal/examples/chrome_gallery.rs`.
+  - The count at the name's size in a rounded pill filled with `on_fill`, digits in `fill`; never
+    cut, the name cut first.
+  - Tests: drawn live for every bundled theme and group colour, the pill's fill is the chip's
+    text colour and the digits are the group colour, and both the digits on the pill and the pill
+    on the chip reach 3:1. Layout: counts of one, two and three digits, with a long name, an
+    unnamed group and an attention badge, keep the chip between `CHIP_MIN_WIDTH` and
+    `TAB_MIN_WIDTH`, the pill whole inside the chip and the digits inside the pill.
+  - `chrome_gallery` shows collapsed chips with one-, two- and three-digit counts.
+- **257.3 — Docs.** `docs/tabs.md` (the line's place, the count), the Task 180 entry in
+  `DESIGN_DECISIONS.md`, the unreleased `changelog.d/tab-groups.toml` fragment (the feature has
+  not shipped in a tag, so the fragment is corrected rather than a new one added, per
+  `freminal-changelog`), and `cargo xtask site-data`.
+- **257.4 — Close-out.** Hands-on build for the maintainer, the full gate list, a spec review
+  and an adversarial review, with every finding fixed or recorded as a 257.C entry.
+
+### 257 — Cleanup entries
+
+None yet.
