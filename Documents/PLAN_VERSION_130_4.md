@@ -12551,7 +12551,12 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
 - **246.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing, "Editing
   controls, scrolling and the screen", reconciled against the code), the `osc-66.toml` entry,
   and a changelog fragment (`kind = "fixed"`, `area = "scrollback"`). Verification:
-  `vt check`, `lint-markdown`, `changelog check`.
+  `vt check`, `lint-markdown`, `changelog check`. **Done** (2026-12-23): the reference now
+  separates line moves (erase whole, scrollback included) from cell edits and DECDWL/DECDHL
+  (screen rows only, an open decision, B.71); its full-screen scroll-up note, which said SU
+  discards its top rows, was stale since SU began saving on the primary screen and now names
+  the alternate screen. `osc-66.toml` says the same in brief; fragment
+  `text-sizing-torn-block-scrollback.toml`. `site-data` still generates.
 - **246.4 — Gates and benchmarks.** The full gate list, and callgrind (`Ir`) against
   `41c7f321` on `flood_pipeline/*` and the scroll and multicell benches; above +2% needs an
   explanation, above 5% is a stop, and any growth of `Cell` or `Row` is a stop.
