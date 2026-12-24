@@ -4,7 +4,8 @@ syntax = "ESC SP M"
 status = "stub"
 summary = "Recognised and ignored; freminal does not change its parsing to ANSI conformance level 2."
 internal_notes = '''
-`standard.rs:186` dispatches to `TerminalOutput::AnsiConformanceLevelTwo`;
+The `'M'` arm of the `ESC SP` match in `ansi_components/standard.rs` dispatches to
+`TerminalOutput::AnsiConformanceLevelTwo`;
 the `AnsiConformanceLevelTwo` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) logs "AnsiConformanceLevelTwo intentionally
 ignored" at debug level. No GAPS row exists for this; importance follows
 R183.8's default.

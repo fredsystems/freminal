@@ -80,7 +80,9 @@ same rule applies to [DCS and APC strings](dcs-apc-limits.md).
 Other than BEL and ESC, a C0 control byte or DEL found inside an OSC string
 is dropped and does not end the string, so a stray linefeed before the
 terminator still lets the string finish normally. CAN (`0x18`) and SUB
-(`0x1A`) cancel the OSC with no output at all, the same way they cancel any
-other in-progress sequence; see [C0 controls inside escape
-sequences](c0-in-sequences.md). No kitty protocol sends raw C0 bytes inside
+(`0x1A`) cancel the OSC without dispatching it, the same way they cancel any
+other in-progress sequence, and draw nothing; see [C0 controls inside escape
+sequences](c0-in-sequences.md). The one thing a cancelled OSC can still produce is a
+report for a file-transfer (OSC 5113) or kitty clipboard (OSC 5522) packet that was cut short, so
+the program is not left waiting. No kitty protocol sends raw C0 bytes inside
 an OSC string, so a compliant client is unaffected either way.

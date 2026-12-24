@@ -14110,7 +14110,11 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   `esc-ansi-conformance-1/2/3`, `sgr-0`, `sgr-8` and `sgr-28`; CAN/SUB wording in
   `c0-in-sequences.md`, the reply-terminator and CAN/SUB parts of `osc-parsing.md` (outside its
   "Size limits" section, which 255 edited) and `esc-vt52-other` (verified); `esc-s8c1t` no
-  longer lists SOS and PM as ignored; `esc-vt52-identify` re-checked after 254.5.
+  longer lists SOS and PM as ignored; `esc-vt52-identify` re-checked after 254.5. **Done**: anchors
+  verified in ctlseqs; `osc-22` states its reply items, `MAX_OSC22_NAMES` (64) and the terminator;
+  only `esc-ansi-conformance-1/2/3` and `esc-s8c1t` still had line numbers; `esc-s8c1t` never
+  listed SOS and PM as ignored, and now says they start a discarded string; `c0-in-sequences.md`
+  covers every string state and VT52; the VT52 entries are on Task 255's branch (254.C4–C6).
 - **254.11 — Fuzz-coverage decision and benchmarks.** Record which targets reach 254.1, 254.2 and
   254.8, the run, and the callgrind Ir deltas against `1fd15d4b`.
 
@@ -14149,6 +14153,26 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   `icon_label_hostile` and `clipboard_denied_empty_payload`, `terminal_state` on
   `color_queries_and_palette`) and the revert passes. A BEL query answered with ST is caught by
   `gui_reply` and the integration tests, not by `terminal_state`.
+- **254.C4 — Task 255's VT52 cursor entries contradict 254.13.** Surface: 254.14, reading
+  `task-255/vt-reference-audit`. Task 255 adds `esc-vt52-cursor-up` and `esc-vt52-cursor-down`,
+  which say the cursor ignores the scrolling region; after 254.13 (`1261e0d4`) VT52 `ESC A` and
+  `ESC B` stop at the margins like CUU and CUD, as xterm's VT52 table routes them to `CASE_CUU` and
+  `CASE_CUD`. The files do not exist on this branch, so editing them here would be an add/add
+  conflict. Impact: two wrong reference entries once both branches are on `main`. Fix: their
+  descriptions and internal notes state the margin rule (`Buffer::vertical_target`). Verification:
+  `cargo xtask vt check` on the merged tree. Scheduled: orchestrator, at the merge of whichever of
+  Tasks 254 and 255 lands second (one commit on that branch after it takes the other).
+- **254.C5 — Stale task and line references in entries Task 255 also edits.** Surface: 254.14.
+  `c0-other` keeps "183.5 recon" and "Task 134.9" (255 replaced only its line numbers),
+  `dec-mode-2` keeps `VTPrsTbl.c:9262-9263` and task numbers; `c1-decid`'s "cleanup 183.C1"
+  history is removed here (255 does not touch it). Editing the first two here would conflict with
+  255's edits. Fix: symbol names and no task numbers in both. Verification: `vt check`. Scheduled:
+  with 254.C4, at the second merge.
+- **254.C6 — Two named entries did not exist on this branch.** Surface: 254.14. `esc-vt52-other`
+  and `esc-vt52-identify` are added by Task 255. Checked against its branch: `esc-vt52-other`'s
+  claim that CAN and SUB cancel a VT52 escape matches `vt52_control`, and `esc-vt52-identify`'s
+  `ESC / Z` matches `handle_request_device_attributes` after 254.5. No change needed; recorded so
+  the item is closed. Status: closed, no fix.
 
 ---
 

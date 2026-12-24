@@ -17,8 +17,9 @@ internal_notes = '''
 format; `freminal-terminal-emulator/src/terminal_handler/notify_99.rs`
 holds identity/chunk-reassembly state and builds the `p=?` capability
 reply. Routed through the same per-platform notification backends as
-OSC 9 / OSC 777. Tasks 99 and 138 closed every conformance deviation
-(see `ESCAPE_SEQUENCE_COVERAGE.md`, the OSC 99 row).
+OSC 9 / OSC 777. The handler module (`notify_99`) holds the identity map, chunk
+reassembly and activation and close reports; the wire parser is in
+`osc_notify_99`.
 '''
 
 [[reference]]

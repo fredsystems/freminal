@@ -18,4 +18,4 @@ The reply ends with the terminator the query ended with, BEL for BEL and ST for 
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-1-9.101E"
