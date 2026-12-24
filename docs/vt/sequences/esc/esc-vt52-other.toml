@@ -1,0 +1,33 @@
+family = "esc"
+name = "VT52: Other Escape Sequences"
+syntax = "ESC followed by any other byte (VT52 mode)"
+status = "stub"
+summary = "Any other byte after ESC in VT52 mode is consumed and ignored. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Bytes after ESC that VT52 has no
+command for do nothing. That includes the VT52 printer controls (`ESC ^`, `ESC _`, `ESC W`,
+`ESC X`, `ESC ]`, `ESC V`), which freminal does not implement, and the ANSI-only shifts
+such as `ESC N` and `ESC n`.
+
+The characters from space to `/` (`ESC SP`, `ESC (`, `ESC )`, `ESC #` and so on) also swallow the
+byte that follows them, so `ESC ( 0` and similar sequences vanish whole. A C0 control inside
+the sequence still acts: `ESC` starts a new escape, and `CAN` and `SUB` cancel it.
+'''
+internal_notes = '''
+The final arm of `handle_vt52_escape` (`ansi.rs`) logs at debug and returns to ground; 0x20-0x2F goes to
+`Vt52Ignore` (`handle_vt52_ignore`), which follows xterm's `vt52_ignore_table`. C0 and DEL go through
+`vt52_control`; non-ASCII characters through `vt52_non_ascii_byte` (a character above U+00FF ends the
+sequence, U+0080-U+00FF are swallowed and the state stays).
+'''
+
+[gap]
+importance = "not-planned"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-VT52-Mode"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

@@ -9,6 +9,8 @@ description = """
 Resetting this mode (`CSI ? 2 l`) enters VT52 mode; `ESC <` returns to ANSI mode. Setting it
 with `CSI ? 2 h` while already in ANSI mode is a no-op, since the sequence only parses in that
 mode.
+
+Each VT52 command has its own entry, named "VT52: ..." in the escape sequences.
 """
 internal_notes = """
 Full VT52/ANSI state machine toggle; VT52 ESC sequences, `ESC <` returns to ANSI (Task 20).

@@ -1,0 +1,25 @@
+family = "esc"
+name = "VT52: Cursor Left"
+syntax = "ESC D (VT52 mode)"
+status = "done"
+summary = "Moves the cursor left one column. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Behaves like backspace and `CSI D`. With
+autowrap on and `CSI ? 45 h` or `CSI ? 1045 h` set, it wraps back onto the row above at the left
+edge; otherwise it stops at the left edge, or at the left margin when left and right margins are set
+and the cursor is inside them.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `CursorBackward(1)` (`ansi.rs`), the same output as CUB and BS, handled
+by `Buffer::cursor_back` (`lines.rs`), which reverse-wraps only when DECAWM is on and `?45` or
+`?1045` is set. xterm maps ESC D to the same `CursorBack(1)`.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-D.512"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

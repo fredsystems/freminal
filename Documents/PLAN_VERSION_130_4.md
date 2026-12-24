@@ -14053,6 +14053,12 @@ cannot be checked is left out and listed in the subtask's note.
   entries (OSC 4, 10–12, 17, 19, 52), handed to Task 254. The unused sources are settled after
   255.7, whose new entries may cite them.
 - **255.6 — VT52 escape sequences.** One `esc` entry per VT52-mode escape the parser handles.
+  **Done** (2026-12-24): fifteen `esc-vt52-*` entries (`done`) and `esc-vt52-other`
+  (`stub`, `not-planned`), each citing its per-sequence ctlseqs anchor and VT220 section 4.20
+  (`chapter4.html#S4.20`), so the `vt220` source is now cited. Cursor, reverse-index and
+  cursor-address text was checked against `move_cursor_relative`, `cursor_forward_target`,
+  `cursor_back`, `handle_ri` and `handle_cursor_pos`. `esc-vt52-other` says CAN and SUB cancel
+  inside a VT52 escape; Task 254 owns CAN/SUB and checks that sentence if it changes them.
 - **255.7 — Other missing entries.** Unknown OSC numbers, unassigned 8-bit C1 bytes, OSC 1337
   sub-commands other than file transfer, SR, DECSED and DECSEL, DECCRA, DECERA, DECFRA and
   DECSERA, and `?1015` as `not-planned`, each with the status the code supports.

@@ -1,0 +1,22 @@
+family = "esc"
+name = "VT52: Cursor Down"
+syntax = "ESC B (VT52 mode)"
+status = "done"
+summary = "Moves the cursor down one row. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. The cursor stops at the bottom row of the
+screen. It ignores the scrolling region and never scrolls.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `SetCursorPosRel { y: 1 }` (`ansi.rs`); `Buffer::move_cursor_relative`
+clamps the screen row to 0..height-1, ignoring DECSTBM.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-B.510"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"
