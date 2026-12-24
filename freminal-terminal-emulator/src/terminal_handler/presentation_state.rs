@@ -51,8 +51,9 @@ impl TerminalHandler {
     /// The row and column are the cursor's absolute screen position, 1-based.
     /// They ignore DECOM and DECLRMM, unlike CPR: the report describes the
     /// state DECSC saves, which is the absolute position (xterm sends the
-    /// screen row and column). A cursor holding a pending wrap is on the last
-    /// column written, which is the column reported.
+    /// screen row and column). A cursor holding a pending wrap is on the
+    /// column last written, which is the column reported (under DECLRMM, the
+    /// right margin).
     fn report_cursor_information(&self) {
         let position = self.buffer.cursor_screen_pos();
         let format = self.current_format();
@@ -90,9 +91,17 @@ impl TerminalHandler {
     /// The list is never truncated: a truncated list restored through DECRSPS
     /// would silently lose stops. It is bounded by the width, and the reply
     /// goes through the same bounded reply queue as every other reply.
+    ///
+    /// The exact length is worked out before the body is built, so a report
+    /// the reply byte budget would drop anyway (and counts as dropped) costs
+    /// no allocation.
     fn report_tab_stops(&self) {
-        let body = tab_stop_report_body(self.buffer.tab_stops(), self.buffer.terminal_width());
-        self.write_dcs_response(&body);
+        let (stops, width) = (self.buffer.tab_stops(), self.buffer.terminal_width());
+        let framing = self.dcs_response().len() + self.st_response().len();
+        if self.drop_reply_if_over_budget(framing + tab_stop_report_len(stops, width)) {
+            return;
+        }
+        self.write_dcs_response(&tab_stop_report_body(stops, width));
     }
 }
 
@@ -200,6 +209,33 @@ fn designator_finals(charset: CharsetState) -> [u8; 4] {
         CharsetSlot::G3,
     ]
     .map(|slot| charset.set(slot).designator_final())
+}
+
+/// The length in bytes of [`tab_stop_report_body`], worked out without
+/// building it.
+fn tab_stop_report_len(stops: &[bool], width: usize) -> usize {
+    let mut len = "2$u".len();
+    let mut count = 0usize;
+    for (column, _) in stops
+        .iter()
+        .take(width)
+        .enumerate()
+        .filter(|&(_, &is_stop)| is_stop)
+    {
+        len += decimal_digits(column + 1);
+        count += 1;
+    }
+    len + count.saturating_sub(1)
+}
+
+/// The number of decimal digits of `value`.
+const fn decimal_digits(mut value: usize) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
 }
 
 /// The DECTABSR body: `2$u`, then the 1-based column of every set stop within
@@ -414,5 +450,26 @@ mod tests {
         stops[4] = true;
         stops[25] = true;
         assert_eq!(tab_stop_report_body(&stops, 10), "2$u5");
+    }
+
+    #[test]
+    fn tab_stop_length_is_the_length_of_the_body() {
+        let all = vec![true; 12_000];
+        let sparse: Vec<bool> = (0..300).map(|c| c % 7 == 0).collect();
+        let cases: [(&[bool], usize); 6] = [
+            (&[], 0),
+            (&[false; 10], 10),
+            (&sparse, 300),
+            (&sparse, 40),
+            (&all, 12_000),
+            (&all, 9),
+        ];
+        for (stops, width) in cases {
+            assert_eq!(
+                tab_stop_report_len(stops, width),
+                tab_stop_report_body(stops, width).len(),
+                "width {width}"
+            );
+        }
     }
 }

@@ -18,11 +18,13 @@
 use freminal_common::{
     buffer_states::{
         charset::{CharacterSet, CharsetSlot},
-        fonts::UnderlineStyle,
+        fonts::{BlinkState, UnderlineStyle},
         modes::decom::Decom,
     },
     sgr::SelectGraphicRendition,
 };
+
+use freminal_buffer::buffer::WrapState;
 
 use super::TerminalHandler;
 
@@ -101,22 +103,25 @@ const fn slot_from_digit(digit: u8) -> Option<CharsetSlot> {
     }
 }
 
-/// The 0-based columns a DECTABSR restore sets, in order.
+/// Call `apply` with each 0-based column a DECTABSR restore sets, in order.
 ///
 /// Digits accumulate (saturating) and `/` ends a number. Any other byte stops
 /// the scan, and the number read so far is still applied, as xterm applies the
 /// pending number after its loop whichever way it ended. A column is used only
 /// when it is within 1 to `width`; empty numbers set nothing.
 ///
+/// Nothing is collected: the data can be as long as a string a program sends
+/// (and a flood of `1/1/1/...` names the same column over and over), so the
+/// scan holds one number and calls `apply` as it goes.
+///
 /// xterm refuses column 1 and every column past 1024 because of its own table
 /// bounds. freminal accepts every column of the width, so that its own report
 /// (which lists column 1 after an HTS there) restores to the same stops.
-fn tab_columns(data: &[u8], width: usize) -> Vec<usize> {
-    let mut columns = Vec::new();
+fn for_each_tab_column(data: &[u8], width: usize, mut apply: impl FnMut(usize)) {
     let mut number: usize = 0;
-    let push = |number: usize, columns: &mut Vec<usize>| {
+    let mut finish = |number: usize| {
         if (1..=width).contains(&number) {
-            columns.push(number - 1);
+            apply(number - 1);
         }
     };
     for &byte in data {
@@ -127,14 +132,13 @@ fn tab_columns(data: &[u8], width: usize) -> Vec<usize> {
                     .saturating_add(usize::from(byte - b'0'));
             }
             b'/' => {
-                push(number, &mut columns);
+                finish(number);
                 number = 0;
             }
             _ => break,
         }
     }
-    push(number, &mut columns);
-    columns
+    finish(number);
 }
 
 impl TerminalHandler {
@@ -167,6 +171,10 @@ impl TerminalHandler {
             return;
         }
 
+        // The invisible bit (0x10) is accepted in place of the base bit (0x40)
+        // as xterm accepts it at its VT520 level, and freminal reports a
+        // VT500-level DA1. DEC STD 070 has that bit always reset. A byte with
+        // neither bit is rejected.
         let Some(rendition) = fields.single().filter(|b| b & 0x50 != 0) else {
             tracing::debug!("DECRSPS stopped at the rendition");
             return;
@@ -209,27 +217,36 @@ impl TerminalHandler {
         tracing::debug!("DECRSPS tab stop restore ({} bytes)", data.len());
         let width = self.buffer.terminal_width();
         self.buffer.clear_all_tab_stops();
-        for column in tab_columns(data, width) {
+        for_each_tab_column(data, width, |column| {
             self.buffer.set_tab_stop_at_column(column);
-        }
+        });
     }
 
     /// Apply a valid `Srend` byte to the pen the way the matching SGR codes
     /// do, leaving every other attribute alone.
     ///
-    /// Blink, underline and bold are set or cleared by their bit; a restored
-    /// underline is a single one. Concealment is only ever added: xterm ORs
-    /// the invisible bit in and never clears it.
+    /// Blink, underline and bold are set or cleared by their bit. A set blink
+    /// bit keeps the rate of a pen that already blinks and otherwise blinks
+    /// slowly; a clear bit stops any blink. A restored underline is a single
+    /// one, and a clear bit removes every underline style. Concealment is only
+    /// ever added: xterm ORs the invisible bit in and never clears it.
     fn restore_rendition(&mut self, byte: u8) {
         let reverse = if byte & 0b1000 != 0 {
             SelectGraphicRendition::ReverseVideo
         } else {
             SelectGraphicRendition::ResetReverseVideo
         };
-        let blink = if byte & 0b0100 != 0 {
-            SelectGraphicRendition::SlowBlink
-        } else {
-            SelectGraphicRendition::NotBlinking
+        // A set blink bit keeps the rate the pen already blinks at: the
+        // report cannot tell slow from fast, so a restore must not slow a fast
+        // blink down.
+        let blinking = matches!(
+            self.current_format.attributes.blink(),
+            BlinkState::Slow | BlinkState::Fast
+        );
+        let blink = match (byte & 0b0100 != 0, blinking) {
+            (false, _) => Some(SelectGraphicRendition::NotBlinking),
+            (true, false) => Some(SelectGraphicRendition::SlowBlink),
+            (true, true) => None,
         };
         let underline = SelectGraphicRendition::UnderlineWithStyle(if byte & 0b0010 != 0 {
             UnderlineStyle::Single
@@ -241,7 +258,10 @@ impl TerminalHandler {
         } else {
             SelectGraphicRendition::ResetBold
         };
-        for sgr in [reverse, blink, underline, bold] {
+        for sgr in [Some(reverse), blink, Some(underline), Some(bold)]
+            .into_iter()
+            .flatten()
+        {
             self.handle_sgr(&sgr);
         }
         if byte & 0x10 != 0 {
@@ -252,12 +272,13 @@ impl TerminalHandler {
     /// Apply a valid `Sflag` byte: the pending single shift, origin mode (set
     /// without homing the cursor) and the pending wrap.
     ///
-    /// A pending wrap is applied only when the cursor is on the column where a
-    /// print leaves one. xterm accepts it on any column, but the buffer only
-    /// ever holds a pending wrap there, and a crafted restore must not build a
-    /// state its invariants exclude. It is applied last, after the position and
-    /// origin mode, because placing the cursor settles it.
-    fn restore_flags(&mut self, byte: u8) {
+    /// A pending wrap is restored on whatever column the cursor is on, as
+    /// xterm's restore sets its wrap flag from the byte. The buffer already
+    /// holds a pending wrap off the line end (after DECLRMM is turned off, the
+    /// wrap left at the old right margin stays), so the state is not new. It is
+    /// applied last, after the position and origin mode, because placing the
+    /// cursor settles it.
+    const fn restore_flags(&mut self, byte: u8) {
         if byte & 0b0100 != 0 {
             self.charset.set_single_shift(CharsetSlot::G3);
         } else if byte & 0b0010 != 0 {
@@ -272,7 +293,7 @@ impl TerminalHandler {
         };
         self.buffer.set_decom_without_homing(origin);
         if byte & 0b1000 != 0 {
-            self.buffer.set_pending_wrap_at_wrap_column();
+            self.buffer.set_wrap_state(WrapState::Pending);
         }
     }
 
@@ -370,6 +391,31 @@ mod tests {
         assert_eq!(slot_from_digit(b'3'), Some(CharsetSlot::G3));
         assert_eq!(slot_from_digit(b'4'), None);
         assert_eq!(slot_from_digit(b'A'), None);
+    }
+
+    /// The columns [`for_each_tab_column`] applies, collected for the tests.
+    fn tab_columns(data: &[u8], width: usize) -> Vec<usize> {
+        let mut columns = Vec::new();
+        for_each_tab_column(data, width, |column| columns.push(column));
+        columns
+    }
+
+    #[test]
+    fn a_long_repeated_list_is_applied_entry_by_entry_without_collecting() {
+        let mut data = Vec::new();
+        for _ in 0..100_000 {
+            data.extend_from_slice(b"1/");
+        }
+        data.extend_from_slice(b"80");
+        let mut applied = 0usize;
+        let mut seen = [false; 80];
+        for_each_tab_column(&data, 80, |column| {
+            applied += 1;
+            seen[column] = true;
+        });
+        assert_eq!(applied, 100_001);
+        assert!(seen[0] && seen[79]);
+        assert_eq!(seen.iter().filter(|&&s| s).count(), 2);
     }
 
     #[test]

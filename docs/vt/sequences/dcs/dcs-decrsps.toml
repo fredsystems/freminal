@@ -15,13 +15,18 @@ first invalid field. Fields applied before it stay applied. The row and column m
 screen and the page must be 1.
 
 - The rendition sets or clears reverse video, blink, underline and bold. A restored underline is
-  a single underline and a restored blink is slow blink. The invisible bit can turn concealment
-  on, but a restore never turns it off.
+  a single underline, and a clear underline bit removes every underline style. A set blink bit
+  keeps the current blink rate, or blinks slowly if text was not blinking. The invisible bit can
+  turn concealment on, but a restore never turns it off.
 - The selective-erase attribute is read and ignored.
-- The flags set the pending SS2 or SS3, and origin mode without moving the cursor. A pending wrap
-  is restored only when the cursor is in the last column of the line, the only place a pending
-  wrap exists.
-- A designator for a set freminal does not have becomes ASCII.
+- The flags set the pending SS2 or SS3, and origin mode without moving the cursor. The pending
+  wrap flag is restored as xterm does, on whatever column the cursor is on.
+- A designator for a set freminal does not have becomes ASCII. This is what xterm's restore does.
+  It differs from freminal's own designating escape sequence, which leaves the slot unchanged for
+  a set it does not know.
+
+Placing the cursor settles a pending wrap, so a restore that stops at any field after the row has
+already settled one; xterm leaves its wrap flag alone until the flags field.
 
 A tab stop restore clears every tab stop, then sets each column listed. It accepts every column
 from 1 to the width of the screen, so a report from DECRQPSR restores to the same stops. xterm
@@ -32,7 +37,7 @@ Dispatched from `handle_device_control_string` in `terminal_handler/dcs.rs`: the
 prefixes are matched before the sixel test. Implemented in `terminal_handler/presentation_restore.rs`
 (`restore_cursor_information`, `restore_tab_stops`); the field readers follow xterm's
 `restore_DECCIR` and `restore_DECTABSR` (`misc.c`). Buffer setters used:
-`set_cursor_screen_pos_absolute`, `set_pending_wrap_at_wrap_column`, `set_tab_stop_at_column`,
+`set_cursor_screen_pos_absolute`, `set_wrap_state`, `set_tab_stop_at_column`,
 `CharsetState::clear_single_shift`.
 """
 

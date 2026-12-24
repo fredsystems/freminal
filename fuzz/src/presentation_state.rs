@@ -3,18 +3,25 @@
 //! (DECTABSR) the emulator writes back.
 //!
 //! A DECCIR is `DCS 1 $ u Pr ; Pc ; 1 ; R ; @ ; F ; g ; h ; @ ; D D D D ST`:
-//! row, column, page, rendition, attributes, flags, the two locked-shift sets,
-//! the character-set size, and one designator final per graphic set. A
+//! row, column, page, rendition, attributes, flags, the slots invoked into GL
+//! and GR, the character-set size, and one designator final per graphic set. A
 //! DECTABSR is `DCS 2 $ u c / c / ... ST`: the tab columns, ascending. Neither
-//! restore (DECRSPS) nor a state-table request (DECRQTSR) ever produces a
-//! reply, so no oracle is needed for them beyond the framing check every reply
-//! already passes.
+//! restore (DECRSPS) nor a terminal state report request (DECRQTSR) ever
+//! produces a reply, so no oracle is needed for them beyond the framing check
+//! every reply already passes.
+//!
+//! [`check_round_trip`] is the oracle for the restore itself: a report fed
+//! back as a DECRSPS must leave the state it reported, so asking again gives
+//! the same report.
 //!
 //! Both checks read the reply only, never emulator state, so they cannot agree
 //! with the emulator by construction. The row and column are checked to be
 //! positive decimal numbers without a leading zero but not against the grid:
 //! DECCOLM can change the width inside a chunk, so the size the harness knows
-//! after the chunk is not always the size the report was built at.
+//! after the chunk is not always the size the report was built at. They are
+//! checked against the widest row the buffer can hold instead.
+
+use freminal_buffer::compact_row::MAX_COMPACT_ROW_WIDTH;
 
 use crate::reply_body;
 
@@ -67,9 +74,17 @@ pub fn is_tab_stop_report(reply: &[u8]) -> bool {
     dcs_body(reply, b"2$u").is_some()
 }
 
-/// A positive decimal number written without a leading zero.
+/// A positive decimal number written without a leading zero, and no larger
+/// than the widest row the buffer holds.
 fn positive_decimal(field: &[u8]) -> bool {
-    matches!(field.first(), Some(b'1'..=b'9')) && field.iter().all(u8::is_ascii_digit)
+    matches!(field.first(), Some(b'1'..=b'9'))
+        && field.iter().all(u8::is_ascii_digit)
+        && decimal_value(field).is_some_and(|value| value <= MAX_COMPACT_ROW_WIDTH)
+}
+
+/// The value of a run of decimal digits, `None` on overflow.
+fn decimal_value(field: &[u8]) -> Option<usize> {
+    std::str::from_utf8(field).ok()?.parse().ok()
 }
 
 /// One byte from `range`.
@@ -145,16 +160,110 @@ pub fn check_tab_stop_report(reply: &[u8]) -> Result<(), PresentationViolation> 
         if !positive_decimal(field) {
             return Err(PresentationViolation::TabColumn);
         }
-        let column: usize = std::str::from_utf8(field)
-            .ok()
-            .and_then(|text| text.parse().ok())
-            .ok_or(PresentationViolation::TabColumn)?;
+        let column = decimal_value(field).ok_or(PresentationViolation::TabColumn)?;
         if column <= previous {
             return Err(PresentationViolation::TabOrder);
         }
         previous = column;
     }
     Ok(())
+}
+
+/// Which report a round trip covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    /// DECCIR, `DCS 1 $ u`; restored by `DCS 1 $ t`.
+    CursorInformation,
+    /// DECTABSR, `DCS 2 $ u`; restored by `DCS 2 $ t`.
+    TabStops,
+}
+
+impl ReportKind {
+    /// The selective parameter, as the digit of both the report and the
+    /// restore.
+    const fn digit(self) -> char {
+        match self {
+            Self::CursorInformation => '1',
+            Self::TabStops => '2',
+        }
+    }
+
+    /// The request that asks for this report (DECRQPSR).
+    #[must_use]
+    pub const fn request(self) -> &'static [u8] {
+        match self {
+            Self::CursorInformation => b"\x1b[1$w",
+            Self::TabStops => b"\x1b[2$w",
+        }
+    }
+
+    /// Whether `reply` is a report of this kind.
+    #[must_use]
+    pub fn is_report(self, reply: &[u8]) -> bool {
+        match self {
+            Self::CursorInformation => is_cursor_information_report(reply),
+            Self::TabStops => is_tab_stop_report(reply),
+        }
+    }
+
+    /// The data of a report of this kind: everything after `1$u` or `2$u`.
+    fn data(self, reply: &[u8]) -> Option<&[u8]> {
+        let kind: &[u8] = match self {
+            Self::CursorInformation => b"1$u",
+            Self::TabStops => b"2$u",
+        };
+        dcs_body(reply, kind)
+    }
+
+    /// The 7-bit DECRSPS that restores the report `reply`, or `None` when
+    /// `reply` is not a report of this kind.
+    #[must_use]
+    pub fn restore_request(self, reply: &[u8]) -> Option<Vec<u8>> {
+        let data = self.data(reply)?;
+        let mut request = format!("\x1bP{}$t", self.digit()).into_bytes();
+        request.extend_from_slice(data);
+        request.extend_from_slice(b"\x1b\\");
+        Some(request)
+    }
+}
+
+/// The report taken after a restore differs from the one it restored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoundTripViolation {
+    /// One of the two replies is not a report of the kind.
+    NotAReport,
+    /// The data of the two reports differ.
+    Differ {
+        /// The data of the report that was restored.
+        before: Vec<u8>,
+        /// The data of the report taken afterwards.
+        after: Vec<u8>,
+    },
+}
+
+/// Check that restoring `before` left the state it reported: the report taken
+/// afterwards (`after`) carries the same data.
+///
+/// # Errors
+///
+/// [`RoundTripViolation::NotAReport`] when either reply is not a report of
+/// `kind`, [`RoundTripViolation::Differ`] when their data differ.
+pub fn check_round_trip(
+    kind: ReportKind,
+    before: &[u8],
+    after: &[u8],
+) -> Result<(), RoundTripViolation> {
+    let (Some(first), Some(second)) = (kind.data(before), kind.data(after)) else {
+        return Err(RoundTripViolation::NotAReport);
+    };
+    if first == second {
+        Ok(())
+    } else {
+        Err(RoundTripViolation::Differ {
+            before: first.to_vec(),
+            after: second.to_vec(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -261,5 +370,88 @@ mod tests {
             assert!(!is_cursor_information_report(reply), "{reply:?}");
             assert!(!is_tab_stop_report(reply), "{reply:?}");
         }
+    }
+
+    #[test]
+    fn positions_and_columns_above_the_widest_row_are_rejected() {
+        let widest = MAX_COMPACT_ROW_WIDTH;
+        assert_eq!(
+            check_cursor_information_report(&cir(&format!("{widest};{widest};1;@;@;@;0;2;@;BBBB"))),
+            Ok(())
+        );
+        for body in [
+            format!("{};1;1;@;@;@;0;2;@;BBBB", widest + 1),
+            format!("1;{};1;@;@;@;0;2;@;BBBB", widest + 1),
+            format!("1;{};1;@;@;@;0;2;@;BBBB", "9".repeat(40)),
+        ] {
+            assert_eq!(
+                check_cursor_information_report(&cir(&body)),
+                Err(PresentationViolation::Position),
+                "{body}"
+            );
+        }
+        assert_eq!(check_tab_stop_report(&tabs(&widest.to_string())), Ok(()));
+        for body in [(widest + 1).to_string(), "9".repeat(40)] {
+            assert_eq!(
+                check_tab_stop_report(&tabs(&body)),
+                Err(PresentationViolation::TabColumn),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restore_request_carries_the_report_data_in_the_7bit_form() {
+        let report = cir("3;4;1;@;@;@;0;2;@;BBBB");
+        assert_eq!(
+            ReportKind::CursorInformation.restore_request(&report),
+            Some(b"\x1bP1$t3;4;1;@;@;@;0;2;@;BBBB\x1b\\".to_vec())
+        );
+        assert_eq!(
+            ReportKind::TabStops.restore_request(b"\x902$u9/17\x9c"),
+            Some(b"\x1bP2$t9/17\x1b\\".to_vec())
+        );
+        assert_eq!(ReportKind::TabStops.restore_request(&report), None);
+        assert_eq!(
+            ReportKind::TabStops.restore_request(&tabs("")),
+            Some(b"\x1bP2$t\x1b\\".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_round_trip_that_changes_the_report_is_caught() {
+        let one = cir("3;4;1;@;@;@;0;2;@;BBBB");
+        let same_in_8bit = b"\x901$u3;4;1;@;@;@;0;2;@;BBBB\x9c".to_vec();
+        assert_eq!(
+            check_round_trip(ReportKind::CursorInformation, &one, &same_in_8bit),
+            Ok(())
+        );
+        let other = cir("3;5;1;@;@;@;0;2;@;BBBB");
+        assert_eq!(
+            check_round_trip(ReportKind::CursorInformation, &one, &other),
+            Err(RoundTripViolation::Differ {
+                before: b"3;4;1;@;@;@;0;2;@;BBBB".to_vec(),
+                after: b"3;5;1;@;@;@;0;2;@;BBBB".to_vec(),
+            })
+        );
+        assert_eq!(
+            check_round_trip(ReportKind::TabStops, &tabs("9/17"), &tabs("9/17/25")),
+            Err(RoundTripViolation::Differ {
+                before: b"9/17".to_vec(),
+                after: b"9/17/25".to_vec(),
+            })
+        );
+        assert_eq!(
+            check_round_trip(ReportKind::TabStops, &tabs("9/17"), &tabs("9/17")),
+            Ok(())
+        );
+        assert_eq!(
+            check_round_trip(ReportKind::TabStops, &one, &tabs("9")),
+            Err(RoundTripViolation::NotAReport)
+        );
+        assert_eq!(
+            check_round_trip(ReportKind::TabStops, &tabs("9"), b""),
+            Err(RoundTripViolation::NotAReport)
+        );
     }
 }

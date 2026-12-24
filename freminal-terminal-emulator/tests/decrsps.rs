@@ -14,7 +14,7 @@
 
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_common::{
-    buffer_states::fonts::{Concealment, FontDecorations, UnderlineStyle},
+    buffer_states::fonts::{BlinkState, Concealment, FontDecorations, UnderlineStyle},
     pty_write::PtyWrite,
 };
 use freminal_terminal_emulator::state::internal::TerminalState;
@@ -190,6 +190,36 @@ fn a_restore_sets_and_clears_reverse_blink_and_bold() {
 }
 
 #[test]
+fn a_set_blink_bit_keeps_the_blink_rate_the_pen_has() {
+    let (mut state, rx) = make_state(COLS);
+    for (sgr, rate) in [
+        (&b"\x1b[6m"[..], BlinkState::Fast),
+        (b"\x1b[5m", BlinkState::Slow),
+    ] {
+        state.handle_incoming_data(sgr);
+        restore_cir(&mut state, &rx, "1;1;1;D;@;@;0;2;@;BBBB");
+        assert_eq!(
+            state.handler.current_format().attributes.blink(),
+            rate,
+            "{sgr:?}"
+        );
+    }
+    state.handle_incoming_data(b"\x1b[25m");
+    restore_cir(&mut state, &rx, "1;1;1;D;@;@;0;2;@;BBBB");
+    assert_eq!(
+        state.handler.current_format().attributes.blink(),
+        BlinkState::Slow,
+        "a pen that was not blinking blinks slowly"
+    );
+    state.handle_incoming_data(b"\x1b[6m");
+    restore_cir(&mut state, &rx, "1;1;1;@;@;@;0;2;@;BBBB");
+    assert_eq!(
+        state.handler.current_format().attributes.blink(),
+        BlinkState::None
+    );
+}
+
+#[test]
 fn the_invisible_bit_conceals_and_is_never_cleared_by_a_restore() {
     let (mut state, rx) = make_state(COLS);
     restore_cir(&mut state, &rx, "1;1;1;P;@;@;0;2;@;BBBB");
@@ -253,12 +283,33 @@ fn clearing_origin_mode_and_a_single_shift_through_a_restore() {
 }
 
 #[test]
-fn a_pending_wrap_is_kept_only_on_the_wrap_column() {
+fn a_pending_wrap_is_restored_on_any_column() {
     assert_eq!(
         restored("1;10;1;@;@;H;0;2;@;BBBB"),
         "1;10;1;@;@;H;0;2;@;BBBB"
     );
-    assert_eq!(restored("1;5;1;@;@;H;0;2;@;BBBB"), "1;5;1;@;@;@;0;2;@;BBBB");
+    assert_eq!(restored("1;5;1;@;@;H;0;2;@;BBBB"), "1;5;1;@;@;H;0;2;@;BBBB");
+}
+
+/// The next character after a mid-row pending wrap wraps first, and lands
+/// where the same state reached by a print to a margin and DECLRMM turned off
+/// puts it.
+#[test]
+fn a_mid_row_pending_wrap_wraps_the_next_character_like_the_natural_state() {
+    let (mut natural, rx) = make_state(COLS);
+    natural.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[1;3Habcdef\x1b[?69l");
+    let saved = cir(&mut natural, &rx);
+    assert_eq!(saved, "1;8;1;@;@;H;0;2;@;BBBB");
+    natural.handle_incoming_data(b"Z");
+
+    let (mut restored, rx2) = make_state(COLS);
+    restore_cir(&mut restored, &rx2, &saved);
+    assert_eq!(cir(&mut restored, &rx2), saved);
+    restored.handle_incoming_data(b"Z");
+
+    let after = cir(&mut natural, &rx);
+    assert_eq!(after, "2;2;1;@;@;@;0;2;@;BBBB", "wrapped, then Z");
+    assert_eq!(cir(&mut restored, &rx2), after);
 }
 
 #[test]
@@ -267,6 +318,29 @@ fn a_pending_wrap_follows_the_right_margin() {
     state.handle_incoming_data(b"\x1b[?69h\x1b[3;6s");
     restore_cir(&mut state, &rx, "1;6;1;@;@;H;0;2;@;BBBB");
     assert_eq!(cir(&mut state, &rx), "1;6;1;@;@;H;0;2;@;BBBB");
+}
+
+#[test]
+fn a_print_right_of_the_right_margin_wraps_at_the_screen_edge_and_restores() {
+    let (mut state, rx) = make_state(COLS);
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;6s\x1b[1;8Habc");
+    let saved = cir(&mut state, &rx);
+    assert_eq!(saved, "1;10;1;@;@;H;0;2;@;BBBB");
+    state.handle_incoming_data(b"\x1b[5;5H");
+    restore_cir(&mut state, &rx, &saved);
+    assert_eq!(cir(&mut state, &rx), saved);
+}
+
+#[test]
+fn a_pending_wrap_on_a_double_width_row_restores() {
+    let (mut state, rx) = make_state(COLS);
+    state.handle_incoming_data(b"\x1b#6abcde");
+    let saved = cir(&mut state, &rx);
+    assert_eq!(saved, "1;5;1;@;@;H;0;2;@;BBBB");
+    state.handle_incoming_data(b"\x1b[3;1H");
+    state.handle_incoming_data(b"\x1b[1;1H");
+    restore_cir(&mut state, &rx, &saved);
+    assert_eq!(cir(&mut state, &rx), saved);
 }
 
 // ─── Stop points ────────────────────────────────────────────────────────────
@@ -503,4 +577,18 @@ fn a_restore_on_the_alternate_screen_applies_there() {
     state.handle_incoming_data(b"\x1b[?1049h");
     restore_cir(&mut state, &rx, "6;7;1;A;@;@;0;2;@;BBBB");
     assert_eq!(cir(&mut state, &rx), "6;7;1;A;@;@;0;2;@;BBBB");
+}
+
+/// A restore body of 100,000 entries naming the same two columns is applied
+/// entry by entry: the stops are the two columns, whatever the length.
+#[test]
+fn a_long_repeated_tab_list_sets_the_right_stops() {
+    let (mut state, rx) = make_state(20);
+    let mut body = String::new();
+    for _ in 0..100_000 {
+        body.push_str("1/");
+    }
+    body.push_str("20");
+    restore_tabs(&mut state, &rx, &body);
+    assert_eq!(tabs(&mut state, &rx), "1/20");
 }

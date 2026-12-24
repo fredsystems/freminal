@@ -10,8 +10,8 @@ description = """
 default state answers `ESC P 1 $ u 1;1;1;@;@;@;0;2;@;BBBB ESC \\`. The fields are:
 
 - `Pr` and `Pc`: the cursor's row and column, absolute and 1-based. Unlike CPR, origin mode (DECOM)
-  and the left and right margins do not change them. A cursor with a pending wrap reports the last
-  column.
+  and the left and right margins do not change them. A cursor with a pending wrap reports the column
+  last written, which under left and right margins is the right margin.
 - `Pp`: the page, always 1, because freminal has one page.
 - `Srend`: the rendition of the next character written, as `@` plus bit 4 (8) reverse video, bit 3
   (4) blink, bit 2 (2) underline and bit 1 (1) bold. The underline bit is set for every underline

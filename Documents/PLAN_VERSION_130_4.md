@@ -14402,7 +14402,7 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   `csi_dispatch_matrix.rs` counts the two new routes.
 - **Done (256.4):** `presentation_restore.rs` restores `1$t` and `2$t` (checked before sixel),
   field by field as xterm, stopping at the first invalid field. Deviations from xterm, by
-  design: a pending wrap is restored only on the wrap column (the buffer holds it nowhere else);
+  design: a pending wrap was restored only on the wrap column (withdrawn by 256.C13);
   tab restore accepts column 1 and every column of the width (xterm refuses column 1 and columns
   past 1024), so freminal's own report round-trips. New buffer setters
   `set_cursor_screen_pos_absolute`, `set_pending_wrap_at_wrap_column`, `set_tab_stop_at_column`,
@@ -14416,6 +14416,55 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   (stub, not planned); `csi-da1` names DECRQM, DECRQSS, DECRQPSR and DECRSPS behind 17. DECRSTS
   was unrecognised (it hit the unknown-DCS warning), so `stub` needed a recognising arm:
   `is_decrsts` in `dcs.rs` consumes `Ps $ p` quietly. One changelog fragment.
+
+### Task 256 cleanup entries (256.7 reviews)
+
+Spec review (S) and adversarial review (A) of `de10377c..596c6151`. All scheduled to this task,
+fixed in one commit after 256.6.
+
+- **256.C1 — A DECTABSR restore allocates from stream data (A-R1, blocking).** `tab_columns`
+  collected every listed column into a `Vec`; a 64 MiB DCS body of `1/1/…` allocates about
+  256 MiB. Fix: apply each stop while scanning (O(1) beyond the width); regression test with a long
+  repeated list.
+- **256.C2 — A pending wrap right of the right margin does not round-trip (A-R2, S-R1).** The
+  restore compared against `wrap_column_for_row` (always the right margin under DECLRMM), but a
+  print starting right of the margin wraps at the last screen column. Fix: compare with the
+  cursor's own line end; round-trip test; doc comments and `dcs-decrsps` corrected. Also fixes the
+  private intra-doc link that failed `check-docs`.
+- **256.C3 — The new buffer setters have no buffer-level tests (A-R4).** Tests for scrollback,
+  clamping, pushed rows, the alternate screen, double-width rows and the margins.
+- **256.C4 — The fuzz oracle checks grammar only (A-R5).** At the end of each `terminal_state`
+  input, take DECCIR and DECTABSR, restore each through DECRSPS, take them again, and require
+  identical bodies.
+- **256.C5 — A blink restore turns fast blink into slow (A-R6).** A set blink bit keeps the pen's
+  current rate, and blinks slowly only when the pen was not blinking.
+- **256.C6 — A DECTABSR flood builds bodies the budget will drop (A-R7).** The exact length is
+  computed first and a reply the byte budget would drop is counted as dropped without being built.
+- **256.C7 — "Pending wrap reports the last column" is wrong under DECLRMM (A-R8).** Now "the
+  column last written".
+- **256.C8 — The rendition check's VT520 origin is unstated (A-R9, S-R4).** Comment cites xterm's
+  VT520-level acceptance of the invisible bit.
+- **256.C9 — Three restore deviations undocumented (S-R2, S-R3, A-R3).** A stopped restore has
+  settled a pending wrap; a clear underline bit removes every style; an unknown designator becomes
+  ASCII as in xterm's restore, where freminal's own SCS escape leaves the slot unchanged. The plan's
+  256.4 contract said "as the corresponding SCS escape is"; the lead chose xterm's restore behaviour
+  (xterm is the tie-breaker for this sequence) and the entry now documents it.
+- **256.C10 — `is_decrsts` slices by index (S-R5).** Uses `get`.
+- **256.C11 — Oracle wording and bounds (S-R6, A-R10).** Header wording; rows, columns and tab
+  columns bounded by the maximum row width.
+- **256.C12 — The large-width test rebuilds its expectation with a loop (A-R11).** Hard-coded
+  prefix and suffix and a closed-form length.
+- **256.C13 — The restore refused a pending wrap off the line end (found by the 256.C4 oracle).**
+  After `CSI ? 69 l` the buffer holds a pending wrap on the old right margin, as xterm does (its
+  DECLRMM reset only resets the margins and leaves `do_wrap`), so the seed
+  `pending_wrap_at_declrmm_right_margin` reported `H` and restored `@`. The 256.4 guard (wrap only
+  at the line end) was the lead's deviation, made on the belief that the buffer never holds a
+  pending wrap elsewhere; it does. Fix: restore the wrap flag at any column, as xterm's
+  `restore_DECCIR` does; drop the guard and its setter; the minimised fuzz artifact goes under
+  `fuzz/regressions/terminal_state/`. This replaces 256.C2's line-end comparison.
+- **Done (256.C1–C13, one commit):** all fixed as described. The 256.C13 regression input is the
+  fuzzer's 295-byte artifact as found (it no longer fails, so `tmin` had nothing to reduce).
+  `terminal_state` after the fixes: 300 s, about 170 exec/s, `cov` 32156, `ft` 145007, no findings.
 - **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
   restore; record the target, rate and run.
 - **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,

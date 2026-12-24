@@ -47,7 +47,9 @@ const DECRQSS_SELECTOR_BYTES: &[u8] = b" \"*";
 /// before the `$p` is not DECRSTS.
 fn is_decrsts(inner: &[u8]) -> bool {
     let digits = inner.iter().take_while(|b| b.is_ascii_digit()).count();
-    inner[digits..].starts_with(b"$p")
+    inner
+        .get(digits..)
+        .is_some_and(|rest| rest.starts_with(b"$p"))
 }
 
 impl TerminalHandler {

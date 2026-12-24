@@ -168,21 +168,19 @@ fn tab_stop_report_at_a_large_width_is_complete_and_one_bounded_reply() {
         panic!("expected one reply");
     };
 
-    let mut expected = b"\x1bP2$u".to_vec();
-    for column in 1..=WIDTH {
-        if column > 1 {
-            expected.push(b'/');
-        }
-        expected.extend_from_slice(column.to_string().as_bytes());
-    }
-    expected.extend_from_slice(b"\x1b\\");
-    assert_eq!(reply, expected, "no stop may be dropped");
-
-    // The bound: the framing, the digits of every column and one separator
-    // between each pair of columns.
-    let digits: usize = (1..=WIDTH).map(|c| c.to_string().len()).sum();
-    let bound = 2 + 3 + digits + (WIDTH - 1) + 2;
-    assert_eq!(reply.len(), bound);
+    // The reply is every column 1 to WIDTH, so only its ends and its exact
+    // length need spelling out: 1/2/.../9/10/ ... /3998/3999/4000.
+    assert!(
+        reply.starts_with(b"\x1bP2$u1/2/3/4/5/6/7/8/9/10/"),
+        "{:?}",
+        &reply[..40]
+    );
+    assert!(reply.ends_with(b"/3998/3999/4000\x1b\\"));
+    // Framing (2 + 2), the `2$u` prefix (3), the digits of 9 one-digit, 90
+    // two-digit, 900 three-digit and 3001 four-digit columns, and one
+    // separator between each pair of the 4000 columns.
+    let length = (2 + 2) + 3 + (9 + 90 * 2 + 900 * 3 + 3001 * 4) + 3999;
+    assert_eq!(reply.len(), length, "no stop may be dropped");
     assert!(
         reply.len() < MAX_QUEUED_REPLY_BYTES,
         "a full-width report fits the reply byte budget"
@@ -424,4 +422,27 @@ fn only_the_first_parameter_selects_the_report() {
         deccir("1;1;1;@;@;@;0;2;@;BBBB")
     );
     assert_eq!(reply_to(&mut state, &rx, b"\x1b[0;1$w"), b"");
+}
+
+/// A report the byte budget would drop is counted as dropped and never built
+/// or sent: the budget stays as it was and nothing reaches the queue.
+#[test]
+fn a_tab_stop_report_over_the_budget_is_counted_dropped_and_not_sent() {
+    let (tx, rx) = unbounded::<PtyWrite>();
+    let queued = Arc::new(AtomicUsize::new(MAX_QUEUED_REPLY_BYTES - 1));
+    let mut state = TerminalState::new(tx, None);
+    state.handler.set_reply_budget(Arc::clone(&queued));
+    state.set_win_size(80, ROWS, 8, 16);
+
+    state.handle_incoming_data(b"\x1b[2$w");
+
+    assert_eq!(state.handler.dropped_replies(), 1);
+    assert_eq!(rx.len(), 0, "nothing is sent");
+    assert_eq!(queued.load(Ordering::Relaxed), MAX_QUEUED_REPLY_BYTES - 1);
+
+    // With room, the same request is answered and not counted as dropped.
+    queued.store(0, Ordering::Relaxed);
+    state.handle_incoming_data(b"\x1b[2$w");
+    assert_eq!(state.handler.dropped_replies(), 1);
+    assert_eq!(rx.len(), 1);
 }

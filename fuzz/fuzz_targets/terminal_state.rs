@@ -128,8 +128,13 @@
 //! `freminal_fuzz::presentation_state`. The row and column are checked as
 //! positive decimals without a leading zero, not against the grid, because
 //! DECCOLM can change the width inside a chunk. A restore (DECRSPS) and a
-//! state-table request (DECRQTSR) write nothing, so the framing check on
+//! terminal state report request (DECRQTSR) write nothing, so the framing check on
 //! every reply is all they need.
+//!
+//! At the end of every input (the current layout, not the legacy replay) the
+//! harness asks for the cursor information report and the tab stop report,
+//! feeds each back as a DECRSPS and asks again: the two reports must be
+//! identical, because a restore of a just-taken report is the identity.
 //!
 //! A transparent background colour key (`transparent_background_color1` to
 //! `7`) is answered with an empty value or `rgb:rr/gg/bb@x.xxxx` (an opacity
@@ -164,8 +169,8 @@ use freminal_fuzz::color_control::{
 };
 use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::presentation_state::{
-    check_cursor_information_report, check_tab_stop_report, is_cursor_information_report,
-    is_tab_stop_report,
+    ReportKind, check_cursor_information_report, check_round_trip, check_tab_stop_report,
+    is_cursor_information_report, is_tab_stop_report,
 };
 use freminal_fuzz::{
     BelFed, check_reply_bytes, check_unrequested_bel, grid_size, legacy_grid_size,
@@ -288,6 +293,60 @@ fn check_replies(bel: BelFed, writes: impl Iterator<Item = PtyWrite>) {
                 );
             }
         }
+    }
+}
+
+/// Send `input` and return the report of `kind` it provokes, after the usual
+/// per-reply checks on everything written. `None` when no report came back.
+fn report_after(
+    emulator: &mut TerminalEmulator,
+    drain: &impl Fn() -> Vec<PtyWrite>,
+    bel: BelFed,
+    input: &[u8],
+    kind: ReportKind,
+) -> Option<Vec<u8>> {
+    emulator.handle_incoming_data(input);
+    emulator.internal.window_commands.clear();
+    let writes = drain();
+    let found = writes.iter().find_map(|write| match write {
+        PtyWrite::Write(reply) if kind.is_report(reply) => Some(reply.clone()),
+        _ => None,
+    });
+    check_replies(bel, writes.into_iter());
+    found
+}
+
+/// Restore a just-taken report and assert that asking again gives the same
+/// report. The cancel first ends any string the input left open, so the
+/// requests are read as sequences.
+fn assert_restore_is_identity(
+    emulator: &mut TerminalEmulator,
+    drain: &impl Fn() -> Vec<PtyWrite>,
+    bel: BelFed,
+) {
+    emulator.handle_incoming_data(b"\x18");
+    emulator.internal.window_commands.clear();
+    check_replies(bel, drain().into_iter());
+    for kind in [ReportKind::CursorInformation, ReportKind::TabStops] {
+        let Some(before) = report_after(emulator, drain, bel, kind.request(), kind) else {
+            continue;
+        };
+        let Some(restore) = kind.restore_request(&before) else {
+            continue;
+        };
+        emulator.handle_incoming_data(&restore);
+        emulator.internal.window_commands.clear();
+        check_replies(bel, drain().into_iter());
+        let after = report_after(emulator, drain, bel, kind.request(), kind);
+        assert!(
+            after.is_some(),
+            "no {kind:?} report after restoring {before:?}"
+        );
+        assert_eq!(
+            check_round_trip(kind, &before, &after.unwrap_or_default()),
+            Ok(()),
+            "restoring a {kind:?} report changed it"
+        );
     }
 }
 
@@ -481,4 +540,5 @@ fuzz_target!(|data: &[u8]| {
             snapshots_built += 1;
         }
     }
+    assert_restore_is_identity(&mut emulator, &|| write_rx.try_iter().collect(), bel);
 });
