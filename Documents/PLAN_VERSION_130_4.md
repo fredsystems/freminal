@@ -14703,6 +14703,11 @@ after verification, no commit.
   on), `terminal_handler/osc.rs` and its tests, a fuzz seed. *Tests:* text then `L` moves to
   column 0 of the next row; at the CR column nothing moves; a pending wrap moves; `L` acts from
   a foreign emitter after the latch; `A` and `N` after text move nothing.
+  *Done:* `handle_fresh_line` (CR then LF through the handler); the CR column comes from a new
+  `Buffer::carriage_return_column`, shared with `handle_cr` (review: the rule had been copied);
+  seed `fuzz/seeds/terminal_state/osc133_fresh_line_after_text`. The origin-only case of the
+  column test cannot hold a non-zero left margin (turning DECLRMM off resets the margins), so it
+  only pins the result.
 - **237.4 — Real-shell checks: no prompt moves (R237.5).** *Scope:* a new test module under
   `freminal/src/shell_integration/` driving bash, zsh (with `PROMPT_SP`, its default) and fish in
   a pty, feeding the output to freminal's emulator. After `printf foo` (no newline) and after a

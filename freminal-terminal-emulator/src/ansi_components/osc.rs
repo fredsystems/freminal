@@ -1017,8 +1017,9 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
     }
 
     match parsed {
-        // Fresh-line and kitty prompt marks have no effect here.
-        Some(FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark) => {
+        // Kitty prompt marks have no effect here. Fresh-line (`L`) is passed
+        // on like any other marker: the handler acts on it.
+        Some(FtcsMarker::KittyPromptMark) => {
             tracing::debug!("OSC 133: marker without an effect ignored");
         }
         Some(marker) => {
@@ -1688,7 +1689,6 @@ mod tests {
     fn osc133_markers_without_an_effect_produce_nothing_and_do_not_warn() {
         for seq in [
             &b"133;k;start_kitty\x07"[..],
-            b"133;L\x07",
             b"133;Z;aid=fish1\x07",
             b"133;Z\x07",
         ] {
@@ -1700,6 +1700,15 @@ mod tests {
                 "{seq:?} must not warn: {events:?}"
             );
         }
+    }
+
+    #[test]
+    fn osc133_fresh_line_is_passed_on_with_either_terminator() {
+        let expected = [TerminalOutput::OscResponse(AnsiOscType::Ftcs(
+            FtcsMarker::FreshLine,
+        ))];
+        assert_eq!(feed_osc(b"133;L\x07"), expected);
+        assert_eq!(feed_osc(b"133;L\x1b\\"), expected);
     }
 
     #[test]
