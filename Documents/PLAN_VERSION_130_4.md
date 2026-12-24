@@ -3692,7 +3692,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.13e | Hover cleared on a slow move into the terminal (R180.20)                        | Done        |
 | 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
 | 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Done        |
-| 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | In progress |
+| 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Done        |
 
 - **180.0 — Baseline and measurement.**
   - Capture these bench IDs before any change, with the machine quiet:
@@ -4457,6 +4457,35 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - `build_visuals` −0.02%; `chrome/*` 0.00%.
 - **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0
   baseline, and the final reviewer pass over the branch.
+  - **Done (2026-12-24).**
+    - **`DESIGN_DECISIONS.md`:** the Task 180 entry (`da7fa20f`), updated by the review fixes for
+      the close button, the leave-present, the hover reach and the bell look.
+    - **Reviews:** the final review of `3a5d906e` (R1–R22) and the focused review of
+      `3a5d906e..3b6cd82c` (N1–N13). Both dispositions are listed above; everything is fixed
+      except R19 (scheduled as B.75) and R22 (handed to the maintainer).
+    - **Maintainer checks:** the close button and hover fix (`8a47425e`) and the bell look
+      (`3b6cd82c`) were confirmed on hands-on builds.
+    - **Final gate at `c0ac6df2` against `0a2edba3`:**
+      - Callgrind:
+        - `tab_bar` −26.29% to −32.15%;
+        - `stage_chrome_steady_frame` +2.41%, broken down by function under 180.15;
+        - `pointer_gate_*` 0.00%; `build_visuals` −0.02%; `chrome/*` 0.00%.
+      - Timed: interleaved `main`/branch, keeping only readings with CPU PSI avg10 under 2
+        at both start and end:
+
+        | Benchmark                   | `main`    | Branch    | Change |
+        | --------------------------- | --------- | --------- | ------ |
+        | `few_tabs/4`                | 24.95 µs  | 19.41 µs  | −22%   |
+        | `overflow/40`               | 48.27 µs  | 38.80 µs  | −20%   |
+        | `long_titles/8`             | 45.19 µs  | 34.21 µs  | −24%   |
+        | `mid_drag/8`                | 41.52 µs  | 31.95 µs  | −23%   |
+        | `stage_chrome_steady_frame` | 59.95 ns  | 60.95 ns  | +1.7%  |
+
+      - `Cell` and `Row` are untouched.
+    - **Verification at `c0ac6df2`:**
+      - `cargo xtask test`: 20163 passed, 2 skipped;
+      - clippy, machete, fmt, `lint-markdown`, `changelog check`, `site-data`, `cargo deny`,
+        `check-windows`, `check-macos`, `check-docs` and `fuzz-replay`: clean.
 
 ---
 
