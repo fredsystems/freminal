@@ -9,7 +9,8 @@ Freminal has no override for OSC 13 to reset, so this is a no-op (it never
 reaches the "unknown OSC" path, unlike a genuinely unrecognised sequence).
 '''
 internal_notes = """
-Pointer colour is not implemented on purpose: freminal draws no custom pointer colour, and the pointer shape is set with OSC 22. Consumed and ignored in ansi_components/osc_colors.rs.
+Pointer colour is not implemented on purpose: freminal draws no custom pointer colour, and the
+pointer shape is set with OSC 22. Consumed and ignored in ansi_components/osc_colors.rs.
 """
 
 [[reference]]

@@ -11,8 +11,9 @@ outside the left and right margins nothing shifts and new text overwrites, as
 in xterm.
 '''
 internal_notes = '''
-Insert-mode text shifting via the `Irm` enum; `TerminalHandler::insert_clusters_irm_aware` (`terminal_handler/mod.rs`) shifts cells right; saved and
-cleared on VT52 entry, restored by `ESC <`.
+Insert-mode text shifting via the `Irm` enum; `TerminalHandler::insert_clusters_irm_aware`
+(`terminal_handler/mod.rs`) shifts cells right; saved and cleared on VT52 entry, restored by
+`ESC <`.
 
 Text and text-sizing blocks written in insert mode open their columns with
 `Buffer::insert_spaces`, so they follow ICH: with DECLRMM on and the cursor

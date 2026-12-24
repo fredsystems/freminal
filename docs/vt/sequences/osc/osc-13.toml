@@ -12,7 +12,8 @@ belong to OSC 13 to 16 and are ignored, and `e` is applied as OSC 17, the
 selection background.
 '''
 internal_notes = """
-Pointer colour is not implemented on purpose: freminal draws no custom pointer colour, and the pointer shape is set with OSC 22. Consumed and ignored in ansi_components/osc_colors.rs.
+Pointer colour is not implemented on purpose: freminal draws no custom pointer colour, and the
+pointer shape is set with OSC 22. Consumed and ignored in ansi_components/osc_colors.rs.
 """
 
 [[reference]]

@@ -14043,7 +14043,8 @@ cannot be checked is left out and listed in the subtask's note.
   `ansi-mode-4` names `insert_clusters_irm_aware`, `c1-st` names `AnsiOscParser`, and
   `csi-decrara` says `dollar()` also routes DECCARA. Stale references left in hands-off entries
   (`c0-can`, `c1-sos`, `c1-pm`, `csi-decll`, `csi-decsmbv`, the ANSI conformance levels,
-  `sgr-0`, `sgr-8`, `sgr-28`, and the circular note in `osc-99`) are handed to Task 254.
+  `sgr-0`, `sgr-8`, `sgr-28`, and the circular note in `osc-99`) are handed to Task 254. Four
+  in-scope entries it missed are fixed in 255.C1.
 - **255.5 — Sources.** The `conemu` id that names Ghostty's page; `osc-9-4` cites the ConEmu
   page; per-number xterm anchors for the OSC entries this task may edit; the three sources no
   entry cites (`dec-std-070`, `vt220`, `xterm-source`), cited where verified or removed.
@@ -14069,7 +14070,40 @@ cannot be checked is left out and listed in the subtask's note.
   0). ECMA-48 5.3 and 8.3.135, the six VT510 pages and every ctlseqs anchor were confirmed.
   This also settles 255.5's unused sources: `xterm-source` (its URL is the xterm home page, not
   the source) and `dec-std-070` (the PDF could not be fetched or read) were removed, because no
-  entry cites them.
+  entry cites them. Re-adding `dec-std-070` later needs its URL confirmed first; prose in
+  `csi-decstr` and `dec-mode-3` still mentions DEC STD 070 by name.
+
+### Cleanup entries (Task 255)
+
+- **255.C1 — Final review findings in the new and corrected entries.** Surface: the
+  whole-branch review after 255.7 (R1, R2, R6–R15). Impact: `esc-vt52-cursor-left` overstated
+  `?45`, which wraps only onto a soft-wrapped row above (only `?1045` wraps onto any row). Four
+  entries kept `~2016-2033` line references that 255.4 missed (`dec-mode-1001`,
+  `dec-mode-1034`, `ansi-mode-2`, `ansi-mode-12`). There were also smaller inaccuracies: the
+  margin stops in the VT52 cursor entries, the VT52 ignore state, which keypad keys change in
+  VT52 application mode, S8C1T only applying in ANSI mode, the `?1015` log text, the
+  XTSMGRAPHICS `Pa` status, the DECSDM placement note, the ECMA-48 table reference in
+  `c1-other`, and over-long lines. Scope: those entries only. Verification: each claim checked
+  against its symbol; the gate list. Scheduled: fixed in this task. **Done** (2026-12-24): all
+  twelve items. `c1-other` and `esc-vt52-other` set to `low` (255.C3). `osc-other` names OSC 5,
+  6, 105 and 106, which ctlseqs defines.
+- **255.C2 — `?1015` has no ignore arm.** Surface: review R4. Impact: `dec-mode-1015` is
+  `missing` + `not-planned` as the contract asked (precedent: `csi-decsca`, `csi-decrara`).
+  But the skill's rule for a deliberately ignored sequence is `stub` + `not-planned`, and the
+  mode falls to `Mode::Unknown`, which logs at warn level, so any program can trigger the
+  warning. Scope: an explicit debug-level ignore arm for `?1015` (DECRQM still answers 0), then
+  the entry becomes `stub`. This is the same treatment R254.1 gives DECLL and DECSMBV.
+  Scheduled: handed to Task 254 (a code change, so not this task under R254.1).
+- **255.C3 — Gap importances without a maintainer ruling.** Surface: review R3, R14 and the
+  255.3 note. `c1-other` and `esc-vt52-other` were written as `not-planned` following
+  `c0-other`; they are set to `low` until ruled, because `not-planned` is a maintainer
+  decision. `osc-other` is `low`, and some unmapped OSC numbers could be implemented later.
+  `csi-da2-sp-intermediate` is `missing` / `low` but names no feature. Scope: one ruling per
+  entry; data-only. Scheduled: the orchestrator puts them to the maintainer before Task 255
+  merges, and any change lands on this branch.
+- **255.C4 — `MASTER_PLAN.md` has no Task 255 rows.** Surface: review R5. Scope: Task Summary
+  and Completion Tracking rows, and the v0.13.4 task list. Scheduled: the orchestrator, who owns
+  `MASTER_PLAN.md` for this task.
 
 ---
 

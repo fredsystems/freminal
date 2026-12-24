@@ -7,10 +7,10 @@ description = """Bytes `0x80`-`0x83`, `0x86`, `0x87`, `0x89`-`0x8C`, `0x91`-`0x9
 recognised as C1 controls only while S8C1T is active, in ANSI mode, and at a UTF-8 character
 boundary. They then have no effect: they are not turned into cells and not otherwise acted on.
 Without S8C1T they are not recognised as controls."""
-internal_notes = """ECMA-48 8.3 assigns functions to 0x82, 0x83, 0x86, 0x87, 0x89-0x8C and
-0x91-0x95 (BPH, NBH, SSA, ESA, HTJ, VTS, PLD, PLU, PU1, PU2, STS, CCH, MW); none is meaningful to a
-modern terminal and freminal implements none of them. 0x80, 0x81 and 0x99 have no function in
-ECMA-48's list. SOS (0x98), PM (0x9E), SPA (0x96), EPA (0x97) and ST (0x9C) are their own entries.
+internal_notes = """ECMA-48's C1 assignment table (5.3, Table 2b for the 8-bit code) gives functions to 0x82,
+0x83, 0x86, 0x87, 0x89-0x8C and 0x91-0x95 (BPH, NBH, SSA, ESA, HTJ, VTS, PLD, PLU, PU1, PU2, STS,
+CCH, MW), defined in 8.3; none is commonly used by modern terminal applications and freminal
+implements none of them. 0x80, 0x81 and 0x99 have no function in ECMA-48's list. SOS (0x98), PM (0x9E), SPA (0x96), EPA (0x97) and ST (0x9C) are their own entries.
 Code: the `_ => {}` arm of `ansi_parser_inner_empty` in `ansi.rs`, reached after
 `push_data_if_non_empty`, so pending text is flushed before the byte is dropped."""
 
@@ -19,4 +19,4 @@ source = "ecma-48"
 section = "5.3"
 
 [gap]
-importance = "not-planned"
+importance = "low"

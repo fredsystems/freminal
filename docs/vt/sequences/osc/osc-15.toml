@@ -10,7 +10,8 @@ OSC 10-19 chain, so a later code in the same sequence is not misaligned by
 it.
 '''
 internal_notes = """
-Not implemented on purpose: freminal has no Tektronix mode, so there is no Tektronix colour to set. Consumed and ignored in ansi_components/osc_colors.rs.
+Not implemented on purpose: freminal has no Tektronix mode, so there is no Tektronix colour to
+set. Consumed and ignored in ansi_components/osc_colors.rs.
 """
 
 [[reference]]

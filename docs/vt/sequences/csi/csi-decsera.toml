@@ -11,7 +11,8 @@ this sequence, so `stub` does not apply. It belongs to the VT420 rectangle set, 
 `Documents/FUTURE_PLANS.md` B.54 holds for a maintainer decision (reuse DECCARA's rectangle
 resolution and extent walker, then advertise DA1 feature 28); freminal implements only DECCARA and
 DECSACE of that set.
-B.54 says DECSERA honours DECSCA, which conflicts with DECSCA (`csi-decsca`) being not planned; one of the two changes if B.54 is activated.
+B.54 says DECSERA honours DECSCA, which conflicts with DECSCA (`csi-decsca`) being not planned;
+one of the two changes if B.54 is activated.
 """
 
 [[reference]]

@@ -5,8 +5,9 @@ status = "done"
 summary = "Moves the cursor right one column. Applies only in VT52 mode."
 description = '''
 Applies only in VT52 mode, which `CSI ? 2 l` enters. The cursor stops at the right edge of the
-screen and does not wrap. If left and right margins are set (`CSI ? 69 h`) and the cursor is inside
-them, it stops at the right margin instead.
+screen and does not wrap. If left and right margins are set (`CSI ? 69 h`) and the cursor is at or
+left of the right margin, it stops at the right margin instead. On a double-width row the last
+column is halved.
 '''
 internal_notes = '''
 `handle_vt52_escape` emits `SetCursorPosRel { x: 1 }` (`ansi.rs`); `Buffer::move_cursor_relative`

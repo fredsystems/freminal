@@ -4,15 +4,19 @@ syntax = "ESC D (VT52 mode)"
 status = "done"
 summary = "Moves the cursor left one column. Applies only in VT52 mode."
 description = '''
-Applies only in VT52 mode, which `CSI ? 2 l` enters. Behaves like backspace and `CSI D`. With
-autowrap on and `CSI ? 45 h` or `CSI ? 1045 h` set, it wraps back onto the row above at the left
-edge; otherwise it stops at the left edge, or at the left margin when left and right margins are set
-and the cursor is inside them.
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Behaves like backspace and `CSI D`. It stops at
+the left edge, or at the left margin when left and right margins are set and the cursor is not left
+of that margin. With autowrap on, it can also wrap back onto the row above at the left edge:
+`CSI ? 45 h` wraps only when the current row continues a line that soft-wrapped from the row above,
+and `CSI ? 1045 h` wraps onto any row above (the top row of the scroll region cycles to the
+bottom).
 '''
 internal_notes = '''
 `handle_vt52_escape` emits `CursorBackward(1)` (`ansi.rs`), the same output as CUB and BS, handled
 by `Buffer::cursor_back` (`lines.rs`), which reverse-wraps only when DECAWM is on and `?45` or
-`?1045` is set. xterm maps ESC D to the same `CursorBack(1)`.
+`?1045` is set. `?45` alone walks up with `RowsAbove::SoftWrapped`, `?1045` with `RowsAbove::Any`
+(`walk_rows_up`). The left stop is the left margin unless the cursor is already left of it, then
+column 0. xterm maps ESC D to the same `CursorBack(1)`.
 '''
 
 [[reference]]

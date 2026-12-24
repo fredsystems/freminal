@@ -13,7 +13,7 @@ shown, so local echo is off and the host is expected to echo typed characters.
 """
 internal_notes = """
 Recognised and not implemented: `Mode::Srm` is matched explicitly in `terminal_handler/mod.rs`
-(~2016-2033); set and reset log at `debug!` and change nothing. Because the mode is recognised but not
+(the mode arms of `process_output_in_batch`); set and reset log at `debug!` and change nothing. Because the mode is recognised but not
 implemented, DECRQM answers `Ps = 0` (not recognised), in the ANSI form (no `?`). kitty and WezTerm do
 not implement it and Ghostty stores it with no consumer; on a modern tty the kernel echoes, so local echo
 would only double every character (Task 147.21).

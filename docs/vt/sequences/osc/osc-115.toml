@@ -9,7 +9,8 @@ Freminal has no override for OSC 15 to reset, so this is a no-op (it never
 reaches the "unknown OSC" path, unlike a genuinely unrecognised sequence).
 '''
 internal_notes = """
-Not implemented on purpose: freminal has no Tektronix mode, so there is no Tektronix colour to set. Consumed and ignored in ansi_components/osc_colors.rs.
+Not implemented on purpose: freminal has no Tektronix mode, so there is no Tektronix colour to
+set. Consumed and ignored in ansi_components/osc_colors.rs.
 """
 
 [[reference]]

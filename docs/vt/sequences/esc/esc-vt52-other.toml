@@ -9,8 +9,9 @@ command for do nothing. That includes the VT52 printer controls (`ESC ^`, `ESC _
 `ESC X`, `ESC ]`, `ESC V`), which freminal does not implement, and the ANSI-only shifts
 such as `ESC N` and `ESC n`.
 
-The characters from space to `/` (`ESC SP`, `ESC (`, `ESC )`, `ESC #` and so on) also swallow the
-byte that follows them, so `ESC ( 0` and similar sequences vanish whole. A C0 control inside
+The characters from space to `/` (`ESC SP`, `ESC (`, `ESC )`, `ESC #` and so on) keep swallowing
+further bytes in that range, and the sequence ends at the first byte from `0` to `~`, so
+`ESC ( 0` and similar sequences vanish whole. A C0 control inside
 the sequence still acts: `ESC` starts a new escape, and `CAN` and `SUB` cancel it.
 '''
 internal_notes = '''
@@ -21,7 +22,7 @@ sequence, U+0080-U+00FF are swallowed and the state stays).
 '''
 
 [gap]
-importance = "not-planned"
+importance = "low"
 
 [[reference]]
 source = "xterm-ctlseqs"

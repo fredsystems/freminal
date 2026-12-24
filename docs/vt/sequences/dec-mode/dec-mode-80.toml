@@ -13,8 +13,9 @@ needed.
 """
 internal_notes = """
 Added per the 183.5 audit: present in the code (`Decsdm`) but missing from COVERAGE (Task 20.5).
-Set (`Decsdm::DisplayMode`) places with `ImagePlacementMode::FixedOrigin`; reset uses `Inline` with
-`PlacementCursor::BelowImage` (`terminal_handler/graphics_sixel.rs`, `handle_sixel`).
+Set (`Decsdm::DisplayMode`) places with `ImagePlacementMode::FixedOrigin`; reset uses `Inline`.
+`handle_sixel` (`terminal_handler/graphics_sixel.rs`) passes `PlacementCursor::BelowImage` in both
+modes, and `FixedOrigin` ignores it, so only the `Inline` placement moves the cursor.
 """
 
 [[reference]]

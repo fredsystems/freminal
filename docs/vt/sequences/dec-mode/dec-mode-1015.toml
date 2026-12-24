@@ -12,7 +12,7 @@ internal_notes = """
 purpose: its comment says the report format clashes with DL, SD and window-manipulation sequences
 and that `?1006` is the preferred replacement. It therefore falls to the `_` arm and becomes
 `Mode::Unknown` for set and reset, or `Mode::UnknownQuery` for DECRQM. The handler logs set and
-reset at warn level ("Mode not acted on by TerminalHandler"), which prints only the mode number, and
+reset at warn level ("Mode not acted on by TerminalHandler"), which prints what `UnknownMode`'s `Display` gives (namespace, set or reset, and the mode number), and
 answers a query with Ps = 0 in the DEC namespace (`terminal_handler/mod.rs`).
 """
 

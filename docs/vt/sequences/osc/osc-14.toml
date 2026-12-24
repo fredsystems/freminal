@@ -10,7 +10,8 @@ OSC 10-19 chain, so a later code in the same sequence is not misaligned by
 it.
 '''
 internal_notes = """
-Pointer colour is not implemented on purpose: freminal draws no custom pointer colour, and the pointer shape is set with OSC 22. Consumed and ignored in ansi_components/osc_colors.rs.
+Pointer colour is not implemented on purpose: freminal draws no custom pointer colour, and the
+pointer shape is set with OSC 22. Consumed and ignored in ansi_components/osc_colors.rs.
 """
 
 [[reference]]

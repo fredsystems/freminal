@@ -13,7 +13,9 @@ every unmapped number becomes; `ansi_components/osc.rs` routes it to `warn_unkno
 pushes no output and returns `ParserOutcome::Finished`. The warn log carries only the OSC number
 (and only when the text before the first `;` is all ASCII digits; otherwise it says "non-numeric
 OSC number"); a debug log carries the body length. The body text is never logged. The numbers
-freminal does map have their own entries."""
+freminal does map have their own entries. The gap is `low` rather than not planned because some
+unmapped numbers are defined in xterm's control sequences (OSC 5 and 6, and their resets 105 and
+106, for the special colours) and could be implemented later."""
 
 [[reference]]
 source = "xterm-ctlseqs"
