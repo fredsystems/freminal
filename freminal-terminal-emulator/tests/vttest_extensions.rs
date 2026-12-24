@@ -468,12 +468,12 @@ fn sgr_reset_clears_256_color() {
         "SGR 0 must reset background"
     );
     assert_eq!(
-        fmt.font_weight,
+        fmt.attributes.font_weight(),
         FontWeight::Normal,
         "SGR 0 must reset font weight"
     );
     assert!(
-        fmt.font_decorations.is_empty(),
+        fmt.attributes.decorations().is_empty(),
         "SGR 0 must reset decorations"
     );
     assert_eq!(

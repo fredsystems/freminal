@@ -24,11 +24,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI = flags ; mode u`                        | Kitty Keyboard: Set Flags                                   | csi       | partial | low         | —       |
 | `CSI Ps SP @`                                 | SL — Scroll Left                                            | csi       | missing | low         | —       |
 | `CSI > Ps ; Pv m`                             | XTMODKEYS — Set Key Modifier Options                        | csi       | partial | low         | —       |
-| `CSI 51 m`                                    | Framed                                                      | sgr       | stub    | low         | —       |
-| `CSI 52 m`                                    | Encircled                                                   | sgr       | stub    | low         | —       |
-| `CSI 53 m`                                    | Overlined                                                   | sgr       | stub    | low         | —       |
-| `CSI 54 m`                                    | Neither Framed Nor Encircled                                | sgr       | stub    | low         | —       |
-| `CSI 55 m`                                    | Not Overlined                                               | sgr       | stub    | low         | —       |
 | `OSC 113 ST`                                  | Reset the Pointer Foreground Color                          | osc       | stub    | low         | —       |
 | `OSC 114 ST`                                  | Reset the Pointer Background Color                          | osc       | stub    | low         | —       |
 | `OSC 115 ST`                                  | Reset the Tektronix Foreground Color                        | osc       | stub    | low         | —       |
@@ -69,15 +64,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI 26 m`                                    | Proportional Spacing                                        | sgr       | stub    | not-planned | —       |
 | `CSI 28 m`                                    | Reveal                                                      | sgr       | stub    | not-planned | —       |
 | `CSI 50 m`                                    | Disable Proportional Spacing                                | sgr       | stub    | not-planned | —       |
-| `CSI 60 m`                                    | Ideogram Underline or Right Side Line                       | sgr       | stub    | not-planned | —       |
-| `CSI 61 m`                                    | Ideogram Double Underline, or Double Line on the Right Side | sgr       | stub    | not-planned | —       |
-| `CSI 62 m`                                    | Ideogram Overline or Left Side Line                         | sgr       | stub    | not-planned | —       |
-| `CSI 63 m`                                    | Ideogram Double Overline, or Double Line on the Left Side   | sgr       | stub    | not-planned | —       |
-| `CSI 64 m`                                    | Ideogram Stress Marking                                     | sgr       | stub    | not-planned | —       |
-| `CSI 65 m`                                    | No Ideogram Attributes                                      | sgr       | stub    | not-planned | —       |
-| `CSI 73 m`                                    | Superscript                                                 | sgr       | stub    | not-planned | —       |
-| `CSI 74 m`                                    | Subscript                                                   | sgr       | stub    | not-planned | —       |
-| `CSI 75 m`                                    | Neither Superscript Nor Subscript                           | sgr       | stub    | not-planned | —       |
 | `CSI 8 m`                                     | Conceal or Hide                                             | sgr       | stub    | not-planned | —       |
 | `OSC 133 ; k ; ... ST`                        | FTCS_KITTY_PROMPT_MARK — Kitty Prompt Mark                  | osc       | stub    | not-planned | —       |
 | `OSC 133 ; Z ST`                              | FTCS_COMMAND_END_ALT — Command End (Z)                      | osc       | stub    | not-planned | —       |

@@ -31,9 +31,12 @@ use super::super::{
 
 mod block_glyphs;
 mod cursor_block;
+mod glyph_cells;
 mod selected_blocks;
 
+pub(super) use block_glyphs::BlockDecorationGeometry;
 pub use cursor_block::{CursorBlockExtent, snapshot_cursor_block};
+pub(super) use glyph_cells::for_each_character;
 use selected_blocks::blocks_cover;
 pub use selected_blocks::{SelectedBlockRow, rows_with_blocks, selected_block_rows};
 
@@ -1092,13 +1095,16 @@ fn build_instances<P: ListedPolicy>(
             }
         }
 
-        // --- Underline and strikethrough decoration quads ---
+        // --- Underline, strikethrough, overline and ideogram line quads ---
+        let mut any_framing = false;
         for run in &line.runs {
-            let flags = run.font_decorations;
-            if flags.underline_style().is_active() || flags.contains(FontDecorations::Strikethrough)
-            {
+            if run.font_decorations.has_line_decorations() {
                 super::decorations::push_run_decorations(deco, frame, run, y_top, lw);
+                any_framing |= run.font_decorations.has_framing();
             }
+        }
+        if any_framing {
+            super::decorations::push_row_framing(deco, frame, line, y_top, lw);
         }
     }
 
@@ -1474,6 +1480,19 @@ fn build_foreground_pass(
         for run in &line.runs {
             if run.block.is_some() {
                 has_blocks = true;
+                continue;
+            }
+
+            // Superscript and subscript runs draw half-size glyphs placed in a
+            // half box of the cell, out of line.
+            if run.font_decorations.has_vertical_scaling() {
+                block_glyphs::emit_scaled_run(
+                    instances,
+                    run,
+                    (&mut *atlas, font_manager, &row_params),
+                    (row_idx, row_text),
+                    (opts, colors),
+                );
                 continue;
             }
 
@@ -2328,6 +2347,7 @@ pub(super) fn extract_atlas_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::shaping::GlyphCharacters;
     use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::cursor::CursorPos;
     use freminal_common::buffer_states::fonts::FontDecorationFlags;
@@ -2380,6 +2400,7 @@ mod tests {
                 is_color: false,
                 cell_width: 1,
                 source_char: '\0',
+                characters: GlyphCharacters::One,
             })
             .collect();
         Arc::new(ShapedLine {
@@ -3040,6 +3061,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     })
                     .collect(),
                 col_start,
@@ -3225,6 +3247,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 0,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3244,6 +3267,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 1,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3296,6 +3320,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 0,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3315,6 +3340,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 1,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3458,6 +3484,7 @@ mod tests {
                     is_color: false,
                     cell_width: 1,
                     source_char: '\0',
+                    characters: GlyphCharacters::One,
                 }],
                 col_start: 0,
                 style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -4285,7 +4312,11 @@ mod tests {
             colors: freminal_common::buffer_states::cursor::StateColors::default()
                 .with_color(fg)
                 .with_background_color(bg),
-            font_decorations: decorations,
+            attributes: freminal_common::buffer_states::text_attributes::TextAttributes::new(
+                freminal_common::buffer_states::fonts::FontWeight::Normal,
+                decorations,
+                freminal_common::buffer_states::fonts::BlinkState::None,
+            ),
             ..freminal_common::buffer_states::format_tag::FormatTag::default()
         }
     }
@@ -6792,6 +6823,7 @@ mod tests {
                 is_color: false,
                 cell_width: 1,
                 source_char: '\0',
+                characters: GlyphCharacters::One,
             })
             .collect();
         Arc::new(ShapedLine {

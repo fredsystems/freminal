@@ -1,0 +1,13 @@
+kind = "added"
+area = "terminal"
+summary = "Overline, frame, circle, ideogram lines, stress marks, superscript and subscript text attributes are now drawn."
+details = """
+`CSI 53 m` draws an overline and `CSI 55 m` clears it. `CSI 51 m` frames text, `CSI 52 m` circles
+each character and `CSI 54 m` clears either. `CSI 60 m` to `CSI 63 m` draw the ideogram underline,
+double underline, overline and double overline, `CSI 64 m` puts a dot above each character, and
+`CSI 65 m` clears them. `CSI 73 m` and `CSI 74 m` draw half-size superscript and subscript text
+(both together centre it), and `CSI 75 m` clears both. All of them use the text color.
+
+`DECRQSS` now reports these attributes and slow and rapid blink, and the terminfo entry declares
+`Smol` (overline), which tmux uses.
+"""

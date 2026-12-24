@@ -306,7 +306,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Complete    | Task 197                      |
-| 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
+| 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | In progress | Tasks 104, 140                |
 | 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Complete    | Tasks 76, 186                 |
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Complete    | Task 104                      |
@@ -323,7 +323,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Complete    | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Complete    | Tasks 181, 218                |
-| 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | In progress | Task 194                      |
+| 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Complete    | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Complete    | Task 203                      |
 | 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | Complete    | Task 195                      |
 | 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Complete    | Task 144                      |
@@ -1043,7 +1043,8 @@ Update this section as tasks complete:
 | 225  | 2026-12-22 | 2026-12-23 | 225.1-225.9, C1-C4 (C4 declined, docs); Q225.3, R225.10; PR #714 (`aac3ad97`)                             |
 | 193  | 2026-12-22 | 2026-12-23 | 193.0-193.10, C1-C9 (C4 fixed in 142); R193.3 (b), R193.7; PR #715 (`190e1193`)                           |
 | 248  | 2026-12-23 | 2026-12-23 | 248.1-248.2, C1 (config duration panic); PR #716 (`1a5959d2`)                                             |
-| 220  | 2026-12-22 |            | R220.1-R220.10; 220.1-220.3, 220.5-220.6, C1-C8 (C3 no change, C4 B.67); PR pending                       |
+| 220  | 2026-12-22 | 2026-12-23 | R220.1-R220.10; 220.1-220.6, C1-C10 (C4 B.67, C9 declined); PR #717 (`41c7f321`)                          |
+| 200  | 2026-12-22 |            | Lane C, after 225; R200.1-R200.14; 200.0-200.10, C1-C5 (C4 to B.46, C5 maintainer); PR pending            |
 
 ---
 

@@ -13003,7 +13003,11 @@ mod keyed_shaping_tests {
                 .map(|tag| {
                     format!(
                         "{:?}{:?}{:?}{:?}{:?}",
-                        tag.colors, tag.font_weight, tag.font_decorations, tag.url, tag.blink
+                        tag.colors,
+                        tag.attributes.font_weight(),
+                        tag.attributes.decorations(),
+                        tag.url,
+                        tag.attributes.blink()
                     )
                 });
             parts.push(format!("[{text}|{}|{format:?}]", snap.visible_widths[i]));

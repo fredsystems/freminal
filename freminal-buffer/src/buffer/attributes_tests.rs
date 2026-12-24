@@ -799,7 +799,8 @@ fn a_change_that_alters_nothing_leaves_every_epoch_alone() {
 // ---------------------------------------------------------------------------
 
 fn bold_underlined(tag: &mut FormatTag) {
-    tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+    tag.attributes
+        .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
     blue(tag);
 }
 

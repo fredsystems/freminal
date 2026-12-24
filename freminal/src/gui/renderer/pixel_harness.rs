@@ -3659,3 +3659,286 @@ mod transparent_background_pixel_tests {
         assert_eq!(pixel_at(&captured, (0, 0)), old);
     }
 }
+
+/// Placement of the decoration attributes read back as pixels: which part of
+/// its cell each one inks.
+///
+/// The grid's letters are the foreground ink; every decoration is measured as
+/// the pixels it adds to an undecorated capture of the same frame, or (for
+/// the half-size scripts, which replace the glyph) as the ink inside the
+/// cell. Bounds carry a stroke or two of slack rather than exact pixels, so a
+/// change of font rasteriser does not break them.
+#[cfg(test)]
+mod decoration_pixel_tests {
+    use super::super::headless::{CursorPresence, SyntheticFrame};
+    use super::PixelFrame;
+    use freminal_common::buffer_states::fonts::{
+        FontDecorationFlags, Framing, IdeogramStress, Overline, Subscript, Superscript,
+    };
+
+    const COLS: usize = 12;
+    const ROWS: usize = 6;
+    /// The first cell of every decorated run.
+    const CELL: (usize, usize) = (4, 2);
+
+    /// The frame under test. The opacity is just under 100 because the harness
+    /// leaves blending off at exactly 100, and a glyph quad would then
+    /// overwrite the decorations under it with its transparent texels, which a
+    /// real, blended draw never does.
+    fn plain() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS)
+            .with_cursor(CursorPresence::Hidden)
+            .with_opacity_percent(99)
+    }
+
+    /// A cell's pixel box: `(left, top, width, height)`.
+    type CellBox = (u32, u32, u32, u32);
+
+    fn cell_box(frame: &PixelFrame, (col, row): (usize, usize), cells: usize) -> CellBox {
+        let cw = frame.width / u32::try_from(COLS).unwrap();
+        let ch = frame.height / u32::try_from(ROWS).unwrap();
+        (
+            u32::try_from(col).unwrap() * cw,
+            u32::try_from(row).unwrap() * ch,
+            u32::try_from(cells).unwrap() * cw,
+            ch,
+        )
+    }
+
+    /// The inclusive bounding box `(x0, y0, x1, y1)` of the pixels inside
+    /// `area` that `is_ink` accepts, or `None` if there are none.
+    fn bounds(
+        (left, top, w, h): CellBox,
+        is_ink: impl Fn(u32, u32) -> bool,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let mut found: Option<(u32, u32, u32, u32)> = None;
+        for y in top..top + h {
+            for x in left..left + w {
+                if is_ink(x, y) {
+                    found = Some(match found {
+                        None => (x, y, x, y),
+                        Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// Ink of `decorated` inside `area` that the same pixel of `bare` lacks.
+    fn added(
+        decorated: &PixelFrame,
+        bare: &PixelFrame,
+        area: CellBox,
+    ) -> Option<(u32, u32, u32, u32)> {
+        bounds(area, |x, y| decorated.pixel(x, y) != bare.pixel(x, y))
+    }
+
+    /// Ink of `frame` inside `area`: anything but the cell background.
+    fn ink(frame: &PixelFrame, area: CellBox) -> Option<(u32, u32, u32, u32)> {
+        let background = frame.pixel(0, 0);
+        bounds(area, |x, y| frame.pixel(x, y) != background)
+    }
+
+    fn decorated(flags: FontDecorationFlags, cells: usize) -> Option<(PixelFrame, PixelFrame)> {
+        let bare = super::tests::capture_or_skip(&plain(), "decoration-bare")?;
+        let with = super::tests::capture_or_skip(
+            &plain().with_decorated_run(CELL.0, CELL.1, cells, flags),
+            "decoration-run",
+        )?;
+        Some((bare, with))
+    }
+
+    fn script(flags: impl FnOnce(&mut FontDecorationFlags)) -> FontDecorationFlags {
+        let mut set = FontDecorationFlags::empty();
+        flags(&mut set);
+        set
+    }
+
+    /// A one-cell run's capture and its cell, or `None` with no GL context.
+    fn one_cell(flags: FontDecorationFlags) -> Option<(PixelFrame, PixelFrame, CellBox)> {
+        let (bare, with) = decorated(flags, 1)?;
+        let area = cell_box(&with, CELL, 1);
+        Some((bare, with, area))
+    }
+
+    /// Superscript is a half-size glyph in the top half of its cell, at the
+    /// cell's left; it replaces the full-size glyph, so every ink pixel of the
+    /// cell is measured.
+    #[test]
+    fn superscript_ink_lies_in_the_top_left_of_its_cell() {
+        let Some((bare, with, area)) = one_cell(script(|f| f.set_superscript(Superscript::On)))
+        else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = ink(&with, area).expect("the glyph is drawn");
+        assert!(
+            y1 < top + h / 2,
+            "ink ends in the top half: {y1} of {top}+{h}"
+        );
+        assert!(
+            x0 <= left + 1,
+            "ink starts at the cell's left: {x0} of {left}"
+        );
+        assert!(
+            x1 < left + w / 2 + 1,
+            "a half-width glyph: {x1} of {left}+{w}"
+        );
+        assert!(y0 >= top, "ink stays inside the cell");
+        let full = ink(&bare, area).expect("the plain glyph is drawn");
+        assert!(
+            full.3 > top + h / 2,
+            "premise: the plain glyph reaches the lower half"
+        );
+    }
+
+    /// Subscript is the mirror: the bottom half of the cell, at the left.
+    #[test]
+    fn subscript_ink_lies_in_the_bottom_left_of_its_cell() {
+        let Some((_, with, area)) = one_cell(script(|f| f.set_subscript(Subscript::On))) else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = ink(&with, area).expect("the glyph is drawn");
+        assert!(
+            y0 >= top + h / 2,
+            "ink starts in the bottom half: {y0} of {top}+{h}"
+        );
+        assert!(y1 < top + h, "ink stays inside the cell");
+        assert!(
+            x0 <= left + 1,
+            "ink starts at the cell's left: {x0} of {left}"
+        );
+        assert!(
+            x1 < left + w / 2 + 1,
+            "a half-width glyph: {x1} of {left}+{w}"
+        );
+    }
+
+    /// Both together centre a half-size glyph in the cell.
+    #[test]
+    fn superscript_with_subscript_is_centred_vertically() {
+        let both = script(|f| {
+            f.set_superscript(Superscript::On);
+            f.set_subscript(Subscript::On);
+        });
+        let Some((_, with, area)) = one_cell(both) else {
+            return;
+        };
+        let (_, top, _, h) = area;
+        let (_, y0, _, y1) = ink(&with, area).expect("the glyph is drawn");
+        assert!(y0 > top, "clear of the top edge: {y0}");
+        assert!(y1 < top + h - 1, "clear of the bottom edge: {y1}");
+        let middle = y0.midpoint(y1);
+        assert!(
+            middle.abs_diff(top + h / 2) <= h / 6,
+            "centred on the cell's middle: {middle} of {top}+{h}"
+        );
+    }
+
+    /// The overline is a stroke-thick line along the top of the cell box
+    /// across its whole width, and adds nothing below the top stroke rows.
+    #[test]
+    fn overline_ink_is_the_top_stroke_rows_across_the_cell() {
+        let Some((bare, with, area)) = one_cell(script(|f| f.set_overline(Overline::On))) else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = added(&with, &bare, area).expect("the overline is drawn");
+        assert_eq!(y0, top, "starts at the top of the cell box");
+        assert!(y1 < top + h / 5, "no thicker than a stroke or two: {y1}");
+        assert_eq!((x0, x1), (left, left + w - 1), "spans the full cell width");
+    }
+
+    /// A framed run is one rectangle: its outer edges are inked at the run's
+    /// ends, and there is no side stroke between two adjacent framed cells.
+    #[test]
+    fn a_framed_run_has_sides_only_at_its_ends() {
+        let framed = script(|f| f.set_framing(Framing::Framed));
+        let Some((bare, with)) = decorated(framed, 3) else {
+            return;
+        };
+        let area = cell_box(&with, CELL, 3);
+        let (left, top, w, h) = area;
+        let right = left + w - 1;
+        let is_added = |x: u32, y: u32| with.pixel(x, y) != bare.pixel(x, y);
+        let mid = top + h / 2;
+        for y in mid - 2..=mid + 2 {
+            assert!(is_added(left, y), "left edge inked at row {y}");
+            assert!(is_added(right, y), "right edge inked at row {y}");
+            // The two joins between the three cells.
+            for join in [left + w / 3, left + 2 * w / 3] {
+                for x in join - 1..=join {
+                    assert!(
+                        !is_added(x, y),
+                        "no side stroke at ({x}, {y}) between cells"
+                    );
+                }
+            }
+        }
+        for x in left..=right {
+            assert!(is_added(x, top), "top edge inked at column {x}");
+            assert!(is_added(x, top + h - 1), "bottom edge inked at column {x}");
+        }
+    }
+
+    /// An encircled cell has an ellipse inside it: inked at the left and
+    /// right at its mid-height, empty at the centre.
+    #[test]
+    fn an_encircled_cell_is_inked_at_the_sides_and_empty_in_the_middle() {
+        let Some((bare, with, area)) = one_cell(script(|f| f.set_framing(Framing::Encircled)))
+        else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = added(&with, &bare, area).expect("the ellipse is drawn");
+        assert!(
+            x0 <= left + 1 && x1 >= left + w - 2,
+            "reaches both sides: {x0}..{x1}"
+        );
+        assert!(
+            y0 < top + h / 3 && y1 > top + h / 2,
+            "spans the cell's height: {y0}..{y1}"
+        );
+        let is_added = |x: u32, y: u32| with.pixel(x, y) != bare.pixel(x, y);
+        let mid = y0.midpoint(y1);
+        assert!(
+            (mid - 2..=mid + 2).any(|y| is_added(x0, y) || is_added(x0 + 1, y)),
+            "left side inked at mid-height"
+        );
+        assert!(
+            (mid - 2..=mid + 2).any(|y| is_added(x1, y) || is_added(x1 - 1, y)),
+            "right side inked at mid-height"
+        );
+        for y in mid - 2..=mid + 2 {
+            for x in left + w / 2 - 1..=left + w / 2 {
+                assert!(!is_added(x, y), "the centre ({x}, {y}) is empty");
+            }
+        }
+    }
+
+    /// The stress mark is a small dot centred over the character, inside the
+    /// top of the cell.
+    #[test]
+    fn a_stress_dot_is_centred_near_the_top_of_its_cell() {
+        let Some((bare, with, area)) =
+            one_cell(script(|f| f.set_ideogram_stress(IdeogramStress::Marked)))
+        else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = added(&with, &bare, area).expect("the dot is drawn");
+        assert!(y1 < top + h / 4, "inside the top of the cell: {y1}");
+        assert!(y0 > top, "one stroke below the top edge: {y0}");
+        assert!(
+            x1 - x0 < w / 2 && y1 - y0 < h / 4,
+            "small: {x0}..{x1} x {y0}..{y1}"
+        );
+        let centre = x0.midpoint(x1);
+        assert!(
+            centre.abs_diff(left + w / 2) <= 1,
+            "centred horizontally: {centre} of {left}+{w}"
+        );
+    }
+}

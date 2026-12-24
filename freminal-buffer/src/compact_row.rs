@@ -28,9 +28,14 @@ use freminal_common::{
     buffer_states::{
         cell_width::WidthSource,
         cursor::{ReverseVideo, StateColors},
-        fonts::{BlinkState, FontDecorationFlags, FontDecorations, FontWeight, UnderlineStyle},
+        fonts::{
+            BlinkState, FontDecorationFlags, FontDecorations, FontWeight, Framing,
+            IdeogramOverline, IdeogramStress, IdeogramUnderline, Overline, Subscript, Superscript,
+            UnderlineStyle,
+        },
         format_tag::FormatTag,
         tchar::{ClusterId, TCHAR_MAX_UTF8_LEN, TChar},
+        text_attributes::TextAttributes,
         text_sizing::MulticellGeometry,
         url::Url,
     },
@@ -724,6 +729,13 @@ fn read_bytes<'a>(bytes: &'a [u8], pos: &mut usize, len: usize) -> Option<&'a [u
     Some(slice)
 }
 
+/// Read a little-endian `u16` at the cursor, advancing it by 2.
+fn read_u16(bytes: &[u8], pos: &mut usize) -> Option<u16> {
+    let slice = read_bytes(bytes, pos, 2)?;
+    let arr: [u8; 2] = slice.try_into().ok()?;
+    Some(u16::from_le_bytes(arr))
+}
+
 /// Read a little-endian `u32` at the cursor, advancing it by 4.
 fn read_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
     let slice = read_bytes(bytes, pos, 4)?;
@@ -952,13 +964,34 @@ const FONT_DECO_ITALIC_BIT: u8 = 0b0000_0001;
 const FONT_DECO_FAINT_BIT: u8 = 0b0000_0010;
 const FONT_DECO_STRIKETHROUGH_BIT: u8 = 0b0000_0100;
 const FONT_DECO_UNDERLINE_SHIFT: u8 = 3;
+/// The underline field is three bits wide (bits 3-5 of the low byte).
+const FONT_DECO_UNDERLINE_MASK: u8 = 0b111;
+const FONT_DECO_OVERLINE_BIT: u8 = 0b0100_0000;
+const FONT_DECO_IDEOGRAM_STRESS_BIT: u8 = 0b1000_0000;
+/// High byte: framing in bits 0-1 (no shift), then two further two-bit
+/// fields and the two script flags.
+const FONT_DECO_TWO_BIT_MASK: u8 = 0b11;
+const FONT_DECO_IDEOGRAM_UNDERLINE_SHIFT: u8 = 2;
+const FONT_DECO_IDEOGRAM_OVERLINE_SHIFT: u8 = 4;
+const FONT_DECO_SUPERSCRIPT_BIT: u8 = 0b0100_0000;
+const FONT_DECO_SUBSCRIPT_BIT: u8 = 0b1000_0000;
 
 /// Encode via `FontDecorationFlags`'s public API (`contains`/
-/// `underline_style`) rather than reaching into its private inner `u8` —
+/// `underline_style`) rather than reaching into its private inner bits —
 /// that bitfield is a `freminal-common` implementation detail, not a
 /// stable wire format, and the two happen to already look similar only by
 /// coincidence.
-const fn encode_font_decorations(flags: FontDecorationFlags) -> u8 {
+///
+/// The result is a 16-bit word written little-endian, with its own layout
+/// (independent of the in-memory bit layout):
+///
+/// ```text
+/// low byte:  bit 0 italic, bit 1 faint, bit 2 strikethrough,
+///            bits 3-5 underline style, bit 6 overline, bit 7 ideogram stress
+/// high byte: bits 0-1 framing, bits 2-3 ideogram underline,
+///            bits 4-5 ideogram overline, bit 6 superscript, bit 7 subscript
+/// ```
+const fn encode_font_decorations(flags: FontDecorationFlags) -> u16 {
     let mut byte = 0u8;
     if flags.contains(FontDecorations::Italic) {
         byte |= FONT_DECO_ITALIC_BIT;
@@ -977,13 +1010,48 @@ const fn encode_font_decorations(flags: FontDecorationFlags) -> u8 {
         UnderlineStyle::Dotted => 4,
         UnderlineStyle::Dashed => 5,
     };
-    byte | (underline_bits << FONT_DECO_UNDERLINE_SHIFT)
+    if matches!(flags.overline(), Overline::On) {
+        byte |= FONT_DECO_OVERLINE_BIT;
+    }
+    if matches!(flags.ideogram_stress(), IdeogramStress::Marked) {
+        byte |= FONT_DECO_IDEOGRAM_STRESS_BIT;
+    }
+
+    let framing_bits: u8 = match flags.framing() {
+        Framing::None => 0,
+        Framing::Framed => 1,
+        Framing::Encircled => 2,
+    };
+    let ideogram_underline_bits: u8 = match flags.ideogram_underline() {
+        IdeogramUnderline::None => 0,
+        IdeogramUnderline::Single => 1,
+        IdeogramUnderline::Double => 2,
+    };
+    let ideogram_overline_bits: u8 = match flags.ideogram_overline() {
+        IdeogramOverline::None => 0,
+        IdeogramOverline::Single => 1,
+        IdeogramOverline::Double => 2,
+    };
+    let mut high = framing_bits
+        | (ideogram_underline_bits << FONT_DECO_IDEOGRAM_UNDERLINE_SHIFT)
+        | (ideogram_overline_bits << FONT_DECO_IDEOGRAM_OVERLINE_SHIFT);
+    if matches!(flags.superscript(), Superscript::On) {
+        high |= FONT_DECO_SUPERSCRIPT_BIT;
+    }
+    if matches!(flags.subscript(), Subscript::On) {
+        high |= FONT_DECO_SUBSCRIPT_BIT;
+    }
+
+    // Widening a `u8` is lossless; `u16::from` is not const, so build the
+    // word from its two bytes.
+    u16::from_le_bytes([byte | (underline_bits << FONT_DECO_UNDERLINE_SHIFT), high])
 }
 
-/// Total: any byte value decodes to *some* `FontDecorationFlags` (unknown
-/// underline bit patterns fall back to `UnderlineStyle::None` via
-/// `set_underline_style`), so this never fails.
-const fn decode_font_decorations(byte: u8) -> FontDecorationFlags {
+/// Total: any 16-bit value decodes to *some* `FontDecorationFlags` (unknown
+/// underline and two-bit field patterns fall back to their "none" value), so
+/// this never fails.
+const fn decode_font_decorations(word: u16) -> FontDecorationFlags {
+    let [byte, high] = word.to_le_bytes();
     let mut flags = FontDecorationFlags::empty();
     if byte & FONT_DECO_ITALIC_BIT != 0 {
         flags.insert(FontDecorations::Italic);
@@ -994,7 +1062,39 @@ const fn decode_font_decorations(byte: u8) -> FontDecorationFlags {
     if byte & FONT_DECO_STRIKETHROUGH_BIT != 0 {
         flags.insert(FontDecorations::Strikethrough);
     }
-    let underline_bits = byte >> FONT_DECO_UNDERLINE_SHIFT;
+    if byte & FONT_DECO_OVERLINE_BIT != 0 {
+        flags.set_overline(Overline::On);
+    }
+    if byte & FONT_DECO_IDEOGRAM_STRESS_BIT != 0 {
+        flags.set_ideogram_stress(IdeogramStress::Marked);
+    }
+    flags.set_framing(match high & FONT_DECO_TWO_BIT_MASK {
+        1 => Framing::Framed,
+        2 => Framing::Encircled,
+        _ => Framing::None,
+    });
+    flags.set_ideogram_underline(
+        match (high >> FONT_DECO_IDEOGRAM_UNDERLINE_SHIFT) & FONT_DECO_TWO_BIT_MASK {
+            1 => IdeogramUnderline::Single,
+            2 => IdeogramUnderline::Double,
+            _ => IdeogramUnderline::None,
+        },
+    );
+    flags.set_ideogram_overline(
+        match (high >> FONT_DECO_IDEOGRAM_OVERLINE_SHIFT) & FONT_DECO_TWO_BIT_MASK {
+            1 => IdeogramOverline::Single,
+            2 => IdeogramOverline::Double,
+            _ => IdeogramOverline::None,
+        },
+    );
+    if high & FONT_DECO_SUPERSCRIPT_BIT != 0 {
+        flags.set_superscript(Superscript::On);
+    }
+    if high & FONT_DECO_SUBSCRIPT_BIT != 0 {
+        flags.set_subscript(Subscript::On);
+    }
+    // The underline field is the top bits of the low byte's lower six.
+    let underline_bits = (byte >> FONT_DECO_UNDERLINE_SHIFT) & FONT_DECO_UNDERLINE_MASK;
     let style = match underline_bits {
         1 => UnderlineStyle::Single,
         2 => UnderlineStyle::Double,
@@ -1119,10 +1219,10 @@ fn encode_format_tag(tag: &FormatTag, out: &mut Vec<u8>) {
     encode_terminal_color(tag.colors.background_color, out);
     encode_terminal_color(tag.colors.underline_color, out);
     out.push(encode_reverse_video(tag.colors.reverse_video));
-    out.push(encode_font_weight(tag.font_weight));
-    out.push(encode_font_decorations(tag.font_decorations));
+    out.push(encode_font_weight(tag.attributes.font_weight()));
+    out.extend_from_slice(&encode_font_decorations(tag.attributes.decorations()).to_le_bytes());
     encode_url(tag.url.as_deref(), out);
-    out.push(encode_blink(tag.blink));
+    out.push(encode_blink(tag.attributes.blink()));
 }
 
 /// Decode the `url: Option<Arc<Url>>` field written by [`encode_url`].
@@ -1143,7 +1243,7 @@ fn decode_format_tag(bytes: &[u8], pos: &mut usize) -> Option<FormatTag> {
     let underline_color = decode_terminal_color(bytes, pos)?;
     let reverse_video = decode_reverse_video(read_u8(bytes, pos)?)?;
     let font_weight = decode_font_weight(read_u8(bytes, pos)?)?;
-    let font_decorations = decode_font_decorations(read_u8(bytes, pos)?);
+    let font_decorations = decode_font_decorations(read_u16(bytes, pos)?);
 
     let url = match read_u8(bytes, pos)? {
         0 => None,
@@ -1175,10 +1275,8 @@ fn decode_format_tag(bytes: &[u8], pos: &mut usize) -> Option<FormatTag> {
             underline_color,
             reverse_video,
         },
-        font_weight,
-        font_decorations,
+        attributes: TextAttributes::new(font_weight, font_decorations, blink),
         url,
-        blink,
     })
 }
 
@@ -1282,10 +1380,27 @@ mod tests {
             "FormatTag size changed — re-measure CompactRow's space savings"
         );
         assert_eq!(
+            core::mem::size_of::<TextAttributes>(),
+            3,
+            "TextAttributes size changed — FormatTag and Cell would grow"
+        );
+        assert_eq!(
             core::mem::size_of::<TChar>(),
             16,
             "TChar size changed — re-measure Cell and CompactRow's space savings"
         );
+    }
+
+    fn bold_tag() -> FormatTag {
+        let mut tag = FormatTag::default();
+        tag.attributes.set_font_weight(FontWeight::Bold);
+        tag
+    }
+
+    fn tag_with_decorations(flags: FontDecorationFlags) -> FormatTag {
+        let mut tag = FormatTag::default();
+        tag.attributes.set_decorations(flags);
+        tag
     }
 
     /// Decode one `TChar` at the cursor, as [`decode_tchar_into`] does into a
@@ -1355,10 +1470,7 @@ mod tests {
         let default_tag = FormatTag::default();
         let mut red_tag = FormatTag::default();
         red_tag.colors.set_color(TerminalColor::Red);
-        let bold_tag = FormatTag {
-            font_weight: FontWeight::Bold,
-            ..FormatTag::default()
-        };
+        let bold_tag = bold_tag();
 
         // "AA" default, "BB" red, "CC" bold, "DD" red again (not adjacent to
         // the first red run, so it must NOT be coalesced with it).
@@ -1378,10 +1490,7 @@ mod tests {
     #[test]
     fn uniform_row_has_far_fewer_runs_than_varied_row() {
         let uniform = ascii_row(40, &"x".repeat(40), &FormatTag::default());
-        let varied_tag_a = FormatTag {
-            font_weight: FontWeight::Bold,
-            ..FormatTag::default()
-        };
+        let varied_tag_a = bold_tag();
 
         let mut varied = Row::new(40);
         for i in 0..40 {
@@ -1674,34 +1783,22 @@ mod tests {
     fn byte_round_trip_bold_and_each_decoration() {
         let mut row = Row::new(10);
 
-        let bold_tag = FormatTag {
-            font_weight: FontWeight::Bold,
-            ..FormatTag::default()
-        };
+        let bold_tag = bold_tag();
         row.insert_text(0, &[TChar::Ascii(b'a')], &bold_tag);
 
         let mut italic_flags = FontDecorationFlags::empty();
         italic_flags.insert(FontDecorations::Italic);
-        let italic_tag = FormatTag {
-            font_decorations: italic_flags,
-            ..FormatTag::default()
-        };
+        let italic_tag = tag_with_decorations(italic_flags);
         row.insert_text(1, &[TChar::Ascii(b'b')], &italic_tag);
 
         let mut faint_flags = FontDecorationFlags::empty();
         faint_flags.insert(FontDecorations::Faint);
-        let faint_tag = FormatTag {
-            font_decorations: faint_flags,
-            ..FormatTag::default()
-        };
+        let faint_tag = tag_with_decorations(faint_flags);
         row.insert_text(2, &[TChar::Ascii(b'c')], &faint_tag);
 
         let mut strike_flags = FontDecorationFlags::empty();
         strike_flags.insert(FontDecorations::Strikethrough);
-        let strike_tag = FormatTag {
-            font_decorations: strike_flags,
-            ..FormatTag::default()
-        };
+        let strike_tag = tag_with_decorations(strike_flags);
         row.insert_text(3, &[TChar::Ascii(b'd')], &strike_tag);
 
         let mut combined_flags = FontDecorationFlags::empty();
@@ -1709,9 +1806,7 @@ mod tests {
         combined_flags.insert(FontDecorations::Faint);
         combined_flags.insert(FontDecorations::Strikethrough);
         let combined_tag = FormatTag {
-            font_weight: FontWeight::Bold,
-            font_decorations: combined_flags,
-            blink: BlinkState::Slow,
+            attributes: TextAttributes::new(FontWeight::Bold, combined_flags, BlinkState::Slow),
             ..FormatTag::default()
         };
         row.insert_text(4, &[TChar::Ascii(b'e')], &combined_tag);
@@ -1734,14 +1829,195 @@ mod tests {
         for (i, style) in styles.iter().enumerate() {
             let mut flags = FontDecorationFlags::empty();
             flags.set_underline_style(*style);
-            let tag = FormatTag {
-                font_decorations: flags,
-                ..FormatTag::default()
-            };
+            let tag = tag_with_decorations(flags);
             row.insert_text(i, &[TChar::Ascii(b'u')], &tag);
         }
 
         assert_byte_round_trip_exact(&row);
+    }
+
+    /// Every value of each SGR 51-75 field on its own.
+    fn single_field_decorations() -> Vec<FontDecorationFlags> {
+        let mut all = Vec::new();
+        for v in [Framing::None, Framing::Framed, Framing::Encircled] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_framing(v);
+            all.push(f);
+        }
+        for v in [Overline::Off, Overline::On] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_overline(v);
+            all.push(f);
+        }
+        for v in [
+            IdeogramUnderline::None,
+            IdeogramUnderline::Single,
+            IdeogramUnderline::Double,
+        ] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_ideogram_underline(v);
+            all.push(f);
+        }
+        for v in [
+            IdeogramOverline::None,
+            IdeogramOverline::Single,
+            IdeogramOverline::Double,
+        ] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_ideogram_overline(v);
+            all.push(f);
+        }
+        for v in [IdeogramStress::Off, IdeogramStress::Marked] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_ideogram_stress(v);
+            all.push(f);
+        }
+        for v in [Superscript::Off, Superscript::On] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_superscript(v);
+            all.push(f);
+        }
+        for v in [Subscript::Off, Subscript::On] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_subscript(v);
+            all.push(f);
+        }
+        all
+    }
+
+    /// The full product of every value of every new field (432 sets).
+    fn every_new_field_combination() -> Vec<FontDecorationFlags> {
+        let mut all = Vec::new();
+        for framing in [Framing::None, Framing::Framed, Framing::Encircled] {
+            for overline in [Overline::Off, Overline::On] {
+                for iu in [
+                    IdeogramUnderline::None,
+                    IdeogramUnderline::Single,
+                    IdeogramUnderline::Double,
+                ] {
+                    for io in [
+                        IdeogramOverline::None,
+                        IdeogramOverline::Single,
+                        IdeogramOverline::Double,
+                    ] {
+                        for stress in [IdeogramStress::Off, IdeogramStress::Marked] {
+                            for sup in [Superscript::Off, Superscript::On] {
+                                for sub in [Subscript::Off, Subscript::On] {
+                                    let mut f = FontDecorationFlags::empty();
+                                    f.set_framing(framing);
+                                    f.set_overline(overline);
+                                    f.set_ideogram_underline(iu);
+                                    f.set_ideogram_overline(io);
+                                    f.set_ideogram_stress(stress);
+                                    f.set_superscript(sup);
+                                    f.set_subscript(sub);
+                                    all.push(f);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn byte_round_trip_every_value_of_every_new_field_alone() {
+        let all = single_field_decorations();
+        let mut row = Row::new(all.len());
+        for (i, flags) in all.iter().enumerate() {
+            row.insert_text(i, &[TChar::Ascii(b'f')], &tag_with_decorations(*flags));
+        }
+        assert_byte_round_trip_exact(&row);
+        for flags in all {
+            let mut bytes = Vec::new();
+            encode_format_tag(&tag_with_decorations(flags), &mut bytes);
+            let mut pos = 0;
+            let decoded = decode_format_tag(&bytes, &mut pos).expect("a tag decodes");
+            assert_eq!(decoded.attributes.decorations(), flags);
+        }
+    }
+
+    #[test]
+    fn byte_round_trip_every_combination_of_new_fields_with_existing_ones() {
+        let combos = every_new_field_combination();
+        assert_eq!(combos.len(), 432);
+        let mut plain = Row::new(combos.len());
+        let mut loaded = Row::new(combos.len());
+        for (i, flags) in combos.iter().enumerate() {
+            plain.insert_text(i, &[TChar::Ascii(b'c')], &tag_with_decorations(*flags));
+
+            let mut with_existing = *flags;
+            with_existing.insert(FontDecorations::Italic);
+            with_existing.insert(FontDecorations::Faint);
+            with_existing.insert(FontDecorations::Strikethrough);
+            with_existing.set_underline_style(UnderlineStyle::Dashed);
+            let tag = FormatTag {
+                attributes: TextAttributes::new(FontWeight::Bold, with_existing, BlinkState::Fast),
+                ..FormatTag::default()
+            };
+            loaded.insert_text(i, &[TChar::Ascii(b'c')], &tag);
+        }
+        assert_byte_round_trip_exact(&plain);
+        assert_byte_round_trip_exact(&loaded);
+    }
+
+    #[test]
+    fn decoration_word_layout_is_explicit_and_decoding_is_total() {
+        let mut flags = FontDecorationFlags::empty();
+        flags.insert(FontDecorations::Italic);
+        flags.set_underline_style(UnderlineStyle::Curly);
+        let word = encode_font_decorations(flags);
+        assert_eq!(word.to_le_bytes()[1], 0, "no new field set: high byte zero");
+        assert_eq!(decode_font_decorations(word), flags);
+
+        // Each new field sits at its documented compact position.
+        let single = |edit: fn(&mut FontDecorationFlags)| {
+            let mut f = FontDecorationFlags::empty();
+            edit(&mut f);
+            encode_font_decorations(f)
+        };
+        assert_eq!(single(|f| f.set_overline(Overline::On)), 0x0040);
+        assert_eq!(
+            single(|f| f.set_ideogram_stress(IdeogramStress::Marked)),
+            0x0080
+        );
+        assert_eq!(single(|f| f.set_framing(Framing::Framed)), 0x0100);
+        assert_eq!(single(|f| f.set_framing(Framing::Encircled)), 0x0200);
+        assert_eq!(
+            single(|f| f.set_ideogram_underline(IdeogramUnderline::Single)),
+            0x0400
+        );
+        assert_eq!(
+            single(|f| f.set_ideogram_underline(IdeogramUnderline::Double)),
+            0x0800
+        );
+        assert_eq!(
+            single(|f| f.set_ideogram_overline(IdeogramOverline::Single)),
+            0x1000
+        );
+        assert_eq!(
+            single(|f| f.set_ideogram_overline(IdeogramOverline::Double)),
+            0x2000
+        );
+        assert_eq!(single(|f| f.set_superscript(Superscript::On)), 0x4000);
+        assert_eq!(single(|f| f.set_subscript(Subscript::On)), 0x8000);
+
+        // Every 16-bit word decodes, and re-encoding the result is stable
+        // (unused two-bit patterns collapse to "none").
+        for raw in 0..=u16::MAX {
+            let decoded = decode_font_decorations(raw);
+            let again = decode_font_decorations(encode_font_decorations(decoded));
+            assert_eq!(again, decoded, "word {raw:#06x}");
+        }
+
+        let mut bytes = Vec::new();
+        encode_format_tag(&tag_with_decorations(flags), &mut bytes);
+        let mut pos = 0;
+        let decoded = decode_format_tag(&bytes, &mut pos).expect("a tag decodes");
+        assert_eq!(pos, bytes.len(), "the whole encoding is consumed");
+        assert_eq!(decoded.attributes.decorations(), flags);
     }
 
     #[test]
@@ -1758,10 +2034,8 @@ mod tests {
         let states = [BlinkState::None, BlinkState::Slow, BlinkState::Fast];
         let mut row = Row::new(states.len());
         for (i, state) in states.iter().enumerate() {
-            let tag = FormatTag {
-                blink: *state,
-                ..FormatTag::default()
-            };
+            let mut tag = FormatTag::default();
+            tag.attributes.set_blink(*state);
             row.insert_text(i, &[TChar::Ascii(b'b')], &tag);
         }
         assert_byte_round_trip_exact(&row);
@@ -2190,7 +2464,7 @@ mod tests {
     /// list is boxed and the width is a `u32` to keep a `Row` at 128 bytes.
     #[test]
     fn a_row_stays_128_bytes() {
-        assert!(size_of::<Row>() <= 128, "Row is {} bytes", size_of::<Row>());
+        assert_eq!(size_of::<Row>(), 128, "Row is {} bytes", size_of::<Row>());
         assert!(size_of::<CompactRow>() <= 88, "CompactRow grew");
     }
 
@@ -2319,7 +2593,7 @@ mod tests {
             0, b'x', // ASCII 'x'
             1, 0, 0, 0, // one format run
             0, 1, 2, // default colour, background, underline colour
-            0, 0, 0, // reverse video, weight, decorations
+            0, 0, 0, 0, // reverse video, weight, decorations (two bytes)
             0, // no URL
             0, // no blink
             1, 0, 0, 0, // the run covers one cell

@@ -1820,11 +1820,7 @@ impl Buffer {
 /// Compare two `FormatTag` values by their visual formatting only, ignoring
 /// the `start` and `end` byte-position fields.
 pub(in crate::buffer) fn tags_same_format(a: &FormatTag, b: &FormatTag) -> bool {
-    a.colors == b.colors
-        && a.font_weight == b.font_weight
-        && a.font_decorations == b.font_decorations
-        && a.url == b.url
-        && a.blink == b.blink
+    a.colors == b.colors && a.attributes == b.attributes && a.url == b.url
 }
 
 // ============================================================================
@@ -3267,10 +3263,12 @@ mod insert_space_tests {
         // Change tag via your actual API.
         // If you don't have color-changing yet, just clone + toggle an attribute.
         let mut new_tag = tag1.clone();
-        new_tag.font_weight = match new_tag.font_weight {
-            FontWeight::Normal => FontWeight::Bold,
-            FontWeight::Bold => FontWeight::Normal,
-        };
+        new_tag
+            .attributes
+            .set_font_weight(match new_tag.attributes.font_weight() {
+                FontWeight::Normal => FontWeight::Bold,
+                FontWeight::Bold => FontWeight::Normal,
+            });
         buf.current_tag = new_tag.clone();
 
         // Insert D E using new tag2
@@ -4332,7 +4330,7 @@ mod visible_as_tchars_and_tags_tests {
             "tags must not be empty for an empty buffer"
         );
         assert_eq!(
-            tags[0].font_weight,
+            tags[0].attributes.font_weight(),
             FontWeight::Normal,
             "default tag must have Normal weight"
         );
@@ -4383,8 +4381,10 @@ mod visible_as_tchars_and_tags_tests {
         // depends on newlines).  The key invariant is that no two consecutive
         // tags in the run covering A/B/C have different format.
         assert!(
-            tags.iter()
-                .any(|t| t.font_weight == FontWeight::Normal && t.font_decorations.is_empty()),
+            tags.iter().any(|t| {
+                t.attributes.font_weight() == FontWeight::Normal
+                    && t.attributes.decorations().is_empty()
+            }),
             "at least one default-format tag must cover A/B/C"
         );
     }

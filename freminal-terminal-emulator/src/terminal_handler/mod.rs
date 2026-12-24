@@ -1599,22 +1599,21 @@ impl TerminalHandler {
 
     /// Clear every rendition attribute of the current format and keep the rest.
     ///
-    /// DECALN does this in xterm (`resetRendition`): bold, faint, italic, every
-    /// underline style, blink, reverse video and strikethrough are cleared.
-    /// The foreground, background and underline colours are kept, as is the
-    /// OSC 8 hyperlink, which is not a rendition attribute. xterm also drops
-    /// its direct-colour flags, which turns a 24-bit colour into a palette
-    /// index; that is a side effect of how xterm stores colours and is not
-    /// copied.
+    /// DECALN does this in xterm (`resetRendition`): every SGR attribute the
+    /// terminal stores is cleared, which here is the weight, blink and every
+    /// decoration (italic, faint, underline styles, strikethrough, overline,
+    /// framing, the ideogram attributes, superscript and subscript), plus
+    /// reverse video. The foreground, background and underline colours are
+    /// kept, as is the OSC 8 hyperlink, which is not a rendition attribute.
+    /// xterm also drops its direct-colour flags, which turns a 24-bit colour
+    /// into a palette index; that is a side effect of how xterm stores colours
+    /// and is not copied.
     fn reset_rendition_attributes(&mut self) {
         use freminal_common::buffer_states::{
-            cursor::ReverseVideo,
-            fonts::{BlinkState, FontDecorationFlags, FontWeight},
+            cursor::ReverseVideo, text_attributes::TextAttributes,
         };
         let mut format = self.current_format.clone();
-        format.font_weight = FontWeight::Normal;
-        format.font_decorations = FontDecorationFlags::empty();
-        format.blink = BlinkState::None;
+        format.attributes = TextAttributes::DEFAULT;
         format.colors.reverse_video = ReverseVideo::Off;
         self.set_format(format);
     }
@@ -2875,7 +2874,7 @@ mod tests {
             TerminalOutput::Sgr(SelectGraphicRendition::SlowBlink),
             TerminalOutput::Data(b"Hello".to_vec()),
         ]);
-        assert_eq!(handler.current_format.blink, BlinkState::Slow);
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
@@ -2886,8 +2885,11 @@ mod tests {
             TerminalOutput::Sgr(SelectGraphicRendition::SlowBlink),
             TerminalOutput::Data(b"BoldBlink".to_vec()),
         ]);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
-        assert_eq!(handler.current_format.blink, BlinkState::Slow);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
@@ -2898,7 +2900,10 @@ mod tests {
             TerminalOutput::Data(b"A".to_vec()),
         ]);
         // After writing, current format should still be bold
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
     }
 
     #[test]
@@ -5475,7 +5480,10 @@ mod tests {
         assert_eq!(handler.buffer().is_decom_enabled(), Decom::OriginMode);
         assert_eq!(handler.insert_mode, Irm::Insert);
         assert_eq!(handler.buffer().is_lnm_enabled(), Lnm::NewLine);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
         assert_eq!(handler.buffer().cursor_screen_pos(), cursor);
     }
 
@@ -5493,11 +5501,17 @@ mod tests {
 
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
         assert_eq!(handler.current_format.url, url);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Normal);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Normal
+        );
 
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi))]);
         assert_eq!(handler.current_format.url, url);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
     }
 
     #[test]

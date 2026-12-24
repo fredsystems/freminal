@@ -1595,9 +1595,9 @@ impl TerminalEmulator {
         let screen_inversion = self.internal.screen_inversion();
 
         // ── Blink detection ──────────────────────────────────────────────────
-        let has_blinking_text = visible_tags
-            .iter()
-            .any(|tag| tag.blink != freminal_common::buffer_states::fonts::BlinkState::None);
+        let has_blinking_text = visible_tags.iter().any(|tag| {
+            tag.attributes.blink() != freminal_common::buffer_states::fonts::BlinkState::None
+        });
 
         // ── URL presence detection ───────────────────────────────────────────
         // O(1) — `url_tag_indices` already enumerates exactly those tags with a

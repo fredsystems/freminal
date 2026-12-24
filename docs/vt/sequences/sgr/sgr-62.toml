@@ -1,18 +1,17 @@
 family = "sgr"
 name = "Ideogram Overline or Left Side Line"
 syntax = "CSI 62 m"
-status = "stub"
-summary = "Draws an ideogram overline or left-side line; freminal recognises this but does not render it."
+status = "done"
+summary = "Draws a single overline, as SGR 53 does."
 codes = "62"
+concepts = ["sgr-decorations"]
+description = '''
+In horizontal text, ECMA-48 describes this as an overline; freminal draws it as a single overline. Horizontal writing only: freminal draws no side lines. The line uses the foreground color, not the underline color from SGR 58. SGR 65 and SGR 0 clear it. Last of SGR 62 and 63 wins.
+'''
 internal_notes = '''
-Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:154`
-(`62 => Self::IdeogramOverline`); `terminal_handler/sgr.rs:273` is the
-catch-all no-op arm.
+`IdeogramOverline::Single`. Kept separate from the SGR 53 state; when both are set one overline is drawn. Reported by DECRQSS as 62.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
-
-[gap]
-importance = "not-planned"

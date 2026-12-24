@@ -5,7 +5,7 @@ status = "stub"
 summary = "Recognised and ignored; freminal already decodes input as UTF-8 and needs no selection to do so."
 internal_notes = '''
 `standard.rs:234` dispatches to `TerminalOutput::CharsetUTF8`;
-`terminal_handler/mod.rs:2120` debug-logs "Default/UTF-8 charset selection
+the `CharsetDefault | CharsetUTF8` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) debug-logs "Default/UTF-8 charset selection
 (ESC % @ / ESC % G) intentionally ignored". Not planned per COVERAGE and
 SUPPORTED_CONTROL_CODES.
 '''

@@ -120,7 +120,21 @@ fn shape_synthetic_grid(
         && col < frame.cols
         && row < frame.rows
     {
-        make_faint(&mut tags, row * (frame.cols + 1) + col);
+        let mut faint = FontDecorationFlags::empty();
+        faint.insert(FontDecorations::Faint);
+        decorate_range(&mut tags, row * (frame.cols + 1) + col, 1, faint);
+    }
+    if let Some(run) = frame.decorated_run
+        && run.row < frame.rows
+        && run.col < frame.cols
+    {
+        let len = run.len.min(frame.cols - run.col);
+        decorate_range(
+            &mut tags,
+            run.row * (frame.cols + 1) + run.col,
+            len,
+            run.decorations,
+        );
     }
     let spans = frame
         .double_block
@@ -144,38 +158,45 @@ fn shape_synthetic_grid(
     )
 }
 
-/// Draw the entry at `index` faint (SGR 2), keeping its colours: the tag
-/// covering it is split so only that entry carries the decoration.
-fn make_faint(tags: &mut Vec<FormatTag>, index: usize) {
-    let Some(at) = tags
-        .iter()
-        .position(|tag| tag.start <= index && index < tag.end)
-    else {
-        return;
-    };
-    let whole = tags.remove(at);
-    let mut faint = FontDecorationFlags::empty();
-    faint.insert(FontDecorations::Faint);
-    let pieces = [
-        (whole.start, index, whole.font_decorations),
-        (index, index + 1, faint),
-        (index + 1, whole.end, whole.font_decorations),
-    ];
-    for (offset, (start, end, font_decorations)) in pieces
-        .into_iter()
-        .filter(|(start, end, _)| start < end)
-        .enumerate()
-    {
-        tags.insert(
-            at + offset,
-            FormatTag {
+/// Give `len` entries from `index` the decoration set `decorations`, keeping
+/// their colours: every tag overlapping the range is split so only the
+/// entries inside it carry the decorations (replacing, not merging with, what
+/// the tag had).
+fn decorate_range(
+    tags: &mut Vec<FormatTag>,
+    index: usize,
+    len: usize,
+    decorations: FontDecorationFlags,
+) {
+    let end = index + len;
+    let mut out = Vec::with_capacity(tags.len() + 2);
+    for whole in tags.drain(..) {
+        let pieces = [
+            (
+                whole.start,
+                whole.end.min(index),
+                whole.attributes.decorations(),
+            ),
+            (whole.start.max(index), whole.end.min(end), decorations),
+            (
+                whole.start.max(end),
+                whole.end,
+                whole.attributes.decorations(),
+            ),
+        ];
+        for (start, stop, font_decorations) in
+            pieces.into_iter().filter(|(start, stop, _)| start < stop)
+        {
+            let mut piece = FormatTag {
                 start,
-                end,
-                font_decorations,
+                end: stop,
                 ..whole.clone()
-            },
-        );
+            };
+            piece.attributes.set_decorations(font_decorations);
+            out.push(piece);
+        }
     }
+    *tags = out;
 }
 
 /// Fill every row of the grid with one letter, a different one per row (the
@@ -632,6 +653,22 @@ pub struct SyntheticFrame {
     pub transparent_colors: TransparentBackgroundColors,
     /// `(col, row)` of one cell drawn faint (SGR 2), or `None` for none.
     pub faint_cell: Option<(usize, usize)>,
+    /// A run of cells drawn with a decoration set, or `None` for none.
+    pub decorated_run: Option<DecoratedRun>,
+}
+
+/// A run of `len` cells starting at `(col, row)` on one row, all drawn with
+/// `decorations` (and otherwise the default format).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecoratedRun {
+    /// Column of the run's first cell.
+    pub col: usize,
+    /// Row of the run.
+    pub row: usize,
+    /// Number of cells in the run; clipped to the row's end.
+    pub len: usize,
+    /// The decorations every cell of the run carries.
+    pub decorations: FontDecorationFlags,
 }
 
 impl SyntheticFrame {
@@ -640,6 +677,26 @@ impl SyntheticFrame {
     pub const fn with_faint_cell(self, col: usize, row: usize) -> Self {
         Self {
             faint_cell: Some((col, row)),
+            ..self
+        }
+    }
+
+    /// Draw `len` cells from `(col, row)` with `decorations`.
+    #[must_use]
+    pub const fn with_decorated_run(
+        self,
+        col: usize,
+        row: usize,
+        len: usize,
+        decorations: FontDecorationFlags,
+    ) -> Self {
+        Self {
+            decorated_run: Some(DecoratedRun {
+                col,
+                row,
+                len,
+                decorations,
+            }),
             ..self
         }
     }
@@ -691,6 +748,7 @@ impl SyntheticFrame {
             glyph_pattern: GlyphPattern::Shifted,
             transparent_colors: TransparentBackgroundColors::empty(),
             faint_cell: None,
+            decorated_run: None,
         }
     }
 

@@ -122,7 +122,7 @@ Why each lane is ordered as it is:
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | In progress | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
@@ -145,7 +145,7 @@ Why each lane is ordered as it is:
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Complete    | 218; Lane E, after 181             |
-| 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | In progress | 194; Lane A after 193              |
+| 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Complete    | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
@@ -5587,7 +5587,7 @@ forwards output unchanged.
 
 ---
 
-## Task 200 — SGR Decoration Completion (stub, v0.13.4)
+## Task 200 — SGR Decoration Completion (v0.13.4; activated 2026-12-22)
 
 **Goal.** Implement every SGR attribute in 50–65 and 73–75 that `docs/vt/sequences/sgr/` still
 lists as a stub: 53/55 overline; 51/52/54 framed, encircled, neither; 60–65 ideogram lines and
@@ -5631,6 +5631,448 @@ settled layout. Lane A's later tasks (142, 143, 193) do not change `Cell` and ar
    (frame, circle, ideogram lines, stress mark, super/subscript size).
 2. Decompose, cheapest first: superscript, subscript and overline, then framed, encircled and
    the ideogram attributes.
+
+### Task 200 — activation findings (2026-12-22, against `dc424be5`)
+
+Branch `task-200/sgr-decorations`, cut from Task 225's branch (on Task 144), worktree
+`freminal-200`.
+
+**What the sources say.**
+
+| Codes          | ECMA-48 8.3.117                         | Other documentation                                                       |
+| -------------- | --------------------------------------- | ------------------------------------------------------------------------- |
+| 51, 52, 54     | Framed, encircled, neither              | mintty uses 51/52 as an emoji-style selector, not a frame; no geometry    |
+| 53, 55         | Overlined, not overlined                | WezTerm `OverlineOn`/`OverlineOff`; tmux `Smol` "enable the overline"     |
+| 60–63          | Ideogram under/over lines or side lines | None found                                                                |
+| 64, 65         | Stress marking; cancels 60–64           | None found                                                                |
+| 73, 74, 75     | Not defined                             | mintty Tips; WezTerm `VerticalAlign{SuperScript,SubScript,BaseLine}`      |
+
+- mintty: "Combined SGR 73;74 results in small characters at normal position" (independent
+  flags). WezTerm documents one vertical-align state (last one wins).
+- kitty's text-sizing page gives superscripts as `n=1:d=2` (top) and subscripts as
+  `n=1:d=2:v=1` (bottom).
+- No source documents drawing geometry for frame, circle, ideogram lines or stress marks.
+
+**Storage (hard stop, measured in a scratch copy).** `FormatTag` is exactly 40 bytes with no
+padding: `start`/`end` 16, `url` 8, `StateColors` 13, then three 1-byte fields (`font_weight`,
+`font_decorations`, `blink`). The new attributes need at least 8 bits (overline 1, frame 2,
+ideogram 3 or 5, vertical align 2) and `FontDecorationFlags` has 2 free.
+
+| Layout                                                                     | `FormatTag` | `Cell` | `Row` |
+| -------------------------------------------------------------------------- | ----------- | ------ | ----- |
+| Today (`u8` flags)                                                         | 40          | 64     | 128   |
+| `FontDecorationFlags(u16)`, everything else unchanged                      | 48          | 72     | 128   |
+| `u16` flags with `BlinkState` folded in (no `blink` field)                 | 40          | 64     | 128   |
+| 3-byte packed word: weight + decorations + blink (no separate fields)      | 40          | 64     | 128   |
+
+`Row` holds `RowStorage`, not cells, so it never moves; `CompactRow` (88) is unaffected. The
+compact-row byte encoding (`compact_row.rs`, `encode_font_decorations`) has its own layout
+with bits 6–7 free and gains a byte whichever layout is chosen (in memory only).
+
+**Code facts.** The SGR enum already parses every code (`freminal-common/src/sgr.rs`);
+`apply_sgr` drops them in its no-op arm. `same_format` and the shaping-cache key compare the
+whole flag word, so new bits split runs and invalidate shapes with no further work.
+`build_sgr_response` (DECRQSS) iterates `FontDecorationFlags::iter()`; it does not report
+blink (200.C1). Decoration quads are a pure function in `renderer/decorations.rs`, gated in
+`vertex.rs` on underline or strikethrough. Fractional-scale drawing exists only for OSC 66
+blocks (`vertex/block_glyphs.rs`, `shaping/block_runs.rs`); `GlyphStyle` is bold and italic
+only. `bench_parse_sgr_heavy` sets only truecolour and the decorated instanced benches cover
+SGR 4 and 9 only. `fuzz/dict/ansi.dict` has 53 and 55 but not 51, 52, 54, 60–65 or 73–75.
+
+### Questions for the orchestrator (Task 200)
+
+- **Q200.1 Storage.** (a) Accept `Cell` 72 / `FormatTag` 48. (b) `u16` flags absorbing
+  `BlinkState`: 16 of 16 bits if ideogram attributes are one state, does not fit if they
+  compose (Q200.4). (c) One 3-byte packed attribute word replacing `font_weight`,
+  `font_decorations` and `blink`: 17–19 of 24 bits, 5–7 spare. Recommended: (c).
+- **Q200.2 73 then 74.** (a) One vertical-align state, last wins (WezTerm). (b) Independent
+  flags, both set draws small text at the normal position (mintty). Recommended: (a).
+- **Q200.3 Superscript/subscript geometry.** (a) Half size, top- or bottom-aligned in the cell,
+  as kitty's `n=1:d=2` and `n=1:d=2:v=1`. (b) About two-thirds size with a baseline shift.
+  Recommended: (a). Decorations stay on cell metrics. Ignored inside OSC 66 block cells, where
+  the block's own scale applies.
+- **Q200.4 Ideogram composition.** (a) One state, last of 60–64 wins, 65 clears. (b) Three
+  independent aspects: under (60/61), over (62/63), stress (64); 65 clears all. Recommended:
+  (b).
+- **Q200.5 Ideogram line geometry.** Horizontal writing only (no side lines). (a) Draw 60, 61,
+  62 and 63 exactly as single underline, double underline, overline and double overline.
+  (b) Distinct positions at the cell edges. Recommended: (a).
+- **Q200.6 Overline geometry.** (a) A font-stroke-thick line at the top of the cell box;
+  double overline mirrors double underline. (b) At the ascender line. Recommended: (a).
+- **Q200.7 Framed.** (a) A rectangle around each contiguous framed span: left and right edges
+  where the attribute starts and ends, decided from neighbouring cells, so it does not depend
+  on run splits. (b) A box around every cell. Recommended: (a).
+- **Q200.8 Encircled.** (a) An ellipse inscribed in each character's cell box (wide
+  characters get a wide ellipse). (b) A stadium round each contiguous span. Recommended: (a).
+- **Q200.9 Stress marking.** (a) A small dot centred above each character, inside the cell
+  top. (b) A dot below. (c) Leave unimplemented (`not-planned`). Recommended: (a).
+- **Q200.10 Colour.** SGR 58 colours SGR 4/21 only, as today. Overline, frame, circle,
+  ideogram lines and stress marks use the effective foreground. Recommended.
+- **Q200.11 Reporting.** DECRQSS reports 51/52/53/60–64/73/74, and `res/freminal.ti` declares
+  tmux's `Smol=\E[53m` with a matching XTGETTCAP arm. Recommended.
+
+### Rulings (Task 200, orchestrator, 2026-12-22)
+
+- **R200.1 Storage: Q200.1 (c).** One 3-byte packed word replaces `FormatTag`'s
+  `font_weight`, `font_decorations` and `blink`; `Cell` stays 64, `FormatTag` 40, `Row` 128,
+  asserted by tests (the existing pattern). Accessors must be plain bit operations: callgrind
+  on the compaction, compressed-block, flatten, snapshot and plain-instance benches before and
+  after; over +2 % Ir needs an explanation, over 5 % goes to the orchestrator. The storage
+  change is its own subtask with no behaviour change, before any new attribute. One more
+  compact-row byte per format run is accepted; measure it on the scrollback memory bench.
+- **R200.2 73/74: Q200.2 (b), mintty's semantics.** 73 and 74 are independent flags and 75
+  clears both. Both set draws half-size characters vertically centred in the cell (kitty's
+  `v=2`), freminal's reading of mintty's "small characters at normal position".
+- **R200.3: Q200.3 (a).** Half size, superscript top-aligned, subscript bottom-aligned. Other
+  decorations keep the cell's metrics. Inside OSC 66 block cells the block's scale wins and
+  73/74 are ignored.
+- **R200.4: Q200.4 (b).** Three independent parts: under (60/61), over (62/63), stress (64).
+  65 clears all three. Within a part the last code wins.
+- **R200.5: Q200.5 (a).** 60–63 draw as single underline, double underline, overline and
+  double overline. No side lines.
+- **R200.6: Q200.6 (a).** Overline is a font-stroke line at the top of the cell box; double
+  overline mirrors double underline.
+- **R200.7: Q200.7 (a).** One rectangle per run of framed cells, side edges decided from the
+  neighbouring cells, pinned by a test that splits the same row into runs differently.
+- **R200.8: Q200.8 (a).** An ellipse inside each character's cells; a wide character gets a
+  wide ellipse.
+- **R200.9: Q200.9 (a).** A small dot centred above each character, inside the cell top.
+- **R200.10.** SGR 58 colours only SGR 4/21 underlines; every new decoration uses the
+  effective foreground.
+- **R200.11.** DECRQSS reports 51/52/53/60–64/73/74 and blink (200.C1). `res/freminal.ti`
+  declares `Smol=\E[53m` with a matching XTGETTCAP arm, regenerated with
+  `cargo xtask terminfo`.
+- **Fuzzing.** The SGR dictionary and seeds cover every new code, and an oracle round-trips
+  every field of the packed word through set and clear with no bleed between fields.
+
+- **R200.12 Horizontal placement of a half-size glyph: left-aligned** in its cell(s), kitty's
+  text-sizing default `h=0`, so a superscript sits against the character before it (orchestrator,
+  2026-12-22, Q200.12 (a)).
+
+- **R200.13 Framing and stress inside a multi-row text-sizing block: drawn at the block's
+  size** (orchestrator, 2026-12-23, Q200.13 (b)). SGR 51 draws one rectangle around the block's
+  whole box (no line between its rows); SGR 52 one ellipse per character at the block's size;
+  SGR 64 one dot per character above the block's top row, at the block's scale. Underline,
+  overline, strikethrough and the ideogram lines keep the per-row drawing at the row's cell
+  metrics. (The per-row behaviour this replaces: 200.5 drew a `s=2` framed block with a top and
+  bottom line on each row and an encircled block with one ring per row.)
+
+- **R200.14 Encircled and stress over a ligature: per character** (orchestrator, 2026-12-23,
+  raised by the 200.10 spec review as Q200.14, ruled (a)). A ligature glyph spanning several
+  characters gets one ellipse (52) and one dot (64) per character, each over that character's
+  own cells; shaping is unchanged. Source check: mintty's manual and wiki (Tips, CtrlSeqs,
+  `mintty.1`) describe ligature support (`Ligatures`, `LigaturesSupport`) but say nothing about
+  marks drawn over a ligature, and mintty uses 51/52 as emoji-style selectors rather than drawing
+  them, so no source decides it.
+- **200.10 lead geometry fix:** the stress dot keeps a 1 px gap below a single overline too (it
+  was adjacent with no gap; a double overline already had the gap). Agreed by the orchestrator.
+
+### Subtasks (Task 200)
+
+Each subtask is one implementer pass, reviewed and gated before the next starts. Callgrind
+gates run against the previous subtask's commit.
+
+- **200.0 Benches first.** Add benches built only from byte streams through public API, so the
+  same source compiles on `main`: (1) `bench_parse_sgr_decorations` in
+  `freminal-terminal-emulator/benches/buffer_benches.rs`, a screen of text whose SGR runs mix
+  1, 2, 3, 4:1–4:5, 5, 9, 21, 51–55, 60–65, 73–75 through `handle_incoming_data`; (2) a
+  render-loop bench in `freminal/benches/render_loop_bench.rs` that feeds the same kind of
+  stream through the emulator, then builds the snapshot, shapes, and builds background,
+  decoration and foreground instances (IDs for a decorated screen and a superscript/subscript
+  screen). Bench-table rows in `freminal-bench-table` are proposed as a cleanup entry (no skill
+  edits).
+  **Done (2026-12-22, `11314afe`).** `bench_parse_sgr_decorations` and
+  `render_sgr_decorations/{decorated_80x24,super_subscript_80x24}`; the diff applied to a
+  `git archive` of `main` compiles both bench binaries.
+- **200.1 Packed attribute storage (no behaviour change).** New `TextAttributes` (3 bytes,
+  `[u8; 3]`, align 1) in `freminal-common/src/buffer_states/` replaces `FormatTag`'s three
+  fields. Bits 0–15 hold `FontDecorationFlags`, now `u16` (layout otherwise unchanged); bit 16
+  the weight; bits 17–18 the blink state; 19–23 spare. Accessors: `font_weight`/
+  `set_font_weight`, `blink`/`set_blink`, `decorations`/`set_decorations` and
+  `modify_decorations`. Every user migrates, including the compact-row encoding (decorations
+  become two bytes). Size tests: `FormatTag` 40, `Cell` 64, `Row` 128.
+  **Done (2026-12-22, `7a2fbeda`).** `TextAttributes` with hand-written `PartialEq` (16-bit word, then the
+  weight/blink byte) and `Hash`, and `#[inline]` accessors. Callgrind, one criterion `--test` pass,
+  summed `bench_function` Ir, base `11314afe`: `bench_build_snapshot` -0.36 %,
+  `bench_flood_pipeline` +0.04 %, `bench_parse_sgr_heavy` +0.58 %, `bench_parse_sgr_decorations`
+  +0.35 %, `bench_compressed_block_round_trip` +0.32 %, `bench_idle_compaction_tick` -0.25 %,
+  `bench_idle_compression_tick` +0.01 %, `bench_scrollback_flatten` -3.22 %,
+  `bench_visible_flatten` -2.13 %, `instanced_bg` -1.27 %, `instanced_bg_decorated` +1.18 %
+  (`ResolvedColors::rgb` outlined by LLVM, 19.5 Ir per call, no `TextAttributes` code on that
+  path), `instanced_fg` +0.21 %, `render_sgr_decorations` -0.76 %. The first pass had
+  `FormatTag::default` out of line (+4.04 % on the snapshot bench) and the derived `[u8; 3]`
+  compare in `CompactRow::from_row` (+4.1 %); both fixed. `scrollback_memory_realworld` output
+  is byte-identical: the extra decoration byte exists only in serialised (LZ4) blocks, which
+  that bench does not reach.
+- **200.2 Attribute model and SGR handling.** Named enums `Overline`, `Framing { None, Framed,
+  Encircled }`, `IdeogramUnderline { None, Single, Double }`, `IdeogramOverline { None,
+  Single, Double }`, `IdeogramStress`, `Superscript`, `Subscript` in `fonts.rs`, packed into
+  the spare `FontDecorationFlags` bits with getters and setters. `apply_sgr` handles 51–55,
+  60–65 and 73–75 per R200.2 and R200.4; SGR 0 clears them; DECSC/DECRC and every
+  saved-format path carry them; DECRQSS reports them and blink (200.C1); the compact-row
+  encoding round-trips them. No rendering.
+  **Done (2026-12-22, `ec5824d9`).** Bits 6–15 of `FontDecorationFlags`: overline, framing (2), ideogram
+  under (2), ideogram over (2), stress, superscript, subscript; the compact word uses its own
+  bits (low byte 6–7, high byte 0–7). DECRQSS order: `0;1;2;3;4;5|6;9;7;51|52;53;60|61;62|63;64;73;74`
+  then colours (2 and 3 swapped from the iterator order). DECSC/DECRC, 1048, 1049, DECSTR and
+  RIS tested. Callgrind against 200.1: every row within ±0.6 % except `instanced_bg_decorated`
+  +2.98 %, all in `_int_malloc` and `memcpy` (no GUI code changed; per-function diff shows the
+  decoration path flat).
+  **Cause of the `instanced_bg_decorated` row (orchestrator query).** The bench created its
+  instance and decoration vectors inside `bench_function`, so the one iteration of a `--test`
+  pass grew them from empty. The reserve call counts are identical in both builds
+  (`push_dotted_underline` 11, `push_dashed_underline` 4, `push_curly_underline` 31); only the
+  cost of each `do_reserve_and_handle` differs with the glibc heap state (+295,289, +147,473 and
+  -147,325 Ir: the whole +295,618). Production builds into the renderer's persistent
+  `bg_instances`/`deco_verts`, which keep their capacity between frames. Both
+  `instanced_bg` groups now grow the buffers in one untimed build before timing; with that
+  change the timed `Bencher::iter` region is 5,439,290 Ir on both 200.1 and 200.2. Callgrind
+  gates from here on sum only the timed `Bencher::iter*` frames.
+- **200.3 Overline and ideogram lines.** In `renderer/decorations.rs`: overline and double
+  overline at the top of the cell box (R200.6), ideogram lines per R200.5, all in the
+  effective foreground (R200.10); the decoration gate in `vertex.rs` covers them. Pixel-level
+  geometry tests in the style of `every_style_stays_inside_the_cell_box`.
+  **Done (2026-12-22, `fa910f4b`).** `has_line_decorations` (gate) and `has_overline_or_ideogram_lines`
+  (one mask test before the new helper). Draw order: ideogram underline, overline, SGR 4
+  underline, strikethrough; 53 with 62 draws one overline. Damage: no new trigger (lines stay in
+  the cell box; the format compare already changes the row epoch). The gl-pixel harness has no
+  decoration test to extend. Callgrind timed region against 200.2 (same bench source):
+  `instanced_bg_decorated` +0.08 % (a first cut without the mask was +4.34 %), `instanced_fg`
+  +0.57 %, `render_sgr_decorations` +0.25 %.
+- **200.4 Superscript and subscript.** Half-size glyphs, top, bottom or centre aligned (R200.2,
+  R200.3), reusing Task 104's fractional-scale drawing; not applied in block cells. The glyph
+  key carries the size so the atlas does not mix sizes.
+  **Done (2026-12-22, `f9d7d340`).** `has_vertical_scaling` (one mask test per run in the ordinary loop)
+  routes the run to a cold `emit_scaled_run` in `vertex/block_glyphs.rs`, which places each
+  glyph as a one-row block of `n=1:d=2` text in its own cells (Top/Bottom/Centre, `h=0`) through
+  `BlockFrame`, so ordinary, fallback, colour and procedural glyphs share the block geometry and
+  `GlyphKey.size_px` carries the half size. Lives with the block code rather than a new module
+  because a new module would widen `glyph_quad` and `push_clipped`. Damage: no new trigger.
+  Callgrind timed region against 200.3: `instanced_fg` -0.16 %, `instanced_bg_decorated`
+  +0.00 %, `render_sgr_decorations` +46.47 % (the new half-size glyphs: `emit_scaled_run` and
+  rasterisation). No pixel test: 200.C2.
+- **200.5 Framed and encircled.** Per R200.7 and R200.8, with the run-split test.
+  **Done (2026-12-23, `c3258fac`).** `has_line_decorations` now includes the framing field (still one mask
+  test); `has_framing` routes to an out-of-line `push_run_framing`, which finds the run's
+  neighbours in the row's runs (skipping runs that own no columns) and opens a side only where
+  the neighbouring cell is not `Framed`. Encircled: one ring per glyph across its cells, built
+  from per-pixel-row spans merged into quads, mirrored in whole pixels. Damage: no new trigger
+  (a neighbour's framing change is on the same row, whose epoch the format change already
+  moves). Callgrind timed region against 200.4: `instanced_bg_decorated` +0.80 %,
+  `instanced_bg/` +1.41 % (+72 Ir on a 5,114 Ir region; the extra `line` argument at the call
+  site, no decoration code runs there; a per-row flag cost more), `instanced_fg` -0.04 %,
+  `render_sgr_decorations` +0.54 % (`push_ellipse`). Text-sizing blocks: R200.13, 200.C3.
+- **200.6 Stress marking.** Per R200.9.
+  **Done (2026-12-23, `58ca7413`).** One dot per character (centred across a wide character), diameter
+  `max(2 * stroke, 2)` clamped to a quarter of the box and the character width, a square under
+  3 px and otherwise a filled disc from the ellipse span builder; top one stroke below the box
+  top, or one pixel below a double overline's second line (shared `double_line_tops` with the
+  double underline). Admitted by the single `has_line_decorations` mask; `has_stress_marking`
+  routes to an out-of-line helper. Damage: no new trigger. Callgrind against 200.5:
+  `instanced_bg*` +0.00 %, `instanced_fg` +0.04 %, `render_sgr_decorations` +0.01 % (its corpus
+  has SGR 64).
+- **200.7 Terminfo.** `Smol` in `res/freminal.ti`, the XTGETTCAP arm, `cargo xtask terminfo`.
+  **Done (2026-12-23, `0e3f48c4`).** `Smol=\E[53m` in the user-defined section with a header note, the
+  `lookup_termcap` arm and `xtgettcap_known_capability_smol`; the table-of-truth test covers it
+  with no exception entry; tree and tar regenerated (`infocmp -x` shows `Smol=\E[53m`). The
+  `docs/vt` XTGETTCAP and SGR 53/55 entries are updated in 200.9.
+- **200.8 Fuzzing.** Dictionary tokens and seeds; the packed-word oracle.
+  **Done (2026-12-23, `91a0a135`).** New direct target `sgr_attributes` (neither byte-stream target can
+  assert per-field state after each code): each input byte is one step (a code from a 52-entry
+  table of the new codes, a neighbour of each that nothing reads, 0, or a `4:n` style) through
+  the real `handle_sgr`; after every step an independent per-field model
+  (`test_support::sgr_model`, behind `test-utils`) is compared field by field and as a whole
+  packed word; cells written while attributes change must survive eviction, idle
+  compaction/compression and the `CompactRow` byte encoding; every 8 steps a DECRQSS report is
+  replayed into a fresh handler and must reproduce attributes and colours (nothing the model
+  tracks is excluded; named underline colours are not stepped). The same model drives
+  `tests/sgr_packed_word.rs` under `cargo xtask test`. Mutation checks (54 also clearing the
+  overline; DECRQSS reporting 73 for 74) are caught. Dictionary tokens for 51/52/54/60-65/73-75
+  and three combined forms; 5 seeds for the target and 2 for `terminal_state` (scroll into
+  history; DECSC/DECRC and DECRQSS). Nightly: `sgr_attributes 1`, taken from `terminal_state`
+  (34 -> 33). About 970 exec/s with the report check; no findings in 120 s + 60 s.
+- **200.9 Documentation.** `docs/vt/sequences/sgr/` entries 51–55, 60–65, 73–75 to `done`,
+  concept page if the geometry needs one, `DESIGN_DECISIONS.md` entry, changelog fragment.
+  **Done (2026-12-23, `d821005c`).** Fourteen entries `done`; concept page
+  `docs/vt/concepts/sgr-decorations.md` (the geometry spans fourteen entries); DECRQSS and
+  XTGETTCAP entries updated; new source `wezterm-escape-sequences` (verified: documents 53, 55,
+  73-75 under `#graphic-rendition-sgr`); kitty's fractional-scaling section verified for 73/74;
+  `DESIGN_DECISIONS.md` "SGR Decoration Completion (Task 200)"; fragment
+  `changelog.d/sgr-decorations.toml`. No page under `docs/` lists SGR attributes. Also re-padded
+  the `fuzz/README.md` target table, whose 200.8 row broke MD060 under `lint-markdown` (the hook
+  disables MD060).
+- **200.10 Reviews.** Spec-conformance review and adversarial review; findings fixed or
+  numbered here.
+  **Review round 1 (2026-12-23, `737b0e3d`).** Spec review: nothing blocking; ligature question raised as
+  Q200.14 (ruled R200.14, done below). Adversarial review: one blocking finding. Fixed in
+  this commit:
+  - Superscript/subscript dropped combining marks (a zero-advance glyph took the next cell as its
+    box and was clipped away); marks now share their base's cells, tested with an injected mark
+    and with `x\u{301}y` through the shaper.
+  - Framing found its run's neighbours with a search per framed run (quadratic in a row of
+    alternating framed runs); a per-row pass now passes the index. Every other shape moved
+    `push_curly_underline` codegen by about +8 % on `instanced_bg_decorated`.
+  - The stress dot keeps a 1 px gap under a single overline too; it never passes a character box
+    narrower than its parity-fixed width.
+  - Docs: `sgr-51`/`sgr-52` block wording, `sgr-64` variant name and overline wording, mintty
+    anchors (`user-content-` form), and `file.rs:NNN` line references in the internal notes of
+    entries for files this branch changed replaced by item names (they go stale with every
+    edit).
+  - Kept: `FontDecorationFlags::iter` (its caller is the `Debug` impl).
+  Callgrind against the committed decorations state: `instanced_bg/` +1.31 % (+68 Ir on a
+  5,254 Ir region, the per-row framing test; no decoration code runs there),
+  `instanced_bg_decorated` -0.07 %, `instanced_fg` -0.00 %, `render_sgr_decorations` +0.01 %.
+  **R200.14 (2026-12-23, `96c2a445`).** `ShapedGlyph::characters: GlyphCharacters` (`One`, or
+  `Ligature(LigatureWidths)`, a `NonZeroU8` with a marker bit and one wide bit per character for
+  the first seven), set in `placement.rs` wherever `cell_width` is computed; `ShapedGlyph` stays
+  40 bytes and `GlyphCharacters` is 1. Encircled, stress and `BlockDecorationGeometry`
+  iterate `character_widths()`. The test font merges no ligature, so the render tests build the
+  ligature glyph by hand; `placement.rs` tests record `->`, `a中b` and a mark inside a ligature
+  through the real path, and tell a two-character ligature from a wide character with a mark.
+  Callgrind against the round-1 state: `shaping_ligatures` +0.08 %, `shaping_crossframe` +0.61 %,
+  `shaping_full_redraw` +0.17 %, `shape_placeholder_line` -0.79 %, `instanced_fg` -0.22 %,
+  `render_sgr_decorations` +0.07 %, `instanced_bg*` and `bench_build_snapshot` +0.00 %.
+  **Done (2026-12-23).** Final whole-branch review: nothing blocking; three should-fix and seven
+  nits, all fixed in the closing commit. The block path's stress dot now clears the top row's
+  overline through `overline_clearance`, shared with ordinary runs; the dot stays round when its
+  height is limited; the `compact_row.rs` comment; a test-local enum for a test helper's flag; a
+  selection and an extra-cursor colour test for superscript; commit hashes in the Done notes,
+  cleanup entries in order, 200.C5's home stated, the ligature sentence in `sgr-52`/`sgr-64`, and
+  the DESIGN_DECISIONS cursor and dot-size wording. Callgrind against the R200.14 state:
+  `instanced_fg` +0.12 %, `render_sgr_decorations` -0.06 %, `instanced_bg*` +0.00 %.
+
+### Cleanup entries (Task 200)
+
+- **200.C1 DECRQSS omits blink.** `build_sgr_response`
+  (`freminal-terminal-emulator/src/terminal_handler/sgr.rs`) never reports SGR 5/6. Found in
+  the activation survey. Fix: report 5 or 6 from the tag's blink state, with a test. Fixed in
+  200.2.
+- **200.C2 No pixel test for the new decorations.** Found in 200.4: the headless harness
+  (`freminal/src/gui/renderer/headless.rs`, `SyntheticFrame`) cannot put decoration attributes
+  on a cell, so superscript/subscript placement and the 200.3/200.5/200.6 decorations are pinned
+  only by instance-geometry tests. Impact: a GL-side regression (shader, clip) would not be
+  caught. Fix: let `SyntheticFrame` carry `FontDecorationFlags` per cell and add gl-pixel tests
+  that superscript ink lies in the top half of its cell, subscript ink in the bottom half, and
+  overline, frame and stress ink where R200.6-R200.9 put it. Verify in `.#gl-pixel`. Scheduled:
+  this task, after 200.6 and before 200.10.
+  **Fixed (2026-12-23, `98869c6d`).** `SyntheticFrame::with_decorated_run` (the faint helper
+  generalised to `decorate_range`; existing frames unchanged, full pixel suite passes) and seven
+  `decoration_pixel_tests` in `pixel_harness.rs`: superscript, subscript, both, overline, framed
+  run (sides only at its ends), encircled cell and stress dot, bounded as fractions of the cell.
+  76 pixel tests pass three runs in a row. The tests use 99 % opacity: 200.C4.
+- **200.C3 Framing and stress inside text-sizing blocks per R200.13.** Found reviewing 200.5:
+  51/52 (and 64 from 200.6) draw per row inside multi-row blocks. Fix: implement R200.13 for 51,
+  52 and 64 only, with tests: a 2-row framed block has no line through its middle, a 2-row
+  encircled block draws a single ellipse per character, a stressed block has one dot per
+  character above its top row; `n:d` blocks too. Scheduled: this task, after 200.6, before
+  200.10.
+  **Fixed (2026-12-23, `58ca7413`), with 200.6.** `BlockLayout` (shared by `BlockFrame::new`
+  and a new `BlockDecorationGeometry`, so `BlockFrame::new` keeps its two callers and stays inlined into
+  the superscript/subscript path) gives the block box and each character's box; framed blocks
+  draw one rectangle clipped per row, encircled blocks one ellipse per character clipped per
+  row, stressed blocks one dot per character at the block's scale on the top row. Every run of
+  a block draws its characters' rings and dots (a block split across faces is still marked
+  whole); only frames and lines keep the owns-no-columns rule. One-row blocks on DECDWL and
+  DECDHL rows follow the row's scale and clip like their glyphs. Damage: placing a block marks
+  all its rows dirty, so they re-epoch together. Callgrind against 200.6:
+  `instanced_bg_decorated` +0.37 % (block routing and the double-overline check in
+  `push_run_decorations`), others within +0.01 %.
+- **200.C4 The pixel harness draws opaque frames with blending off.** Found in 200.C2:
+  `set_blend_for` (`freminal/src/gui/renderer/pixel_harness.rs`) disables blending at 100 %
+  opacity, deliberately, because the committed opaque baselines were captured with overwrite;
+  production always draws with blending on (egui enables it before every pane callback). A glyph
+  quad then overwrites decorations under its bounding box in the harness only, so the decoration
+  pixel tests run at 99 %. Impact: test-only; the default 100 % path is pixel-tested without
+  blending, unlike production. Fix: enable blending for every harness frame and re-derive the
+  affected expectations, then drop the 99 % workaround. Verify with the full gl-pixel suite.
+  Scheduled: `FUTURE_PLANS.md` B.46 (the same defect, from 225.C2), which now names the
+  workaround to remove (orchestrator, 2026-12-23).
+- **200.C5 `freminal-bench-table` does not list the benches this task added.** Found in 200.0:
+  `bench_parse_sgr_decorations` and `render_sgr_decorations` are not in the skill's catalog, so
+  a later change to SGR parsing or decoration drawing would not be pointed at them. Fix (skill
+  text, which a task lead may not edit), two rows:
+  - `buffer_benches.rs` table: "ANSI parser + handler — SGR decorations (51–55, 60–65, 73–75
+    set and cleared across a screen)" | `bench_parse_sgr_decorations`.
+  - `render_loop_bench.rs` table: "Snapshot to render instances for decorated text (frame,
+    circle, overline, ideogram lines, stress) and superscript/subscript text, 80x24" |
+    `render_sgr_decorations` (IDs `decorated_80x24`, `super_subscript_80x24`) |
+    `bench_render_sgr_decorations`. And a note under the `instanced_bg` rows: both
+    `instanced_bg` groups warm their instance buffers in one untimed build, so a one-iteration
+    `--test` callgrind pass measures the steady state.
+  Verify: the skill names each bench and its IDs exist (`cargo bench --no-run`). Scheduled:
+  handed over to the maintainer, who applies the skill text with this task's pull request
+  (orchestrator ruling, 2026-12-23); the skill lives in this repository's `.opencode/skills/`.
+- **200.C6 Merging `main` (Tasks 143, 220): DECALN and DECCARA against the new attributes.**
+  Found merging `origin/main` (`41c7f321`) for the pull request. Task 220's DECALN
+  `reset_rendition_attributes` cleared the weight, decorations and blink field by field; Task
+  143's DECCARA SGR 0 resets the whole tag but nothing tested the new attributes. Impact: none
+  once compiled against `TextAttributes`, but DECALN would have kept 53-55/60-65/73-75 if
+  converted field by field. Ruling basis: xterm `resetRendition` clears every SGR attribute it
+  stores and stores none of these, so clearing them is the extension; R143.4 makes DECCARA take
+  every `CSI m` SGR with the same meaning, so 51-55, 60-65 and 73-75 change cells and DECCARA's
+  SGR 0 clears them (DECRARA is not implemented). Fix: DECALN resets the whole `TextAttributes`
+  word and keeps colours and hyperlink; `esc-decaln.toml` lists the new attributes. Verify:
+  `decaln_resets::overline_framing_ideogram_and_script_attributes_are_cleared_too`,
+  `deccara::overline_framing_stress_and_superscript_change_and_sgr_zero_clears_them`, and the
+  new SGRs in `deccara_sgr_matches_apply_sgr_for_everything_but_reset`. Fixed in the merge
+  commit `96ce95b9` (2026-12-23).
+- **200.C7 Block stress dots described as "above the block's top row".** Found by PR #718
+  review. `push_block_row_marks` puts the dot inside the top of the block (block top plus the
+  stroke, clamped inside the block box, below any overline of the top row), so "above the top
+  row" in `sgr-64.toml`, the concept page and `DESIGN_DECISIONS.md` described a position outside
+  the block. R200.13's wording above is the ruling as recorded and means the same placement.
+  Fix: "inside the top of the block, on its top row" in all three; the changelog fragment and
+  `KITTY_PROTOCOL_REFERENCE.md` do not state it. Verify: `vt check`, `lint-markdown`. Fixed
+  (2026-12-23) in the PR #718 review commit.
+- **200.C8 The decoration benches time their fixture teardown.** Found by PR #718 review.
+  `bench_parse_sgr_decorations` (`buffer_benches.rs`) and `render_sgr_decorations`
+  (`render_loop_bench.rs`), both added in 200.0, consumed their `iter_batched` inputs, so the
+  drop of the populated `TerminalState`, and of the shaping cache, atlas, shaped lines and
+  instance buffers, was inside the timed routine. Fix: each routine returns what it built, so
+  Criterion drops it after timing; IDs unchanged. Verify: `cargo bench --no-run`, clippy. Fixed
+  (2026-12-23) in the PR #718 review commit.
+- **200.C9 Superscript and subscript in right-to-left runs.** Found by PR #718 review.
+  `emit_scaled_run` gave each glyph a column by adding widths from the run's start, but a run
+  shaped right to left (`guess_segment_properties`) lists its glyphs in visual order, each at the
+  `x_px` of its own source cell; so a superscript Hebrew run had each half-size glyph's pen,
+  clip and colour lookup on the wrong cell. The per-character ring (52) and dot (64) of ordinary
+  runs had the same walk, wrong with mixed widths. Fix: `renderer/vertex/glyph_cells.rs`
+  (`column_order`, `glyph_cells`, `GlyphCells::characters`, `for_each_character`): the order is
+  read from the first and last leading glyphs' `x_px`; a right-to-left run walks its cells from
+  the first glyph's right edge and gives the last glyph what is left (placement measures that
+  glyph to the end of the text); a zero-advance glyph keeps its base's cells; a right-to-left
+  ligature's characters are walked from its right edge. `emit_scaled_run` and the ring and dot
+  loops use it (`for_each_character` is out of line: inlined, it moved `push_curly_underline` and
+  cost `instanced_bg_decorated` +7.86 %). Tests: real shaped Hebrew (columns 3, 2, 1, 0, with a
+  mark), hand-reversed runs for 73/74/both, a selected cell recolouring exactly its glyph, a
+  mark taking its base's cell, ring and dot over mixed widths reversed; every right-to-left test
+  fails with the order forced to left to right. Callgrind against the merged tree: `instanced_fg`
+  -0.36 %, `render_sgr_decorations` -0.09 %, `shaping_full_redraw` -0.01 %, `instanced_bg*`
+  +0.00 %. Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C10 The `sgr_attributes` cell oracle accepted missing cells.** Found by PR #718 review.
+  `check_written` compared the found cells with the newest `found.len()` written ones, so an
+  empty or short result passed whenever nothing was wrong in what remained. The buffer's
+  scrollback limit (10 000) is never reached by the target's 600 steps, so no cell may be
+  missing. Fix: step `k` writes on row number `k`, so the rows dropped at the limit are
+  `row_base()`; `check_written` takes that count and requires exactly the rest, in order. Tests:
+  a missing visible cell, no cells after a write, and fewer cells than the dropped rows allow are
+  reported; dropped rows are excused. Verify: `fuzz-replay` (seeds still pass), a 120 s run.
+  Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C11 The `sgr_attributes` target never compressed.** Found by PR #718 review.
+  Compression ran only when compaction returned 0, when there is nothing compact to compress.
+  Fix: compaction then compression, as the idle tick does. The cells are then read through
+  `scrollback_as_tchars_and_tags`, the decompress-on-read path, because rows moved into a
+  compressed block (`Row::is_evicted`) hold only a placeholder; the old filter that skipped them
+  would have hidden them. Test: a 600-step run compacts and compresses (`run_counting`). Verify:
+  `fuzz-replay`, a 120 s run. Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C12 Right-to-left runs in the ordinary paths.** Found fixing 200.C9. The ordinary
+  foreground loop's colour lookup adds widths from the run's start (predates this task),
+  placement gives the last glyph in output order the rest of the run's text as its width, and
+  `BlockDecorationGeometry::character_spans` walks a right-to-left ligature's characters left to
+  right. Impact: wrong selection or extra-cursor colour on Hebrew or Arabic text; mirrored marks
+  on a right-to-left ligature inside a text-sizing block. Out of this task's scope (the first two
+  predate it, and the third needs a right-to-left ligature in a block). Scheduled:
+  `FUTURE_PLANS.md` B.73, which has the approach and the verification.
 
 ---
 

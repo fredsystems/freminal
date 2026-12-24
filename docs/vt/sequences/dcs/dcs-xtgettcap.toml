@@ -12,6 +12,8 @@ hex gets a bare `DCS 0 + r ST` with no echo, so a malformed request cannot injec
 own reply. At most 64 names are answered per request, and a name over 128 hex characters is
 answered `DCS 0 + r ST` without being echoed.
 
+Among the capabilities answered is `Smol`, the overline sequence (`CSI 53 m`) that tmux looks for.
+
 `TN` answers the pane's actual `TERM`; `u` answers the kitty keyboard protocol's current flags;
 `query-os-name` (and `query-os_name`) answers the host's `uname -s` equivalent, but kitty's own
 `kitty-query-os_name` is deliberately not answered.
@@ -28,6 +30,8 @@ being echoed (a freminal limit; xterm answers every name) (Task 148.11)."
 
 Note: the COVERAGE table cell carried an HTML comment (`<!-- codespell:ignore rin -->`) right
 after `rin`; it is excluded from every published field in this entry, per the no-stray-HTML rule.
+
+`Smol` is `\\E[53m`, identical to the `res/freminal.ti` entry (the table-of-truth test ties them).
 
 See freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_xtgettcap`,
 `lookup_termcap`, `MAX_XTGETTCAP_NAMES` = 64, `MAX_XTGETTCAP_NAME_HEX_LEN` = 128).

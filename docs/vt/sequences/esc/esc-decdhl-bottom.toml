@@ -22,7 +22,7 @@ internal_notes = '''
 The ESC parser (`standard.rs`) dispatches to `TerminalOutput::DoubleLineHeightBottom`; the handler's
 `set_line_size` sets `LineWidth::DoubleHeightBottom`; the
 renderer applies 2x x-scale and 2x y-scale with `y_origin_shift = -cell_h`
-(Task 49, `vertex.rs:963-982`); `insert_text` halves the wrap column on
+(Task 49, `vertex.rs`); `insert_text` halves the wrap column on
 double-height rows (Task 117, v0.11.1, `Buffer::insert_text`).
 
 xterm `repaint_line` (`doublechr.c`): when the size changes and left and right margins are off,

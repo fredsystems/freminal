@@ -11,7 +11,10 @@
 
 use crossbeam_channel::Receiver;
 use freminal_buffer::buffer::Buffer;
-use freminal_common::buffer_states::fonts::{FontWeight, UnderlineStyle};
+use freminal_common::buffer_states::fonts::{
+    FontWeight, Framing, IdeogramStress, Overline, Superscript, UnderlineStyle,
+};
+use freminal_common::buffer_states::text_attributes::TextAttributes;
 use freminal_common::colors::TerminalColor;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
@@ -138,15 +141,19 @@ fn an_unknown_colour_type_in_deccara_keeps_the_attributes_around_it() {
 
     for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
         let tag = buffer(&state).rows()[row].resolve_cell(col).tag().clone();
-        assert_eq!(tag.font_weight, FontWeight::Bold, "({row},{col}) bold");
         assert_eq!(
-            tag.font_decorations.underline_style(),
+            tag.attributes.font_weight(),
+            FontWeight::Bold,
+            "({row},{col}) bold"
+        );
+        assert_eq!(
+            tag.attributes.decorations().underline_style(),
             UnderlineStyle::Single,
             "({row},{col}) underline"
         );
     }
     let outside = buffer(&state).rows()[0].resolve_cell(2).tag().clone();
-    assert_eq!(outside.font_weight, FontWeight::Normal);
+    assert_eq!(outside.attributes.font_weight(), FontWeight::Normal);
 }
 
 #[test]
@@ -198,7 +205,11 @@ fn sgr_zero_keeps_the_hyperlink_and_clears_the_rendition() {
     for col in 0..5 {
         let tag = buffer(&state).rows()[0].resolve_cell(col).tag().clone();
         assert!(tag.url.is_some(), "col {col} starts with a hyperlink");
-        assert_eq!(tag.font_weight, FontWeight::Bold, "col {col} starts bold");
+        assert_eq!(
+            tag.attributes.font_weight(),
+            FontWeight::Bold,
+            "col {col} starts bold"
+        );
     }
 
     // No attribute values: SGR 0 over the rectangle.
@@ -207,13 +218,52 @@ fn sgr_zero_keeps_the_hyperlink_and_clears_the_rendition() {
     for col in 0..5 {
         let tag = buffer(&state).rows()[0].resolve_cell(col).tag().clone();
         assert!(tag.url.is_some(), "col {col} keeps its hyperlink");
-        assert_eq!(tag.font_weight, FontWeight::Normal, "col {col} is not bold");
+        assert_eq!(
+            tag.attributes.font_weight(),
+            FontWeight::Normal,
+            "col {col} is not bold"
+        );
         assert_eq!(tag.colors.color, TerminalColor::Default, "col {col} fg");
         assert_eq!(
             tag.colors.background_color,
             TerminalColor::DefaultBackground,
             "col {col} bg"
         );
+    }
+}
+
+#[test]
+fn overline_framing_stress_and_superscript_change_and_sgr_zero_clears_them() {
+    let (mut state, _rx) = filled_state();
+    state.handle_incoming_data(b"\x1b[2*x\x1b[1;1;1;3;53;52;64;73$r");
+
+    for col in 0..3 {
+        let decorations = buffer(&state).rows()[0]
+            .resolve_cell(col)
+            .tag()
+            .attributes
+            .decorations();
+        assert_eq!(decorations.overline(), Overline::On, "col {col} overline");
+        assert_eq!(
+            decorations.framing(),
+            Framing::Encircled,
+            "col {col} circle"
+        );
+        assert_eq!(
+            decorations.ideogram_stress(),
+            IdeogramStress::Marked,
+            "col {col} stress"
+        );
+        assert_eq!(decorations.superscript(), Superscript::On, "col {col} sup");
+    }
+    let outside = buffer(&state).rows()[0].resolve_cell(3).tag().clone();
+    assert_eq!(outside.attributes, TextAttributes::DEFAULT);
+
+    // SGR 0 over the same cells clears every one of them.
+    state.handle_incoming_data(b"\x1b[1;1;1;3;0$r");
+    for col in 0..3 {
+        let tag = buffer(&state).rows()[0].resolve_cell(col).tag().clone();
+        assert_eq!(tag.attributes, TextAttributes::DEFAULT, "col {col} cleared");
     }
 }
 
