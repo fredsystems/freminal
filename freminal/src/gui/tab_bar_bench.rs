@@ -207,6 +207,37 @@ impl TabBarFixture {
         })
     }
 
+    /// Put the tabs of each range of `runs` in a group of their own, through
+    /// the window's real group operations, and collapse the group of the run
+    /// `collapsed` names, if any. The ranges are tab indices and must not
+    /// include tab 0, the active tab, which a collapse could not hide.
+    ///
+    /// `None` if a range is empty or names a tab the window does not have.
+    #[must_use]
+    pub fn with_groups(
+        mut self,
+        runs: &[std::ops::Range<usize>],
+        collapsed: Option<usize>,
+    ) -> Option<Self> {
+        let mut collapse = None;
+        for (position, run) in runs.iter().enumerate() {
+            if run.is_empty() {
+                return None;
+            }
+            let id = self.win.tabs.create_group_from_tab(run.start).ok()?;
+            for index in run.start.checked_add(1)?..run.end {
+                self.win.tabs.add_tab_to_group(index, id).ok()?;
+            }
+            if collapsed == Some(position) {
+                collapse = Some(id);
+            }
+        }
+        if let Some(id) = collapse {
+            self.win.tabs.toggle_group_collapse(id).ok()?;
+        }
+        Some(self)
+    }
+
     /// Run one frame of the tab bar under `events`, and return how many
     /// primitives the frame tessellated to, so a timed call has a result to
     /// keep and the pass cannot be optimised away.
@@ -315,6 +346,31 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    #[test]
+    fn grouped_fixtures_build_and_draw_their_chips() {
+        let mut few = fixture(12, titled)
+            .with_groups(&[1..4, 5..8, 9..11], Some(1))
+            .expect("the groups build");
+        let texts = settled_texts(&mut few);
+        assert!(texts.iter().any(|t| t == "tab-1"), "a grouped tab is drawn");
+        assert!(
+            !texts.iter().any(|t| t == "tab-5"),
+            "a tab of the collapsed group is not"
+        );
+
+        let mut many = fixture(40, titled)
+            .with_groups(&[1..10, 12..25, 30..38], Some(2))
+            .expect("the groups build");
+        let texts = settled_texts(&mut many);
+        assert!(texts.iter().any(|t| t == "tab-0"), "the bar draws");
+        assert!(
+            fixture(4, titled)
+                .with_groups(&[2..3, 4..4], None)
+                .is_none(),
+            "an empty run is refused"
+        );
     }
 
     /// Run two frames (the second is the settled one) and return the text the

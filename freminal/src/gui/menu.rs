@@ -6,6 +6,7 @@
 use egui;
 use freminal_common::config::TabTitlePolicy;
 use freminal_common::keybindings::KeyAction;
+use freminal_common::themes::ThemePalette;
 use std::borrow::Cow;
 
 use tracing::debug;
@@ -26,7 +27,7 @@ use super::tab_drag::{
     CancelledPress, ChipGrab, DragDrop, DragGeometry, DragPlacement, EntryLefts, Slots,
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
 };
-use super::tab_groups::{TabGroup, TabGroupId};
+use super::tab_groups::{GroupCollapse, TabGroup, TabGroupId};
 use super::tab_strip_entries::{
     ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
 };
@@ -37,6 +38,28 @@ use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
 use super::{TabBarAction, TabBarOutput};
+
+/// How the overflow menu resolves a tab's name.
+#[derive(Clone, Copy)]
+struct OverflowStyle<'a> {
+    /// The configured title policy.
+    policy: TabTitlePolicy,
+    /// The separator the policy joins a custom name and a title with.
+    separator: &'a str,
+}
+
+/// What the overflow menu's entries and group headers are drawn from.
+#[derive(Clone, Copy)]
+struct OverflowLook<'a> {
+    /// The proof the program-status badges were read from loaded records.
+    status_look: &'a ProgramStatusLook,
+    /// The theme the group headers' swatches are drawn in; `None` when the
+    /// window has no groups.
+    palette: Option<&'a ThemePalette>,
+}
+
+/// The side of the colour swatch in a group's header in the overflow menu.
+const OVERFLOW_HEADER_SWATCH: f32 = 10.0;
 
 /// How the tab strip is drawn this frame: which tabs are shown and how wide
 /// each one is.
@@ -1051,7 +1074,13 @@ impl super::FreminalGui {
                 let end_scope = egui::UiBuilder::new().scope_id(row_id.with("tab_strip_end"));
                 let end = ui
                     .scope_builder(end_scope, |ui| {
-                        self.show_strip_end(ui, &win.tabs, &plan.layout, status_look)
+                        self.show_strip_end(
+                            ui,
+                            &win.tabs,
+                            &plan.layout,
+                            status_look,
+                            self.overflow_palette(win, &plan.layout),
+                        )
                     })
                     .inner;
                 popup = popup.either(end.popup);
@@ -1805,6 +1834,7 @@ impl super::FreminalGui {
         tabs: &TabManager,
         layout: &TabStripLayout,
         status_look: &ProgramStatusLook,
+        palette: Option<&ThemePalette>,
     ) -> TabBarOutput {
         let mut output = TabBarOutput {
             action: TabBarAction::None,
@@ -1815,7 +1845,7 @@ impl super::FreminalGui {
 
         Self::tab_separator(ui);
         if layout.has_overflow() {
-            output = self.show_overflow_menu(ui, tabs, status_look);
+            output = self.show_overflow_menu(ui, tabs, status_look, palette);
             Self::tab_separator(ui);
         }
 
@@ -1824,6 +1854,19 @@ impl super::FreminalGui {
             output.action = TabBarAction::NewTab;
         }
         output
+    }
+
+    /// The theme the overflow menu draws its group headers' swatches in: only
+    /// a window with groups and an overflowing strip needs one.
+    fn overflow_palette(
+        &self,
+        win: &PerWindowState,
+        layout: &TabStripLayout,
+    ) -> Option<&'static ThemePalette> {
+        (layout.has_overflow() && !win.tabs.groups().is_empty()).then(|| {
+            self.preview_theme
+                .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
+        })
     }
 
     /// Draw the overflow button and, while it is open, its menu: one entry for
@@ -1839,6 +1882,7 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         tabs: &TabManager,
         status_look: &ProgramStatusLook,
+        palette: Option<&ThemePalette>,
     ) -> TabBarOutput {
         // Where the button was drawn last frame: the menu opens on the frame
         // of the click, when the button is already on screen, and its entries
@@ -1853,6 +1897,7 @@ impl super::FreminalGui {
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
                 status_look,
+                palette,
             )
         });
         ui.data_mut(|data| data.insert_temp(button_id, menu.response.rect));
@@ -1904,6 +1949,7 @@ impl super::FreminalGui {
         policy: TabTitlePolicy,
         separator: &str,
         status_look: &ProgramStatusLook,
+        palette: Option<&ThemePalette>,
     ) -> (TabBarAction, TabBarTooltip) {
         let natural = Self::overflow_entry_widths(ui, tabs, policy, separator, status_look);
         let widest = natural.iter().copied().fold(0.0, f32::max);
@@ -1934,7 +1980,16 @@ impl super::FreminalGui {
             .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                Self::show_overflow_entry_list(ui, tabs, &natural, policy, separator, status_look)
+                Self::show_overflow_entry_list(
+                    ui,
+                    tabs,
+                    &natural,
+                    OverflowStyle { policy, separator },
+                    OverflowLook {
+                        status_look,
+                        palette,
+                    },
+                )
             })
             .inner
     }
@@ -2080,14 +2135,11 @@ impl super::FreminalGui {
             .sizing_pass()
             .invisible();
         let mut probe = ui.new_child(builder);
-        tabs.iter()
+        let indent = probe.spacing().indent;
+        let mut widths: Vec<f32> = tabs
+            .iter()
             .enumerate()
             .map(|(index, tab)| {
-                // A tab hidden in a collapsed group has no entry, so it does
-                // not widen the menu.
-                if tabs.is_hidden(index) {
-                    return 0.0;
-                }
                 let activity = if index == active {
                     TabActivity::Active
                 } else {
@@ -2105,29 +2157,88 @@ impl super::FreminalGui {
                 atoms.push_right(egui::Atom::grow());
                 let entry = egui::Button::selectable(activity == TabActivity::Active, atoms)
                     .wrap_mode(egui::TextWrapMode::Extend);
-                probe.add(entry).rect.width()
+                let width = probe.add(entry).rect.width();
+                // An entry in a group is indented below its header.
+                if tab.group.is_some() {
+                    width + indent
+                } else {
+                    width
+                }
             })
-            .collect()
+            .collect();
+        // A window with groups lists a header for each, whose widths follow
+        // the tabs'.
+        for group in tabs.groups() {
+            let text = Self::overflow_header_text(group);
+            let header = probe.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+            widths.push(
+                header.rect.width() + OVERFLOW_HEADER_SWATCH + probe.spacing().item_spacing.x,
+            );
+        }
+        widths
+    }
+
+    /// What a group's header in the overflow menu reads: the group's name, or
+    /// "Unnamed <colour> group", and a mark when it is collapsed.
+    fn overflow_header_text(group: &TabGroup) -> String {
+        let mut text = group.name.as_deref().map_or_else(
+            || format!("Unnamed {} group", group.color.label().to_lowercase()),
+            str::to_owned,
+        );
+        if group.collapse == GroupCollapse::Collapsed {
+            text.push_str(" (collapsed)");
+        }
+        text
+    }
+
+    /// Draw a group's header: its colour swatch and its name, weak. It is not
+    /// clickable and sets no cursor.
+    fn show_overflow_group_header(
+        ui: &mut egui::Ui,
+        group: &TabGroup,
+        palette: Option<&ThemePalette>,
+    ) {
+        ui.horizontal(|ui| {
+            if let Some(palette) = palette {
+                let (dot, _) = ui.allocate_exact_size(
+                    egui::vec2(OVERFLOW_HEADER_SWATCH, OVERFLOW_HEADER_SWATCH),
+                    egui::Sense::hover(),
+                );
+                let fill = rgb_to_color32(palette.tab_group_colors(group.color).fill);
+                ui.painter().rect_filled(dot, 2.0, fill);
+            }
+            ui.add(
+                egui::Label::new(egui::RichText::new(Self::overflow_header_text(group)).weak())
+                    .truncate()
+                    .selectable(false),
+            );
+        });
     }
 
     /// The entries themselves, for [`Self::show_overflow_entries`]. `natural`
-    /// is each entry's uncut width.
+    /// is each entry's uncut width, indentation included. `style` is how the
+    /// names are resolved, `look` what the entries and headers are drawn from.
+    ///
+    /// A window without groups lists every tab in order. A window with groups
+    /// lists each group as a header with its tabs indented below it, in tab
+    /// order, then the ungrouped tabs.
     fn show_overflow_entry_list(
         ui: &mut egui::Ui,
         tabs: &TabManager,
         natural: &[f32],
-        policy: TabTitlePolicy,
-        separator: &str,
-        status_look: &ProgramStatusLook,
+        style: OverflowStyle<'_>,
+        look: OverflowLook<'_>,
     ) -> (TabBarAction, TabBarTooltip) {
+        let OverflowStyle { policy, separator } = style;
+        let OverflowLook {
+            status_look,
+            palette,
+        } = look;
         let mut action = TabBarAction::None;
         let mut tooltip = TabBarTooltip::Idle;
         let active = tabs.active_index();
-        for (index, tab) in tabs.iter().enumerate() {
-            // A tab hidden in a collapsed group is reached through its chip.
-            if tabs.is_hidden(index) {
-                continue;
-            }
+        let indent = ui.spacing().indent;
+        let mut show_entry = |ui: &mut egui::Ui, index: usize, tab: &Tab| {
             let activity = if index == active {
                 TabActivity::Active
             } else {
@@ -2154,14 +2265,45 @@ impl super::FreminalGui {
             }
             // A name that was cut shows in full on hover; one that fits needs
             // no tooltip.
+            let inset = if tab.group.is_some() { indent } else { 0.0 };
             let was_cut = natural
                 .get(index)
-                .is_some_and(|width| *width > response.rect.width() + ENTRY_CUT_TOLERANCE);
+                .is_some_and(|width| *width > response.rect.width() + inset + ENTRY_CUT_TOLERANCE);
             if was_cut {
                 if response.hovered() {
                     tooltip = TabBarTooltip::MayShow;
                 }
                 response.on_hover_text(label.as_ref());
+            }
+        };
+
+        if tabs.groups().is_empty() {
+            for (index, tab) in tabs.iter().enumerate() {
+                show_entry(ui, index, tab);
+            }
+        } else {
+            let mut header_of: Option<TabGroupId> = None;
+            for (index, tab) in tabs.iter().enumerate() {
+                let Some(id) = tab.group else {
+                    continue;
+                };
+                if header_of != Some(id) {
+                    header_of = Some(id);
+                    if let Some(group) = tabs.group(id) {
+                        Self::show_overflow_group_header(ui, group, palette);
+                    }
+                }
+                ui.scope(|ui| {
+                    ui.visuals_mut().indent_has_left_vline = false;
+                    ui.indent(("overflow_group_entry", index), |ui| {
+                        show_entry(ui, index, tab);
+                    });
+                });
+            }
+            for (index, tab) in tabs.iter().enumerate() {
+                if tab.group.is_none() {
+                    show_entry(ui, index, tab);
+                }
             }
         }
         (action, tooltip)
@@ -6622,7 +6764,7 @@ mod tests {
     }
 
     #[test]
-    fn the_overflow_menu_of_a_grouped_window_lists_undrawn_tabs_not_hidden_ones() {
+    fn the_overflow_menu_of_a_grouped_window_lists_undrawn_and_hidden_tabs() {
         let (gui, mut win, id) = grouped_window(10, 1..4, Some("work"));
         win.tabs.toggle_group_collapse(id).expect("collapse");
         let ctx = egui::Context::default();
@@ -6642,10 +6784,112 @@ mod tests {
         for title in left_out {
             assert_eq!(shown(&open, title), 1, "the menu lists {title}");
         }
-        // The tabs behind the collapsed chip are in neither.
+        // The tabs behind the collapsed chip are listed too.
         for title in &titles[1..4] {
-            assert_eq!(shown(&open, title), 0, "{title} is hidden");
+            assert_eq!(shown(&open, title), 1, "{title} is listed");
         }
+    }
+
+    /// The rect of the last text shape reading `text`: the overflow menu is
+    /// painted after the strip, so this is the menu's entry.
+    fn menu_text(frame: &BarFrame, text: &str) -> egui::Rect {
+        frame
+            .text_rects
+            .iter()
+            .rev()
+            .find_map(|(shown, rect)| (shown == text).then_some(*rect))
+            .unwrap_or_else(|| panic!("{text} is not in the menu"))
+    }
+
+    #[test]
+    fn a_grouped_overflow_menu_lists_headers_then_indented_tabs_then_the_rest() {
+        let (gui, mut win, id) = grouped_window(10, 1..4, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let ctx = egui::Context::default();
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        let titles = numbered_titles(10);
+
+        let header = menu_text(&open, "work (collapsed)");
+        let members: Vec<egui::Rect> = (1..4).map(|i| menu_text(&open, &titles[i])).collect();
+        let ungrouped: Vec<egui::Rect> = [0, 4, 5, 6]
+            .iter()
+            .map(|i| menu_text(&open, &titles[*i]))
+            .collect();
+
+        let order: Vec<f32> = std::iter::once(header)
+            .chain(members.iter().copied())
+            .chain(ungrouped.iter().copied())
+            .map(|rect| rect.center().y)
+            .collect();
+        assert!(
+            order.windows(2).all(|pair| pair[0] < pair[1]),
+            "header, its tabs, then the ungrouped tabs, in order: {order:?}"
+        );
+        for member in &members {
+            assert!(
+                member.left() > ungrouped[0].left() + 4.0,
+                "a group's tab is indented"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unnamed_group_header_reads_its_colour() {
+        let (gui, mut win, id) = grouped_window(10, 1..4, None);
+        let color = win.tabs.group(id).expect("the group").color;
+        let ctx = egui::Context::default();
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        let expected = format!("Unnamed {} group", color.label().to_lowercase());
+        assert_eq!(shown(&open, &expected), 1);
+    }
+
+    #[test]
+    fn choosing_a_hidden_tab_expands_its_group_and_activates_it() {
+        let (gui, mut win, id) = grouped_window(10, 1..4, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let ctx = egui::Context::default();
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        let titles = numbered_titles(10);
+        let entry = menu_text(&open, &titles[2]);
+        let action = click_at(&ctx, &gui, &mut win, NARROW, entry.center());
+        assert!(matches!(action, TabBarAction::SwitchTo(2)), "SwitchTo(2)");
+
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(
+            win.tabs.group(id).expect("the group").collapse,
+            GroupCollapse::Expanded
+        );
+        assert_eq!(win.tabs.active_index(), 2);
+    }
+
+    #[test]
+    fn a_group_header_in_the_overflow_menu_is_not_clickable() {
+        let (gui, mut win, _id) = grouped_window(10, 1..4, Some("work"));
+        let ctx = egui::Context::default();
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        let header = menu_text(&open, "work");
+        let action = click_at(&ctx, &gui, &mut win, NARROW, header.center());
+        assert!(matches!(action, TabBarAction::None));
+    }
+
+    #[test]
+    fn an_ungrouped_overflow_menu_is_a_flat_list_in_tab_order() {
+        let (gui, mut win) = numbered_window(10);
+        let ctx = egui::Context::default();
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        let titles = numbered_titles(10);
+        let ys: Vec<f32> = titles
+            .iter()
+            .map(|title| menu_text(&open, title).center().y)
+            .collect();
+        assert!(ys.windows(2).all(|pair| pair[0] < pair[1]));
+        let left = menu_text(&open, &titles[0]).left();
+        assert!(
+            titles
+                .iter()
+                .all(|title| (menu_text(&open, title).left() - left).abs() < EPS),
+            "no entry is indented"
+        );
     }
 
     #[test]

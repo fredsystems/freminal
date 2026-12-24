@@ -3514,7 +3514,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.9  | Three unbound `KeyAction`s                                                      | Done        |
 | 180.10 | Drag: a tab joins and leaves groups across chips                                | Done        |
 | 180.11 | Drag: a chip carries its whole group                                            | Done        |
-| 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Not started |
+| 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Done        |
 | 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Not started |
 | 180.14 | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Not started |
 | 180.15 | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Not started |
@@ -3893,6 +3893,24 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     `tab_bar/overflow_groups/40`. Their baseline is this commit.
   - The bench-table catalogue entry is updated by the orchestrator, because skills are not
     edited here.
+  - **Done (2026-12-24).**
+    - A grouped window's overflow menu lists every tab, including those hidden in collapsed
+      groups. Each group gets a header row (swatch, name or "Unnamed red group", and a
+      " (collapsed)" suffix) with no click sense, then its tabs indented. The ungrouped tabs
+      come last.
+    - Choosing a hidden tab expands its group through `switch_to`.
+    - A window without groups keeps the flat list.
+    - The fixture `TabBarFixture::with_groups` builds groups with the real operations.
+  - **Review sent back:** the tuple parameters became `OverflowStyle` and `OverflowLook`.
+  - **New bench baselines (callgrind Ir per iteration at this commit):**
+    - `tab_bar/groups/12`: 756,321 (12 tabs, groups at 1–3, 5–7 collapsed, and 9–10).
+    - `tab_bar/overflow_groups/40`: 754,937 (40 tabs, groups at 1–9, 12–24, and 30–37
+      collapsed; the menu closed, as in `overflow/40`).
+  - **Gate (against `0a2edba3`):**
+    - `tab_bar` IDs +0.25% to +0.34%; `build_visuals` and `chrome/*` 0.00%.
+    - `stage_chrome_steady_frame` +2.35% (1527 Ir). The −4.4% after 180.8 was a code-layout
+      effect that did not last: the popup comparison is again compiled as on `main`. What is
+      left is 180.4's accepted cost in `still_shows` (+31 Ir), plus 4 Ir of `memcmp`.
 - **180.13 — Pill geometry (R180.1; lands after the 180.0 height report).** Q180.2 geometry on
   the `Modern` profile only (`Retro` unchanged), live-egui guard tests re-measured, and `chrome_gallery` drawing the real tab
   frame and a chip.
