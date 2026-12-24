@@ -133,6 +133,14 @@ enum TabBarAction {
     ClearCustomName(usize),
     /// User finished dragging tab `from` over tab `to` — move it.
     Reorder { from: usize, to: usize },
+    /// User finished dragging a group's chip — move the group's tabs as a
+    /// block so that the first is at index `to`.
+    MoveGroup {
+        /// The group that was dragged.
+        group: tab_groups::TabGroupId,
+        /// Where the group's first tab ends up, as `move_group` takes it.
+        to: usize,
+    },
     /// User clicked a group's chip — collapse the group, or expand it.
     ToggleGroupCollapsed(tab_groups::TabGroupId),
     /// User chose "Add to New Group" on the tab at `index` — put it in a new

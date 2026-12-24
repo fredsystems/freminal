@@ -3513,7 +3513,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.8  | Tab context-menu entries and the group editor popup                             | Done        |
 | 180.9  | Three unbound `KeyAction`s                                                      | Done        |
 | 180.10 | Drag: a tab joins and leaves groups across chips                                | Done        |
-| 180.11 | Drag: a chip carries its whole group                                            | Not started |
+| 180.11 | Drag: a chip carries its whole group                                            | Done        |
 | 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Not started |
 | 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Not started |
 | 180.14 | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Not started |
@@ -3870,6 +3870,20 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     never lands inside another group's run.
   - Tests: a block move, the not-whole-group refusal, and the property test extended with
     `move_group`.
+  - **Done (2026-12-24).** `move_group(id, to)` lives in `tab_groups.rs`. `to` is the final index
+    of the group's first tab, counted among the tabs outside the group.
+    - A target inside another group snaps to that run's nearer end (a tie goes to the start),
+      so a drop never fails. A move that changes nothing is `Ok`.
+    - The property test gained `move_group` (`tabs.rs`, outside the listed scope, which the
+      contract asked for).
+    - A chip pickup freezes `DragGeometry::Block`: the chip and its shown tabs float as one.
+      The gaps are only group boundaries and positions between ungrouped entries.
+    - The drop sends `TabBarAction::MoveGroup`.
+    - An expanded group lifts only when all of its tabs are in the shown run; a collapsed
+      group always lifts. A refused chip still toggles on a click, and only the primary
+      button drags, so a right-click still opens the editor.
+  - **Gate (callgrind against `0a2edba3`):** `tab_bar` IDs +0.09% to +0.24%;
+    `stage_chrome_steady_frame` −4.42%; the rest +0.00%.
 - **180.12 — Grouped overflow, and new bench IDs.**
   - Scope: `freminal/src/gui/menu.rs`, `freminal/benches/tab_bar_bench.rs`,
     `freminal/src/gui/tab_bar_bench.rs`.

@@ -630,6 +630,11 @@ impl super::FreminalGui {
                     warn!("TabBarAction::Reorder: move_tab({from}, {to}) failed: {e}");
                 }
             }
+            super::TabBarAction::MoveGroup { group, to } => {
+                if let Err(e) = win.tabs.move_group(group, to) {
+                    warn!("TabBarAction::MoveGroup: move_group({group:?}, {to}) failed: {e}");
+                }
+            }
             super::TabBarAction::ToggleGroupCollapsed(id) => {
                 // Collapsing the group that holds the active tab moves the
                 // active tab out of it, so the switch is settled like any

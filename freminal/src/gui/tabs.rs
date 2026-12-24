@@ -1540,8 +1540,28 @@ mod tests {
                         ),
                     );
                 }
+                16 => {
+                    let group = pick_group(mgr, a);
+                    let active = mgr.active_tab().id;
+                    let before = group_ids(mgr, group);
+                    drop(mgr.move_group(group, b % (count + 1)));
+                    assert_eq!(
+                        group_ids(mgr, group),
+                        before,
+                        "the block keeps its tabs in order"
+                    );
+                    assert_eq!(mgr.active_tab().id, active, "the active tab is unchanged");
+                }
                 _ => {}
             }
+        }
+
+        /// The ids of group `group`'s tabs, in order.
+        fn group_ids(mgr: &TabManager, group: TabGroupId) -> Vec<TabId> {
+            mgr.iter()
+                .filter(|tab| tab.group == Some(group))
+                .map(|tab| tab.id)
+                .collect()
         }
 
         proptest! {
@@ -1558,7 +1578,7 @@ mod tests {
             /// stay unique.
             #[test]
             fn invariants_hold_after_every_operation(
-                steps in proptest::collection::vec((0usize..16, 0usize..16, 0usize..16), 40),
+                steps in proptest::collection::vec((0usize..17, 0usize..17, 0usize..17), 40),
             ) {
                 let mut mgr = TabManager::new(dummy_tab(TabId(0), "t0"));
                 for _ in 0..3 {

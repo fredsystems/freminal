@@ -194,6 +194,37 @@ pub fn drop_membership(
     }
 }
 
+/// Where a block of tabs lands when it is put at position `at` of `others`,
+/// the groups of the tabs that are not in the block, in order.
+///
+/// `at` counts the tabs before the block. A position between two tabs of one
+/// group would split it, so it snaps to the nearer end of that group's run; a
+/// position equally far from both ends goes to the start. Any other position,
+/// at a group's edge, between ungrouped tabs, or at either end of the list,
+/// is kept. A position past the end counts as the end.
+#[must_use]
+pub fn snap_to_group_boundary(others: &[Option<TabGroupId>], at: usize) -> usize {
+    let at = at.min(others.len());
+    let (Some(Some(before)), Some(after)) = (
+        at.checked_sub(1).and_then(|i| others.get(i)).copied(),
+        others.get(at).copied(),
+    ) else {
+        return at;
+    };
+    if after != Some(before) {
+        return at;
+    }
+    let start = others[..at]
+        .iter()
+        .rposition(|g| *g != Some(before))
+        .map_or(0, |i| i + 1);
+    let end = others[at..]
+        .iter()
+        .position(|g| *g != Some(before))
+        .map_or(others.len(), |i| at + i);
+    if at - start <= end - at { start } else { end }
+}
+
 /// What moving the tab at `index` one step in `direction` does.
 ///
 /// `members` holds the group of every tab in tab order and must be
@@ -454,6 +485,55 @@ impl TabManager {
         self.tabs.insert(run.end, tab);
         self.active = run.end;
         self.expand_group(id);
+        Ok(())
+    }
+
+    /// Move group `id`'s tabs, hidden ones included, as one block so that the
+    /// first of them is at index `to` afterwards: `to` is a final index, as
+    /// in [`TabManager::move_tab`], and counts the tabs before the block once
+    /// it is out of the way, so it is at most the number of tabs outside the
+    /// group.
+    ///
+    /// A block never lands inside another group. A `to` that would split one
+    /// snaps to the nearer end of that group's run (see
+    /// [`snap_to_group_boundary`]), so a drop never fails for where it is.
+    /// The tabs' own groups and collapse states do not change, and the active
+    /// tab stays the tab it was. A move that leaves the block where it is,
+    /// whether asked for or reached by snapping, does nothing and is `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TabError::UnknownGroup` if there is no group `id` with tabs,
+    /// and `TabError::IndexOutOfBounds` if `to` is more than the number of
+    /// tabs outside the group.
+    pub fn move_group(&mut self, id: TabGroupId, to: usize) -> Result<(), TabError> {
+        let run = self.run_of(id)?;
+        let outside = self.tabs.len() - run.len();
+        if to > outside {
+            return Err(TabError::IndexOutOfBounds {
+                index: to,
+                count: self.tabs.len(),
+            });
+        }
+        let others: Vec<Option<TabGroupId>> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !run.contains(i))
+            .map(|(_, tab)| tab.group)
+            .collect();
+        let at = snap_to_group_boundary(&others, to);
+        if at == run.start {
+            return Ok(());
+        }
+        let active = self.tabs[self.active].id;
+        let block: Vec<Tab> = self.tabs.drain(run).collect();
+        self.tabs.splice(at..at, block);
+        self.active = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id == active)
+            .unwrap_or(self.active);
         Ok(())
     }
 
@@ -1575,5 +1655,113 @@ mod tests {
         assert_eq!(m.move_active_right(), TabMove::Moved);
         assert_eq!(m.group(g(1)).unwrap().collapse, GroupCollapse::Collapsed);
         assert_invariants(&m);
+    }
+
+    // ---- move_group ----
+
+    #[test]
+    fn a_group_moves_right_as_one_block() {
+        let mut m = manager_with(&[None, Some(0), Some(0), None, None]);
+        m.move_group(g(0), 3).unwrap();
+        assert_eq!(tab_ids(&m), [0, 3, 4, 1, 2]);
+        assert_eq!(members(&m), [None, None, None, Some(0), Some(0)]);
+        assert_invariants(&m);
+    }
+
+    #[test]
+    fn a_group_moves_left_as_one_block() {
+        let mut m = manager_with(&[None, None, Some(0), Some(0)]);
+        m.move_group(g(0), 0).unwrap();
+        assert_eq!(tab_ids(&m), [2, 3, 0, 1]);
+        assert_eq!(members(&m), [Some(0), Some(0), None, None]);
+        assert_invariants(&m);
+    }
+
+    #[test]
+    fn a_collapsed_group_takes_its_hidden_tabs_along() {
+        let mut m = manager_with(&[None, Some(0), Some(0), None, None]);
+        force_collapse(&mut m, 0);
+        m.move_group(g(0), 2).unwrap();
+        assert_eq!(tab_ids(&m), [0, 3, 1, 2, 4]);
+        assert_eq!(m.group(g(0)).unwrap().collapse, GroupCollapse::Collapsed);
+        assert_invariants(&m);
+    }
+
+    #[test]
+    fn a_target_inside_another_group_snaps_to_its_nearer_end() {
+        let layout = [Some(0), Some(0), None, Some(1), Some(1), Some(1)];
+        // Between the first and second tab of group 1: nearer its start.
+        let mut m = manager_with(&layout);
+        m.move_group(g(0), 2).unwrap();
+        assert_eq!(tab_ids(&m), [2, 0, 1, 3, 4, 5]);
+        assert_invariants(&m);
+        // Between its second and third: nearer its end.
+        let mut m = manager_with(&layout);
+        m.move_group(g(0), 3).unwrap();
+        assert_eq!(tab_ids(&m), [2, 3, 4, 5, 0, 1]);
+        assert_invariants(&m);
+    }
+
+    #[test]
+    fn the_active_tab_stays_the_same_tab_whatever_moves() {
+        // Inside the group.
+        let mut m = manager_with(&[None, Some(0), Some(0), None]);
+        m.switch_to(2).unwrap();
+        m.move_group(g(0), 2).unwrap();
+        assert_eq!(tab_ids(&m), [0, 3, 1, 2]);
+        assert_eq!(active_id(&m), 2);
+        assert_eq!(m.active_index(), 3);
+        // Outside it.
+        let mut m = manager_with(&[None, None, Some(0), Some(0)]);
+        m.move_group(g(0), 0).unwrap();
+        assert_eq!(active_id(&m), 0);
+        assert_eq!(m.active_index(), 2);
+    }
+
+    #[test]
+    fn leaving_the_group_where_it_is_is_ok_and_changes_nothing() {
+        let mut m = manager_with(&[None, Some(0), Some(0), None]);
+        m.move_group(g(0), 1).unwrap();
+        assert_eq!(tab_ids(&m), [0, 1, 2, 3]);
+        // A target that snaps back to where the block is.
+        let mut m = manager_with(&[Some(0), None, Some(1), Some(1)]);
+        m.move_group(g(0), 2).unwrap();
+        assert_eq!(tab_ids(&m), [1, 0, 2, 3]);
+        m.move_group(g(0), 2).unwrap();
+        assert_eq!(tab_ids(&m), [1, 0, 2, 3]);
+    }
+
+    #[test]
+    fn moving_a_missing_group_or_to_a_missing_place_is_an_error() {
+        let mut m = manager_with(&[None, Some(0), None]);
+        assert!(matches!(
+            m.move_group(g(7), 0),
+            Err(TabError::UnknownGroup(id)) if id == g(7)
+        ));
+        // Two tabs are outside the group: the block can start at 0, 1 or 2.
+        assert!(m.move_group(g(0), 2).is_ok());
+        assert!(matches!(
+            m.move_group(g(0), 3),
+            Err(TabError::IndexOutOfBounds { index: 3, count: 3 })
+        ));
+        assert_eq!(tab_ids(&m), [0, 2, 1]);
+    }
+
+    #[test]
+    fn snapping_keeps_group_edges_ungrouped_places_and_both_ends() {
+        let others = [None, Some(g(1)), Some(g(1)), Some(g(1)), None];
+        for at in [0, 1, 4, 5] {
+            assert_eq!(snap_to_group_boundary(&others, at), at);
+        }
+        assert_eq!(snap_to_group_boundary(&others, 2), 1, "nearer the start");
+        assert_eq!(snap_to_group_boundary(&others, 3), 4, "nearer the end");
+        assert_eq!(snap_to_group_boundary(&others, 99), 5, "past the end");
+        // Between two different groups is an edge of both.
+        let two = [Some(g(0)), Some(g(1))];
+        assert_eq!(snap_to_group_boundary(&two, 1), 1);
+        // A tie goes to the start.
+        let even = [Some(g(0)), Some(g(0))];
+        assert_eq!(snap_to_group_boundary(&even, 1), 0);
+        assert_eq!(snap_to_group_boundary(&[], 0), 0);
     }
 }

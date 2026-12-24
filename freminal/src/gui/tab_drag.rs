@@ -100,10 +100,21 @@ pub(super) enum FrozenEntry {
         id: TabId,
         /// The tab's index in the whole tab list.
         index: usize,
+        /// The group the tab was in.
+        group: Option<TabGroupId>,
     },
 }
 
 impl FrozenEntry {
+    /// The group the entry belongs to: a chip's, or the tab's own if it has
+    /// one.
+    const fn group(&self) -> Option<TabGroupId> {
+        match self {
+            Self::Chip { group, .. } => Some(*group),
+            Self::Tab { group, .. } => *group,
+        }
+    }
+
     /// The width of the entry in a run whose tabs are `tab_width` wide.
     const fn width(&self, tab_width: f32) -> f32 {
         match self {
@@ -141,10 +152,15 @@ impl FrozenEntry {
     /// window's tabs `tabs`. A tab is the same while it has the same id at the
     /// same index; a chip while it is the same group, in the same collapse
     /// state, within `tolerance` of its width, over the same tabs of the list.
+    /// A tab's group is part of what it is.
     fn is_still(&self, now: Option<StripEntry>, tabs: &TabManager, tolerance: f32) -> bool {
         match (self, now) {
-            (Self::Tab { id, index }, Some(StripEntry::Tab { index: now, .. })) => {
-                *index == now && tabs.iter().nth(now).is_some_and(|tab| tab.id == *id)
+            (Self::Tab { id, index, group }, Some(StripEntry::Tab { index: now, .. })) => {
+                *index == now
+                    && tabs
+                        .iter()
+                        .nth(now)
+                        .is_some_and(|tab| tab.id == *id && tab.group == *group)
             }
             (
                 Self::Chip {
@@ -190,6 +206,75 @@ pub(super) enum DragGeometry {
         /// The dragged tab's position in `entries`.
         from_pos: usize,
     },
+    /// A group's chip is dragged, with the group's shown tabs: the entries of
+    /// the run, and the block of them that floats.
+    Block {
+        /// The entries of the run at pickup, in order, the block included.
+        entries: Vec<FrozenEntry>,
+        /// The positions in `entries` of the block: the chip, and the tabs
+        /// that are shown behind it, none while the group is collapsed.
+        lifted: Range<usize>,
+        /// The group the chip stands for.
+        group: TabGroupId,
+        /// The indices of the group's tabs in the whole tab list, hidden ones
+        /// included.
+        tabs: Range<usize>,
+    },
+}
+
+/// Whether a group's chip may be picked up.
+///
+/// A block of the chip and its shown tabs is lifted whole, so an expanded
+/// group is only lifted when every one of its tabs is in the shown run. A
+/// collapsed group is its chip alone and always is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChipGrab {
+    /// The chip can be picked up.
+    Allowed,
+    /// The chip stays where it is; a click on it still works.
+    Refused,
+}
+
+/// Whether the chip entry `chip` of the run `visible` of `entries` may be
+/// picked up. Any entry that is not a chip is refused.
+pub(super) fn chip_grab(
+    entries: &StripEntries,
+    visible: &Range<usize>,
+    chip: StripEntry,
+    tabs: &TabManager,
+) -> ChipGrab {
+    let StripEntry::Chip { group, summary, .. } = chip else {
+        return ChipGrab::Refused;
+    };
+    if summary.is_some() {
+        return ChipGrab::Allowed;
+    }
+    match tabs.group_tab_indices(group) {
+        Some(range)
+            if entries.is_drawn(range.start, visible)
+                && entries.is_drawn(range.end.saturating_sub(1), visible) =>
+        {
+            ChipGrab::Allowed
+        }
+        _ => ChipGrab::Refused,
+    }
+}
+
+/// What a drop does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DragDrop {
+    /// Move the dragged tab so that it ends at index `to`.
+    Tab {
+        /// The tab's final index.
+        to: usize,
+    },
+    /// Move `group`'s tabs as a block so that the first ends at index `to`.
+    Group {
+        /// The group that was dragged.
+        group: TabGroupId,
+        /// The final index of the group's first tab.
+        to: usize,
+    },
 }
 
 impl DragGeometry {
@@ -206,42 +291,99 @@ impl DragGeometry {
         if !entries.has_groups() {
             return Some(Self::Tabs);
         }
-        let mut frozen = Vec::with_capacity(visible.len());
-        let mut from_pos = None;
-        for item in visible.clone() {
-            match entries.entry(item)? {
-                StripEntry::Chip {
-                    group,
-                    summary,
-                    width,
-                    ..
-                } => {
-                    let collapse = if summary.is_some() {
-                        GroupCollapse::Collapsed
-                    } else {
-                        GroupCollapse::Expanded
-                    };
-                    frozen.push(FrozenEntry::Chip {
-                        group,
-                        collapse,
-                        width,
-                        tabs: tabs.group_tab_indices(group)?,
-                    });
-                }
-                StripEntry::Tab { index, .. } => {
-                    if index == from {
-                        from_pos = Some(frozen.len());
-                    }
-                    let id = tabs.iter().nth(index)?.id;
-                    frozen.push(FrozenEntry::Tab { id, index });
-                }
-            }
-        }
+        let frozen = freeze_run(entries, visible, tabs)?;
+        let from_pos = frozen
+            .iter()
+            .position(|entry| matches!(entry, FrozenEntry::Tab { index, .. } if *index == from))?;
         Some(Self::Items {
             entries: frozen,
-            from_pos: from_pos?,
+            from_pos,
         })
     }
+
+    /// Freeze the run `visible` of `entries`, in which the chip of `group` is
+    /// dragged with its shown tabs. `None` if the run does not hold the chip,
+    /// or if the group is expanded and some of its tabs are not in the run.
+    pub(super) fn freeze_block(
+        entries: &StripEntries,
+        visible: &Range<usize>,
+        group: TabGroupId,
+        tabs: &TabManager,
+    ) -> Option<Self> {
+        let frozen = freeze_run(entries, visible, tabs)?;
+        let range = tabs.group_tab_indices(group)?;
+        let chip = frozen
+            .iter()
+            .position(|entry| matches!(entry, FrozenEntry::Chip { group: g, .. } if *g == group))?;
+        let collapsed = matches!(
+            frozen.get(chip)?,
+            FrozenEntry::Chip {
+                collapse: GroupCollapse::Collapsed,
+                ..
+            }
+        );
+        let shown = if collapsed {
+            0
+        } else {
+            frozen
+                .get(chip + 1..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(
+                    |entry| matches!(entry, FrozenEntry::Tab { group: g, .. } if *g == Some(group)),
+                )
+                .count()
+        };
+        if !collapsed && shown != range.len() {
+            return None;
+        }
+        Some(Self::Block {
+            entries: frozen,
+            lifted: chip..chip + 1 + shown,
+            group,
+            tabs: range,
+        })
+    }
+}
+
+/// The entries `visible` of `entries`, frozen. `None` if one is not there, or
+/// is a tab or a chip the window no longer has.
+fn freeze_run(
+    entries: &StripEntries,
+    visible: &Range<usize>,
+    tabs: &TabManager,
+) -> Option<Vec<FrozenEntry>> {
+    visible
+        .clone()
+        .map(|item| match entries.entry(item)? {
+            StripEntry::Chip {
+                group,
+                summary,
+                width,
+                ..
+            } => {
+                let collapse = if summary.is_some() {
+                    GroupCollapse::Collapsed
+                } else {
+                    GroupCollapse::Expanded
+                };
+                Some(FrozenEntry::Chip {
+                    group,
+                    collapse,
+                    width,
+                    tabs: tabs.group_tab_indices(group)?,
+                })
+            }
+            StripEntry::Tab { index, .. } => {
+                let tab = tabs.iter().nth(index)?;
+                Some(FrozenEntry::Tab {
+                    id: tab.id,
+                    index,
+                    group: tab.group,
+                })
+            }
+        })
+        .collect()
 }
 
 /// A tab picked up by the pointer, and the geometry the drag is frozen to.
@@ -318,6 +460,16 @@ pub(super) enum EntryLefts {
     },
     /// A run with chips: the left edge of each entry, in run order.
     Items(Vec<f32>),
+    /// A run with a lifted block: the left edge of each entry in run order,
+    /// the block's own at the slot the gap is in, and the left edge of each
+    /// slot, in order from the left.
+    Block {
+        /// The left edge of each entry, in run order.
+        lefts: Vec<f32>,
+        /// The left edge of each slot: every entry outside the block, and the
+        /// block's own slot.
+        slots: Vec<f32>,
+    },
 }
 
 impl EntryLefts {
@@ -329,7 +481,9 @@ impl EntryLefts {
                 from_pos,
                 gap,
             } => slots.slot_left(slot_of(run_pos, *from_pos, *gap)),
-            Self::Items(lefts) => lefts.get(run_pos).copied().unwrap_or(0.0),
+            Self::Items(lefts) | Self::Block { lefts, .. } => {
+                lefts.get(run_pos).copied().unwrap_or(0.0)
+            }
         }
     }
 
@@ -352,6 +506,11 @@ impl EntryLefts {
                     visit(left);
                 }
             }
+            Self::Block { slots, .. } => {
+                for left in slots.iter().skip(1) {
+                    visit(*left);
+                }
+            }
         }
     }
 }
@@ -362,7 +521,36 @@ impl TabDrag {
         match &self.geometry {
             DragGeometry::Tabs => self.from.saturating_sub(self.run.start),
             DragGeometry::Items { from_pos, .. } => *from_pos,
+            DragGeometry::Block { lifted, .. } => lifted.start,
         }
+    }
+
+    /// Whether the tab at `index` of the whole list floats with the pointer.
+    pub(super) fn carries_tab(&self, index: usize) -> bool {
+        match &self.geometry {
+            DragGeometry::Block { tabs, .. } => tabs.contains(&index),
+            DragGeometry::Tabs | DragGeometry::Items { .. } => index == self.from,
+        }
+    }
+
+    /// Whether the chip of `group` floats with the pointer.
+    pub(super) fn carries_chip(&self, group: TabGroupId) -> bool {
+        matches!(&self.geometry, DragGeometry::Block { group: lifted, .. } if *lifted == group)
+    }
+
+    /// The width of what floats with the pointer: a tab, or a lifted block.
+    fn floating_width(&self) -> f32 {
+        match &self.geometry {
+            DragGeometry::Tabs | DragGeometry::Items { .. } => self.slots.width,
+            DragGeometry::Block {
+                entries, lifted, ..
+            } => block_width(entries, lifted, self.slots.width, self.spacing()),
+        }
+    }
+
+    /// The gap between neighbouring entries of the run.
+    fn spacing(&self) -> f32 {
+        self.slots.pitch - self.slots.width
     }
 
     /// The width of the strip of the run, from the left edge of the first
@@ -370,8 +558,8 @@ impl TabDrag {
     pub(super) fn strip_width(&self) -> f32 {
         match &self.geometry {
             DragGeometry::Tabs => self.slots.strip_width(self.run.len()),
-            DragGeometry::Items { entries, .. } => {
-                let gap = self.slots.pitch - self.slots.width;
+            DragGeometry::Items { entries, .. } | DragGeometry::Block { entries, .. } => {
+                let gap = self.spacing();
                 let widths: f32 = entries
                     .iter()
                     .map(|entry| entry.width(self.slots.width))
@@ -407,14 +595,17 @@ impl TabDrag {
             self.grab_offset,
             strip_left,
             strip_left + self.strip_width(),
-            slots.width,
+            self.floating_width(),
         );
-        let centre = floating + slots.width / 2.0;
+        let centre = floating + self.floating_width() / 2.0;
         let gap = match &self.geometry {
             DragGeometry::Tabs => gap_slot(centre, slots, self.run.len()),
             DragGeometry::Items { entries, from_pos } => {
                 item_gap(entries, *from_pos, slots, centre)
             }
+            DragGeometry::Block {
+                entries, lifted, ..
+            } => block_gap(entries, lifted, slots, centre),
         };
         DragPlacement {
             floating_left: floating,
@@ -435,6 +626,9 @@ impl TabDrag {
             DragGeometry::Items { entries, from_pos } => {
                 EntryLefts::Items(item_lefts(entries, *from_pos, gap, slots))
             }
+            DragGeometry::Block {
+                entries, lifted, ..
+            } => block_lefts(entries, lifted, gap, slots),
         }
     }
 
@@ -448,6 +642,24 @@ impl TabDrag {
         match &self.geometry {
             DragGeometry::Tabs => (gap != self.start_slot()).then_some(self.run.start + gap),
             DragGeometry::Items { entries, from_pos } => drop_index_among(entries, *from_pos, gap),
+            DragGeometry::Block { .. } => None,
+        }
+    }
+
+    /// What dropping with the gap in slot `gap` asks for, or `None` when that
+    /// leaves the dragged tab, or group, where it is.
+    pub(super) fn drop_of(&self, gap: usize) -> Option<DragDrop> {
+        match &self.geometry {
+            DragGeometry::Block {
+                entries,
+                lifted,
+                group,
+                tabs,
+            } => block_drop(entries, lifted, tabs, gap)
+                .map(|to| DragDrop::Group { group: *group, to }),
+            DragGeometry::Tabs | DragGeometry::Items { .. } => {
+                self.drop_index(gap).map(|to| DragDrop::Tab { to })
+            }
         }
     }
 
@@ -461,9 +673,12 @@ impl TabDrag {
         tabs: &TabManager,
         tolerance: f32,
     ) -> bool {
-        let DragGeometry::Items {
+        let (DragGeometry::Items {
             entries: frozen, ..
-        } = &self.geometry
+        }
+        | DragGeometry::Block {
+            entries: frozen, ..
+        }) = &self.geometry
         else {
             return true;
         };
@@ -587,6 +802,162 @@ pub(super) fn drop_index_among(
     );
     let to = if before > *from { before - 1 } else { before };
     (to != *from).then_some(to)
+}
+
+/// The entries of a run that are not in the lifted block, in order.
+fn outside<'a>(
+    entries: &'a [FrozenEntry],
+    lifted: &'a Range<usize>,
+) -> impl DoubleEndedIterator<Item = (usize, &'a FrozenEntry)> + Clone {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(pos, _)| !lifted.contains(pos))
+}
+
+/// The width of the lifted block: its entries and the `spacing` between them.
+fn block_width(
+    entries: &[FrozenEntry],
+    lifted: &Range<usize>,
+    tab_width: f32,
+    spacing: f32,
+) -> f32 {
+    let widths: f32 = entries
+        .get(lifted.clone())
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| entry.width(tab_width))
+        .sum();
+    spacing.mul_add(
+        lifted
+            .len()
+            .saturating_sub(1)
+            .approx_as::<f32>()
+            .unwrap_or(f32::MAX),
+        widths,
+    )
+}
+
+/// Whether the lifted block may sit before the entry `point` of `others`, the
+/// entries outside it. It may not between two entries of one group, which
+/// would split the group; the two ends of the run, and every edge between
+/// groups and between ungrouped tabs, are fine.
+fn block_may_sit_at(others: &[&FrozenEntry], point: usize) -> bool {
+    let Some(before) = point.checked_sub(1).and_then(|i| others.get(i)) else {
+        return true;
+    };
+    let Some(after) = others.get(point) else {
+        return true;
+    };
+    match (before.group(), after.group()) {
+        (Some(left), Some(right)) => left != right,
+        _ => true,
+    }
+}
+
+/// The slot the gap is in while a block is lifted, given the x of the
+/// floating block's centre.
+///
+/// The gap is one of the places a block may sit (see [`block_may_sit_at`]),
+/// counted from the first entry outside the block, and it is the one whose
+/// centre for the block is nearest `floating_centre`; the nearer of two
+/// equally near ones is the left. With every entry a tab and no groups that is
+/// the midpoint rule of [`gap_slot`].
+pub(super) fn block_gap(
+    entries: &[FrozenEntry],
+    lifted: &Range<usize>,
+    slots: Slots,
+    floating_centre: f32,
+) -> usize {
+    let spacing = slots.pitch - slots.width;
+    let half = block_width(entries, lifted, slots.width, spacing) / 2.0;
+    let others: Vec<&FrozenEntry> = outside(entries, lifted).map(|(_, entry)| entry).collect();
+    let mut left = slots.left;
+    let mut best = 0;
+    let mut best_distance = (floating_centre - (left + half)).abs();
+    for (point, entry) in others.iter().enumerate().map(|(i, entry)| (i + 1, entry)) {
+        left += entry.width(slots.width) + spacing;
+        if !block_may_sit_at(&others, point) {
+            continue;
+        }
+        let distance = (floating_centre - (left + half)).abs();
+        if distance < best_distance {
+            best = point;
+            best_distance = distance;
+        }
+    }
+    best
+}
+
+/// Where every entry of the run is while a block is lifted and the gap is in
+/// slot `gap`: the entries outside the block in order, with the block's slot
+/// before the `gap`th of them, and the block's own entries laid out inside it.
+pub(super) fn block_lefts(
+    entries: &[FrozenEntry],
+    lifted: &Range<usize>,
+    gap: usize,
+    slots: Slots,
+) -> EntryLefts {
+    let spacing = slots.pitch - slots.width;
+    let width = block_width(entries, lifted, slots.width, spacing);
+    let mut lefts = vec![0.0; entries.len()];
+    let mut slot_lefts = Vec::with_capacity(entries.len());
+    let mut x = slots.left;
+    let mut others = outside(entries, lifted);
+    for slot in 0..=entries.len().saturating_sub(lifted.len()) {
+        if slot == gap {
+            slot_lefts.push(x);
+            let mut inside = x;
+            for pos in lifted.clone() {
+                if let (Some(left), Some(entry)) = (lefts.get_mut(pos), entries.get(pos)) {
+                    *left = inside;
+                    inside += entry.width(slots.width) + spacing;
+                }
+            }
+            x += width + spacing;
+        }
+        if let Some((pos, entry)) = others.next() {
+            slot_lefts.push(x);
+            if let Some(left) = lefts.get_mut(pos) {
+                *left = x;
+            }
+            x += entry.width(slots.width) + spacing;
+        }
+    }
+    EntryLefts::Block {
+        lefts,
+        slots: slot_lefts,
+    }
+}
+
+/// The final index of the first tab of the lifted group when it is dropped
+/// with the gap in slot `gap`, as `move_group` takes it; `None` when that is
+/// where the group already is. `tabs` is the group's tabs in the whole list.
+///
+/// The block lands before the entry that follows the gap, as a tab does (see
+/// [`drop_index_among`]), or after the last entry outside it. The index counts
+/// the tabs outside the group, so the group's own tabs are not counted when
+/// they come first.
+pub(super) fn block_drop(
+    entries: &[FrozenEntry],
+    lifted: &Range<usize>,
+    tabs: &Range<usize>,
+    gap: usize,
+) -> Option<usize> {
+    let before = outside(entries, lifted).nth(gap).map_or_else(
+        || {
+            outside(entries, lifted)
+                .next_back()
+                .map_or(tabs.start, |(_, entry)| entry.end())
+        },
+        |(_, entry)| entry.start(),
+    );
+    let to = if before > tabs.start {
+        before.saturating_sub(tabs.len())
+    } else {
+        before
+    };
+    (to != tabs.start).then_some(to)
 }
 
 /// The left edge of the floating tab: the pointer's x less where the tab was
@@ -881,6 +1252,7 @@ mod tests {
         FrozenEntry::Tab {
             id: TabId::offset(u64::try_from(index).expect("a small index")),
             index,
+            group: None,
         }
     }
 
@@ -1288,5 +1660,96 @@ mod tests {
         let tabs = manager_with(&[None, None]);
         let entries = StripEntries::Plain { count: 2 };
         assert!(drag_with_pointer_at(0.0).follows(&entries, &tabs, 0.5));
+    }
+
+    /// A run of t0, a chip of group 1 over t1 and t2, t3, t4, with the block
+    /// being the chip and its two tabs (positions 1..4).
+    fn block_run() -> Vec<FrozenEntry> {
+        vec![
+            tab(0),
+            chip(1, GroupCollapse::Expanded, 40.0, 1..3),
+            tab(1),
+            tab(2),
+            tab(3),
+            tab(4),
+        ]
+    }
+
+    #[test]
+    fn a_block_dropped_in_each_gap_asks_for_the_index_of_its_first_tab() {
+        let entries = block_run();
+        let lifted = 1..4;
+        let tabs = 1..3;
+        // The gaps are before t0, before t3, before t4, and after t4.
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 0), Some(0));
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 1), None, "where it is");
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 2), Some(2));
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 3), Some(3));
+        // A gap past the end is the end.
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 9), Some(3));
+    }
+
+    #[test]
+    fn a_collapsed_block_counts_its_hidden_tabs_and_lands_before_another_chip() {
+        // t0, the chip of group 1 (hidden t1 and t2), the chip of group 2
+        // over t3 and t4 with its tabs.
+        let entries = vec![
+            tab(0),
+            chip(1, GroupCollapse::Collapsed, 40.0, 1..3),
+            chip(2, GroupCollapse::Expanded, 40.0, 3..5),
+            tab(3),
+            tab(4),
+        ];
+        let lifted = 1..2;
+        let tabs = 1..3;
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 0), Some(0));
+        // Before the other chip is where the block already is.
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 1), None);
+        // After the last tab: two tabs sit before the block's old place.
+        assert_eq!(block_drop(&entries, &lifted, &tabs, 9), Some(3));
+    }
+
+    #[test]
+    fn a_block_gap_skips_the_places_inside_another_groups_run() {
+        // t0, then group 2's chip with t1 and t2, the block (a chip and t3)
+        // is group 1.
+        let entries = vec![
+            tab(0),
+            chip(2, GroupCollapse::Expanded, 40.0, 1..3),
+            FrozenEntry::Tab {
+                id: TabId::offset(1),
+                index: 1,
+                group: Some(TabGroupId::from_raw(2)),
+            },
+            FrozenEntry::Tab {
+                id: TabId::offset(2),
+                index: 2,
+                group: Some(TabGroupId::from_raw(2)),
+            },
+            chip(1, GroupCollapse::Expanded, 40.0, 3..4),
+            tab(3),
+        ];
+        let lifted = 4..6;
+        let slots = Slots {
+            left: 0.0,
+            width: 100.0,
+            pitch: 110.0,
+        };
+        // Floating the block over the middle of group 2's two tabs picks the
+        // edge of the group, never the place between them.
+        let gap = block_gap(&entries, &lifted, slots, 180.0);
+        assert_ne!(gap, 2, "the place between group 2's tabs");
+        assert!([0, 1, 3].contains(&gap), "{gap}");
+        // Far left is before everything; far right is after everything.
+        assert_eq!(block_gap(&entries, &lifted, slots, -500.0), 0);
+        assert_eq!(block_gap(&entries, &lifted, slots, 5000.0), 4);
+    }
+
+    #[test]
+    fn a_block_is_as_wide_as_its_entries_and_the_gaps_between_them() {
+        let entries = block_run();
+        let width = block_width(&entries, &(1..4), 100.0, 10.0);
+        // The chip, two tabs, and two gaps.
+        assert!(near(width, 40.0 + 200.0 + 20.0), "{width}");
     }
 }
