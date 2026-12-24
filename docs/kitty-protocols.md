@@ -22,10 +22,10 @@ Each section links to the generated reference for the sequence, which lists the 
 | Text sizing (OSC 66)               | Works             |
 | File transfer (OSC 5113)           | Works with limits |
 | Clipboard (OSC 5522)               | Works with limits |
-| Colour control (OSC 21)            | Not supported     |
+| Colour control (OSC 21)            | Works             |
 | Multiple cursors                   | Works             |
-| Unscroll                           | Not supported     |
-| DECCARA                            | Not supported     |
+| Unscroll                           | Works             |
+| DECCARA                            | Works with limits |
 | Drag and drop (OSC 72)             | Not supported     |
 | Kitty shell integration            | Not supported     |
 
@@ -51,7 +51,7 @@ When a program asks to read an image file, freminal shows a prompt naming the ta
 - **Allow for this pane** reads this image and every later one from the same pane, without asking, until the pane closes.
 - **Deny** refuses this image and every later one from the same pane, without asking again, until the pane closes.
 
-If you do not answer within 30 seconds, that image is refused and the pane carries on; the next image asks again. A refused image gets the same failure reply as an unreadable file, so the program cannot tell a refusal from a missing file. The first time a pane refuses an image, a toast says so and names the setting below; `routing_kitty_file_images` in the `[notifications]` section turns that toast off.
+If you do not answer within 30 seconds, that image is refused and the pane carries on; the next image asks again. A refused image gets the same failure reply as an unreadable file, so the program cannot tell a refusal from a missing file. The first time a pane refuses an image, a toast says so and why: you chose Deny, the request went unanswered, or the setting below refuses such images; `routing_kitty_file_images` in the `[notifications]` section turns that toast off.
 
 The setting is `allow_kitty_file_transfer` in the `[security]` section:
 
@@ -256,7 +256,7 @@ Programs detect support the way kitty describes: they print a test string and as
 - The large cursor shows on every cell of a block, where kitty shows it only on the top-left cell, and the unfocused outline covers the whole block.
 - Alignment values above 2 count as 2, and a scaled block on a double-width line is ignored.
 - Text with C1 control characters or invalid UTF-8 is ignored whole, where kitty draws what is left. Text over 4096 bytes, the limit the specification sets, is ignored too; kitty has no such limit, but keeps only the first 24 characters of text with a width.
-- A terminal session has a fixed amount of room for the text of large blocks, and it is never freed. A program that keeps redrawing a block with changing text, such as a clock drawn with an explicit width that updates every second, can use it up after a few hours. After that, new long blocks are not drawn until you open a new tab or window. Short texts, and blocks already on screen, are not affected.
+- Each pane has a fixed amount of room for the text of large blocks held on screen and in scrollback at once. Text that nothing shows any more is freed when room runs low, so a program that keeps redrawing a block with changing text, such as a clock drawn with an explicit width that updates every second, does not use the room up. If more distinct block text than the room allows is held at once, a new long block keeps its size and position but shows a replacement character (U+FFFD) instead of its text. A block drawn that way stays that way, even after room is free again; only blocks drawn after that keep their text, and a program has to draw the block again to get its text back. Short texts, and blocks already on screen with their text, are not affected.
 
 Freminal also splits all ordinary text into cells using the algorithm from kitty's text sizing specification, so wide characters, emoji and combining marks line up the way kitty lays them out. The [text and width](vt/concepts/text-and-width.md) page has the details, and the sequence is on the [OSC 66](/docs/vt/osc-66/) reference page.
 
@@ -280,6 +280,30 @@ Kitty groups a few small extensions together. Freminal supports these:
 Freminal does not support the others:
 
 - Kitty's private DCS wrapper for remote control (`kitten @`) and related kitten plumbing such as `kitten ssh`. The wrapper is consumed silently. See [kitten transport](/docs/vt/dcs-kitty-kitten/).
+
+## Unscroll
+
+`CSI Ps + T` scrolls the screen down and brings the newest lines of the scrollback back into the lines that open up at the top, so a program can undo a scroll:
+
+```sh
+printf '\e[2+T'
+```
+
+It works on the main screen when the scroll region starts at the first row, whatever its bottom row is. In every other case, including the alternate screen, an empty scrollback and partial left and right margins, it scrolls down like [SD](/docs/vt/csi-sd/) and the new lines are blank. A count of 0 or none means 1. Freminal never brings back more lines than the scroll region holds, where kitty accepts a larger count and loses the lines that do not fit. The cursor stays on its row. See [unscroll](/docs/vt/csi-unscroll/).
+
+Scrolling at the bottom of a region that starts at the first row, whether by a line feed, wrapping text or [SU](/docs/vt/csi-su/), saves the lines that leave the top to the scrollback, even when the region stops above the last row, as under a status line.
+
+## DECCARA
+
+`CSI Pt ; Pl ; Pb ; Pr ; Pm $ r` changes the colours and attributes of a rectangular area of the screen without changing its text. Kitty's version accepts any text style or colour, not only the few the original VT420 sequence lists:
+
+```sh
+printf '\e[2*x\e[2;5;4;20;48;2;40;40;90$r\e[*x'
+```
+
+`CSI Ps * x` (DECSACE) chooses what the area means: `2` is an exact rectangle, and anything else is a stream of cells from the start position to the end position, wrapping at the screen edge. A stream leaves alone the part of a row past the last cell anything was written to, so a background colour shows only where the row holds something; blank cells that were written, such as those an erase with a background colour leaves, change too. A rectangle changes every cell in it, including the never-written ones. Only the visible screen changes, never the scrollback, and the cursor and the current colours stay as they were. With no attribute, or `CSI $ r` alone, the area is reset to the default style, except for links. While origin mode is on, rows and columns count from the scroll region and are limited by its margins, including left and right margins.
+
+Where kitty and the original terminals differ, freminal follows the original terminals. For example, kitty changes every cell of a stream, ignores left and right margins, runs a multi-row stream whose left column is right of its right column (freminal changes nothing), and resets DECSACE on a soft reset, which freminal does not. A program can ask which extent is set with `DCS $ q * x ST`; freminal answers 2 for the rectangle where kitty answers 1. At most 256 values are read from one sequence, where kitty ignores a sequence with more than 256; later values are ignored here and the rest still apply. DECRARA, which toggles attributes in a rectangle, is not supported. See [DECCARA](/docs/vt/csi-deccara/) and [DECSACE](/docs/vt/csi-decsace/).
 
 ## Clipboard
 
@@ -326,17 +350,31 @@ A program can ask to be told about pastes instead of receiving the pasted text (
 
 Where only text can be reached, a program that writes another type is told the clipboard cannot hold it, and a read leaves non-text types out. A program that asks for the PRIMARY selection where there is none is told it is not supported. The macOS and Windows backends have not been run on those systems by the freminal developers yet; if something does not behave as described, please [open an issue](https://github.com/fredsystems/freminal/issues).
 
+## Colour control
+
+Programs can set, reset and query freminal's colours with [OSC 21](/docs/vt/osc-21/), one sequence that names the colours instead of numbering them. The keys are palette entries `0` to `255`, `foreground`, `background`, `selection_background`, `selection_foreground`, `cursor`, `cursor_text` and `visual_bell`:
+
+```sh
+printf '\e]21;foreground=?;cursor_text=#101010\e\\'
+```
+
+Freminal answers a query with `rgb:rr/gg/bb`. A key without a single colour is answered with nothing after the equals sign, and a key freminal does not know comes back as `unknown=` followed by its name in base64. An empty value (`selection_background=`) makes the colour dynamic: selected text is drawn in reverse video, the cursor takes the colour of the text under it, and the text under the cursor takes the cell's background. A dynamic `visual_bell` keeps the usual flash, and a colour you set tints it. The text under the cursor changes colour only while the cursor is a focused, visible, solid block: a bar or underline cursor, an unfocused cursor, a blinking cursor in its off phase, and a cursor over scaled text leave it alone. With no `cursor_text` set, the text keeps its own colour.
+
+A full-screen program can save the user's colours and put them back when it exits, with kitty's [OSC 30001](/docs/vt/osc-30001/) and [OSC 30101](/docs/vt/osc-30101/) or xterm's [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/), [XTPOPCOLORS](/docs/vt/csi-xtpopcolors/) and [XTREPORTCOLORS](/docs/vt/csi-xtreportcolors/). The stack holds ten entries and is shared by a pane's main and alternate screens. It saves the changes a program made, so a colour you never changed follows your theme when it is restored. A push onto a full stack is ignored. XTREPORTCOLORS answers `CSI ? used ; last # Q`, as xterm does: `used` is the slot of the top entry (0 when empty) and `last` is the deepest the stack has been pushed. A push or pop that names a slot leaves `used` alone, where xterm's own code would move it. A full reset (RIS) clears the stack and every colour change. A soft reset (DECSTR) puts the palette back but keeps the other colour changes and the stack. A push or pop applies each number it is given, in order, and ignores a number above 10; a number that is not plain digits makes the whole sequence ignored.
+
+Programs can also name up to seven background colours that are drawn at their own opacity, with the keys `transparent_background_color1` to `transparent_background_color7`:
+
+```sh
+printf '\e]21;transparent_background_color1=#303030@0.6\e\\'
+```
+
+A cell whose background is exactly a listed colour is drawn at that opacity. A negative, missing or non-numeric opacity follows `background_opacity`, and spaces around it are ignored. The number may have leading zeros (`transparent_background_color07`). These colours show only while `background_opacity` is below `1`; at full opacity every background is opaque. While a background image, or an image placed below the text, is shown in the pane, listed cells are blended over whatever is beneath them instead of showing exactly their opacity. Reverse-video cells stay opaque, and a colour listed twice multiplies its opacities. You can list colours yourself with `transparent_background_colors = ["red@0.5", "#00ff00@0.3"]` under `[ui]` (also in the Settings window); a colour listed again there replaces the earlier entry's opacity in its slot, and an entry whose opacity is not a number is skipped with a warning. A query answers `rgb:rr/gg/bb@x.xxxx`, or nothing while the slot is empty. Unlike kitty, `key=` with an empty value clears the slot, which also hides a configured colour, and a bare key restores the configured one. If a listed colour is the default background, the whole pane background uses that opacity alone, where kitty also multiplies it by the window opacity. The colour stack saves and restores these slots.
+
+Limits: Kitty's own window-chrome keys such as `url_color` are answered as unknown, and setting a palette entry to an empty value is ignored. A request is limited to 16 KiB and 512 fields.
+
 ## Not supported
 
 For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
-
-### Colour control (OSC 21) and the colour stack
-
-Setting or querying named colours with OSC 21 has no effect, and neither does kitty's colour stack ([OSC 30001](/docs/vt/osc-30001/), [OSC 30101](/docs/vt/osc-30101/) and [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/)). The ordinary xterm colour sequences, such as [OSC 4](/docs/vt/osc-4/) and [OSC 10](/docs/vt/osc-10/), work. See [OSC 21](/docs/vt/osc-21/).
-
-### Unscroll and DECCARA
-
-Neither is recognised, so scrolling down does not bring back lines from scrollback, and rectangular attribute changes do nothing. See [unscroll](/docs/vt/csi-unscroll/) and [DECCARA](/docs/vt/csi-deccara/).
 
 ### Drag and drop (OSC 72)
 

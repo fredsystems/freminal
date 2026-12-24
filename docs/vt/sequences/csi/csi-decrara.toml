@@ -11,8 +11,9 @@ Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
 `_ => None` (csi_dispatch.rs:306), and `warn_unhandled` logs and drops it
 (csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
 does not apply. It used to be handled as a window operation, colliding with
-the `t` final byte of XTWINOPS. Unlike its sibling DECCARA, this one has no
-tracked plan to implement it.
+the `t` final byte of XTWINOPS. Its sibling DECCARA is implemented, and
+DECSACE's extent setting would apply to this too; DECRARA itself is not
+planned.
 """
 
 [[reference]]

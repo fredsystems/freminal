@@ -104,6 +104,10 @@ pub(super) fn view(shown: &ShownPath) -> ClaimView {
             .iter()
             .map(|&(start, _)| start)
             .find(|&start| start >= wanted)
+            // The last unit is longer than the tail budget, so no unit starts
+            // at or after the wanted cut: show that unit whole rather than
+            // nothing after the ellipsis.
+            .or_else(|| units.last().map(|&(start, _)| start))
             .unwrap_or(text.len());
         format!(
             "…{} ({} bytes)",
@@ -162,6 +166,21 @@ mod tests {
         assert!(tail.starts_with("e\u{301}"), "{tail:?}");
         assert!(tail.len() >= CLAIM_TAIL_BYTES - 3 && tail.len() <= CLAIM_TAIL_BYTES);
         assert_eq!(tail.len() % 3, 0, "only whole clusters are shown");
+    }
+
+    #[test]
+    fn a_final_grapheme_longer_than_the_tail_budget_is_shown_whole() {
+        // The last grapheme (`a` and 100 combining acutes, 201 bytes) starts at
+        // byte 205, before the wanted cut at 206, so no unit starts after it.
+        let raw = format!("/tmp/{}a{}", "./".repeat(100), "\u{301}".repeat(100));
+        assert_eq!(raw.len(), 406);
+        let claim = view_of(&raw);
+        let tail = claim
+            .line
+            .strip_prefix('…')
+            .and_then(|rest| rest.strip_suffix(" (406 bytes)"))
+            .expect("a cut claim has the ellipsis and the length");
+        assert_eq!(tail, format!("a{}", "\u{301}".repeat(100)));
     }
 
     #[test]

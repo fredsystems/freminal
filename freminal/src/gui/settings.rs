@@ -10,72 +10,19 @@ use super::osc99::Osc99Filter;
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::colors::{
+    resolve_transparent_background_colors, transparent_colors_from_text, transparent_colors_to_text,
+};
 use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
     TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
 };
+use freminal_common::config_reference::SettingsGroup;
+pub use freminal_common::config_reference::SettingsTab;
 use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
 use freminal_common::themes;
 use std::path::PathBuf;
-
-/// Which tab is currently active in the settings modal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab {
-    Font,
-    Cursor,
-    Theme,
-    Shell,
-    Scrollback,
-    Logging,
-    Ui,
-    Tabs,
-    ShellIntegration,
-    Bell,
-    Notifications,
-    Security,
-    Keybindings,
-    Startup,
-}
-
-impl SettingsTab {
-    /// All tabs in display order.
-    const ALL: [Self; 14] = [
-        Self::Font,
-        Self::Cursor,
-        Self::Theme,
-        Self::Shell,
-        Self::Scrollback,
-        Self::Logging,
-        Self::Ui,
-        Self::Tabs,
-        Self::ShellIntegration,
-        Self::Bell,
-        Self::Notifications,
-        Self::Security,
-        Self::Keybindings,
-        Self::Startup,
-    ];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Font => "Font",
-            Self::Cursor => "Cursor",
-            Self::Theme => "Theme",
-            Self::Shell => "Shell",
-            Self::Scrollback => "Scrollback",
-            Self::Logging => "Logging",
-            Self::Ui => "UI",
-            Self::Tabs => "Tabs",
-            Self::ShellIntegration => "Shell Integration",
-            Self::Bell => "Bell",
-            Self::Notifications => "Notifications",
-            Self::Security => "Security",
-            Self::Keybindings => "Keybindings",
-            Self::Startup => "Startup",
-        }
-    }
-}
 
 /// The result of showing the settings modal for one frame.
 ///
@@ -315,6 +262,24 @@ pub struct SettingsModal {
     /// invalid, ready to display. Refreshed alongside the text.
     osc99_filters_errors: Vec<String>,
 
+    /// The text box behind `[ui] transparent_background_colors`: the entries
+    /// separated by spaces, exactly as typed. Kept apart from the draft's
+    /// `Vec<String>` so that spaces typed between entries survive.
+    /// [`Self::show_transparent_background_colors`] re-derives it whenever
+    /// the draft list differs from [`Self::transparent_colors_source`] (open,
+    /// reload, reset).
+    transparent_colors_text: String,
+
+    /// The draft list that `transparent_colors_text` was last derived from or
+    /// typed into. A draft that still equals it has not changed under the
+    /// box, so the text is left alone even when the text form would not
+    /// round-trip (an entry that holds spaces, or an empty one).
+    transparent_colors_source: Vec<String>,
+
+    /// Why each part of the draft's transparent colour list is not used,
+    /// ready to display. Refreshed alongside the text.
+    transparent_colors_issues: Vec<String>,
+
     /// The text box behind `[security] kitty_file_transfer_password`, exactly
     /// as typed (an empty box means no password). Kept apart from the draft's
     /// `Option` because an empty box and an unset password are the same
@@ -354,6 +319,9 @@ impl SettingsModal {
             pending_test_notification: false,
             osc99_filters_text: String::new(),
             osc99_filters_errors: Vec::new(),
+            transparent_colors_text: String::new(),
+            transparent_colors_source: Vec::new(),
+            transparent_colors_issues: Vec::new(),
             file_transfer_password_text: String::new(),
             pending_test_paste: false,
         }
@@ -1388,6 +1356,8 @@ impl SettingsModal {
             "On X11, requires a running compositor (e.g. picom).",
         );
 
+        self.show_transparent_background_colors(ui);
+
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -1407,6 +1377,90 @@ impl SettingsModal {
         self.show_ui_selection(ui);
         self.show_ui_background_image(ui);
         self.show_ui_shader(ui);
+    }
+
+    /// Render the `[ui] transparent_background_colors` field: one text box
+    /// with one entry per line, and the entries that are not used listed
+    /// beneath it.
+    fn show_transparent_background_colors(&mut self, ui: &mut Ui) {
+        self.sync_transparent_colors_text();
+
+        ui.add_space(8.0);
+        ui.label("Transparent background colours:");
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut self.transparent_colors_text)
+                .desired_width(f32::INFINITY)
+                .desired_rows(4)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("red@0.5\n#00ff00@0.3"),
+        );
+        if response.changed() {
+            self.apply_transparent_colors_text();
+        }
+
+        let error_color = ui.visuals().error_fg_color;
+        for issue in &self.transparent_colors_issues {
+            ui.colored_label(error_color, issue);
+        }
+
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Up to 7 colours, one per line, each as color@opacity \
+             (the @opacity is optional and then follows the background \
+             opacity). A cell with exactly one of these backgrounds is drawn \
+             with that opacity, which only shows while the background \
+             opacity is below 1.0. Programs can change each slot at run \
+             time. Invalid entries are ignored, and a colour listed again \
+             replaces the earlier entry's opacity.",
+        );
+    }
+
+    /// Show the draft's list in the text box when the draft changed under it
+    /// (Settings opened, config reloaded, defaults restored).
+    ///
+    /// The draft is compared with the list the text came from, not with the
+    /// text split again, so a list the text form cannot hold (an entry with
+    /// a newline, or a blank one) is not rewritten until the user edits the
+    /// box.
+    fn sync_transparent_colors_text(&mut self) {
+        if self.draft.ui.transparent_background_colors != self.transparent_colors_source {
+            self.transparent_colors_source = self.draft.ui.transparent_background_colors.clone();
+            self.transparent_colors_text =
+                transparent_colors_to_text(&self.transparent_colors_source);
+            self.refresh_transparent_colors_issues();
+        }
+    }
+
+    /// The user edited the text box: the draft's list becomes what it says.
+    fn apply_transparent_colors_text(&mut self) {
+        self.draft.ui.transparent_background_colors =
+            transparent_colors_from_text(&self.transparent_colors_text);
+        self.transparent_colors_source = self.draft.ui.transparent_background_colors.clone();
+        self.refresh_transparent_colors_issues();
+    }
+
+    /// Recompute the messages about the draft's list: the entries that are
+    /// not used, and the entries the text box cannot show faithfully.
+    fn refresh_transparent_colors_issues(&mut self) {
+        let entries = &self.draft.ui.transparent_background_colors;
+        let mut issues: Vec<String> = resolve_transparent_background_colors(entries)
+            .issues
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        issues.extend(
+            entries
+                .iter()
+                .filter(|entry| entry.trim().is_empty() || entry.contains(['\n', '\r']))
+                .map(|entry| {
+                    format!(
+                        "entry {entry:?} is blank or spans lines, and this box holds one \
+                         entry per line: editing the box drops or splits it"
+                    )
+                }),
+        );
+        self.transparent_colors_issues = issues;
     }
 
     /// PRIMARY selection controls for the UI tab.
@@ -1809,7 +1863,7 @@ impl SettingsModal {
     #[allow(clippy::too_many_lines)]
     fn show_shell_integration_tab(&mut self, ui: &mut Ui) {
         // ── Shell Integration section ────────────────────────────────────────
-        ui.heading("Shell Integration");
+        ui.heading(SettingsGroup::ShellIntegration.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -1888,7 +1942,7 @@ impl SettingsModal {
         ui.add_space(8.0);
 
         // ── Command Blocks section ───────────────────────────────────────────
-        ui.heading("Command Blocks");
+        ui.heading(SettingsGroup::CommandBlocks.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -1976,7 +2030,7 @@ impl SettingsModal {
         ui.add_space(8.0);
 
         // ── Progress Indicator section ───────────────────────────────────────
-        ui.heading("Progress Indicator");
+        ui.heading(SettingsGroup::ProgressIndicator.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -2057,7 +2111,7 @@ impl SettingsModal {
         );
 
         ui.add_space(12.0);
-        ui.heading("Sources");
+        ui.heading(SettingsGroup::NotificationSources.label());
         ui.checkbox(
             &mut self.draft.notifications.osc_9,
             "OSC 9 (iTerm2 / WezTerm text)",
@@ -2082,7 +2136,7 @@ impl SettingsModal {
         self.show_command_threshold_setting(ui);
 
         ui.add_space(12.0);
-        ui.heading("Routing");
+        ui.heading(SettingsGroup::NotificationRouting.label());
         Self::notification_routing_row(ui, "Errors", &mut self.draft.notifications.routing_error);
         Self::notification_routing_row(
             ui,
@@ -2103,7 +2157,7 @@ impl SettingsModal {
         self.show_freminal_toast_routing_section(ui);
 
         ui.add_space(12.0);
-        ui.heading("Template");
+        ui.heading(SettingsGroup::NotificationTemplate.label());
         ui.label("Command-finished notification body:");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.notifications.command_finished_template)
@@ -2127,7 +2181,7 @@ impl SettingsModal {
         );
 
         ui.add_space(12.0);
-        ui.heading("Bell");
+        ui.heading(SettingsGroup::NotificationBell.label());
         ui.checkbox(
             &mut self.draft.bell.on_command_finished,
             "Ring bell on command completion",
@@ -2239,7 +2293,7 @@ impl SettingsModal {
         }
 
         ui.add_space(12.0);
-        ui.heading("OSC 99 filters");
+        ui.heading(SettingsGroup::Osc99Filters.label());
         ui.label("Drop matching kitty notifications (one rule per line):");
         let response = ui.add(
             egui::TextEdit::multiline(&mut self.osc99_filters_text)
@@ -2282,7 +2336,7 @@ impl SettingsModal {
     /// function under the `too_many_lines` threshold.
     fn show_freminal_toast_routing_section(&mut self, ui: &mut Ui) {
         ui.add_space(12.0);
-        ui.heading("Freminal toasts");
+        ui.heading(SettingsGroup::FreminalToasts.label());
         ui.colored_label(
             ui.visuals().weak_text_color(),
             "In-app toasts for freminal's own events. Each can be shown as a \
@@ -2693,7 +2747,7 @@ impl SettingsModal {
 
     /// The Close Guard subsection of the Security tab.
     fn show_close_guard_section(&mut self, ui: &mut Ui) {
-        ui.heading("Close Guard");
+        ui.heading(SettingsGroup::CloseGuard.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -2723,7 +2777,7 @@ impl SettingsModal {
 
     /// The Paste Guard subsection of the Security tab.
     fn show_paste_guard_section(&mut self, ui: &mut Ui) {
-        ui.heading("Paste Guard");
+        ui.heading(SettingsGroup::PasteGuard.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -3244,12 +3298,12 @@ impl SettingsModal {
     // ── Startup tab ──────────────────────────────────────────────────────────
 
     fn show_startup_tab(&mut self, ui: &mut Ui) {
-        ui.heading("Startup & Layouts");
+        ui.heading(SettingsGroup::StartupAndLayouts.label());
         ui.add_space(8.0);
 
         // ── Session restore ─────────────────────────────────────────────────
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Session Restore").strong());
+            ui.label(egui::RichText::new(SettingsGroup::SessionRestore.label()).strong());
             ui.add_space(4.0);
             ui.checkbox(
                 &mut self.draft.startup.restore_last_session,
@@ -3291,7 +3345,7 @@ impl SettingsModal {
         const NONE_LABEL: &str = "(none)";
 
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Default Layout").strong());
+            ui.label(egui::RichText::new(SettingsGroup::DefaultLayout.label()).strong());
             ui.add_space(4.0);
 
             // Selected layout name, or the NONE_LABEL sentinel.
@@ -3430,7 +3484,7 @@ impl SettingsModal {
     /// [`Self::show_startup_layout_group`].
     fn show_layout_library_group(&mut self, ui: &mut Ui) {
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Layout Library").strong());
+            ui.label(egui::RichText::new(SettingsGroup::LayoutLibrary.label()).strong());
             ui.add_space(4.0);
 
             if self.discovered_layouts.is_empty() {
@@ -3674,6 +3728,213 @@ fn show_theme_preview(ui: &mut Ui, theme: &themes::ThemePalette) {
 mod tests {
     use super::*;
 
+    /// The raw text of the string literal that starts right after its opening
+    /// quote in `after_quote`, and what follows its closing quote.
+    fn string_literal(after_quote: &str) -> Option<(&str, &str)> {
+        let mut escaped = false;
+        for (at, character) in after_quote.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                return Some((&after_quote[..at], &after_quote[at + 1..]));
+            }
+        }
+        None
+    }
+
+    /// The string literal `text` starts with, once leading whitespace is
+    /// skipped (ordinary, `r"…"` or `r#"…"#`): its raw text and what follows.
+    fn leading_string_literal(text: &str) -> Option<(&str, &str)> {
+        let text = text.trim_start();
+        if let Some(body) = text.strip_prefix('"') {
+            return string_literal(body);
+        }
+        let raw = text.strip_prefix('r')?;
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let body = raw[hashes..].strip_prefix('"')?;
+        let closer = format!("\"{}", "#".repeat(hashes));
+        let end = body.find(&closer)?;
+        Some((&body[..end], &body[end + closer.len()..]))
+    }
+
+    /// The rest of the expression a call's literal argument belongs to, given
+    /// the text after the literal: the call's own closing parenthesis, the
+    /// method chain that follows it, and nothing past the end of the
+    /// statement, the argument list or the enclosing call.
+    fn rest_of_expression(after_literal: &str) -> &str {
+        // Inside the parentheses of the call the literal is the argument of.
+        let mut depth = 1_i32;
+        let mut skip_to = 0;
+        for (at, character) in after_literal.char_indices() {
+            if at < skip_to {
+                continue;
+            }
+            match character {
+                '"' => {
+                    if let Some((literal, _)) = string_literal(&after_literal[at + 1..]) {
+                        skip_to = at + 1 + literal.len() + 1;
+                    }
+                }
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return &after_literal[..at];
+                    }
+                }
+                ';' | ',' if depth <= 0 => return &after_literal[..at],
+                _ => {}
+            }
+        }
+        after_literal
+    }
+
+    /// When a literal argument of a call is a section title.
+    #[derive(Clone, Copy)]
+    enum Titled {
+        /// Whatever the call does with it.
+        Always,
+        /// Only when the expression it is part of is made `.strong()` or
+        /// `.heading()`.
+        WhenEmphasised,
+    }
+
+    /// The string literals `source` uses as a section title: the literal
+    /// argument of a `.heading(`, `.strong(` or `CollapsingHeader::new(` call,
+    /// or the text of a `RichText::new(` that is then made `.strong()` or
+    /// `.heading()` further along the same expression.
+    fn literal_section_titles(source: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for (call, titled) in [
+            (".heading(", Titled::Always),
+            (".strong(", Titled::Always),
+            ("CollapsingHeader::new(", Titled::Always),
+            ("RichText::new(", Titled::WhenEmphasised),
+        ] {
+            let mut rest = source;
+            while let Some(at) = rest.find(call) {
+                rest = &rest[at + call.len()..];
+                let Some((literal, after)) = leading_string_literal(rest) else {
+                    continue;
+                };
+                let emphasised = match titled {
+                    Titled::Always => true,
+                    Titled::WhenEmphasised => {
+                        let chain = rest_of_expression(after);
+                        chain.contains(".strong(") || chain.contains(".heading(")
+                    }
+                };
+                if emphasised {
+                    found.push(literal.to_owned());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_title_scanner_finds_every_form_of_literal_title_and_nothing_else() {
+        let source = r##"
+            ui.heading("Literal");
+            ui.heading(
+                "Wrapped \" quote",
+            );
+            ui.heading(r"Raw");
+            ui.heading(r#"Raw "hashed""#);
+            ui.heading(SettingsGroup::PasteGuard.label());
+            ui.heading(format!("Recording: {}", name));
+            ui.label(egui::RichText::new("Bold").strong());
+            ui.label(egui::RichText::new(
+                "Wrapped bold",
+            )
+            .strong());
+            ui.label(egui::RichText::new("Chained").size(14.0).color(c)
+                .strong());
+            ui.label(egui::RichText::new("Headed").heading());
+            ui.label(egui::RichText::new(r#"Raw bold"#).strong());
+            ui.strong("Direct");
+            let header = CollapsingHeader::new("Collapsing");
+            let header = CollapsingHeader::new(name);
+            ui.label(egui::RichText::new("Plain").weak());
+            ui.label(egui::RichText::new("Not emphasised"), other.strong());
+            ui.add(egui::Button::new(egui::RichText::new("Delete").color(c)).small(), ui.strong());
+            ui.label(egui::RichText::new(group.label()).strong());
+            ui.strong(label);
+        "##;
+
+        let mut found = literal_section_titles(source);
+        found.sort();
+        let mut expected: Vec<String> = [
+            "Literal",
+            r#"Wrapped \" quote"#,
+            "Raw",
+            r#"Raw "hashed""#,
+            "Direct",
+            "Collapsing",
+            "Bold",
+            "Wrapped bold",
+            "Chained",
+            "Headed",
+            "Raw bold",
+        ]
+        .iter()
+        .map(|title| (*title).to_owned())
+        .collect();
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+
+    /// The part of `source` before its test module, with LF line endings, so
+    /// a checkout that converted line endings splits in the same place.
+    fn production_part(source: &str) -> String {
+        let source = source.replace("\r\n", "\n");
+        let marker = "\n#[cfg(test)]\nmod tests";
+        assert_eq!(source.matches(marker).count(), 1);
+        source.split(marker).next().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn the_production_part_is_found_in_text_with_crlf_line_endings() {
+        let lf = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n}\n";
+
+        assert_eq!(production_part(lf), "fn a() {}\n");
+        assert_eq!(production_part(&lf.replace('\n', "\r\n")), "fn a() {}\n");
+    }
+
+    #[test]
+    fn this_file_gives_the_same_production_part_with_crlf_line_endings() {
+        // Normalised first: on a checkout that already has CRLF endings,
+        // converting again would produce `\r\r\n`.
+        let source = include_str!("settings.rs").replace("\r\n", "\n");
+
+        assert_eq!(
+            production_part(&source.replace('\n', "\r\n")),
+            production_part(&source)
+        );
+    }
+
+    /// The headings in the Settings tabs are the labels of `SettingsGroup`, so
+    /// the configuration reference, which names the same headings, cannot
+    /// drift from the window. A literal title would not be checked against it.
+    #[test]
+    fn settings_tabs_draw_their_section_titles_from_settings_group() {
+        let production = production_part(include_str!("settings.rs"));
+
+        // The window's own title is the one literal heading; the dialogs for
+        // recording and assigning a shortcut build theirs with `format!`.
+        let window_title = "ui.heading(\"Settings\")";
+        assert_eq!(production.matches(window_title).count(), 1);
+        let unexpected = literal_section_titles(&production.replacen(window_title, "", 1));
+
+        assert!(
+            unexpected.is_empty(),
+            "headings in Settings tabs must come from `SettingsGroup`, so the configuration \
+             reference stays correct; these are string literals: {unexpected:?}"
+        );
+    }
+
     #[test]
     fn modal_starts_closed() {
         let modal = SettingsModal::new(None);
@@ -3840,24 +4101,6 @@ mod tests {
             StyleProfile::Modern,
             "the chrome style picker must default to Modern"
         );
-    }
-
-    #[test]
-    fn settings_tab_labels() {
-        assert_eq!(SettingsTab::Font.label(), "Font");
-        assert_eq!(SettingsTab::Cursor.label(), "Cursor");
-        assert_eq!(SettingsTab::Theme.label(), "Theme");
-        assert_eq!(SettingsTab::Shell.label(), "Shell");
-        assert_eq!(SettingsTab::Scrollback.label(), "Scrollback");
-        assert_eq!(SettingsTab::Logging.label(), "Logging");
-        assert_eq!(SettingsTab::Ui.label(), "UI");
-        assert_eq!(SettingsTab::Tabs.label(), "Tabs");
-        assert_eq!(SettingsTab::ShellIntegration.label(), "Shell Integration");
-        assert_eq!(SettingsTab::Bell.label(), "Bell");
-        assert_eq!(SettingsTab::Notifications.label(), "Notifications");
-        assert_eq!(SettingsTab::Security.label(), "Security");
-        assert_eq!(SettingsTab::Keybindings.label(), "Keybindings");
-        assert_eq!(SettingsTab::Startup.label(), "Startup");
     }
 
     #[test]
@@ -4580,6 +4823,157 @@ mod tests {
             VisualPreview::from_config(&modal.draft, modal.os_color_scheme),
             "the applied state is the new revert target"
         );
+    }
+
+    /// The transparent colour list is part of the previewed state: an edit
+    /// makes the draft dirty, differs from what the open session would revert
+    /// to, and becomes the new revert target once applied.
+    #[test]
+    fn transparent_background_colors_are_dirty_previewed_and_rebaselined_on_apply() {
+        let (mut modal, _dir) = modal_with_temp_config();
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            Vec::<String>::new()
+        );
+
+        modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        assert!(modal.is_dirty());
+        let previewed = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        assert_eq!(
+            previewed
+                .diff_from(&modal.committed_preview)
+                .transparent_background_colors,
+            Some(vec!["red@0.5".to_owned()]),
+            "the edit is previewed against the committed state"
+        );
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            vec!["red@0.5".to_owned()],
+            "the applied list is the new revert target"
+        );
+    }
+
+    /// The text box is re-derived from the draft list, and the entries that
+    /// are not used are listed for the user.
+    #[test]
+    fn transparent_colors_issues_name_the_ignored_entries() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors =
+            vec!["red@0.5".to_owned(), "notacolour".to_owned()];
+
+        modal.refresh_transparent_colors_issues();
+
+        assert_eq!(modal.transparent_colors_issues.len(), 1);
+        assert!(
+            modal.transparent_colors_issues[0].contains("notacolour"),
+            "{:?}",
+            modal.transparent_colors_issues
+        );
+    }
+
+    /// A list from the config file that the text form cannot hold (a blank
+    /// entry, one with a newline) is shown with a warning and is not rewritten
+    /// by showing it, however many frames draw it. Entries with spaces are
+    /// fine: the form is one entry per line.
+    #[test]
+    fn transparent_colors_the_form_cannot_hold_are_kept_and_warned_about_until_edited() {
+        let mut modal = SettingsModal::new(None);
+        let list = vec![
+            "dark slate gray@0.5".to_owned(),
+            String::new(),
+            "   ".to_owned(),
+            "red\n@0.5".to_owned(),
+            "blue".to_owned(),
+        ];
+        modal.draft.ui.transparent_background_colors = list.clone();
+
+        for _ in 0..3 {
+            modal.sync_transparent_colors_text();
+            assert_eq!(modal.draft.ui.transparent_background_colors, list);
+        }
+        for entry in ["\"\"", "\"   \"", "red\\n@0.5"] {
+            assert!(
+                modal
+                    .transparent_colors_issues
+                    .iter()
+                    .any(|issue| issue.contains(entry) && issue.contains("one entry per line")),
+                "{entry}: {:?}",
+                modal.transparent_colors_issues
+            );
+        }
+        assert!(
+            !modal
+                .transparent_colors_issues
+                .iter()
+                .any(|issue| issue.contains("one entry per line") && issue.contains("dark slate")),
+            "{:?}",
+            modal.transparent_colors_issues
+        );
+
+        // An edit is what turns the box back into the draft.
+        modal.transparent_colors_text = "dark slate gray@0.5\nblue".to_owned();
+        modal.apply_transparent_colors_text();
+        assert_eq!(
+            modal.draft.ui.transparent_background_colors,
+            vec!["dark slate gray@0.5".to_owned(), "blue".to_owned()]
+        );
+        assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "dark slate gray@0.5\nblue");
+    }
+
+    /// Editing one line must not split a multi-word entry on another line.
+    #[test]
+    fn editing_one_transparent_colour_line_keeps_a_multi_word_entry_intact() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors = vec![
+            "dark slate gray@0.5".to_owned(),
+            "blue@0.3".to_owned(),
+            "oklch(0.7 0.1 200)@0.4".to_owned(),
+        ];
+        modal.sync_transparent_colors_text();
+        assert_eq!(
+            modal.transparent_colors_text,
+            "dark slate gray@0.5\nblue@0.3\noklch(0.7 0.1 200)@0.4"
+        );
+
+        modal.transparent_colors_text =
+            modal.transparent_colors_text.replace("blue@0.3", "red@0.9");
+        modal.apply_transparent_colors_text();
+        assert_eq!(
+            modal.draft.ui.transparent_background_colors,
+            vec![
+                "dark slate gray@0.5".to_owned(),
+                "red@0.9".to_owned(),
+                "oklch(0.7 0.1 200)@0.4".to_owned(),
+            ]
+        );
+        assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
+    }
+
+    /// A draft changed from outside (reload, defaults) replaces the text; the
+    /// user's own typing, blank lines included, does not.
+    #[test]
+    fn transparent_colors_text_follows_an_outside_change_but_not_its_own_edits() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "red@0.5");
+
+        modal.transparent_colors_text = "red@0.5\n\n  blue \n".to_owned();
+        modal.apply_transparent_colors_text();
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "red@0.5\n\n  blue \n");
+
+        modal.draft.ui.transparent_background_colors = vec!["green".to_owned()];
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "green");
+
+        modal.draft.ui.transparent_background_colors = Vec::new();
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "");
     }
 
     /// Applying repeatedly is the expected workflow, and each commit

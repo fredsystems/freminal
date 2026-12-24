@@ -48,8 +48,9 @@ use super::image_palette::ImagePalette;
 use super::toast_pass::{ToastQuad, ToastRenderer};
 use super::toast_text_pass::{ToastTextRenderer, ToastTextRun};
 use super::vertex::{
-    BackgroundFrame, CursorBlinkPhase, CursorDrawParams, ExtraCursorDraw, FgRenderOptions,
-    build_background_instances, build_cursor_verts_only, build_foreground_instances,
+    BackgroundBuild, BackgroundFrame, CursorBlinkPhase, CursorDrawParams, ExtraCursorDraw,
+    FgRenderOptions, ListedBackgrounds, build_background_instances_listed, build_cursor_verts_only,
+    build_foreground_instances,
 };
 use crate::gui::atlas::GlyphAtlas;
 use crate::gui::colors::cursor_f;
@@ -64,7 +65,7 @@ use crate::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::ClusterTableView;
 use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
-use freminal_common::buffer_states::fonts::FontDecorationFlags;
+use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::buffer_states::multi_cursor::{ExtraCursors, ResolvedExtraCursorColor};
@@ -72,6 +73,7 @@ use freminal_common::buffer_states::multicell_span::MulticellSpan;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::buffer_states::text_sizing::{ExplicitWidth, TextScale, TextSizing};
+use freminal_common::colors::TransparentBackgroundColors;
 use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors, TerminalColor};
 use freminal_common::config::BackgroundImageMode;
 use freminal_common::cursor::CursorVisualStyle;
@@ -114,6 +116,26 @@ fn shape_synthetic_grid(
     if frame.glyph_pattern == GlyphPattern::OnePerRow {
         apply_one_glyph_per_row(&mut chars, frame.cols);
     }
+    if let Some((col, row)) = frame.faint_cell
+        && col < frame.cols
+        && row < frame.rows
+    {
+        let mut faint = FontDecorationFlags::empty();
+        faint.insert(FontDecorations::Faint);
+        decorate_range(&mut tags, row * (frame.cols + 1) + col, 1, faint);
+    }
+    if let Some(run) = frame.decorated_run
+        && run.row < frame.rows
+        && run.col < frame.cols
+    {
+        let len = run.len.min(frame.cols - run.col);
+        decorate_range(
+            &mut tags,
+            run.row * (frame.cols + 1) + run.col,
+            len,
+            run.decorations,
+        );
+    }
     let spans = frame
         .double_block
         .map(|(at, text)| place_double_block(&mut chars, &mut widths, &mut tags, frame, at, text))
@@ -134,6 +156,47 @@ fn shape_synthetic_grid(
         cell_width,
         LigatureShaping::Disabled,
     )
+}
+
+/// Give `len` entries from `index` the decoration set `decorations`, keeping
+/// their colours: every tag overlapping the range is split so only the
+/// entries inside it carry the decorations (replacing, not merging with, what
+/// the tag had).
+fn decorate_range(
+    tags: &mut Vec<FormatTag>,
+    index: usize,
+    len: usize,
+    decorations: FontDecorationFlags,
+) {
+    let end = index + len;
+    let mut out = Vec::with_capacity(tags.len() + 2);
+    for whole in tags.drain(..) {
+        let pieces = [
+            (
+                whole.start,
+                whole.end.min(index),
+                whole.attributes.decorations(),
+            ),
+            (whole.start.max(index), whole.end.min(end), decorations),
+            (
+                whole.start.max(end),
+                whole.end,
+                whole.attributes.decorations(),
+            ),
+        ];
+        for (start, stop, font_decorations) in
+            pieces.into_iter().filter(|(start, stop, _)| start < stop)
+        {
+            let mut piece = FormatTag {
+                start,
+                end: stop,
+                ..whole.clone()
+            };
+            piece.attributes.set_decorations(font_decorations);
+            out.push(piece);
+        }
+    }
+    *tags = out;
 }
 
 /// Fill every row of the grid with one letter, a different one per row (the
@@ -330,7 +393,10 @@ pub fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
         appearance,
         col: f32::from(col_centi) / 100.0,
         row: f32::from(row_centi) / 100.0,
-        color: cursor_f(&CATPPUCCIN_MOCHA, None),
+        color: cursor_f(
+            &CATPPUCCIN_MOCHA,
+            freminal_common::colors::ColorSetting::Default,
+        ),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
         block: None,
@@ -369,7 +435,10 @@ fn synthetic_extra_look(frame: &SyntheticFrame) -> ExtraCursorCellLook {
         ExtraCursorCover::of(&CursorAppearance::Solid(
             CursorVisualStyle::BlockCursorSteady,
         )),
-        cursor_f(&CATPPUCCIN_MOCHA, None),
+        cursor_f(
+            &CATPPUCCIN_MOCHA,
+            freminal_common::colors::ColorSetting::Default,
+        ),
         || {
             cell_effective_fg(
                 &StateColors::default(),
@@ -580,9 +649,70 @@ pub struct SyntheticFrame {
     /// Which letters the grid is made of. Defaults to
     /// [`GlyphPattern::Shifted`].
     pub glyph_pattern: GlyphPattern,
+    /// The backgrounds a program listed as transparent. Defaults to none.
+    pub transparent_colors: TransparentBackgroundColors,
+    /// `(col, row)` of one cell drawn faint (SGR 2), or `None` for none.
+    pub faint_cell: Option<(usize, usize)>,
+    /// A run of cells drawn with a decoration set, or `None` for none.
+    pub decorated_run: Option<DecoratedRun>,
+}
+
+/// A run of `len` cells starting at `(col, row)` on one row, all drawn with
+/// `decorations` (and otherwise the default format).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecoratedRun {
+    /// Column of the run's first cell.
+    pub col: usize,
+    /// Row of the run.
+    pub row: usize,
+    /// Number of cells in the run; clipped to the row's end.
+    pub len: usize,
+    /// The decorations every cell of the run carries.
+    pub decorations: FontDecorationFlags,
 }
 
 impl SyntheticFrame {
+    /// Draw the cell at `(col, row)` faint (SGR 2).
+    #[must_use]
+    pub const fn with_faint_cell(self, col: usize, row: usize) -> Self {
+        Self {
+            faint_cell: Some((col, row)),
+            ..self
+        }
+    }
+
+    /// Draw `len` cells from `(col, row)` with `decorations`.
+    #[must_use]
+    pub const fn with_decorated_run(
+        self,
+        col: usize,
+        row: usize,
+        len: usize,
+        decorations: FontDecorationFlags,
+    ) -> Self {
+        Self {
+            decorated_run: Some(DecoratedRun {
+                col,
+                row,
+                len,
+                decorations,
+            }),
+            ..self
+        }
+    }
+
+    /// List the backgrounds drawn with their own opacity.
+    #[must_use]
+    pub const fn with_transparent_colors(
+        self,
+        transparent_colors: TransparentBackgroundColors,
+    ) -> Self {
+        Self {
+            transparent_colors,
+            ..self
+        }
+    }
+
     /// Make the grid of the given letter pattern.
     #[must_use]
     pub const fn with_glyph_pattern(self, glyph_pattern: GlyphPattern) -> Self {
@@ -616,6 +746,9 @@ impl SyntheticFrame {
                 ResolvedExtraCursorColor::Unset,
             ),
             glyph_pattern: GlyphPattern::Shifted,
+            transparent_colors: TransparentBackgroundColors::empty(),
+            faint_cell: None,
+            decorated_run: None,
         }
     }
 
@@ -760,7 +893,32 @@ impl SyntheticFrame {
             ),
             ScreenInversion::Normal => self.base_fill.map(PaneBackground::fill_channels),
         };
-        PaneBackground { opacity, base_fill }
+        let listed = self.listed_backgrounds();
+        if matches!(listed, ListedBackgrounds::Opaque) {
+            return PaneBackground { opacity, base_fill };
+        }
+        // The listed colours apply: derive the fill as a real pane does, from
+        // the effective default background.
+        let effective = match self.screen_inversion {
+            ScreenInversion::Reversed => {
+                synthetic_colors().rgb(freminal_common::colors::TerminalColor::Default)
+            }
+            ScreenInversion::Normal => self
+                .base_fill
+                .map_or(CATPPUCCIN_MOCHA.background, <(u8, u8, u8)>::from),
+        };
+        PaneBackground::for_effective_background(
+            CATPPUCCIN_MOCHA.background,
+            effective,
+            opacity,
+            listed,
+        )
+    }
+
+    /// Whether, and which, listed colours this frame draws with their own
+    /// opacity.
+    fn listed_backgrounds(&self) -> ListedBackgrounds<'_> {
+        ListedBackgrounds::gate(&self.transparent_colors, self.opacity())
     }
 
     /// The background opacity in `0.0..=1.0`.
@@ -897,6 +1055,9 @@ pub struct HeadlessRenderer {
     /// B so the cursor-only fast path can be exercised without rebuilding
     /// the full frame.
     last_bg_floats: usize,
+    /// How many of the last background floats, at the end, are listed-opacity
+    /// cells.
+    last_listed_bg_floats: usize,
     /// Length (in `f32`s) of the last foreground instance buffer built; see
     /// `last_bg_floats`.
     last_fg_floats: usize,
@@ -982,6 +1143,7 @@ impl HeadlessRenderer {
             toast_pill: ToastRenderer::new(),
             toast_text: ToastTextRenderer::new(),
             last_bg_floats: 0,
+            last_listed_bg_floats: 0,
             last_fg_floats: 0,
             last_images: ImageScene::default(),
             #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
@@ -1076,7 +1238,7 @@ impl HeadlessRenderer {
         let cursor = synthetic_cursor(frame);
         let colors = synthetic_colors();
         let (mut bg, mut deco) = (Vec::new(), Vec::new());
-        let _cursor_range = build_background_instances(
+        let BackgroundBuild { listed_floats, .. } = build_background_instances_listed(
             &BackgroundFrame {
                 shaped_lines: &lines,
                 cell_width,
@@ -1095,6 +1257,7 @@ impl HeadlessRenderer {
                 colors: &colors,
                 screen_inversion: frame.screen_inversion,
             },
+            frame.listed_backgrounds(),
             &mut bg,
             &mut deco,
         );
@@ -1127,6 +1290,7 @@ impl HeadlessRenderer {
             atlas,
             FrameDrawInputs {
                 bg_instances: &bg,
+                listed_bg_floats: listed_floats,
                 deco_verts: &deco,
                 fg_instances: &fg,
                 image_verts: &scene.verts,
@@ -1148,6 +1312,7 @@ impl HeadlessRenderer {
         );
 
         self.last_bg_floats = bg.len();
+        self.last_listed_bg_floats = listed_floats;
         self.last_fg_floats = fg.len();
         self.last_images = scene;
         #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
@@ -1213,6 +1378,7 @@ impl HeadlessRenderer {
             CursorOnlyDrawInputs {
                 deco_verts: &deco,
                 bg_inst_total_floats: self.last_bg_floats,
+                listed_bg_floats: self.last_listed_bg_floats,
                 fg_total_floats: self.last_fg_floats,
                 image_total_floats: self.last_images.verts.len(),
                 image_draw_order: &self.last_images.draw_order,

@@ -9,13 +9,18 @@ Saves into the active screen's own slot: the primary and alternate screens
 keep independent saved positions, and `ESC 7`, `CSI s` and DEC private mode
 `?1048` all share the same slot. An open OSC 8 hyperlink is not part of the
 save.
+
+Also saves whether a wrap is pending.
 '''
 internal_notes = '''
 `standard.rs:285` dispatches to `TerminalOutput::SaveCursor`;
-`terminal_handler/mod.rs:2125` routes it to `handle_save_cursor`
+the `SaveCursor` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) routes it to `handle_save_cursor`
 (`cursor_ops.rs:123`), which calls `Buffer::save_cursor` and records the
 character-set state in `saved_decsc` keyed by the active screen. DECSCA
 protection is not saved, since DECSCA is unsupported.
+
+xterm `CursorSave` (`cursor.c`) stores the wrap flag with the position. The saved state is
+`WrapState`, shared with the live cursor.
 '''
 
 [[reference]]

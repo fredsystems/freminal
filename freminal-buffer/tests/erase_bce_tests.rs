@@ -21,6 +21,7 @@ use freminal_common::{
         format_tag::FormatTag,
         modes::declrmm::Declrmm,
         tchar::TChar,
+        text_attributes::TextAttributes,
         url::Url,
     },
     colors::TerminalColor,
@@ -40,13 +41,11 @@ fn loud_tag() -> FormatTag {
             .with_color(TerminalColor::Red)
             .with_background_color(TerminalColor::Blue)
             .with_reverse_video(ReverseVideo::On),
-        font_weight: FontWeight::Bold,
-        font_decorations: decorations,
+        attributes: TextAttributes::new(FontWeight::Bold, decorations, BlinkState::Slow),
         url: Some(Arc::new(Url {
             id: None,
             url: "https://example.com".to_owned(),
         })),
-        blink: BlinkState::Slow,
         ..FormatTag::default()
     }
 }

@@ -6,7 +6,7 @@ status = "done"
 summary = "Switches the numeric keypad back to numeric mode, so its keys send plain digits and operators."
 internal_notes = '''
 `standard.rs:288` dispatches to `TerminalOutput::NormalKeypadMode`;
-`terminal_handler/mod.rs:1585` records it in `TerminalModes.keypad_mode`
+the `NormalKeypadMode` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) records it in `TerminalModes.keypad_mode`
 (debug-logged, no further action there).
 '''
 

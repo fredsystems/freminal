@@ -14,8 +14,8 @@
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     modes::{
-        decawm::Decawm, declrmm::Declrmm, lnm::Lnm, reverse_wrap_around::ReverseWrapAround,
-        xt_rev_wrap2::XtRevWrap2,
+        decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm,
+        reverse_wrap_around::ReverseWrapAround, xt_rev_wrap2::XtRevWrap2,
     },
 };
 
@@ -23,7 +23,7 @@ use crate::cell::Cell;
 use crate::row::{Row, RowJoin, RowOrigin};
 
 use crate::buffer::{
-    Buffer,
+    Buffer, WrapState,
     images::{IndexDirection, TouchedCells},
     multicell::CellShift,
 };
@@ -59,16 +59,14 @@ enum RowsAbove {
 
 impl Buffer {
     /// Whether the cursor's column is between the left and right margins,
-    /// always so while DECLRMM is off. A cursor holding a pending wrap sits on
-    /// the last column written, so it counts as that column and not as the
-    /// column past the right margin that [`Buffer::cursor`] records it at.
+    /// always so while DECLRMM is off. A cursor holding a pending wrap at the
+    /// right margin is on that margin column, so inside; one addressed to the
+    /// column after it is outside.
     fn cursor_margin_column(&self) -> MarginColumn {
         if self.declrmm_enabled != Declrmm::Enabled {
             return MarginColumn::Inside;
         }
-        let (row, x) = (self.cursor.pos.y, self.cursor.pos.x);
-        let column = self.pending_wrap_column(row, x).unwrap_or(x);
-        if (self.scroll_region_left..=self.scroll_region_right).contains(&column) {
+        if (self.scroll_region_left..=self.scroll_region_right).contains(&self.cursor.pos.x) {
             MarginColumn::Inside
         } else {
             MarginColumn::Outside
@@ -80,8 +78,12 @@ impl Buffer {
     /// written right of the right margin, so it ran to the screen edge. xterm
     /// indexes with `CursorDown` then (`xtermIndex`), which never scrolls.
     pub(super) const fn wrap_starts_outside_margins(&self, source_wrap_col: usize) -> bool {
+        // The cursor sits on the last column the line held (in the row's own,
+        // possibly halved, coordinates) and is compared with the unhalved
+        // margins (`ScrnIsColInMargins`).
+        let col = source_wrap_col.saturating_sub(1);
         matches!(self.declrmm_enabled, Declrmm::Enabled)
-            && source_wrap_col > self.scroll_region_right + 1
+            && (col < self.scroll_region_left || col > self.scroll_region_right)
     }
 
     /// `cols` of `row`, widened to whole wide glyphs: a start on a filler
@@ -129,6 +131,7 @@ impl Buffer {
         } else {
             0
         };
+        self.settle_wrap();
     }
 }
 
@@ -157,10 +160,9 @@ impl Buffer {
     ///   on. It moves exactly one column, even onto the continuation cell of a
     ///   wide glyph. An application that backs over a wide glyph sends two
     ///   backspaces; the next write cleans up the overwritten glyph.
-    /// - From the pending-wrap state without a reverse-wrap mode, BS treats the
-    ///   cursor as on the last column and moves left from there, landing at
-    ///   `width - 2`. With a reverse-wrap mode set (and DECAWM on) BS only
-    ///   clears the pending wrap.
+    /// - From the pending-wrap state without a reverse-wrap mode, BS moves left
+    ///   from the last column, landing at `width - 2`. With a reverse-wrap mode
+    ///   set (and DECAWM on) BS only clears the pending wrap.
     /// - With `reverse_wrap` (`?45`) or `xt_rev_wrap2` (`?1045`) set and DECAWM
     ///   on, BS at the left margin wraps to the row above; see
     ///   [`Self::cursor_back`] for which rows and which column.
@@ -221,10 +223,8 @@ impl Buffer {
         let rev1045 = autowrap && xt_rev_wrap2 == XtRevWrap2::Enabled;
         let reversing = rev45 || rev1045;
 
-        let x = self.cursor.pos.x;
-        let pending_column = self.pending_wrap_column(self.cursor.pos.y, x);
-        let pending = pending_column.is_some();
-        let col = pending_column.unwrap_or(x);
+        let col = self.cursor.pos.x;
+        let pending = self.wrap_state == WrapState::Pending;
 
         let (margin_left, right) = if self.declrmm_enabled == Declrmm::Enabled {
             (self.scroll_region_left, self.scroll_region_right)
@@ -244,6 +244,7 @@ impl Buffer {
         let available = col.saturating_sub(left);
         if !reversing || moves <= available {
             self.cursor.pos.x = col.saturating_sub(moves).max(left);
+            self.settle_wrap();
             self.debug_assert_invariants();
             return;
         }
@@ -273,6 +274,7 @@ impl Buffer {
         }
         self.cursor.pos.x = target_col;
         self.cursor.pos.y = target_idx;
+        self.settle_wrap();
         self.debug_assert_invariants();
     }
 
@@ -325,8 +327,13 @@ impl Buffer {
 
     /// Fill the entire visible screen with 'E' characters (DECALN — ESC # 8).
     ///
-    /// Also resets the scroll region to full screen and moves the cursor
-    /// to the home position (0, 0).
+    /// Also makes every screen row single width, single height, resets the
+    /// top/bottom and the left/right margins to the screen edges (DECLRMM
+    /// itself stays as it is), turns origin mode off, and moves the cursor to
+    /// the home position (0, 0), settling a pending wrap. This follows xterm's
+    /// `CASE_DECALN` (`charproc.c`) and the VT510 DECALN page: "DECALN sets
+    /// the margins to the extremes of the page, and moves the cursor to the
+    /// home position." The SGR rendition is the handler's to reset.
     pub fn screen_alignment_test(&mut self) {
         use freminal_common::buffer_states::format_tag::FormatTag;
         use freminal_common::buffer_states::tchar::TChar;
@@ -343,6 +350,8 @@ impl Buffer {
         // over the screen goes whole, as it does for any text write.
         self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..visible_end));
 
+        self.reset_line_sizes();
+
         let default_tag = FormatTag::default();
         let e_chars: Vec<TChar> = vec![TChar::Ascii(b'E'); self.width];
         for i in visible_start..visible_end.min(self.rows.len()) {
@@ -355,10 +364,18 @@ impl Buffer {
         // Reset scroll region to full screen
         self.scroll_region_top = 0;
         self.scroll_region_bottom = self.height.saturating_sub(1);
+        self.reset_scroll_region_left_right();
+
+        // The cursor goes home below, so origin mode is cleared without the
+        // homing `set_decom` does.
+        self.set_decom_without_homing(
+            freminal_common::buffer_states::modes::decom::Decom::NormalCursor,
+        );
 
         // Move cursor to home position
         self.cursor.pos.x = 0;
         self.cursor.pos.y = visible_start;
+        self.settle_wrap();
     }
 
     /// Handle ANSI LF (line feed), IND-style advance, and LNM mode.
@@ -370,21 +387,16 @@ impl Buffer {
         // Outside the left and right margins the index is a cursor down that
         // stops at the bottom margin and never scrolls (xterm `xtermIndex`).
         let outside_margins = self.cursor_margin_column() == MarginColumn::Outside;
-        // Clear the implicit pending-wrap state.  When the cursor is at
-        // `x == width` (one past the last column) it means a character was
-        // just written at the rightmost column and the next printable
-        // character should wrap.  LF must cancel that deferred wrap —
-        // the cursor stays at the last column of the current/new row
-        // rather than wrapping on the next character write.
-        if self.cursor.pos.x >= self.width {
-            self.cursor.pos.x = self.width.saturating_sub(1);
-        }
+        // A line feed cancels a pending wrap: the cursor stays on its column
+        // of the current or new row instead of wrapping on the next print
+        // (xterm `xtermIndex`, through `CursorDown`, clears the flag).
+        self.settle_wrap();
 
         match self.kind {
             BufferType::Primary => {
                 // LNM: CR implied
                 if self.lnm_enabled == Lnm::NewLine {
-                    self.cursor.pos.x = 0;
+                    self.handle_cr();
                 }
 
                 let sy = self.cursor_screen_y();
@@ -465,8 +477,17 @@ impl Buffer {
                             self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
                         }
                     } else if !outside_margins {
-                        // At bottom margin → scroll region UP
-                        self.scroll_region_up_primary();
+                        // At bottom margin → scroll region UP. A region that
+                        // adjoins the scrollback saves its top line there
+                        // (xterm `xtermScroll`, `scroll_all_lines`) by taking
+                        // a new row in below the region; the cursor keeps its
+                        // screen row.
+                        if self.region_adjoins_scrollback() {
+                            let _ = self.scroll_region_rows();
+                            self.splice_below_region(0, Some((1, RowJoin::NewLogicalLine)));
+                        } else {
+                            self.scroll_region_up_primary();
+                        }
                         // cursor stays in place
                     }
                 } else if self.is_cursor_on_last_screen_row() {
@@ -501,7 +522,7 @@ impl Buffer {
 
             BufferType::Alternate => {
                 if self.lnm_enabled == Lnm::NewLine {
-                    self.cursor.pos.x = 0;
+                    self.handle_cr();
                 }
 
                 let y = self.cursor.pos.y;
@@ -535,9 +556,15 @@ impl Buffer {
         }
     }
 
-    /// Handle ANSI CR (carriage return) — move cursor to column 0.
+    /// Handle ANSI CR (carriage return): move the cursor to column 0, or to
+    /// the left margin when origin mode is on (xterm `CarriageReturn`; the left
+    /// margin is column 0 unless `DECLRMM` is set).
     pub const fn handle_cr(&mut self) {
-        self.cursor.pos.x = 0;
+        self.cursor.pos.x = match (self.decom_enabled, self.declrmm_enabled) {
+            (Decom::OriginMode, Declrmm::Enabled) => self.scroll_region_left,
+            _ => 0,
+        };
+        self.settle_wrap();
     }
 
     /// IND – Index (move down, scroll within DECSTBM region).
@@ -566,10 +593,8 @@ impl Buffer {
         // Outside the left and right margins the reverse index is a cursor up
         // that stops at the top margin and never scrolls (xterm `RevIndex`).
         let outside_margins = self.cursor_margin_column() == MarginColumn::Outside;
-        // Clear implicit pending-wrap state (same as handle_lf).
-        if self.cursor.pos.x >= self.width {
-            self.cursor.pos.x = self.width.saturating_sub(1);
-        }
+        // A reverse index cancels a pending wrap, as a line feed does.
+        self.settle_wrap();
 
         match self.kind {
             BufferType::Primary => {
@@ -776,16 +801,15 @@ impl Buffer {
 
         // Delete the sixel and iTerm2 placements over the cells that shift
         // (and the ones that fall off the right edge): from the cursor to the
-        // right margin.
+        // right margin. A cursor holding a pending wrap is on the last
+        // column, which is inserted at like any other (xterm `InsertChar`
+        // clears the wrap flag).
         let right = if self.declrmm_enabled == Declrmm::Enabled {
             self.scroll_region_right + 1
         } else {
             self.width
         };
-        // At or past the right margin (a pending wrap) nothing shifts.
-        if col >= right {
-            return;
-        }
+        self.settle_wrap();
         let touched = self.glyph_aligned_span(row, col..right);
         self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
@@ -837,10 +861,9 @@ impl Buffer {
         } else {
             self.width
         };
-        // At or past the right margin (a pending wrap) nothing shifts.
-        if col >= right {
-            return;
-        }
+        // A cursor holding a pending wrap is on the last column, which is
+        // deleted like any other (xterm `DeleteChar` clears the wrap flag).
+        self.settle_wrap();
 
         // Delete the sixel and iTerm2 placements over the cells being
         // deleted.
@@ -1125,6 +1148,7 @@ mod margin_column_tests {
         for row in 0..4 {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             let text: Vec<TChar> = "abcdefghij".bytes().map(TChar::Ascii).collect();
             buf.insert_text(&text);
         }
@@ -1248,9 +1272,10 @@ mod margin_column_tests {
     #[test]
     fn il_with_a_wrap_pending_at_the_right_margin_acts() {
         let mut buf = margined_buffer();
-        // A cursor that has written the last margin column rests one past it
-        // but is still on that column, which is inside the margins.
-        buf.cursor.pos.x = buf.scroll_region_right + 1;
+        // A cursor that has written the last margin column rests on it with a
+        // pending wrap, which is inside the margins.
+        buf.cursor.pos.x = buf.scroll_region_right;
+        buf.wrap_state = crate::buffer::WrapState::Pending;
         buf.insert_lines(1);
         assert_eq!(buf.cursor.pos.x, 2);
         let blank_row = &buf.rows()[1];
@@ -1381,34 +1406,38 @@ mod dch_wide_glyph_placement_tests {
 
     /// Row 0 holds `abcdefg中` under a placement over the glyph's head at
     /// column 7, with the right margin at column 7 so the glyph straddles it
-    /// (its continuation is column 8). The cursor is the pending-wrap position
-    /// one past the margin, column 8.
+    /// (its continuation is column 8). The cursor holds a pending wrap on the
+    /// right margin, column 7.
     fn glyph_across_the_right_margin_with_a_pending_wrap() -> (Buffer, u64) {
         let (mut buf, id) = text_under_placement("abcdefg中", 7);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(1, 8);
         buf.cursor.pos.y = 0;
-        buf.cursor.pos.x = 8;
-        assert_eq!(buf.pending_wrap_column(0, 8), Some(7));
+        buf.cursor.pos.x = 7;
+        buf.wrap_state = crate::buffer::WrapState::Pending;
         (buf, id)
     }
 
     #[test]
-    fn ich_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+    fn ich_at_a_pending_wrap_acts_on_the_last_margin_column_and_deletes_a_placement_over_the_glyph()
+    {
         let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
         buf.insert_spaces(1);
-        assert!(is_placed(&buf, id), "no cell changed");
-        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
-        assert!(buf.rows[0].resolve_cell(8).is_continuation());
+        assert!(!is_placed(&buf, id), "the glyph under it was blanked whole");
+        assert_ne!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(!buf.rows[0].resolve_cell(8).is_continuation());
+        assert_eq!(buf.wrap_state(), crate::buffer::WrapState::Settled);
     }
 
     #[test]
-    fn dch_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+    fn dch_at_a_pending_wrap_acts_on_the_last_margin_column_and_deletes_a_placement_over_the_glyph()
+    {
         let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
         buf.delete_chars(1);
-        assert!(is_placed(&buf, id), "no cell changed");
-        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
-        assert!(buf.rows[0].resolve_cell(8).is_continuation());
+        assert!(!is_placed(&buf, id), "the glyph under it was blanked whole");
+        assert_ne!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(!buf.rows[0].resolve_cell(8).is_continuation());
+        assert_eq!(buf.wrap_state(), crate::buffer::WrapState::Settled);
     }
 
     fn is_placed(buf: &Buffer, id: u64) -> bool {
@@ -2007,7 +2036,8 @@ mod declrmm_confinement_tests {
 
     /// What the one row holds after a scroll of the row: cleared whole with
     /// default attributes, or only columns 3 to 5 (1-based) with the erase tag.
-    fn cleared_one_row(buf: &Buffer, margins: Option<Margins>) {
+    /// `saved_lines` is how many lines the scroll put into the scrollback.
+    fn cleared_one_row(buf: &Buffer, margins: Option<Margins>, saved_lines: usize) {
         let idx = buf.rows().len() - 1;
         let (text, fill) = if matches!(margins, Some(Margins::Partial)) {
             ("ab   fghij", TerminalColor::Red)
@@ -2023,8 +2053,8 @@ mod declrmm_confinement_tests {
                 .background_color(),
             fill
         );
-        assert_eq!(buf.rows().len(), 1, "no row was pushed");
-        assert_eq!(buf.max_scroll_offset(), 0);
+        assert_eq!(buf.rows().len(), 1 + saved_lines);
+        assert_eq!(buf.max_scroll_offset(), saved_lines);
     }
 
     const ONE_ROW_FORMS: [Option<Margins>; 4] = [
@@ -2040,11 +2070,16 @@ mod declrmm_confinement_tests {
             for margins in ONE_ROW_FORMS {
                 let mut buf = one_row_grid(screen, margins);
                 buf.scroll_region_up_n(1);
-                cleared_one_row(&buf, margins);
+                // SU saves the line on the primary screen unless partial
+                // margins confine the scroll to columns.
+                let saved = usize::from(
+                    matches!(screen, Screen::Primary) && !matches!(margins, Some(Margins::Partial)),
+                );
+                cleared_one_row(&buf, margins, saved);
 
                 let mut buf = one_row_grid(screen, margins);
                 buf.scroll_region_down_n(1);
-                cleared_one_row(&buf, margins);
+                cleared_one_row(&buf, margins, 0);
             }
         }
     }
@@ -2055,7 +2090,7 @@ mod declrmm_confinement_tests {
             for margins in ONE_ROW_FORMS {
                 let mut buf = one_row_grid(screen, margins);
                 buf.handle_ri();
-                cleared_one_row(&buf, margins);
+                cleared_one_row(&buf, margins, 0);
             }
         }
     }
@@ -2069,7 +2104,7 @@ mod declrmm_confinement_tests {
         ] {
             let mut buf = one_row_grid(screen, margins);
             buf.handle_ind();
-            cleared_one_row(&buf, margins);
+            cleared_one_row(&buf, margins, 0);
         }
     }
 

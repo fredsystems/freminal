@@ -1,0 +1,3 @@
+version = 1
+[ui]
+transparent_background_colors = ["red@0.5", "red@0.25", "#ff0000", "blue@0", "red@1"]

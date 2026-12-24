@@ -3,11 +3,17 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::cell::OnceCell;
-use std::ops::Range;
+use std::{
+    cell::OnceCell,
+    num::NonZeroU16,
+    ops::{Range, RangeInclusive},
+};
+
+use conv2::ValueFrom;
 
 use freminal_common::buffer_states::{
     cell_width::{CellWidth, WidthSource},
+    cluster_table::ClusterMarks,
     cursor::StateColors,
     format_tag::FormatTag,
     tchar::TChar,
@@ -40,6 +46,16 @@ pub enum RowJoin {
     NewLogicalLine,
     /// This row is a soft-wrap continuation of the preceding logical line.
     ContinueLogicalLine,
+}
+
+/// What [`Row::change_tags`] does with a column where nothing is drawn (at or
+/// past the row's stored cell count).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndrawnColumns {
+    /// Leave the column alone.
+    Skip,
+    /// Store a default blank there first, so the change reaches it.
+    StoreBlanks,
 }
 
 /// Line-width attribute set by DEC escape sequences.
@@ -226,6 +242,14 @@ pub struct Row {
     evicted_to_block: bool,
     /// Which blocks the row holds cells of.
     blocks: RowBlocks,
+    /// The last column text was written in before the write wrapped off this
+    /// row, recorded when the wrap happened. It answers where a wrapped row
+    /// ended after the margins or the screen width have changed, and after a
+    /// line that began right of the right margin ran to the screen edge. `None`
+    /// when no wrap was recorded, or the column does not fit; a reader
+    /// then works the column out from the current margins. It holds the column
+    /// plus one, so that it fits in the two bytes of padding the row had.
+    wrap_column: Option<NonZeroU16>,
 }
 
 /// The column of the wide glyph's head when column `col` holds one of its
@@ -348,6 +372,7 @@ impl Row {
             line_width: LineWidth::Normal,
             evicted_to_block: false,
             blocks: RowBlocks::Absent,
+            wrap_column: None,
         }
     }
 
@@ -363,6 +388,7 @@ impl Row {
             line_width: LineWidth::Normal,
             evicted_to_block: false,
             blocks: RowBlocks::Absent,
+            wrap_column: None,
         }
     }
 
@@ -396,7 +422,29 @@ impl Row {
             line_width: LineWidth::Normal,
             evicted_to_block: false,
             blocks,
+            wrap_column: None,
         }
+    }
+
+    /// The last column text was written in before a write wrapped off this row,
+    /// if that was recorded (see the field).
+    #[must_use]
+    pub fn wrap_column(&self) -> Option<usize> {
+        self.wrap_column.map(|stored| usize::from(stored.get()) - 1)
+    }
+
+    /// Record that a write wrapped off this row after writing column `col`. A
+    /// column that does not fit the record is treated as unknown.
+    pub fn set_wrap_column(&mut self, col: usize) {
+        self.wrap_column = col
+            .checked_add(1)
+            .and_then(|stored| u16::value_from(stored).ok())
+            .and_then(NonZeroU16::new);
+    }
+
+    /// Forget where a write wrapped off this row.
+    pub const fn clear_wrap_column(&mut self) {
+        self.wrap_column = None;
     }
 
     /// Which blocks this row holds cells of (see [`RowBlocks`]).
@@ -638,6 +686,40 @@ impl Row {
         self.evicted_to_block = false;
     }
 
+    /// Mark in `marks` every cluster id this row's cells hold.
+    ///
+    /// Reads the row's own storage and never materialises anything: a `Live`
+    /// row is read cell by cell, a `Compact` row through its stored characters
+    /// (the memoised decompaction is a copy of them and is not consulted, nor
+    /// warmed). A row whose content was moved into a compressed block holds
+    /// nothing itself and marks nothing; the block's own id list covers it.
+    /// A row without clusters costs one variant test per stored cell.
+    ///
+    /// Returns how many stored cells it looked at, so a sweep can report the
+    /// work it did.
+    pub(crate) fn mark_clusters(&self, marks: &mut ClusterMarks) -> usize {
+        let mut scanned = 0_usize;
+        match &self.storage {
+            RowStorage::Live(cells) => {
+                for cell in cells {
+                    scanned += 1;
+                    if let TChar::Cluster(id) = cell.tchar() {
+                        marks.mark(*id);
+                    }
+                }
+            }
+            RowStorage::Compact { compact, .. } => {
+                for text in compact.chars() {
+                    scanned += 1;
+                    if let TChar::Cluster(id) = text {
+                        marks.mark(*id);
+                    }
+                }
+            }
+        }
+        scanned
+    }
+
     /// Release the memoized decompaction cache of a `Compact` row, freeing
     /// the materialized `Vec<Cell>` while keeping the row compact. A no-op
     /// for a `Live` row or an as-yet-unwarmed `Compact` row.
@@ -696,6 +778,7 @@ impl Row {
         // about to be recycled.
         self.storage = RowStorage::Live(Vec::new());
         self.blocks = RowBlocks::Absent;
+        self.wrap_column = None;
     }
 
     /// Mark this row as clean (its flat representation is up-to-date in the cache).
@@ -867,8 +950,12 @@ impl Row {
 
     /// Clean up when overwriting the cell at `col`, whose replacement is drawn
     /// with `tag`:
-    /// - If overwriting a continuation, clear the head + all its continuations.
-    /// - If overwriting a head, clear its continuations.
+    /// - If overwriting a continuation, blank the head + all its continuations.
+    /// - If overwriting a head, blank its continuations.
+    ///
+    /// A blanked half becomes a narrow space that keeps its own cell's format
+    /// (colours, attributes, hyperlink), as xterm's `ScrnWriteText` leaves the
+    /// attributes of the cells a write displaces; only its text and role change.
     /// - If overwriting a cell of a text sizing block, blank the whole block
     ///   (see [`Row::blank_block_around`]); `tag` supplies the background of the
     ///   erase when the block's top-left cell is the one written.
@@ -907,7 +994,7 @@ impl Row {
                 // clear head + all following continuations
                 let mut idx = head;
                 while idx < cells.len() && cells[idx].is_continuation() || idx == head {
-                    cells[idx] = Cell::blank_with_tag(FormatTag::default());
+                    cells[idx] = Cell::blank_with_tag(cells[idx].tag().clone());
                     idx += 1;
                     if idx >= cells.len() {
                         break;
@@ -918,7 +1005,7 @@ impl Row {
             CellRole::WideHead => {
                 let mut idx = col + 1;
                 while idx < cells.len() && cells[idx].is_continuation() {
-                    cells[idx] = Cell::blank_with_tag(FormatTag::default());
+                    cells[idx] = Cell::blank_with_tag(cells[idx].tag().clone());
                     idx += 1;
                 }
             }
@@ -1734,6 +1821,7 @@ impl Row {
         // cell data.
         self.storage = RowStorage::Live(Vec::new());
         self.blocks = RowBlocks::Absent;
+        self.wrap_column = None;
         if !tag.is_visually_default() {
             self.cells_vec_mut()
                 .resize(width, Cell::blank_with_tag(tag.clone()));
@@ -2004,6 +2092,79 @@ impl Row {
         trim_trailing_blanks(cells, blocks, FormatTag::is_visually_default);
     }
 
+    /// Change the format tag of the cells in the columns `cols` through
+    /// `change`, in place. Text, roles, widths and the row's wrap state are
+    /// untouched.
+    ///
+    /// `change` edits one tag and reports whether it altered it. A column at
+    /// or past the stored cell count has nothing drawn: `undrawn` says whether
+    /// it is skipped or first stored as a default blank (never past the last
+    /// column of the row, so the row stays within its width).
+    ///
+    /// A wide glyph follows its head: the head's column being in `cols`
+    /// changes the head and its continuations, wherever they are; a
+    /// continuation is never changed on its own. A cell of a text sizing block
+    /// follows the block's leftmost cell on this row (`dx == 0`) the same way,
+    /// across the block's columns on this row; other cells of a block are not
+    /// changed on their own.
+    ///
+    /// Marks the row dirty when a tag changed or a blank was stored, and only
+    /// then.
+    pub(crate) fn change_tags(
+        &mut self,
+        cols: RangeInclusive<usize>,
+        undrawn: UndrawnColumns,
+        change: &mut impl FnMut(&mut FormatTag) -> bool,
+    ) {
+        let first = *cols.start();
+        let Some(last_column) = self.width.checked_sub(1) else {
+            return;
+        };
+        let last = (*cols.end()).min(last_column);
+        if first > last {
+            return;
+        }
+
+        let mut changed = false;
+        let cells = self.cells_vec_mut();
+        if undrawn == UndrawnColumns::StoreBlanks && cells.len() <= last {
+            cells.resize(last + 1, Cell::blank_with_tag(FormatTag::default()));
+            changed = true;
+        }
+
+        let end = cells.len().min(last + 1);
+        for col in first..end {
+            match cells[col].role() {
+                CellRole::Narrow => changed |= change(cells[col].tag_mut()),
+                CellRole::WideHead => {
+                    changed |= change(cells[col].tag_mut());
+                    for cell in &mut cells[col + 1..] {
+                        if !cell.is_continuation() {
+                            break;
+                        }
+                        changed |= change(cell.tag_mut());
+                    }
+                }
+                CellRole::WideContinuation => {}
+                CellRole::Multicell(geometry) => {
+                    if geometry.dx() != 0 {
+                        continue;
+                    }
+                    let stop = col.saturating_add(geometry.columns()).min(cells.len());
+                    for cell in &mut cells[col..stop] {
+                        if cell.multicell().is_some() {
+                            changed |= change(cell.tag_mut());
+                        }
+                    }
+                }
+            }
+        }
+
+        if changed {
+            self.dirty = true;
+        }
+    }
+
     /// Set the cell at `col` to a blank carrying `tag`.
     ///
     /// Extends the cell vector if `col` is beyond the current length,
@@ -2056,6 +2217,24 @@ mod tests {
     // -----------------------------------------------------------------------
     // LineWidth::is_double_width
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn the_wrap_column_round_trips_and_an_unrepresentable_one_is_unknown() {
+        let mut row = Row::new(80);
+        assert_eq!(row.wrap_column(), None);
+        row.set_wrap_column(0);
+        assert_eq!(row.wrap_column(), Some(0));
+        row.set_wrap_column(65_534);
+        assert_eq!(row.wrap_column(), Some(65_534));
+        row.set_wrap_column(65_535);
+        assert_eq!(row.wrap_column(), None, "does not fit: unknown");
+        row.set_wrap_column(3);
+        row.clear_wrap_column();
+        assert_eq!(row.wrap_column(), None);
+        row.set_wrap_column(3);
+        row.clear();
+        assert_eq!(row.wrap_column(), None, "clearing the row forgets it");
+    }
 
     #[test]
     fn line_width_normal_is_not_double() {
@@ -3941,7 +4120,8 @@ mod tests {
             .set_color(freminal_common::colors::TerminalColor::Green);
         tag.colors
             .set_background_color(freminal_common::colors::TerminalColor::Red);
-        tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+        tag.attributes
+            .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
         tag.url = Some(std::sync::Arc::new(
             freminal_common::buffer_states::url::Url {
                 id: Some("link".to_string()),
@@ -4064,10 +4244,75 @@ mod tests {
                 tagged_cell(b'c', &tag),
                 tagged_cell(b'd', &tag),
                 tagged_cell(b'e', &tag),
-                default_blank(),
+                // The head the overwritten continuation belonged to keeps the
+                // head's own format.
+                Cell::blank_with_tag(tag.clone()),
                 tagged_cell(b'Z', &plain),
             ]
         );
+    }
+
+    /// A row of 8 columns holding a wide glyph on columns 2 and 3, the head
+    /// drawn with `styled_tag` and the continuation carrying a different tag
+    /// (a background and bold), so each half's own tag can be told apart.
+    fn row_with_a_styled_wide_glyph() -> (Row, FormatTag, FormatTag) {
+        let head_tag = styled_tag();
+        let mut continuation_tag = FormatTag::default();
+        continuation_tag
+            .colors
+            .set_background_color(freminal_common::colors::TerminalColor::Blue);
+        continuation_tag
+            .attributes
+            .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
+        let mut row = Row::new(8);
+        let resp =
+            row.insert_clusters_with_limit(2, &[natural_cluster(wide_tchar())], &head_tag, 8);
+        assert!(matches!(resp, InsertResponse::Consumed(4)));
+        row.cells_vec_mut()[3] = Cell::from_parts(
+            TChar::Space,
+            continuation_tag.clone(),
+            CellRole::WideContinuation,
+            WidthSource::Natural,
+        );
+        (row, head_tag, continuation_tag)
+    }
+
+    #[test]
+    fn a_narrow_write_over_a_head_leaves_the_continuation_a_space_with_its_own_tag() {
+        let (mut row, _, continuation_tag) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(2, &narrow_clusters(b"X"), &plain, 8);
+        assert_eq!(row.cells()[2], tagged_cell(b'X', &plain));
+        assert_eq!(row.cells()[3], Cell::blank_with_tag(continuation_tag));
+    }
+
+    #[test]
+    fn a_narrow_write_over_a_continuation_leaves_the_head_a_space_with_its_own_tag() {
+        let (mut row, head_tag, _) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(3, &narrow_clusters(b"X"), &plain, 8);
+        assert_eq!(row.cells()[2], Cell::blank_with_tag(head_tag));
+        assert_eq!(row.cells()[3], tagged_cell(b'X', &plain));
+    }
+
+    #[test]
+    fn a_wide_write_whose_first_column_is_a_continuation_leaves_the_head_with_its_own_tag() {
+        let (mut row, head_tag, _) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(3, &[natural_cluster(wide_tchar())], &plain, 8);
+        assert_eq!(row.cells()[2], Cell::blank_with_tag(head_tag));
+        assert!(row.cells()[3].is_head());
+    }
+
+    #[test]
+    fn a_wide_write_whose_second_column_is_a_head_leaves_that_glyphs_continuation_with_its_own_tag()
+    {
+        let (mut row, _, continuation_tag) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(1, &[natural_cluster(wide_tchar())], &plain, 8);
+        assert!(row.cells()[1].is_head());
+        assert!(row.cells()[2].is_continuation());
+        assert_eq!(row.cells()[3], Cell::blank_with_tag(continuation_tag));
     }
 
     #[test]
@@ -4625,5 +4870,168 @@ mod right_limit_wide_glyph_tests {
         row.insert_spaces_at_with_right_limit(3, 1, &FormatTag::default(), 10);
         assert_eq!(shape(&row, 10), "ab___cdefg");
         assert_only_narrow_cells(&row, 10);
+    }
+}
+
+#[cfg(test)]
+mod change_tags_tests {
+    use freminal_common::{
+        buffer_states::{
+            cell_width::WidthSource,
+            cursor::StateColors,
+            format_tag::FormatTag,
+            tchar::TChar,
+            text_sizing::{HorizontalAlign, MulticellGeometry, TextScale, VerticalAlign},
+        },
+        colors::TerminalColor,
+    };
+
+    use super::*;
+
+    fn blue(tag: &mut FormatTag) -> bool {
+        let before = tag.clone();
+        tag.colors = StateColors::default().with_background_color(TerminalColor::Blue);
+        *tag != before
+    }
+
+    fn is_blue(cell: &Cell) -> bool {
+        cell.tag().colors.background_color == TerminalColor::Blue
+    }
+
+    /// `B` for a stored cell with the changed tag, `.` for any other stored
+    /// cell, `_` for a column nothing is stored in.
+    fn shape(row: &Row, width: usize) -> String {
+        (0..width)
+            .map(|col| match row.char_at(col) {
+                None => '_',
+                Some(cell) if is_blue(cell) => 'B',
+                Some(_) => '.',
+            })
+            .collect()
+    }
+
+    fn row_with(text: &str, width: usize) -> Row {
+        let mut row = Row::new(width);
+        let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+        row.insert_text(0, &cells, &FormatTag::default());
+        row.mark_clean();
+        row
+    }
+
+    #[test]
+    fn skip_changes_only_the_stored_columns_in_the_range() {
+        let mut row = row_with("abcd", 10);
+        row.change_tags(2..=7, UndrawnColumns::Skip, &mut blue);
+        assert_eq!(shape(&row, 10), "..BB______");
+        assert!(row.dirty);
+    }
+
+    #[test]
+    fn store_blanks_stores_up_to_the_range_end_and_changes_them() {
+        let mut row = row_with("ab", 10);
+        row.change_tags(1..=5, UndrawnColumns::StoreBlanks, &mut blue);
+        assert!(row.dirty);
+        assert_eq!(shape(&row, 10), ".BBBBB____");
+        assert_eq!(row.cells().len(), 6);
+    }
+
+    #[test]
+    fn store_blanks_never_stores_past_the_row_width() {
+        let mut row = Row::new(4);
+        row.change_tags(0..=usize::MAX, UndrawnColumns::StoreBlanks, &mut blue);
+        assert!(row.dirty);
+        assert_eq!(shape(&row, 6), "BBBB__");
+        assert_eq!(row.cells().len(), 4);
+    }
+
+    #[test]
+    fn a_range_that_changes_nothing_leaves_the_row_clean() {
+        let mut row = row_with("abc", 10);
+        row.change_tags(0..=9, UndrawnColumns::Skip, &mut |_| false);
+        assert!(!row.dirty);
+        let mut empty = Row::new(10);
+        empty.mark_clean();
+        empty.change_tags(0..=9, UndrawnColumns::Skip, &mut blue);
+        assert!(!empty.dirty);
+        assert_eq!(empty.cells(), &[] as &[Cell]);
+    }
+
+    #[test]
+    fn a_range_starting_past_the_row_changes_nothing() {
+        let mut row = row_with("abc", 4);
+        row.change_tags(4..=9, UndrawnColumns::StoreBlanks, &mut blue);
+        assert!(!row.dirty);
+        assert_eq!(shape(&row, 4), "..._");
+    }
+
+    #[test]
+    fn a_wide_head_in_the_range_takes_its_continuation_along() {
+        let mut row = row_with("a中b", 10);
+        row.change_tags(1..=1, UndrawnColumns::Skip, &mut blue);
+        assert!(row.dirty);
+        assert_eq!(shape(&row, 5), ".BB._");
+    }
+
+    #[test]
+    fn a_continuation_alone_in_the_range_changes_nothing() {
+        let mut row = row_with("a中b", 10);
+        row.change_tags(2..=2, UndrawnColumns::Skip, &mut blue);
+        assert!(!row.dirty);
+        assert_eq!(shape(&row, 5), "...._");
+    }
+
+    #[test]
+    fn an_orphan_continuation_is_never_changed() {
+        let mut row = Row::from_cells(
+            10,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            vec![
+                Cell::blank_with_tag(FormatTag::default()),
+                Cell::wide_continuation(),
+            ],
+        );
+        row.change_tags(0..=1, UndrawnColumns::Skip, &mut blue);
+        assert!(is_blue(&row.cells()[0]));
+        assert!(!is_blue(&row.cells()[1]));
+    }
+
+    /// A row holding one block, `columns` wide, starting at column 2.
+    fn block_row(columns: u8) -> Row {
+        let mut cells = vec![Cell::blank_with_tag(FormatTag::default()); 2];
+        for dx in 0..columns {
+            let geometry = MulticellGeometry::new(
+                TextScale::new(1).unwrap(),
+                columns,
+                None,
+                VerticalAlign::Top,
+                HorizontalAlign::Left,
+                dx,
+                0,
+            )
+            .unwrap();
+            cells.push(Cell::new_multicell(
+                TChar::Ascii(b'x'),
+                FormatTag::default(),
+                geometry,
+                WidthSource::Explicit,
+            ));
+        }
+        cells.push(Cell::blank_with_tag(FormatTag::default()));
+        Row::from_cells(10, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells)
+    }
+
+    #[test]
+    fn a_block_changes_whole_when_its_leftmost_cell_is_in_the_range() {
+        let mut row = block_row(3);
+        row.change_tags(2..=2, UndrawnColumns::Skip, &mut blue);
+        assert_eq!(shape(&row, 6), "..BBB.");
+    }
+
+    #[test]
+    fn a_block_does_not_change_when_only_its_other_cells_are_in_the_range() {
+        let mut row = block_row(3);
+        row.change_tags(3..=4, UndrawnColumns::Skip, &mut blue);
+        assert_eq!(shape(&row, 6), "......");
     }
 }

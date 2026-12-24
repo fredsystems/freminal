@@ -9,13 +9,43 @@ A glyph wider than the line's remaining span (a wide glyph on a one-column
 or half-width span) is discarded: not written, the cursor does not move,
 and there is no wrap, matching kitty and xterm. The auto-wrap column is
 halved on a double-width row.
+
+Changing a line's width does not itself clear a pending wrap. Printing on a double-width line
+stops at the halved line end, and text runs from a cursor right of the halved right margin to the
+halved last column before it wraps, as in xterm; a wrap from a column outside the left and right
+margins moves down without scrolling. Cursor forward stops at the halved last column too, but
+cursor addressing (`CUP`, `CHA`) still names the unhalved columns, so the cursor can be put on a
+column past the halved line end. Text printed there has no room and is dropped without wrapping;
+only a pending wrap wraps.
+
+When the line's size changes to this one, a cursor right of half the screen width moves to that
+column, so it stays near the visible part of the line; a pending wrap stays pending there. A line
+already of this size, and a line switched back to single width, leave the cursor alone.
+
+While left and right margin mode (`CSI ? 69 h`) is set the control is ignored: the line keeps its
+size and the cursor does not move.
 '''
 internal_notes = '''
-`standard.rs:211` dispatches to `TerminalOutput::DoubleWidthLine`;
-`terminal_handler/mod.rs:2113` sets `LineWidth::DoubleWidth`; the renderer
+The ESC parser (`standard.rs`) dispatches to `TerminalOutput::DoubleWidthLine`; the handler's
+`set_line_size` sets `LineWidth::DoubleWidth`; the renderer
 applies 2x x-scale (Task 49). The discard-on-overflow behaviour is Task
 148.5 (before, it wrapped without progress); `insert_text` checks
 `LineWidth` to halve the wrap column (Task 117, v0.11.1).
+
+Deliberate difference from xterm: `dotext` reads the line's width once per outer pass, so the
+first segment written after a wrap onto a row of a different width uses the row it left. The
+buffer uses the landing row's own limits for that segment, so text that wraps from a single-width
+row onto a double-width one (or back) is cut at the width of the row it is written on.
+
+xterm `dotext` (`charproc.c`): `real_rmargin = rmargin / 2`, `last_col = max_col / 2`,
+`right = cur_col > real_rmargin ? last_col : real_rmargin`; the scroll test (`xtermIndex`) uses
+the unhalved margins. The left margin is not halved.
+
+xterm `repaint_line` (`doublechr.c`): when the size changes and left and right margins are off,
+`curcol` is clamped to `MaxCols / 2` for a double size (one past the halved last column on an even
+width) and `do_wrap` is untouched. With left and right margins on xterm ignores the control
+altogether, as freminal does: the handler skips the control while DECLRMM is set, and
+`Buffer::set_cursor_line_width` keeps its margins-set branch for direct callers.
 '''
 
 [[reference]]

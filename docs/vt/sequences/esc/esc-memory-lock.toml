@@ -6,7 +6,7 @@ summary = "Recognised for HP compatibility and ignored; freminal never locks the
 description = "xterm sets the top margin at the cursor row; kitty, Ghostty and WezTerm ignore it too."
 internal_notes = '''
 `standard.rs:291` dispatches to `TerminalOutput::MemoryLock`;
-`terminal_handler/mod.rs:2140` debug-logs "HP ESC l (memory lock)
+the `MemoryLock` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) debug-logs "HP ESC l (memory lock)
 intentionally ignored" (Task 147.23). Status corrected from COVERAGE's
 `missing` to `stub` (R183.6): recognised, not unrecognised.
 '''

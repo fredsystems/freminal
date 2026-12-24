@@ -28,7 +28,7 @@ use freminal_common::buffer_states::{
 };
 
 use crate::{
-    buffer::Buffer,
+    buffer::{Buffer, WrapState},
     row::{LineWidth, RowJoin},
 };
 
@@ -71,6 +71,15 @@ fn back_both(buf: &mut Buffer) {
 /// Backspace with `?45` only.
 fn back_45(buf: &mut Buffer) {
     buf.handle_backspace(ReverseWrapAround::WrapAround, XtRevWrap2::Disabled);
+}
+
+/// The cursor holds a pending wrap on column `column`.
+fn assert_pending_at(buf: &Buffer, column: usize) {
+    assert_eq!(
+        (buf.cursor().pos.x, buf.wrap_state()),
+        (column, WrapState::Pending),
+        "setup: pending wrap"
+    );
 }
 
 fn go_to(buf: &mut Buffer, x: usize, screen_y: usize) {
@@ -353,7 +362,7 @@ fn from_pending_wrap_it_only_clears_the_pending_wrap() {
     let mut buf = buffer_with_scrollback(30);
     go_to(&mut buf, 0, 2);
     buf.insert_text(&text("abcdefghij"));
-    assert_eq!(buf.cursor().pos.x, WIDTH, "setup: pending wrap");
+    assert_pending_at(&buf, WIDTH - 1);
 
     back_ext(&mut buf);
 
@@ -366,7 +375,7 @@ fn from_pending_wrap_at_the_right_margin_it_stays_on_the_margin() {
     with_margins(&mut buf);
     go_to(&mut buf, 2, 2);
     buf.insert_text(&text("abcdef"));
-    assert_eq!(buf.cursor().pos.x, 8, "setup: pending wrap past the margin");
+    assert_pending_at(&buf, 7);
 
     back_ext(&mut buf);
 
@@ -836,11 +845,7 @@ fn a_pending_wrap_on_a_double_width_row_is_still_a_pending_wrap() {
     let mut buf = double_width_row_above();
     go_to(&mut buf, 0, 2);
     buf.insert_text(&text("abcde"));
-    assert_eq!(
-        screen_pos(&buf),
-        (WIDTH / 2, 2),
-        "setup: pending at the halved edge"
-    );
+    assert_pending_at(&buf, WIDTH / 2 - 1);
 
     back_ext(&mut buf);
 
@@ -875,7 +880,7 @@ fn pending_wrap_screen() -> Buffer {
     let mut buf = buffer_with_scrollback(30);
     go_to(&mut buf, 0, 2);
     buf.insert_text(&text("abcdefghij"));
-    assert_eq!(buf.cursor().pos.x, WIDTH, "setup: pending wrap");
+    assert_pending_at(&buf, WIDTH - 1);
     buf
 }
 
@@ -1194,7 +1199,11 @@ fn right_of_the_right_margin_without_modes_a_small_count_moves_by_the_count() {
     let mut buf = buffer_with_scrollback(30);
     with_margins(&mut buf); // columns 2..=7
     go_to(&mut buf, 9, 3);
-    assert_ne!(buf.cursor().pos.x, WIDTH, "setup: not a pending wrap");
+    assert_eq!(
+        buf.wrap_state(),
+        WrapState::Settled,
+        "setup: not a pending wrap"
+    );
 
     back_n(
         &mut buf,
@@ -1233,11 +1242,7 @@ fn pending_wrap_right_of_the_margins() -> Buffer {
     buf.set_declrmm(Declrmm::Disabled);
     go_to(&mut buf, WIDTH - 2, 3);
     buf.insert_text(&text("ab"));
-    assert_eq!(
-        buf.cursor().pos.x,
-        WIDTH,
-        "setup: pending wrap at the screen edge"
-    );
+    assert_pending_at(&buf, WIDTH - 1);
     buf.set_declrmm(Declrmm::Enabled);
     buf.restore_left_right_margins(2, 7);
     assert_eq!(buf.left_right_margins(), (2, 7), "setup");
@@ -1254,11 +1259,7 @@ fn writing_right_of_the_right_margin_runs_to_the_screen_edge_then_wraps_to_the_l
     go_to(&mut buf, WIDTH - 1, 3);
 
     buf.insert_text(&text("a"));
-    assert_eq!(
-        buf.cursor().pos.x,
-        WIDTH,
-        "the write reached the screen edge"
-    );
+    assert_pending_at(&buf, WIDTH - 1);
 
     buf.insert_text(&text("b"));
     assert_eq!(

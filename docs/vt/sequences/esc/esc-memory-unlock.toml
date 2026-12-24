@@ -6,7 +6,7 @@ summary = "Recognised for HP compatibility and ignored; freminal never unlocks a
 description = "xterm clears the top margin; kitty, Ghostty and WezTerm ignore it too."
 internal_notes = '''
 `standard.rs:292` dispatches to `TerminalOutput::MemoryUnlock`;
-`terminal_handler/mod.rs:2143` debug-logs "HP ESC m (memory unlock)
+the `MemoryUnlock` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) debug-logs "HP ESC m (memory unlock)
 intentionally ignored" (Task 147.23). Status corrected from COVERAGE's
 `missing` to `stub` (R183.6): recognised, not unrecognised.
 '''

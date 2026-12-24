@@ -19,6 +19,7 @@ use std::time::Instant;
 
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
+    attribute_change_extent::AttributeChangeExtent,
     charset::CharsetState,
     format_tag::FormatTag,
     ftcs::{FtcsState, MarkerKey, ShellIntegrationPresence},
@@ -36,8 +37,9 @@ use freminal_common::buffer_states::{
 
 use super::{
     KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
-    MultipartImageState, PointerShapeStack, ScreenScoped, TerminalHandler, Vt52SavedModes,
-    cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    MultipartImageState, PointerShapeStack, ProgramStatusRecords, ScreenScoped, TerminalHandler,
+    Vt52SavedModes, color_stack::ColorStack, color_state::ColorState, cursor_ops::SavedDecscState,
+    notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -173,11 +175,17 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_wrap(Decawm::AutoWrap);
 
     let live_pos = buffer.cursor_screen_pos();
+    // xterm's soft reset (`ReallyReset`) leaves the live cursor and its wrap
+    // flag alone, so a pending wrap survives it.
+    let live_wrap = buffer.wrap_state();
 
     // DECOM -> Absolute (off).  `Buffer::set_decom` homes the cursor; that
     // homed position is captured into the *saved* cursor (DECSC state) via
     // `save_cursor()` -- Table 5-9 wants DECSC at home position after DECSTR,
-    // and the saved cursor's attributes are already default.
+    // and the saved cursor's attributes are already default. The homing
+    // settled the wrap, so the saved slot is the home position with no pending
+    // wrap. xterm copies the live flag into that slot instead; kitty, like
+    // this, leaves the slot settled, so a restore then print does not wrap.
     buffer.set_decom(Decom::NormalCursor);
     buffer.save_cursor();
     *saved_decsc.get_mut(buffer.kind()) = Some(SavedDecscState {
@@ -194,6 +202,7 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_declrmm(Declrmm::Disabled);
 
     buffer.set_cursor_pos(Some(live_pos.x), Some(live_pos.y));
+    buffer.set_wrap_state(live_wrap);
 
     // SGR -> normal rendition, for subsequently-written characters.
     buffer.set_format(FormatTag::default());
@@ -206,11 +215,67 @@ fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) 
     }
 }
 
+/// Reset the colour overrides.
+///
+/// Both kinds clear the palette overrides. RIS also clears the foreground,
+/// background, cursor and selection overrides, the transparent background
+/// colours (back to the configured ones; DECSTR keeps them), and the saved
+/// colour stack: a
+/// stack that survived would restore the colours from before the reset (xterm
+/// keeps its stack across RIS; kitty clears it). DECSTR keeps the stack, as
+/// xterm's soft reset does. The theme inside `color_state` is configuration:
+/// it survives both.
+fn reset_colors(color_state: &mut ColorState, color_stack: &mut ColorStack, kind: ResetKind) {
+    color_state.reset_palette_all();
+    match kind {
+        ResetKind::Hard => {
+            color_state.reset_dynamic_all();
+            color_state.reset_transparent_all();
+            color_stack.clear();
+        }
+        ResetKind::Soft => {}
+    }
+}
+
+/// RIS resets the buffers, forgets the cursors saved on either screen, and
+/// returns DECSACE to the stream (xterm clears it only in `ReallyReset`'s RIS
+/// branch).
+fn reset_screen_state(
+    buffer: &mut Buffer,
+    saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>,
+    attribute_change_extent: &mut AttributeChangeExtent,
+) {
+    buffer.full_reset();
+    clear_saved_cursors(saved_decsc);
+    *attribute_change_extent = AttributeChangeExtent::Stream;
+}
+
 /// Turn paste events off, and forget the one-time passwords an outstanding
 /// paste event issued: they go with the mode that sent them.
 fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboardReads) {
     *paste_events = PasteEvents::Disabled;
     reads.paste_tokens.clear();
+}
+
+/// RIS-only session state: the in-flight transfers (see
+/// [`reset_in_flight_transfers`]) and every program-status record.
+///
+/// Program Status Protocol, "Records and ids": RIS removes every record. The
+/// records' placements are emptied by `buffer.full_reset()`. DECSTR keeps both.
+fn reset_session_records(
+    multipart_state: &mut Option<MultipartImageState>,
+    kitty_transfer: &mut KittyTransfer,
+    pending_osc99: &mut PendingOsc99,
+    kitty_clipboard_write: &mut KittyClipboardWrite,
+    program_status: &mut ProgramStatusRecords,
+) {
+    reset_in_flight_transfers(
+        multipart_state,
+        kitty_transfer,
+        pending_osc99,
+        kitty_clipboard_write,
+    );
+    program_status.clear_all();
 }
 
 impl TerminalHandler {
@@ -248,6 +313,7 @@ impl TerminalHandler {
             ftcs_state,
             last_exit_code,
             color_state,
+            color_stack,
             allow_column_mode_switch,
             allow_alt_screen: _, // xterm does not reset it: survives both
             pre_deccolm_width,
@@ -266,6 +332,7 @@ impl TerminalHandler {
             cell_size_knowledge: _,    // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
             batch_attention: _,        // says a payload or a hold is waiting: survives both
+            reclaim_work: _, // counts input against the cluster table, which a reset keeps: survives both
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,
@@ -277,6 +344,7 @@ impl TerminalHandler {
             xt_rev_wrap2,
             vt52_mode,
             insert_mode,
+            attribute_change_extent,
             sixel_shared_palette: shared_palette,
             s8c1t_mode,
             kitty_keyboard_stack,
@@ -296,8 +364,7 @@ impl TerminalHandler {
         *cursor_visual_style = configured_cursor_visual_style.clone();
         *charset = CharsetState::default();
         *current_format = FormatTag::default();
-        // The theme inside `color_state` is configuration: it survives both.
-        color_state.reset_palette_all();
+        reset_colors(color_state, color_stack, kind);
         clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
         reset_progress(progress, progress_updated_at);
         *modify_other_keys_level = 0;
@@ -312,23 +379,19 @@ impl TerminalHandler {
         // ── Reset per kind ───────────────────────────────────────────────
         match kind {
             ResetKind::Hard => {
-                buffer.full_reset();
-                clear_saved_cursors(saved_decsc);
+                reset_screen_state(buffer, saved_decsc, attribute_change_extent);
                 *last_graphic_char = None;
                 reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
-                // Foreground, background, cursor and selection overrides.
-                color_state.reset_dynamic_all();
-                reset_in_flight_transfers(multipart, transfer, osc99, clip_write);
-                // Program Status Protocol, "Records and ids": RIS removes every record.
-                program_status.clear_all(); // placements are emptied by `buffer.full_reset()`
+                reset_session_records(multipart, transfer, osc99, clip_write, program_status);
                 reset_report_toggles(application_escape_key, in_band_resize_enabled);
                 reset_sixel(sixel_mode, color_registers, shared_palette);
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
             }
             // Soft keeps (today's behaviour, no table row): the REP
             // character, FTCS state, the running command and the shell-integration
-            // latch (the command is still running), the colour overrides, ?40, the
+            // latch (the command is still running), the colour overrides, the
+            // saved colour stack (xterm's soft reset leaves it alone), ?40, the
             // sixel and S8C1T/DECANM state (and with it the pre-VT52
             // charset and modes, which leaving VT52 mode restores; DECSTR
             // is a CSI sequence, which VT52 mode never dispatches, so no
@@ -338,6 +401,9 @@ impl TerminalHandler {
             // Status Protocol's "Records and ids" section says RIS removes them
             // and DECSTR does not, because the records describe programs
             // the terminal is hosting, not modes DECSTR resets.
+            // It keeps the DECSACE selection too: VT510 Table 5-9 does not
+            // list it, and xterm clears it only for RIS (kitty also clears it
+            // on DECSTR).
             ResetKind::Soft => soft_reset_buffer(buffer, saved_decsc),
         }
     }
@@ -369,6 +435,37 @@ mod tests {
         assert!(
             handler.sixel_shared_palette.is_none(),
             "RIS must discard the persistent sixel palette (xterm ReallyReset)"
+        );
+    }
+
+    #[test]
+    fn ris_returns_the_attribute_change_extent_to_the_stream() {
+        use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.attribute_change_extent = AttributeChangeExtent::Rectangle;
+
+        handler.reset(ResetKind::Hard);
+
+        assert_eq!(
+            handler.attribute_change_extent,
+            AttributeChangeExtent::Stream
+        );
+    }
+
+    #[test]
+    fn decstr_keeps_the_attribute_change_extent() {
+        use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.attribute_change_extent = AttributeChangeExtent::Rectangle;
+
+        handler.reset(ResetKind::Soft);
+
+        assert_eq!(
+            handler.attribute_change_extent,
+            AttributeChangeExtent::Rectangle,
+            "VT510 Table 5-9 has no DECSACE row; xterm clears it only for RIS"
         );
     }
 

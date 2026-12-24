@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use egui;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::colors::BackgroundTransparency;
 use freminal_common::config::{ThemeConfig, ThemeMode};
 use freminal_common::send_or_log;
 use freminal_common::themes::ThemePalette;
@@ -711,6 +712,12 @@ pub(super) struct PerWindowState {
     /// detect focus in/out. `false` before the first frame.
     pub(super) prev_window_focused: bool,
 
+    /// The focus the attention commands last saw, whichever pass saw it. It
+    /// is separate from [`Self::prev_window_focused`], which only the frame
+    /// updates, so a focus change seen by a frameless pass is not lost to
+    /// the next frame.
+    pub(super) attention_focus: super::frame_drain::AttentionFocusTracker,
+
     /// Frames rendered since this window was created, saturating at
     /// [`super::chrome_damage::WARMUP_FRAMES`]. While
     /// below that count, `ChromeSignals::warming_up` is `true`,
@@ -799,6 +806,14 @@ impl PerWindowState {
         self.send_to_every_pane(|| InputEvent::ColorSchemeUpdate(scheme));
     }
 
+    /// Push the background transparency settings to every pane in every tab,
+    /// so an `OSC 21` query of a transparent colour is answered from them.
+    pub(super) fn send_background_transparency(&self, transparency: BackgroundTransparency) {
+        self.send_to_every_pane(|| {
+            InputEvent::BackgroundTransparencyChange(Box::new(transparency))
+        });
+    }
+
     /// Push `palette` to every pane in every tab.
     pub(super) fn send_palette(&self, palette: &'static ThemePalette) {
         self.send_to_every_pane(|| InputEvent::ThemeChange(palette));
@@ -843,17 +858,22 @@ impl PerWindowState {
     /// which is equivalent to resampling and comparing), a fresh sample would
     /// equal it, so nothing is sampled. Otherwise the spare snapshot's tab bar
     /// is sampled in place, as every frame once did.
+    ///
+    /// The tabs' program-status badges are read from the records `look` proves
+    /// were loaded this frame.
     pub(super) fn begin_chrome_snapshot(
         &mut self,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: super::chrome_damage::PasswordIndicator,
+        look: &super::program_status_watch::ProgramStatusLook,
     ) -> ChromeSnapshotStart {
         if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
             &self.tabs,
             title_policy,
             title_separator,
             indicator,
+            look,
         ) {
             return ChromeSnapshotStart::TabBarUnchanged;
         }
@@ -862,6 +882,7 @@ impl PerWindowState {
             title_policy,
             title_separator,
             indicator,
+            look,
         );
         ChromeSnapshotStart::TabBarSampledIntoSpare
     }

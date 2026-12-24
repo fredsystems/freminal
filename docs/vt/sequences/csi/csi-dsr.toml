@@ -9,6 +9,9 @@ description = """
 `Ps = 6` asks for the cursor position (CPR); under origin mode the row (and,
 with left/right margins enabled, the column) is reported relative to the
 margins rather than the screen. A bare `CSI n` or `CSI ; n` gets no reply.
+
+The report names the cursor's own column, never one past it: the last column of the line after
+text fills it, or an inner column when a back tab left the wrap pending there.
 """
 internal_notes = """
 Only the first two parameters are read, each capped at 65535 (an oversized Ps
@@ -18,6 +21,8 @@ the left margin under DECOM + DECLRMM reports column 1; xterm reports
 freminal-terminal-emulator/src/ansi_components/csi_commands/dsr.rs. Closes the
 "DSR ignores Ps value" row in the Known Bugs table (fixed: Ps=5 device status,
 Ps=6 CPR).
+
+xterm reports `cur_col + 1`; the cursor is never stored past the last column.
 """
 
 [[reference]]

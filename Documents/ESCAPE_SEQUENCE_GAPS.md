@@ -8,9 +8,6 @@ Every sequence freminal does not fully support, most important first, then in th
 
 | Sequence                                      | Name                                                        | Family    | Status  | Importance  | Planned |
 | --------------------------------------------- | ----------------------------------------------------------- | --------- | ------- | ----------- | ------- |
-| `CSI Pt ; Pl ; Pb ; Pr ; Pm $ r`              | DECCARA — Change Attributes in Rectangular Area             | csi       | missing | medium      | v0.13.4 |
-| `CSI Ps * x`                                  | DECSACE — Select Attribute Change Extent                    | csi       | missing | medium      | v0.13.4 |
-| `CSI Ps + T`                                  | Unscroll                                                    | csi       | missing | medium      | v0.13.4 |
 | `ESC W (0x97)`                                | EPA — End of Guarded Area                                   | c1        | missing | low         | —       |
 | `ESC ^ (0x9E)`                                | PM — Privacy Message                                        | c1        | missing | low         | —       |
 | `ESC X (0x98)`                                | SOS — Start of String                                       | c1        | missing | low         | —       |
@@ -27,14 +24,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI = flags ; mode u`                        | Kitty Keyboard: Set Flags                                   | csi       | partial | low         | —       |
 | `CSI Ps SP @`                                 | SL — Scroll Left                                            | csi       | missing | low         | —       |
 | `CSI > Ps ; Pv m`                             | XTMODKEYS — Set Key Modifier Options                        | csi       | partial | low         | —       |
-| `CSI Ps # Q`                                  | XTPOPCOLORS — Pop Colours From Stack                        | csi       | missing | low         | v0.13.4 |
-| `CSI Ps # P`                                  | XTPUSHCOLORS — Push Colours Onto Stack                      | csi       | missing | low         | v0.13.4 |
-| `CSI # R`                                     | XTREPORTCOLORS — Report Colour Stack                        | csi       | missing | low         | v0.13.4 |
-| `CSI 51 m`                                    | Framed                                                      | sgr       | stub    | low         | —       |
-| `CSI 52 m`                                    | Encircled                                                   | sgr       | stub    | low         | —       |
-| `CSI 53 m`                                    | Overlined                                                   | sgr       | stub    | low         | —       |
-| `CSI 54 m`                                    | Neither Framed Nor Encircled                                | sgr       | stub    | low         | —       |
-| `CSI 55 m`                                    | Not Overlined                                               | sgr       | stub    | low         | —       |
 | `OSC 113 ST`                                  | Reset the Pointer Foreground Color                          | osc       | stub    | low         | —       |
 | `OSC 114 ST`                                  | Reset the Pointer Background Color                          | osc       | stub    | low         | —       |
 | `OSC 115 ST`                                  | Reset the Tektronix Foreground Color                        | osc       | stub    | low         | —       |
@@ -48,9 +37,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 15 ; spec ST`                            | Set or Query the Tektronix Foreground Color                 | osc       | stub    | low         | —       |
 | `OSC 16 ; spec ST`                            | Set or Query the Tektronix Background Color                 | osc       | stub    | low         | —       |
 | `OSC 18 ; spec ST`                            | Set or Query the Tektronix Cursor Color                     | osc       | stub    | low         | —       |
-| `OSC 21 ; key = value ; … ST`                 | Kitty Color Control                                         | osc       | missing | low         | v0.13.4 |
-| `OSC 30001 ST`                                | Kitty Push Colors Onto Stack                                | osc       | missing | low         | v0.13.4 |
-| `OSC 30101 ST`                                | Kitty Pop Colors From Stack                                 | osc       | missing | low         | v0.13.4 |
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
 | `OSC 777 ; notify ; title ; body ST`          | rxvt-unicode Extension Command (Desktop Notification)       | osc       | partial | low         | —       |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
@@ -78,15 +64,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI 26 m`                                    | Proportional Spacing                                        | sgr       | stub    | not-planned | —       |
 | `CSI 28 m`                                    | Reveal                                                      | sgr       | stub    | not-planned | —       |
 | `CSI 50 m`                                    | Disable Proportional Spacing                                | sgr       | stub    | not-planned | —       |
-| `CSI 60 m`                                    | Ideogram Underline or Right Side Line                       | sgr       | stub    | not-planned | —       |
-| `CSI 61 m`                                    | Ideogram Double Underline, or Double Line on the Right Side | sgr       | stub    | not-planned | —       |
-| `CSI 62 m`                                    | Ideogram Overline or Left Side Line                         | sgr       | stub    | not-planned | —       |
-| `CSI 63 m`                                    | Ideogram Double Overline, or Double Line on the Left Side   | sgr       | stub    | not-planned | —       |
-| `CSI 64 m`                                    | Ideogram Stress Marking                                     | sgr       | stub    | not-planned | —       |
-| `CSI 65 m`                                    | No Ideogram Attributes                                      | sgr       | stub    | not-planned | —       |
-| `CSI 73 m`                                    | Superscript                                                 | sgr       | stub    | not-planned | —       |
-| `CSI 74 m`                                    | Subscript                                                   | sgr       | stub    | not-planned | —       |
-| `CSI 75 m`                                    | Neither Superscript Nor Subscript                           | sgr       | stub    | not-planned | —       |
 | `CSI 8 m`                                     | Conceal or Hide                                             | sgr       | stub    | not-planned | —       |
 | `OSC 133 ; k ; ... ST`                        | FTCS_KITTY_PROMPT_MARK — Kitty Prompt Mark                  | osc       | stub    | not-planned | —       |
 | `OSC 133 ; Z ST`                              | FTCS_COMMAND_END_ALT — Command End (Z)                      | osc       | stub    | not-planned | —       |

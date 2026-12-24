@@ -1,22 +1,25 @@
 family = "sgr"
 name = "Superscript"
 syntax = "CSI 73 m"
-status = "stub"
-summary = "Renders following text as superscript; freminal recognises this but does not render it."
+status = "done"
+summary = "Draws following text at half size, aligned to the top of the cell."
 codes = "73"
+concepts = ["sgr-decorations"]
+description = '''
+Characters are drawn at half size, left-aligned in their cell. If both SGR 73 and SGR 74 are set, the small characters are centred vertically. Text inside a text-sizing block keeps the block's own scale, and SGR 73/74 have no effect there. Decorations such as underline stay on the full-size cell. SGR 0 clears it. SGR 75 clears it.
+'''
 internal_notes = '''
-SGR.md note: "Implemented only in mintty." Completion "not planned".
-`freminal-common/src/sgr.rs:158` (`73 => Self::Superscript`);
-`terminal_handler/sgr.rs:277` is the catch-all no-op arm. ECMA-48 8.3.117
-enumerates SGR parameters only up to 65 and does not define 73, so no
-ECMA-48 citation applies; mintty's CtrlSeqs wiki page does not mention
-it, but its Tips wiki page does (registered as `mintty-tips`, "Text
-attributes and rendering").
+`Superscript::On`. Superscript and subscript are independent flags (mintty's behaviour; WezTerm keeps one state). Rendering: `emit_scaled_run` in `renderer/vertex/block_glyphs.rs`, which places each glyph as a one-row `n=1:d=2` text-sizing block (the same machinery as OSC 66), so the atlas key carries the half size. Cold path: the ordinary run loop only tests one mask bit. Reported by DECRQSS as 73.
 '''
 
 [[reference]]
 source = "mintty-tips"
-anchor = "text-attributes-and-rendering"
+anchor = "user-content-text-attributes-and-rendering"
 
-[gap]
-importance = "not-planned"
+[[reference]]
+source = "wezterm-escape-sequences"
+anchor = "graphic-rendition-sgr"
+
+[[reference]]
+source = "kitty-text-sizing"
+anchor = "fractional-scaling"

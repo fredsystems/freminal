@@ -4,10 +4,16 @@ name = "Cursor Previous Line"
 syntax = "CSI Ps F"
 status = "done"
 summary = "Moves the cursor up Ps lines, then to column 1."
+description = '''
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first. It moves up like CUU, then goes to the left margin like CR.
+'''
 example = 'printf "\e[2F"'
 internal_notes = '''
 COVERAGE: "Moves up Ps lines, then to column 1". Ps defaults to 1 when
 omitted or 0 (`csi_commands/cpl.rs`).
+
+xterm `CursorUp` then `CarriageReturn` (`cursor.c`), both of which clear the flag.
 '''
 
 [[reference]]

@@ -1,0 +1,10 @@
+kind = "added"
+area = "config"
+summary = "The `[ui] transparent_background_colors` option lists background colors that are drawn at their own opacity."
+details = """
+Each entry is `color@opacity`, for example `["red@0.5", "#00ff00@0.3"]`; without `@opacity` the
+color follows `background_opacity`. At most seven entries are used, a color listed again replaces the earlier entry's opacity in its
+slot, and an entry whose color or opacity is not valid is skipped with a warning. The colors are translucent
+only while `background_opacity` is below `1`. The option is in the Settings window, previews live
+before you apply it, and has a matching home-manager option.
+"""

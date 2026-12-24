@@ -20,18 +20,17 @@ use freminal_buffer::image_store::{
 };
 use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
 use freminal_common::buffer_states::ftcs::MarkerKey;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
-    cluster_table::ClusterTable,
-    cursor::StateColors,
-    fonts::{FontDecorationFlags, FontWeight},
-    format_tag::FormatTag,
-    modes::declrmm::Declrmm,
-    tchar::TChar,
+    cluster_table::ClusterTable, cursor::StateColors, format_tag::FormatTag,
+    modes::declrmm::Declrmm, tchar::TChar, terminal_output::RectangleParams,
+    text_attributes::TextAttributes,
 };
 use freminal_common::colors::TerminalColor;
 
+use std::sync::Once;
 use std::time::Duration;
 
 // ---------------------------------------------------------------
@@ -790,10 +789,8 @@ fn bench_insert_with_color_changes(c: &mut Criterion) {
                                 color,
                                 ..StateColors::default()
                             },
-                            font_weight: FontWeight::Normal,
-                            font_decorations: FontDecorationFlags::empty(),
+                            attributes: TextAttributes::default(),
                             url: None,
-                            blink: freminal_common::buffer_states::fonts::BlinkState::None,
                         };
                         let chars: Vec<TChar> = (0..SEGMENT)
                             .map(|j| TChar::Ascii(b'a' + u8::try_from(j).unwrap()))
@@ -848,6 +845,24 @@ fn bench_cursor_ops(c: &mut Criterion) {
     group.finish();
 }
 
+/// Put the allocator into the state a long-running process converges to.
+///
+/// glibc returns the top of the heap to the OS whenever the free chunk there
+/// exceeds a trim threshold, and it raises that threshold dynamically to
+/// match the largest mmapped block the process has freed (capped at 32 MiB,
+/// with the trim threshold set to twice that). A benchmark that builds and
+/// drops about 25 MB of rows per iteration is therefore either trimmed and
+/// re-faulted every iteration or not, depending on what ran earlier in the
+/// process. Freeing one large block just under the cap, once, makes the
+/// outcome deterministic. On other allocators this is a harmless allocation.
+fn settle_heap_trim_threshold() {
+    static SETTLE: Once = Once::new();
+    SETTLE.call_once(|| {
+        let block = Vec::<u8>::with_capacity(31 << 20);
+        drop(std::hint::black_box(block));
+    });
+}
+
 // ---------------------------------------------------------------
 // Benchmark: LF until scrollback limit — stress handle_lf + limit enforcement
 // ---------------------------------------------------------------
@@ -861,7 +876,13 @@ fn bench_lf_heavy(c: &mut Criterion) {
     // unchanged so historical baselines stay comparable. Eviction at the real
     // default capacity is covered by `bench_lf_eviction_at_capacity` and
     // `bench_lf_eviction_scaling`.
+    //
+    // The allocator is settled first, so the freed rows are not trimmed back
+    // to the OS between iterations: the ID measures the line-feed and growth
+    // cost, not page faults.
     const LF_COUNT: usize = 4_100;
+
+    settle_heap_trim_threshold();
 
     let letters = lowercase_tchars();
 
@@ -1221,6 +1242,8 @@ fn bench_lf_heavy_bce(c: &mut Criterion) {
     // with `bench_lf_heavy`, 4 100 LFs stay below the default 10 000-row
     // scrollback limit, so no eviction occurs (see the note there).
     const LF_COUNT: usize = 4_100;
+
+    settle_heap_trim_threshold();
 
     let bce_tag = FormatTag {
         colors: StateColors::default().with_background_color(TerminalColor::Blue),
@@ -2106,6 +2129,121 @@ fn region_buffer(screen: RegionScreen) -> Buffer {
     buf
 }
 
+/// Lines pushed into the scrollback before an unscroll benchmark: more than
+/// `REGION_OPS`, so every unscroll restores a real line.
+const UNSCROLL_HISTORY: usize = 200;
+
+/// An 80x24 primary-screen buffer holding `UNSCROLL_HISTORY` lines of
+/// scrollback, with the region set to the 1-based `region` rows when given
+/// (the full screen otherwise). Built untimed.
+fn unscroll_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(UNSCROLL_HISTORY + 24) {
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    if let Some((top, bottom)) = region {
+        buf.set_scroll_region(top, bottom);
+    }
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf
+}
+
+/// The scrollback-saving SU and unscroll IDs of `bench_region_scroll`.
+fn bench_saving_and_unscroll(group: &mut BenchmarkGroup<'_, WallTime>) {
+    // SU under a status line: the region starts at the first row, so the
+    // lines scrolled off the top are saved to the scrollback.
+    group.bench_function("su_saving_region", |b| {
+        b.iter_batched(
+            || unscroll_buffer(Some((1, 23))),
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.scroll_region_up_n(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    // Unscroll restores scrollback lines when the region starts at the first
+    // row, and is plain SD when it starts lower.
+    for (id, region) in [
+        ("unscroll_full_screen", None),
+        ("unscroll_top_anchored_region", Some((1, 23))),
+        (
+            "unscroll_lower_top_region",
+            Some((REGION_TOP, REGION_BOTTOM)),
+        ),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || unscroll_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.unscroll_n(1);
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
+/// Prompt marks the marked-scrollback line-feed IDs hold.
+const MARKED_HISTORY: usize = 10_000;
+
+/// An 80x24 primary-screen buffer whose scrollback holds `MARKED_HISTORY`
+/// prompt marks, one per line, with the region set to the 1-based `region`
+/// rows when given (the full screen otherwise) and the cursor on the region's
+/// bottom row. Built untimed.
+fn marked_scrollback_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24).with_scrollback_limit(MARKED_HISTORY * 2);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(MARKED_HISTORY + 24) {
+        buf.mark_prompt_row();
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    let bottom = match region {
+        Some((top, bottom)) => {
+            buf.set_scroll_region(top, bottom);
+            bottom - 1
+        }
+        None => 23,
+    };
+    buf.set_cursor_pos(Some(0), Some(bottom));
+    buf
+}
+
+/// Line feeds at the bottom of the scroll region with 10,000 prompt marks in
+/// the scrollback. A region that starts on the first row takes the splice
+/// path, which renumbers the rows below the region; the cost of that must not
+/// depend on how many marks lie above it.
+fn bench_marked_scrollback_lf(group: &mut BenchmarkGroup<'_, WallTime>) {
+    for (id, region) in [
+        ("lf_region_1_23_10k_marks", Some((1, 23))),
+        ("lf_full_screen_10k_marks", None),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || marked_scrollback_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.handle_lf();
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
 fn bench_region_scroll(c: &mut Criterion) {
     // Scrolls that stay inside a partial region take the whole-row shift of
     // the region's rows (`scroll_slice_up` / `scroll_slice_down`), not the
@@ -2176,6 +2314,9 @@ fn bench_region_scroll(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+
+    bench_saving_and_unscroll(&mut group);
+    bench_marked_scrollback_lf(&mut group);
 
     // IL and DL at the region's top row move every row of the region.
     group.bench_function("il", |b| {
@@ -2389,6 +2530,239 @@ fn bench_wide_line_edits(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: rectangular attribute change (DECCARA) on an 80x24 screen
+// ---------------------------------------------------------------
+
+/// Characters per run of one colour in the mixed-tag screen.
+const ATTRIBUTE_RUN_LEN: usize = 8;
+
+/// An 80x24 buffer full of text. With `mixed_tags` the foreground colour
+/// changes every `ATTRIBUTE_RUN_LEN` characters, so each row holds ten tags and
+/// the change's memo (which reuses the previous result for an equal tag) is
+/// not hit on every cell; otherwise the whole screen carries one tag.
+fn build_attribute_screen(mixed_tags: bool) -> Buffer {
+    let colors = [
+        TerminalColor::Custom(255, 0, 0),
+        TerminalColor::Custom(0, 255, 0),
+        TerminalColor::Custom(0, 0, 255),
+    ];
+    let letters = lowercase_tchars();
+    let mut buf = Buffer::new(80, 24);
+    for i in 0..(80 * 24 / ATTRIBUTE_RUN_LEN) {
+        if mixed_tags {
+            buf.set_format(FormatTag {
+                colors: StateColors::default().with_color(colors[i % colors.len()]),
+                ..FormatTag::default()
+            });
+        }
+        let run: Vec<TChar> = (0..ATTRIBUTE_RUN_LEN)
+            .map(|j| letters[(i * ATTRIBUTE_RUN_LEN + j) % 26])
+            .collect();
+        buf.insert_text(&run);
+    }
+    buf
+}
+
+// IDs: rectangle_full_screen | rectangle_full_screen_mixed_tags |
+// stream_full_screen | one_row. Each applies a background-colour change.
+//
+// The measured work is real on every iteration: `iter_batched` builds a fresh
+// buffer in untimed setup, so the background is never already the target
+// colour, and the buffer is returned so it is dropped outside the timed span.
+fn bench_change_attributes(c: &mut Criterion) {
+    let set_background = |tag: &mut FormatTag| {
+        tag.colors.set_background_color(TerminalColor::Blue);
+    };
+    let full_screen = RectangleParams {
+        top: Some(1),
+        left: Some(1),
+        bottom: Some(24),
+        right: Some(80),
+    };
+    let one_row = RectangleParams {
+        top: Some(12),
+        left: Some(1),
+        bottom: Some(12),
+        right: Some(80),
+    };
+
+    let mut group = c.benchmark_group("bench_change_attributes");
+
+    let cases = [
+        (
+            "rectangle_full_screen",
+            full_screen,
+            AttributeChangeExtent::Rectangle,
+            false,
+            80 * 24,
+        ),
+        (
+            "rectangle_full_screen_mixed_tags",
+            full_screen,
+            AttributeChangeExtent::Rectangle,
+            true,
+            80 * 24,
+        ),
+        (
+            "stream_full_screen",
+            full_screen,
+            AttributeChangeExtent::Stream,
+            false,
+            80 * 24,
+        ),
+        (
+            "one_row",
+            one_row,
+            AttributeChangeExtent::Rectangle,
+            false,
+            80,
+        ),
+    ];
+
+    for (name, area, extent, mixed_tags, cells) in cases {
+        group.throughput(Throughput::Elements(cells));
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || build_attribute_screen(mixed_tags),
+                |mut buf| {
+                    buf.change_attributes(area, extent, &set_background);
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// Benchmarks: the cluster-table sweep.
+//
+// `reclaim_clusters` marks every id the rows and compressed blocks of both
+// screens hold and frees the rest. It reads only: compact rows are walked
+// through their stored characters and compressed blocks through the id list
+// recorded when they were built. Each fixture is a 124x31 buffer holding
+// 10,000 rows of scrollback, built once outside the timed region; every sweep
+// frees nothing (the steady state), so repeated calls on one buffer measure
+// the same work.
+//
+// - `sweep_plain/10000`: plain coloured scrollback, compacted and compressed
+//   through the idle entry points.
+// - `sweep_clusters/10000`: the same shape, but every row holds a cluster of
+//   its own; about half the scrollback is compressed and the rest compacted.
+// - `due_check`: `cluster_reclaim_due` on the cluster-heavy buffer, the
+//   constant-time test the idle tick runs on every pass.
+// ---------------------------------------------------------------
+const RECLAIM_WIDTH: usize = 124;
+const RECLAIM_HEIGHT: usize = 31;
+const RECLAIM_SCROLLBACK: usize = 10_000;
+
+/// What the scrollback rows of a sweep fixture hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReclaimRows {
+    /// Plain text only.
+    Plain,
+    /// Plain text and a distinct long cluster on every row.
+    WithClusters,
+}
+
+/// A buffer holding `RECLAIM_SCROLLBACK` rows of scrollback, whose rows hold
+/// what `rows` says.
+fn build_reclaim_buffer(rows: ReclaimRows) -> Buffer {
+    let mut buf =
+        Buffer::new(RECLAIM_WIDTH, RECLAIM_HEIGHT).with_scrollback_limit(RECLAIM_SCROLLBACK + 100);
+    let red = FormatTag {
+        colors: StateColors::default().with_color(TerminalColor::Red),
+        ..FormatTag::default()
+    };
+    for i in 0..RECLAIM_SCROLLBACK + RECLAIM_HEIGHT {
+        if i % 2 == 0 {
+            buf.set_format(red.clone());
+        } else {
+            buf.set_format(FormatTag::default());
+        }
+        let mut line: Vec<TChar> = format!("scrollback line {i:06} of shell output")
+            .bytes()
+            .map(TChar::Ascii)
+            .collect();
+        if rows == ReclaimRows::WithClusters {
+            let text = format!("{i:06}\u{0301}\u{0302}\u{0303}\u{0304}\u{0305}\u{0306}");
+            line.push(TChar::from_cluster(&text, buf.clusters_mut()));
+        }
+        // A `TChar::NewLine` passed to `insert_text` is only a stored cell; the
+        // row advances through the line-feed and carriage-return controls.
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    buf.set_format(FormatTag::default());
+    // Compact everything, then compress about half of it.
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let compressed = buf.compress_idle_scrollback(if rows == ReclaimRows::WithClusters {
+        RECLAIM_SCROLLBACK / 2
+    } else {
+        usize::MAX
+    });
+
+    let scrollback = buf.heap_bytes().scrollback_lines;
+    assert!(
+        (RECLAIM_SCROLLBACK..=RECLAIM_SCROLLBACK + RECLAIM_HEIGHT).contains(&scrollback),
+        "setup: about {RECLAIM_SCROLLBACK} scrollback rows, got {scrollback}"
+    );
+    match rows {
+        ReclaimRows::Plain => assert!(
+            compressed >= RECLAIM_SCROLLBACK,
+            "setup: a plain buffer is compressed throughout, got {compressed} rows"
+        ),
+        ReclaimRows::WithClusters => {
+            assert_eq!(
+                compressed,
+                RECLAIM_SCROLLBACK / 2,
+                "setup: half the cluster scrollback is compressed"
+            );
+            assert!(
+                scrollback - compressed >= RECLAIM_SCROLLBACK / 2,
+                "setup: the other half stays compact"
+            );
+        }
+    }
+    buf
+}
+
+fn bench_cluster_reclaim(c: &mut Criterion) {
+    let mut group = c.benchmark_group("bench_cluster_reclaim");
+
+    let mut plain = build_reclaim_buffer(ReclaimRows::Plain);
+    let plain_outcome = plain.reclaim_clusters(&[]);
+    assert_eq!(
+        plain_outcome.freed, 0,
+        "setup: a plain buffer frees nothing"
+    );
+    group.bench_function(BenchmarkId::new("sweep_plain", RECLAIM_SCROLLBACK), |b| {
+        b.iter(|| std::hint::black_box(plain.reclaim_clusters(&[])));
+    });
+
+    let mut clusters = build_reclaim_buffer(ReclaimRows::WithClusters);
+    let held = clusters.clusters().len();
+    assert!(held >= RECLAIM_SCROLLBACK, "setup: a cluster on every row");
+    let first = clusters.reclaim_clusters(&[]);
+    assert_eq!(first.freed, 0, "setup: every cluster is held by a row");
+    group.bench_function(
+        BenchmarkId::new("sweep_clusters", RECLAIM_SCROLLBACK),
+        |b| {
+            b.iter(|| std::hint::black_box(clusters.reclaim_clusters(&[])));
+        },
+    );
+
+    group.bench_function("due_check", |b| {
+        b.iter(|| std::hint::black_box(clusters.cluster_reclaim_due()));
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2418,6 +2792,7 @@ criterion_group!(
         bench_erase_display_full,
         bench_lf_heavy_bce,
         bench_erase_display_bce,
+        bench_change_attributes,
         bench_erase_display_to_scrollback,
         bench_command_block_record,
         bench_image_store_insert_at_quota,
@@ -2431,6 +2806,7 @@ criterion_group!(
         bench_lf_eviction_long_run,
         bench_reflow_full_depth,
         bench_reflow_full_depth_100k,
+        bench_cluster_reclaim,
 );
 
 criterion_main!(benches);

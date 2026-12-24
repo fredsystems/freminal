@@ -2404,12 +2404,14 @@ mod follow_up_tests {
         }
     }
 
-    /// The badge each tab's bar shows, in tab order.
+    /// The badge each tab's bar shows, in tab order, as a frame that loads the
+    /// records first and then draws the bar would show it.
     fn badges_of_tabs(
-        tabs: &TabManager,
+        tabs: &mut TabManager,
     ) -> Vec<Option<crate::gui::program_status_badge::ProgramStatusBadge>> {
+        let look = crate::gui::program_status_watch::refresh_program_status(tabs);
         tabs.iter()
-            .map(crate::gui::chrome_damage::TabBarSample::program_status_of)
+            .map(|tab| crate::gui::chrome_damage::TabBarSample::program_status_of(tab, &look))
             .collect()
     }
 
@@ -2440,7 +2442,7 @@ mod follow_up_tests {
             win.tabs.switch_to(before).expect("tab exists");
             report_error_on_every_tab(&win.tabs);
             assert_eq!(
-                badges_of_tabs(&win.tabs),
+                badges_of_tabs(&mut win.tabs),
                 vec![Some(Error); 3],
                 "{site}: setup, the active tab shows its error too"
             );
@@ -2448,7 +2450,7 @@ mod follow_up_tests {
             switch(&mut gui, &mut win);
 
             assert_eq!(win.tabs.active_index(), after, "{site}: the tab shown");
-            let badges = badges_of_tabs(&win.tabs);
+            let badges = badges_of_tabs(&mut win.tabs);
             for (index, badge) in badges.iter().enumerate() {
                 if index == after {
                     assert_eq!(*badge, None, "{site}: the tab switched to is acknowledged");
@@ -2512,7 +2514,7 @@ mod follow_up_tests {
             switch(&mut gui, &mut win);
 
             assert_eq!(win.tabs.active_index(), 0, "{site}: no tab change");
-            let badges = badges_of_tabs(&win.tabs);
+            let badges = badges_of_tabs(&mut win.tabs);
             assert_eq!(
                 badges,
                 vec![Some(Error); usize::try_from(tab_count).expect("small")],
@@ -2540,7 +2542,7 @@ mod follow_up_tests {
         gui.apply_deferred_action(KeyAction::SwitchToTab2, &mut win, window_id());
 
         assert_eq!(win.tabs.active_index(), 1);
-        assert_eq!(badges_of_tabs(&win.tabs), vec![Some(Error), None]);
+        assert_eq!(badges_of_tabs(&mut win.tabs), vec![Some(Error), None]);
         assert!(!bell_on_in_tab(&win.tabs, 1));
         assert!(bell_on_in_tab(&win.tabs, 0));
     }
@@ -2565,7 +2567,7 @@ mod follow_up_tests {
             PaneFocusOutcome::Focused
         );
 
-        assert_eq!(badges_of_tabs(&win.tabs), vec![Some(Error), None]);
+        assert_eq!(badges_of_tabs(&mut win.tabs), vec![Some(Error), None]);
     }
 
     /// Split the active tab's pane and give both panes an unacknowledged
@@ -2765,7 +2767,7 @@ mod follow_up_tests {
         assert_eq!(outcome, DeadPaneOutcome::Continue);
         assert_eq!(win.tabs.tab_count(), 2, "the dead tab is gone");
         assert_eq!(win.tabs.active_tab().id, visible, "A is still in view");
-        assert_eq!(badges_of_tabs(&win.tabs), vec![None, Some(Error)]);
+        assert_eq!(badges_of_tabs(&mut win.tabs), vec![None, Some(Error)]);
         let third = win
             .tabs
             .iter()
@@ -2819,7 +2821,7 @@ mod follow_up_tests {
             .expect("the revealed tab has an active pane");
         assert!(!shown.bell_active, "the revealed pane's bell is cleared");
         assert_eq!(
-            badges_of_tabs(&win.tabs),
+            badges_of_tabs(&mut win.tabs),
             vec![None, Some(Error)],
             "the revealed tab is acknowledged, the other is not"
         );
@@ -2837,7 +2839,7 @@ mod follow_up_tests {
         report_error_on_every_tab(&win.tabs);
         gui.apply_deferred_action(KeyAction::NextTab, &mut win, window_id());
         assert_eq!(win.tabs.active_index(), 1);
-        assert_eq!(badges_of_tabs(&win.tabs)[1], None);
+        assert_eq!(badges_of_tabs(&mut win.tabs)[1], None);
 
         // The program reports an error again: a later `updated`.
         let pane = win
@@ -2847,7 +2849,7 @@ mod follow_up_tests {
             .expect("the active tab has an active pane");
         publish_program_status(pane, vec![status_entry(ReportedState::Error, 5)]);
 
-        assert!(badges_of_tabs(&win.tabs)[1].is_some());
+        assert!(badges_of_tabs(&mut win.tabs)[1].is_some());
     }
 
     /// Queue a paste of `text` (guarded) on the active pane of `win`.

@@ -10,12 +10,20 @@ mode `?1048` share it. With nothing saved on that screen the cursor goes
 home with default rendition, default character set and origin mode off. A
 resize or reflow carries the saved position with the text it was taken on.
 The live OSC 8 hyperlink is kept, not restored.
+
+A pending wrap saved with the cursor is restored with it, even when the margins have since changed
+so that the saved column is no longer the last one of its line: the next printed character then
+wraps first. This is xterm's behaviour; kitty instead leaves the cursor on the last column with no
+pending wrap.
 '''
 internal_notes = '''
 `standard.rs:286` dispatches to `TerminalOutput::RestoreCursor`;
-`terminal_handler/mod.rs:2128` routes it to `handle_restore_cursor`
+the `RestoreCursor` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) routes it to `handle_restore_cursor`
 (`cursor_ops.rs:136`), which calls `Buffer::restore_cursor` and restores the
 character-set state from `saved_decsc`.
+
+xterm `CursorRestoreFlags` (`cursor.c`) restores the flag after `CursorSet`/`ResetWrap`,
+unconditionally. Deliberate difference from kitty, which settles it.
 '''
 
 [[reference]]

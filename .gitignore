@@ -558,6 +558,8 @@ profile_export*.xml
 
 *.frec
 *.frec2
+# Committed recording fixtures for the FREC reader tests.
+!freminal-terminal-emulator/tests/fixtures/frec/*.frec
 
 # Cargo workspaces have exactly one Cargo.lock at the root. A lockfile inside a
 # member crate is invalid and breaks tooling (e.g. Dependabot's resolver). Guard

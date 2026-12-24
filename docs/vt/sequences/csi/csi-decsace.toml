@@ -2,16 +2,28 @@ family = "csi"
 mnemonic = "DECSACE"
 name = "Select Attribute Change Extent"
 syntax = "CSI Ps * x"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence."
-description = "In the specification, this selects stream or rectangle extent for DECCARA and DECRARA."
+status = "done"
+summary = "Chooses whether DECCARA changes a rectangle of cells or a stream of cells from the start position to the end position."
+description = """
+`Ps` of 2 selects the rectangle: DECCARA changes exactly the cells inside it. Any other value, 0, 1,
+a missing value or one too large to read, selects the stream, which is the default: DECCARA changes
+cells from the start position to the end position as if they were text, wrapping at the screen
+edge. The setting is one value for the terminal, kept when switching between the main and alternate
+screens. A full reset (RIS) returns it to the stream; a soft reset (DECSTR) keeps it, as the VT510
+and xterm do, where kitty resets it too.
+
+DECRQSS with `* x` reports the setting: `DCS 1 $ r 0 * x ST` for the stream and
+`DCS 1 $ r 2 * x ST` for the rectangle, in the VT510's encoding. xterm echoes whatever value it was sent
+(for example 1 or 3), where freminal reports 0 for every value other than 2; kitty reports 1 for
+the rectangle.
+"""
 internal_notes = """
-Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Star)`
-arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
-`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
-specific to this sequence, so `stub` does not apply. It used to write an
-unsolicited DECREQTPARM reply, a stray collision with the `x` final byte.
+Parsed in `freminal-terminal-emulator/src/ansi_components/csi_commands/decsace.rs` and routed from
+`csi_dispatch.rs` through the `*` intermediate, final byte `x` (it used to fall through to a stray
+DECREQTPARM reply). The value is `AttributeChangeExtent` (`from_param`: only 2 is the rectangle) in
+the handler field `attribute_change_extent`, classified in `terminal_handler/reset.rs` (RIS only).
+The DECRQSS reply is built in `terminal_handler/dcs.rs` (`handle_decrqss`, `report_param`); a stored
+enum cannot tell 0 from 1, both restore the stream. Not part of XTSAVE: it is not a DEC private mode.
 """
 
 [[reference]]
@@ -22,6 +34,6 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 source = "vt510"
 page = "DECSACE.html"
 
-[gap]
-importance = "medium"
-planned = "v0.13.4"
+[[reference]]
+source = "kitty-deccara"
+anchor = "setting-text-styles-colors-in-arbitrary-regions-of-the-screen"

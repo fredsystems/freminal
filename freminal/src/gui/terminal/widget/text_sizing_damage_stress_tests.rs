@@ -30,6 +30,7 @@
 
 use super::text_sizing_page_damage_tests::{RowSig, rows_of};
 use super::*;
+use crate::gui::colors::cursor_f;
 use crate::gui::frame_damage::{PaneDamageInput, decide_frame_damage};
 use crate::gui::renderer::CURSOR_QUAD_FLOATS;
 use crate::gui::test_support::ShowHarness;
@@ -638,7 +639,7 @@ fn cursor_bookkeeping_problem(harness: &ShowHarness, snap: &TerminalSnapshot) ->
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let range = rs.cursor_vert_range?;
-    let colour = cursor_f(snap.theme, snap.cursor_color_override);
+    let colour = cursor_f(snap.theme, snap.cursor_colors.cursor);
     let colour_value = hash_of(&colour.iter().map(|c| c.to_bits()).collect::<Vec<_>>());
     let outside: Vec<usize> = rs
         .deco_verts

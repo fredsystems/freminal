@@ -187,6 +187,15 @@ const fn window_out_of_sight(window_focus: WindowFocus, window_minimized: Window
         || matches!(window_minimized, WindowMinimized::Minimized)
 }
 
+/// What the user can see of the window a drain runs for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowSight {
+    /// Whether the window has the keyboard focus.
+    pub focus: WindowFocus,
+    /// Whether the window is minimised.
+    pub minimized: WindowMinimized,
+}
+
 /// What to tell the user about one transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramStatusNotice {
@@ -274,16 +283,76 @@ impl ProgramStatusNotice {
     }
 }
 
+/// Proof that every pane's program-status records were loaded this frame, by
+/// [`refresh_program_status`].
+///
+/// It carries nothing: its only purpose is to be asked for. The tab bar's
+/// badges read the records a watch holds ([`ProgramStatusWatch::records`]),
+/// and that read takes a `&ProgramStatusLook`, so a badge cannot be computed
+/// in a pass that did not load the records first. The constructor is private
+/// to this module and the type is neither `Clone`, `Copy` nor `Default`, so
+/// the proof cannot be made up or duplicated; callers hold it only for the
+/// pass that made it and never store it.
+#[derive(Debug)]
+pub struct ProgramStatusLook(());
+
 /// Tracks one pane's program-status records between looks and decides when a
 /// change deserves a notice.
+///
+/// Two lists are held. `loaded` is the pane's records as the frame's
+/// [`refresh_program_status`] found them, which is what the tab bar's badge
+/// reads. `last` is the list [`Self::observe`] last looked at, so a `loaded`
+/// list that is not `last` is one the watch has not looked at yet.
 #[derive(Debug, Default)]
 pub struct ProgramStatusWatch {
+    loaded: Option<Arc<[ProgramStatusEntry]>>,
     last: Option<Arc<[ProgramStatusEntry]>>,
     seen: Vec<(Option<ProgramStatusId>, StateClass)>,
     last_fire: Option<Instant>,
 }
 
 impl ProgramStatusWatch {
+    /// Keep `current` as the loaded records. A list that is the one already
+    /// held is not stored again, so a steady frame changes no reference count.
+    fn load(&mut self, current: &Arc<[ProgramStatusEntry]>) {
+        if self
+            .loaded
+            .as_ref()
+            .is_none_or(|held| !Arc::ptr_eq(held, current))
+        {
+            self.loaded = Some(Arc::clone(current));
+        }
+    }
+
+    /// The records this frame's [`refresh_program_status`] loaded, shared, or
+    /// `None` for a pane that was never refreshed, which has no records.
+    #[must_use]
+    pub const fn shared_records(
+        &self,
+        _look: &ProgramStatusLook,
+    ) -> Option<&Arc<[ProgramStatusEntry]>> {
+        self.loaded.as_ref()
+    }
+
+    /// The records this frame's [`refresh_program_status`] loaded. A pane that
+    /// was never refreshed (a new one) has none, which is a fact about the
+    /// pane, not a fallback: nothing is loaded here.
+    #[must_use]
+    pub fn records(&self, look: &ProgramStatusLook) -> &[ProgramStatusEntry] {
+        self.shared_records(look)
+            .map_or(&[][..], |records| &records[..])
+    }
+
+    /// Whether the loaded records are not yet what the last
+    /// [`Self::observe`] saw, so a look at them would find something new. A
+    /// pane that was never refreshed has nothing to look at.
+    #[must_use]
+    pub fn has_unseen(&self) -> bool {
+        self.loaded
+            .as_ref()
+            .is_some_and(|loaded| !self.has_seen(loaded))
+    }
+
     /// Whether `entries` is the very list the last [`Self::observe`] saw, so a
     /// look at it would find nothing new.
     #[must_use]
@@ -291,6 +360,23 @@ impl ProgramStatusWatch {
         self.last
             .as_ref()
             .is_some_and(|last| Arc::ptr_eq(last, entries))
+    }
+
+    /// [`Self::observe`] on the loaded records, or `None` when there is
+    /// nothing new in them. The `look` is the proof that they are this
+    /// frame's.
+    pub fn observe_loaded(
+        &mut self,
+        _look: &ProgramStatusLook,
+        attention: PaneAttention,
+        live: LiveStates,
+        now: Instant,
+    ) -> Option<ProgramStatusNotice> {
+        if !self.has_unseen() {
+            return None;
+        }
+        let loaded = self.loaded.clone()?;
+        self.observe(&loaded, attention, live, now)
     }
 
     /// The class the record `id` had at the last look.
@@ -411,21 +497,57 @@ pub(super) enum ProgramStatusAttentionRequest {
     NotNeeded,
 }
 
-/// Whether any pane of `tab` has records its watch has not looked at yet.
-/// Visits every pane without allocating, so a tab where nothing changed pays
-/// one snapshot load and one pointer comparison per pane.
+/// Load every pane's program-status records into its watch, once per pass over
+/// a window, and return the proof that it was done.
+///
+/// This is the only place the records are loaded from the panes' snapshots.
+/// The tab bar's badges and [`drain_program_status_attention`] both read what
+/// this loaded, so one frame costs one snapshot load per pane however many
+/// readers there are, and they all see the same records.
+///
+/// A steady frame costs one snapshot load and one pointer comparison per pane,
+/// with no reference-count change and no allocation: a list already held is
+/// not stored again.
+///
+/// The records are as published when this runs. A pane that publishes later in
+/// the same frame is read on the next frame, which its publish wakes, as every
+/// publish does.
+pub fn refresh_program_status(tabs: &mut TabManager) -> ProgramStatusLook {
+    for tab in tabs.iter_mut() {
+        load_tab(tab);
+    }
+    ProgramStatusLook(())
+}
+
+/// [`refresh_program_status`] for one tab that is not in a window, for tests
+/// that build a lone tab.
+#[cfg(test)]
+pub fn refresh_tab_program_status(tab: &mut Tab) -> ProgramStatusLook {
+    load_tab(tab);
+    ProgramStatusLook(())
+}
+
+/// Load every pane of `tab` into its watch.
+fn load_tab(tab: &mut Tab) {
+    // A tree that cannot be walked has no panes, so there is nothing to load.
+    let _ = tab.pane_tree.try_for_each_pane_mut(|pane| {
+        let snap = pane.arc_swap.load();
+        pane.view_state
+            .program_status_watch
+            .load(&snap.program_status);
+        ControlFlow::<()>::Continue(())
+    });
+}
+
+/// Whether any pane of `tab` has loaded records its watch has not looked at
+/// yet. Visits every pane without allocating and without loading anything.
 fn tab_changed(tab: &Tab) -> bool {
     matches!(
         tab.pane_tree.try_for_each_pane(|pane| {
-            let snap = pane.arc_swap.load();
-            if pane
-                .view_state
-                .program_status_watch
-                .has_seen(&snap.program_status)
-            {
-                ControlFlow::Continue(())
-            } else {
+            if pane.view_state.program_status_watch.has_unseen() {
                 ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
             }
         }),
         Ok(ControlFlow::Break(()))
@@ -462,15 +584,22 @@ fn any_pane_changed(tabs: &TabManager) -> bool {
 /// transitions are seen on the next one. The tabs are separate objects, so
 /// holding the borrow across the walk is harmless; routing runs after it.
 /// Only tabs with a changed pane are walked with a collected pane list.
+///
+/// The records are the ones `look` proves were loaded this pass: the drain
+/// loads no snapshot itself.
 pub(super) fn drain_program_status_attention(
     tabs: &mut TabManager,
-    window_focus: WindowFocus,
-    window_minimized: WindowMinimized,
+    look: &ProgramStatusLook,
+    sight: WindowSight,
     config: &NotificationsConfig,
     now: Instant,
     toasts: &RefCell<ToastStack>,
     system_notifications: impl FnOnce() -> PlainSink,
 ) -> ProgramStatusAttentionRequest {
+    let WindowSight {
+        focus: window_focus,
+        minimized: window_minimized,
+    } = sight;
     if !any_pane_changed(tabs) {
         return ProgramStatusAttentionRequest::NotNeeded;
     }
@@ -515,13 +644,11 @@ pub(super) fn drain_program_status_attention(
             } else {
                 PaneAttention::Unwatched
             };
-            let snap = pane.arc_swap.load();
-            let Some(notice) = pane.view_state.program_status_watch.observe(
-                &snap.program_status,
-                attention,
-                live,
-                now,
-            ) else {
+            let Some(notice) = pane
+                .view_state
+                .program_status_watch
+                .observe_loaded(look, attention, live, now)
+            else {
                 continue;
             };
             if notice.wants_attention(config.program_status_attention) {
@@ -1327,11 +1454,19 @@ mod tests {
         let toasts = RefCell::new(ToastStack::default());
         let (sink, recorder) = PlainSink::recording();
         let made = std::cell::Cell::new(0_u32);
-        let request =
-            drain_program_status_attention(tabs, focus, minimized, config, now, &toasts, || {
+        let look = refresh_program_status(tabs);
+        let request = drain_program_status_attention(
+            tabs,
+            &look,
+            WindowSight { focus, minimized },
+            config,
+            now,
+            &toasts,
+            || {
                 made.set(made.get() + 1);
                 sink.clone()
-            });
+            },
+        );
         Outcome {
             request,
             system: recorder.taken(),
@@ -1617,10 +1752,14 @@ mod tests {
         let base = Instant::now();
         let config = enabled();
         let pass = |tabs: &mut TabManager, when: Instant| {
+            let look = refresh_program_status(tabs);
             drain_program_status_attention(
                 tabs,
-                WindowFocus::Unfocused,
-                WindowMinimized::Restored,
+                &look,
+                WindowSight {
+                    focus: WindowFocus::Unfocused,
+                    minimized: WindowMinimized::Restored,
+                },
                 &config,
                 when,
                 &toasts,
@@ -1650,8 +1789,59 @@ mod tests {
         // A pane that has never been looked at counts as changed.
         let _ = unfocused(&mut tabs, &enabled(), Instant::now());
         publish(&mut tabs, 1, ids[1][0], vec![entry(None, blocked(None), 1)]);
+        let _look = refresh_program_status(&mut tabs);
         let tab_changed_flags: Vec<bool> = tabs.iter().map(tab_changed).collect();
         assert_eq!(tab_changed_flags, [false, true]);
+    }
+
+    #[test]
+    fn a_publish_is_not_seen_until_the_next_refresh() {
+        let (mut tabs, ids) = window(&[1]);
+        let _ = unfocused(&mut tabs, &enabled(), Instant::now());
+        assert!(!any_pane_changed(&tabs));
+
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+        assert!(
+            !any_pane_changed(&tabs),
+            "the watch reads what was loaded, not the snapshot"
+        );
+
+        let _look = refresh_program_status(&mut tabs);
+        assert!(any_pane_changed(&tabs));
+    }
+
+    #[test]
+    fn a_steady_refresh_keeps_the_stored_records_and_their_reference_count() {
+        let (mut tabs, ids) = window(&[2]);
+        publish(&mut tabs, 0, ids[0][1], vec![entry(None, WORKING, 1)]);
+        let _ = refresh_program_status(&mut tabs);
+
+        let held = |tabs: &TabManager| {
+            tabs.iter()
+                .next()
+                .and_then(|tab| tab.pane_tree.find(ids[0][1]))
+                .and_then(|pane| pane.view_state.program_status_watch.loaded.clone())
+        };
+        let before = held(&tabs).expect("the pane was refreshed");
+        // The clone just taken counts once; measure around it.
+        let count = Arc::strong_count(&before);
+
+        let _ = refresh_program_status(&mut tabs);
+        let _ = refresh_program_status(&mut tabs);
+
+        let after = held(&tabs).expect("the pane was refreshed");
+        assert!(Arc::ptr_eq(&before, &after));
+        assert_eq!(Arc::strong_count(&after), count + 1, "only `after` is new");
+    }
+
+    #[test]
+    fn a_pane_never_refreshed_has_no_records_and_nothing_unseen() {
+        let (mut tabs, _) = window(&[1]);
+        let look = refresh_program_status(&mut tabs);
+        let fresh = ProgramStatusWatch::default();
+        assert_eq!(fresh.records(&look), []);
+        assert!(fresh.shared_records(&look).is_none());
+        assert!(!fresh.has_unseen());
     }
 
     #[test]
