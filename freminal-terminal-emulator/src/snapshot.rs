@@ -57,6 +57,7 @@ use freminal_common::{
         progress::ProgressReport,
         row_number::RowNumber,
         tchar::TChar,
+        word_characters::WordCharacters,
     },
     colors::{
         ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors,
@@ -259,6 +260,13 @@ pub struct TerminalSnapshot {
     /// `visible_chars` (including ones carried over from an earlier snapshot
     /// on the clean path) and never changes under the GUI.
     pub clusters: ClusterTableView,
+
+    /// The rule the buffer's double-click word walk uses, carried so the GUI's
+    /// walk inside its window applies the same one.
+    ///
+    /// The buffer's own `Arc`, so a rule replaced on the PTY thread reaches the
+    /// next snapshot and nothing is copied.
+    pub word_characters: Arc<WordCharacters>,
 
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
@@ -871,6 +879,7 @@ impl TerminalSnapshot {
             visible_widths: Arc::new(Vec::new()),
             visible_tags: Arc::new(Vec::new()),
             clusters: ClusterTableView::default(),
+            word_characters: Arc::new(WordCharacters::default()),
             scroll_offset: 0,
             max_scroll_offset: 0,
             window_extra_rows: 0,

@@ -122,6 +122,7 @@ impl FreminalGui {
                     &self.config,
                 ),
                 color_scheme: win.color_scheme(self.config.theme.mode),
+                word_characters: Arc::new(self.config.selection.word_rule()),
             },
             &win.repaint_handle,
             initial_size,
@@ -247,6 +248,7 @@ impl FreminalGui {
                     &self.config,
                 ),
                 color_scheme: win.color_scheme(self.config.theme.mode),
+                word_characters: Arc::new(self.config.selection.word_rule()),
             },
             &win.repaint_handle,
             initial_size,
@@ -366,6 +368,7 @@ impl FreminalGui {
                 &self.config,
             ),
             color_scheme: theme.color_scheme,
+            word_characters: Arc::new(self.config.selection.word_rule()),
         }
     }
 

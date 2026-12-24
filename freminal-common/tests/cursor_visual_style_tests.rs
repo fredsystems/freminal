@@ -6,7 +6,7 @@
 use freminal_common::cursor::CursorVisualStyle; // adjust module path if needed
 use proptest::{prop_assert_eq, prop_assert_ne, proptest};
 
-/// ---------- Deterministic Unit Tests ----------
+// ---------- Deterministic Unit Tests ----------
 
 #[test]
 fn default_is_block_cursor_steady() {
@@ -66,7 +66,7 @@ fn from_usize_default_fallback() {
 }
 
 proptest! {
-    /// Values outside 2..=6 map to BlockCursorBlink
+    /// Values outside 2..=6 map to `BlockCursorBlink`
     #[test]
     fn from_usize_outside_range_defaults_to_block(value in proptest::num::usize::ANY) {
         let style = CursorVisualStyle::from(value);

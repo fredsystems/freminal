@@ -768,9 +768,27 @@ limit = 10000
 # macos_option_as_alt = "none"
 
 ## ##############################################################################
-# SELECTION (X11 / Wayland PRIMARY)
+# SELECTION (double-click words, X11 / Wayland PRIMARY)
 ## ##############################################################################
 [selection]
+# WORD CHARACTERS
+# A double-click selects the word around the clicked character. Every Unicode
+# letter and number is part of a word; the characters below are too. A ":"
+# directly followed by "//" also stays in the word, so a URL selects whole.
+# In a TOML string a backslash or a double quote must be escaped ("\\", "\"").
+# At most 256 distinct characters are used.
+#
+# Characters, besides letters and numbers, that are part of a word.
+# Default: "@-./_~?&=%+#".
+# word_characters = "@-./_~?&=%+#"
+
+# Characters that are part of a word to the right of the clicked character and
+# on the lines below it. When not empty this replaces word_characters there
+# (it does not add to it). Empty means word_characters applies both ways.
+# Default: "".
+# word_characters_forward = ""
+
+# PRIMARY SELECTION
 # The PRIMARY selection is the X11 / Wayland "select to copy, middle-click to
 # paste" clipboard. It exists on X11 and Wayland only: on macOS and Windows both
 # settings below are accepted and have no effect.

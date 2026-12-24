@@ -313,7 +313,7 @@ fn char_of_cluster(byte_to_char: &[(usize, usize)], cluster: u32, fallback: usiz
     let cluster_byte = usize::value_from(cluster).unwrap_or(0);
     byte_to_char
         .binary_search_by_key(&cluster_byte, |&(b, _)| b)
-        .map_or_else(|_| fallback, |pos| byte_to_char[pos].1)
+        .map_or(fallback, |pos| byte_to_char[pos].1)
 }
 
 /// Maps the cluster values `harfrust` reports for one run back to the run's

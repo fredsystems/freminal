@@ -158,6 +158,7 @@ Why each lane is ordered as it is:
 | 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
+| 244 | Double-Click Word Characters              | v0.13.4   | M     | In progress | 221; R244.1–R244.5 ruled           |
 
 ---
 
@@ -12412,7 +12413,9 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   configuration key. Approach: decide between xterm's character classes and kitty's
   `select_by_word_characters` list (a maintainer decision on behaviour and configuration).
   Verification: handler tests per class. Scheduling: `FUTURE_PLANS.md` B.56 (number from the
-  orchestrator, 2026-12-22), which records both references and the open decision.
+  orchestrator, 2026-12-22), which records both references and the open decision. Status:
+  B.56 was promoted to Task 244 on 2026-12-23; R244.1–R244.5 settled the decision (kitty's
+  model), and Task 244 fixes it.
 - **221.C2 — `build_snapshot` allocated the window's joins twice on every snapshot.** Surface:
   the orchestrator's callgrind comparison against `main` (`846b31a1`) after merging it,
   2026-12-23, Ir inside `Bencher::iter`: `build_snapshot_80x24_clean` 1,958 → 2,793 (+42.65 %),
@@ -12781,6 +12784,226 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 244 — Double-Click Word Characters (v0.13.4; activated 2026-12-23)
+
+**Goal.** A double-click selects what kitty selects: a run of Unicode letters and numbers plus
+the characters of a configurable set, so a path or a URL selects whole. Promoted from
+`FUTURE_PLANS.md` B.56 (cleanup entry 221.C1) by the maintainer on 2026-12-23.
+
+**Before.** `TChar::is_selection_word_char` (`freminal-common/src/buffer_states/tchar.rs`)
+counted ASCII letters, digits and `_`, and every non-ASCII grapheme, as word characters, with
+no configuration. Since Task 221 both walks call it: the GUI's walk inside the snapshot window
+(`freminal/src/gui/selection_unit.rs`) and the buffer's whole-word walk
+(`freminal-buffer/src/buffer/selection_unit.rs`, `Buffer::resolve_word_around`), so they must
+keep agreeing.
+
+### Rulings (Task 244)
+
+- **R244.1 (maintainer, 2026-12-23): follow kitty's model.** A double-click word is a run of
+  alphanumerics plus the characters of a configurable set, default kitty's
+  `select_by_word_characters` default `@-./_~?&=%+#` (confirmed in kitty's
+  `kitty/options/definition.py`). New key `[selection] word_characters` with a Settings entry.
+  Clean room: kitty's docs and options first, its code only as a tie-breaker.
+- **R244.2 (maintainer, 2026-12-23): follow kitty exactly for non-ASCII.** Evidence: kitty's
+  option text says "any character that is marked as an alphanumeric character in the Unicode
+  database will be matched", and its generator (`gen/wcwidth.py`) defines that as General
+  Category L or N, tested on the cell's first code point (`screen.c`,
+  `is_char_ok_for_word_extension`). freminal counted every non-ASCII grapheme, so box drawing,
+  emoji, dashes and CJK punctuation joined words. Ruling: a word character is in the configured
+  set or is a Unicode L/N code point, tested on the cell's first code point; a generated
+  letter-or-number table through `cargo xtask unicode-tables` from the vendored UCD, at the
+  version the existing tables use; a cluster cell looks its first code point up through the
+  `ClusterTable`.
+- **R244.3 (maintainer, 2026-12-23): include `:` before `//`.** Evidence: kitty's code (not its
+  docs) also counts `:` as a word character when the next two cells of the same line are `/`,
+  so `https://host/path` selects whole (`is_char_ok_for_word_extension`, "pass : from :// so
+  that common URLs are matched"). B.56 said `https://` breaks the word; that was wrong.
+- **R244.4 (maintainer, 2026-12-23): add `[selection] word_characters_forward`.** Kitty's
+  `select_by_word_characters_forward`: "Characters considered part of a word when extending the
+  selection forward on double clicking … If empty (default) `select_by_word_characters` will be
+  used for both directions." Its code is the tie-breaker for which cells are "forward": the
+  cells right of the clicked cell and the rows a word continues down into use the forward set;
+  the clicked cell itself, the cells left of it and the rows above use the main set; a
+  non-empty forward set replaces the main set (it is not added to it). Letters and numbers
+  count in both directions. A full config option with a Settings entry.
+- **R244.5 (maintainer, 2026-12-23): keep freminal's behaviour on a non-word cell.** A
+  double-click on a non-word cell selects that one cell (R221.7). Kitty selects nothing there.
+
+### Design (Task 244)
+
+- **One rule, one type.** A new module `freminal-common/src/buffer_states/word_characters.rs`
+  holds `WordCharacterSet` (one set: the configured text, an ASCII bitmap and the sorted
+  non-ASCII characters; serialised as a TOML string; capped at
+  `WordCharacterSet::MAX_CHARACTERS` distinct characters, duplicates and control characters
+  dropped) and `WordCharacters` (the main and forward sets, with precomputed per-direction ASCII
+  bitmaps that include the letters and digits). Both config keys have type `WordCharacterSet`.
+  The predicate is one method family on `WordCharacters`, used by both walks: the per-cell
+  decision, the `://` rule with its two cells of lookahead, and a streaming adapter for the
+  buffer's per-row walks that holds back at most two cells after a candidate `:`.
+- **Transport (approved by the orchestrator, 2026-12-23).** The buffer keeps the rule as an
+  `Arc<WordCharacters>`. A pane gets it at start through `PtyTabInitialState` (the same seed
+  path `AutoDetectUrls` uses), and on Settings Apply or config reload through a new
+  `InputEvent::WordCharactersChange(Arc<WordCharacters>)`. Refinement by the task lead: the
+  snapshot carries the buffer's `Arc` (`TerminalSnapshot::word_characters`), and the GUI walk
+  reads it from there instead of from its own config, so both walks use the same set even while
+  an Apply is in flight. The event is classified `Repaint` (it changes a field the snapshot
+  publishes) and `Keep` (not typing), and touches no scrollback. No crate-direction change:
+  the type lives in `freminal-common`.
+- **Not a visual preview.** The keys change no pixel, so they are not part of `VisualPreview`;
+  they apply on Apply like `auto_detect_urls`.
+
+### Subtasks (Task 244)
+
+- **244.1 — Letter-or-number table.** The generator in `xtask/src/unicode_tables.rs` emits a
+  sixth table, `LETTER_OR_NUMBER` (General Category L or N, every subcategory, from the vendored
+  `DerivedGeneralCategory.txt`, Unicode 17.0.0; no new data file), and
+  `unicode_cells::is_letter_or_number(char)` reads it. Tests: generator unit tests, real-data
+  size counts, spot checks, the drift test.
+- **244.2 — The word-character rule.** `word_characters.rs` as designed and
+  `TChar::first_char_with`; no config key yet. Tests: the rule per default character, custom
+  and empty sets, the forward set, `://`, non-ASCII letters, numbers and symbols, clusters, the
+  streaming adapter against the indexed decision, the cap and serde.
+- **244.3 — Both walks use the rule.** The buffer field and setter, the snapshot field, the
+  input event and its handling and classifications, the pane seed (the default rule until
+  244.4), both walks, and `TChar::is_selection_word_char` removed. Tests: both walks agree for
+  every default character, a custom set, an empty set, a forward set and `://`, including words
+  that continue over a soft wrap; the event reaches the buffer and the snapshot.
+- **244.4 — The config keys and their Settings entries.** `[selection] word_characters` and
+  `word_characters_forward` wired per `freminal-config-options` (`config_example.toml`, the
+  home-manager module, the `config_reference` rows at `V0_13_4`), the pane seed and the
+  Apply/reload broadcast from the config, and two text fields in the UI tab's selection group.
+  Tests: the load path and partial merge, and the Settings Apply and reload round trip. The
+  keys land together with what makes them work, so no commit has a key that does nothing.
+- **244.5 — Changelog, benchmarks, B.56.** The changelog fragment, the callgrind comparison
+  against `main` (below), and B.56 replaced by a pointer here.
+
+### Done notes (Task 244)
+
+- **244.1** done (`12b2abe9`). `LETTER_OR_NUMBER` selects the explicit `DerivedGeneralCategory`
+  lines whose value starts with `L` or `N` (a prefix test, which is kitty's "top-level
+  category" rule and keeps the two-letter subcategory names, one of which the spelling hooks
+  reject, out of the source): 147,596 code points in 778 ranges, pinned.
+- **244.2** done (`946d6dcd`). `WordCharacterSet`, `WordScan`, `WordCharacters` and the
+  streaming `WordFlags` (it holds back only a candidate `:` and one `/`; the third cell decides
+  the colon without being stored), and `TChar::first_char_with`.
+- **244.3** done (`d1ed490b`). Both walks apply the rule with kitty's directions; the snapshot
+  carries the buffer's `Arc`; `InputEvent::WordCharactersChange` is classified `Repaint`, `Keep`
+  and `Untouched`; `TChar::is_selection_word_char` is gone. Two existing tests used `-` as a
+  delimiter, which is now a default word character, and use `,` instead. Benchmark gate
+  (callgrind Ir, one `--test` iteration, against `f9357e1d` built from a `git archive` export
+  with its own target directory):
+
+  | Bench (toggle)                                              | Base        | Head        | Change  |
+  | ----------------------------------------------------------- | ----------- | ----------- | ------- |
+  | `resolve_word_mid` (`resolve_selection_unit`)               | 75,837,072  | 77,230,333  | +1.84 % |
+  | `resolve_line_mid` (`resolve_selection_unit`)               | 78,804      | 78,804      | 0.00 %  |
+  | every `snapshot` bench (`TerminalEmulator::build_snapshot`) | 776,694,721 | 776,545,432 | −0.02 % |
+  | every `flatten` bench (`*flatten*`)                         | 104,652,183 | 104,628,095 | −0.02 % |
+
+  The first version was +51.6 % on `resolve_word_mid`: the streaming adapter's `push` and its
+  callback were not inlined, so each of the 800,000 cells paid calls and copies of the row
+  entry. The fix splits it into an inline `WordFlags::settled` (one bitmap test for an ASCII
+  cell, using the direction's table chosen once per row) and a cold `push_held`, called
+  directly from the walk's per-entry closure. The remaining +1.84 % is the per-direction table
+  in place of a fixed predicate.
+- **244.4** done (`7b7baaed`). Both keys, `SelectionConfig::word_characters()`, the pane seed at
+  all five spawn sites, the Apply/reload broadcast (one shared `Arc`, only when a key changed)
+  and the two Settings boxes. The boxes keep the text as typed and resynchronise from the draft
+  only when the draft differs from the set they last produced, so nothing is normalised per
+  frame. Four `selection_policy.rs` test literals gained `..SelectionConfig::default()` to
+  compile. `nix/nixos-module.nix` mirrors no per-key settings, so it is unchanged. No page
+  under `docs/` describes double-click selection; the keys reach users through the generated
+  configuration reference (`cargo xtask site-data` exports both with descriptions and
+  defaults).
+- **244.5** done. The changelog fragment (`double-click-word-characters.toml`, `changed`,
+  `selection`) landed with 244.4; the benchmark table is under 244.3; B.56 points here.
+
+### Final review (Task 244)
+
+The reviewer found two blocking issues, four should-fix and six nits. All are fixed in the review-fix commit
+except R12, which is resolved when the branch is merged.
+
+- **R1 (blocking).** The PTY-thread whole-word request probed the word's left end, so the
+  buffer decided the cells between it and the click with the forward rule. With a forward
+  set, the settled answer shrank the GUI's selection. Fixed: the probe is now the clicked
+  cell, and drag widening uses the same probe. The regression test resolves the buffer at
+  the cell `ask` returns; it failed before the fix.
+- **R2 (blocking).** `cargo xtask check-docs` failed on intra-doc links in the
+  `word_characters` module docs. Fixed with full-path links.
+- **R3.** A `Break` inside `WordFlags`' release left the held `/` for the next push. Both
+  slots are now taken before emitting. The test fails against the old code.
+- **R4.** The plan bookkeeping is done: Done notes, and 221.C1's status points here.
+- **R5.** The gap agreement cases also run under main `""` with forward `-`, and under a set
+  that contains a space.
+- **R6.** Opening the Settings window, a reload and a defaults restore now refill both boxes
+  with the saved, normalised set. An over-cap box shows a note. Edits use
+  `WordCharacterSet::new_counting`, which does not log, so only config load warns.
+- **R7.** `SelectionConfig::word_characters()` is renamed `word_rule()`.
+- **R8.** Tests check that the schema descriptions and `config_example.toml` state the real
+  limit.
+- **R9–R11.** Fixed the field order in the `Tables` literal, moved the test-module `use`
+  lines to the top, and made one `emulator_with` helper.
+- **R12.** The branch base is behind `main`, so the `MASTER_PLAN.md` and
+  `PLAN_VERSION_130.md` tables will conflict. The orchestrator resolves this at merge; the
+  branch changes none of the rows `main` changed.
+
+After the fixes, `resolve_word_mid` is at +1.37 % (76,105,140 → 77,147,833 Ir).
+
+### Cleanup entries (Task 244)
+
+Every finding in the task itself was fixed in the task. The entries below were found by CI on
+PR #722.
+
+- **244.C1 — Rust 1.101 clippy fails `main` on the stable toolchain.** Found by the
+  `Check * stable` jobs on PR #722: CI's stable toolchain moved to 1.101 while the dev shell's
+  `flake.lock` still resolves 1.100.1, and 1.101's new `clippy::new_instead_of_clear` rejects
+  three reassignments of a moved-from `Vec` in the reflow (`resize_and_alt.rs`). Pre-existing
+  code, so every pull request failed. `.clear()`, the lint's suggestion, cannot apply to a
+  moved-from value; the fix moves out with `std::mem::take`, which leaves the same empty,
+  unallocated `Vec` as before. CI stopped at the first failing crate, so the rest of the
+  workspace was checked with the 1.102 beta clippy (1.101 is not yet in rust-overlay), which
+  also flagged `unnecessary_to_owned`, `assert_is_empty`, `unnecessary_lazy_evaluations`,
+  `or_fun_call`, `empty_line_after_doc_comments`, `doc_markdown` and `ifs_as_logical_ops`;
+  all are fixed, each an identical-result rewrite, and only `placement.rs` and `interface.rs`
+  outside tests. The deliberate buffer releases in the ANSI parsers, the chunk assembler and
+  the multi-cursor store (`= Vec::new()` to free a capped buffer) are not flagged and are
+  unchanged. Rustdoc also changed: 1.101 resolves a module's intra-doc links inside the module
+  even when the module also has an outer `///` comment on its `pub mod` line, where 1.100
+  resolved them from the parent, so `check-docs` failed with `redundant_explicit_links` on
+  the full-path self-links in five modules (`cluster_table`, `kitty_clipboard`,
+  `word_characters`, `xtsave`, `config_reference`). No single link form satisfies both
+  versions while a module has docs in both places, so each module's one-line outer summary
+  moved to the top of its own `//!` block (the rendered text is unchanged) and its self-links
+  are now short. Verified: clippy `-D warnings` and `cargo doc` with `-D warnings` clean on
+  1.100.1 and on 1.102 beta, and the stable CI jobs. Status: fixed in this task.
+- **244.C2 — The example-config limit test fails on Windows.** Found by `Test windows-latest`
+  on PR #722: `the_example_config_states_the_word_character_size_limit` split
+  `config_example.toml` on `"\n[selection]\n"`, which a CRLF checkout never contains. Fix:
+  normalise CRLF to LF before searching. Verified by the Windows CI job. Status: fixed in this
+  task.
+- **244.C3 — `WordCharacterSet::new_counting` counted repeats of rejected characters.**
+  Found by CodeRabbit on PR #722. Once the set was full, every occurrence of a rejected
+  character counted, so 256 distinct characters followed by `→→` reported 2 dropped instead
+  of 1, and the Settings note and the load warning over-stated what was lost. Fix: rejected
+  ASCII is tracked in a second bitmap; rejected non-ASCII goes in a sorted list capped at
+  `MAX_TRACKED_REJECTED` (`4 * MAX_CHARACTERS`, 1024), so hostile input cannot grow it.
+  Past that bound each further untracked character is counted without being remembered,
+  and the docs say so. Verified by tests: a repeated reject counts once, repeated kept
+  characters count zero, mixed ASCII and non-ASCII rejects give the distinct count, and
+  input past the bound stays bounded. Status: fixed in this task.
+- **244.C4 — The streaming word adapter carried membership as a `bool`.** Found by
+  CodeRabbit on PR #722, against `freminal-state-representation`. `WordFlags`' emit callback
+  and `settled` passed `bool` / `Option<bool>`. Fix: a `WordMembership { Word, Boundary }`
+  enum in the callback type and in `start`, `release_undecided`, `push`, `settled`,
+  `push_held` and `finish`, and in the buffer walk's two closures. `is_word_char`,
+  `is_word_at`, `contains` and `is_empty` stay `bool`: they are plain predicates that never
+  cross the streaming interface. The GUI walk uses only those, so it is unchanged.
+  Benchmark: callgrind Ir on `resolve_word_mid`, head against `c1be92ae` built the same way
+  (profiling profile), interleaved: 76,193,004–76,579,872 before, 75,556,328–75,560,034
+  after (−0.8 % to −1.3 %). Status: fixed in this task.
 
 ---
 

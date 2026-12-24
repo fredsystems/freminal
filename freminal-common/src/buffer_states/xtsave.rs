@@ -3,19 +3,21 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+//! XTSAVE / XTRESTORE (`CSI ? Pm s` / `CSI ? Pm r`) mode selection types.
+//!
 //! The modes XTSAVE (`CSI ? Pm s`) and XTRESTORE (`CSI ? Pm r`) act on.
 //!
 //! xterm keeps one saved value per mode (`savemodes()` / `restoremodes()` in
 //! `charproc.c`, "a one-level cache" in `ctlseqs`). Several DEC private codes
 //! share one value there: `?1000`, `?1002` and `?1003` store the whole mouse
 //! tracking level, `?1005`, `?1006` and `?1016` the mouse encoding, and `?47`,
-//! `?1047` and `?1049` which screen is shown. [`SavedModeKey`](crate::buffer_states::xtsave::SavedModeKey) names one such
+//! `?1047` and `?1049` which screen is shown. [`SavedModeKey`] names one such
 //! value, so two codes that share a value map to the same key.
 //!
 //! kitty's misc-protocol page extends the sequence: with no modes listed it
 //! saves or restores every mode without side effects
-//! ([`XtModeSelection::SideEffectFree`](crate::buffer_states::xtsave::XtModeSelection::SideEffectFree), the set in
-//! [`SavedModeKey::SIDE_EFFECT_FREE`](crate::buffer_states::xtsave::SavedModeKey::SIDE_EFFECT_FREE)).
+//! ([`XtModeSelection::SideEffectFree`], the set in
+//! [`SavedModeKey::SIDE_EFFECT_FREE`]).
 
 use std::fmt;
 

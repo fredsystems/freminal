@@ -1430,7 +1430,7 @@ mod tests {
         assert_eq!(order, [WriteSource::Osc52, WriteSource::Osc52]);
         let (writes, order) = reads.take_queued_writes();
         assert_eq!(writes, vec![]);
-        assert!(order.is_empty());
+        assert_eq!(order, []);
     }
 
     /// What one ordered pass of writes did, in the order it did it.

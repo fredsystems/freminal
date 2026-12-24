@@ -328,6 +328,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | Complete    | Task 195                      |
 | 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Complete    | Task 144                      |
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
+| 244 | Double-Click Word Characters                | `PLAN_VERSION_130_4.md` (Task 244)            | In progress | Task 221                      |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
 | 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
 | 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Stub        | Task 219                      |
@@ -1051,6 +1052,7 @@ Update this section as tasks complete:
 | 245  | 2026-12-23 | 2026-12-24 | R245.1-R245.5; 245.1-245.2, C1-C10 (C9 closed, B.72 retired); PR #719 (`078bdf0b`)                        |
 | 252  | 2026-12-24 | 2026-12-24 | 252.1, C1-C2; counter-proof Debug assertion (nixos#3469 build); PR #720                                   |
 | 247  | 2026-12-23 |            | R247.1 ruled; 247.1-247.3, C1-C6 (from B.69); PR pending                                                  |
+| 244  | 2026-12-23 |            | Promoted from B.56 2026-12-23; R244.1–R244.5 ruled; PR pending                                            |
 
 ---
 

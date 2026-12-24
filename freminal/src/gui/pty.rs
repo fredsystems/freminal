@@ -25,6 +25,7 @@ use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::word_characters::WordCharacters;
 use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::send_or_log;
@@ -187,7 +188,7 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///   `ReflowApplied` (prunes the reflow log, which nothing on screen depends
 ///   on).
 /// - `Repaint`: `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
-///   `AutoDetectUrls`, `ClearScrollback` (all mutate
+///   `AutoDetectUrls`, `WordCharactersChange`, `ClearScrollback` (all mutate
 ///   snapshot-visible state), `ResolveSelectionUnit` (it stores the answer the
 ///   next snapshot publishes), and `RequestSearchBuffer` / `ExtractSelection`
 ///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
@@ -231,8 +232,10 @@ enum InputOutcome {
 ///
 /// `true` (repaint needed):
 /// - `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
-///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
-///   all mutate snapshot-visible state.
+///   `AutoDetectUrls`, `WordCharactersChange`, `ClearScrollback`,
+///   `ResetTerminal`: all mutate snapshot-visible state. A new word-character
+///   rule changes a field the snapshot publishes, and the GUI needs a snapshot
+///   that carries it before the next double-click.
 /// - `BackgroundTransparencyChange`: the configured transparent colours feed
 ///   the resolved list the snapshot carries, so the pane must be woken to draw
 ///   the new list.
@@ -262,6 +265,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. }
         | InputEvent::AutoDetectUrls(_)
+        | InputEvent::WordCharactersChange(_)
         | InputEvent::ClearScrollback
         // A held pane ignores the reset (`reset_terminal`), but this
         // classifier is pure and does not know the child's life, and one
@@ -313,6 +317,7 @@ const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::AutoDetectUrls(_)
+        | InputEvent::WordCharactersChange(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::BackgroundTransparencyChange(_)
         | InputEvent::ExtractSelection { .. }
@@ -1183,6 +1188,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::ThemeChange(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::AutoDetectUrls(_)
+        | InputEvent::WordCharactersChange(_)
         | InputEvent::Consent { .. }
         | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
         // A reset clears the screen and can discard scrollback, like an
@@ -2077,6 +2083,9 @@ pub struct PtyTabInitialState {
     /// The effective colour scheme (`InputEvent::ColorSchemeUpdate` is the
     /// live-apply equivalent).
     pub color_scheme: ColorScheme,
+    /// The double-click word-character rule, from `[selection]`
+    /// (`InputEvent::WordCharactersChange` is the live-apply equivalent).
+    pub word_characters: Arc<WordCharacters>,
 }
 
 /// Apply `initial_state` to a freshly constructed pane's handler.
@@ -2093,6 +2102,12 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
     handler
         .buffer_mut()
         .set_auto_detect_urls(initial_state.auto_detect_urls);
+
+    // Seed the double-click word rule; the live equivalent replaces it the
+    // same way.
+    handler
+        .buffer_mut()
+        .set_word_characters(initial_state.word_characters);
 
     // Seed the cursor's initial shape/blink from `config.cursor`. Like `theme`, this is only the *starting* state: a running
     // program's own DECSCUSR / XTCBlink request still overrides it
@@ -2753,6 +2768,13 @@ fn spawn_pty_consumer_thread(
                                 .handler
                                 .buffer_mut()
                                 .set_auto_detect_urls(enabled);
+                        }
+                        InputEvent::WordCharactersChange(rule) => {
+                            emulator
+                                .internal
+                                .handler
+                                .buffer_mut()
+                                .set_word_characters(rule);
                         }
                         InputEvent::ColorSchemeUpdate(scheme) => {
                             emulator.internal.set_color_scheme(scheme);
@@ -3486,6 +3508,45 @@ mod tests {
         // No assertion needed: not panicking is the contract.
     }
 
+    /// Host capabilities with every OSC 99 feature the seed test checks,
+    /// the opposite of `HostCapabilities::default()`.
+    fn seeded_osc99_host_capabilities() -> HostCapabilities {
+        HostCapabilities {
+            osc99: Osc99Support::Supported(Osc99Features {
+                activation_report: Osc99ActivationReport::Reported,
+                close_events: Osc99CloseEvents::Reported,
+                activation_focus: Osc99FocusSupport::Unsupported,
+                auto_expiry: Osc99AutoExpiry::Supported,
+                urgency: Osc99UrgencySupport::Supported,
+                sound_names: Osc99SoundNames::SystemAndSilent,
+                body: Osc99BodySupport::Supported,
+                buttons: Osc99ButtonSupport::Supported,
+                icons: Osc99IconSupport::Supported,
+            }),
+            ..HostCapabilities::default()
+        }
+    }
+
+    /// A transparency seed with one configured slot, returned with that slot
+    /// and its colour so the seed test can check they reach the handler.
+    fn seeded_background_transparency() -> (
+        freminal_common::colors::TransparentColorIndex,
+        freminal_common::colors::TransparentBackgroundColor,
+        freminal_common::colors::BackgroundTransparency,
+    ) {
+        let slot = freminal_common::colors::TransparentColorIndex::new(4).expect("slot 4 exists");
+        let color = freminal_common::colors::TransparentBackgroundColor {
+            rgb: (1, 2, 3),
+            opacity: freminal_common::colors::TransparentOpacity::Window,
+        };
+        let transparency = freminal_common::colors::BackgroundTransparency {
+            window_opacity: 0.8,
+            configured: freminal_common::colors::TransparentBackgroundColors::empty()
+                .with(slot, Some(color)),
+        };
+        (slot, color, transparency)
+    }
+
     #[test]
     fn apply_initial_state_seeds_theme_auto_detect_urls_cursor_style_and_host_capabilities() {
         // Regression test for cursor-style seeding (and the pre-existing theme /
@@ -3512,32 +3573,19 @@ mod tests {
             HostCapabilities::default(),
             "sanity: TerminalHandler::new defaults to nothing supported"
         );
-        let seeded_host_capabilities = HostCapabilities {
-            osc99: Osc99Support::Supported(Osc99Features {
-                activation_report: Osc99ActivationReport::Reported,
-                close_events: Osc99CloseEvents::Reported,
-                activation_focus: Osc99FocusSupport::Unsupported,
-                auto_expiry: Osc99AutoExpiry::Supported,
-                urgency: Osc99UrgencySupport::Supported,
-                sound_names: Osc99SoundNames::SystemAndSilent,
-                body: Osc99BodySupport::Supported,
-                buttons: Osc99ButtonSupport::Supported,
-                icons: Osc99IconSupport::Supported,
-            }),
-            ..HostCapabilities::default()
-        };
+        let seeded_host_capabilities = seeded_osc99_host_capabilities();
 
-        let seeded_slot =
-            freminal_common::colors::TransparentColorIndex::new(4).expect("slot 4 exists");
-        let seeded_color = freminal_common::colors::TransparentBackgroundColor {
-            rgb: (1, 2, 3),
-            opacity: freminal_common::colors::TransparentOpacity::Window,
-        };
-        let seeded_transparency = freminal_common::colors::BackgroundTransparency {
-            window_opacity: 0.8,
-            configured: freminal_common::colors::TransparentBackgroundColors::empty()
-                .with(seeded_slot, Some(seeded_color)),
-        };
+        let seeded_word_characters = Arc::new(WordCharacters::new(
+            freminal_common::buffer_states::word_characters::WordCharacterSet::new(":,"),
+            freminal_common::buffer_states::word_characters::WordCharacterSet::empty(),
+        ));
+        assert_eq!(
+            **handler.buffer_mut().word_characters(),
+            WordCharacters::default(),
+            "sanity: a fresh buffer starts with the default rule"
+        );
+
+        let (seeded_slot, seeded_color, seeded_transparency) = seeded_background_transparency();
 
         apply_initial_state(
             &mut handler,
@@ -3549,6 +3597,7 @@ mod tests {
                 file_transfer_password: FileTransferPassword::new("seed-pw".to_owned()),
                 background_transparency: seeded_transparency,
                 color_scheme: ColorScheme::Light,
+                word_characters: Arc::clone(&seeded_word_characters),
             },
         );
 
@@ -3570,6 +3619,10 @@ mod tests {
             "the spawn seed reaches the handler"
         );
         assert_eq!(handler.theme(), &DRACULA);
+        assert!(Arc::ptr_eq(
+            handler.buffer_mut().word_characters(),
+            &seeded_word_characters
+        ));
         assert_eq!(
             handler.buffer_mut().auto_detect_urls(),
             seeded_auto_detect_urls
@@ -3688,6 +3741,9 @@ mod tests {
             ReflowGeneration::ZERO.next()
         )));
         assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
+        assert!(input_event_needs_repaint(
+            &InputEvent::WordCharactersChange(Arc::default())
+        ));
         assert!(input_event_needs_repaint(&InputEvent::ClearScrollback));
         // A reset rewrites the screen and the modes the snapshot carries.
         assert!(input_event_needs_repaint(&InputEvent::ResetTerminal));
@@ -3719,6 +3775,7 @@ mod tests {
             InputEvent::FileTransferBypassChange(None),
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::AutoDetectUrls(true),
+            InputEvent::WordCharactersChange(Arc::default()),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::BackgroundTransparencyChange(Box::default()),
             InputEvent::ExtractSelection {
@@ -3760,6 +3817,7 @@ mod tests {
                 | InputEvent::FileTransferBypassChange(_)
                 | InputEvent::Reply(_)
                 | InputEvent::AutoDetectUrls(_)
+                | InputEvent::WordCharactersChange(_)
                 | InputEvent::ColorSchemeUpdate(_)
                 | InputEvent::BackgroundTransparencyChange(_)
                 | InputEvent::ExtractSelection { .. }
@@ -3984,6 +4042,26 @@ mod tests {
             );
             assert_eq!(emu.build_snapshot().scroll_offset, 10, "{event:?}");
         }
+    }
+
+    /// Through the real consumer thread: a new word-character rule is stored
+    /// in the buffer, and the next snapshot carries the same `Arc`.
+    #[test]
+    fn a_word_characters_change_reaches_the_buffer_and_the_next_snapshot() {
+        use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(20)).unwrap();
+        wait_for_snapshot(&h, |snap| snap.term_width == 20);
+
+        let rule = Arc::new(WordCharacters::new(
+            WordCharacterSet::new(":,"),
+            WordCharacterSet::empty(),
+        ));
+        h.input_tx
+            .send(InputEvent::WordCharactersChange(Arc::clone(&rule)))
+            .unwrap();
+        wait_for_snapshot(&h, |snap| Arc::ptr_eq(&snap.word_characters, &rule));
     }
 
     /// A key the ended child will never read is dropped by the handler, so it
@@ -7978,6 +8056,7 @@ mod tests {
             InputEvent::ThemeChange(&DRACULA),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::AutoDetectUrls(true),
+            InputEvent::WordCharactersChange(Arc::default()),
             InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
         ] {
             assert_eq!(
@@ -8566,6 +8645,7 @@ mod tests {
                 file_transfer_password: None,
                 background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
+                word_characters: Arc::default(),
             },
             &Arc::new(OnceLock::new()),
             SpawnSize {
@@ -8646,6 +8726,7 @@ mod tests {
                 file_transfer_password: None,
                 background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
+                word_characters: Arc::default(),
             },
             &Arc::new(OnceLock::new()),
             initial_size,
@@ -9235,6 +9316,7 @@ mod tests {
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
                 color_scheme: ColorScheme::Dark,
+                word_characters: Arc::default(),
                 background_transparency: freminal_common::colors::BackgroundTransparency::default(),
             },
             &Arc::new(OnceLock::new()),

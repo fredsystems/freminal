@@ -8571,7 +8571,9 @@ mod image_pixels_changed_tests {
         for frame in [1, 2] {
             selected_frame_pixels(&images, |_| frame, &mut selected_pixels);
             let ptrs = build_image_pixel_ptrs(BufferType::Primary, &images, |_| frame);
-            let uploaded = selected_pixels.get(&1).unwrap_or(&images[&1].pixels);
+            let uploaded = selected_pixels
+                .get(&1)
+                .unwrap_or_else(|| &images[&1].pixels);
             assert_eq!(
                 ptrs[&ImageKey::new(BufferType::Primary, 1)],
                 Arc::as_ptr(uploaded).addr(),

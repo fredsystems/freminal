@@ -155,25 +155,6 @@ pub enum TChar {
 }
 
 impl TChar {
-    /// Whether this cell is part of a word for double-click selection.
-    ///
-    /// Word characters are ASCII alphanumerics, `_`, and any non-ASCII Unicode
-    /// grapheme (treated conservatively as a word constituent). Spaces and
-    /// newlines are not word characters.
-    ///
-    /// The GUI's word selection and the emulator's whole-word resolution
-    /// (`Buffer::resolve_word_around`) both call
-    /// this, so the two cannot disagree about where a word ends.
-    #[must_use]
-    pub const fn is_selection_word_char(&self) -> bool {
-        match self {
-            Self::Ascii(b) => b.is_ascii_alphanumeric() || *b == b'_',
-            // Non-ASCII graphemes (e.g. accented letters, CJK) are word chars.
-            Self::Utf8(..) | Self::Cluster(_) => true,
-            Self::Space | Self::NewLine => false,
-        }
-    }
-
     /// Whether this is a blank for trimming a selected line: a [`Self::Space`],
     /// or the `Ascii` byte for a space, which the buffer also stores as a
     /// distinct value.
@@ -308,6 +289,27 @@ impl TChar {
                 .as_bytes(),
             Self::Space => b" ",
             Self::NewLine => b"\n",
+        }
+    }
+
+    /// The first code point of this character's text, or `None` for
+    /// [`Self::NewLine`], which is a line break rather than text.
+    ///
+    /// A `Cluster` is resolved through `table`; an id the table does not
+    /// know, and inline bytes that are not valid UTF-8, yield U+FFFD, as
+    /// [`Self::as_bytes_with`] does.
+    #[must_use]
+    pub fn first_char_with(&self, table: &(impl ClusterLookup + ?Sized)) -> Option<char> {
+        match self {
+            Self::Ascii(b) => Some(char::from(*b)),
+            Self::Space => Some(' '),
+            Self::NewLine => None,
+            Self::Utf8(..) | Self::Cluster(_) => Some(
+                std::str::from_utf8(self.as_bytes_with(table))
+                    .ok()
+                    .and_then(|text| text.chars().next())
+                    .unwrap_or(char::REPLACEMENT_CHARACTER),
+            ),
         }
     }
 
@@ -641,22 +643,44 @@ mod tests {
         ClusterTable::new()
     }
 
-    // ── is_selection_word_char ──────────────────────────────────────
+    // ── first_char_with ─────────────────────────────────────────────
 
-    /// A grapheme longer than the inline `Utf8` capacity is held as a
-    /// `Cluster`; it is a word constituent exactly like any other non-ASCII
-    /// grapheme.
     #[test]
-    fn selection_word_char_treats_a_cluster_as_a_word_character() {
+    fn first_char_covers_every_variant() {
+        let mut table = ClusterTable::new();
         let cluster = TChar::from_cluster(
             "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
-            &mut ClusterTable::new(),
+            &mut table,
         );
         assert!(matches!(cluster, TChar::Cluster(_)));
-        assert!(cluster.is_selection_word_char());
-        assert!(TChar::from('é').is_selection_word_char());
-        assert!(!TChar::Space.is_selection_word_char());
+        assert_eq!(TChar::Ascii(b'a').first_char_with(&table), Some('a'));
+        assert_eq!(TChar::Space.first_char_with(&table), Some(' '));
+        assert_eq!(TChar::NewLine.first_char_with(&table), None);
+        assert_eq!(TChar::from('é').first_char_with(&table), Some('é'));
+        assert_eq!(cluster.first_char_with(&table), Some('e'));
     }
+
+    #[test]
+    fn first_char_of_an_unknown_cluster_or_invalid_bytes_is_the_replacement() {
+        let mut table = ClusterTable::new();
+        let cluster = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        assert_eq!(
+            cluster.first_char_with(&no_table()),
+            Some(char::REPLACEMENT_CHARACTER)
+        );
+        let mut buf = [0_u8; TCHAR_MAX_UTF8_LEN];
+        buf[0] = 0xFF;
+        let invalid = TChar::Utf8(buf, 1);
+        assert_eq!(
+            invalid.first_char_with(&no_table()),
+            Some(char::REPLACEMENT_CHARACTER)
+        );
+    }
+
+    // ── is_selection_blank ──────────────────────────────────────────
 
     #[test]
     fn selection_blank_is_either_stored_form_of_a_space_and_nothing_else() {
@@ -666,17 +690,6 @@ mod tests {
         assert!(!TChar::Ascii(b'\t').is_selection_blank());
         assert!(!TChar::from('é').is_selection_blank());
         assert!(!TChar::NewLine.is_selection_blank());
-    }
-
-    #[test]
-    fn selection_word_char_accepts_alphanumerics_and_underscore_only() {
-        assert!(TChar::Ascii(b'a').is_selection_word_char());
-        assert!(TChar::Ascii(b'Z').is_selection_word_char());
-        assert!(TChar::Ascii(b'7').is_selection_word_char());
-        assert!(TChar::Ascii(b'_').is_selection_word_char());
-        assert!(!TChar::Ascii(b'-').is_selection_word_char());
-        assert!(!TChar::Ascii(b'.').is_selection_word_char());
-        assert!(!TChar::NewLine.is_selection_word_char());
     }
 
     // ── From<char> ──────────────────────────────────────────────────
