@@ -14383,7 +14383,14 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   through a new `FreminalToastCategory::HeldPaneReset` and `routing_held_pane_reset`, wired per
   `freminal-config-options` (Default, `config_example.toml`, Nix module, Settings row,
   `config_reference.rs`, round-trip test, fuzz dictionary). The PTY-side guard stays. Changelog
-  fragment.
+  fragment. **Done** (2026-12-24): `TerminalResetRequest { Sent, PaneHeld }`;
+  `dispatch_binding_action` takes the pane's `PaneLife`; the deferred arm raises an Info toast
+  ("Program has exited"), pane-centered. Full config wiring, a sentence in
+  `docs/shell-integration.md`'s Reset Terminal section, and a test-only `ToastStack::last_text`.
+  Review moved wheel zoom off `dispatch_binding_action` (it pushes the zoom actions onto the
+  deferred list directly, which is what the catch-all did), so no caller passes a stand-in pane
+  life. Tests: the request per `PaneLife`, the key and menu paths on held and running panes, and
+  the toast's text, kind, placement and its absence when routing is `Disabled`.
 - **243.6 — Escape-sequence reference.** Note the no-button motion encoding on the
   `dec-mode-1003` entry (and `-1006`/`-1016` where they describe the report), then `vt render`
   and `vt check`. **Done** (2026-12-24, with 243.2): a `description` on `dec-mode-1003` giving

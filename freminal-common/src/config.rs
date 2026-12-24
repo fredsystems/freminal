@@ -1559,6 +1559,8 @@ pub enum FreminalToastCategory {
     ConfigReload,
     /// Images a program sent as files or shared memory were blocked in a pane.
     KittyFileImages,
+    /// Reset Terminal was requested in a pane whose program has exited.
+    HeldPaneReset,
 }
 
 /// Configuration for the notification system.
@@ -1675,6 +1677,12 @@ pub struct NotificationsConfig {
     /// shared memory were blocked in a pane. Default: `"toast"`.
     pub routing_kitty_file_images: FreminalToastRouting,
 
+    /// Routing for the toast shown when Reset Terminal is used in a pane whose
+    /// program has exited and is being held open: the reset does nothing there,
+    /// and the toast says so. Values: `"toast"`, `"disabled"`. Default:
+    /// `"toast"`.
+    pub routing_held_pane_reset: FreminalToastRouting,
+
     /// Routing for the notification shown when a program running in the
     /// terminal reports that it is blocked waiting for you (for example an
     /// assistant asking for approval) and you are not looking at its pane,
@@ -1763,6 +1771,7 @@ impl Default for NotificationsConfig {
             routing_paste_blocked: FreminalToastRouting::Toast,
             routing_config_reload: FreminalToastRouting::Toast,
             routing_kitty_file_images: FreminalToastRouting::Toast,
+            routing_held_pane_reset: FreminalToastRouting::Toast,
             routing_program_blocked: NotificationRouting::SystemWhenUnfocused,
             routing_program_done: NotificationRouting::Disabled,
             routing_program_error: NotificationRouting::SystemWhenUnfocused,
@@ -1790,6 +1799,7 @@ impl NotificationsConfig {
             FreminalToastCategory::PasteBlocked => self.routing_paste_blocked,
             FreminalToastCategory::ConfigReload => self.routing_config_reload,
             FreminalToastCategory::KittyFileImages => self.routing_kitty_file_images,
+            FreminalToastCategory::HeldPaneReset => self.routing_held_pane_reset,
         }
     }
 }
@@ -3594,6 +3604,7 @@ size = 14.0
         assert_eq!(cfg.routing_recording, FreminalToastRouting::Toast);
         assert_eq!(cfg.routing_paste_blocked, FreminalToastRouting::Toast);
         assert_eq!(cfg.routing_config_reload, FreminalToastRouting::Toast);
+        assert_eq!(cfg.routing_held_pane_reset, FreminalToastRouting::Toast);
     }
 
     #[test]
@@ -3803,8 +3814,13 @@ routing_info = \"system\"
             routing_recording: FreminalToastRouting::Disabled,
             routing_paste_blocked: FreminalToastRouting::Toast,
             routing_config_reload: FreminalToastRouting::Disabled,
+            routing_held_pane_reset: FreminalToastRouting::Disabled,
             ..NotificationsConfig::default()
         };
+        assert_eq!(
+            cfg.routing_for_category(FreminalToastCategory::HeldPaneReset),
+            FreminalToastRouting::Disabled
+        );
 
         assert_eq!(
             cfg.routing_for_category(FreminalToastCategory::ClipboardCopy),
@@ -4812,6 +4828,7 @@ mode = "none"
         original.notifications.enabled = !Config::default().notifications.enabled;
         original.notifications.osc99_filters = vec!["title:^build".to_owned()];
         original.notifications.routing_kitty_file_images = FreminalToastRouting::Disabled;
+        original.notifications.routing_held_pane_reset = FreminalToastRouting::Disabled;
         original.chrome.profile = crate::gui_theme::StyleProfile::Retro;
         original.progress.enabled = !Config::default().progress.enabled;
         original.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
@@ -4964,6 +4981,11 @@ mode = "none"
             loaded.notifications.routing_kitty_file_images,
             FreminalToastRouting::Disabled,
             "notifications routing_kitty_file_images dropped"
+        );
+        assert_eq!(
+            loaded.notifications.routing_held_pane_reset,
+            FreminalToastRouting::Disabled,
+            "notifications routing_held_pane_reset dropped"
         );
         assert_eq!(
             loaded.chrome.profile,
@@ -5736,6 +5758,31 @@ mode = "both"
         assert_eq!(
             back.notifications
                 .routing_for_category(FreminalToastCategory::KittyFileImages),
+            FreminalToastRouting::Disabled
+        );
+    }
+
+    #[test]
+    fn routing_held_pane_reset_defaults_and_round_trips() {
+        let cfg = NotificationsConfig::default();
+        assert_eq!(cfg.routing_held_pane_reset, FreminalToastRouting::Toast);
+        assert_eq!(
+            cfg.routing_for_category(FreminalToastCategory::HeldPaneReset),
+            FreminalToastRouting::Toast
+        );
+
+        let mut cfg = Config::default();
+        cfg.notifications.routing_held_pane_reset = FreminalToastRouting::Disabled;
+        let toml_str = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(toml_str.contains("routing_held_pane_reset = \"disabled\""));
+        let back: Config = toml::from_str(&toml_str).expect("round trip");
+        assert_eq!(
+            back.notifications.routing_held_pane_reset,
+            FreminalToastRouting::Disabled
+        );
+        assert_eq!(
+            back.notifications
+                .routing_for_category(FreminalToastCategory::HeldPaneReset),
             FreminalToastRouting::Disabled
         );
     }

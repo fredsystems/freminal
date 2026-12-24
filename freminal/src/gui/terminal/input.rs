@@ -660,6 +660,7 @@ pub(super) fn dispatch_binding_action(
     view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
+    pane_life: PaneLife,
     deferred_actions: &mut Vec<KeyAction>,
 ) {
     match action {
@@ -788,8 +789,14 @@ pub(super) fn dispatch_binding_action(
         }
         // Acts on this pane only: `input_tx` is the focused pane's own
         // channel, and the broadcast-input fan-out applies to typed bytes, not
-        // to actions.
-        KeyAction::ResetTerminal => request_terminal_reset(input_tx),
+        // to actions. A held pane has no child to reset, so the request is not
+        // sent; the action is deferred so the GUI layer can say so in a toast,
+        // which this call site cannot raise.
+        KeyAction::ResetTerminal => {
+            if request_terminal_reset(input_tx, pane_life) == TerminalResetRequest::PaneHeld {
+                deferred_actions.push(KeyAction::ResetTerminal);
+            }
+        }
         KeyAction::FoldPreviousCommand => {
             if let Some(id) = find_fold_target(snap) {
                 view_state.toggle_fold(id);
@@ -828,12 +835,32 @@ pub(super) fn dispatch_binding_action(
 ///
 /// The one place the [`InputEvent::ResetTerminal`] request is made: the bound
 /// key and the Edit menu entry both call it, so the two cannot diverge.
-pub fn request_terminal_reset(input_tx: &Sender<InputEvent>) {
+///
+/// A held pane's child has ended, so there is nothing to reset: the request is
+/// not sent and [`TerminalResetRequest::PaneHeld`] tells the caller to say so.
+#[must_use]
+pub fn request_terminal_reset(
+    input_tx: &Sender<InputEvent>,
+    pane_life: PaneLife,
+) -> TerminalResetRequest {
+    if pane_life == PaneLife::Held {
+        return TerminalResetRequest::PaneHeld;
+    }
     send_or_log!(
         input_tx,
         InputEvent::ResetTerminal,
         "Failed to send ResetTerminal to PTY consumer"
     );
+    TerminalResetRequest::Sent
+}
+
+/// What [`request_terminal_reset`] did with a reset request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalResetRequest {
+    /// The pane's PTY consumer was asked to reset its terminal.
+    Sent,
+    /// The pane is held after its program exited: nothing was sent.
+    PaneHeld,
 }
 
 /// The bytes an encoder payload stands for.
@@ -1019,14 +1046,7 @@ pub(super) fn scroll_overlay_passthrough(
         {
             let super_pressed = key_identities.sides_at(event_index).super_key.is_held();
             if is_zoom_wheel(*modifiers, super_pressed) {
-                dispatch_wheel_zoom(
-                    view_state,
-                    input_tx,
-                    snap,
-                    *unit,
-                    delta.y,
-                    &mut deferred_actions,
-                );
+                dispatch_wheel_zoom(view_state, *unit, delta.y, &mut deferred_actions);
                 continue;
             }
             view_state.zoom_wheel.reset();
@@ -1495,9 +1515,10 @@ const MAX_WHEEL_ZOOM_STEPS_PER_EVENT: usize = 10;
 
 /// Turn one zoom-gesture wheel event into zoom actions: feed the pane's
 /// [`ZoomWheelAccumulator`](crate::gui::view_state::ZoomWheelAccumulator) and
-/// send one `ZoomIn` (wheel up) or `ZoomOut` (wheel down) per whole notch
-/// through [`dispatch_binding_action`], the path the zoom keys take, so they
-/// land in `deferred_actions` and reach `apply_deferred_action`.
+/// queue one `ZoomIn` (wheel up) or `ZoomOut` (wheel down) per whole notch on
+/// `deferred_actions`. The zoom actions need the window's font state, which
+/// this call site cannot reach, so they are deferred to `apply_deferred_action`
+/// like the zoom keys.
 ///
 /// Shared by the normal input path and the search-overlay wheel passthrough,
 /// so Ctrl + wheel behaves identically whether or not the overlay is open.
@@ -1506,8 +1527,6 @@ const MAX_WHEEL_ZOOM_STEPS_PER_EVENT: usize = 10;
 /// discarded, not carried over to the next event.
 fn dispatch_wheel_zoom(
     view_state: &mut ViewState,
-    input_tx: &Sender<InputEvent>,
-    snap: &TerminalSnapshot,
     unit: egui::MouseWheelUnit,
     delta_y: f32,
     deferred_actions: &mut Vec<KeyAction>,
@@ -1523,9 +1542,7 @@ fn dispatch_wheel_zoom(
     let count = usize::try_from(steps.unsigned_abs())
         .unwrap_or(0)
         .min(MAX_WHEEL_ZOOM_STEPS_PER_EVENT);
-    for _ in 0..count {
-        dispatch_binding_action(action, view_state, input_tx, snap, deferred_actions);
-    }
+    deferred_actions.extend(std::iter::repeat_n(action, count));
     count
 }
 
@@ -1823,7 +1840,14 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         match keys.handle(event_index) {
             KeyOutcome::NotKeyboard => {}
             KeyOutcome::Bound(action) => {
-                dispatch_binding_action(action, view_state, input_tx, snap, &mut deferred_actions);
+                dispatch_binding_action(
+                    action,
+                    view_state,
+                    input_tx,
+                    snap,
+                    *keys.pane_life,
+                    &mut deferred_actions,
+                );
                 state_changed = true;
                 continue;
             }
@@ -2449,14 +2473,8 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 // follow-up frame request.
                 let super_pressed = key_identities.sides_at(event_index).super_key.is_held();
                 if is_zoom_wheel(*modifiers, super_pressed) {
-                    let steps = dispatch_wheel_zoom(
-                        view_state,
-                        input_tx,
-                        snap,
-                        *unit,
-                        delta.y,
-                        &mut deferred_actions,
-                    );
+                    let steps =
+                        dispatch_wheel_zoom(view_state, *unit, delta.y, &mut deferred_actions);
                     if steps > 0 {
                         state_changed = true;
                     }
@@ -8797,6 +8815,7 @@ mod logical_row_seam_tests {
                 &mut vs,
                 &tx,
                 &snapshot_at_base(base),
+                PaneLife::Running,
                 &mut deferred,
             );
             let sent: Vec<InputEvent> = rx.try_iter().collect();
@@ -8832,6 +8851,7 @@ mod logical_row_seam_tests {
             &mut vs,
             &tx,
             &snapshot_at_base(100),
+            PaneLife::Running,
             &mut deferred,
         );
 
@@ -8874,6 +8894,7 @@ mod logical_row_seam_tests {
             &mut vs,
             &tx,
             &snap,
+            PaneLife::Running,
             &mut deferred,
         );
 
@@ -10255,6 +10276,76 @@ mod held_pane_input_tests {
         assert_eq!(life, PaneLife::Held, "and does not close the pane");
     }
 
+    /// The `Delete` of Ctrl+Shift+Delete, the key the default bindings give
+    /// `ResetTerminal`.
+    fn chord_delete() -> KeyRecord {
+        key_record(
+            KeyCode::Delete,
+            WinitKey::Named(NamedKey::Delete),
+            CTRL_SHIFT_SIDES,
+        )
+    }
+
+    /// The reset key on a held pane has no child to reset: nothing is sent,
+    /// the action is deferred so the GUI layer can say so, and the pane stays
+    /// held.
+    #[test]
+    fn the_reset_key_on_a_held_pane_sends_nothing_and_defers() {
+        let mut life = PaneLife::Held;
+        let driven = drive_records_on(
+            &snapshot(MouseTrack::XtMseBtn),
+            vec![press(Key::Delete, Modifiers::CTRL | Modifiers::SHIFT)],
+            vec![emitting_key(chord_delete(), 0)],
+            &mut life,
+        );
+        assert!(
+            driven.sent.is_empty(),
+            "no reset reaches the ended child: {:?}",
+            driven.sent
+        );
+        assert_eq!(driven.deferred, vec![KeyAction::ResetTerminal]);
+        assert_eq!(life, PaneLife::Held, "and the pane is not closed");
+    }
+
+    /// The control for the test above: a running pane gets the reset and defers
+    /// nothing.
+    #[test]
+    fn the_reset_key_on_a_running_pane_is_sent_and_not_deferred() {
+        let mut life = PaneLife::Running;
+        let driven = drive_records_on(
+            &snapshot(MouseTrack::XtMseBtn),
+            vec![press(Key::Delete, Modifiers::CTRL | Modifiers::SHIFT)],
+            vec![emitting_key(chord_delete(), 0)],
+            &mut life,
+        );
+        assert!(
+            matches!(driven.sent.as_slice(), [InputEvent::ResetTerminal]),
+            "unexpected events {:?}",
+            driven.sent
+        );
+        assert_eq!(driven.deferred, Vec::<KeyAction>::new());
+    }
+
+    /// `request_terminal_reset` sends one reset unless the pane is held, and
+    /// says which it did.
+    #[test]
+    fn request_terminal_reset_sends_unless_the_pane_is_held() {
+        for (life, expected_request, expected_events) in [
+            (PaneLife::Running, TerminalResetRequest::Sent, 1),
+            (PaneLife::CloseRequested, TerminalResetRequest::Sent, 1),
+            (PaneLife::Held, TerminalResetRequest::PaneHeld, 0),
+        ] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            assert_eq!(request_terminal_reset(&tx, life), expected_request);
+            let sent: Vec<InputEvent> = rx.try_iter().collect();
+            assert_eq!(sent.len(), expected_events, "{life:?}: {sent:?}");
+            assert!(
+                sent.iter().all(|e| matches!(e, InputEvent::ResetTerminal)),
+                "{life:?}: {sent:?}"
+            );
+        }
+    }
+
     /// The `T` of Ctrl+Shift+T, the key the default bindings give `NewTab`.
     fn chord_t() -> KeyRecord {
         key_record(
@@ -10590,6 +10681,7 @@ mod copy_reflow_tag_tests {
             &mut vs,
             &tx,
             &TerminalSnapshot::empty(),
+            PaneLife::Running,
             &mut Vec::new(),
         );
 

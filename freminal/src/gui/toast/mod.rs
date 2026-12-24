@@ -858,6 +858,15 @@ impl ToastStack {
         self.entries.last().map(|t| t.kind)
     }
 
+    /// The title and detail of the last (most-recently pushed) toast, if any.
+    /// Test-only accessor, for asserting what a toast says.
+    #[cfg(test)]
+    pub(super) fn last_text(&self) -> Option<(&str, Option<&str>)> {
+        self.entries
+            .last()
+            .map(|t| (t.title.as_str(), t.detail.as_deref()))
+    }
+
     /// The placement of the last (most-recently pushed) toast, if any.
     /// Test-only accessor, for asserting where a toast was anchored.
     #[cfg(test)]

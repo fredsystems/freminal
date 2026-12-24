@@ -5,7 +5,7 @@
 
 use egui;
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
-use freminal_common::config::KittyClipboardReadPolicy;
+use freminal_common::config::{FreminalToastCategory, KittyClipboardReadPolicy};
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
@@ -13,8 +13,9 @@ use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::reflow_anchors::follow_reflow;
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
-use super::terminal::input::request_terminal_reset;
+use super::terminal::input::{TerminalResetRequest, request_terminal_reset};
 use super::terminal::primary_selection::publish_settled_selection;
+use super::toast::{ToastKind, ToastPlacement};
 use super::view_state::{PasteAudience, PasteGuardMode};
 use super::window::PerWindowState;
 
@@ -617,7 +618,14 @@ impl super::FreminalGui {
                     warn!("Menu ResetTerminal: active tab has no active pane");
                     return;
                 };
-                request_terminal_reset(&pane.input_tx);
+                // A held pane's child has ended and nothing was sent: defer
+                // the action so `apply_deferred_action` can say so in a
+                // toast, which this associated function cannot raise.
+                if request_terminal_reset(&pane.input_tx, pane.life)
+                    == TerminalResetRequest::PaneHeld
+                {
+                    all_deferred_actions.push(KeyAction::ResetTerminal);
+                }
             }
             // Everything else (OpenSearch, SaveLayout, etc.) needs full GUI
             // state — route through the existing deferred-action pipeline.
@@ -738,14 +746,42 @@ impl super::FreminalGui {
                 let idx = win.tabs.active_index();
                 self.guarded_close_tab(win, idx);
             }
-            // `ClearScrollback`, `ResetTerminal` and the fold actions are fully
-            // handled synchronously in `dispatch_binding_action` (the first
-            // two send `InputEvent::ClearScrollback` / `InputEvent::ResetTerminal`,
-            // the former after resetting the view scroll offset; the folds
-            // mutate `ViewState::folded_blocks` directly) so they need no
-            // deferred-action work.
+            // A deferred `ResetTerminal` only ever comes from a held pane: the
+            // key path and the menu path both send the reset themselves for
+            // any other pane and defer only when `request_terminal_reset`
+            // reports the pane held. The reset does nothing there, so say so.
+            KeyAction::ResetTerminal => {
+                let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+                    warn!("ResetTerminal: active tab has no active pane");
+                    return;
+                };
+                match request_terminal_reset(&pane.input_tx, pane.life) {
+                    TerminalResetRequest::PaneHeld => {
+                        self.route_freminal_toast(
+                            FreminalToastCategory::HeldPaneReset,
+                            ToastKind::Info,
+                            "Program has exited",
+                            Some(
+                                "Reset Terminal does nothing in a pane whose program has exited."
+                                    .to_owned(),
+                            ),
+                            ToastPlacement::pane_centered(window_id, pane.id),
+                        );
+                    }
+                    TerminalResetRequest::Sent => {
+                        // Not reachable from a held pane's deferral, but the
+                        // pane was found not to be held and the reset went out.
+                        debug!("ResetTerminal deferred for a pane that is not held; reset sent");
+                        return;
+                    }
+                }
+            }
+            // `ClearScrollback` and the fold actions are fully handled
+            // synchronously in `dispatch_binding_action` (the former sends
+            // `InputEvent::ClearScrollback` after resetting the view scroll
+            // offset; the folds mutate `ViewState::folded_blocks` directly) so
+            // they need no deferred-action work.
             KeyAction::ClearScrollback
-            | KeyAction::ResetTerminal
             | KeyAction::FoldPreviousCommand
             | KeyAction::FoldAll
             | KeyAction::UnfoldAll
@@ -2108,16 +2144,17 @@ mod tests {
 /// its `take()` contract in `follow_up_frame`.
 #[cfg(test)]
 mod follow_up_tests {
-    use freminal_common::config::Config;
+    use freminal_common::config::{Config, FreminalToastRouting};
     use freminal_common::keybindings::KeyAction;
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
 
-    use super::{PaneFocusOutcome, PendingClosePane, focus_pane_in_tabs};
+    use super::{PaneFocusOutcome, PaneLife, PendingClosePane, focus_pane_in_tabs};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::tabs::{Tab, TabManager};
     use crate::gui::test_support::gui_with_windows;
+    use crate::gui::toast::{ToastKind, ToastPlacement};
     use crate::gui::view_state::PendingPaste;
     use crate::gui::window::PerWindowState;
     use crate::gui::{FreminalGui, TabBarAction};
@@ -2284,6 +2321,84 @@ mod follow_up_tests {
         assert!(deferred.is_empty(), "the reset is applied directly");
     }
 
+    /// A window whose only pane is held, with that pane's input receiver.
+    fn app_with_held_pane() -> (
+        FreminalGui,
+        PerWindowState,
+        PaneId,
+        crossbeam_channel::Receiver<InputEvent>,
+    ) {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let rx = panes[0][0].1.clone();
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("the active tab has an active pane");
+        pane.life = PaneLife::Held;
+        let id = pane.id;
+        (gui, win, id, rx)
+    }
+
+    #[test]
+    fn menu_reset_terminal_on_a_held_pane_sends_nothing_and_defers() {
+        let (_gui, mut win, _id, rx) = app_with_held_pane();
+
+        let mut deferred = Vec::new();
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::ResetTerminal, &mut deferred);
+
+        assert!(
+            rx.try_recv().is_err(),
+            "the ended child is sent no reset request"
+        );
+        assert_eq!(deferred, vec![KeyAction::ResetTerminal]);
+    }
+
+    #[test]
+    fn a_deferred_reset_on_a_held_pane_raises_one_pane_centered_info_toast() {
+        let (mut gui, mut win, id, rx) = app_with_held_pane();
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ResetTerminal),
+            FollowUpFrame::Needed,
+            "the toast needs a frame to appear"
+        );
+
+        let stack = gui.toasts.borrow();
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.last_kind(), Some(ToastKind::Info));
+        assert_eq!(
+            stack.last_text(),
+            Some((
+                "Program has exited",
+                Some("Reset Terminal does nothing in a pane whose program has exited.")
+            ))
+        );
+        assert_eq!(
+            stack.last_placement(),
+            Some(ToastPlacement::pane_centered(window_id(), id)),
+            "anchored to the held pane"
+        );
+        assert!(rx.try_recv().is_err(), "nothing reaches the ended child");
+    }
+
+    #[test]
+    fn a_deferred_reset_on_a_held_pane_raises_no_toast_when_routing_is_disabled() {
+        let mut config = Config::default();
+        config.notifications.routing_held_pane_reset = FreminalToastRouting::Disabled;
+        let (mut gui, panes) = gui_with_windows(&config, &[1]);
+        let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let _ = panes;
+        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+            pane.life = PaneLife::Held;
+        }
+
+        gui.apply_deferred_action(KeyAction::ResetTerminal, &mut win, window_id());
+
+        assert_eq!(gui.toasts.borrow().len(), 0);
+    }
+
     #[test]
     fn bound_toggle_menu_bar_flips_the_session_state_and_not_the_config() {
         use crate::gui::menu_bar_visibility::MenuBarVisibility;
@@ -2312,7 +2427,6 @@ mod follow_up_tests {
 
         for action in [
             KeyAction::ClearScrollback,
-            KeyAction::ResetTerminal,
             KeyAction::FoldPreviousCommand,
             KeyAction::FoldAll,
             KeyAction::UnfoldAll,

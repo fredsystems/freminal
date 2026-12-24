@@ -610,6 +610,8 @@ limit = 10000
 # routing_config_reload = "toast"
 # Images a program sent as files or shared memory were blocked in a pane.
 # routing_kitty_file_images = "toast"
+# Reset Terminal was used in a pane whose program has exited.
+# routing_held_pane_reset = "toast"
 
 # Routing for notifications about a program running in the terminal that
 # reports its status (OSC 7501): that it is blocked waiting for you, done, or
