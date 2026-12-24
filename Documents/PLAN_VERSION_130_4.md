@@ -12540,7 +12540,14 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   Add an oracle: after a line move, a block whose top-left cell was in the scrollback before
   the move is either still whole or gone from every row, with unit tests that fire on a
   hand-made remnant. Verification: `fuzz-replay`; a 300 s `multicell_ops` run when CPU
-  pressure allows.
+  pressure allows. **Done** (2026-12-23): oracle `straddling_tear.rs` (`TrackedBlockNotWhole`,
+  `TornBlockRemnant`), run after every row-moving op; it follows only blocks whose signature is
+  unique, and carries blocks across compaction and compression so a packed top row is still
+  judged. Seven `straddle_torn_*` seeds, one per path plus one compressed; with the first
+  editable row put back to the window start all seven fail the new oracle. Nine unit tests
+  fire on hand-made stubs. Runs at CPU `avg10` 0.00: two 300 s runs; the second 114,548 runs at
+  about 380 exec/s, `cov` 15063, `ft` 80643, no finding; the first found 246.C2, which
+  predates this task.
 - **246.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing, "Editing
   controls, scrolling and the screen", reconciled against the code), the `osc-66.toml` entry,
   and a changelog fragment (`kind = "fixed"`, `area = "scrollback"`). Verification:
@@ -12564,6 +12571,22 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   Approach: route them through the whole-block erase this task adds. Verification: one test per
   control with a straddling block. Status: scheduled to `FUTURE_PLANS.md` B.71, triggered by a
   maintainer ruling on whether cell edits may edit history.
+- **246.C2 — `multicell_ops` finds an image placement dropped while visible after an unscroll.**
+  Surface: the 246.2 300 s `multicell_ops` run. The input (local artifact
+  `crash-307b3cb0b901b73aef7d4433ad55126419ad172b`, not committed) fails the row-holders
+  oracle with `PlacementDroppedWhileVisible` at op 60, an `Unscroll(1)`, after a
+  `PlaceImage` 1x2 and `ScrollRegion { top: 1, bottom: 3 }` earlier in the input. It fails
+  identically on the base `41c7f321` (replayed with `cargo fuzz run multicell_ops <input>
+  -- -runs=1` in both trees), so it predates this task and does not involve text-sizing
+  blocks. Impact: unknown until triaged: either unscroll drops a placement kitty's scroll with
+  margins keeps on screen, or the oracle's placement rule is wrong for this region shape; the
+  nightly run can find it too. Scope of fix: the placement remap of the unscroll splice
+  (`remap_placements_by_screen` in `freminal-buffer`) or the row-holders oracle in
+  `fuzz/src/multicell_ops/row_holders.rs`. Approach: minimise the input, decide against kitty's
+  image-scroll rule which side is wrong, fix it, and commit the reproducer under
+  `fuzz/regressions/multicell_ops/` with the fix. Verification: `fuzz-replay` with the
+  reproducer; a regression test in the owning crate. Status: scheduled to `FUTURE_PLANS.md`
+  B.72, for the orchestrator to allocate a task (outside this task's scroll-tear scope).
 
 ---
 

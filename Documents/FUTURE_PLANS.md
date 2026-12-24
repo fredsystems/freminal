@@ -1009,6 +1009,25 @@ ruling on whether cell edits may edit history, or a user report of a remnant. **
 
 ---
 
+### B.72 — Image Placement Dropped While Visible After an Unscroll (fuzz finding)
+
+**Severity: Medium** | **Reference: Task 246 (cleanup entry 246.C2)**
+
+A 300 s `multicell_ops` run during Task 246 failed the row-holders oracle with
+`PlacementDroppedWhileVisible` at an `Unscroll(1)` that follows a 1x2 image placement and a
+scroll region on rows 2 to 4. The same input fails on `main` before Task 246, so the bug is
+older; text-sizing blocks play no part. Either the unscroll splice drops a placement that
+kitty's scroll with margins keeps on its screen rows, or the oracle's rule is wrong for this
+region shape. The nightly fuzz run can find it as well.
+
+**Approach:** minimise the input, decide which side is wrong against kitty's image-scroll rule,
+fix it, and commit the reproducer under `fuzz/regressions/multicell_ops/` with the fix and a
+regression test in the owning crate. **Trigger:** as soon as a task can be allocated; the input
+is reproducible with `cargo fuzz run multicell_ops <input> -- -runs=1`. **Scope:** Small to
+medium (the unscroll placement remap or `fuzz/src/multicell_ops/row_holders.rs`).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
