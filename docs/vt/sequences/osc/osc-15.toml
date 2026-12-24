@@ -15,7 +15,7 @@ Not implemented on purpose: freminal has no Tektronix mode, so there is no Tektr
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-1-5.101A"
 
 [gap]
 importance = "not-planned"

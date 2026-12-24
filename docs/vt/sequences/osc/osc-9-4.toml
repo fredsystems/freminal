@@ -20,5 +20,9 @@ resets).
 '''
 
 [[reference]]
-source = "conemu"
+source = "conemu-ansi-escape-codes"
+anchor = "ConEmu_specific_OSC"
+
+[[reference]]
+source = "ghostty-conemu-osc"
 anchor = "change-progress-state-(osc-94)"

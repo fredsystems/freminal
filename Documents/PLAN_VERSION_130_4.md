@@ -14047,6 +14047,11 @@ cannot be checked is left out and listed in the subtask's note.
 - **255.5 — Sources.** The `conemu` id that names Ghostty's page; `osc-9-4` cites the ConEmu
   page; per-number xterm anchors for the OSC entries this task may edit; the three sources no
   entry cites (`dec-std-070`, `vt220`, `xterm-source`), cited where verified or removed.
+  **Done** for the first three (2026-12-24): `conemu` is now `ghostty-conemu-osc`; `osc-9-4`
+  cites ConEmu's `ConEmu_specific_OSC` section first; 17 OSC entries carry their per-number
+  ctlseqs anchor, each confirmed in the page's HTML. The generic anchor stays on the replying
+  entries (OSC 4, 10–12, 17, 19, 52), handed to Task 254. The unused sources are settled after
+  255.7, whose new entries may cite them.
 - **255.6 — VT52 escape sequences.** One `esc` entry per VT52-mode escape the parser handles.
 - **255.7 — Other missing entries.** Unknown OSC numbers, unassigned 8-bit C1 bytes, OSC 1337
   sub-commands other than file transfer, SR, DECSED and DECSEL, DECCRA, DECERA, DECFRA and
