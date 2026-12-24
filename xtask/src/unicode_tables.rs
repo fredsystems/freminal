@@ -8,10 +8,10 @@
 //! from the vendored Unicode data under `freminal-common/data/`.
 //!
 //! The generator is a pure function from the text of three data files to the
-//! text of the generated module ([`generate`]); the file IO lives in
-//! [`unicode_tables`]. A drift test regenerates in memory and asserts byte
-//! equality with the committed module, so the tables can never silently fall
-//! out of step with the data.
+//! text of the generated module, which carries six tables ([`generate`]); the
+//! file IO lives in [`unicode_tables`]. A drift test regenerates in memory and
+//! asserts byte equality with the committed module, so the tables can never
+//! silently fall out of step with the data.
 //!
 //! The width rules are the kitty text-sizing protocol's, applied literally in
 //! this priority order (the first rule that matches decides):
@@ -25,6 +25,10 @@
 //! 5. General Category `Mn`, `Mc`, `Me`, `Cf`, and the emoji modifiers (the
 //!    second code point of `RGI_Emoji_Modifier_Sequence` entries): width 0;
 //! 6. everything else: width 1.
+//!
+//! A sixth table, `LETTER_OR_NUMBER`, is not about width: it lists the code
+//! points of General Category L or N, which a double-click counts as word
+//! characters.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -175,7 +179,7 @@ impl Ranges {
     }
 }
 
-/// The five tables the generated module carries.
+/// The six tables the generated module carries.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Tables {
     /// Code points of display width 0.
@@ -188,6 +192,8 @@ pub struct Tables {
     pub emoji_vs15_narrows: Ranges,
     /// Code points that are discarded rather than stored.
     pub invalid: Ranges,
+    /// Code points of General Category L (letters) or N (numbers).
+    pub letter_or_number: Ranges,
 }
 
 /// Parse one hexadecimal code point.
@@ -237,6 +243,17 @@ impl PropertyFile {
             self.explicit
                 .iter()
                 .filter(|line| values.contains(&line.value.as_str()))
+                .map(|line| line.range)
+                .collect(),
+        )
+    }
+
+    /// The code points whose explicit value satisfies `predicate`.
+    fn explicit_where(&self, predicate: impl Fn(&str) -> bool) -> Ranges {
+        Ranges::from_unsorted(
+            self.explicit
+                .iter()
+                .filter(|line| predicate(&line.value))
                 .map(|line| line.range)
                 .collect(),
         )
@@ -376,7 +393,7 @@ fn noncharacters() -> Ranges {
     Ranges::from_unsorted(ranges)
 }
 
-/// Compute the five tables from the data files.
+/// Compute the six tables from the data files.
 ///
 /// # Errors
 ///
@@ -411,7 +428,12 @@ pub fn compute(inputs: &UnicodeInputs) -> Result<Tables> {
         .explicit_with(&["Cc", "Cs"])
         .union(&noncharacters());
 
+    // Top-level category L or N, every subcategory. Unassigned code points
+    // have no explicit line, so they are never included.
+    let letter_or_number = general_category.explicit_where(|value| value.starts_with(['L', 'N']));
+
     Ok(Tables {
+        letter_or_number,
         width_zero,
         width_two,
         emoji_vs16_widens: Ranges::from_unsorted(emoji.basic_vs16),
@@ -505,6 +527,12 @@ pub fn generate(inputs: &UnicodeInputs) -> Result<String> {
         "Code points that are discarded rather than stored: controls, surrogates and noncharacters.",
         &tables.invalid,
     )?;
+    write_table(
+        &mut out,
+        "LETTER_OR_NUMBER",
+        "Code points of General Category L (letters) or N (numbers): what a double-click counts as a word character besides the configured set.",
+        &tables.letter_or_number,
+    )?;
     Ok(out)
 }
 
@@ -552,6 +580,7 @@ pub fn unicode_tables() -> Result<()> {
         ("EMOJI_VS16_WIDENS", &tables.emoji_vs16_widens),
         ("EMOJI_VS15_NARROWS", &tables.emoji_vs15_narrows),
         ("INVALID", &tables.invalid),
+        ("LETTER_OR_NUMBER", &tables.letter_or_number),
     ] {
         tracing::info!(
             "{name}: {} ranges, {} code points",
@@ -598,6 +627,12 @@ FF01..FF03     ; F  # Po    fullwidth
 00AD           ; Cf #       SOFT HYPHEN
 200B..200F     ; Cf #   [5] ZERO WIDTH SPACE..RIGHT-TO-LEFT MARK
 D800..DFFF     ; Cs # [2048] <surrogate-D800>..<surrogate-DFFF>
+0041..005A     ; Lu #  [26] LATIN CAPITAL LETTER A..LATIN CAPITAL LETTER Z
+05D0           ; Lo #       HEBREW LETTER ALEF
+00B2..00B3     ; No #   [2] SUPERSCRIPT TWO..SUPERSCRIPT THREE
+2160           ; Nl #       ROMAN NUMERAL ONE
+002B           ; Sm #       PLUS SIGN
+1F600          ; So #       GRINNING FACE
 ";
 
     const EMOJI: &str = "\
@@ -817,6 +852,48 @@ D800..DFFF     ; Cs # [2048] <surrogate-D800>..<surrogate-DFFF>
     }
 
     #[test]
+    fn letters_and_numbers_are_in_the_letter_or_number_table() {
+        let t = tables();
+        for cp in [0x41, 0x5A, 0x05D0, 0xB2, 0xB3, 0x2160] {
+            assert!(t.letter_or_number.contains(cp), "{cp:04X} is L or N");
+        }
+    }
+
+    #[test]
+    fn symbols_marks_controls_and_unassigned_are_not_letters_or_numbers() {
+        let t = tables();
+        for cp in [
+            0x2B,
+            0x1F600,
+            0x0300,
+            0x0903,
+            0x00AD,
+            0x00,
+            0xD800,
+            0x5A + 1,
+            0x4E00,
+        ] {
+            assert!(!t.letter_or_number.contains(cp), "{cp:04X} is not L or N");
+        }
+        assert_eq!(
+            t.letter_or_number.as_slice(),
+            &[
+                (0x41, 0x5A),
+                (0xB2, 0xB3),
+                (0x05D0, 0x05D0),
+                (0x2160, 0x2160)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_letter_or_number_table_is_emitted() {
+        let text = generate(&inputs(EAW, GC, EMOJI)).expect("generates");
+        assert!(text.contains("pub const LETTER_OR_NUMBER: &[(u32, u32)] = &["));
+        assert!(text.contains("    (0x05D0, 0x05D0),\n"));
+    }
+
+    #[test]
     fn missing_defaults_widen_only_code_points_without_an_explicit_line() {
         // Outside the CJK ranges, so only the `@missing` default can widen.
         let eaw = "# @missing: B000..BFFF; W\nB100..B1FF ; N # explicit\n";
@@ -900,5 +977,7 @@ D800..DFFF     ; Cs # [2048] <surrogate-D800>..<surrogate-DFFF>
         assert_eq!(t.emoji_vs16_widens.range_count(), 116);
         assert_eq!(t.emoji_vs15_narrows.code_point_count(), 1193);
         assert_eq!(t.emoji_vs15_narrows.range_count(), 80);
+        assert_eq!(t.letter_or_number.code_point_count(), 147_596);
+        assert_eq!(t.letter_or_number.range_count(), 778);
     }
 }
