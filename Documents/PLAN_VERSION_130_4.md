@@ -13377,6 +13377,70 @@ production code changes.
 
 ---
 
+## Task 253 — Unscroll Drops an Image Straddling the Window Top (v0.13.4; activated 2026-12-24)
+
+**Goal.** The `multicell_ops` fuzz target passes on the input the advisory "Fuzz smoke" job
+crashed on (PR #723, `fuzz_targets/multicell_ops.rs:36`, `RunFailure { op_index: 45, failure:
+PlacementDroppedWhileVisible }`), and the buffer and the oracle agree on what an unscroll does
+to an image whose screen position cannot be numbered. Added and activated by the orchestrator
+on 2026-12-24; reproduces on `main` (`dd62db30`).
+
+### 253 — Findings (2026-12-24, against `dd62db30`)
+
+- **Minimised input.** `cargo fuzz tmin` takes the 116-byte crash to 13 bytes. Decoded (screen
+  10×5, scrollback 4): `PlaceImage { columns: 2, rows: 2 }` at row 0, `ScrollUp(1)` (the image
+  now shows row 0 in the scrollback and row 1 on the screen's top line, so it straddles the
+  window's top), `ScrollRegion { top: 1, bottom: 4 }` (one row below the region),
+  `Unscroll(1)`. After the unscroll the image is gone.
+- **Cause.** `Buffer::remap_placements_by_screen` (`freminal-buffer/src/buffer/images.rs`)
+  keeps a straddler on its screen rows by moving its origin by the splice's shift (−1 here).
+  The origin is row 0, so the new origin would be row −1; `RowNumber::checked_offset` returns
+  `None` and `stays_on_screen` turns that into `PlacementMove::Remove`. The image's second row
+  was on screen before and its screen row still exists after, so a visible image disappears.
+  It is not a reflow, eviction, ED 3, RIS, alternate-screen or compaction path, and the text
+  sizing blocks in the original input play no part.
+- **Reach.** Only an origin closer to row 0 than the unscroll's count: an image within the
+  first rows a session has ever numbered (the primary namespace starts at 0 and is never
+  reset), or a tall image whose origin is that early. A splice that puts rows in shifts
+  origins down and cannot hit it.
+- **Documented behaviour disagrees.** `KITTY_PROTOCOL_REFERENCE.md`, "How freminal handles
+  unscroll", says an image straddling the region's edge "(or the top of the screen) stays on
+  its screen rows", and lists no exception. Two neighbouring paths already document the same
+  limit as a choice: a reflow removes a placement "whose origin would be before row 0"
+  ("Reflow" bullet), and a put whose top row cannot be numbered falls back to the region's top
+  row ("kitty has no such case (its rows can be negative)").
+- **Oracle.** `row_holders.rs` classifies the image as `Fate::Straddles` and requires it kept,
+  at `first.offset(shift)`, which saturates at row 0 and so names no real position either. The
+  oracle is right against the documented behaviour; whether the documented behaviour or the
+  buffer moves is R253.1.
+
+### 253 — Rulings
+
+- **R253.1 — An unscroll straddler whose origin cannot be numbered (open).** Options:
+  - **(a)** Keep the removal and document it as a difference from kitty, as the reflow rule
+    does. The oracle excuses a screen-rows move whose new origin is before row 0
+    (`checked_offset` is `None`); a buffer test pins the removal; the unscroll section of
+    `KITTY_PROTOCOL_REFERENCE.md` and the doc comment of `remap_placements_by_screen` say so.
+  - **(b)** Keep it visible with a fallback, as the put does: origin row 0 and the rows that
+    no longer fit cut from the bottom, so the right screen rows show but the image's top part
+    shows instead of its lower part.
+  - **(c)** Make the position representable (a placement source-row offset, or a primary
+    namespace that does not start at 0). A data-model change; a `FUTURE_PLANS.md` entry rather
+    than this task.
+
+  Recommendation: (a). It matches the existing reflow rule, needs no data-model change, and
+  the case only arises in a session's first screenful or so.
+
+### 253 — Subtasks
+
+- **253.1 — Fix per R253.1, with the reproducer.** The minimised input goes into
+  `fuzz/regressions/multicell_ops/` (with its line in `decoded_corpus.golden`) in the same
+  commit as the fix, with a regression test in the owning crate. Not started: waits on R253.1.
+- **253.2 — Sibling search.** `cargo xtask fuzz multicell_ops --time 600` after 253.1; record
+  time, exec/s, `cov`, `ft` and findings. Not started.
+
+---
+
 ## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
 
 **Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
