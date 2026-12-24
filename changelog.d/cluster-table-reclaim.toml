@@ -10,5 +10,6 @@ or in scrollback holds any more is now freed when room runs low, and after a ref
 
 A pane can still run short of room if more distinct long text than it allows is held on screen
 and in scrollback at once. A long grapheme cluster then shows as U+FFFD. A text-sizing block now
-keeps its size and position and shows U+FFFD as its text, instead of not being drawn at all.
+keeps its size and position and shows U+FFFD as its text, instead of not being drawn at all. Text
+already drawn as U+FFFD stays that way when room is freed later; a program has to draw it again.
 """

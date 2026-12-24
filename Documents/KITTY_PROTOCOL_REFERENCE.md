@@ -2953,7 +2953,8 @@ listed under "Documented differences from kitty (text cells)" below.
   of cluster text, or 65,536 entries, counted over storage slots including retired
   ones (a slot is retired only after about 8,000 reuses). While the caps are
   full of text still in use, every new long cluster in that pane is stored as
-  U+FFFD, until a sweep frees room. The text cap alone would allow about 69,900 entries
+  U+FFFD, stored inline in the cell; a later sweep frees room for clusters written afterwards
+  but does not restore a cell already holding U+FFFD. The text cap alone would allow about 69,900 entries
   of the 15-byte minimum, so the entry cap binds for clusters of 15 or 16 bytes and
   the text cap for longer ones. At 65,536 short entries, with each entry's
   shared-string, list and map overhead, a full table costs roughly 5–7 MiB per pane. Each snapshot holds a read-only view of the table; the
@@ -3805,7 +3806,8 @@ Where freminal differs from kitty:
   block text than the budget is held on screen and in scrollback at once is a new long block
   text refused for room. The block is then still placed: it keeps its width, rows, scale and
   alignment, the cursor moves as for a stored block, and U+FFFD is drawn as its text, the
-  fallback an over-long grapheme cluster gets. A text refused for itself (over 4096 bytes, a C1
+  fallback an over-long grapheme cluster gets. The U+FFFD is stored in the cell, so freeing
+  room later does not restore it: only blocks drawn afterwards keep their text. A text refused for itself (over 4096 bytes, a C1
   control, invalid UTF-8) is still discarded. Blocks already on screen keep drawing. Kitty has
   no such limit.
 

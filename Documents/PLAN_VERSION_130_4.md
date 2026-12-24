@@ -4086,8 +4086,47 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     rename the two misspelt test names. Check whether the newer `typos` or the files'
     arrival introduced the hits.
   - **Verification:** `typos` clean at the repository root; `cargo xtask ci` green.
-  - **Status:** scheduled to the orchestrator: repository tooling outside this task's scope
+  - **Status (2026-12-23):** fixed by Task 242 on `main`, which reached this branch with the
+    merge of `aac3ad97`; `typos` is clean. Originally: scheduled to the orchestrator, repository
+    tooling outside this task's scope
     (it touches other tasks' files). The remaining CI steps were run one by one for Task 193.
+- **193.C7 — the docs implied freed room restores a block already drawn as U+FFFD.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844889), at `docs/kitty-protocols.md`.
+  - **Impact:** documentation only. `TChar::from_block_text` stores an inline U+FFFD, so a
+    later sweep cannot bring the text back. Only blocks drawn after room is free keep their
+    text, and a program must redraw an existing one.
+  - **Scope of fix, approach:** reworded `docs/kitty-protocols.md`, the changelog fragment,
+    `osc-66.toml`, `DESIGN_DECISIONS.md` (the Task 104 caps line and the exhausted-block-text
+    bullet) and `KITTY_PROTOCOL_REFERENCE.md` (two bullets).
+  - **Verification:** `lint-markdown`, `changelog check`, `vt check`.
+  - **Status:** fixed (2026-12-23).
+- **193.C8 — `build_reclaim_buffer` built about 3,100 scrollback rows, not 10,000.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844900), at
+    `freminal-buffer/benches/buffer_row_bench.rs`.
+  - **Impact:** `TChar::NewLine` passed to `insert_text` is stored as a cell and does not
+    advance a row. Counted: 3,124 scrollback rows (plain) and 3,205 (clusters), so the
+    5,000-row compression budget compressed all of `sweep_clusters`' scrollback and no compact
+    rows were swept. No timing had been recorded from it.
+  - **Scope of fix, approach:** each line now ends with `handle_cr()` and `handle_lf()`. Before
+    timing, the builder asserts 10,000–10,031 scrollback rows; for `sweep_plain`, at least
+    10,000 compressed; for `sweep_clusters`, exactly 5,000 compressed and at least 5,000
+    compact. `bench_cluster_text` and `cluster_clock_probe` go through `handle_incoming_data`,
+    where `\r\n` is a real CR/LF, so they were correct.
+  - **Verification:** `bench_cluster_reclaim --test` passes with the assertions.
+  - **Status:** fixed (2026-12-23). No timed run: CPU pressure was 12.7. `sweep_clusters/10000`
+    now sweeps about three times the rows. It is a new benchmark with no `main` counterpart,
+    and a quiet-machine run is with the orchestrator.
+- **193.C9 — `CompressedBlock::heap_bytes()` left out the cluster-id summary.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844906), at
+    `freminal-buffer/src/compressed_block.rs`.
+  - **Impact:** `Buffer::heap_bytes().blocks_bytes` under-reported blocks holding clusters, by
+    4 bytes per distinct id.
+  - **Scope of fix, approach:** add `len() * size_of::<ClusterId>()` for a present summary,
+    saturating. A boxed slice's length is its allocation.
+  - **Verification:** `heap_bytes_counts_the_cluster_summary` (two ids) and
+    `heap_bytes_of_an_ascii_block_is_only_the_compressed_payload`. No figure elsewhere pins an
+    absolute value.
+  - **Status:** fixed (2026-12-23).
 
 ---
 

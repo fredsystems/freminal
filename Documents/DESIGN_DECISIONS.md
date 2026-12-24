@@ -2332,7 +2332,9 @@ version policy is in the `freminal-unicode-tables` skill.
   no row holds are now freed by a sweep ("Cluster Table Reclamation (Task 193)").
 - Caps: 256 bytes per cell, 1 MiB of cluster text per table, 65,536 entries (the entry cap binds for
   15- and 16-byte clusters). A full table costs 5–7 MiB per pane. Past a cap, new long clusters in
-  that pane are U+FFFD until a sweep frees room. Multicell text has its own budgets (Task 104).
+  that pane are drawn as U+FFFD, stored inline in the cell. A later sweep frees room for clusters
+  written afterwards; it cannot restore a cell already holding U+FFFD, which needs a redraw.
+  Multicell text has its own budgets (Task 104).
 - Copy-on-write copies the entry list once per snapshot cycle while the table grows: O(n) per cycle,
   bounded by the cap, accepted. Paged storage is `FUTURE_PLANS.md` B.17.
 - _Rejected: `TChar::Cluster(Arc<Box<str>>)`._ It removes `Copy`, and measured 2.5–5x on hot paths
@@ -6127,7 +6129,9 @@ would for a stored block, and clusters and blocks stop failing differently.
   UTF-8 (refused before the table) and geometric refusals (a block taller than its region, a
   scaled block on a DECDWL/DECDHL row).
 - The substitute is an inline `Utf8` U+FFFD, so it needs no table room and goes through the same
-  shaping path as any block text. `TChar::from_block_text` is the placement path's entry point;
+  shaping path as any block text. Because it is stored in the cell, it is permanent: freeing room
+  later does not bring the original text back, and only blocks drawn after room is free keep
+  their text. `TChar::from_block_text` is the placement path's entry point;
   `from_multicell_text` keeps returning `None` for any refusal, which the code that drops
   characters joined onto an existing block relies on (it keeps the block's old text).
 - `multicell_ops` cannot hold 256 KiB of live block text on its small screen, so the room
