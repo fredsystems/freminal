@@ -160,7 +160,7 @@ Why each lane is ordered as it is:
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
-| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
+| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | In progress | 254; R254.10; R256.1–R256.4 open   |
 
 ---
 
@@ -14247,11 +14247,143 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
 
 ---
 
-## Task 256 — Presentation and Terminal State Reports (DECRQPSR, DECRQTSR) (stub, v0.13.4)
+## Task 256 — Presentation and Terminal State Reports (DECRQPSR, DECRQTSR) (v0.13.4)
 
 **Goal.** freminal answers DECRQPSR (`CSI Ps $ w`: Ps 1 the cursor information report DECCIR,
 Ps 2 the tab stop report DECTABSR) and DECRQTSR (`CSI Ps $ u`, the terminal state report), so that
 attribute 17 ("terminal state interrogation") in the DA1 reply is true.
+
+**Activated 2026-12-24** on `task-256/decrqpsr-decrqtsr`, cut from `task-254/vt-audit-fixes` at
+`de10377c`. The activation audit (below) found that the stub's premise is half wrong: xterm does
+not implement DECRQTSR, and the format of its reply is defined by no source. Rulings R256.1–R256.4
+are needed before implementation starts.
+
+### Activation audit (256.0)
+
+Sources read: xterm 415 (2026-12-22) `ctlseqs.txt`, `charproc.c` (`CASE_DECRQPSR`, `encode_scs`,
+`is_96charset`, `unparseseq`), `misc.c` (`restore_DECCIR`, `restore_DECTABSR`, the DECRSPS arm of
+the DCS handler), `VTPrsTbl.c` (the `$` table); the VT510 manual pages DECRQPSR, DECCIR, DECTABSR,
+DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Interrogation"
+(pp. 5-191 to 5-208) and §5.6.3.4 (DECCTR).
+
+- **DECRQPSR (`CSI Ps $ w`).** STD 070 and VT510: Ps 0 is ignored (no report), 1 is DECCIR, 2 is
+  DECTABSR. xterm (`CASE_DECRQPSR`, VT level 3 and up) reads only the first parameter and answers
+  nothing for any other value. Reply framing is `DCS Ps $ u D…D ST`; `write_dcs_response` gives it
+  (7-bit or S8C1T, ST terminator, never tmux-wrapped). Not reached in freminal today: `dollar` in
+  `csi_dispatch.rs` has no `w` arm, so it is logged and dropped.
+- **DECCIR body** (STD 070 p. 5-200 to 5-203, VT510 DECCIR, xterm byte layout from `unparseseq`):
+  `Pr;Pc;Pp;Srend;Satt;Sflag;Pgl;Pgr;Scss;Sdesig`, e.g. the default `1;1;1;@;@;@;0;2;@;BBBB`. Every
+  field maps to existing freminal state:
+  - `Pr;Pc`: the cursor's screen position, 1-based and absolute (xterm sends `cur_row + 1` and
+    `cur_col + 1` whatever DECOM and DECLRMM say, unlike CPR; STD 070 says the data is what DECSC
+    saves, which is the absolute position). freminal: `cursor_screen_pos()`. With a pending wrap the
+    column is the last column (xterm keeps `cur_col` there with `do_wrap` set).
+  - `Pp`: always `1`. freminal has no pages; STD 070: "in a single page configuration, the Pp
+    parameter would be 1"; xterm sends a constant `thispage = 1`.
+  - `Srend`: `0x40` plus bit 4 (8) reverse, bit 3 (4) blink, bit 2 (2) underline, bit 1 (1) bold;
+    the extension bit is never set (STD 070: "always reset on VT420"; xterm never sets it). xterm
+    maps `INVERSE` (SGR 7), `BLINK` (SGR 5 and 6), `UNDERLINE` (SGR 4 only) and `BOLD` (SGR 1 only;
+    faint is a separate flag). freminal: reverse from the pen, blink is `BlinkState` Slow or Fast,
+    bold is `FontWeight::Bold` (faint is a separate decoration, as in xterm). Underline: see R256.3.
+    xterm's restore reads bit 5 (16) as invisible for VT520 levels but its report never sets it, so
+    freminal does not report concealment either.
+  - `Satt`: `0x40` plus bit 1 for the DECSCA selective-erase attribute. freminal does not implement
+    DECSCA (`csi-decsca` is `missing`, not planned; the cell model has no protected bit), so this is
+    always `@`, which is true.
+  - `Sflag`: `0x40` plus bit 4 (8) autowrap pending, bit 3 (4) SS3 pending, bit 2 (2) SS2 pending,
+    bit 1 (1) DECOM. freminal: `WrapState::Pending`, `CharsetState::single_shift()` (G3 / G2),
+    `is_decom_enabled()`.
+  - `Pgl;Pgr`: digits 0–3, the slots invoked into GL and GR. freminal: `CharsetState::gl()` /
+    `gr()` (GR is tracked but never applied; reporting it is correct, it is the state DECSC saves).
+  - `Scss`: `0x40` plus bit n set when Gn holds a 96-character set. Every set freminal models (`B`,
+    `A`, `0`) is a 94-character set and the 96-set designators are not modelled, so this is always
+    `@`.
+  - `Sdesig`: the SCS tails for G0–G3 in order, no separators (STD 070 places it last because `;`
+    can occur in a tail). freminal's sets map to xterm's `scs_table` tails `B`, `A`, `0`.
+- **DECTABSR body** (STD 070 p. 5-204, VT510 DECTABSR): the 1-based columns of every set tab stop,
+  separated by `/`; xterm emits nothing between `2$u` and the first number and an empty list when
+  no stop is set. xterm reports only columns inside the current width and truncates at 26 stops
+  (its 30-slot reply parameter array, `NPARAM`); its tab storage stops at column 1024 (`MAX_TABS`).
+  freminal: `Buffer::tab_stops` (`Vec<bool>`, one per column). See R256.4.
+- **DECRSPS (`DCS Ps $ t D…D ST`).** xterm implements both forms (VT level 3 and up):
+  `restore_DECCIR` stops at the first invalid field and keeps what it already applied (STD 070
+  allows that: "This may leave the terminal state partially unrestored"); it requires `Pp` to be 1,
+  bounds row and column by the screen, and decodes `Sdesig` through its SCS decoder.
+  `restore_DECTABSR` clears every stop, then sets each listed column it can hold, stopping at the
+  first byte that is neither a digit nor `/`. Every field it restores has freminal state except
+  `Satt` (no DECSCA), which would be read and ignored. See R256.1.
+- **DECRQTSR (`CSI Ps $ u`) and DECRSTS (`DCS Ps $ p D…D ST`).** xterm implements neither:
+  `VTPrsTbl.c` maps `CSI … $ u` to the ground state with the comment `vt420:DECRQTSR`, and the DCS
+  handler has no `$ p` arm. Yet xterm sends 17 in DA1. The DECTSR body is not defined by any source:
+  STD 070 p. 5-207 says it is a sixel-encoded string with a two-byte checksum whose "format … is
+  firmware revision dependent. Software should not expect the format to remain the same across
+  firmware revisions or different members of a terminal family", and VT510's DECTSR page points
+  only at DA1–DA3. STD 070 §5.6.3.4 also defines DECRQTSR Ps 2, the colour table report (DECCTR,
+  `DCS 2 $ s Pc;Pu;Px;Py;Pz/… ST`), for devices with the TSI and colour text extensions; xterm does
+  not implement it either. The `$ u` final is free in freminal (only the `?`, `>`, `<`, `=` and SP
+  forms of `u` are routed). See R256.2.
+- **Other skills.** No terminfo capability or XTGETTCAP name describes these sequences
+  (`freminal-terminfo`: no change). Reply size: DECCIR is at most about 40 bytes; DECTABSR grows
+  with the width (R256.4). Fuzzing: the `terminal_state` target already checks every reply's
+  framing (`check_reply_bytes`); the new sequences need dictionary entries and seeds.
+
+### Rulings needed
+
+- **R256.1 — Are the restore halves in scope?** Recommendation: **DECRSPS yes, DECRSTS no.** xterm
+  implements DECRSPS for both reports, STD 070 and VT510 present the reports as the save half of a
+  save/restore pair, and every field maps to state freminal already has; it gives an application no
+  power it lacks today (CUP, SGR, DECOM, SCS, SS2/SS3, HTS and TBC reach the same state). DECRSTS
+  restores a DECTSR, which falls with R256.2.
+- **R256.2 — DECRQTSR.** Recommendation: **do not implement DECRQTSR, DECTSR or DECRSTS** (nor the
+  DECCTR colour table). Record `csi-decrqtsr` as `stub` (recognised, no reply, as xterm's ground
+  state; STD 070: "If the terminal does not recognize the type of DECTSR requested, the entire
+  command is ignored") with gap `not-planned`, and a `dcs-decrsts` entry likewise. The DECTSR body
+  would be a format freminal invents, with no reader anywhere: STD 070 tells software not to rely on
+  it. 17 is then backed by DECRQM, DECRQSS, DECRQPSR and DECRSPS, exactly xterm's set; `csi-da1`
+  says so and names DECRQTSR as deliberately omitted, as xterm does. The alternative, a
+  freminal-defined opaque DECTSR with a matching DECRSTS, is a design task of its own.
+- **R256.3 — DECCIR underline bit for freminal's underline styles.** xterm sets it only for SGR 4
+  (single); its SGR 21 (double) is a separate flag and does not set it, and it ignores `4:n` styles.
+  freminal has one `UnderlineStyle` (Single, Double, Curly, Dotted, Dashed) and cannot tell "4 then
+  21" (xterm: bit set) from "21" (xterm: bit clear). The sources are silent on curly, dotted and
+  dashed. Recommendation: **set the bit for any style other than `None`** (STD 070's meaning is
+  "underline rendition selected"); a DECRSPS restore then gives a single underline. Alternative: set
+  it only for `Single`, matching xterm for SGR 4 and SGR 21 alone.
+- **R256.4 — DECTABSR length.** xterm truncates at 26 stops (an artefact of its reply buffer) and
+  never has stops beyond column 1024. Recommendation: **report every stop inside the current width,
+  no truncation**: STD 070 asks for the stops "currently set", a truncated list restored through
+  DECRSPS silently loses stops, and the reply is bounded by the width (at most 65,535 columns,
+  `MAX_COMPACT_ROW_WIDTH`; about 6 bytes a stop) and by the reply queue (`MAX_QUEUED_REPLY_BYTES`),
+  which drops and counts excess replies. Alternative: cap at 1,024 columns, citing xterm's
+  `MAX_TABS`.
+
+### Subtasks (assuming the recommendations; adjusted to the rulings before work starts)
+
+- **256.1 — Parser routing.** `csi_dispatch.rs` `dollar`: `w` parses the first parameter (later
+  ones ignored, as xterm) into `TerminalOutput::RequestPresentationStateReport(PresentationReport)`,
+  a new enum `{ CursorInformation, TabStops }` in `freminal-common`'s terminal output; Ps 0,
+  omitted or any other value is `Skipped` with a debug log. `u` is DECRQTSR, recognised and
+  `Skipped` (R256.2). Parser unit tests for each Ps, extras, sub-parameters and overflow.
+- **256.2 — DECTABSR reply.** Handler arm writes `2$u` plus the `/`-separated 1-based stops inside
+  the width. Tests: default stops at 80 columns (`9/17/…/73`), none set (`2$u`), a custom set, a
+  stop in the last column, 7-bit and 8-bit framing, ordering before a following DA1 through
+  `handle_incoming_data`, the tmux passthrough reply unwrapped, a wide screen with every column set.
+- **256.3 — DECCIR reply.** Handler arm builds the body from the state listed in the audit, through
+  small encoding helpers with unit tests per field (each Srend, Sflag bit; GL/GR; each designator;
+  absolute position under DECOM and DECLRMM; pending wrap at the last column; alternate screen).
+  Same framing, ordering and tmux tests as 256.2.
+- **256.4 — DECRSPS.** `handle_device_control_string`: `1$t` and `2$t` (any other Ps ignored)
+  restore through existing setters, applying fields in order and stopping at the first invalid one,
+  as xterm; row and column bounded by the screen, `Pp` must be 1, `Satt` read and ignored, unknown
+  designators handled as the corresponding SCS escape is. Round-trip tests (report, change, restore,
+  report again) for both, plus each invalid-field stop point and an over-long tab list.
+- **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
+  restore; record the target, rate and run.
+- **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,
+  `csi-decrqtsr`, `dcs-decrsts`; `csi-da1` names the functions behind 17; `vt render` / `vt check`;
+  a changelog fragment.
+- **256.7 — Spec review and adversarial review** of the branch; findings fixed or recorded as
+  256.C entries.
 
 **Why (R254.10, maintainer, 2026-12-24).** Task 254's spec review (254.C7) found that DA1's 17
 claims an extension freminal only half implements: DECRQSS and DECRQM exist, DECRQPSR and DECRQTSR
@@ -14264,7 +14396,7 @@ the VT510 manual (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECTSR); DEC STD 070 (th
 interrogation extension). Decide at activation whether the restore halves (DECRSPS, DECRSTS) are
 in scope, and how replies are framed (`freminal-reply-path`).
 
-**Dependencies.** Task 254 (DA1 body, reply framing). Not decomposed.
+**Dependencies.** Task 254 (DA1 body, reply framing). Decomposed at activation (above).
 
 ---
 
