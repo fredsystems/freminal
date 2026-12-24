@@ -46,7 +46,7 @@ use freminal_common::buffer_states::{
     cluster_table::ClusterLookup,
     row_number::RowNumber,
     tchar::TChar,
-    word_characters::{WordCharacters, WordScan},
+    word_characters::{WordCharacters, WordMembership, WordScan},
     wrap_gap::{WrappedHead, wrap_gap_joins},
 };
 
@@ -491,8 +491,8 @@ fn word_run_start(
     let mut first = None;
     let mut end_col = 0;
     let mut reach = RunReach::RowEdge;
-    let mut emit = |entry: RowEntry, word: bool| {
-        if word {
+    let mut emit = |entry: RowEntry, membership: WordMembership| {
+        if membership == WordMembership::Word {
             if first.is_none() {
                 first = Some((entry.first_col, entry.role));
             }
@@ -544,8 +544,8 @@ fn word_run_end(
     let mut last_col = None;
     let mut first_role = CellRole::Narrow;
     let mut reach = RunReach::RowEdge;
-    let mut emit = |entry: RowEntry, word: bool| {
-        if word {
+    let mut emit = |entry: RowEntry, membership: WordMembership| {
+        if membership == WordMembership::Word {
             if last_col.is_none() {
                 first_role = entry.role;
             }

@@ -34,6 +34,25 @@ use super::cluster_table::ClusterLookup;
 use super::tchar::TChar;
 use super::unicode_cells::is_letter_or_number;
 
+/// Whether a cell is part of a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordMembership {
+    /// The cell is a word character.
+    Word,
+    /// The cell ends a word.
+    Boundary,
+}
+
+impl From<bool> for WordMembership {
+    fn from(is_word_character: bool) -> Self {
+        if is_word_character {
+            Self::Word
+        } else {
+            Self::Boundary
+        }
+    }
+}
+
 /// Two 64-bit words, one bit per ASCII code point.
 type AsciiBits = [u64; 2];
 
@@ -102,10 +121,17 @@ impl WordCharacterSet {
     /// numbers.
     const KITTY_DEFAULT: &'static str = "@-./_~?&=%+#";
 
+    /// The most distinct non-ASCII rejected characters
+    /// [`Self::new_counting`] remembers in order to count each once. It bounds
+    /// the memory a hostile text can make the count take.
+    const MAX_TRACKED_REJECTED: usize = 4 * Self::MAX_CHARACTERS;
+
     /// Build a set from `text`, normalising it (see the type documentation).
     ///
-    /// Characters dropped because the set is full are reported once, as
-    /// counts only, never as text.
+    /// Distinct characters dropped because the set is full are reported in a
+    /// single warning per call, as a count only, never as text. Past a bound
+    /// on how many rejected characters are remembered the count can include
+    /// repeats; it is only ever shown in that warning.
     #[must_use]
     pub fn new(text: &str) -> Self {
         let (set, dropped) = Self::new_counting(text);
@@ -123,6 +149,12 @@ impl WordCharacterSet {
     /// how many distinct characters were dropped because the set was full
     /// (0 when none were). For callers that rebuild a set on every edit and
     /// report the truncation themselves.
+    ///
+    /// Each distinct rejected character counts once. Rejected ASCII is tracked
+    /// exactly; rejected non-ASCII is tracked up to `4 * MAX_CHARACTERS`
+    /// characters, and past that each further non-ASCII character not already
+    /// tracked is counted without being remembered, so the count can
+    /// over-count repeats of those. It is used for a warning or a note only.
     #[must_use]
     pub fn new_counting(text: &str) -> (Self, usize) {
         let mut kept = String::new();
@@ -130,6 +162,8 @@ impl WordCharacterSet {
         let mut other: Vec<char> = Vec::new();
         let mut count = 0_usize;
         let mut over_cap = 0_usize;
+        let mut rejected_ascii = [0_u64; 2];
+        let mut rejected_other: Vec<char> = Vec::new();
         for c in text.chars().filter(|c| !c.is_control()) {
             let position = match u8::try_from(c) {
                 Ok(b) if b.is_ascii() => {
@@ -144,7 +178,23 @@ impl WordCharacterSet {
                 },
             };
             if count >= Self::MAX_CHARACTERS {
-                over_cap += 1;
+                match u8::try_from(c) {
+                    Ok(b) if b.is_ascii() => {
+                        if !bit_is_set(&rejected_ascii, b) {
+                            set_bit(&mut rejected_ascii, b);
+                            over_cap += 1;
+                        }
+                    }
+                    _ => match rejected_other.binary_search(&c) {
+                        Ok(_) => {}
+                        Err(at) => {
+                            over_cap += 1;
+                            if rejected_other.len() < Self::MAX_TRACKED_REJECTED {
+                                rejected_other.insert(at, c);
+                            }
+                        }
+                    },
+                }
                 continue;
             }
             match position {
@@ -408,17 +458,17 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
         &mut self,
         item: T,
         text: TChar,
-        emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
+        emit: &mut impl FnMut(T, WordMembership) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         if self.rule.is_word_char(text, self.scan, self.clusters) {
-            return emit(item, true);
+            return emit(item, WordMembership::Word);
         }
         if is_colon(text) {
             self.held[0] = Some((item, text));
             self.len = 1;
             return ControlFlow::Continue(());
         }
-        emit(item, false)
+        emit(item, WordMembership::Boundary)
     }
 
     /// Emit the held `:` as not a word character, then the held `/`, if any.
@@ -426,16 +476,16 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
     #[inline(never)]
     fn release_undecided<B>(
         &mut self,
-        emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
+        emit: &mut impl FnMut(T, WordMembership) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         self.len = 0;
         let [colon, slash] = std::mem::take(&mut self.held);
         if let Some((item, _)) = colon {
-            emit(item, false)?;
+            emit(item, WordMembership::Boundary)?;
         }
         if let Some((item, text)) = slash {
             let word = self.rule.is_word_char(text, self.scan, self.clusters);
-            emit(item, word)?;
+            emit(item, WordMembership::from(word))?;
         }
         ControlFlow::Continue(())
     }
@@ -452,7 +502,7 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
         &mut self,
         item: T,
         text: TChar,
-        emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
+        emit: &mut impl FnMut(T, WordMembership) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         match self.settled(text) {
             Some(word) => emit(item, word),
@@ -467,7 +517,7 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
     /// hundreds of thousands of cells can make the same two calls itself to
     /// keep its per-cell path free of a call.
     #[inline]
-    pub fn settled(&self, text: TChar) -> Option<bool> {
+    pub fn settled(&self, text: TChar) -> Option<WordMembership> {
         if self.len != 0 {
             return None;
         }
@@ -475,7 +525,7 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
             TChar::Ascii(b) => bit_is_set(self.ascii, b),
             _ => self.rule.is_word_char(text, self.scan, self.clusters),
         };
-        (word || !is_colon(text)).then_some(word)
+        (word || !is_colon(text)).then_some(WordMembership::from(word))
     }
 
     /// [`Self::push`] for a cell that is a candidate `:`, or that arrives
@@ -486,7 +536,7 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
         &mut self,
         item: T,
         text: TChar,
-        emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
+        emit: &mut impl FnMut(T, WordMembership) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         if self.len == 0 {
             // Normally a `:` that is not a word character on its own, which
@@ -507,19 +557,22 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
         self.len = 0;
         let [colon, slash] = std::mem::take(&mut self.held);
         if let Some((colon, _)) = colon {
-            emit(colon, true)?;
+            emit(colon, WordMembership::Word)?;
         }
         if let Some((slash, slash_text)) = slash {
             let word = self.rule.is_word_char(slash_text, self.scan, self.clusters);
-            emit(slash, word)?;
+            emit(slash, WordMembership::from(word))?;
         }
         let word = self.rule.is_word_char(text, self.scan, self.clusters);
-        emit(item, word)
+        emit(item, WordMembership::from(word))
     }
 
     /// The end of the row: decide whatever is still held.
     #[inline]
-    pub fn finish<B>(mut self, emit: &mut impl FnMut(T, bool) -> ControlFlow<B>) -> ControlFlow<B> {
+    pub fn finish<B>(
+        mut self,
+        emit: &mut impl FnMut(T, WordMembership) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         if self.len == 0 {
             return ControlFlow::Continue(());
         }
@@ -549,7 +602,7 @@ mod tests {
         text: &str,
         start: usize,
         break_at: Option<usize>,
-    ) -> Vec<(usize, bool)> {
+    ) -> Vec<(usize, WordMembership)> {
         let mut out = Vec::new();
         for (i, c) in text.chars().enumerate() {
             let item = start + i;
@@ -576,7 +629,7 @@ mod tests {
         // used to leave the `/` held for the next row.
         let mut flags = r.flags(WordScan::Backward, &table);
         let first = emitted(&mut flags, ":/x", 0, Some(0));
-        assert_eq!(first, vec![(0, false)]);
+        assert_eq!(first, vec![(0, WordMembership::Boundary)]);
         // The same walker, pushed again: a lone colon is held, and releasing
         // it at the end must emit only that colon.
         let second = emitted(&mut flags, ":", 10, None);
@@ -586,7 +639,11 @@ mod tests {
             tail.push((it, w));
             ControlFlow::<()>::Continue(())
         });
-        assert_eq!(tail, vec![(10, false)], "no stale `/` item");
+        assert_eq!(
+            tail,
+            vec![(10, WordMembership::Boundary)],
+            "no stale `/` item"
+        );
     }
 
     #[test]
@@ -599,6 +656,58 @@ mod tests {
         assert_eq!(set, WordCharacterSet::new(&text));
         let (_, none) = WordCharacterSet::new_counting("ab");
         assert_eq!(none, 0);
+    }
+
+    fn distinct_cjk(count: usize) -> String {
+        ('\u{4E00}'..).take(count).collect()
+    }
+
+    #[test]
+    fn a_repeated_rejected_character_counts_once() {
+        let text = format!(
+            "{}\u{2192}\u{2192}",
+            distinct_cjk(WordCharacterSet::MAX_CHARACTERS)
+        );
+        assert_eq!(WordCharacterSet::new_counting(&text).1, 1);
+    }
+
+    #[test]
+    fn repeated_retained_characters_report_nothing() {
+        let text = format!("aab{}", distinct_cjk(WordCharacterSet::MAX_CHARACTERS - 2));
+        let (set, dropped) = WordCharacterSet::new_counting(&text);
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            set.as_str().chars().count(),
+            WordCharacterSet::MAX_CHARACTERS
+        );
+    }
+
+    #[test]
+    fn mixed_repeated_ascii_and_non_ascii_rejects_report_the_distinct_count() {
+        let text = format!(
+            "{}xxyy\u{2192}\u{2192}\u{2190}xy",
+            distinct_cjk(WordCharacterSet::MAX_CHARACTERS)
+        );
+        // x, y, right arrow, left arrow.
+        assert_eq!(WordCharacterSet::new_counting(&text).1, 4);
+    }
+
+    #[test]
+    fn rejects_past_the_tracker_bound_stay_bounded_and_count_at_least_the_distinct_tracked() {
+        let tracked = WordCharacterSet::MAX_TRACKED_REJECTED;
+        let rejected: String = ('\u{5000}'..).take(tracked + 500).collect();
+        let text = format!(
+            "{}{rejected}{rejected}",
+            distinct_cjk(WordCharacterSet::MAX_CHARACTERS)
+        );
+        let (set, dropped) = WordCharacterSet::new_counting(&text);
+        assert_eq!(
+            set.as_str().chars().count(),
+            WordCharacterSet::MAX_CHARACTERS
+        );
+        assert!(dropped >= tracked + 500, "{dropped}");
+        // Each of the second copy's characters is counted again at most once.
+        assert!(dropped <= 2 * (tracked + 500), "{dropped}");
     }
 
     const BOTH: [WordScan; 2] = [WordScan::Backward, WordScan::Forward];
@@ -857,11 +966,11 @@ mod tests {
 
     // ── the streaming adapter ───────────────────────────────────────
 
-    fn streamed(rule: &WordCharacters, text: &str, scan: WordScan) -> Vec<(usize, bool)> {
+    fn streamed(rule: &WordCharacters, text: &str, scan: WordScan) -> Vec<(usize, WordMembership)> {
         let row = cells(text);
         let table = ClusterTable::new();
         let mut out = Vec::new();
-        let mut emit = |item: usize, word: bool| {
+        let mut emit = |item: usize, word: WordMembership| {
             out.push((item, word));
             ControlFlow::<()>::Continue(())
         };
@@ -907,8 +1016,8 @@ mod tests {
             for text in rows {
                 let row = cells(text);
                 for scan in BOTH {
-                    let expected: Vec<(usize, bool)> = (0..row.len())
-                        .map(|index| (index, at(rule, &row, index, scan)))
+                    let expected: Vec<(usize, WordMembership)> = (0..row.len())
+                        .map(|index| (index, WordMembership::from(at(rule, &row, index, scan))))
                         .collect();
                     assert_eq!(
                         streamed(rule, text, scan),
@@ -925,7 +1034,7 @@ mod tests {
         let rule = WordCharacters::default();
         let table = ClusterTable::new();
         let mut seen = Vec::new();
-        let mut emit = |item: usize, _word: bool| {
+        let mut emit = |item: usize, _word: WordMembership| {
             seen.push(item);
             if item == 2 {
                 ControlFlow::Break("stopped")
@@ -949,7 +1058,7 @@ mod tests {
     fn a_break_while_releasing_a_held_colon_is_returned() {
         let rule = WordCharacters::default();
         let table = ClusterTable::new();
-        let mut emit = |_item: usize, _word: bool| ControlFlow::Break(());
+        let mut emit = |_item: usize, _word: WordMembership| ControlFlow::Break(());
         let mut flags = rule.flags(WordScan::Forward, &table);
         assert!(flags.push(0, TChar::Ascii(b':'), &mut emit).is_continue());
         assert!(flags.finish(&mut emit).is_break());

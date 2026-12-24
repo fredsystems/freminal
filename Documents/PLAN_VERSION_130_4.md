@@ -12984,6 +12984,26 @@ PR #722.
   `config_example.toml` on `"\n[selection]\n"`, which a CRLF checkout never contains. Fix:
   normalise CRLF to LF before searching. Verified by the Windows CI job. Status: fixed in this
   task.
+- **244.C3 — `WordCharacterSet::new_counting` counted repeats of rejected characters.**
+  Found by CodeRabbit on PR #722. Once the set was full, every occurrence of a rejected
+  character counted, so 256 distinct characters followed by `→→` reported 2 dropped instead
+  of 1, and the Settings note and the load warning over-stated what was lost. Fix: rejected
+  ASCII is tracked in a second bitmap; rejected non-ASCII goes in a sorted list capped at
+  `MAX_TRACKED_REJECTED` (`4 * MAX_CHARACTERS`, 1024), so hostile input cannot grow it.
+  Past that bound each further untracked character is counted without being remembered,
+  and the docs say so. Verified by tests: a repeated reject counts once, repeated kept
+  characters count zero, mixed ASCII and non-ASCII rejects give the distinct count, and
+  input past the bound stays bounded. Status: fixed in this task.
+- **244.C4 — The streaming word adapter carried membership as a `bool`.** Found by
+  CodeRabbit on PR #722, against `freminal-state-representation`. `WordFlags`' emit callback
+  and `settled` passed `bool` / `Option<bool>`. Fix: a `WordMembership { Word, Boundary }`
+  enum in the callback type and in `start`, `release_undecided`, `push`, `settled`,
+  `push_held` and `finish`, and in the buffer walk's two closures. `is_word_char`,
+  `is_word_at`, `contains` and `is_empty` stay `bool`: they are plain predicates that never
+  cross the streaming interface. The GUI walk uses only those, so it is unchanged.
+  Benchmark: callgrind Ir on `resolve_word_mid`, head against `c1be92ae` built the same way
+  (profiling profile), interleaved: 76,193,004–76,579,872 before, 75,556,328–75,560,034
+  after (−0.8 % to −1.3 %). Status: fixed in this task.
 
 ---
 
