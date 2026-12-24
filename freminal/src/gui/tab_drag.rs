@@ -43,9 +43,10 @@ use std::ops::Range;
 
 use conv2::ConvUtil;
 
-use super::tab_groups::{GroupCollapse, TabGroupId};
+use super::tab_groups::TabGroupId;
 use super::tab_strip_entries::{StripEntries, StripEntry};
 use super::tabs::{TabId, TabManager};
+use freminal_common::tab_group::GroupCollapse;
 
 /// How long a neighbour takes to slide into the gap, in seconds.
 pub(super) const TAB_SLIDE_SECONDS: f32 = 0.1;

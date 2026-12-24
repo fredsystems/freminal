@@ -20,15 +20,21 @@
 //! holding the same entries therefore serialise to byte-identical documents,
 //! and the comparison is exact, with nothing normalised.
 //!
+//! Tab groups: a layout that resolves has, in every window, tabs that name
+//! only declared groups, every declared group holding at least one tab, and
+//! each group's tabs in one unbroken run. `validate` is what enforces this, so
+//! the check is an oracle on it, beyond the parse and round trip.
+//!
 //! Invariant asserted: a parsed layout serialises, the output re-parses, and
 //! the re-serialised document is byte-identical to the first. Beyond that, the
 //! target does not panic, hang or run out of memory.
 
 #![no_main]
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use freminal_common::layout::Layout;
+use freminal_common::layout::{Layout, ResolvedWindow};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -40,7 +46,11 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let _ = layout.validate();
-    let _ = layout.resolve();
+    if let Ok(resolved) = layout.resolve() {
+        for window in &resolved.windows {
+            assert_groups_well_formed(window);
+        }
+    }
     let _ = layout.display_name();
 
     let first = layout.to_toml_string();
@@ -72,3 +82,48 @@ fuzz_target!(|data: &[u8]| {
         "layout changed across a round trip\nfirst:\n{first}\nsecond:\n{second}"
     );
 });
+
+/// Assert the group rules `validate` promises for a window that resolved.
+fn assert_groups_well_formed(window: &ResolvedWindow) {
+    let declared: HashSet<&str> = window.tab_groups.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(
+        declared.len(),
+        window.tab_groups.len(),
+        "a group id is repeated in a window that validated"
+    );
+
+    let mut finished: HashSet<&str> = HashSet::new();
+    let mut current: Option<&str> = None;
+    for tab in &window.tabs {
+        let member = tab.group.as_deref();
+        if let Some(id) = member {
+            assert!(
+                declared.contains(id),
+                "a tab names the undeclared group {id:?}"
+            );
+        }
+        if member != current {
+            if let Some(previous) = current {
+                finished.insert(previous);
+            }
+            if let Some(id) = member {
+                assert!(
+                    !finished.contains(id),
+                    "the tabs of group {id:?} are not contiguous"
+                );
+            }
+            current = member;
+        }
+    }
+
+    for group in &window.tab_groups {
+        assert!(
+            window
+                .tabs
+                .iter()
+                .any(|t| t.group.as_deref() == Some(group.id.as_str())),
+            "group {:?} has no tabs",
+            group.id
+        );
+    }
+}

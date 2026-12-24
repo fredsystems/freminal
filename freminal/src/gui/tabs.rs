@@ -273,6 +273,18 @@ pub enum TabError {
     /// Collapsing the group would leave no visible tab to activate.
     #[error("no tab outside the group could be made active")]
     NoTabOutsideGroup,
+
+    /// The tabs `start..end` cannot form a group: the range is empty, runs
+    /// past the last tab, or includes a tab that is already in a group.
+    #[error("tabs {start}..{end} cannot form a group (have {count} tabs)")]
+    InvalidGroupRange {
+        /// The first tab of the range.
+        start: usize,
+        /// One past the last tab of the range.
+        end: usize,
+        /// The number of tabs currently open.
+        count: usize,
+    },
 }
 
 /// A tab a `TabManager` refused to take, returned to the caller with the
@@ -1469,8 +1481,9 @@ mod tests {
 
     mod group_invariants {
         use super::*;
+        use crate::gui::tab_groups::TabGroupId;
         use crate::gui::tab_groups::test_support::assert_invariants;
-        use crate::gui::tab_groups::{GroupCollapse, TabGroupId};
+        use freminal_common::tab_group::GroupCollapse;
         use freminal_common::tab_group::TabGroupColor;
         use proptest::prelude::*;
         use proptest::test_runner::{Config, RngAlgorithm, RngSeed};

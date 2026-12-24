@@ -591,7 +591,7 @@ mod spawn_site_tests {
     #[test]
     fn a_new_tab_in_a_collapsed_group_expands_it_and_is_last_and_active() {
         use crate::gui::TabBarAction;
-        use crate::gui::tab_groups::GroupCollapse;
+        use freminal_common::tab_group::GroupCollapse;
 
         let (gui, mut win) = gui_with_one_window();
         gui.spawn_new_tab(&mut win);

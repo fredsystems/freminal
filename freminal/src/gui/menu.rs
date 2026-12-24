@@ -29,7 +29,7 @@ use super::tab_drag::{
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
 };
 use super::tab_geometry::{TabGeometry, TabShape};
-use super::tab_groups::{GroupCollapse, TabGroup, TabGroupId};
+use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
     ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
 };
@@ -40,6 +40,7 @@ use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
 use super::{TabBarAction, TabBarOutput};
+use freminal_common::tab_group::GroupCollapse;
 
 /// How the overflow menu resolves a tab's name.
 #[derive(Clone, Copy)]
@@ -6189,7 +6190,8 @@ mod tests {
 
     // ---- tab groups ----
 
-    use crate::gui::tab_groups::{GroupCollapse, TabGroupId};
+    use crate::gui::tab_groups::TabGroupId;
+    use freminal_common::tab_group::GroupCollapse;
     use freminal_common::tab_group::TabGroupColor;
 
     /// A window of `count` numbered tabs with tabs `members` in one group

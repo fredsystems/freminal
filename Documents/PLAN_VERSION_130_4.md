@@ -3457,6 +3457,16 @@ Each question below gives the options, a recommendation, and the reason for it.
   `freminal-user-docs` (180.15).
 - **R180.16.** The task-lead decisions above are accepted: the module and type placement, the
   `GroupCollapse` enum, and no new fuzz target.
+- **R180.17 — maintainer, 2026-12-24, after the hands-on build at `b41d6a89`.** The groups look
+  good, but the tab close button looks out of place. Under `Modern` only:
+  - the close button shows only on the active tab and on the tab under the pointer; idle tabs
+    show none;
+  - it is a small glyph in the tab's muted text colour, with a round hover fill while the
+    pointer is over the button itself;
+  - `Retro` is unchanged.
+
+  Subtask 180.13b. The orchestrator relayed it as "R180.16"; it is recorded as R180.17 because
+  R180.16 was already taken.
 
 **Execution order (orchestrator).** Everything that does not depend on R180.1, R180.14 or
 R180.15 runs first, and group chips and colours are drawn with today's tab shapes. Pill geometry
@@ -3500,25 +3510,26 @@ before the next one starts. The verification suite for every code subtask is:
 
 Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …`.
 
-| #      | Subtask                                                                         | Status      |
-| ------ | ------------------------------------------------------------------------------- | ----------- |
-| 180.0  | Bench baseline and bar-height measurement under both profiles                   | Done        |
-| 180.1  | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Done        |
-| 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Done        |
-| 180.3  | Colour resolver and the every-theme contrast test                               | Done        |
-| 180.4  | `TabBarSample` samples membership and groups                                    | Done        |
-| 180.5  | `layout_tab_strip` over chips and tabs                                          | Done        |
-| 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Done        |
-| 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Done        |
-| 180.8  | Tab context-menu entries and the group editor popup                             | Done        |
-| 180.9  | Three unbound `KeyAction`s                                                      | Done        |
-| 180.10 | Drag: a tab joins and leaves groups across chips                                | Done        |
-| 180.11 | Drag: a chip carries its whole group                                            | Done        |
-| 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Done        |
-| 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
-| 180.14 | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Not started |
-| 180.15 | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Not started |
-| 180.16 | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
+| #       | Subtask                                                                         | Status      |
+|---------|---------------------------------------------------------------------------------|-------------|
+| 180.0   | Bench baseline and bar-height measurement under both profiles                   | Done        |
+| 180.1   | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Done        |
+| 180.2   | Group operations on `TabManager`, pure helpers, property tests                  | Done        |
+| 180.3   | Colour resolver and the every-theme contrast test                               | Done        |
+| 180.4   | `TabBarSample` samples membership and groups                                    | Done        |
+| 180.5   | `layout_tab_strip` over chips and tabs                                          | Done        |
+| 180.6   | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Done        |
+| 180.7   | `TabBarAction` group variants, dispatch, Close Group through the guard          | Done        |
+| 180.8   | Tab context-menu entries and the group editor popup                             | Done        |
+| 180.9   | Three unbound `KeyAction`s                                                      | Done        |
+| 180.10  | Drag: a tab joins and leaves groups across chips                                | Done        |
+| 180.11  | Drag: a chip carries its whole group                                            | Done        |
+| 180.12  | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Done        |
+| 180.13  | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
+| 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Not started |
+| 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
+| 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Not started |
+| 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
 
 - **180.0 — Baseline and measurement.**
   - Capture these bench IDs before any change, with the machine quiet:
@@ -3943,8 +3954,54 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
       widgets (`Ui::new_child`, `Context::create_widget`, `ContainerAtom::measure`, and
       `memcpy`): with a 4 pt gap more of the tabs fit and are drawn. The workload grew, not the
       cost per tab.
+- **180.13b — Close button under `Modern` (R180.17; runs after 180.14).**
+  - Scope: `freminal/src/gui/menu.rs` (the tab element and its tests),
+    `freminal/src/gui/tab_geometry.rs`, `freminal/src/gui/chrome_preview.rs`,
+    `freminal/examples/chrome_gallery.rs`.
+  - Under `Modern`, the close button is drawn only on the active tab and the hovered tab. It is a
+    small glyph in the tab's muted text colour, with a round hover fill under the pointer.
+    `Retro` is unchanged.
+  - Kept:
+    - the tab's width and label position do not change when the button appears; its space is
+      reserved;
+    - the button is clickable on a truncated tab, vertically centred, and stable during a drag;
+    - the close guard, middle-click close and the tab-menu entry are unchanged;
+    - the hover tooltip stays.
+  - Gates: the contrast floor (glyph on the active pill and on the hover fill), and callgrind on
+    `tab_bar/*` against `0a2edba3`.
+  - `chrome_gallery` shows the button on the active and hovered tabs and none on the idle tab.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
+  - **Done (2026-12-24).**
+    - **Format:** `LayoutTabGroup { id, name, color, collapsed }` in `[[windows.tab_groups]]`, or
+      top-level `[[tab_groups]]` for the single-window shorthand, plus `LayoutTab::group`.
+      - `color` is always written.
+      - `name`, `collapsed` (when true), `group` and the group arrays are left out when empty.
+        So a session without groups writes the same keys as before. That holds by construction
+        (every new field is skipped when empty), and a test pins it against a literal.
+      - Saved ids are `g1`, `g2`, … in tab order.
+    - **Validation** (`LayoutError::Validation`, as the other structural errors):
+      - a duplicate id in a window;
+      - a tab naming an unknown group;
+      - a group whose tabs are not contiguous;
+      - a group with no tabs.
+
+      An unknown colour is a parse error.
+    - **Apply:** `TabManager::restore_group` rebuilds groups over the restored tabs, after the
+      active tab is switched to. A collapsed group holding the active tab loads expanded.
+      - A tab that fails to build drops out of its group. A group left with none is dropped,
+        and one left split is skipped.
+      - Applying a layout always replaces the window's tabs, so there is no merge case.
+    - **Fuzz:**
+      - three new `layout_toml` seeds;
+      - dictionary entries for the new keys and colours;
+      - the target's oracle also checks that a resolved layout has only declared, non-empty,
+        contiguous groups (an oracle extension, not a new target).
+  - **Review sent back:** `ResolvedTabGroup` carried collapse as a bool across the crate
+    boundary. `GroupCollapse` moved to `freminal-common/src/tab_group.rs`, and the TOML key
+    `collapsed` stays a bool.
+  - Verification: suite (20104 passed), clippy, machete, and `fuzz-replay` all green. No bench
+    path changed.
 - **180.15 — Docs (R180.15).** A new `docs/tabs.md`,
   `docs/layouts.md`, `LAYOUT_FORMAT.md`, a changelog fragment, and `cargo xtask site-data`.
 - **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0

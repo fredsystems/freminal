@@ -2590,7 +2590,7 @@ mod tests {
 
     #[test]
     fn a_group_collapse_change_changes_the_sample() {
-        use crate::gui::tab_groups::GroupCollapse;
+        use freminal_common::tab_group::GroupCollapse;
 
         // The active tab (2) is outside the group, so collapsing succeeds.
         assert_group_change_is_seen("collapse", |tabs| {

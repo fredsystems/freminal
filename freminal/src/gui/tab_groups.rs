@@ -23,7 +23,7 @@
 use std::num::NonZeroU64;
 use std::ops::Range;
 
-use freminal_common::tab_group::TabGroupColor;
+use freminal_common::tab_group::{GroupCollapse, TabGroupColor};
 
 use super::tabs::{RejectedTab, Tab, TabError, TabManager};
 
@@ -72,16 +72,6 @@ impl TabGroupId {
     }
 }
 
-/// Whether a group's tabs are shown or hidden behind its chip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GroupCollapse {
-    /// The group's tabs are shown in the tab bar.
-    #[default]
-    Expanded,
-    /// The group's tabs are hidden; only its chip is shown.
-    Collapsed,
-}
-
 /// A named, coloured run of contiguous tabs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabGroup {
@@ -109,6 +99,24 @@ impl TabGroup {
             collapse: GroupCollapse::Expanded,
         }
     }
+}
+
+/// A group to rebuild over a run of tabs that are already open, as when a
+/// saved layout is applied.
+#[derive(Debug, Clone)]
+pub struct RestoredGroup {
+    /// The tabs the group holds, by index.
+    pub tabs: Range<usize>,
+
+    /// The group's name.
+    pub name: Option<String>,
+
+    /// The group's colour.
+    pub color: TabGroupColor,
+
+    /// Whether the group is wanted collapsed. The active tab is never hidden:
+    /// a group that holds it stays expanded.
+    pub collapse: GroupCollapse,
 }
 
 /// Which way the keyboard moves the active tab.
@@ -313,6 +321,56 @@ impl TabManager {
         let color = self.least_used_color();
         self.groups.push(TabGroup::new(id, color));
         self.tabs[position].group = Some(id);
+        Ok(id)
+    }
+
+    /// Put the tabs in `group.tabs` in a new group, which is returned.
+    ///
+    /// The id is fresh, so it cannot collide with a group the window already
+    /// has. The name is trimmed and an empty name is none, as in
+    /// [`TabManager::set_group_name`]. A group that is wanted collapsed
+    /// starts expanded if it holds the active tab, so the active tab is
+    /// never hidden; set the active tab before restoring groups.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TabError::InvalidGroupRange` if the range is empty, runs past
+    /// the last tab, or holds a tab that is already in a group. Nothing
+    /// changes then.
+    pub fn restore_group(&mut self, group: RestoredGroup) -> Result<TabGroupId, TabError> {
+        let RestoredGroup {
+            tabs,
+            name,
+            color,
+            collapse,
+        } = group;
+        let invalid = TabError::InvalidGroupRange {
+            start: tabs.start,
+            end: tabs.end,
+            count: self.tabs.len(),
+        };
+        let Some(members) = self.tabs.get(tabs.clone()).filter(|m| !m.is_empty()) else {
+            return Err(invalid);
+        };
+        if members.iter().any(|t| t.group.is_some()) {
+            return Err(invalid);
+        }
+
+        let id = TabGroupId::from_raw(self.next_group_id);
+        self.next_group_id = self.next_group_id.saturating_add(1);
+        let holds_active = tabs.contains(&self.active);
+        let collapse = if holds_active {
+            GroupCollapse::Expanded
+        } else {
+            collapse
+        };
+        let mut restored = TabGroup::new(id, color);
+        restored.name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        restored.collapse = collapse;
+        self.groups.push(restored);
+        for tab in &mut self.tabs[tabs] {
+            tab.group = Some(id);
+        }
         Ok(id)
     }
 
@@ -734,11 +792,6 @@ mod tests {
     // ---- model ----
 
     #[test]
-    fn collapse_defaults_to_expanded() {
-        assert_eq!(GroupCollapse::default(), GroupCollapse::Expanded);
-    }
-
-    #[test]
     fn new_group_is_unnamed_and_expanded() {
         let group = TabGroup::new(g(3), TabGroupColor::Blue);
         assert_eq!(group.id.raw(), 3);
@@ -995,6 +1048,79 @@ mod tests {
             Err(TabError::IndexOutOfBounds { index: 2, count: 2 })
         ));
         assert_eq!(m.groups(), []);
+    }
+
+    // ---- restore_group ----
+
+    fn restored(tabs: Range<usize>, collapse: GroupCollapse) -> RestoredGroup {
+        RestoredGroup {
+            tabs,
+            name: Some("  work ".to_owned()),
+            color: TabGroupColor::Cyan,
+            collapse,
+        }
+    }
+
+    #[test]
+    fn restore_group_groups_the_range_with_its_name_colour_and_collapse() {
+        let mut m = manager_with(&[None, None, None, None]);
+        let id = m
+            .restore_group(restored(1..3, GroupCollapse::Collapsed))
+            .unwrap();
+        assert_eq!(members(&m), [None, Some(id.raw()), Some(id.raw()), None]);
+        let group = m.group(id).unwrap();
+        assert_eq!(group.name.as_deref(), Some("work"));
+        assert_eq!(group.color, TabGroupColor::Cyan);
+        assert_eq!(group.collapse, GroupCollapse::Collapsed);
+        assert_invariants(&m);
+    }
+
+    #[test]
+    fn restore_group_ids_are_fresh_beside_existing_groups() {
+        let mut m = manager_with(&[Some(0), None, None]);
+        let id = m
+            .restore_group(restored(1..3, GroupCollapse::Expanded))
+            .unwrap();
+        assert_ne!(id, g(0));
+        assert_eq!(m.groups().len(), 2);
+        assert_invariants(&m);
+    }
+
+    #[test]
+    fn restore_group_keeps_the_group_with_the_active_tab_expanded() {
+        let mut m = manager_with(&[None, None, None]);
+        m.active = 2;
+        let id = m
+            .restore_group(restored(1..3, GroupCollapse::Collapsed))
+            .unwrap();
+        assert_eq!(m.group(id).unwrap().collapse, GroupCollapse::Expanded);
+        assert_invariants(&m);
+    }
+
+    #[test]
+    fn restore_group_with_an_empty_name_is_unnamed() {
+        let mut m = manager_with(&[None, None]);
+        let mut spec = restored(1..2, GroupCollapse::Expanded);
+        spec.name = Some("   ".to_owned());
+        let id = m.restore_group(spec).unwrap();
+        assert_eq!(m.group(id).unwrap().name, None);
+    }
+
+    #[test]
+    fn restore_group_rejects_an_empty_out_of_range_or_overlapping_range() {
+        let mut m = manager_with(&[None, Some(0), None]);
+        let before = members(&m);
+        for range in [1..1, 2..5, 3..4, 0..2] {
+            assert!(
+                matches!(
+                    m.restore_group(restored(range, GroupCollapse::Expanded)),
+                    Err(TabError::InvalidGroupRange { count: 3, .. })
+                ),
+                "the range is invalid"
+            );
+        }
+        assert_eq!(members(&m), before);
+        assert_eq!(m.groups().len(), 1);
     }
 
     // ---- queries ----

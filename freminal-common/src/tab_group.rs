@@ -39,6 +39,16 @@ pub enum TabGroupColor {
     Orange,
 }
 
+/// Whether a group's tabs are shown or hidden behind its chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GroupCollapse {
+    /// The group's tabs are shown in the tab bar.
+    #[default]
+    Expanded,
+    /// The group's tabs are hidden; only its chip is shown.
+    Collapsed,
+}
+
 impl TabGroupColor {
     /// Every colour, in the order a new group picks among equally used ones.
     pub const ALL: [Self; 8] = [
@@ -76,6 +86,11 @@ mod tests {
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct Wrapper {
         color: TabGroupColor,
+    }
+
+    #[test]
+    fn collapse_defaults_to_expanded() {
+        assert_eq!(GroupCollapse::default(), GroupCollapse::Expanded);
     }
 
     #[test]

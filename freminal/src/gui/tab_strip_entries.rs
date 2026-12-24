@@ -21,11 +21,12 @@ use super::chrome_damage::{TabActivity, TabBarSample, TabBellDot};
 use super::colors::rgb_to_color32;
 use super::program_status_badge::ProgramStatusBadge;
 use super::program_status_watch::ProgramStatusLook;
-use super::tab_groups::{GroupCollapse, TabGroupId};
+use super::tab_groups::TabGroupId;
 use super::tab_strip_layout::{
     CHIP_MIN_WIDTH, StripItem, TAB_MIN_WIDTH, TabStripLayout, layout_strip_items, layout_tab_strip,
 };
 use super::tabs::TabManager;
+use freminal_common::tab_group::GroupCollapse;
 
 /// The colours a group is drawn in, resolved against the active theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

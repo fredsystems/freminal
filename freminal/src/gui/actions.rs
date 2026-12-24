@@ -2620,7 +2620,7 @@ mod follow_up_tests {
 
     #[test]
     fn bound_toggle_tab_group_collapsed_collapses_moves_out_and_expands() {
-        use crate::gui::tab_groups::GroupCollapse;
+        use freminal_common::tab_group::GroupCollapse;
 
         let (mut gui, mut win) = app_with_window(4);
         let id = group_of(&mut win, &[1, 2]);
