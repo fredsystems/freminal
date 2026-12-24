@@ -106,7 +106,7 @@ To switch command blocks off without turning off the scripts, set `enabled = fal
 With freminal's integration in bash, zsh or fish, a plain left click on the line you are typing moves the cursor to the character you clicked. Click in the middle of a long command to fix a typo without holding down the arrow key.
 
 - The click is a single left click with no modifier keys. Dragging, double and triple clicks, and a click that only clears a selection do nothing to your command line. A click made right after you focus the window is ignored too, so the click that brings freminal to the front does not move the cursor.
-- It works on the line the cursor is on, including a long command that wraps onto several rows. A click before the start of your input moves to the start, and a click past the end moves to the end. It does not move between separate lines of a multi-line command.
+- It works on the line the cursor is on, including a long command that wraps onto several rows. A click before the start of your input moves to the start (in fish before 4.1, which reports the start of the input before the prompt text, a click in the prompt moves to the start of the input and the shell may beep), and a click past the end moves to the end. It does not move between separate lines of a multi-line command.
 - Wide characters, such as CJK text or emoji, count as one character.
 - It does nothing while a program has turned on mouse reporting (a full-screen editor or `htop`), on the alternate screen, or while you are scrolled back in history.
 - The scripts ask for it on every prompt. Other shells get it only if they ask for it themselves through OSC 133, as fish 4.1 and later do when freminal has not loaded its scripts into them. A shell that marks its prompts but does not ask is left alone, so a program that uses the arrow keys for something else, such as a history browser, is never sent keys it did not expect.
@@ -122,6 +122,7 @@ Freminal moves the cursor by sending the shell the same Left and Right arrow key
 
 - kitty moves the cursor for every prompt that is marked; freminal only does for prompts that ask for it.
 - kitty ignores the terminal bell for a second after a click. Freminal does not. It stops at the end of your input instead.
+- The number of keys is worked out from where freminal last saw the cursor. If you click again before the shell has redrawn (over a slow ssh link, for example), the second click can land off by the distance the first one moved. kitty has the same limitation.
 - A right-hand prompt (zsh's `RPROMPT`, for example) is not visible to freminal. A click in the gap between your input and the right prompt can send the cursor to the end of the input, and if the shell has nothing further to move to it may beep.
 
 ## Keep TERMINFO under sudo

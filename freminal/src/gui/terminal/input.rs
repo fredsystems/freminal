@@ -2361,6 +2361,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 snap,
                                 view_state,
                                 release_modifiers: *modifiers,
+                                now: Instant::now(),
                                 policy: prompt_click,
                                 pane_focus,
                                 pane_life: *keys.pane_life,
@@ -12212,6 +12213,73 @@ mod prompt_click_input_tests {
         let out = cursor_keys_prompt(events).run();
         assert!(out.view_state.window_focused_at.is_some(), "fixture");
         assert_eq!(out.keys(), nothing());
+    }
+
+    #[test]
+    fn a_focus_arriving_between_the_press_and_the_release_sends_nothing() {
+        let mut events = vec![button(4, true, Modifiers::NONE)];
+        events.push(Event::WindowFocused(true));
+        events.push(button(4, false, Modifiers::NONE));
+        let out = cursor_keys_prompt(events).run();
+        assert!(out.view_state.window_focused_at.is_some(), "fixture");
+        assert_eq!(out.keys(), nothing());
+    }
+
+    /// The pointer over the middle of column `col` of screen row `row`.
+    fn over_row(row: usize, col: usize) -> egui::Pos2 {
+        let y = f32::from(u16::try_from(row).unwrap_or(0)).mul_add(16.0, 8.0);
+        egui::pos2(over(col).x, y)
+    }
+
+    /// A terminal with a finished command's output folded above the prompt
+    /// `$ hello` (on the last row), and the view state that folds it.
+    fn folded_prompt_gesture(options: &str) -> Gesture {
+        use std::collections::HashSet;
+
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert!(emu.set_win_size(COLS, ROWS, 8, 16).is_ok());
+        emu.handle_incoming_data(b"\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\ls\x1b]133;C\x1b\\\r\n");
+        emu.handle_incoming_data("out\r\n".repeat(10).as_bytes());
+        emu.handle_incoming_data(b"\x1b]133;D;0\x1b\\");
+        emu.handle_incoming_data(format!("\x1b]133;A;{options}\x1b\\$ ").as_bytes());
+        emu.handle_incoming_data(b"\x1b]133;B\x1b\\hello");
+        let snap = emu.build_snapshot();
+        // The second prompt's block is still open: only the first is folded.
+        let folded: HashSet<_> = snap
+            .command_blocks
+            .iter()
+            .take(1)
+            .map(|block| block.id)
+            .collect();
+        assert_eq!(folded.len(), 1, "fixture: one finished block");
+        let InputEvent::ScrollView { extra_rows, .. } = scroll_event(&snap, &folded, 0) else {
+            panic!("a scroll window is a ScrollView");
+        };
+        emu.set_requested_scroll_window(0, extra_rows);
+        let snap = emu.build_snapshot();
+        assert!(snap.window_extra_rows > 0, "fixture: a fold in view");
+        let at = over_row(ROWS - 1, 4);
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut gesture = Gesture::new(snap, vec![press(true), press(false)]);
+        gesture.view_state.folded_blocks = folded;
+        gesture
+    }
+
+    #[test]
+    fn a_click_below_a_fold_moves_the_cursor_by_the_clicked_glyphs() {
+        let out = folded_prompt_gesture("cl=line").run();
+        assert_eq!(out.keys(), vec![LEFT_THREE.to_vec()]);
+    }
+
+    #[test]
+    fn a_click_below_a_fold_reports_the_shells_own_row() {
+        let out = folded_prompt_gesture("click_events=1").run();
+        assert_eq!(out.pointer(), vec![b"\x1b[<0;5;6M".to_vec()]);
     }
 
     #[test]

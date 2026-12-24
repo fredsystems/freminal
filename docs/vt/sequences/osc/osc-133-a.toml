@@ -64,6 +64,12 @@ input instead. A right prompt (zsh `RPROMPT`) is not visible to that clamp, so a
 click between the input and the right prompt may move the cursor to the end of
 the input, where the shell can beep.
 
+The key count comes from the cursor position freminal last saw, so a second
+click before the shell has redrawn can land off by the first move; kitty has the same
+limitation. With `click_events=2`, a click above the newest prompt marker (the
+primary prompt's rows while a secondary `k=s` prompt is showing) is not
+reported, while kitty reports it relative to the primary prompt.
+
 Freminal's own scripts send `cl=line` after `aid` in bash and zsh, and in fish
 `click_events=1` from fish 4.1 and `cl=line` before it.
 '''

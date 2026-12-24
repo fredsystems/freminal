@@ -21,14 +21,16 @@
 //!
 //! The click acts only on the cursor's logical line (rows joined by soft
 //! wraps) and counts glyphs along it: each cell that starts a glyph counts one,
-//! so a wide character or a cluster counts once. The clicked position is
-//! clamped to the input: not before the cell the input began at when that cell
-//! is on the line, and not after the later of the cursor and the cell after the
-//! line's last non-blank glyph. A cursor holding a pending wrap is after its
-//! cell. The difference is that many Left or Right presses, encoded as the
-//! pane's own key encoder encodes them.
+//! so a wide character, a cluster or a text sizing block counts once. The
+//! clicked position is clamped to the input: not before the cell the input
+//! began at when that cell is on the line, and not after the later of the
+//! cursor and the cell after the line's last non-blank glyph. A cursor holding
+//! a pending wrap is after its cell. The difference is that many Left or Right
+//! presses, encoded as the pane's own key encoder encodes them.
 
 use std::cmp::Ordering;
+
+use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use egui::Modifiers;
@@ -47,11 +49,13 @@ use freminal_terminal_emulator::{
     snapshot::TerminalSnapshot,
 };
 
-use super::coords::{cursor_buffer_row, visible_window_start};
+use super::coords::{cursor_buffer_row, visible_window_start, visible_window_start_for};
 use super::input::{PaneFocus, payload_bytes};
-use crate::gui::panes::{PaneInputGate, PaneLife};
+use crate::gui::panes::PaneLife;
 use crate::gui::selection_unit::WindowUnit;
-use crate::gui::view_state::{LogicalCell, PromptClickPress, ViewState, collect_row_cells_at};
+use crate::gui::view_state::{
+    FocusGrace, LogicalCell, PromptClickPress, ViewState, collect_row_cells_at,
+};
 
 /// Whether a click in a prompt may send the shell anything (config
 /// `[shell_integration] click_to_move_cursor`).
@@ -85,6 +89,8 @@ pub(super) struct PromptClickRelease<'a> {
     pub(super) view_state: &'a ViewState,
     /// The modifiers held at the release.
     pub(super) release_modifiers: Modifiers,
+    /// When the release happened.
+    pub(super) now: Instant,
     pub(super) policy: PromptClickPolicy,
     pub(super) pane_focus: PaneFocus,
     pub(super) pane_life: PaneLife,
@@ -102,10 +108,11 @@ impl PromptClickRelease<'_> {
     /// A click qualifies when it was one click on one cell (nothing dragged,
     /// no double or triple click, no selection dismissed or kept), neither
     /// the press nor the release held a modifier, and the press was not the
-    /// click that focused the window. The pane must be the active one with
-    /// its child running, reporting no mouse events, at the live bottom, and
-    /// the setting must be on. A click that does not qualify is left to the
-    /// selection logic alone.
+    /// click that focused the window, nor was the release within the same
+    /// grace (the focus can arrive between the press and the release). The
+    /// pane must be the active one with its child running, reporting no mouse
+    /// events, at the live bottom, and the setting must be on. A click that
+    /// does not qualify is left to the selection logic alone.
     ///
     /// Keys and the click report are never broadcast to other panes: the
     /// position and the shell's request mean nothing to them.
@@ -113,10 +120,8 @@ impl PromptClickRelease<'_> {
         let Some(cell) = self.clicked_cell() else {
             return;
         };
-        // The gate typed keys pass, asked of a copy: a held pane is not
-        // closed by a click, it simply receives nothing.
-        let mut life = self.pane_life;
-        if life.gate_input() != PaneInputGate::Send {
+        // A held pane is not closed by a click, it simply receives nothing.
+        if !self.pane_life.accepts_reports() {
             return;
         }
         let modes = EncodeModes::from_snapshot(self.snap);
@@ -165,6 +170,7 @@ impl PromptClickRelease<'_> {
             && self.pane_focus == PaneFocus::Active
             && one_click
             && view.prompt_click_press == PromptClickPress::Eligible
+            && view.focus_grace_at(self.now) == FocusGrace::Elapsed
             && self.release_modifiers.is_none()
             && *self.mouse_tracking == MouseTrack::NoTracking
             && view.scroll_offset == 0;
@@ -200,8 +206,15 @@ pub(super) fn prompt_click_input(
     // A click below the last row a young terminal has created is still a
     // click on its window, so the row need not be retained.
     let click_index = click.row.rows_after(snap.row_base)?;
+    // The shell's screen is the live window, whatever the snapshot's scroll
+    // offset says: a snapshot that still shows a scrolled view (the view was
+    // scrolled back after the click's frame began) describes rows the shell
+    // does not have at those positions.
+    if snap.scroll_offset != 0 {
+        return None;
+    }
     let screen_row = click_index
-        .checked_sub(visible_window_start(snap))
+        .checked_sub(visible_window_start_for(snap, 0))
         .filter(|&row| row < snap.term_height)?;
     match target.request {
         PromptClickRequest::ClickEvents(rows) => {
@@ -210,11 +223,8 @@ pub(super) fn prompt_click_input(
                 ClickEventRows::Absolute => screen_row,
                 ClickEventRows::PromptRelative => below_prompt,
             };
-            let body = format!(
-                "<0;{};{}M",
-                click.col.saturating_add(1),
-                row.saturating_add(1)
-            );
+            let col = click.col.min(snap.term_width.saturating_sub(1));
+            let body = format!("<0;{};{}M", col.saturating_add(1), row.saturating_add(1));
             Some(PromptClickInput::ClickReport(
                 Introducer::Csi.frame(modes.s8c1t, body.as_bytes()),
             ))
@@ -272,9 +282,12 @@ fn cursor_keys(
     ]
     .into_iter()
     .max()?;
-    // For each row of the line, the column each glyph ends at.
+    // For each row of the line, the column each glyph ends at. A text sizing
+    // block is one glyph, counted on its top row: the blank entry the flatten
+    // keeps on each of its lower rows is not a glyph.
     let rows: Vec<Vec<usize>> = (first_flat..=last_flat)
         .map(|row| {
+            let number = snap.row_number_at(flat_start.saturating_add(row));
             collect_row_cells_at(
                 &snap.visible_chars,
                 &snap.visible_widths,
@@ -282,6 +295,12 @@ fn cursor_keys(
                 row,
             )
             .into_iter()
+            .filter(|&(start, _, _)| {
+                !snap
+                    .multicells()
+                    .iter()
+                    .any(|span| span.row == number && span.col == start && span.dy != 0)
+            })
             .map(|(start, width, _)| start.saturating_add(width))
             .collect()
         })
@@ -678,5 +697,133 @@ mod tests {
         assert!(prompt_click_input(&snap, cell, &modes).is_some());
         snap.scroll_offset = 3;
         assert_eq!(prompt_click_input(&snap, at(&snap, 3, 1), &modes), None);
+    }
+
+    /// A 20x6 terminal with a finished command whose output is folded above a
+    /// prompt `$ hello` that asked with `options`; the snapshot's window
+    /// carries the extra rows the fold frees.
+    fn folded_prompt(options: &str) -> TerminalSnapshot {
+        use crate::gui::terminal::input::scroll_event;
+        use std::collections::HashSet;
+
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert!(emu.set_win_size(20, 6, 8, 16).is_ok());
+        emu.handle_incoming_data(b"\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\ls\x1b]133;C\x1b\\\r\n");
+        emu.handle_incoming_data("out\r\n".repeat(10).as_bytes());
+        emu.handle_incoming_data(b"\x1b]133;D;0\x1b\\");
+        emu.handle_incoming_data(format!("\x1b]133;A;{options}\x1b\\$ ").as_bytes());
+        emu.handle_incoming_data(b"\x1b]133;B\x1b\\hello");
+        let snap = emu.build_snapshot();
+        // The second prompt's block is still open: only the first is folded.
+        let folded: HashSet<_> = snap
+            .command_blocks
+            .iter()
+            .take(1)
+            .map(|block| block.id)
+            .collect();
+        assert_eq!(folded.len(), 1, "fixture: one finished block");
+        let InputEvent::ScrollView { extra_rows, .. } = scroll_event(&snap, &folded, 0) else {
+            panic!("a scroll window is a ScrollView");
+        };
+        emu.set_requested_scroll_window(0, extra_rows);
+        let snap = emu.build_snapshot();
+        assert!(snap.window_extra_rows > 0, "fixture: a fold in view");
+        snap
+    }
+
+    #[test]
+    fn a_fold_above_the_prompt_leaves_the_key_count_alone() {
+        let snap = folded_prompt("cl=line");
+        // The prompt is on the last live row; its cursor is on column 7.
+        assert_eq!(click(&snap, 5, 4), Some(keys(LEFT, 3)));
+        assert_eq!(click(&snap, 5, 0), Some(keys(LEFT, 5)));
+    }
+
+    #[test]
+    fn a_fold_above_the_prompt_leaves_the_reported_row_alone() {
+        // The shell's screen is the live window: the fold hides rows from the
+        // user's view but not from the shell's.
+        let snap = folded_prompt("click_events=1");
+        assert_eq!(
+            click(&snap, 5, 4),
+            Some(PromptClickInput::ClickReport(b"\x1b[<0;5;6M".to_vec()))
+        );
+        let snap = folded_prompt("click_events=2");
+        assert_eq!(
+            click(&snap, 5, 4),
+            Some(PromptClickInput::ClickReport(b"\x1b[<0;5;1M".to_vec()))
+        );
+    }
+
+    #[test]
+    fn click_events_in_a_scrolled_back_snapshot_send_nothing() {
+        let lines = "line\r\n".repeat(12);
+        for options in ["click_events=1", "click_events=2"] {
+            let mut snap = snapshot_of(
+                20,
+                4,
+                None,
+                &[
+                    &format!("\x1b]133;A;{options}\x1b\\"),
+                    "$ ",
+                    &lines,
+                    &format!("\x1b]133;A;{options}\x1b\\"),
+                    "$ x",
+                ],
+            );
+            let modes = EncodeModes::from_snapshot(&snap);
+            assert!(
+                prompt_click_input(&snap, at(&snap, 3, 1), &modes).is_some(),
+                "{options}: fixture"
+            );
+            snap.scroll_offset = 3;
+            assert_eq!(
+                prompt_click_input(&snap, at(&snap, 3, 1), &modes),
+                None,
+                "{options}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reported_column_stays_inside_the_grid() {
+        let snap = prompt("click_events=1", "hi", "");
+        let past = LogicalCell {
+            col: 500,
+            row: snap.row_number_at(visible_window_start(&snap)),
+        };
+        let modes = EncodeModes::from_snapshot(&snap);
+        assert_eq!(
+            prompt_click_input(&snap, past, &modes),
+            Some(PromptClickInput::ClickReport(b"\x1b[<0;20;1M".to_vec()))
+        );
+    }
+
+    #[test]
+    fn a_text_sizing_block_counts_once_across_its_rows() {
+        // Width 10: a two-by-two block after seven letters wraps onto the
+        // second row, and text that follows it wraps onto the third, where
+        // the block's lower row keeps a blank entry on the same logical line.
+        let snap = snapshot_of(
+            10,
+            6,
+            None,
+            &[
+                "\x1b]133;A;cl=line\x1b\\",
+                "\x1b]133;B\x1b\\",
+                "abcdefg\x1b]66;s=2:w=2;x\x07mnopqrs",
+            ],
+        );
+        assert!(
+            snap.multicells().iter().any(|span| span.dy != 0),
+            "fixture: a block with a lower row in the window"
+        );
+        assert_eq!(
+            snap.cursor_pos.y, 2,
+            "fixture: the cursor is on the lower row"
+        );
+        // Seven letters, the block, six letters on its row and one after the
+        // wrap: fifteen glyphs, not sixteen.
+        assert_eq!(click(&snap, 0, 0), Some(keys(LEFT, 15)));
     }
 }

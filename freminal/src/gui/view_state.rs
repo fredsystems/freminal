@@ -1797,6 +1797,16 @@ fn focus_click_grace() -> Duration {
     DOUBLE_CLICK_TIMEOUT + DOUBLE_CLICK_TIMEOUT / 2
 }
 
+/// Whether a moment is within the grace after the window gained focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusGrace {
+    /// The window gained focus too recently for a click to be told apart from
+    /// the click that focused it.
+    Within,
+    /// The window has had focus long enough, or has not been seen gaining it.
+    Elapsed,
+}
+
 /// Whether a primary press could begin a click that moves the shell's cursor.
 ///
 /// A press that held a modifier, or that landed right after the window gained
@@ -2213,6 +2223,19 @@ impl ViewState {
         self.window_focused_at = Some(now);
     }
 
+    /// Whether `now` is within one and a half double-click intervals of the
+    /// window gaining focus, which is how long the click that focused it may
+    /// still be arriving.
+    #[must_use]
+    pub fn focus_grace_at(&self, now: Instant) -> FocusGrace {
+        match self.window_focused_at {
+            Some(at) if now.saturating_duration_since(at) < focus_click_grace() => {
+                FocusGrace::Within
+            }
+            _ => FocusGrace::Elapsed,
+        }
+    }
+
     /// Decide at `now` whether a primary press made with `modifiers` could
     /// begin a click that moves the shell's cursor.
     ///
@@ -2220,14 +2243,12 @@ impl ViewState {
     /// double-click intervals of the window gaining focus, which is how long
     /// the click that focused it may still be arriving.
     pub fn note_primary_press(&mut self, modifiers: egui::Modifiers, now: Instant) {
-        let just_focused = self
-            .window_focused_at
-            .is_some_and(|at| now.saturating_duration_since(at) < focus_click_grace());
-        self.prompt_click_press = if modifiers.is_none() && !just_focused {
-            PromptClickPress::Eligible
-        } else {
-            PromptClickPress::Ineligible
-        };
+        self.prompt_click_press =
+            if modifiers.is_none() && self.focus_grace_at(now) == FocusGrace::Elapsed {
+                PromptClickPress::Eligible
+            } else {
+                PromptClickPress::Ineligible
+            };
     }
 
     // ── Kitty animated image playback ──────────────────
@@ -2967,6 +2988,23 @@ mod tests {
         let at = focused + Duration::from_millis(600);
         vs.note_primary_press(egui::Modifiers::NONE, at);
         assert_eq!(vs.prompt_click_press, PromptClickPress::Eligible);
+    }
+
+    #[test]
+    fn the_focus_grace_is_within_until_one_and_a_half_intervals_have_passed() {
+        let mut vs = ViewState::new();
+        let now = Instant::now();
+        assert_eq!(vs.focus_grace_at(now), FocusGrace::Elapsed, "never focused");
+        vs.note_window_focus_gained(now);
+        assert_eq!(vs.focus_grace_at(now), FocusGrace::Within);
+        assert_eq!(
+            vs.focus_grace_at(now + Duration::from_millis(599)),
+            FocusGrace::Within
+        );
+        assert_eq!(
+            vs.focus_grace_at(now + Duration::from_millis(600)),
+            FocusGrace::Elapsed
+        );
     }
 
     #[test]

@@ -8395,6 +8395,36 @@ selects pager items) on such a click, and locates its prompt with a cursor posit
   `freminal-config-options` (including the `config_reference` `OPTION_REFERENCES` row with
   `V0_13_4`).
 
+**Open question from the final review (lead, 2026-12-23).**
+
+- **Q211.3 — Clicks over an autosuggestion (211.C2).** Greyed suggestion text after the cursor
+  (zsh-autosuggestions, fish before 4.1 under `cl=line`) is indistinguishable from typed input in
+  the snapshot, so the end clamp includes it, and a click right of the cursor over it sends Right
+  presses, which those shells bind to "accept the suggestion". With freminal's zsh script asking
+  by default, a stray click can insert text the user never typed. (a) Ship as built, documented as
+  a limitation (done in the review fixes), with the fix scheduled to `FUTURE_PLANS.md` B.72:
+  freminal's bash/zsh scripts bind a private key sequence to a plain cursor-motion widget and ask
+  for it on the `A` marker (the role kitty's `special_key=1` plays), so a click never runs the
+  user's own Right binding. (b) As (a), but do B.72 in this task before merge. (c) Clamp the end
+  of a `cl=` click to the cursor (no Right presses at all): safe, but a click right of the cursor
+  inside the input then does nothing. **Recommendation: (a).** fish 4.1+ is unaffected (it
+  places its own cursor), the insertion is visible and undoable, and (b) is a script-protocol
+  design pass of its own (a private sequence, its terminfo and key-encoding interaction, bash's
+  `bind -x` limits).
+
+**Ruling (maintainer, 2026-12-23).**
+
+- **R211.13 (Q211.3): option (b).** Fixed in Task 211 before merge. freminal's bash, zsh and
+  fish scripts bind a private, move-only cursor action, so a click never runs the user's own
+  Left/Right bindings. The private sequence is chosen through a freminal-private OSC 133 option
+  key, honoured only on prompts from freminal's own scripts (identified as the latch identifies
+  them); third-party prompts that ask through `cl=`/`click_events=` keep the spec's arrow keys
+  and click report unchanged. The sequence must not collide with any real key (terminfo, kitty
+  keyboard encodings, and what each shell's binder can match). Anything beyond this (a new
+  config option, a change for third-party prompts, no collision-free sequence) comes back as a
+  proposal. The `FUTURE_PLANS.md` entry drafted for 211.C2 is withdrawn; B.72 belongs to
+  Task 245.
+
 #### 211 — Subtasks
 
 Strictly sequential; each leaves `cargo xtask test` green.
@@ -8430,7 +8460,9 @@ one past the last column (the input starts on the next row); `map_cell` translat
 its offset in the logical line. C and D clear the whole target; an `A` on the alternate screen
 replaces it with an alternate-namespace row, which the GUI ignores. Callgrind Ir against
 `5395acb2`: `snapshot_clean` +0.35% (7 Ir per snapshot), `snapshot_dirty` +0.03%, `flood` +0.06%,
-`osc_prompts` +0.30%, `osc_prompts_cl` +0.37%, `ascii` +0.04%.
+`osc_prompts` +0.30%, `osc_prompts_cl` +0.37%, `ascii` +0.04%. The new reset-table field pushed
+`reset()` past clippy's line limit; the DECSTR input-mode assignments moved into a
+`reset_input_modes` helper (no behaviour change) rather than take an allow (final review R8).
 
 Scope: `freminal-common/src/buffer_states/prompt_click.rs`; `freminal-terminal-emulator/src/`
 `terminal_handler/{mod.rs,osc.rs,reset.rs}` and a new `terminal_handler/prompt_click.rs` for the
@@ -8495,7 +8527,9 @@ clears the state that says the gesture was one click; the press is judged once i
 `PromptClickPress` (modifiers, focus grace). The input gate is asked of a copy of `PaneLife`, so
 a click on a held pane sends nothing and does not close it. Both kinds are recorded as
 `KeyboardInput` with no key name, as mouse reports are. The policy is cached in the widget like
-`macos_option_as_alt` and refreshed on every config apply (`widget.rs` plumbing).
+`macos_option_as_alt` and refreshed on every config apply (`widget.rs` plumbing). "One cell"
+is anchor == end, as R211.3 words it: a press dragged away and back to its cell is still a click
+(kitty treats any drag as no click; final review R10, conforms to the ruling).
 
 Scope: `freminal/src/gui/terminal/input.rs` (one call at the single-click release),
 `freminal/src/gui/view_state.rs` (the window-focus time for R211.7), and their tests.
@@ -8566,6 +8600,16 @@ under Q211.1 (a), `special_key`, `move-keys`, `cl` as `line`, no bell suppressio
 
 A `reviewer` over the whole branch diff against this section; every finding fixed or scheduled.
 
+**First review (2026-12-23), no blockers.** R1 focus arriving between press and release: the
+release is also checked against the focus grace (`FocusGrace`). R2 the report row and the keys
+use the live window and nothing is sent from a scrolled snapshot. R3 clicks over an
+autosuggestion: 211.C2, Q211.3, ruled R211.13 (subtasks 211.10–211.12). R4 fold-window unit and
+gesture tests. R5 the `click_events=2` row above the newest marker, documented as a difference.
+R6 the report column clamped to the grid. R7 doc comment moved back. R8 and R10 recorded in the
+211.2 and 211.5 Done notes. R9 `PaneLife::accepts_reports` replaces the gate-on-a-copy. R11 the
+stale-cursor limitation documented (kitty shares it). R12 the fish-before-4.1 start clamp
+documented. R13 a text-sizing block's lower rows no longer count as glyphs.
+
 #### 211 — Cleanup entries
 
 - **211.C1 — Right prompts defeat the end clamp.** Found at activation (R211.8). Surface: the click
@@ -8576,6 +8620,14 @@ A `reviewer` over the whole branch diff against this section; every finding fixe
   `RPROMPT` and a GUI test whose click in the gap sends exactly the keys to the end. Scheduling:
   `FUTURE_PLANS.md` B.71, written in 211.8, because wrapping `RPROMPT` interacts with prompt themes
   that set it after freminal's script runs, which wants its own design pass.
+- **211.C2 — A click over an autosuggestion accepts it.** Found by the final review (R3).
+  Surface: the end clamp in `freminal/src/gui/terminal/prompt_click.rs`. Impact: with
+  zsh-autosuggestions (or fish before 4.1), a click right of the cursor over greyed suggestion
+  text sends Right presses, which accept the suggestion. Scope of fix: the scripts bind a private
+  key sequence to a plain motion widget and ask for it on `A`; the GUI sends that sequence
+  instead of Right. Verification: a zsh test with a widget bound to Right that would insert text,
+  and a click that moves without running it. Scheduling: fixed in this task under R211.13
+  (subtasks 211.10–211.12).
 
 ---
 

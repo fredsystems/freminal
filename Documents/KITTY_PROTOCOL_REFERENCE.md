@@ -1594,6 +1594,12 @@ feature.
 - **No bell suppression.** kitty ignores bells for a second after sending keys. freminal
   clamps to the input instead, but the clamp cannot see a right prompt (zsh `RPROMPT`), so a
   click between the input and a right prompt can send extra Right keys and the shell may beep.
+- **Stale cursor.** The key count is worked out from the cursor position freminal last saw, so
+  a second click before the shell has redrawn (a slow ssh link) can land off by the first move.
+  kitty has the same limitation.
+- **`click_events=2` above the newest prompt.** A click above the newest prompt marker (for
+  example on the primary prompt's rows while a secondary `k=s` prompt is showing) is not
+  reported; kitty reports it relative to the primary prompt.
 - **Setting.** `click_to_move_cursor` has no kitty equivalent (kitty removes the mouse mapping).
 
 ### freminal current-state: shell integration click — conformant (v0.13.4)

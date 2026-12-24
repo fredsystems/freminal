@@ -917,8 +917,6 @@ fn bash_inherited_ps0_already_holding_the_fragment_is_not_duplicated() {
     }
 }
 
-/// The markers of one prompt, one command that failed with status 3, and a
-/// second prompt.  The first prompt closes no block.
 /// The click-to-move option the prompt-start marker carries.  bash and zsh
 /// always ask with `cl=line`.  fish asks natively on 4.1 and later, so the
 /// option follows the host fish: the test body prints it as a `CLICK:` line, and
@@ -939,6 +937,8 @@ fn prompt_start_option(shell: TestShell, output: &str) -> String {
     option
 }
 
+/// The markers of one prompt, one command that failed with status 3, and a
+/// second prompt.  The first prompt closes no block.
 fn check_cycle(shell: TestShell, output: &str) {
     let pid = reported_pid(output);
     let aid = format!("aid=freminal-{pid}");
