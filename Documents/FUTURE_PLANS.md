@@ -893,7 +893,7 @@ keep a double line double, on screen and in the scrollback. **Scope:** Small to 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
 **Promoted to Task 246** (maintainer, 2026-12-23). See `PLAN_VERSION_130_4.md`, Task 246.
-Cell edits and line-size changes, which the task leaves alone, are B.71.
+Cell edits and line-size changes, which the task leaves alone, are Task 249 (R246.5).
 
 ### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
 
@@ -989,48 +989,7 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 
 ---
 
-### B.71 — Cell Edits Erase a Straddling Text-Sizing Block's Scrollback Rows
-
-**Severity: Low** | **Reference: Task 246 (cleanup entry 246.C1)**
-
-Since Task 246, a line move (SD, RI, SU or a line feed in a region, IL, DL, unscroll's
-fallback) that tears a multi-line text-sizing block whose top rows are in the scrollback erases
-the block whole, scrollback rows included. The cell edits (ICH, DCH, ECH, EL, ED 0, 1 and 2,
-IRM insert including the columns a block opens in insert mode), the XTRESTORE of saved screen
-rows (`restore_rows_at_top`) and the line-size controls (DECDWL, DECDHL) still erase such a
-block only on the screen, so its
-scrollback rows stay as a remnant. The kitty spec says these controls erase the character, but
-none of them moves lines, and freminal otherwise never edits history for them (ED 22 keeps it
-as written), so whether they may is a policy decision of its own.
-
-**Approach:** route the cell-edit callers of `blank_tall_block` in
-`freminal-buffer/src/buffer/multicell/mod.rs` through the whole-block erase Task 246 added, and
-update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing editing notes. **Trigger:** a maintainer
-ruling on whether cell edits may edit history, or a user report of a remnant. **Scope:** Small
-(the callers, one test per control, docs).
-
----
-
-### B.72 — Image Placement Dropped While Visible After an Unscroll (fuzz finding)
-
-**Severity: Medium** | **Reference: Task 246 (cleanup entry 246.C2)**
-
-A 300 s `multicell_ops` run during Task 246 failed the row-holders oracle with
-`PlacementDroppedWhileVisible` at an `Unscroll(1)` that follows a 1x2 image placement and a
-scroll region on rows 2 to 4. The same input fails on `main` before Task 246, so the bug is
-older; text-sizing blocks play no part. Either the unscroll splice drops a placement that
-kitty's scroll with margins keeps on its screen rows, or the oracle's rule is wrong for this
-region shape. The nightly fuzz run can find it as well.
-
-**Approach:** minimise the input, decide which side is wrong against kitty's image-scroll rule,
-fix it, and commit the reproducer under `fuzz/regressions/multicell_ops/` with the fix and a
-regression test in the owning crate. **Trigger:** as soon as a task can be allocated; the input
-is reproducible with `cargo fuzz run multicell_ops <input> -- -runs=1`. **Scope:** Small to
-medium (the unscroll placement remap or `fuzz/src/multicell_ops/row_holders.rs`).
-
----
-
-### B.73 — Refresh the Search Corpus After In-Place Edits
+### B.74 — Refresh the Search Corpus After In-Place Edits
 
 **Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
 
@@ -1043,22 +1002,6 @@ highlighted until something else triggers a refresh. Highlights only; nothing is
 content generation bumped by row edits), not only on an extent change, and check the cost with
 a large scrollback. **Trigger:** a user report of a stale match, or the next change to the
 search corpus. **Scope:** Small (the refresh trigger, a GUI test).
-
----
-
-### B.74 — Text-Sizing Block Left Reaching Past the Bottom of the Buffer (fuzz finding)
-
-**Severity: Medium** | **Reference: Task 246 (cleanup entry 246.C4)**
-
-A 300 s `multicell_ops` run during Task 246 failed the structure oracle with `BlockPastBottom`:
-a tall block's top-left cell is on a row with fewer rows below it than the block is tall. The
-same input fails on `main` before Task 246, so the bug is older. Some operation keeps a block it
-should have refused or erased.
-
-**Approach:** minimise the input, find the operation that leaves the block, fix it, and commit
-the reproducer under `fuzz/regressions/multicell_ops/` with the fix and a regression test in
-`freminal-buffer`. **Trigger:** as soon as a task can be allocated; the input reproduces with
-`cargo fuzz run multicell_ops <input> -- -runs=1`. **Scope:** Small to medium.
 
 ---
 

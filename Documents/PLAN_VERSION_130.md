@@ -132,6 +132,9 @@ re-decomposed at activation.
 | 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
 | 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
 | 246 | Torn Text-Sizing Block's Scrollback Rows    | v0.13.4   | S     | In progress | 142; Lane A after 220              |
+| 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
+| 251 | Fuzz: Text-Sizing Block Past the Bottom     | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
+| 249 | Cell Edits Erase Torn Block's Scrollback    | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
