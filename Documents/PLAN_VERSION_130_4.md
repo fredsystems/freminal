@@ -8511,6 +8511,11 @@ held pane, and a click right after focus send nothing; broadcast targets receive
 
 ##### 211.6 — Shell scripts opt in (v8)
 
+**Done (2026-12-23).** The lead added to the contract: the bash and zsh strippers of an inherited
+prompt remove both the v8 `A` and the v7 one (no `cl=`); a look-alike aid or another `cl=` value
+stays. fish's version test uses builtins only; an unparsable version gets `cl=line`. The
+version-marker mentions in `DESIGN_DECISIONS.md` move with 211.8.
+
 Scope: `shell-integration/{bash/freminal-init.bash,zsh/freminal-integration,fish/vendor_conf.d/`
 `freminal.fish,README.md}`, `freminal/src/shell_integration.rs` (version constant) and the script
 tests.

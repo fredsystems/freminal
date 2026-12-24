@@ -1,4 +1,4 @@
-# freminal-shell-integration v7
+# freminal-shell-integration v8
 #
 # Freminal fish integration — installed under `vendor_conf.d/` and loaded
 # automatically by fish when Freminal prepends our resources directory to
@@ -39,9 +39,34 @@ if __freminal_should_init
     # The identity every marker carries.
     set -g __freminal_aid "freminal-$fish_pid"
 
+    # The option on the prompt-start marker that asks freminal for click-to-move:
+    # `click_events=1` from fish 4.1, which then places the cursor itself on a
+    # click, and `cl=line` before that, where freminal sends the arrow keys.  The
+    # version is the first argument (the running fish's `$version` by default);
+    # one that does not start with `<major>.<minor>` gets `cl=line`.  Only fish
+    # builtins, so it works on fish 3 too.
+    function __freminal_click_option
+        set -l ver $version
+        if set -q argv[1]
+            set ver $argv[1]
+        end
+        set -l parts (string match -r '^(\d+)\.(\d+)' -- $ver)
+        if test (count $parts) -eq 3
+            if test $parts[2] -gt 4; or begin
+                    test $parts[2] -eq 4; and test $parts[3] -ge 1
+                end
+                echo click_events=1
+                return
+            end
+        end
+        echo cl=line
+    end
+
+    set -g __freminal_click_opt (__freminal_click_option)
+
     # Print the prompt-start marker.
     function __freminal_mark_prompt_start
-        printf '\033]133;A;aid=%s\007' $__freminal_aid
+        printf '\033]133;A;aid=%s;%s\007' $__freminal_aid $__freminal_click_opt
     end
 
     # ── fish_prompt event (A and B markers) ──────────────────────────────────

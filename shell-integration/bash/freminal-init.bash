@@ -1,4 +1,4 @@
-# freminal-shell-integration v7
+# freminal-shell-integration v8
 # shellcheck shell=bash
 #
 # Freminal bash integration — loaded automatically when Freminal spawns bash.
@@ -251,14 +251,14 @@ __FREMINAL_AID="freminal-$$"
 # literal characters `\[`, `\033`, `\007`, `\]` that bash interprets when it
 # draws the prompt.  They are built once here and embedded in PS1 (a `$(...)`
 # in PS1 would fork on every prompt).
-__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"'\007\]'
+__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"';cl=line\007\]'
 __FREMINAL_MARK_B='\[\033]133;B;aid='"${__FREMINAL_AID}"'\007\]'
 
 # Print the prompt-start marker.  For a caller that has to announce a prompt
 # start outside the PS1 wrap.  It carries the same marker as
 # __FREMINAL_MARK_A above; the two must change together.
 __freminal_mark_prompt_start() {
-	printf '\033]133;A;aid=%s\007' "${__FREMINAL_AID}"
+	printf '\033]133;A;aid=%s;cl=line\007' "${__FREMINAL_AID}"
 }
 
 # ── OSC 1338 HISTFILE report ────────────────────────────────────
@@ -553,12 +553,18 @@ __freminal_strip_ps1_wrap() {
 # whatever shell's pid its aid names: a prompt exported by another freminal
 # shell (a parent that started this one) carries that shell's aid, and left in
 # place it would stack with the wrap this shell adds.  The marker is exactly
-# `\[\033]133;<kind>;aid=freminal-<digits>\007\]`; anything else, a look-alike
-# aid included, stays.  Written with plain pattern removal so it runs on
-# bash 3.2.
+# `\[\033]133;<kind>;aid=freminal-<digits>\007\]`; the prompt-start marker also
+# carries `;cl=line` after the aid, and a prompt exported by a shell started by
+# an older freminal has it without, so both forms of `A` go.  Anything else, a
+# look-alike aid included, stays.  Written with plain pattern removal so it runs
+# on bash 3.2.
 __freminal_strip_ps1_marker() {
 	local head='\[\033]133;'"$1"';aid=freminal-'
 	local tail='\007\]'
+	local tail_cl='\007\]'
+	if [ "$1" = A ]; then
+		tail_cl=';cl=line\007\]'
+	fi
 	local kept="" before rest digits after
 	local remaining="${PS1}"
 	while :; do
@@ -571,7 +577,9 @@ __freminal_strip_ps1_marker() {
 		digits="${rest%%[!0123456789]*}"
 		after="${rest#"${digits}"}"
 		kept="${kept}${before}"
-		if [ -n "${digits}" ] && [ "${after#"${tail}"}" != "${after}" ]; then
+		if [ -n "${digits}" ] && [ "${after#"${tail_cl}"}" != "${after}" ]; then
+			remaining="${after#"${tail_cl}"}"
+		elif [ -n "${digits}" ] && [ "${after#"${tail}"}" != "${after}" ]; then
 			remaining="${after#"${tail}"}"
 		else
 			kept="${kept}${head}"

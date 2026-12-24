@@ -20,7 +20,7 @@ use std::process::Command;
 use super::sync_to_disk;
 use super::test_shells::{
     BASH_NO_LINE_EDITING, BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws,
-    isolate_shell_env, osc133_payloads, quote, reported_pid,
+    isolate_shell_env, osc133_payloads, quote, quote_for, reported_pid,
 };
 
 /// A hostile host file for an interactive bash: a nix-darwin `/etc/bashrc`
@@ -216,11 +216,11 @@ fn bash_underscore_command_gets_c_and_its_exit_status() {
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;3;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -231,11 +231,11 @@ fn bash_underscore_command_gets_c_and_its_exit_status() {
 /// emits them.
 fn markers_for_one_command(aid: &str, status: u8) -> Vec<String> {
     vec![
-        format!("A;{aid}"),
+        format!("A;{aid};cl=line"),
         format!("B;{aid}"),
         format!("C;{aid}"),
         format!("D;{status};{aid}"),
-        format!("A;{aid}"),
+        format!("A;{aid};cl=line"),
         format!("B;{aid}"),
     ]
 }
@@ -290,15 +290,15 @@ fn bash_nounset_before_the_integration_still_runs_and_marks_commands() {
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;0;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;1;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -351,11 +351,11 @@ fn bash_underscore_command_is_found_after_the_host_file_resets_path() {
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;3;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -381,15 +381,15 @@ fn bash_host_prompt_state_does_not_leak_into_the_session() {
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;0;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;1;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -431,10 +431,10 @@ fi";
         assert_eq!(
             collapse_redraws(osc133_payloads(&output)),
             vec![
-                format!("A;{aid}"),
+                format!("A;{aid};cl=line"),
                 format!("B;{aid}"),
                 format!("D;{aid}"),
-                format!("A;{aid}"),
+                format!("A;{aid};cl=line"),
                 format!("B;{aid}"),
             ],
             "unexpected markers with {setup:?} in {output:?}"
@@ -455,7 +455,7 @@ fn bash_commands_after_the_source_get_no_c_and_the_first_prompt_no_d() {
     let aid = format!("aid=freminal-{}", reported_pid(&output));
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
-        vec![format!("A;{aid}"), format!("B;{aid}")],
+        vec![format!("A;{aid};cl=line"), format!("B;{aid}")],
         "unexpected markers in {output:?}"
     );
 }
@@ -492,19 +492,19 @@ fn assert_fake_framework_session(output: &str, first_prompt: FirstPrompt) {
     let aid = format!("aid=freminal-{}", reported_pid(output));
     let mut expected = Vec::new();
     if first_prompt == FirstPrompt::Wrapped {
-        expected.extend([format!("A;{aid}"), format!("B;{aid}")]);
+        expected.extend([format!("A;{aid};cl=line"), format!("B;{aid}")]);
     }
     expected.extend([
         format!("C;{aid}"),
         format!("D;1;{aid}"),
-        format!("A;{aid}"),
+        format!("A;{aid};cl=line"),
         format!("B;{aid}"),
         format!("D;{aid}"),
-        format!("A;{aid}"),
+        format!("A;{aid};cl=line"),
         format!("B;{aid}"),
         format!("C;{aid}"),
         format!("D;0;{aid}"),
-        format!("A;{aid}"),
+        format!("A;{aid};cl=line"),
         format!("B;{aid}"),
     ]);
     assert_eq!(
@@ -668,14 +668,14 @@ fn bash_with_promptvars_off_prints_no_fragment_and_still_marks_commands() {
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;1;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -726,11 +726,11 @@ fn bash_promptvars_turned_on_again_restores_the_fragment_once() {
         "in {output:?}"
     );
     let aid = format!("aid=freminal-{}", reported_pid(&output));
-    let mut expected = vec![format!("A;{aid}"), format!("B;{aid}")];
+    let mut expected = vec![format!("A;{aid};cl=line"), format!("B;{aid}")];
     for status in ["0", "0", "1", "0"] {
         expected.push(format!("C;{aid}"));
         expected.push(format!("D;{status};{aid}"));
-        expected.push(format!("A;{aid}"));
+        expected.push(format!("A;{aid};cl=line"));
         expected.push(format!("B;{aid}"));
     }
     assert_eq!(
@@ -755,25 +755,25 @@ fn bash_typed_command_equal_to_a_prompt_command_entry_still_gets_c() {
     let aid = format!("aid=freminal-{}", reported_pid(&output));
     let expected: Vec<String> = if bash_has_ps0() {
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;1;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ]
     } else {
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ]
     };
@@ -805,10 +805,10 @@ fn bash_rendering_ps0_from_a_function_is_not_a_submission() {
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -919,15 +919,36 @@ fn bash_inherited_ps0_already_holding_the_fragment_is_not_duplicated() {
 
 /// The markers of one prompt, one command that failed with status 3, and a
 /// second prompt.  The first prompt closes no block.
+/// The click-to-move option the prompt-start marker carries.  bash and zsh
+/// always ask with `cl=line`.  fish asks natively on 4.1 and later, so the
+/// option follows the host fish: the test body prints it as a `CLICK:` line, and
+/// it must be one of the two forms.
+fn prompt_start_option(shell: TestShell, output: &str) -> String {
+    if !matches!(shell, TestShell::Fish) {
+        return "cl=line".to_string();
+    }
+    let option = output
+        .lines()
+        .find_map(|line| line.strip_prefix("CLICK:"))
+        .unwrap_or_else(|| panic!("no CLICK line in {output:?}"))
+        .to_string();
+    assert!(
+        option == "click_events=1" || option == "cl=line",
+        "unexpected fish option {option:?}"
+    );
+    option
+}
+
 fn check_cycle(shell: TestShell, output: &str) {
     let pid = reported_pid(output);
     let aid = format!("aid=freminal-{pid}");
+    let click = prompt_start_option(shell, output);
     let expected = vec![
-        format!("A;{aid}"),
+        format!("A;{aid};{click}"),
         format!("B;{aid}"),
         format!("C;{aid}"),
         format!("D;3;{aid}"),
-        format!("A;{aid}"),
+        format!("A;{aid};{click}"),
         format!("B;{aid}"),
     ];
     assert_eq!(
@@ -999,10 +1020,10 @@ printf '\nPID:%s\n' "$$"
     assert_eq!(
         osc133_payloads(&output),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -1032,10 +1053,10 @@ print "\nPID:$$"
     assert_eq!(
         osc133_payloads(&output),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};cl=line"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -1080,6 +1101,7 @@ __freminal_test_fail
 emit fish_postexec
 emit fish_prompt
 echo
+echo CLICK:$__freminal_click_opt
 echo PID:$fish_pid
 ";
     let output = run_shell(shell, "", body);
@@ -1100,17 +1122,19 @@ fn fish_empty_prompt_closes_the_open_block_without_a_code() {
 emit fish_prompt
 emit fish_prompt
 echo
+echo CLICK:$__freminal_click_opt
 echo PID:$fish_pid
 ";
     let output = run_shell(shell, "", body);
     let aid = format!("aid=freminal-{}", reported_pid(&output));
+    let click = prompt_start_option(shell, &output);
     assert_eq!(
         osc133_payloads(&output),
         vec![
-            format!("A;{aid}"),
+            format!("A;{aid};{click}"),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid}"),
+            format!("A;{aid};{click}"),
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -1199,8 +1223,20 @@ PROMPT=$'%{\033]133;A;aid=someone-else\007%}mine $ '
 __freminal_strip_prompt_wrap
 print -r -- "OTHER:$PROMPT"
 
+# A prompt exported by a parent started by an older freminal has the marker
+# without the click option; one from this version has it.
+PROMPT=$'%{\033]133;A;aid=freminal-0111\007%}old> %{\033]133;B;aid=freminal-0111\007%}'
+__freminal_strip_prompt_wrap
+print -r -- "V7:$PROMPT"
+PROMPT=$'%{\033]133;A;aid=freminal-0111;cl=line\007%}new> %{\033]133;B;aid=freminal-0111\007%}'
+__freminal_strip_prompt_wrap
+print -r -- "V8:$PROMPT"
+PROMPT=$'%{\033]133;A;aid=freminal-0111;cl=word\007%}odd> '
+__freminal_strip_prompt_wrap
+print -r -- "ODD:$PROMPT"
+
 # A prompt inherited from a parent freminal shell carries the parent's aid.
-PROMPT=$'%{\033]133;A;aid=freminal-0111\007%}parent> %{\033]133;B;aid=freminal-0111\007%}'
+PROMPT=$'%{\033]133;A;aid=freminal-0111;cl=line\007%}parent> %{\033]133;B;aid=freminal-0111\007%}'
 __freminal_precmd
 print -r -- "PARENT:$PROMPT"
 print "PID:$$"
@@ -1210,6 +1246,12 @@ print "PID:$$"
     assert!(output.contains("OLD:user %# \n"), "old wrap: {output:?}");
     assert!(output.contains("WRAPPED:yes\n"), "new wrap: {output:?}");
     assert!(output.contains("NEW:user> \n"), "new wrap: {output:?}");
+    assert!(output.contains("V7:old> \n"), "v7 marker: {output:?}");
+    assert!(output.contains("V8:new> \n"), "v8 marker: {output:?}");
+    assert!(
+        output.contains("ODD:%{\u{1b}]133;A;aid=freminal-0111;cl=word\u{7}%}odd> "),
+        "other option stays: {output:?}"
+    );
     assert!(
         output.contains("OTHER:%{\u{1b}]133;A;aid=someone-else\u{7}%}mine $ "),
         "user text: {output:?}"
@@ -1245,8 +1287,20 @@ PS1='\[\033]133;A;aid=someone-else\007\]mine $ '
 __freminal_strip_ps1_wrap
 printf 'OTHER:%s\n' "$PS1"
 
+# A prompt exported by a parent started by an older freminal has the marker
+# without the click option; one from this version has it.
+PS1='\[\033]133;A;aid=freminal-0111\007\]old> \[\033]133;B;aid=freminal-0111\007\]'
+__freminal_strip_ps1_wrap
+printf 'V7:%s\n' "$PS1"
+PS1='\[\033]133;A;aid=freminal-0111;cl=line\007\]new> \[\033]133;B;aid=freminal-0111\007\]'
+__freminal_strip_ps1_wrap
+printf 'V8:%s\n' "$PS1"
+PS1='\[\033]133;A;aid=freminal-0111;cl=word\007\]odd> '
+__freminal_strip_ps1_wrap
+printf 'ODD:%s\n' "$PS1"
+
 # A prompt inherited from a parent freminal shell carries the parent's aid.
-PS1='\[\033]133;A;aid=freminal-0111\007\]parent> \[\033]133;B;aid=freminal-0111\007\]'
+PS1='\[\033]133;A;aid=freminal-0111;cl=line\007\]parent> \[\033]133;B;aid=freminal-0111\007\]'
 __freminal_prompt_command
 __freminal_wrap_prompt
 printf 'PARENT:%s\n' "$PS1"
@@ -1257,8 +1311,49 @@ printf 'PID:%s\n' "$$"
     assert!(output.contains("OLD:user $ \n"), "old wrap: {output:?}");
     assert!(output.contains("WRAPPED:yes\n"), "new wrap: {output:?}");
     assert!(output.contains("NEW:user> \n"), "new wrap: {output:?}");
+    assert!(output.contains("V7:old> \n"), "v7 marker: {output:?}");
+    assert!(output.contains("V8:new> \n"), "v8 marker: {output:?}");
+    assert!(
+        output.contains(r"ODD:\[\033]133;A;aid=freminal-0111;cl=word\007\]odd> "),
+        "other option stays: {output:?}"
+    );
     assert!(
         output.contains(r"OTHER:\[\033]133;A;aid=someone-else\007\]mine $ "),
         "user text: {output:?}"
     );
+}
+
+/// The option fish puts on the prompt-start marker for `version`, asked of the
+/// real function with a stubbed version.
+fn fish_click_option_for(version: &str) -> String {
+    let body = format!(
+        "echo CLICK:(__freminal_click_option {})",
+        quote_for(TestShell::Fish, version)
+    );
+    let output = run_shell(TestShell::Fish, "", &body);
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("CLICK:"))
+        .unwrap_or_else(|| panic!("no CLICK line in {output:?}"))
+        .to_string()
+}
+
+/// fish 4.1 and later handle clicks themselves and are told so; older fish, and
+/// a version string that cannot be read, get the `cl=line` option.
+#[test]
+fn fish_click_option_follows_the_version() {
+    if !TestShell::Fish.is_installed() {
+        eprintln!("SKIP: fish is not installed");
+        return;
+    }
+    for version in ["4.1.0", "4.1.2", "4.2b1", "4.10.0", "4.1.0-beta1", "5.0.0"] {
+        assert_eq!(
+            fish_click_option_for(version),
+            "click_events=1",
+            "{version}"
+        );
+    }
+    for version in ["4.0.2", "4.0.0", "3.7.1", "3.0.0", "", "garbage", "4"] {
+        assert_eq!(fish_click_option_for(version), "cl=line", "{version}");
+    }
 }
