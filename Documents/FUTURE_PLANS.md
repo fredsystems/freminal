@@ -1037,6 +1037,23 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
+### B.76 — Chorded Drags Report the Lowest Held Button
+
+**Severity: Low** | **Reference: Task 243 (cleanup entry 243.C7)**
+
+The window keeps one held press (`PerWindowState::held_pointer_button`, a single `HeldPress`):
+the last button pressed wins, and releasing it while an earlier button is still down sets the
+state to "nothing held". Motion is then reported as a hover (`CSI < 35`) although a button is
+down. xterm keeps a mask of held buttons and reports a drag of the lowest one
+(`EditorButton`, `FirstBitN(screen->mouse_button)` in `button.c`), so a left+right chord whose
+right button comes up first still drags as button 1 (`CSI < 32`). **Approach:** make the held
+state a per-button set, each with its own press origin and Shift state, and report the lowest
+held button whose press the pane reported. **Trigger:** a report of a chorded drag in a mouse
+program, or the next change to the held-button state. **Scope:** Small to medium (the held
+state, its two readers, `next_held_pointer_button` tests).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
