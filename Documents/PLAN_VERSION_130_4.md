@@ -14513,7 +14513,7 @@ All six are findings of the final branch review (2026-12-23).
 
 ---
 
-## Task 237 — zsh and fish Integration Parity (stub, v0.13.4)
+## Task 237 — zsh and fish Integration Parity (activated 2026-12-24, v0.13.4)
 
 **Goal.** With shell integration on, zsh and fish start the same kind of shell, reading the same
 files, as with it off: the principle Task 219 applied to bash. Added on 2026-12-22 by the
@@ -14550,7 +14550,150 @@ and the `default` shell's `bash` is built without readline and has no zsh. This 
 `flake.nix` (a maintainer `nix develop` step, `flake-dev-shell-discipline`), so the shell tests
 run in CI. Verification: the CI test job's shell tests report no `SKIP:`.
 
-Decomposed at activation.
+**Added: B.39 (maintainer ruling R254.1).** `FUTURE_PLANS.md` B.39, the semantic-prompts
+fresh-line: `OSC 133 ; L` does a fresh-line, and `A` and `N` do one before the prompt.
+
+### 237 — Activation (2026-12-24)
+
+Branch `task-237/zsh-fish-parity` from `main` at `7f8e9432` (Task 246 merged).
+
+#### 237 — What the code does today
+
+- **Injection** (`inject_shell_integration_env`, `freminal-terminal-emulator/src/io/pty.rs`).
+  zsh: `__FREMINAL_ZSH_ZDOTDIR` is set from `std::env::var("ZDOTDIR")` (freminal's own
+  environment; a non-UTF-8 value reads as unset) and `ZDOTDIR` becomes `<resources>/zsh`. When
+  the variable is unset an inherited `__FREMINAL_ZSH_ZDOTDIR` is left in place. fish:
+  `XDG_DATA_DIRS` becomes `<resources>:` plus `std::env::var("XDG_DATA_DIRS")`, or
+  `/usr/local/share:/usr/share` when that is unset (an empty value gives `<resources>:`). Only
+  bash returns an injection to re-apply: `run_terminal` applies the pane `env` after the
+  injection and re-asserts the bash state, so a pane `ZDOTDIR` or `XDG_DATA_DIRS` replaces the
+  zsh or fish one.
+- **zsh** (`shell-integration/zsh/.zshenv`): restores or unsets `ZDOTDIR` from the sentinel,
+  sources the user's `.zshenv`, then the integration. zsh reads the global zshenv first, with
+  `ZDOTDIR` still freminal's (zsh manual, "STARTUP/SHUTDOWN FILES").
+- **fish** (fish 4.9.3, `status get-file config.fish`): the vendor directories are computed once,
+  from `XDG_DATA_DIRS` when it is non-empty and from `/usr/local/share/fish` and
+  `/usr/share/fish` otherwise, before any `conf.d` file runs. `conf.d` files run in precedence
+  order, the user's `conf.d`, then the system `conf.d`, then the vendor directories, so a user
+  or system snippet runs before freminal's. `XDG_DATA_DIRS` is an ordinary variable (not a path
+  list) in fish. The script never touches it, so every child of fish inherits freminal's entry,
+  and a nested fish loads the integration again, unlike a nested bash or zsh
+  (`docs/shell-integration.md` already says a nested shell loads none).
+- **OSC 133 `L`** is dropped in the parser (`ansi_components/osc.rs`), and `A` and `N` move no
+  cursor (`terminal_handler/osc.rs`, `handle_osc_ftcs`).
+- **CI.** The `test` job (`.github/workflows/ci.yml`) runs `cargo xtask test` natively on the
+  runners (dtolnay toolchain), not in a Nix dev shell. The `ci` dev shell runs only the hooks
+  (with `xtask-check` skipped) and `nightly.yml`'s `cargo test --all`. `nix-build` runs the suite
+  in the package sandbox, whose inputs have no zsh or fish. The `default` shell has `pkgs.fish`
+  (Linux) and stdenv's non-interactive bash; neither shell has zsh. Adding packages to the dev
+  shells therefore does not change the `test` job (see Q237.2).
+
+#### 237 — The fresh-line: spec, kitty and others
+
+- **Spec** (semantic-prompts proposal, "Commands"): `L` does a fresh-line, "If the cursor is the
+  initial column (left, assuming left-to-right writing), do nothing. Otherwise, do the equivalent
+  of `"\r\n"`." `A` "First do a fresh-line", then starts the prompt; `N` is "Same as `A`" plus the
+  implicit close. `P` does none. The proposal's "Omitted-newline sequence" section notes that zsh
+  and fish print their own marker for output without a final newline, before the next `A`.
+- **kitty** (tie-breaker, read for behaviour only, `kitty/screen.c` `shell_prompt_marking`,
+  master 2026-12-24): handles `A`, `C` and `D` only. `A` records the prompt line and moves no
+  cursor; `L` and `N` are ignored.
+- **Others:** Contour's OSC 133 page says it does `L` but no fresh-line on `A`, and that kitty,
+  foot and Konsole do none on `A` either, because "a line break the shell did not print would
+  change what it drew". The spec is unambiguous, so the tie-breaker does not apply, and R254.1
+  stands; the difference from kitty is documented on the entries.
+
+#### 237 — Rulings (task lead, technical)
+
+- **R237.1 — Saved values come from the builder, and the pane wins.** The user's `ZDOTDIR` and
+  `XDG_DATA_DIRS` are the pane `env` value when the pane sets one, otherwise the builder's value
+  before injection (`CommandBuilder::get_env`, an `OsStr`, so non-UTF-8 bytes survive). The zsh
+  and fish state is re-asserted after the pane `env`, as bash's is, and the sentinels are always
+  freminal's: set from the effective value, removed when there is none, whatever the parent or
+  the pane carried.
+- **R237.2 — fish restores the original `XDG_DATA_DIRS`.** freminal passes its entry in
+  `__FREMINAL_FISH_DATA_DIR` and the user's value in `__FREMINAL_FISH_XDG_DATA_DIRS` (only when
+  set, including empty, as zsh does). The fish script, before its `TERM_PROGRAM` guard, restores
+  the saved value (or erases the variable when there was none) if `XDG_DATA_DIRS` is still what
+  freminal set; otherwise a snippet that ran earlier changed it, and only the first item equal
+  to freminal's entry is removed (the variable is erased if nothing is left). Both sentinels
+  are erased either way. Restoring is exact parity (an unset variable stays unset, which
+  removing the entry would not give, since freminal adds fish's defaults); the fallback keeps
+  an earlier snippet's change. An empty user value is treated as fish treats it, as unset, so
+  freminal adds the defaults after its entry, and the empty value is what is restored.
+  Consequence: a nested fish no longer loads the integration, as nested bash and zsh already
+  do not.
+- **R237.3 — Fresh-line: where and when.** `L` acts from any emitter (it carries no `aid`, so
+  the latch does not apply). `A` and `N` do the fresh-line only when the marker acts (it passes
+  the latch) and is a primary prompt (`k=i`, the default): freminal already reads the other
+  kinds as `P`, which does none. It is done first, before the redraw check and before anything
+  records a row, so the block and the click target start on the new line. "The initial column"
+  is the column a CR would move the cursor to (the left margin under DECLRMM with DECOM, as
+  `handle_cr` does), with no pending wrap; otherwise the handler does CR, then LF.
+- **R237.4 — Fuzzing.** No new target: the fresh-line is a CR and LF reached by the existing
+  `ansi_parser` and `terminal_state` stream targets through OSC 133, with no new cap, size or
+  effect; the env injection is not reachable from terminal output. Seeds: one stream seed with
+  text, then `A`, `L` and `N` markers.
+
+#### 237 — Open (orchestrator)
+
+- **Q237.1 — zsh and a global `ZDOTDIR` (product).** No injection can honour it. zsh reads only
+  `$ZDOTDIR/.zshenv`, and the global zshenv runs first with `ZDOTDIR` set to freminal's
+  directory, so a conditional default (`: ${ZDOTDIR:=…}`) is skipped and an unconditional export
+  sends zsh away from freminal's `.zshenv` (integration silently off). zsh has no other startup
+  hook (`ZDOTDIR` and `HOME` are the only inputs), so "the injection stops using `ZDOTDIR`" is
+  not possible. Re-reading the global file means guessing its compile-time path (`/etc/zshenv`
+  or `/etc/zsh/zshenv`) and running it a second time; NixOS's and nix-darwin's files guard
+  themselves against that and would do nothing. Options: (a) document both patterns, the
+  silent-off case and the workarounds (set `ZDOTDIR` in the login environment, the pane `env`,
+  which this task makes work, or `~/.zshenv`); (b) re-source a guessed global zshenv in a
+  subshell to read its `ZDOTDIR`. Recommendation: (a).
+- **Q237.2 — Which CI job runs the shell tests.** 211.C3's premise does not hold: the `test`
+  job does not use a dev shell. Options: (a) the `test` job installs the shells on Linux
+  (`apt-get install zsh fish`) and macOS (`brew install fish`; zsh is there) before
+  `cargo xtask test`, plus the dev-shell additions for local runs and `nightly.yml`; (b) also
+  `nativeCheckInputs` on the package, so `nix-build` runs them in the sandbox (adds the shells
+  to every source build). Recommendation: (a); it meets the stated check (no `SKIP:` in the
+  `test` job) and touches `.github/workflows/ci.yml`, which is outside the stub's scope.
+
+#### 237 — Subtasks
+
+Each: action class IMPLEMENTATION, scope the files named, verification `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo machete`, stop
+after verification, no commit.
+
+- **237.1 — zsh and fish injection over the pane env (R237.1, R237.2 spawn side).** *Scope:*
+  `freminal-terminal-emulator/src/io/pty.rs`. The injection returns the state to re-apply for
+  all three shells; `run_terminal` re-applies it after the pane `env`. zsh:
+  `__FREMINAL_ZSH_ZDOTDIR` from the effective `ZDOTDIR` (removed when none), `ZDOTDIR` =
+  `<resources>/zsh`. fish: `__FREMINAL_FISH_DATA_DIR` = `<resources>`,
+  `__FREMINAL_FISH_XDG_DATA_DIRS` from the effective value (removed when none),
+  `XDG_DATA_DIRS` = `<resources>:` plus the effective value when non-empty, else
+  `/usr/local/share:/usr/share`. Built as `OsString`. *Tests:* builder value, pane value, a
+  non-UTF-8 value (Unix), unset with a stale inherited sentinel, a pane `env` naming a sentinel,
+  an empty value.
+- **237.2 — fish restores `XDG_DATA_DIRS` (R237.2 script side); version v8 to v9.** *Scope:* the
+  fish script; the version marker in the other scripts, `shell-integration/README.md` and
+  `freminal/src/shell_integration.rs`; `freminal/src/shell_integration/startup_tests.rs`. *Tests*
+  (fish under `--no-config`, sourcing the script with the environment freminal builds): unset
+  original erased; set and empty originals restored; a value changed before the script keeps the
+  change minus freminal's entry; both sentinels gone; the restore runs when `TERM_PROGRAM` is
+  not `freminal`.
+- **237.3 — Fresh-line (R237.3).** *Scope:* `ansi_components/osc.rs` (pass `L` on),
+  `terminal_handler/osc.rs` and its tests, a fuzz seed. *Tests:* text then `A` puts the prompt
+  and the block on the next row; at the CR column nothing moves; a pending wrap moves; `L` acts
+  from any emitter; `N` acts; a `k=s` `A` and a foreign `A` after the latch do not move.
+- **237.4 — Real-shell fresh-line checks.** *Scope:* a new test module under
+  `freminal/src/shell_integration/` driving bash, zsh and fish in a pty, feeding the output to
+  freminal's emulator. After `printf foo` (no newline) the prompt starts on the next row with no
+  blank row between, and after a command ending in a newline the prompt follows directly (zsh
+  with `PROMPT_SP` on, its default).
+- **237.5 — CI and dev shells (Q237.2).** *Scope:* `flake.nix` (`pkgs.bashInteractive`,
+  `pkgs.zsh`, `pkgs.fish` in `default` and `ci`), and per Q237.2, `.github/workflows/ci.yml`.
+- **237.6 — Docs, data and changelog.** *Scope:* `docs/shell-integration.md` (fish restore,
+  pane `env`, Q237.1), `shell-integration/README.md`, `docs/vt/sequences/osc/osc-133-{a,n,l}.toml`
+  and `docs/vt/concepts/osc-133-freminal.md`, `Documents/DESIGN_DECISIONS.md` (the B.39 line),
+  `Documents/FUTURE_PLANS.md` (B.39 becomes a pointer), a `changelog.d/` fragment.
 
 ---
 
