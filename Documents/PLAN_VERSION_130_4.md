@@ -14788,7 +14788,7 @@ over `7f8e9432..d010bead`; nothing blocking. Each finding is an entry below or i
   review on fish 3.7.1 and 4.9.3 (fake home, real startup), and in the PR's manual checks 1–3.
 - **237.C13 — Windows fish: `XDG_DATA_DIRS` joined with `:` after a `C:\…` path (A8).**
   Pre-existing (the injection always joined with `:`). How a Windows fish (MSYS2, Cygwin) reads
-  the list is not settled here. *Status:* scheduled as `FUTURE_PLANS.md` B.77 (a later version:
+  the list is not settled here. *Status:* scheduled as `FUTURE_PLANS.md` B.78 (a later version:
   no user report, and the semantics need a Windows fish to check).
 - **S3 — `MASTER_PLAN.md` still says Stub.** Not changed on this branch: the orchestrator adds
   the Task 237 rows at merge.

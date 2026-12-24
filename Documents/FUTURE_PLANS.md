@@ -1040,7 +1040,7 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
-### B.77 — Fish on Windows: the XDG_DATA_DIRS Separator
+### B.78 — Fish on Windows: the XDG_DATA_DIRS Separator
 
 **Severity: Low** | **Reference: Task 237 (cleanup entry 237.C13)**
 
