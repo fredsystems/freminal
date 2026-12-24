@@ -1,0 +1,3 @@
+kind = "changed"
+area = "ui"
+summary = "A tab with an unseen bell now keeps its normal colours and text, and is marked by its bell icon and a thin warm underline."
