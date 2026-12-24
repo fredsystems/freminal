@@ -14698,6 +14698,7 @@ after verification, no commit.
   original erased; set and empty originals restored; a value changed before the script keeps the
   change minus freminal's entry; both sentinels gone; the restore runs when `TERM_PROGRAM` is
   not `freminal`.
+  *Done:* restore block before the guard; v9; five fish tests, which run here (no skip).
 - **237.3 — Fresh-line on `L` (R237.3, R237.5).** *Scope:* `ansi_components/osc.rs` (pass `L`
   on), `terminal_handler/osc.rs` and its tests, a fuzz seed. *Tests:* text then `L` moves to
   column 0 of the next row; at the CR column nothing moves; a pending wrap moves; `L` acts from

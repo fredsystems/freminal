@@ -1,4 +1,4 @@
-# freminal-shell-integration v8
+# freminal-shell-integration v9
 #
 # Freminal fish integration — installed under `vendor_conf.d/` and loaded
 # automatically by fish when Freminal prepends our resources directory to
@@ -15,6 +15,58 @@
 # This file is overwritten on every freminal launch — do NOT edit it.
 # To opt out, set `[shell_integration] set_term_program = false` in
 # ~/.config/freminal/config.toml.
+
+# Give back the XDG_DATA_DIRS that Freminal changed to get this file loaded.
+#
+# Freminal prepends its resources directory to $XDG_DATA_DIRS and records what
+# it changed in two sentinels: __FREMINAL_FISH_DATA_DIR (the directory it added)
+# and __FREMINAL_FISH_XDG_DATA_DIRS (the user's value, present only when the
+# user had one, even an empty one).  A child process must not inherit
+# Freminal's directory, and a nested fish must start as it would without
+# Freminal, so the value is put back and both sentinels are removed.
+#
+# This runs before the guard below, so it happens whatever TERM_PROGRAM says
+# (set_term_program = false, or another terminal's value) and in a fish that is
+# not interactive.
+#
+# fish works out its vendor directories once, before any conf.d file runs, so
+# restoring the value now cannot stop fish from loading the rest of its vendor
+# snippets.  A user or system conf.d snippet runs before the vendor snippets and
+# may have changed the value since Freminal set it.  When the value is still
+# exactly what Freminal set, the saved original is restored; otherwise only
+# Freminal's entry is taken out and the later change is kept.
+if set -q __FREMINAL_FISH_DATA_DIR
+    function __freminal_restore_xdg_data_dirs
+        set -l entry $__FREMINAL_FISH_DATA_DIR
+        set -l rest /usr/local/share:/usr/share
+        if test -n "$__FREMINAL_FISH_XDG_DATA_DIRS"
+            set rest $__FREMINAL_FISH_XDG_DATA_DIRS
+        end
+        set -l current (string join : -- $XDG_DATA_DIRS)
+        if test "$current" = "$entry:$rest"
+            if set -q __FREMINAL_FISH_XDG_DATA_DIRS
+                set -gx XDG_DATA_DIRS "$__FREMINAL_FISH_XDG_DATA_DIRS"
+            else
+                set -eg XDG_DATA_DIRS
+            end
+        else
+            set -l items (string split : -- $XDG_DATA_DIRS)
+            set -l at (contains -i -- $entry $items)
+            if test -n "$at"
+                set -e items[$at[1]]
+            end
+            if test (count $items) -gt 0
+                set -gx XDG_DATA_DIRS (string join : -- $items)
+            else
+                set -eg XDG_DATA_DIRS
+            end
+        end
+    end
+    __freminal_restore_xdg_data_dirs
+    functions -e __freminal_restore_xdg_data_dirs
+end
+set -eg __FREMINAL_FISH_DATA_DIR
+set -eg __FREMINAL_FISH_XDG_DATA_DIRS
 
 # Guards: only run under Freminal, and only once per shell session.
 #
