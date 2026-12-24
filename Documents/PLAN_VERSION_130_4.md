@@ -155,7 +155,8 @@ Why each lane is ordered as it is:
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
-| 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | In progress | None; Lane F; R245.1–R245.3 ruled  |
+| 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
+| 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 
 ---
 
@@ -13114,6 +13115,35 @@ from terminal output, was found and is 248.C1.
   **Done** (2026-12-23): `CommandBlocksConfig::duration_threshold`; four tests, including
   `inf` parsed from TOML; the old expression panicked on `inf`. The Settings slider is bounded
   to 0–60 s, so only the file could reach it.
+
+---
+
+## Task 252 — Kitty Clipboard Debug Test Fails on Counter Values (v0.13.4; activated 2026-12-24)
+
+**Goal.** `debug_output_of_a_handler_with_an_unfinished_write_shows_no_content` in
+`freminal-terminal-emulator/tests/kitty_clipboard.rs` passes whatever the other tests in its
+binary have done. Added and activated by the orchestrator on 2026-12-24, from a failed
+`freminal` package build in the nixos flake update to `0a2edba3` (nixos PR #3469).
+
+**Evidence.** The test asserted that the pretty `Debug` output of the handler holds no
+`"83,\n"`, meaning no pretty-printed byte list of the payload `SECRET…` (S is 83). The handler's
+`Debug` output also prints `PlacementsGeneration` and `CommandBlocksGeneration`, whose values
+come from process-wide counters (`placement_store.rs`, `command_block_log.rs`) that every
+handler built in the same test binary advances. Running the whole binary twenty times printed
+values from 0 to 146; the Nix package build, which runs every test in the binary in parallel,
+landed on 83. Run alone the test always sees 0, so `cargo xtask test` did not catch it.
+
+**Fix.** Assert on the payload's byte run instead (`83,69,67,82,69,84`, "SECRET") with
+whitespace removed, which covers the compact and the pretty layout and cannot be produced by a
+lone counter value. The compact `"[83, 69"` check it replaces is covered by the same run. No
+production code changes.
+
+### 252 Subtasks
+
+- **252.1 — Assert on the payload's byte run.** Done: the assertion above. Verified by running
+  the whole `kitty_clipboard` binary repeatedly and confirming the generation counters still
+  vary while the test passes, and that the new check matches the payload in both `Debug`
+  layouts.
 
 ---
 

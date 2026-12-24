@@ -131,7 +131,8 @@ re-decomposed at activation.
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
 | 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
-| 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | In progress | None; Lane F; R245.1–R245.3 ruled  |
+| 252 | Kitty Clipboard Debug Test Counter Flake    | v0.13.4   | S     | Complete    | 146                                |
+| 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
