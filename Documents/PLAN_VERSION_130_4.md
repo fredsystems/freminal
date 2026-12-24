@@ -14461,6 +14461,12 @@ fragment (the PR takes the `no-changelog` label).
   - *Verification:* the lib/bin pass prints no manifest warning; `check-windows`,
     `cargo machete`, `cargo deny check`, workspace clippy and `cargo xtask test` pass.
   - *Scheduling:* this task, after 228.2.
+  - *Status:* fixed (2026-12-24) in the `chore: 228.C1` commit. `portable-pty` is 0.11.1 with
+    `vendored.md` item 31; the workspace `bitflags` entry is gone (no other member used it);
+    `Cargo.lock`, `fuzz/Cargo.lock` and `ATTRIBUTIONS.md` follow the bump. `deny.toml` and the
+    flake fileset name no dependency of the crate, so they needed nothing. `check-windows`
+    (no manifest warning), machete, `cargo deny --locked check`, workspace clippy,
+    `check-macos`, `cargo xtask test` and `fuzz-replay` pass.
 
 ---
 
