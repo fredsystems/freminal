@@ -5511,6 +5511,14 @@ The three key actions have no default chord, as in Chromium. The collapse action
 "Collapse Tab's Group", because the active tab is never in a collapsed group, so it can only
 collapse.
 
+### Collapsed chips
+
+A collapsed chip shows the strongest program-status badge among its hidden tabs, in the order
+error, blocked, done, working, and the bell only when no hidden tab has a badge. That differs from
+the per-tab badge order (error, blocked, working, done) on purpose: behind a collapsed group a
+finished job is news, while one still running is not. The chip has its own ranking, so the per-tab
+order is unchanged.
+
 ### Chrome damage
 
 The tab-bar sample stores the groups themselves and compares them on every drawn frame. It is

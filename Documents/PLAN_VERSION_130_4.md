@@ -3538,7 +3538,12 @@ the answers slot in without rework.
     suite.
   - **Ruling (maintainer, 2026-12-24): follow Q180.7 as written.** The chip ranks error >
     blocked > done > working. `ProgramStatusBadge::urgency` stays.
-  - **Status:** scheduled in this task, after 180.13c and before the final review.
+  - **Status: fixed.** `chip_rank` in `tab_strip_entries.rs` gives the chip's order and is used
+    by `CollapsedSummary::of`; `urgency` and `outranks` are unchanged.
+    - Every ordered badge pair is tested in both tab orders.
+    - An end-to-end test publishes real records in a real collapsed group: done and working
+      show done. It fails with the per-tab order; the task lead checked by swapping the ranks.
+    - `docs/tabs.md` and the `DESIGN_DECISIONS.md` entry give the chip's order and why.
 - **180.C2 — The bell versus badges on a collapsed chip (undecided).**
   - **Where found:** as 180.C1.
   - **Impact:** Q180.7 says the chip shows "the bell, and the program-status badge, highest
@@ -3550,7 +3555,9 @@ the answers slot in without rework.
     - It keeps the chip to one mark.
   - **Ruling (maintainer, 2026-12-24): keep "any badge wins".** The bell shows only when no
     hidden tab has a badge.
-  - **Status:** scheduled with 180.C1: a test pins the rule if none does yet.
+  - **Status: fixed** with 180.C1. `ChipAttention::of` encodes the rule. Tests pin it with
+    pure inputs (any badge, even `Working`, beats the bell; a bell alone shows; neither shows
+    nothing) and end to end: a belled tab and a working tab show the working badge.
 
 #### 180 — Decomposition
 

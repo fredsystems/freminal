@@ -57,41 +57,79 @@ pub(super) struct CollapsedSummary {
     pub(super) attention: ChipAttention,
 }
 
+/// How strongly a collapsed chip shows `badge`; larger is stronger.
+///
+/// The chip's order is error, blocked, done, working: a finished or failed job
+/// behind a collapsed group is news, while one still running is not, so a
+/// finished tab outranks a working one here. This is not
+/// [`ProgramStatusBadge::outranks`], which orders the badge on a single tab
+/// (error, blocked, working, done) and which this does not replace.
+const fn chip_rank(badge: ProgramStatusBadge) -> u8 {
+    match badge {
+        ProgramStatusBadge::Error => 4,
+        ProgramStatusBadge::Blocked { .. } => 3,
+        ProgramStatusBadge::Done => 2,
+        ProgramStatusBadge::Working { .. } => 1,
+    }
+}
+
+/// The badge a collapsed chip shows for `badges`: the highest in the chip's
+/// order ([`chip_rank`]), the first of equals, or `None` for no badges.
+fn strongest_badge(
+    badges: impl IntoIterator<Item = ProgramStatusBadge>,
+) -> Option<ProgramStatusBadge> {
+    badges.into_iter().fold(None, |held, next| match held {
+        Some(held) if chip_rank(next) <= chip_rank(held) => Some(held),
+        _ => Some(next),
+    })
+}
+
+impl ChipAttention {
+    /// The attention for a group whose strongest badge is `badge` and which
+    /// has a belled tab or not: any badge wins over the bell, which shows only
+    /// when no tab has a badge.
+    const fn of(badge: Option<ProgramStatusBadge>, bell: TabBellDot) -> Self {
+        match (badge, bell) {
+            (Some(badge), _) => Self::Badge(badge),
+            (None, TabBellDot::Shown) => Self::Bell,
+            (None, TabBellDot::Hidden) => Self::Quiet,
+        }
+    }
+}
+
 impl CollapsedSummary {
     /// The summary of group `group`'s tabs.
     ///
-    /// A program-status badge wins over the bell, and among badges the most
-    /// urgent wins; of equal badges the first tab's stays.
+    /// A program-status badge wins over the bell, and among badges the
+    /// strongest in the chip's order ([`chip_rank`]) wins; of equal badges the
+    /// first tab's stays.
     fn of(tabs: &TabManager, group: TabGroupId, look: &ProgramStatusLook) -> Self {
         let active = tabs.active_index();
-        let mut count = 0;
-        let mut badge: Option<ProgramStatusBadge> = None;
-        let mut bell = TabBellDot::Hidden;
-        for (index, tab) in tabs.iter().enumerate() {
-            if tab.group != Some(group) {
-                continue;
-            }
-            count += 1;
-            if let Some(next) = TabBarSample::program_status_of(tab, look)
-                && badge.is_none_or(|held| next.outranks(held))
-            {
-                badge = Some(next);
-            }
+        let members = || {
+            tabs.iter()
+                .enumerate()
+                .filter(move |(_, tab)| tab.group == Some(group))
+        };
+        let badge = strongest_badge(
+            members().filter_map(|(_, tab)| TabBarSample::program_status_of(tab, look)),
+        );
+        let belled = members().any(|(index, tab)| {
             let activity = if index == active {
                 TabActivity::Active
             } else {
                 TabActivity::Background
             };
-            if TabBellDot::of(tab, activity) == TabBellDot::Shown {
-                bell = TabBellDot::Shown;
-            }
-        }
-        let attention = match (badge, bell) {
-            (Some(badge), _) => ChipAttention::Badge(badge),
-            (None, TabBellDot::Shown) => ChipAttention::Bell,
-            (None, TabBellDot::Hidden) => ChipAttention::Quiet,
+            TabBellDot::of(tab, activity) == TabBellDot::Shown
+        });
+        let bell = if belled {
+            TabBellDot::Shown
+        } else {
+            TabBellDot::Hidden
         };
-        Self { count, attention }
+        Self {
+            count: members().count(),
+            attention: ChipAttention::of(badge, bell),
+        }
     }
 }
 
@@ -390,6 +428,168 @@ mod tests {
         let (_tabs, entries) = entries_of(&[Some(0), Some(0), None], &[0]);
         assert_eq!(shape(&entries), ["c0", "t2"]);
         assert_eq!(entries.item_of_tab(2), Some(1));
+    }
+
+    /// One badge of each kind, `Blocked` and `Working` with representative
+    /// data, from lowest to highest in the chip's order.
+    fn badges_lowest_first() -> [ProgramStatusBadge; 4] {
+        [
+            ProgramStatusBadge::Working {
+                progress: freminal_common::buffer_states::program_status::Progress::Percent(40),
+            },
+            ProgramStatusBadge::Done,
+            ProgramStatusBadge::Blocked {
+                kind: Some(freminal_common::buffer_states::program_status::BlockedKind::Question),
+            },
+            ProgramStatusBadge::Error,
+        ]
+    }
+
+    #[test]
+    fn a_chip_shows_the_higher_of_any_two_badges_whichever_tab_comes_first() {
+        let ranked = badges_lowest_first();
+        for (low, lower) in ranked.iter().enumerate() {
+            for higher in &ranked[low + 1..] {
+                assert_eq!(strongest_badge([*lower, *higher]), Some(*higher));
+                assert_eq!(strongest_badge([*higher, *lower]), Some(*higher));
+            }
+        }
+    }
+
+    #[test]
+    fn a_finished_tab_outranks_a_working_one_on_a_chip_though_not_on_a_tab() {
+        let [working, done, ..] = badges_lowest_first();
+        assert_eq!(strongest_badge([working, done]), Some(done));
+        assert!(working.outranks(done), "the per-tab order is unchanged");
+    }
+
+    #[test]
+    fn equal_badges_keep_the_first_and_no_badges_give_none() {
+        let slow = ProgramStatusBadge::Working {
+            progress: freminal_common::buffer_states::program_status::Progress::Percent(10),
+        };
+        let fast = ProgramStatusBadge::Working {
+            progress: freminal_common::buffer_states::program_status::Progress::Percent(90),
+        };
+        assert_eq!(strongest_badge([slow, fast]), Some(slow));
+        assert_eq!(strongest_badge([]), None);
+    }
+
+    #[test]
+    fn any_badge_wins_over_the_bell_even_the_lowest_ranked() {
+        for badge in badges_lowest_first() {
+            assert_eq!(
+                ChipAttention::of(Some(badge), TabBellDot::Shown),
+                ChipAttention::Badge(badge)
+            );
+            assert_eq!(
+                ChipAttention::of(Some(badge), TabBellDot::Hidden),
+                ChipAttention::Badge(badge)
+            );
+        }
+    }
+
+    #[test]
+    fn only_belled_tabs_show_the_bell_and_neither_shows_nothing() {
+        assert_eq!(
+            ChipAttention::of(None, TabBellDot::Shown),
+            ChipAttention::Bell
+        );
+        assert_eq!(
+            ChipAttention::of(None, TabBellDot::Hidden),
+            ChipAttention::Quiet
+        );
+    }
+
+    /// The attention of group 1's chip in `layout`, with the tabs at `belled`
+    /// ringing the bell.
+    fn chip_attention(layout: &[Option<u64>], belled: &[usize]) -> ChipAttention {
+        chip_attention_with(layout, belled, Vec::new())
+    }
+
+    /// As [`chip_attention`], with the tabs in `reported` publishing a
+    /// program-status record in the given state.
+    fn chip_attention_with(
+        layout: &[Option<u64>],
+        belled: &[usize],
+        reported: Vec<(
+            usize,
+            freminal_common::buffer_states::program_status::ReportedState,
+        )>,
+    ) -> ChipAttention {
+        let mut tabs = manager_with(layout);
+        for (index, state) in reported {
+            let pane = tabs
+                .iter()
+                .nth(index)
+                .and_then(|tab| tab.active_pane())
+                .expect("a pane");
+            crate::gui::test_support::publish_program_status(
+                pane,
+                vec![crate::gui::test_support::status_entry(state, 1)],
+            );
+        }
+        force_collapse(&mut tabs, 1);
+        for index in belled {
+            tabs.iter_mut()
+                .nth(*index)
+                .and_then(|tab| tab.active_pane_mut())
+                .expect("a pane")
+                .bell_active = true;
+        }
+        let look = refresh_program_status(&mut tabs);
+        let entries = StripEntries::build(
+            &tabs,
+            &look,
+            || &themes::CATPPUCCIN_MOCHA,
+            StripBuffers::default,
+        );
+        all(&entries)
+            .into_iter()
+            .find_map(|entry| match entry {
+                StripEntry::Chip {
+                    summary: Some(summary),
+                    ..
+                } => Some(summary.attention),
+                _ => None,
+            })
+            .expect("the collapsed chip")
+    }
+
+    #[test]
+    fn a_real_collapsed_group_ranks_real_records_in_the_chips_order_and_over_the_bell() {
+        use freminal_common::buffer_states::program_status::{Progress, ReportedState};
+        let working = || ReportedState::Working {
+            progress: Progress::Indeterminate,
+        };
+        // Tab 0 is the active one, outside the group; tabs 1 and 2 are hidden.
+        let layout = [None, Some(1), Some(1)];
+        let done_first = vec![(1, ReportedState::Done), (2, working())];
+        let working_first = vec![(1, working()), (2, ReportedState::Done)];
+        for reported in [done_first, working_first] {
+            assert_eq!(
+                chip_attention_with(&layout, &[], reported),
+                ChipAttention::Badge(ProgramStatusBadge::Done)
+            );
+        }
+        // A belled tab and a working tab: the badge wins, in either order.
+        for (belled, working_tab) in [(1, 2), (2, 1)] {
+            assert_eq!(
+                chip_attention_with(&layout, &[belled], vec![(working_tab, working())]),
+                ChipAttention::Badge(ProgramStatusBadge::Working {
+                    progress: Progress::Indeterminate
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_collapsed_group_shows_the_bell_of_a_hidden_tab_or_nothing() {
+        // Tab 0 is the active one, outside the group; tabs 1 and 2 are hidden.
+        let layout = [None, Some(1), Some(1)];
+        assert_eq!(chip_attention(&layout, &[2]), ChipAttention::Bell);
+        assert_eq!(chip_attention(&layout, &[1, 2]), ChipAttention::Bell);
+        assert_eq!(chip_attention(&layout, &[]), ChipAttention::Quiet);
     }
 
     #[test]
