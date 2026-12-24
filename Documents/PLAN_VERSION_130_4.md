@@ -11390,7 +11390,10 @@ changes and the session still commits.
   Commit the reproducer as
   `fuzz/regressions/file_transfer_session/symlink-mtime-out-of-timespec-range` in the same
   commit. Changelog fragment (`kind = "fixed"`). Verification: the new tests fail (panic) on
-  the old code; `fuzz-replay` fails before and passes after; the full gate list.
+  the old code; `fuzz-replay` fails before and passes after; the full gate list. **Done**
+  (2026-12-23): `timespec_from_nanos` in `fs_metadata.rs`; three tests; the extreme-time test
+  panicked at nix `time.rs:303` with the old call restored; `fuzz-replay` failed before
+  (`TimeSpec out of bounds`) and passes after.
 - **248.2 — Fuzz-coverage decision.** Record whether `file_transfer_session` reaches the fix
   and whether it should assert more than "no panic" here. Verification: the decision is
   written below and in the PR description; a 300 s `file_transfer_session` run when CPU
