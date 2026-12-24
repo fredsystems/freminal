@@ -148,6 +148,10 @@ mod marker_tests;
 
 #[cfg(test)]
 #[cfg(unix)]
+mod move_key_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
 mod startup_tests;
 
 #[cfg(test)]

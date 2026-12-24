@@ -251,15 +251,29 @@ __FREMINAL_AID="freminal-$$"
 # literal characters `\[`, `\033`, `\007`, `\]` that bash interprets when it
 # draws the prompt.  They are built once here and embedded in PS1 (a `$(...)`
 # in PS1 would fork on every prompt).
-__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"';cl=line\007\]'
+__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"';cl=line;freminal_move_keys=1\007\]'
 __FREMINAL_MARK_B='\[\033]133;B;aid='"${__FREMINAL_AID}"'\007\]'
 
 # Print the prompt-start marker.  For a caller that has to announce a prompt
 # start outside the PS1 wrap.  It carries the same marker as
 # __FREMINAL_MARK_A above; the two must change together.
 __freminal_mark_prompt_start() {
-	printf '\033]133;A;aid=%s;cl=line\007' "${__FREMINAL_AID}"
+	printf '\033]133;A;aid=%s;cl=line;freminal_move_keys=1\007' "${__FREMINAL_AID}"
 }
+
+# ── Private cursor-move keys ─────────────────────────────────────────────────
+# The `freminal_move_keys=1` option on the prompt-start marker tells freminal to
+# move the cursor on a click with these two private key sequences (CSI 64976 u
+# and CSI 64977 u) instead of the arrow keys.  They are bound to readline's own
+# `backward-char` / `forward-char`, which no user binding of Left or Right can
+# change, so a click only ever moves the cursor.  Every map the line editor can
+# be in is bound.  Errors are discarded: a bash without line editing support
+# has nothing to bind.
+for __freminal_map in emacs vi-insert vi-command; do
+	bind -m "${__freminal_map}" '"\e[64976u": backward-char' 2>/dev/null
+	bind -m "${__freminal_map}" '"\e[64977u": forward-char' 2>/dev/null
+done
+unset __freminal_map
 
 # ── OSC 1338 HISTFILE report ────────────────────────────────────
 # Report the shell-evaluated $HISTFILE so freminal can seed the Quick
@@ -554,16 +568,16 @@ __freminal_strip_ps1_wrap() {
 # shell (a parent that started this one) carries that shell's aid, and left in
 # place it would stack with the wrap this shell adds.  The marker is exactly
 # `\[\033]133;<kind>;aid=freminal-<digits>\007\]`; the prompt-start marker also
-# carries `;cl=line` after the aid, and a prompt exported by a shell started by
-# an older freminal has it without, so both forms of `A` go.  Anything else, a
-# look-alike aid included, stays.  Written with plain pattern removal so it runs
-# on bash 3.2.
+# carries `;cl=line;freminal_move_keys=1` after the aid, and a prompt exported
+# by a shell started by an older freminal has it without, so both forms of `A`
+# go.  Anything else, a look-alike aid included, stays.  Written with plain
+# pattern removal so it runs on bash 3.2.
 __freminal_strip_ps1_marker() {
 	local head='\[\033]133;'"$1"';aid=freminal-'
 	local tail='\007\]'
 	local tail_cl='\007\]'
 	if [ "$1" = A ]; then
-		tail_cl=';cl=line\007\]'
+		tail_cl=';cl=line;freminal_move_keys=1\007\]'
 	fi
 	local kept="" before rest digits after
 	local remaining="${PS1}"

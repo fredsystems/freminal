@@ -39,30 +39,100 @@ if __freminal_should_init
     # The identity every marker carries.
     set -g __freminal_aid "freminal-$fish_pid"
 
-    # The option on the prompt-start marker that asks freminal for click-to-move:
-    # `click_events=1` from fish 4.1, which then places the cursor itself on a
-    # click, and `cl=line` before that, where freminal sends the arrow keys.  The
-    # version is the first argument (the running fish's `$version` by default);
-    # one that does not start with `<major>.<minor>` gets `cl=line`.  Only fish
-    # builtins, so it works on fish 3 too.
-    function __freminal_click_option
+    # How click-to-move is asked for, by fish version.  The version is the first
+    # argument (the running fish's `$version` by default); one that does not
+    # start with `<major>.<minor>` is treated as unknown.  Only fish builtins, so
+    # it works on fish 3 too.  Prints one of:
+    #   native       fish 4.1 and later place the cursor on a click themselves
+    #   passive      fish 4.0.x: the move-only `*-char-passive` bind functions exist
+    #   commandline  fish 3.0 to 3.x: move with `commandline -C`
+    #   none         anything older, or a version that cannot be read
+    function __freminal_move_variant
         set -l ver $version
         if set -q argv[1]
             set ver $argv[1]
         end
         set -l parts (string match -r '^(\d+)\.(\d+)' -- $ver)
-        if test (count $parts) -eq 3
-            if test $parts[2] -gt 4; or begin
-                    test $parts[2] -eq 4; and test $parts[3] -ge 1
-                end
-                echo click_events=1
-                return
-            end
+        if test (count $parts) -ne 3
+            echo none
+            return
         end
-        echo cl=line
+        set -l major $parts[2]
+        set -l minor $parts[3]
+        if test $major -gt 4; or begin
+                test $major -eq 4; and test $minor -ge 1
+            end
+            echo native
+        else if test $major -eq 4
+            echo passive
+        else if test $major -eq 3
+            echo commandline
+        else
+            echo none
+        end
+    end
+
+    # The option on the prompt-start marker that asks freminal for click-to-move:
+    # `click_events=1` from fish 4.1, which then places the cursor itself on a
+    # click; `cl=line;freminal_move_keys=1` where the private move keys can be
+    # bound (fish 3.0 to 4.0.x), and `cl=line` before that, where freminal sends
+    # the arrow keys.  The version is the first argument, as above.
+    function __freminal_click_option
+        switch (__freminal_move_variant $argv)
+            case native
+                echo click_events=1
+            case passive commandline
+                echo cl=line\;freminal_move_keys=1
+            case '*'
+                echo cl=line
+        end
+    end
+
+    # The move-only key actions of the `commandline` variant.  The position is
+    # clamped to the buffer at both ends: an out-of-range position is an error.
+    function __freminal_cursor_left
+        set -l pos (commandline -C)
+        if test $pos -gt 0
+            commandline -C (math $pos - 1)
+        end
+    end
+
+    function __freminal_cursor_right
+        set -l pos (commandline -C)
+        set -l length (string length -- (string join \n -- (commandline -b)))
+        if test (count $length) -eq 0
+            return
+        end
+        if test $pos -lt $length[1]
+            commandline -C (math $pos + 1)
+        end
+    end
+
+    # Binds the private cursor-move keys (CSI 64976 u and CSI 64977 u) to a
+    # move-only action for the named variant (`passive` or `commandline`; the
+    # others bind nothing), in every key mode.  A click then only moves the
+    # cursor, whatever the user bound to Left and Right.
+    function __freminal_bind_move_keys
+        set -l left
+        set -l right
+        switch $argv[1]
+            case passive
+                set left backward-char-passive
+                set right forward-char-passive
+            case commandline
+                set left __freminal_cursor_left
+                set right __freminal_cursor_right
+            case '*'
+                return 0
+        end
+        for mode in default insert visual
+            bind -M $mode \e\[64976u $left
+            bind -M $mode \e\[64977u $right
+        end
     end
 
     set -g __freminal_click_opt (__freminal_click_option)
+    __freminal_bind_move_keys (__freminal_move_variant)
 
     # Print the prompt-start marker.
     function __freminal_mark_prompt_start

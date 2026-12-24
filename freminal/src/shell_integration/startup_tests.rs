@@ -262,11 +262,11 @@ fn assert_markers_for_false(output: &str, context: &str) {
     assert_eq!(
         collapse_redraws(osc133_payloads(output)),
         vec![
-            format!("A;{aid};cl=line"),
+            format!("A;{aid};cl=line;freminal_move_keys=1"),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;1;{aid}"),
-            format!("A;{aid};cl=line"),
+            format!("A;{aid};cl=line;freminal_move_keys=1"),
             format!("B;{aid}"),
         ],
         "{context}: unexpected markers in {output:?}"
@@ -661,12 +661,14 @@ fn nested_posix_shells_do_not_run_the_integration_again() {
         .split_once(";aid=")
         .expect("the first marker carries an aid");
     // The prompt-start marker has the click option after its aid.
-    let outer = outer.strip_suffix(";cl=line").unwrap_or(outer);
+    let outer = outer
+        .strip_suffix(";cl=line;freminal_move_keys=1")
+        .unwrap_or(outer);
     let outer = format!("aid={outer}");
     for payload in &payloads {
         assert!(
             payload.ends_with(&format!(";{outer}"))
-                || payload.ends_with(&format!(";{outer};cl=line")),
+                || payload.ends_with(&format!(";{outer};cl=line;freminal_move_keys=1")),
             "marker {payload:?} does not carry the session aid {outer}: {output:?}"
         );
     }

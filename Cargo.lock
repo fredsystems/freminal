@@ -1544,6 +1544,7 @@ dependencies = [
  "libc",
  "nix",
  "open",
+ "portable-pty",
  "proptest",
  "regex",
  "rustc-hash",

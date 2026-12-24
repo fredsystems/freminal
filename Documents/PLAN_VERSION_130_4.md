@@ -8675,6 +8675,14 @@ pair whatever DECCKM, kitty flags or S8C1T, and a foreign `cl=` prompt still sen
 
 ##### 211.11 — Private move keys in the scripts, and pty shell tests
 
+**Done (2026-12-23).** Four pty tests in `freminal/src/shell_integration/move_key_tests.rs` drive
+the real scripts with Right bound to insert text, synchronised on the scripts' `D`/`B` markers,
+answering DA1/CPR, skipping with a visible `SKIP:` line when no usable shell is on PATH (bash must
+pass a readline probe; the dev shell's own bash does not). Run locally with every shell present:
+bash 1/1, zsh 1/1, fish 2/2 (`passive` and `commandline` variants on fish 4.9.3), no `SKIP`. The
+lead broke the bash Right binding and the bash test failed. fish's version ranges print a variant
+(`native`, `passive`, `commandline`, `none`). Review fix: a `typos` hit in a test assertion.
+
 Scope: `shell-integration/` (bash, zsh, fish scripts), `freminal/src/shell_integration*` tests,
 `freminal/Cargo.toml` (dev-dependency on the workspace `portable-pty`).
 
