@@ -160,7 +160,7 @@ Why each lane is ordered as it is:
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
-| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | In progress | 254; R254.10; R256.1–R256.4 open   |
+| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | In progress | 254; R254.10, R256.1–R256.4 ruled  |
 
 ---
 
@@ -14256,7 +14256,7 @@ attribute 17 ("terminal state interrogation") in the DA1 reply is true.
 **Activated 2026-12-24** on `task-256/decrqpsr-decrqtsr`, cut from `task-254/vt-audit-fixes` at
 `de10377c`. The activation audit (below) found that the stub's premise is half wrong: xterm does
 not implement DECRQTSR, and the format of its reply is defined by no source. Rulings R256.1–R256.4
-are needed before implementation starts.
+were needed before implementation started; all four are ruled (below).
 
 ### Activation audit (256.0)
 
@@ -14327,7 +14327,7 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   with the width (R256.4). Fuzzing: the `terminal_state` target already checks every reply's
   framing (`check_reply_bytes`); the new sequences need dictionary entries and seeds.
 
-### Rulings needed
+### Task 256 rulings
 
 - **R256.1 — Are the restore halves in scope?** Recommendation: **DECRSPS yes, DECRSTS no.** xterm
   implements DECRSPS for both reports, STD 070 and VT510 present the reports as the save half of a
@@ -14357,7 +14357,20 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   which drops and counts excess replies. Alternative: cap at 1,024 columns, citing xterm's
   `MAX_TABS`.
 
-### Subtasks (assuming the recommendations; adjusted to the rulings before work starts)
+**Ruled (maintainer, 2026-12-24): every recommendation accepted.**
+
+- **R256.1:** DECRSPS for both reports, as xterm: stop at the first invalid field and keep what was
+  already applied. No DECRSTS.
+- **R256.2:** no DECRQTSR, DECTSR, DECRSTS or DECCTR. `csi-decrqtsr` and `dcs-decrsts` are `stub`,
+  gap `not-planned`. DA1 17 is backed by DECRQM, DECRQSS, DECRQPSR and DECRSPS (xterm's set), and
+  `csi-da1` says so.
+- **R256.3:** the DECCIR underline bit is set for any `UnderlineStyle` other than `None`, per STD
+  070's "underline rendition selected"; the difference from xterm (SGR 4 only) is documented. A
+  DECRSPS restore sets a single underline, with a test.
+- **R256.4:** DECTABSR reports every stop within the current width, no truncation, with a test at a
+  large width showing the reply is bounded and goes through the reply queue.
+
+### Task 256 subtasks
 
 - **256.1 — Parser routing.** `csi_dispatch.rs` `dollar`: `w` parses the first parameter (later
   ones ignored, as xterm) into `TerminalOutput::RequestPresentationStateReport(PresentationReport)`,
@@ -14367,7 +14380,9 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
 - **256.2 — DECTABSR reply.** Handler arm writes `2$u` plus the `/`-separated 1-based stops inside
   the width. Tests: default stops at 80 columns (`9/17/…/73`), none set (`2$u`), a custom set, a
   stop in the last column, 7-bit and 8-bit framing, ordering before a following DA1 through
-  `handle_incoming_data`, the tmux passthrough reply unwrapped, a wide screen with every column set.
+  `handle_incoming_data`, the tmux passthrough reply unwrapped, and (R256.4) a large width with
+  every column set: the whole list, no truncation, one reply message through the reply queue whose
+  length is bounded by the width.
 - **256.3 — DECCIR reply.** Handler arm builds the body from the state listed in the audit, through
   small encoding helpers with unit tests per field (each Srend, Sflag bit; GL/GR; each designator;
   absolute position under DECOM and DECLRMM; pending wrap at the last column; alternate screen).
@@ -14376,7 +14391,10 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   restore through existing setters, applying fields in order and stopping at the first invalid one,
   as xterm; row and column bounded by the screen, `Pp` must be 1, `Satt` read and ignored, unknown
   designators handled as the corresponding SCS escape is. Round-trip tests (report, change, restore,
-  report again) for both, plus each invalid-field stop point and an over-long tab list.
+  report again) for both, plus each invalid-field stop point and an over-long tab list; a restored
+  underline bit gives a single underline (R256.3).
+- **Commits.** 256.1–256.3 land as one commit: the new output variant, its parser route and its
+  handler arm cannot compile apart.
 - **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
   restore; record the target, rate and run.
 - **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,
