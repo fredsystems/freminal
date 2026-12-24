@@ -452,12 +452,7 @@ impl WindowFixture {
             current: current.to_egui(),
         };
 
-        let chrome_interactive = chrome_damage::point_in_chrome_rects(
-            positions.current,
-            win.published.chrome_head_rects(),
-            win.published.chrome_border_rects(),
-            win.published.chrome_toast_rects(),
-        );
+        let chrome_interactive = win.published.pointer_over_chrome(positions.current);
         let animation_in_flight = animation_in_flight_composed(false, false);
         let overlay_open = win.published.pending_chrome_signals().any_overlay_open
             || win

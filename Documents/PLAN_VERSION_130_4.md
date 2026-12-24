@@ -3604,8 +3604,14 @@ the answers slot in without rework.
     normal inactive text colour. The warm tint and the bell icon remain the attention
     signal, and both pairs then meet the floor on the tint, which a test checks. The
     alternative, a lighter tint, keeps the warm text but weakens the signal.
-  - **Status:** escalated to the orchestrator for a ruling. It changes a look `main` already
-    ships. Once ruled it is fixed in this task, before the PR.
+  - **Ruling (maintainer, 2026-12-24): normal text, keep the warm tint.** On a belled tab, the
+    label and the close button use the normal inactive text colour; the tinted fill and the
+    bell icon still mark the tab.
+    - A test over every bundled theme checks the text on the tinted fill and the inverted
+      close-button pair, resting and hovered, at 3:1.
+    - The bell state goes back into the close-button contrast test.
+    - The changelog fragment and `docs/tabs.md` cover the change if a user can see it.
+  - **Status:** scheduled in this task after 180.13e, and included in the focused review.
 
 #### 180 — Decomposition
 
@@ -3637,7 +3643,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Done        |
 | 180.13c | Close button: bigger target, inverted hover, stuck-hover fix (R180.18)          | Done        |
 | 180.13d | Close button: centred ×, hover cleared on the leave frame (R180.19)             | Done        |
-| 180.13e | Hover cleared on a slow move into the terminal (R180.20)                        | Not started |
+| 180.13e | Hover cleared on a slow move into the terminal (R180.20)                        | Done        |
 | 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
 | 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Done        |
 | 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | In progress |
@@ -4246,6 +4252,39 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
       and the frame drawn there presents an unhovered bar;
     - motion deeper in the terminal schedules nothing.
   - Gates: callgrind on `tab_bar/*` and `stage_chrome_steady_frame` against `0a2edba3`.
+  - **Done (2026-12-24).**
+    - **Premise confirmed by a live test:** the real bar still draws a tab's hover fill with
+      the pointer 1–4 pt below the bar, and stops at 5 pt.
+    - **Fix:** `point_in_chrome_rects` grows every head, border and toast rect by a `reach`,
+      egui's live `interact_radius`. `update()` publishes it beside the chrome rects each
+      frame, so the out-of-frame gate can use it.
+      - `PublishedFrameState::pointer_over_chrome` is the one hit test behind the gate,
+        `pointer_over_chrome` in damage staging, and `PointerChrome::of`, so the gate and the
+        damage decision cannot disagree.
+      - `interact_radius` is unchanged.
+      - Only the chrome term widens; the selection, URL, gutter and scrollbar terms are
+        untouched. Motion within 5 pt of chrome now counts as chrome.
+    - **Windowing:** `should_schedule_cursor_moved` became `pub` (`#[must_use]`, re-exported)
+      so the test calls the real scheduling decision; there is no other windowing change.
+      `app_impl/window_bench.rs` (outside the listed scope) follows the new signature.
+    - **Tests:**
+      - the premise;
+      - a slow sequence from the × to 40 pt below the bar, through the real
+        `pointer_motion_needs_repaint` and `should_schedule_cursor_moved` with the carried
+        `previous_needed`:
+        - every step to 7 pt schedules a frame;
+        - the 7 pt frame draws no hover and presents (`Over` → `Away`);
+        - 20 pt and 40 pt schedule nothing;
+      - the border and toast reach;
+      - unit tests for the growth.
+
+      With a reach of 0, the sequence fails at 3 pt and the border/toast test fails.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs −27.20% to −32.71%;
+    - `stage_chrome_steady_frame` +2.14%;
+    - `pointer_gate_move_within_content` 2160 and `pointer_gate_move_into_fold_placeholder`
+      2208, both 0.00%.
+    - `check-windows` and `check-docs` are clean.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
   - **Done (2026-12-24).**

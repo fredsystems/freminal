@@ -92,7 +92,7 @@ pub mod clipboard_bench {
 
 pub use clipboard::SelectionAvailability;
 pub use error::Error;
-pub use event_loop::run;
+pub use event_loop::{run, should_schedule_cursor_moved};
 // The partial-present history, for the GUI crate's damage tests to drive the
 // real bookkeeping rather than a copy of it. Not part of the production API.
 #[cfg(feature = "test-utils")]

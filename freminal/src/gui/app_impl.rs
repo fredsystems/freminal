@@ -481,23 +481,16 @@ fn stage_frame_damage(
     // — `win` was removed from `self.windows` for this frame (see the
     // `self.windows.remove` at the top of `update`), so it would always
     // return `true`; hit-test the local `win` rects directly.
-    let pointer_over_chrome = ctx.input(|i| i.pointer.latest_pos()).is_none_or(|pos| {
-        chrome_damage::point_in_chrome_rects(
-            pos,
-            win.published.chrome_head_rects(),
-            win.published.chrome_border_rects(),
-            win.published.chrome_toast_rects(),
-        )
-    });
+    let pointer_over_chrome = ctx
+        .input(|i| i.pointer.latest_pos())
+        .is_none_or(|pos| win.published.pointer_over_chrome(pos));
     // The frame that takes the pointer off the chrome clears a hover the
     // previous frame drew, but the pointer is outside the chrome rects by
     // then, so `pointer_over_chrome` cannot see it.
-    let pointer_chrome = chrome_damage::PointerChrome::of(
-        ctx.input(|i| i.pointer.latest_pos()),
-        win.published.chrome_head_rects(),
-        win.published.chrome_border_rects(),
-        win.published.chrome_toast_rects(),
-    );
+    let pointer_chrome =
+        chrome_damage::PointerChrome::of(ctx.input(|i| i.pointer.latest_pos()), |pos| {
+            win.published.pointer_over_chrome(pos)
+        });
     let pointer_chrome_after = win.pointer_chrome.after(pointer_chrome);
     // The frame after the pointer left the chrome presents it again, so it
     // must come without further input.
@@ -1661,22 +1654,13 @@ impl freminal_windowing::App for FreminalGui {
     }
 
     fn is_chrome_interactive_at(&self, window_id: WindowId, pos: egui::Pos2) -> bool {
-        self.windows.get(&window_id).is_none_or(|win| {
-            crate::gui::chrome_damage::point_in_chrome_rects(
-                pos,
-                win.published.chrome_head_rects(),
-                win.published.chrome_border_rects(),
-                // The most
-                // recently laid-out toast pill rects — see
-                // `PublishedFrameState`'s doc for the staleness discipline.
-                // Hovering a toast DOES change chrome pixels (close-button
-                // highlight, hover-pauses-expiry), so this correctly, as a
-                // consequence, also makes `pointer_motion_needs_repaint`'s
-                // `chrome_interactive` term `true` while the pointer is
-                // over a toast.
-                win.published.chrome_toast_rects(),
-            )
-        })
+        // Toast rects are the most recently laid-out pills (see
+        // `PublishedFrameState`'s doc for the staleness discipline), and
+        // hovering one changes chrome pixels, so over a toast this is true
+        // too.
+        self.windows
+            .get(&window_id)
+            .is_none_or(|win| win.published.pointer_over_chrome(pos))
     }
 
     /// Pointer-motion repaint gate with cell-granular positional
@@ -2552,6 +2536,13 @@ impl freminal_windowing::App for FreminalGui {
         }
 
         win.published.publish_chrome_head_rects(head_rects);
+        win.published.publish_chrome_hover_reach(
+            chrome_root_ui
+                .ctx()
+                .global_style()
+                .interaction
+                .interact_radius,
+        );
 
         // Help menu → "Keybindings..." routes here.  Opens the Settings
         // Modal with the Keybindings tab preselected, or focuses the

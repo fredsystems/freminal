@@ -6193,6 +6193,282 @@ mod tests {
         assert_eq!(remembered_close_buttons(&ctx), 1, "only the active tab's");
     }
 
+    /// A top-panel bar of three tabs: its context, the panel's rect as the
+    /// window publishes it, and the rect of the second tab.
+    fn hover_reach_bar() -> (
+        FreminalGui,
+        PerWindowState,
+        egui::Context,
+        egui::Rect,
+        egui::Rect,
+    ) {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        let height = panel_height(&ctx, &gui, &mut win);
+        let size = egui::vec2(1400.0, SCREEN_HEIGHT);
+        bar_frame_at(BarSide::TopPanel, &ctx, &gui, &mut win, size, Vec::new());
+        let idle = bar_frame_at(BarSide::TopPanel, &ctx, &gui, &mut win, size, Vec::new());
+        let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, height));
+        (gui, win, ctx, panel, idle.tab_frames[1])
+    }
+
+    /// Whether the second tab is drawn hovered, with the pointer at `pos`.
+    fn second_tab_hovered(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        pos: egui::Pos2,
+    ) -> bool {
+        let size = egui::vec2(1400.0, SCREEN_HEIGHT);
+        let panel_side = BarSide::TopPanel;
+        bar_frame_at(
+            panel_side,
+            ctx,
+            gui,
+            win,
+            size,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let frame = bar_frame_at(panel_side, ctx, gui, win, size, Vec::new());
+        // A background tab at rest has no fill.
+        frame.tab_looks[1].0 != egui::Color32::TRANSPARENT
+    }
+
+    #[test]
+    fn egui_still_hovers_a_tab_with_the_pointer_just_below_the_bar() {
+        let (gui, mut win, ctx, panel, tab) = hover_reach_bar();
+        let reach = ctx.global_style().interaction.interact_radius;
+        assert!(reach >= 4.0, "egui's default hover reach is several points");
+        let x = close_button_centre(tab).x;
+
+        assert!(!second_tab_hovered(
+            &ctx,
+            &gui,
+            &mut win,
+            egui::pos2(x, panel.bottom() + reach + 3.0)
+        ));
+        for below in [1.0, 3.0] {
+            assert!(
+                second_tab_hovered(&ctx, &gui, &mut win, egui::pos2(x, panel.bottom() + below)),
+                "{below} pt below the bar"
+            );
+        }
+        assert!(
+            !second_tab_hovered(
+                &ctx,
+                &gui,
+                &mut win,
+                egui::pos2(x, panel.bottom() + reach + 3.0)
+            ),
+            "and not once beyond the reach"
+        );
+    }
+
+    /// Publish what a drawn frame publishes about the window's chrome and its
+    /// one pane: the bar's rect, egui's hover reach and the terminal below.
+    fn publish_drawn_window(win: &mut PerWindowState, ctx: &egui::Context, panel: egui::Rect) {
+        let central = egui::Rect::from_min_max(
+            egui::pos2(0.0, panel.bottom()),
+            egui::pos2(1400.0, SCREEN_HEIGHT),
+        );
+        win.published.publish_chrome_head_rects(vec![panel]);
+        win.published
+            .publish_chrome_hover_reach(ctx.global_style().interaction.interact_radius);
+        win.published.publish_cached_central_rect(central);
+        let pane = win.tabs.active_tab().active_pane;
+        win.published.publish_pane_pointer_report_inputs(
+            pane,
+            crate::gui::published_frame_state::PanePointerReportInputs {
+                terminal_rect: central,
+                cell_size: egui::vec2(8.0, 16.0),
+                pixels_per_point: 1.0,
+                modal_or_drag: false,
+                context_menu: false,
+                search_overlay: false,
+                command_history: false,
+                scrollbar_drag: false,
+                scrollbar_hit_rect: None,
+            },
+        );
+    }
+
+    /// What the window decides at one `CursorMoved`.
+    struct MotionStep {
+        /// Whether the event loop schedules a frame for it.
+        scheduled: bool,
+        /// Whether the tab under the pointer's column is drawn hovered in the
+        /// frame the event leads to.
+        tab_hovered: bool,
+        /// What the frame's damage decision makes of the pointer.
+        chrome: crate::gui::chrome_damage::PointerChrome,
+        /// Whether that frame presents the chrome again, for a hover it
+        /// cleared.
+        presents_chrome: bool,
+    }
+
+    /// Move the pointer down the second tab's close-button column through
+    /// `ys` as the window does: each position goes through the app's
+    /// pointer-motion gate and the event loop's scheduling decision, and a
+    /// scheduled frame is drawn and judged by the damage decision.
+    fn slow_exit(
+        gui: &mut FreminalGui,
+        win: PerWindowState,
+        ctx: &egui::Context,
+        panel: egui::Rect,
+        tab: egui::Rect,
+        ys: &[f32],
+    ) -> Vec<MotionStep> {
+        use crate::gui::chrome_damage::PointerChrome;
+        use freminal_windowing::{App, PointerMotionPositions};
+
+        let id = window_id();
+        let mut win = win;
+        publish_drawn_window(&mut win, ctx, panel);
+        let x = close_button_centre(tab).x;
+        let mut previous: Option<egui::Pos2> = None;
+        let mut previous_needed = true;
+        let mut remembered = PointerChrome::Away;
+        let mut steps = Vec::new();
+        for &y in ys {
+            let at = egui::pos2(x, y);
+            gui.windows.insert(id, win);
+            let needed = gui.pointer_motion_needs_repaint(
+                id,
+                PointerMotionPositions {
+                    previous,
+                    current: at,
+                },
+            );
+            win = gui
+                .windows
+                .remove(&id)
+                .expect("the window was just put back");
+            let scheduled =
+                freminal_windowing::should_schedule_cursor_moved(false, previous_needed, needed);
+            previous = Some(at);
+            previous_needed = needed;
+
+            // The pointer reaches egui whether or not a frame is scheduled; a
+            // scheduled frame then draws it.
+            let size = egui::vec2(1400.0, SCREEN_HEIGHT);
+            let panel_side = BarSide::TopPanel;
+            let (tab_hovered, chrome, presents_chrome) = if scheduled {
+                let frame = bar_frame_at(
+                    panel_side,
+                    ctx,
+                    gui,
+                    &mut win,
+                    size,
+                    vec![egui::Event::PointerMoved(at)],
+                );
+                let now = PointerChrome::of(Some(at), |pos| win.published.pointer_over_chrome(pos));
+                let presents = remembered.is_left_by(now);
+                remembered = remembered.after(now);
+                (
+                    frame.tab_looks[1].0 != egui::Color32::TRANSPARENT,
+                    now,
+                    presents,
+                )
+            } else {
+                // Egui sees the motion with the next frame: not drawn here.
+                (false, remembered, false)
+            };
+            steps.push(MotionStep {
+                scheduled,
+                tab_hovered,
+                chrome,
+                presents_chrome,
+            });
+        }
+        steps
+    }
+
+    #[test]
+    fn a_slow_exit_from_the_close_button_into_the_terminal_presents_the_cleared_bar_once() {
+        use crate::gui::chrome_damage::PointerChrome;
+
+        let (mut gui, win, ctx, panel, tab) = hover_reach_bar();
+        let reach = ctx.global_style().interaction.interact_radius;
+        let bottom = panel.bottom();
+        let ys = [
+            tab.center().y,
+            tab.bottom(),
+            bottom + 1.0,
+            bottom + 3.0,
+            bottom + reach,
+            bottom + reach + 2.0,
+            bottom + 20.0,
+            bottom + 40.0,
+        ];
+        let steps = slow_exit(&mut gui, win, &ctx, panel, tab, &ys);
+
+        // Every step up to the first one beyond the reach schedules a frame,
+        // and the tab is drawn hovered at all of them but that one.
+        for (i, step) in steps.iter().enumerate().take(6) {
+            assert!(step.scheduled, "step {i}");
+        }
+        for (i, step) in steps.iter().enumerate().take(4) {
+            assert!(step.tab_hovered, "step {i} is still within egui's reach");
+        }
+        for (i, step) in steps.iter().enumerate().take(5) {
+            assert_eq!(step.chrome, PointerChrome::Over, "step {i}");
+        }
+        // The first step beyond the reach draws no hover and presents the
+        // bar once more.
+        let first_beyond = &steps[5];
+        assert!(!first_beyond.tab_hovered);
+        assert_eq!(first_beyond.chrome, PointerChrome::Away);
+        assert!(first_beyond.presents_chrome);
+        // Deeper in the terminal nothing is needed, scheduled or presented.
+        for (i, step) in steps.iter().enumerate().skip(6) {
+            assert!(!step.scheduled && !step.presents_chrome, "step {}", i + 6);
+        }
+    }
+
+    #[test]
+    fn a_pane_border_and_a_toast_hand_the_hover_back_just_beyond_egui_s_reach() {
+        use crate::gui::chrome_damage::PointerChrome;
+        use freminal_windowing::{App, PointerMotionPositions};
+
+        let (mut gui, mut win, ctx, panel, _tab) = hover_reach_bar();
+        let reach = ctx.global_style().interaction.interact_radius;
+        publish_drawn_window(&mut win, &ctx, panel);
+        let border = egui::Rect::from_min_max(egui::pos2(474.0, 30.0), egui::pos2(480.0, 200.0));
+        let toast = egui::Rect::from_min_max(egui::pos2(400.0, 300.0), egui::pos2(500.0, 340.0));
+        win.published.publish_chrome_border_rects(vec![border]);
+        win.published.publish_chrome_toast_rects(vec![toast]);
+        gui.windows.insert(window_id(), win);
+
+        let beside_border = |d: f32| egui::pos2(border.right() + d, 47.0);
+        let below_toast = |d: f32| egui::pos2(450.0, toast.bottom() + d);
+        let cases: [(&str, &dyn Fn(f32) -> egui::Pos2); 2] =
+            [("border", &beside_border), ("toast", &below_toast)];
+        for (what, at) in cases {
+            let needed = |gui: &FreminalGui, from: f32, to: f32| {
+                gui.pointer_motion_needs_repaint(
+                    window_id(),
+                    PointerMotionPositions {
+                        previous: Some(at(from)),
+                        current: at(to),
+                    },
+                )
+            };
+            let win = &gui.windows[&window_id()];
+            let over = |d: f32| {
+                PointerChrome::of(Some(at(d)), |pos| win.published.pointer_over_chrome(pos))
+            };
+            for (a, b) in [(7.0, 25.0), (25.0, 40.0), (40.0, 60.0)] {
+                eprintln!("DBG {what} {a}->{b}: {}", needed(&gui, a, b));
+            }
+            assert_eq!(over(reach), PointerChrome::Over, "{what} at the reach");
+            assert_eq!(over(reach + 2.0), PointerChrome::Away, "{what} beyond it");
+            assert!(needed(&gui, 1.0, reach), "{what} within the reach");
+            assert!(
+                !needed(&gui, reach + 2.0, reach + 20.0),
+                "{what}: motion beyond the reach is idle"
+            );
+        }
+    }
+
     #[test]
     fn the_close_button_is_clickable_on_a_truncated_tab() {
         let (gui, mut win) = bar_window(&[LONG_TITLE, LONG_TITLE]);

@@ -1262,16 +1262,22 @@ pub const fn decide_chrome_damage(
 /// third parameter (rather than pre-merging into `border_rects` at the call
 /// site, or duplicating this function's `rect.contains(pos)` scan at each
 /// caller) so both consumers share one tested implementation.
+///
+/// Each rect is grown by `reach`, the distance from a widget at which egui
+/// (`style.interaction.interact_radius`) still reports it hovered. A pointer
+/// just outside a tab therefore still draws the tab hovered, and counts as
+/// over chrome here, so the event that carries it beyond that distance is
+/// the one that sees the chrome change.
 pub fn point_in_chrome_rects(
     pos: egui::Pos2,
     head_rects: Option<&[egui::Rect]>,
     border_rects: &[egui::Rect],
     toast_rects: &[egui::Rect],
+    reach: f32,
 ) -> bool {
     let Some(head) = head_rects else { return true };
-    head.iter().any(|r| r.contains(pos))
-        || border_rects.iter().any(|r| r.contains(pos))
-        || toast_rects.iter().any(|r| r.contains(pos))
+    let near = |r: &egui::Rect| r.expand(reach).contains(pos);
+    head.iter().any(near) || border_rects.iter().any(near) || toast_rects.iter().any(near)
 }
 
 /// Whether the pointer was over chrome the last time the frame's damage was
@@ -1306,20 +1312,13 @@ pub enum PointerChrome {
 }
 
 impl PointerChrome {
-    /// Where the pointer at `pos` is, given the chrome rects. A pointer that
-    /// has left the window (`None`) is [`Self::Gone`].
+    /// Where the pointer at `pos` is, given whether a position is over the
+    /// chrome. A pointer that has left the window (`None`) is [`Self::Gone`].
     #[must_use]
-    pub fn of(
-        pos: Option<egui::Pos2>,
-        head_rects: Option<&[egui::Rect]>,
-        border_rects: &[egui::Rect],
-        toast_rects: &[egui::Rect],
-    ) -> Self {
+    pub fn of(pos: Option<egui::Pos2>, over_chrome: impl FnOnce(egui::Pos2) -> bool) -> Self {
         match pos {
             None => Self::Gone,
-            Some(pos) if point_in_chrome_rects(pos, head_rects, border_rects, toast_rects) => {
-                Self::Over
-            }
+            Some(pos) if over_chrome(pos) => Self::Over,
             Some(_) => Self::Away,
         }
     }
@@ -3362,6 +3361,7 @@ mod tests {
             None,
             &[],
             &[],
+            0.0
         ));
     }
 
@@ -3375,7 +3375,45 @@ mod tests {
             Some(&[]),
             &[],
             &[],
+            0.0
         ));
+    }
+
+    #[test]
+    fn point_in_chrome_rects_grows_every_kind_of_rect_by_the_hover_reach() {
+        let rect =
+            |x0, y0, x1, y1| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        let head = [rect(0.0, 0.0, 100.0, 20.0)];
+        let border = [rect(200.0, 0.0, 206.0, 100.0)];
+        let toast = [rect(300.0, 50.0, 400.0, 80.0)];
+        let over = |pos, reach| point_in_chrome_rects(pos, Some(&head), &border, &toast, reach);
+
+        // Just beyond each rect's edge: out with no reach, in within it, out
+        // again past it.
+        for (just_beyond, far) in [
+            (egui::pos2(50.0, 24.0), egui::pos2(50.0, 30.0)),
+            (egui::pos2(210.0, 50.0), egui::pos2(220.0, 50.0)),
+            (egui::pos2(350.0, 84.0), egui::pos2(350.0, 95.0)),
+        ] {
+            assert!(!over(just_beyond, 0.0), "{just_beyond:?}");
+            assert!(over(just_beyond, 5.0), "{just_beyond:?}");
+            assert!(!over(far, 5.0), "{far:?}");
+        }
+    }
+
+    #[test]
+    fn pointer_chrome_follows_the_position_it_is_given() {
+        use super::PointerChrome;
+        let over = |pos: egui::Pos2| pos.y < 10.0;
+        assert_eq!(PointerChrome::of(None, over), PointerChrome::Gone);
+        assert_eq!(
+            PointerChrome::of(Some(egui::pos2(0.0, 5.0)), over),
+            PointerChrome::Over
+        );
+        assert_eq!(
+            PointerChrome::of(Some(egui::pos2(0.0, 15.0)), over),
+            PointerChrome::Away
+        );
     }
 
     #[test]
@@ -3389,6 +3427,7 @@ mod tests {
             Some(&head),
             &[],
             &[],
+            0.0
         ));
     }
 
@@ -3403,6 +3442,7 @@ mod tests {
             Some(&head),
             &[],
             &[],
+            0.0
         ));
     }
 
@@ -3417,6 +3457,7 @@ mod tests {
             Some(&[]),
             &border,
             &[],
+            0.0
         ));
     }
 
@@ -3431,6 +3472,7 @@ mod tests {
             Some(&[]),
             &border,
             &[],
+            0.0
         ));
     }
 
@@ -3449,6 +3491,7 @@ mod tests {
             Some(&head),
             &border,
             &[],
+            0.0
         ));
     }
 
@@ -3468,6 +3511,7 @@ mod tests {
             Some(&[]),
             &[],
             &toast,
+            0.0
         ));
     }
 
@@ -3482,6 +3526,7 @@ mod tests {
             Some(&[]),
             &[],
             &toast,
+            0.0
         ));
     }
 
@@ -3504,6 +3549,7 @@ mod tests {
             Some(&head),
             &border,
             &toast,
+            0.0
         ));
     }
 
@@ -3533,7 +3579,7 @@ mod tests {
     //   `self.windows.get(&window_id).is_none_or(|win|
     //        point_in_chrome_rects(pos, win.published.chrome_head_rects(),
     //            win.published.chrome_border_rects(),
-    //            win.published.chrome_toast_rects()))`
+    //            win.published.chrome_toast_rects(), 0.0))`
     // (The three rect fields live on `PublishedFrameState`, reached via
     // `win.published`.)
     // The point-in-rects half is pinned exhaustively above. The distinct
@@ -3557,8 +3603,9 @@ mod tests {
     fn is_chrome_interactive_at_unknown_window_is_conservative_true() {
         // Mirror of the wrapper: `None` window => true, else delegate.
         let decide = |window_present: Option<WindowRectsFixture<'_>>, pos: egui::Pos2| -> bool {
-            window_present
-                .is_none_or(|(head, border, toast)| point_in_chrome_rects(pos, head, border, toast))
+            window_present.is_none_or(|(head, border, toast)| {
+                point_in_chrome_rects(pos, head, border, toast, 0.0)
+            })
         };
 
         // Unknown window (None) -> true regardless of position.
