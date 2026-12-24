@@ -3528,7 +3528,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.13  | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
 | 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Done        |
 | 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
-| 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Not started |
+| 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Done        |
 | 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
 
 - **180.0 — Baseline and measurement.**
@@ -4044,6 +4044,22 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     path changed.
 - **180.15 — Docs (R180.15).** A new `docs/tabs.md`,
   `docs/layouts.md`, `LAYOUT_FORMAT.md`, a changelog fragment, and `cargo xtask site-data`.
+  - **Done (2026-12-24).**
+    - `docs/tabs.md` (new, `order: 25`) covers tabs, the tab keys, every group topic, and the
+      `modern` and `retro` looks.
+    - `docs/layouts.md` gains "Tab groups in a layout".
+    - `LAYOUT_FORMAT.md` gains the `group` tab key and a "Tab Groups" section: keys, colours,
+      validation, compatibility, saved ids and load behaviour.
+    - Changelog fragments: `tab-groups.toml` (added; it names the three unbound actions) and
+      `modern-tab-bar-pills.toml` (changed).
+    - `site-data` picks the new page up by itself, with no registration.
+    - **Where the docs follow the code over the plan:**
+      - a collapsed chip ranks badges error, blocked, working, done, as `urgency` does;
+      - the bell shows only when no tab has a badge;
+      - the collapse key only collapses;
+      - a window's last tab has no close button.
+    - Verification: `lint-markdown`, `changelog check`, `site-data`, `check-docs` and the suite
+      are all green.
 - **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0
   baseline, and the final reviewer pass over the branch.
 

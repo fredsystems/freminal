@@ -173,6 +173,7 @@ Each `[[windows.tabs]]` (or top-level `[[tabs]]`) entry describes one tab.
 | `title`       | String | No       | Author-supplied seed for the OSC title (overridden by shell)  |
 | `custom_name` | String | No       | Persisted user rename; combined with the OSC title per policy |
 | `active`      | Bool   | No       | If true, this tab has focus on launch                         |
+| `group`       | String | No       | `id` of the tab group this tab belongs to (see Tab Groups)    |
 | `panes`       | Array  | No       | Pane tree entries (see Pane Node Properties)                  |
 
 `title` and `custom_name` serve different roles. `title` is an author seed
@@ -183,6 +184,85 @@ double-click; Freminal saves it on every session save and restores it on
 load. How the two combine for display is controlled by the `[tab_title]`
 config policy (see `config_example.toml`). Layouts written before
 `custom_name` existed load with no custom name (fully backward compatible).
+
+---
+
+## Tab Groups
+
+A window may declare tab groups: named, coloured runs of neighbouring tabs.
+Groups are listed apart from the tabs, and a tab joins one by naming its `id`
+in the tab's `group` key. Each `[[windows]]` entry takes `[[windows.tab_groups]]`;
+the single-window shorthand takes top-level `[[tab_groups]]`, the groups of the
+top-level `[[tabs]]`. When `windows` takes precedence over the shorthand, the
+top-level `tab_groups` are ignored together with the top-level `tabs`.
+
+```toml
+[[windows]]
+
+  [[windows.tab_groups]]
+  id = "work"
+  name = "Work"
+  color = "blue"
+  collapsed = true
+
+  [[windows.tabs]]
+  group = "work"
+
+  [[windows.tabs]]
+  group = "work"
+
+  [[windows.tabs]]
+```
+
+| Field       | Type   | Required | Description                                                         |
+| ----------- | ------ | -------- | ------------------------------------------------------------------- |
+| `id`        | String | Yes      | Unique within the window; only tabs' `group` keys refer to it       |
+| `name`      | String | No       | Name on the group's chip; absent means an unnamed group (a dot)     |
+| `color`     | String | No       | One of the eight colour names below; default `grey`                 |
+| `collapsed` | Bool   | No       | If true, the group's tabs are hidden behind its chip; default false |
+
+`color` is one of `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `grey`
+or `orange`, in lowercase. A colour is a name, never an RGB value: it is
+resolved from the active theme's palette when drawn, so a group follows a
+theme change. `name` is taken as written; variable substitution does not touch
+group keys.
+
+### Validation
+
+`Layout::validate` rejects a layout with a validation error (as it does for the
+other structural errors) when, within one window:
+
+- two groups share an `id`;
+- a tab's `group` names an `id` the window does not declare (a group of another
+  window does not count);
+- a group's tabs are not contiguous: another tab, grouped or not, sits between
+  two of them;
+- a group has no tabs.
+
+The same `id` may appear in two different windows. A `color` that is not one of
+the eight names is not a validation error but a parse error, as for any other
+enum value.
+
+### Compatibility
+
+Every group key defaults, so layouts written before groups existed load
+unchanged. A session without groups is saved exactly as before: the group
+arrays and `group` are left out, so are `name` when the group has none and
+`collapsed` when it is false. `color` is always written for a group that
+exists. Freminal versions that predate groups ignore the keys they do not
+know, so they load a grouped layout without its groups.
+
+### Save and load
+
+Saving writes groups under their window, with the ids `g1`, `g2`, ... in the
+order each group's first tab appears, whatever ids the running window held. A
+layout with groups round-trips byte for byte.
+
+Loading rebuilds the groups after the tabs are built and the active tab is
+chosen. A group that is saved `collapsed = true` but holds the active tab
+loads expanded, because the active tab is never hidden. A tab that fails to
+build drops out of its group; a group left with no tabs is dropped, and a group
+whose built tabs are no longer one run is skipped.
 
 ---
 
@@ -270,6 +350,7 @@ naming the same key.
 - Window count, positions, and sizes
 - Tab count and order per window
 - Per-tab user rename (`custom_name`), when one was set
+- Per-window tab groups (name, colour, collapsed state) and each tab's group
 - Per-tab pane tree structure (split directions, ratios)
 - Per-pane working directory: the shell's last OSC 7 report when it names an
   existing directory, otherwise read from the OS process (`/proc/<pid>/cwd` on
