@@ -22,7 +22,10 @@
 //! # The one-time password
 //!
 //! The password is 16 bytes from the operating system's random source, base64
-//! on the wire. It is:
+//! on the wire. A release build always uses that source. Only with the
+//! `test-utils` feature can a pane be switched to a deterministic seeded
+//! source, so fuzzing and tests can replay passwords; that source is not
+//! secure and cannot exist in a release build. The password is:
 //!
 //! - **scoped to the location**: a password issued for a CLIPBOARD paste does
 //!   not serve a PRIMARY read, and the other way round;
@@ -64,6 +67,8 @@
 //! it no longer expects.
 
 use std::collections::VecDeque;
+#[cfg(feature = "test-utils")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use freminal_common::base64;
@@ -93,6 +98,77 @@ pub(super) struct RandomUnavailable;
 /// The system's random bytes.
 fn system_random(buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
     getrandom::fill(buffer).map_err(|_| RandomUnavailable)
+}
+
+/// Where a pane's paste-event passwords come from.
+///
+/// Release builds only ever have [`Self::System`]. The deterministic variant
+/// exists only with the `test-utils` feature, so no build a user runs can be
+/// switched to a predictable password.
+#[derive(Default)]
+pub(super) enum PasteRandomSource {
+    /// The operating system's random source.
+    #[default]
+    System,
+    /// A deterministic generator, for fuzzing and tests only.
+    #[cfg(feature = "test-utils")]
+    Seeded(SeededPasteRandom),
+}
+
+impl PasteRandomSource {
+    /// Fill `buffer` with the next random bytes. The system source can fail;
+    /// the seeded one never does.
+    fn fill(&self, buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
+        match self {
+            Self::System => system_random(buffer),
+            #[cfg(feature = "test-utils")]
+            Self::Seeded(generator) => {
+                generator.fill(buffer);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A `SplitMix64` generator. It is not secure: it exists so a fuzz run or a test
+/// can replay the same paste-event passwords.
+#[cfg(feature = "test-utils")]
+pub(super) struct SeededPasteRandom {
+    /// An atomic so drawing takes `&self` like the system source, and the type
+    /// stays `Send + Sync` in every feature set.
+    state: AtomicU64,
+}
+
+#[cfg(feature = "test-utils")]
+impl SeededPasteRandom {
+    const fn new(seed: u64) -> Self {
+        Self {
+            state: AtomicU64::new(seed),
+        }
+    }
+
+    fn next_u64(&self) -> u64 {
+        const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+        let state = self
+            .state
+            .fetch_add(GAMMA, Ordering::Relaxed)
+            .wrapping_add(GAMMA);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Fill `buffer` from successive draws, little-endian.
+    fn fill(&self, buffer: &mut [u8]) {
+        for chunk in buffer.chunks_mut(size_of::<u64>()) {
+            let word = self.next_u64().to_le_bytes();
+            let len = chunk.len();
+            if let Some(prefix) = word.get(..len) {
+                chunk.copy_from_slice(prefix);
+            }
+        }
+    }
 }
 
 /// One issued password.
@@ -136,6 +212,9 @@ pub(super) struct PasteTokens {
     /// one whose password is current (a new paste event retires the older
     /// passwords for its location).
     held: Option<HeldPasteEvent>,
+    /// Where new passwords come from. Not part of what [`Self::clear`] forgets:
+    /// a reset does not switch a pane back to a different source.
+    random: PasteRandomSource,
 }
 
 impl std::fmt::Debug for PasteTokens {
@@ -243,7 +322,31 @@ impl TerminalHandler {
         location: ClipboardLocation,
         listing: &[String],
     ) {
-        self.send_kitty_paste_event(location, listing, system_random, Instant::now());
+        self.send_kitty_paste_event_from_source(location, listing, Instant::now());
+    }
+
+    /// [`Self::send_kitty_paste_event`] drawing from the pane's own random
+    /// source. The source is taken out for the call, so the draw happens
+    /// exactly where it would with a supplied one (after the mode and held
+    /// checks), and is put back whether or not a draw was made.
+    fn send_kitty_paste_event_from_source(
+        &mut self,
+        location: ClipboardLocation,
+        listing: &[String],
+        now: Instant,
+    ) {
+        let source = std::mem::take(&mut self.kitty_clipboard_reads.paste_tokens.random);
+        self.send_kitty_paste_event(location, listing, |buffer| source.fill(buffer), now);
+        self.kitty_clipboard_reads.paste_tokens.random = source;
+    }
+
+    /// Draw this pane's paste-event passwords from a deterministic generator
+    /// seeded with `seed`, so a fuzz run or a test can replay them. Not
+    /// secure; available only with the `test-utils` feature.
+    #[cfg(feature = "test-utils")]
+    pub const fn seed_paste_passwords(&mut self, seed: u64) {
+        self.kitty_clipboard_reads.paste_tokens.random =
+            PasteRandomSource::Seeded(SeededPasteRandom::new(seed));
     }
 
     /// Whether the packets of a paste event are still being sent.
@@ -264,7 +367,11 @@ impl TerminalHandler {
     /// the reply has ended. Returns whether one was sent. Nothing happens while
     /// a read reply is still streaming, or when none is held.
     pub(super) fn release_held_kitty_paste_event(&mut self) -> HeldReplyRelease {
-        self.release_held_kitty_paste_event_using(system_random, Instant::now())
+        let source = std::mem::take(&mut self.kitty_clipboard_reads.paste_tokens.random);
+        let release =
+            self.release_held_kitty_paste_event_using(|buffer| source.fill(buffer), Instant::now());
+        self.kitty_clipboard_reads.paste_tokens.random = source;
+        release
     }
 
     /// [`Self::release_held_kitty_paste_event`] with the random source and the
@@ -772,6 +879,105 @@ mod tests {
                 0,
                 "{kind:?}"
             );
+        }
+    }
+
+    // ── the random source ───────────────────────────────────────────────────
+
+    #[test]
+    fn the_source_and_the_tokens_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<PasteRandomSource>();
+        assert_send_sync::<PasteTokens>();
+    }
+
+    #[test]
+    fn a_new_handler_and_default_tokens_use_the_system_source() {
+        assert!(matches!(
+            PasteTokens::default().random,
+            PasteRandomSource::System
+        ));
+        let handler = TerminalHandler::new(80, 24);
+        assert!(matches!(
+            handler.kitty_clipboard_reads.paste_tokens.random,
+            PasteRandomSource::System
+        ));
+    }
+
+    /// The password of the first packet of the paste event just written.
+    #[cfg(feature = "test-utils")]
+    fn password_in(out: &[u8]) -> String {
+        let text = String::from_utf8_lossy(out).into_owned();
+        text.split("\x1b\\")
+            .next()
+            .and_then(|packet| packet.split("pw=").nth(1))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// One paste event from a handler seeded with `seed`, its password.
+    #[cfg(feature = "test-utils")]
+    fn seeded_password(seed: u64) -> String {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.seed_paste_passwords(seed);
+        handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+        password_in(&written(&rx))
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test]
+    fn the_same_seed_gives_the_same_password_on_two_handlers() {
+        let first = seeded_password(42);
+        assert_ne!(first, "");
+        assert_eq!(first, seeded_password(42));
+        assert_ne!(first, seeded_password(43));
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test]
+    fn a_pinned_seed_gives_a_pinned_password() {
+        assert_eq!(seeded_password(0), "r80dezmoIOL0Zbmhap54bg==");
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test]
+    fn successive_seeded_passwords_differ_and_each_draw_advances_once() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.seed_paste_passwords(7);
+        handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+        let first = password_in(&written(&rx));
+        // Drain the paced stream so the next event is not held.
+        while handler.kitty_paste_event_streaming() {
+            let _ = handler.pump_paced_replies(PumpTrigger::Activity);
+        }
+        let _ = written(&rx);
+        handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+        let second = password_in(&written(&rx));
+        assert_ne!(first, second);
+
+        // A mode-off event draws nothing: the next password is the same as
+        // the second draw of a fresh handler with the same seed.
+        let (mut off, off_rx) = handler_with_rx(PasteEvents::Disabled);
+        off.seed_paste_passwords(7);
+        off.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+        assert_eq!(written(&off_rx), b"");
+        off.paste_events = PasteEvents::Enabled;
+        off.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+        assert_eq!(password_in(&written(&off_rx)), first);
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test]
+    fn the_seed_survives_a_reset() {
+        use super::super::reset::ResetKind;
+        for kind in [ResetKind::Hard, ResetKind::Soft] {
+            let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+            handler.seed_paste_passwords(99);
+            handler.reset(kind);
+            // The reset turned the mode off; the program turns it on again.
+            handler.paste_events = PasteEvents::Enabled;
+            handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+            assert_eq!(password_in(&written(&rx)), seeded_password(99), "{kind:?}");
         }
     }
 
