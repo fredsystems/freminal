@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "terminal"
+summary = "Cursor movement counts too large for an integer are now capped at 65535 instead of ignoring the whole sequence."
+details = """
+`CSI 99999999999 A` (and the same for `B`, `C`, `D`, `E`, `F`, `G`, `H`, `f`, `d` and `` ` ``) now
+moves the cursor to the screen edge, as in xterm, instead of leaving it where it was. A repeat
+count for `CSI Ps b` is capped the same way.
+"""

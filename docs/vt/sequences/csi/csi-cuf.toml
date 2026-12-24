@@ -10,6 +10,7 @@ first. From a pending wrap at a right margin the move starts on the margin colum
 With left and right margins set the move stops at the right margin, unless the cursor is already
 right of it, when it runs to the last column. Without left and right margins, on a double-width
 line it stops at the halved last column.
+A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor to the edge rather than being ignored.
 '''
 example = 'printf "\e[5C"'
 internal_notes = '''

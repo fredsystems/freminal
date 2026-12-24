@@ -7,6 +7,7 @@ summary = "Moves the cursor to row Ps in the current column."
 description = '''
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first.
+A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor to the edge rather than being ignored.
 '''
 example = 'printf "\e[5d"'
 internal_notes = '''
