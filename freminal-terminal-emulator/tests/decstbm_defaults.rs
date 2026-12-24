@@ -52,3 +52,39 @@ fn csi_r_with_no_parameters_resets_the_region_and_homes() {
     h.feed(b"\x1b[8;1H\n");
     h.assert_cursor_pos(0, 8);
 }
+
+#[test]
+fn an_oversized_bottom_is_the_last_line() {
+    let text = scroll_once_after(b"\x1b[5;99999999999999999999r");
+    assert_eq!(text[3], "R04");
+    assert_eq!(
+        text[4], "R06",
+        "row 5 scrolled up: the region runs to the last line"
+    );
+    assert_eq!(text[22], "R24");
+    assert_eq!(text[23], "");
+}
+
+#[test]
+fn parameters_after_the_second_are_ignored() {
+    // Region 5..=10: the linefeed on row 10 scrolls only those rows.
+    let mut h = VtTestHelper::new_default();
+    for row in 1..=24_u32 {
+        h.feed(format!("\x1b[{row};1HR{row:02}").as_bytes());
+    }
+    h.feed(b"\x1b[5;10;3r\x1b[10;1H\n");
+    let text = h.screen_text();
+    assert_eq!(text[3], "R04");
+    assert_eq!(text[4], "R06");
+    assert_eq!(text[9], "", "row 10 blanked by the scroll");
+    assert_eq!(text[10], "R11", "rows below the region stay put");
+}
+
+#[test]
+fn an_oversized_top_leaves_the_previous_region_in_force() {
+    let mut h = VtTestHelper::new_default();
+    h.feed(b"\x1b[3;8r\x1b[6;4H\x1b[99999999999999999999;10r");
+    h.assert_cursor_pos(3, 5);
+    h.feed(b"\x1b[8;1H\n");
+    h.assert_cursor_pos(0, 7);
+}

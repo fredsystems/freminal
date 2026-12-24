@@ -11,7 +11,7 @@ A cursor inside the scroll region stops at its bottom margin, so `CSI 20 B` from
 spanning rows 5 to 10 ends on row 10. A cursor below the region stops at the last row, and one above
 it stops at the bottom margin, as xterm's `CursorDown` does. DECOM does not matter, only where the
 cursor is.
-A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor to the edge rather than being ignored.
+A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor as far as it can go (the edge of the screen or, inside the scroll region, its margin) rather than being ignored.
 '''
 example = 'printf "\e[5B"'
 internal_notes = '''

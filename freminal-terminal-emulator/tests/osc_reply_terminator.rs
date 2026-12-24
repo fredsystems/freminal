@@ -226,3 +226,46 @@ fn a_set_followed_by_a_query_of_the_same_osc_replies_with_the_sequences_terminat
     state.handle_incoming_data(b"\x1b]4;1;rgb:ff/00/00;1;?\x07");
     assert_eq!(drain(&rx), b"\x1b]4;1;rgb:ffff/0000/0000\x07".to_vec());
 }
+
+/// Feed `chunks` one after another and return everything written back.
+fn replies_to(chunks: &[&[u8]]) -> Vec<u8> {
+    let (mut state, rx) = make_state();
+    for chunk in chunks {
+        state.handle_incoming_data(chunk);
+    }
+    drain(&rx)
+}
+
+/// What a background colour query is answered with, up to the terminator.
+const BACKGROUND_PREFIX: &[u8] = b"\x1b]11;rgb:";
+
+#[test]
+fn a_bel_query_inside_a_tmux_wrapper_gets_an_unwrapped_bel_reply() {
+    // The wrapper doubles every ESC of the wrapped sequence; the wrapped OSC
+    // ends with BEL.
+    let reply = replies_to(&[b"\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\"]);
+    assert!(reply.starts_with(BACKGROUND_PREFIX), "{reply:?}");
+    assert!(reply.ends_with(b"\x07"), "ends with BEL: {reply:?}");
+    assert!(!reply.windows(5).any(|w| w == b"tmux;"), "{reply:?}");
+    // The only ESC is the introducer's: the reply is not wrapped or doubled.
+    assert_eq!(reply.iter().position(|b| *b == 0x1b), Some(0));
+    assert_eq!(reply.iter().rposition(|b| *b == 0x1b), Some(0));
+}
+
+#[test]
+fn an_st_query_inside_a_tmux_wrapper_gets_an_st_reply() {
+    let reply = replies_to(&[b"\x1bPtmux;\x1b\x1b]11;?\x1b\x1b\\\x1b\\"]);
+    assert!(reply.starts_with(BACKGROUND_PREFIX), "{reply:?}");
+    assert!(reply.ends_with(b"\x1b\\"), "ends with ST: {reply:?}");
+    assert!(!reply.windows(5).any(|w| w == b"tmux;"), "{reply:?}");
+}
+
+#[test]
+fn a_wrapped_bel_query_split_before_the_wrapper_ends_is_answered_with_bel() {
+    // The BEL is wrapper body; the query is answered when the wrapper's `ESC \`
+    // arrives in the next read.
+    let whole = replies_to(&[b"\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\"]);
+    let split = replies_to(&[b"\x1bPtmux;\x1b\x1b]11;?\x07", b"\x1b\\"]);
+    assert_eq!(split, whole);
+    assert!(split.ends_with(b"\x07"), "{split:?}");
+}

@@ -9,7 +9,7 @@ Clears a pending wrap: the next printed character is written where the cursor is
 first. It moves down like CUD, then goes to the left margin like CR.
 It stops where CUD does: at the bottom margin when the cursor starts inside the scroll region or
 above it, and at the last row when it starts below the region.
-A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor to the edge rather than being ignored.
+A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor as far as it can go (the edge of the screen or, inside the scroll region, its margin) rather than being ignored.
 '''
 example = 'printf "\e[2E"'
 internal_notes = '''

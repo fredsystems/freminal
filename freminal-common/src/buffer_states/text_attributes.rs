@@ -154,7 +154,7 @@ impl Default for TextAttributes {
 
 impl PartialEq for TextAttributes {
     /// Two loads and two compares: the decorations as one 16-bit word, then
-    /// the byte holding weight and blink.
+    /// the byte holding weight, blink and concealment.
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         u16::from_le_bytes([self.0[0], self.0[1]]) == u16::from_le_bytes([other.0[0], other.0[1]])

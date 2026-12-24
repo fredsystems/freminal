@@ -189,7 +189,16 @@ const fn expected_terminator(reply: &GuiReply) -> Option<OscTerminator> {
         | GuiReply::Osc99Activation { .. }
         | GuiReply::Osc99Closed { .. }
         | GuiReply::Osc99Alive { .. } => Some(OscTerminator::St),
-        _ => None,
+        // Every other variant is listed, so a new variant must be classified
+        // here to compile. CSI reports are no OSC; the kitty clipboard replies
+        // are streams of several packets, checked by their own oracle.
+        GuiReply::WindowState(_)
+        | GuiReply::WindowPosition { .. }
+        | GuiReply::WindowSizePixels { .. }
+        | GuiReply::ScreenSizePixels { .. }
+        | GuiReply::KittyClipboardWrite { .. }
+        | GuiReply::KittyClipboardData { .. }
+        | GuiReply::KittyPasteEvent { .. } => None,
     }
 }
 

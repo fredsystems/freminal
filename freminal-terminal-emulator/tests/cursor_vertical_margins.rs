@@ -115,3 +115,41 @@ fn a_move_that_stops_at_a_margin_still_clears_the_pending_wrap() {
     let pos = handler.cursor_pos();
     assert_eq!((pos.y + 1, pos.x + 1), (10, 10));
 }
+
+/// 1-based row of the cursor after entering VT52 mode (`CSI ? 2 l`) with the
+/// ANSI region 5 to 10 already set, moving to row `from` with `ESC Y`, and
+/// then sending `bytes`.
+fn vt52_row_after(from: u8, bytes: &str) -> usize {
+    let mut handler = TerminalHandler::new(80, 24);
+    let mut parser = FreminalAnsiParser::default();
+    let mut input = b"\x1b[5;10r\x1b[?2l\x1bY".to_vec();
+    // ESC Y takes the row and column as bytes offset by 0x1F.
+    input.push(0x1F + from);
+    input.push(0x20);
+    input.extend_from_slice(bytes.as_bytes());
+    handler.process_outputs(&parser.push(&input));
+    handler.cursor_pos().y + 1
+}
+
+#[test]
+fn vt52_cursor_up_and_down_stop_at_the_margins_too() {
+    // The VT52 `ESC A` and `ESC B` share the relative move CUU and CUD use.
+    assert_eq!(
+        vt52_row_after(5, "\x1bA"),
+        5,
+        "ESC A stays on the top margin"
+    );
+    assert_eq!(
+        vt52_row_after(10, "\x1bB"),
+        10,
+        "ESC B stays on the bottom margin"
+    );
+    assert_eq!(vt52_row_after(8, "\x1bA"), 7);
+    assert_eq!(vt52_row_after(8, "\x1bB"), 9);
+}
+
+#[test]
+fn vt52_cursor_moves_outside_the_region_follow_the_same_rule() {
+    assert_eq!(vt52_row_after(3, "\x1bB"), 4);
+    assert_eq!(vt52_row_after(12, "\x1bA"), 11);
+}

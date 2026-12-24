@@ -29,7 +29,9 @@ The cursor, the current rendition and the text are unchanged. At most 256 parame
 later ones are dropped and the rest are still applied.
 
 Differences from xterm: xterm accepts only SGR 0, 1, 4, 5, 7, 8 and their resets, and its SGR 0
-clears only those, leaving colours. With no attribute, and for `CSI $ r` alone, xterm changes no
+clears bold, underline, blink and inverse only (its `SGR_MASK` leaves out the invisible bit), leaving
+concealment and colours. freminal's SGR 0 resets the whole rendition, concealment included, and keeps
+only the hyperlink. With no attribute, and for `CSI $ r` alone, xterm changes no
 attribute (it only marks cells not yet drawn as drawn when the extent is a rectangle), where
 freminal applies SGR 0, as the VT510 and kitty do. A default corner under origin mode is the corner of the
 scroll region, as in the VT510, where xterm offsets a default value twice. Digits past the

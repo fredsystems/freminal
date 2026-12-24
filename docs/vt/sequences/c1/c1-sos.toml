@@ -6,7 +6,7 @@ status = "stub"
 summary = "Consumed and ignored: the string is read up to ST and discarded."
 description = """The string that follows is never printed. It ends at `ESC \\`, at the
 8-bit ST (`0x9C`) while S8C1T is active, at a bare ESC (which starts a new
-escape sequence), or at CAN or SUB (which cancel it). BEL does not end it. The
+escape sequence), or at CAN or SUB (which cancel it). BEL does not end it, and a BEL inside the string is discarded, where xterm rings the bell. The
 8-bit form (`0x98`) acts only when S8C1T is active, in ANSI mode, and at a UTF-8
 character boundary."""
 internal_notes = """7-bit entry is the `b'X'` arm of `ansiparser_inner_escape`

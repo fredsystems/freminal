@@ -202,20 +202,49 @@ pub fn check_osc_reply_terminator(
     }
 }
 
-/// Check that an OSC reply written while the emulator handled `fed` does not
-/// end with BEL unless `fed` holds a BEL.
+/// Whether a BEL byte has been fed to the emulator so far in a run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BelFed {
+    /// No BEL has been fed since the run began.
+    #[default]
+    Not,
+    /// A BEL was fed, in this chunk or an earlier one.
+    Yes,
+}
+
+impl BelFed {
+    /// The state after `chunk` is fed: [`BelFed::Yes`] once any chunk held a
+    /// BEL, and it stays so.
+    #[must_use]
+    pub fn after(self, chunk: &[u8]) -> Self {
+        if self == Self::Yes || chunk.contains(&0x07) {
+            Self::Yes
+        } else {
+            Self::Not
+        }
+    }
+}
+
+/// Check that an OSC reply does not end with BEL unless a BEL has been fed.
 ///
-/// A reply to a query is written as its terminator is parsed, so a reply that
-/// ends with BEL needs a BEL byte in the same read. This is deliberately not a
-/// count: one query (such as `OSC 4` with several indices) writes several
-/// replies. Replies that are not OSC are not looked at.
+/// A reply to an OSC query ends with the query's terminator, so a BEL-ended
+/// reply needs a BEL somewhere in the input. The rule counts every chunk since
+/// the run began, not just the chunk that produced the reply, because the
+/// reply can be written well after its BEL arrived: inside `DCS tmux;` the BEL
+/// is body and the wrapped query is answered when the DCS ends, which may be a
+/// later chunk, and input held back behind a partly applied file-transfer
+/// packet is parsed later too. With no BEL fed at any point, a BEL-ended OSC
+/// reply cannot be a copy of a query's terminator, so the rule has no false
+/// positive; it only goes quiet once the input has held a BEL. This is
+/// deliberately not a count: one query (such as `OSC 4` with several indices)
+/// writes several replies. Replies that are not OSC are not looked at.
 ///
 /// # Errors
-/// [`ReplyViolation::WrongTerminator`] when the reply ends with BEL and `fed`
-/// holds none.
-pub fn check_unrequested_bel(fed: &[u8], reply: &[u8]) -> Result<(), ReplyViolation> {
+/// [`ReplyViolation::WrongTerminator`] when the reply ends with BEL and `bel`
+/// is [`BelFed::Not`].
+pub fn check_unrequested_bel(bel: BelFed, reply: &[u8]) -> Result<(), ReplyViolation> {
     let is_osc = reply.starts_with(b"\x1b]") || reply.starts_with(&[0x9d]);
-    if is_osc && reply.last() == Some(&0x07) && !fed.contains(&0x07) {
+    if is_osc && reply.last() == Some(&0x07) && bel == BelFed::Not {
         return Err(ReplyViolation::WrongTerminator);
     }
     Ok(())
@@ -434,26 +463,50 @@ mod tests {
     }
 
     #[test]
-    fn a_bel_osc_reply_needs_a_bel_in_what_was_fed() {
-        use super::check_unrequested_bel;
+    fn a_bel_osc_reply_needs_a_bel_to_have_been_fed() {
+        use super::{BelFed, check_unrequested_bel};
 
         let bel_reply = b"\x1b]11;rgb:00/00/00\x07";
         let st_reply = b"\x1b]11;rgb:00/00/00\x1b\\";
+        let st_only = BelFed::Not.after(b"\x1b]11;?\x1b\\");
         // No BEL was fed, so a BEL-terminated OSC reply is invented.
+        assert_eq!(st_only, BelFed::Not);
         assert_eq!(
-            check_unrequested_bel(b"\x1b]11;?\x1b\\", bel_reply),
+            check_unrequested_bel(st_only, bel_reply),
             Err(ReplyViolation::WrongTerminator)
         );
         assert_eq!(
-            check_unrequested_bel(b"\x1b]11;?\x1b\\", b"\x9d11;rgb:00/00/00\x07"),
+            check_unrequested_bel(st_only, b"\x9d11;rgb:00/00/00\x07"),
             Err(ReplyViolation::WrongTerminator)
         );
         // A BEL in the read allows it, and several replies are not counted.
-        assert_eq!(check_unrequested_bel(b"\x1b]11;?\x07", bel_reply), Ok(()));
-        assert_eq!(check_unrequested_bel(b"\x1b]11;?\x07", bel_reply), Ok(()));
+        let with_bel = BelFed::Not.after(b"\x1b]11;?\x07");
+        assert_eq!(check_unrequested_bel(with_bel, bel_reply), Ok(()));
+        assert_eq!(check_unrequested_bel(with_bel, bel_reply), Ok(()));
         // ST replies and non-OSC replies are not looked at.
-        assert_eq!(check_unrequested_bel(b"\x1b]11;?\x1b\\", st_reply), Ok(()));
-        assert_eq!(check_unrequested_bel(b"", b"\x1b[0n"), Ok(()));
+        assert_eq!(check_unrequested_bel(st_only, st_reply), Ok(()));
+        assert_eq!(check_unrequested_bel(BelFed::Not, b"\x1b[0n"), Ok(()));
+    }
+
+    #[test]
+    fn a_bel_in_an_earlier_chunk_still_licenses_a_later_bel_reply() {
+        use super::{BelFed, check_unrequested_bel};
+
+        // `DCS tmux; ESC ESC ] 11 ; ? BEL` then `ESC \`: the reply is written
+        // while the second chunk is handled, which holds no BEL.
+        let first = BelFed::Not.after(b"\x1bPtmux;\x1b\x1b]11;?\x07");
+        let second = first.after(b"\x1b\\");
+        assert_eq!(second, BelFed::Yes, "the flag is not cleared by a chunk");
+        assert_eq!(
+            check_unrequested_bel(second, b"\x1b]11;rgb:00/00/00\x07"),
+            Ok(())
+        );
+        // A run that never held a BEL is still checked in every chunk.
+        let never = BelFed::Not.after(b"abc").after(b"\x1b\\");
+        assert_eq!(
+            check_unrequested_bel(never, b"\x1b]11;rgb:00/00/00\x07"),
+            Err(ReplyViolation::WrongTerminator)
+        );
     }
 
     #[test]

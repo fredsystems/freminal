@@ -21,8 +21,9 @@ internal_notes = '''
 Stored in the spare bit of `TextAttributes` (`Concealment`, `TextAttributes::concealment` and
 `set_concealment`), so `Cell` and `Row` do not grow. `apply_sgr` (`terminal_handler/sgr.rs`) maps
 `Conceal` and `Revealed`; `build_sgr_response` writes the `8`. The row compactor stores the
-attribute in its own byte (`encode_concealment` in `freminal-buffer/src/compact_row.rs`), so
-compaction and compression keep it.
+attribute in a spare bit of the blink byte (`CONCEALED_BIT`, `encode_blink_and_concealment` and
+`decode_blink_and_concealment` in `freminal-buffer/src/compact_row.rs`), so compaction and
+compression keep it and a row of visible text serialises to the same bytes as before.
 
 Shaping splits a run where the attribute changes (`same_format` compares the packed word), so a
 ligature cannot cross a conceal boundary, and `TextRun` and `ShapedRun` carry `concealment`. The

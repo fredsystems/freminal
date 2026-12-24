@@ -1104,7 +1104,18 @@ impl FreminalAnsiParser {
                         }
                     }
                     ParserInner::DiscardString(_) => {
-                        self.discard_string_step(b, &mut data_output, &mut output);
+                        // A run of plain body bytes after `b` changes nothing
+                        // but the trace, so it is taken in one step.
+                        let run = self.discard_string_step(
+                            b,
+                            incoming.get(start.saturating_add(offset).saturating_add(1)..),
+                            &mut data_output,
+                            &mut output,
+                        );
+                        if run > 0 {
+                            start = start.saturating_add(offset).saturating_add(1 + run);
+                            continue 'segments;
+                        }
                     }
                     ParserInner::Csi(parser) => {
                         // ECMA-48 §5.5: C0 control characters received during a
@@ -1310,7 +1321,15 @@ impl FreminalAnsiParser {
     }
 
     /// Feed one byte to an open SOS or PM string, which is read up to its end
-    /// and discarded.
+    /// and discarded, then take the run of plain body bytes that follows it in
+    /// `rest`. Returns that run's length; zero when the next byte needs the
+    /// byte-at-a-time path or the string ended.
+    ///
+    /// The effects of the run are exactly those of feeding its bytes singly:
+    /// the trace advances (it holds the body until the string ends, then
+    /// redacts it), the parser state does not change, and under S8C1T the
+    /// UTF-8 tracker ends at none, because an ASCII byte never continues a
+    /// character.
     ///
     /// Out of line because strings of this kind are rare, and keeping the
     /// body out of `push_to_limit` keeps that function's hot dispatch small.
@@ -1319,11 +1338,12 @@ impl FreminalAnsiParser {
     fn discard_string_step(
         &mut self,
         b: u8,
+        rest: Option<&[u8]>,
         data_output: &mut Vec<u8>,
         output: &mut Vec<TerminalOutput>,
-    ) {
+    ) -> usize {
         let ParserInner::DiscardString(parser) = &mut self.inner else {
-            return;
+            return 0;
         };
         let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
             ParserOutcome::Finished
@@ -1340,11 +1360,34 @@ impl FreminalAnsiParser {
             ParserOutcome::FinishedAtEsc => {
                 self.restart_escape_with(b, data_output, output);
             }
+            ParserOutcome::Continue => return self.take_discard_run(rest.unwrap_or_default()),
             // The discard parser never reports a failure.
-            ParserOutcome::Continue
-            | ParserOutcome::Invalid(_)
-            | ParserOutcome::InvalidParserFailure(_) => (),
+            ParserOutcome::Invalid(_) | ParserOutcome::InvalidParserFailure(_) => (),
         }
+        0
+    }
+
+    /// Take the run of plain body bytes at the start of `rest` from an open
+    /// SOS or PM string and return its length (see
+    /// [`Self::discard_string_step`]).
+    fn take_discard_run(&mut self, rest: &[u8]) -> usize {
+        // Shipped builds always scan in bulk; the choice exists for tests.
+        #[cfg(any(test, feature = "test-utils"))]
+        if self.string_scan != StringScan::Bulk {
+            return 0;
+        }
+        let ParserInner::DiscardString(parser) = &self.inner else {
+            return 0;
+        };
+        let run_len = parser.body_run_len(rest, self.s8c1t_mode);
+        let Some(run) = rest.get(..run_len).filter(|run| !run.is_empty()) else {
+            return 0;
+        };
+        self.seq_trace.push_slice(run);
+        if self.s8c1t_mode == S8c1t::EightBit {
+            self.string_utf8 = Utf8Tracker::NONE;
+        }
+        run_len
     }
 
     /// Handle a single byte inside an ignored VT52 `ESC (`-style sequence.
@@ -1597,8 +1640,11 @@ impl FreminalAnsiParser {
     /// top-level trace of recent input.
     ///
     /// For an OSC, DCS or APC still in progress this is that sequence's raw
-    /// body, which is program content: it must never be logged. Only the
-    /// redacted ring behind [`Self::current_trace_escaped`] is for logs.
+    /// body, which is program content: it must never be logged. An open SOS or
+    /// PM (`DiscardString`) is the same: it holds no body of its own, so this
+    /// falls back to the top-level trace, which still holds its bytes until
+    /// the string ends. Only the redacted ring behind
+    /// [`Self::current_trace_escaped`] is for logs.
     #[must_use]
     pub fn current_trace_str(&self) -> String {
         match &self.inner {
@@ -3305,6 +3351,146 @@ mod tests {
         let trace = p.current_trace_escaped();
         assert!(!trace.contains("qqqq"), "body leaked into the trace");
         assert!(trace.contains("SOS/PM"), "{trace}");
+    }
+
+    /// Everything `scan` produces for `input` fed in `chunk`-byte pieces: the
+    /// outputs, the parser state and the trace.
+    fn discard_outcome(
+        scan: StringScan,
+        s8c1t: S8c1t,
+        input: &[u8],
+        chunk: usize,
+    ) -> (Vec<TerminalOutput>, String, String) {
+        let mut p = FreminalAnsiParser::with_string_scan(scan);
+        p.s8c1t_mode = s8c1t;
+        let mut outputs = Vec::new();
+        for piece in input.chunks(chunk) {
+            outputs.extend(p.push(piece));
+        }
+        (outputs, format!("{:?}", p.inner), p.current_trace_escaped())
+    }
+
+    #[test]
+    fn discard_run_is_taken_in_bulk_and_left_to_the_byte_path_otherwise() {
+        let open = |scan, s8c1t| {
+            let mut parser = FreminalAnsiParser::with_string_scan(scan);
+            parser.s8c1t_mode = s8c1t;
+            let _ = parser.push(b"\x1bX");
+            parser
+        };
+        // The ESC that may start ST ends the run.
+        assert_eq!(
+            open(StringScan::Bulk, S8c1t::SevenBit).take_discard_run(b"abc\x07\x1b\\"),
+            4
+        );
+        assert_eq!(
+            open(StringScan::PerByte, S8c1t::SevenBit).take_discard_run(b"abc\x1b"),
+            0
+        );
+        // CAN and SUB end it too, so they cancel on the byte path.
+        assert_eq!(
+            open(StringScan::Bulk, S8c1t::SevenBit).take_discard_run(b"ab\x18c"),
+            2
+        );
+        assert_eq!(
+            open(StringScan::Bulk, S8c1t::SevenBit).take_discard_run(b"ab\x1ac"),
+            2
+        );
+        // High bytes are body under S7C1T and stop the run under S8C1T.
+        assert_eq!(
+            open(StringScan::Bulk, S8c1t::SevenBit).take_discard_run(b"a\x9cb\x1b"),
+            3
+        );
+        assert_eq!(
+            open(StringScan::Bulk, S8c1t::EightBit).take_discard_run(b"a\x9cb\x1b"),
+            1
+        );
+        // Outside a string there is no run, and none right after an ESC.
+        assert_eq!(
+            FreminalAnsiParser::with_string_scan(StringScan::Bulk).take_discard_run(b"abc"),
+            0
+        );
+        let mut after_esc = open(StringScan::Bulk, S8c1t::SevenBit);
+        let _ = after_esc.push(b"\x1b");
+        assert_eq!(after_esc.take_discard_run(b"abc"), 0);
+    }
+
+    #[test]
+    fn a_long_discarded_body_split_across_chunks_ends_at_st() {
+        let mut input = b"\x1bX".to_vec();
+        input.extend(std::iter::repeat_n(b'q', 10_000));
+        input.extend_from_slice(b"\x1b\\ok");
+        for chunk in [1, 7, 64, 4096, input.len()] {
+            let (outputs, inner, trace) =
+                discard_outcome(StringScan::Bulk, S8c1t::SevenBit, &input, chunk);
+            assert_eq!(data_of(&outputs), b"ok", "chunk {chunk}");
+            assert_eq!(inner, "Empty", "chunk {chunk}");
+            assert!(!trace.contains("qqqq"), "body leaked into the trace");
+        }
+    }
+
+    #[test]
+    fn c1_st_ends_a_discarded_body_taken_in_runs_and_a_utf8_character_does_not() {
+        // `C5 9C` is the letter Ŝ, not ST: it stays body. The lone 0x9C ends it.
+        let input = b"\x98aaaa\xC5\x9Caaaa\x9Cok";
+        for chunk in [1, 3, input.len()] {
+            let (outputs, inner, _) =
+                discard_outcome(StringScan::Bulk, S8c1t::EightBit, input, chunk);
+            assert_eq!(data_of(&outputs), b"ok", "chunk {chunk}");
+            assert_eq!(inner, "Empty", "chunk {chunk}");
+        }
+        // The same bytes under S7C1T open no string at all.
+        let (outputs, _, _) = discard_outcome(StringScan::Bulk, S8c1t::SevenBit, input, 5);
+        assert_eq!(data_of(&outputs), input);
+    }
+
+    #[test]
+    fn can_and_sub_cancel_a_discarded_body_inside_a_run() {
+        for cancel in [0x18_u8, 0x1A] {
+            let mut input = b"\x1bX".to_vec();
+            input.extend(std::iter::repeat_n(b'q', 500));
+            input.push(cancel);
+            input.extend_from_slice(b"text");
+            for chunk in [1, 100, input.len()] {
+                let (outputs, inner, _) =
+                    discard_outcome(StringScan::Bulk, S8c1t::SevenBit, &input, chunk);
+                assert_eq!(data_of(&outputs), b"text", "chunk {chunk}");
+                assert_eq!(inner, "Empty", "chunk {chunk}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bare_esc_after_a_discarded_run_restarts_an_escape() {
+        let input = b"\x1b^aaaaaaaa\x1b[1mX";
+        for chunk in [1, 4, input.len()] {
+            let (outputs, _, _) = discard_outcome(StringScan::Bulk, S8c1t::SevenBit, input, chunk);
+            assert!(
+                outputs.iter().any(|o| matches!(o, TerminalOutput::Sgr(_))),
+                "chunk {chunk}: {outputs:?}"
+            );
+            assert_eq!(data_of(&outputs), b"X", "chunk {chunk}");
+        }
+    }
+
+    #[test]
+    fn bulk_and_per_byte_scans_of_a_discarded_string_agree() {
+        let inputs: [(&[u8], S8c1t); 5] = [
+            (b"\x1bXabc\x07def\x1b\\ok", S8c1t::SevenBit),
+            (b"\x1b^a\x9cb\x1b\\ok", S8c1t::SevenBit),
+            (b"\x98aa\xC5\x9Caa\x9Cok", S8c1t::EightBit),
+            (b"\x1bXaaa\x1b[1mX", S8c1t::SevenBit),
+            (b"\x1bXaaa\x18text\x1bX\x1azz", S8c1t::SevenBit),
+        ];
+        for (input, s8c1t) in inputs {
+            for chunk in [1, 2, 5, input.len()] {
+                assert_eq!(
+                    discard_outcome(StringScan::Bulk, s8c1t, input, chunk),
+                    discard_outcome(StringScan::PerByte, s8c1t, input, chunk),
+                    "{input:?} in {chunk}-byte chunks"
+                );
+            }
+        }
     }
 
     // ── Escape state: ESC ESC is logged as debug (line 308) ─────────────────

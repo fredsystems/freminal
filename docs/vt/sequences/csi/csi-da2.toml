@@ -5,13 +5,15 @@ syntax = "CSI > Ps c"
 status = "done"
 summary = "Reports the terminal's emulated model and firmware version."
 description = """
-Only `CSI > c` and `CSI > 0 c` are answered, with `CSI > 65 ; 0 ; 0 c` (VT525-level,
-firmware version 0, ROM cartridge 0). A request with any other parameter gets no reply,
-as in xterm.
+A request whose first parameter is 0 or omitted is answered with `CSI > 65 ; 0 ; 0 c` (VT525-level,
+firmware version 0, ROM cartridge 0), whatever parameters follow: `CSI > c`, `CSI > 0 c`,
+`CSI > 0 ; 1 c` and `CSI > ; 5 c` all get it. A request whose first parameter is anything else,
+such as `CSI > 1 ; 0 c`, gets no reply, as in xterm.
 """
 internal_notes = """
 The reply is `handle_secondary_device_attributes` (`terminal_handler/reports.rs`); xterm's
-`CASE_DA2` answers only when the parameter is 0 or omitted. Routed at prefix `>` / none / `c` in the CSI
+`CASE_DA2` tests only the first parameter, which must be 0 or omitted; `ansi_parser_inner_csi_finished_da`
+reads just that field and the handler drops a non-zero one. Routed at prefix `>` / none / `c` in the CSI
 dispatch table (csi_commands/mod.rs). See
 freminal-terminal-emulator/src/ansi_components/csi_commands/da.rs.
 """

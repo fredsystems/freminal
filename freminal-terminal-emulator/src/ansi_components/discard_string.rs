@@ -4,6 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use crate::ansi::{ParserOutcome, PrevByte};
+use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 
 /// Parser for the two control strings freminal consumes and ignores: Start of
 /// String (`ESC X`, C1 `0x98`) and Privacy Message (`ESC ^`, C1 `0x9E`).
@@ -38,6 +39,27 @@ impl DiscardStringParser {
         }
     }
 
+    /// How many bytes at the start of `bytes` are plain body: bytes the
+    /// string takes with no effect but to stay open, so they can be skipped in
+    /// one step.
+    ///
+    /// A run stops before ESC (which may start the terminator), CAN and SUB
+    /// (which cancel), and, under S8C1T, before any byte from `0x80` up: one
+    /// may be C1 ST (`0x9C`) or part of a UTF-8 character, which only the
+    /// top-level parser's tracker can tell apart. Under S7C1T those bytes are
+    /// ordinary body. Nothing is a run right after an ESC, because the next
+    /// byte decides whether it ends the string.
+    #[must_use]
+    pub(crate) fn body_run_len(&self, bytes: &[u8], s8c1t: S8c1t) -> usize {
+        if matches!(self.prev, PrevByte::Esc) {
+            return 0;
+        }
+        bytes
+            .iter()
+            .position(|&b| !is_body_byte(b, s8c1t))
+            .unwrap_or(bytes.len())
+    }
+
     /// Take one byte of the string. Emits nothing, ever.
     ///
     /// Returns [`ParserOutcome::Finished`] at `ESC \` and at CAN or SUB,
@@ -59,6 +81,11 @@ impl DiscardStringParser {
         self.prev = PrevByte::of(b);
         ParserOutcome::Continue
     }
+}
+
+/// Whether `b` is plain body (see [`DiscardStringParser::body_run_len`]).
+const fn is_body_byte(b: u8, s8c1t: S8c1t) -> bool {
+    !matches!(b, 0x18 | 0x1a | 0x1b) && (b < 0x80 || matches!(s8c1t, S8c1t::SevenBit))
 }
 
 #[cfg(test)]

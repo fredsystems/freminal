@@ -155,8 +155,8 @@ use freminal_fuzz::color_control::{
 };
 use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::{
-    check_reply_bytes, check_unrequested_bel, grid_size, legacy_grid_size, snapshot_spacing,
-    split_chunks,
+    BelFed, check_reply_bytes, check_unrequested_bel, grid_size, legacy_grid_size,
+    snapshot_spacing, split_chunks,
 };
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::ScrollTarget;
@@ -228,15 +228,16 @@ const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
 
 /// Assert the reply invariant on every reply written since the last call.
 ///
-/// `fed` is what was handed to the emulator since then. A reply to an OSC query
-/// ends with the query's terminator, so an OSC reply that ends with BEL needs a
-/// BEL in `fed`. Window commands are dropped after every chunk, so the OSC 52
+/// `bel` says whether a BEL has been fed at any point in the run, this chunk
+/// included. A reply to an OSC query ends with the query's terminator, so an
+/// OSC reply that ends with BEL needs one; the reply can come in a later chunk
+/// than its BEL (a split `DCS tmux;` wrapper), so it is not tied to this chunk. Window commands are dropped after every chunk, so the OSC 52
 /// answer the GUI would send later never occurs here.
-fn check_replies(fed: &[u8], writes: impl Iterator<Item = PtyWrite>) {
+fn check_replies(bel: BelFed, writes: impl Iterator<Item = PtyWrite>) {
     for write in writes {
         if let PtyWrite::Write(reply) = write {
             assert_eq!(
-                check_unrequested_bel(fed, &reply),
+                check_unrequested_bel(bel, &reply),
                 Ok(()),
                 "OSC reply ends with BEL though no BEL was fed: {reply:?}"
             );
@@ -310,10 +311,12 @@ fn run_legacy(seed: u8, cols_byte: u8, rows_byte: u8, stream: &[u8]) {
     }
     let chunks = split_chunks(seed, 4, stream);
     let last = chunks.len().saturating_sub(1);
+    let mut bel = BelFed::Not;
     for (index, chunk) in chunks.into_iter().enumerate() {
+        bel = bel.after(chunk);
         emulator.handle_incoming_data(chunk);
         emulator.internal.window_commands.clear();
-        check_replies(chunk, write_rx.try_iter());
+        check_replies(bel, write_rx.try_iter());
         if index % 4 == 3 || index == last {
             snapshot_and_check(&mut emulator);
         }
@@ -366,7 +369,9 @@ fuzz_target!(|data: &[u8]| {
     let spacing = snapshot_spacing(chunks.len(), MAX_SNAPSHOTS);
     let mut snapshots_built = 0usize;
     let mut held: Option<ScrollTarget> = None;
+    let mut bel = BelFed::Not;
     for (index, chunk) in chunks.into_iter().enumerate() {
+        bel = bel.after(chunk);
         if index == resize_at {
             // The GUI sends the transparency again when the window opacity or
             // the configured colours change; here that happens at the resize.
@@ -392,7 +397,7 @@ fuzz_target!(|data: &[u8]| {
         }
 
         emulator.internal.window_commands.clear();
-        check_replies(chunk, write_rx.try_iter());
+        check_replies(bel, write_rx.try_iter());
 
         if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
             // Compact first, compress second, as the PTY thread's idle tick does.

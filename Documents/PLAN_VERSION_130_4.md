@@ -160,6 +160,7 @@ Why each lane is ordered as it is:
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
+| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
 
 ---
 
@@ -14064,7 +14065,8 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   `tests/decstbm_defaults.rs`; no vttest golden output changed.
 - **254.5 — DA1 and DA2.** DA1 answers `?65;1;4;17;18;22c` (R254.3); DA2 answers only
   `CSI > c` and `CSI > 0 c`, per xterm's `CASE_DA2`. **Done** (`52cd1883`, with 254.6): attribute
-  18 stays, as xterm's "windowing capability" (XTWINOPS); the `csi-da1` entry lists each one.
+  18 stays, as DEC's windowing extension (the DECSLRM family; see 254.C7); the `csi-da1` entry
+  lists each one.
 - **254.6 — DECSCUSR and ignored-mode logging.** DECSCUSR Ps above 6 changes nothing; DECSCLM
   set/reset and the ANSI conformance levels log at debug, as deliberately ignored. **Done**
   (`52cd1883`): `CursorVisualStyle::from_decscusr` returns `None` above 6 (the infallible
@@ -14188,6 +14190,81 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   claim that CAN and SUB cancel a VT52 escape matches `vt52_control`, and `esc-vt52-identify`'s
   `ESC / Z` matches `handle_request_device_attributes` after 254.5. No change needed; recorded so
   the item is closed. Status: closed, no fix.
+- **254.C7 — DA1 attribute 17 may overclaim (spec review R1).** xterm sends 17 ("terminal state
+  interrogation") at a level where it also implements DECRQPSR (`CSI Ps $ w`: DECCIR, DECTABSR); DEC
+  STD 070 groups DECRQPSR and DECRQTSR under that extension. freminal has DECRQSS and DECRQM but
+  neither DECRQPSR nor DECRQTSR. R254.3 ruled the DA1 body, so dropping 17 needs a ruling. In this
+  task: the `csi-da1` notes name the functions behind 17 and the two that are missing, and the plan
+  and entry stop glossing 18 as XTWINOPS (xterm sends 18 by display level; DEC's windowing extension
+  is the DECSLRM family, which freminal has). **Ruled R254.10** (maintainer, 2026-12-24): 17 stays;
+  DECRQPSR and DECRQTSR are Task 256. The reference data has no entry for either, so no gap entry
+  changes here.
+- **254.C8 — Reference-data gaps from the spec review (R2, R3, R5).** `csi-deccara`'s "differences
+  from xterm" claims xterm's DECCARA 0 clears conceal; xterm's `SGR_MASK` omits `INVISIBLE`, so it
+  keeps it, and freminal's now clears it: say so. `c1-sos` / `c1-pm`: a BEL inside the string is
+  discarded, where xterm rings the bell (`sos_table` maps BEL to `CASE_BELL`). `csi-da1` notes name
+  `handle_request_device_attributes`. Scheduled: this task, now.
+- **254.C9 — No VT52 test for the margin rule (R4).** A `?2l` + `ESC A` / `ESC B` case in
+  `tests/cursor_vertical_margins.rs`. Scheduled: this task, now.
+- **254.C10 — DA2 with extra parameters is not answered (R6, pre-existing).** `CSI > 0 ; 1 c` is
+  rejected in `da.rs`; xterm's `CASE_DA2` tests only the first parameter. Fix: answer when the first
+  parameter is 0 or omitted, whatever follows. Scheduled: this task, now (254.5 owns DA2).
+- **254.C11 — DECSTBM drops oversized or extra parameters (R7, pre-existing).** A bottom too long
+  for `usize` drops the sequence and more than two parameters are rejected (`decstbm.rs`); xterm
+  saturates at `MAX_I_PARAM` (then treats it as the last line) and reads only the first two. Fix:
+  `parse_saturating_param` for both, extras ignored. Scheduled: this task, now (254.4 owns DECSTBM).
+- **254.C12 — The `terminal_state` BEL check false-positives on a split tmux wrapper (adversarial
+  review R1, R5).** `check_unrequested_bel` assumes a query is answered in the chunk holding its
+  terminator; inside `DCS tmux;` the BEL is body and the wrapped query is answered when the DCS
+  ends, possibly in a later chunk (`ESC P tmux; ESC ESC ] 11 ; ? BEL` then `ESC \`), and input held
+  back by a partly applied file-transfer packet is parsed later too. The 254.8 rewrite also left no
+  test of a tmux-wrapped BEL query. Fix: the check allows a BEL reply when a BEL was fed in this chunk
+  or in an earlier one not yet followed by a chunk boundary with the parser back in ground state (or
+  the cheapest sound variant); a regression input for the split; an integration test that a wrapped
+  BEL query gets an unwrapped BEL reply. Scheduled: this task, now.
+- **254.C13 — Doc accuracy from the adversarial review (R3, R7, R8, R9).** `sgr-8` names a
+  nonexistent `encode_concealment` (the compactor shares the blink byte); the `TextAttributes`
+  `PartialEq` doc omits concealment; `current_trace_str`'s doc omits an open SOS/PM; the
+  oversized-count changelog and `csi-cuu`/`csi-cud` say "screen edge" where it is now the edge or
+  the margin. Scheduled: this task, now.
+- **254.C14 — `gui_reply`'s `expected_terminator` has a catch-all (R10).** A new OSC-bearing
+  `GuiReply` variant would skip the check silently; list every variant. Scheduled: this task, now.
+- **254.C15 — An SOS/PM body costs one out-of-line call per byte (R11).** Skip a run of body bytes
+  in one step up to the next ESC, CAN, SUB, or 0x9C under S8C1T, as `take_osc_run` does for OSC.
+  Scheduled: this task, now. (R2, R6: already done in `0b7697a9`; R4: `MASTER_PLAN.md` rows are
+  the orchestrator's at merge.)
+- **Done (254.C7–C15, one commit):** C7 `csi-da1` names DECRQSS and DECRQM behind 17 and DECRQPSR
+  and DECRQTSR as planned; C8 entries corrected; C9 VT52 margin tests; C10 `da.rs` reads only the
+  first `CSI >` parameter (`tests/da2_extra_parameters.rs`); C11 DECSTBM saturates and ignores extra
+  parameters (`param_or` lost its last caller and was removed); C12 `check_unrequested_bel` takes a
+  `BelFed` that any BEL fed so far sets (no false positive is possible: with no BEL ever fed, no
+  reply can echo one; it goes quiet once any BEL was fed, the parser state not being observable from
+  the target), regression input `tmux-wrapped-bel-query-split-before-st`, three tmux-wrapper tests;
+  C13 docs; C14 `expected_terminator` lists every variant; C15 `take_discard_run` skips a body run
+  up to ESC, CAN, SUB or (under S8C1T) any byte from 0x80. Ir after C15: plain_text +0.77%,
+  sgr_indexed +0.6%, osc_heavy +0.98% (about 0.7 of it the earlier OSC allocation) against
+  `1fd15d4b`.
+
+---
+
+## Task 256 — Presentation and Terminal State Reports (DECRQPSR, DECRQTSR) (stub, v0.13.4)
+
+**Goal.** freminal answers DECRQPSR (`CSI Ps $ w`: Ps 1 the cursor information report DECCIR,
+Ps 2 the tab stop report DECTABSR) and DECRQTSR (`CSI Ps $ u`, the terminal state report), so that
+attribute 17 ("terminal state interrogation") in the DA1 reply is true.
+
+**Why (R254.10, maintainer, 2026-12-24).** Task 254's spec review (254.C7) found that DA1's 17
+claims an extension freminal only half implements: DECRQSS and DECRQM exist, DECRQPSR and DECRQTSR
+do not. The ruling keeps 17 and schedules the two reports here. DA1 17 depends on this task; until
+it lands the `csi-da1` entry says which functions are missing.
+
+**Sources to read at activation.** xterm ctlseqs (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECRSPS,
+DECRSTS) and `charproc.c` (`CASE_DECRQPSR`, `CASE_DECRQTSR`, and how xterm builds each report);
+the VT510 manual (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECTSR); DEC STD 070 (the terminal state
+interrogation extension). Decide at activation whether the restore halves (DECRSPS, DECRSTS) are
+in scope, and how replies are framed (`freminal-reply-path`).
+
+**Dependencies.** Task 254 (DA1 body, reply framing). Not decomposed.
 
 ---
 
