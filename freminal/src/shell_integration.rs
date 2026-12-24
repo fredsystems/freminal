@@ -152,6 +152,10 @@ mod move_key_tests;
 
 #[cfg(test)]
 #[cfg(unix)]
+mod prompt_position_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
 mod startup_tests;
 
 #[cfg(test)]

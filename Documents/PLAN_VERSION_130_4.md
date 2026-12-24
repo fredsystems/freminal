@@ -14713,6 +14713,9 @@ after verification, no commit.
   a pty, feeding the output to freminal's emulator. After `printf foo` (no newline) and after a
   command ending in a newline, the prompt is where the shell drew it: bash on the row of `foo`,
   zsh and fish on the next row after their own omitted-newline mark.
+  *Done:* `prompt_position_tests.rs`: each shell's output replayed with and without its OSC 133
+  markers gives the same screen and cursor, the stream holds `A` and no `L`, and the layout is
+  as drawn; the pty harness moved from `move_key_tests.rs` to `test_shells.rs`; 237.C1 fixed.
 - **237.5 — CI and dev shells (R237.7).** *Scope:* `flake.nix` (`pkgs.bashInteractive`,
   `pkgs.zsh`, `pkgs.fish` in `default` and `ci`), `.github/workflows/ci.yml` (`test` job), and
   the skip messages in `freminal/src/shell_integration/*_tests.rs` where one does not name the
@@ -14721,6 +14724,17 @@ after verification, no commit.
   pane `env`, R237.6), `shell-integration/README.md`, `docs/vt/sequences/osc/osc-133-{a,n,l}.toml`
   and `docs/vt/concepts/osc-133-freminal.md`, `Documents/DESIGN_DECISIONS.md` (the B.39 line),
   `Documents/FUTURE_PLANS.md` (B.39 becomes a pointer), a `changelog.d/` fragment.
+
+#### 237 — Cleanup entries
+
+- **237.C1 — Interactive fish tests read the host's fish configuration.** *Surface:* 237.4
+  review; the move-key fish driver (Task 211, `move_key_tests.rs`) has it too. `fish -i` with a
+  user `config.fish` also reads fish's compile-time system `config.fish` and `conf.d` (for
+  example `/etc/fish`), against the fixture-only rule. *Impact:* a host's fish configuration can
+  change or break the tests. *Fix:* start fish with `--no-config` and do the setup with
+  `--init-command` (and `set -g fish_history fish`, since `--no-config` turns history off,
+  which the move-key test's autosuggestion needs). *Verify:* the fish pty tests pass with no
+  `SKIP:`. *Status:* fixed in 237.4.
 
 ---
 
