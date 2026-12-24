@@ -11353,8 +11353,9 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
 ## Task 248 — File-Transfer Symlink mtime Panic (v0.13.4; activated 2026-12-23)
 
 **Goal.** A kitty file transfer (OSC 5113) whose symlink carries an extreme `mod=` value no
-longer panics the PTY thread. The modification time is set when it can be represented and
-skipped otherwise, the same way the regular-file and directory paths already skip a time
+longer panics the PTY thread. The modification time is handed to the system, which clamps or
+refuses a value its file system cannot store, and is skipped when the platform's `timespec`
+cannot hold it (a 32-bit `time_t`), the same way the regular-file and directory paths already skip a time
 `SystemTime` cannot hold. Added and activated by the orchestrator on 2026-12-23, from a CI
 fuzz-smoke crash in `file_transfer_session` (PR #715). The bug shipped in v0.13.3.
 
@@ -11373,6 +11374,9 @@ the UNIX epoch and that a file system which cannot store that precision uses the
 approximation; `-1` means unspecified (already handled by the parser). It says nothing about
 out-of-range values, so skipping an unrepresentable time is not a protocol decision: no reply
 changes and the session still commits.
+
+**Bookkeeping.** The activation commit also added Task 237, which was missing, to the v0.13.4
+Tasks cell of `MASTER_PLAN.md`'s roadmap and to its References line.
 
 ### Subtasks (Task 248)
 
@@ -11393,11 +11397,25 @@ changes and the session still commits.
   the old code; `fuzz-replay` fails before and passes after; the full gate list. **Done**
   (2026-12-23): `timespec_from_nanos` in `fs_metadata.rs`; three tests; the extreme-time test
   panicked at nix `time.rs:303` with the old call restored; `fuzz-replay` failed before
-  (`TimeSpec out of bounds`) and passes after.
+  (`TimeSpec out of bounds`) and passes after. The `None` branch is reachable only on a 32-bit
+  `time_t`, so it has no test on the 64-bit CI targets. Review fixes (comment, test names, a
+  1 s tolerance on the link-time check, changelog wording) in the review-fix commit.
 - **248.2 — Fuzz-coverage decision.** Record whether `file_transfer_session` reaches the fix
   and whether it should assert more than "no panic" here. Verification: the decision is
   written below and in the PR description; a 300 s `file_transfer_session` run when CPU
   pressure allows.
+
+  **Decision (2026-12-23).** `file_transfer_session` reaches the fixed path: it builds send
+  sessions with symlink entries whose `mod=` is picked from a list that already contains
+  `i64::MAX` and `-1`, and drives them through `finish`. That is how the CI smoke found the bug
+  within 30 s, and the committed regression input replays it. No new oracle. The
+  meaningful invariant here (the session still ends with exactly one terminal status) is
+  already asserted by the target's status oracle. An oracle that the link's stored mtime
+  equals the request would depend on each file system's timestamp range and precision. The
+  spec allows the "closest possible approximation", so such an oracle would be flaky rather
+  than a check. The mtime pick list is left unchanged, because changing its length would
+  remap every committed seed, regression input and corpus entry. `i64::MIN` and the old nix
+  bounds are covered by the unit tests in `fs_metadata.rs`.
 
 ### Audit (248.1, sender-reachable time and duration constructors)
 

@@ -226,7 +226,11 @@ pub fn apply_symlink_mtime(path: &Path, nanos: i64) {
 /// The `timespec` for `nanos` nanoseconds after the epoch (before it, when
 /// negative), or `None` when it is not a time the file and directory paths
 /// accept (see [`system_time_from_nanos`]) or the platform's `timespec` fields
-/// cannot hold it. The split floors, so the nanosecond part is never negative.
+/// cannot hold it. On unix `SystemTime` holds every `i64` of nanoseconds, so
+/// in practice only the `timespec` conversion can fail, on a 32-bit `time_t`;
+/// on a 64-bit `time_t` every value converts, and a file system that cannot
+/// store it clamps it or refuses it. The split floors, so the nanosecond part
+/// is never negative and never one of the `UTIME_*` markers.
 /// nix's own nanosecond constructor panics on seconds near the `i64` limits,
 /// which a client controls, so it is not used.
 #[cfg(unix)]
@@ -486,6 +490,8 @@ mod tests {
 
     // ---- symlink modification time ----
 
+    // The pointer-width gate stands in for a 64-bit `time_t`, where every
+    // value converts; it conservatively also skips x32.
     #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
     fn the_timespec_split_floors_and_holds_the_whole_i64_range() {
@@ -516,7 +522,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn extreme_symlink_times_neither_panic_nor_touch_the_target() {
+    fn extreme_symlink_times_do_not_panic() {
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let target = dir.path().join("target");
         let link = dir.path().join("link");
@@ -530,6 +536,12 @@ mod tests {
         apply_symlink_mtime(&link, i64::MAX);
         apply_symlink_mtime(&link, i64::MIN);
 
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("metadata")
+                .file_type()
+                .is_symlink()
+        );
         let target_after = std::fs::metadata(&target)
             .expect("metadata")
             .modified()
@@ -557,7 +569,13 @@ mod tests {
             .expect("metadata")
             .modified()
             .expect("modified");
-        assert_eq!(Some(link_time), system_time_from_nanos(nanos));
+        // Within a second, so a file system with coarser timestamps than
+        // nanoseconds still passes; a time left unset would be decades away.
+        let expected = system_time_from_nanos(nanos).expect("representable");
+        let gap = link_time
+            .duration_since(expected)
+            .unwrap_or_else(|before| before.duration());
+        assert!(gap < std::time::Duration::from_secs(1), "{gap:?}");
         let target_after = std::fs::metadata(&target)
             .expect("metadata")
             .modified()
