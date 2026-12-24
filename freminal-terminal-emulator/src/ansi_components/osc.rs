@@ -1644,6 +1644,7 @@ mod tests {
                 TerminalOutput::OscResponse(AnsiOscType::Ftcs(FtcsMarker::PromptStart {
                     key: MarkerKey::foreign(None),
                     kind: PromptKind::Initial,
+                    click: None,
                 })),
             ]
         );
@@ -1660,6 +1661,7 @@ mod tests {
                 TerminalOutput::OscResponse(AnsiOscType::Ftcs(FtcsMarker::PromptStart {
                     key: MarkerKey::foreign(Some("12345".to_owned())),
                     kind: PromptKind::Initial,
+                    click: None,
                 })),
             ]
         );
@@ -1709,6 +1711,7 @@ mod tests {
                 FtcsMarker::PromptStart {
                     key: MarkerKey::foreign(None),
                     kind: PromptKind::Secondary,
+                    click: None,
                 }
             ))]
         );
@@ -1724,6 +1727,7 @@ mod tests {
                 TerminalOutput::OscResponse(AnsiOscType::Ftcs(FtcsMarker::NewCommand {
                     key: MarkerKey::foreign(Some("x".to_owned())),
                     kind: PromptKind::Initial,
+                    click: None,
                 })),
             ]
         );
@@ -2357,6 +2361,7 @@ mod tests {
             &FtcsMarker::PromptStart {
                 key: MarkerKey::foreign(None),
                 kind: PromptKind::Initial,
+                click: None,
             }
         );
     }

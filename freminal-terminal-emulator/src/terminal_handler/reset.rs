@@ -32,6 +32,7 @@ use freminal_common::buffer_states::{
         s8c1t::S8c1t, xt_rev_wrap2::XtRevWrap2,
     },
     progress::ProgressReport,
+    prompt_click::PromptClickTarget,
     sixel::MAX_PALETTE,
 };
 
@@ -110,6 +111,18 @@ const fn reset_column_mode(
     *pre_deccolm_width = None;
 }
 
+/// Both resets turn off `modifyOtherKeys`, return insert/replace mode to
+/// replace and disable national replacement character sets.
+const fn reset_input_modes(
+    modify_other_keys_level: &mut u8,
+    insert_mode: &mut Irm,
+    nrc_mode: &mut Decnrcm,
+) {
+    *modify_other_keys_level = 0;
+    *insert_mode = Irm::Replace;
+    *nrc_mode = Decnrcm::NrcDisabled;
+}
+
 /// Both resets turn off reverse wraparound (`?45`) and its extended form
 /// (`?1045`).
 fn reset_reverse_wrap(reverse_wrap: &mut ReverseWrapAround, xt_rev_wrap2: &mut XtRevWrap2) {
@@ -139,18 +152,22 @@ fn clear_stacks(
 }
 
 /// RIS forgets what the shell's OSC 133 markers told the handler: the prompt
-/// phase, the last exit code, the command that was running and whether
-/// freminal's own shell integration had been seen.
+/// phase, the last exit code, the command that was running, whether
+/// freminal's own shell integration had been seen and the prompt a click may
+/// land in (it went with the screen; DECSTR leaves the screen, so it keeps
+/// the target).
 fn reset_shell_state(
     ftcs_state: &mut FtcsState,
     last_exit_code: &mut Option<i32>,
     running_command: &mut Option<MarkerKey>,
     presence: &mut ShellIntegrationPresence,
+    prompt_click: &mut Option<PromptClickTarget>,
 ) {
     *ftcs_state = FtcsState::default();
     *last_exit_code = None;
     *running_command = None;
     *presence = ShellIntegrationPresence::default();
+    *prompt_click = None;
 }
 
 /// RIS turns off the application escape key (`?7727`) and in-band resize
@@ -312,6 +329,7 @@ impl TerminalHandler {
             shell_histfile: _,     // describes the process, not the screen: survives both
             ftcs_state,
             last_exit_code,
+            prompt_click: click,
             color_state,
             color_stack,
             allow_column_mode_switch,
@@ -367,9 +385,7 @@ impl TerminalHandler {
         reset_colors(color_state, color_stack, kind);
         clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
         reset_progress(progress, progress_updated_at);
-        *modify_other_keys_level = 0;
-        *insert_mode = Irm::Replace;
-        *nrc_mode = Decnrcm::NrcDisabled;
+        reset_input_modes(modify_other_keys_level, insert_mode, nrc_mode);
         reset_reverse_wrap(reverse_wrap, xt_rev_wrap2);
         reset_paste_events(paste_events, kitty_clipboard_reads);
         saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
@@ -381,7 +397,7 @@ impl TerminalHandler {
             ResetKind::Hard => {
                 reset_screen_state(buffer, saved_decsc, attribute_change_extent);
                 *last_graphic_char = None;
-                reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
+                reset_shell_state(ftcs_state, last_exit_code, running_command, presence, click);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
                 reset_session_records(multipart, transfer, osc99, clip_write, program_status);
                 reset_report_toggles(application_escape_key, in_band_resize_enabled);

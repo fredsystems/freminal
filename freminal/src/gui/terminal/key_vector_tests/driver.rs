@@ -53,6 +53,7 @@ use crate::gui::terminal::input::{
 use crate::gui::terminal::key_identity::KeyIdentityTable;
 use crate::gui::terminal::middle_click::MiddleClickPolicy;
 use crate::gui::terminal::primary_selection::PrimarySelectionPolicy;
+use crate::gui::terminal::prompt_click::PromptClickPolicy;
 use crate::gui::view_state::{PendingPastes, ViewState};
 
 /// The escape sequences that put a fresh terminal into `modes`.
@@ -155,6 +156,8 @@ fn frame(
         host_platform: HostPlatform::Other,
         primary_selection: PrimarySelectionPolicy::DISABLED,
         middle_click: MiddleClickPolicy::DISABLED,
+        prompt_click: PromptClickPolicy::Disabled,
+        now: std::time::Instant::now(),
         carry: InputCarryState {
             last_reported_mouse_pos: None,
             scroll_amount: 0.0,

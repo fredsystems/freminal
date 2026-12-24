@@ -159,6 +159,7 @@ let
           set_term_program
           sudo_preserve_terminfo
           reset_input_modes_on_command_end
+          click_to_move_cursor
           ;
       };
 
@@ -1056,6 +1057,19 @@ in
             Null uses the default (true).
           '';
         };
+        click_to_move_cursor = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            When true, clicking in a shell prompt's input line moves the
+            shell's cursor there, for prompts whose shell asks for it through
+            OSC 133 (the cl= option on the prompt marker, or kitty's
+            click_events= which fish 4.1 and later sends). Takes a plain left
+            click with no modifier keys while mouse reporting is off, and
+            applies immediately.
+            Null uses the default (true).
+          '';
+        };
       };
 
       command_blocks = {
@@ -1606,10 +1620,14 @@ in
 
           Available actions: new_tab, close_tab, next_tab, prev_tab,
           switch_to_tab_1 through switch_to_tab_9, move_tab_left,
-          move_tab_right, rename_tab, copy, paste, select_all, open_search,
+          move_tab_right, rename_tab, add_tab_to_new_group,
+          remove_tab_from_group, toggle_tab_group_collapsed, copy, paste, select_all, open_search,
           zoom_in, zoom_out, zoom_reset, toggle_menu_bar, open_settings,
           scroll_page_up, scroll_page_down, scroll_to_top, scroll_to_bottom,
           scroll_line_up, scroll_line_down.
+
+          toggle_tab_group_collapsed collapses the active tab's group; a
+          collapsed group is expanded by clicking its chip in the tab bar.
         '';
       };
     };

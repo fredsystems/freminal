@@ -705,6 +705,12 @@ pub enum KeyAction {
     MoveTabRight,
     /// Rename the active tab.
     RenameTab,
+    /// Put the active tab in a new group and open the group editor.
+    AddTabToNewGroup,
+    /// Take the active tab out of its group.
+    RemoveTabFromGroup,
+    /// Collapse the active tab's group (a collapsed group is expanded from its chip).
+    ToggleTabGroupCollapsed,
 
     // -- Clipboard / selection ----------------------------------------------
     /// Copy the current selection to the system clipboard.
@@ -945,6 +951,9 @@ impl KeyAction {
             Self::MoveTabLeft => "move_tab_left",
             Self::MoveTabRight => "move_tab_right",
             Self::RenameTab => "rename_tab",
+            Self::AddTabToNewGroup => "add_tab_to_new_group",
+            Self::RemoveTabFromGroup => "remove_tab_from_group",
+            Self::ToggleTabGroupCollapsed => "toggle_tab_group_collapsed",
             Self::Copy => "copy",
             Self::Paste => "paste",
             Self::PasteUnsafe => "paste_unsafe",
@@ -1020,6 +1029,9 @@ impl KeyAction {
             Self::MoveTabLeft => "Move Tab Left",
             Self::MoveTabRight => "Move Tab Right",
             Self::RenameTab => "Rename Tab",
+            Self::AddTabToNewGroup => "Add Tab to New Group",
+            Self::RemoveTabFromGroup => "Remove Tab from Group",
+            Self::ToggleTabGroupCollapsed => "Collapse Tab's Group",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
             Self::PasteUnsafe => "Paste (no confirmation)",
@@ -1092,6 +1104,9 @@ impl KeyAction {
         Self::MoveTabLeft,
         Self::MoveTabRight,
         Self::RenameTab,
+        Self::AddTabToNewGroup,
+        Self::RemoveTabFromGroup,
+        Self::ToggleTabGroupCollapsed,
         Self::Copy,
         Self::Paste,
         Self::PasteUnsafe,
@@ -1176,6 +1191,9 @@ impl FromStr for KeyAction {
             "move_tab_left" => Ok(Self::MoveTabLeft),
             "move_tab_right" => Ok(Self::MoveTabRight),
             "rename_tab" => Ok(Self::RenameTab),
+            "add_tab_to_new_group" => Ok(Self::AddTabToNewGroup),
+            "remove_tab_from_group" => Ok(Self::RemoveTabFromGroup),
+            "toggle_tab_group_collapsed" => Ok(Self::ToggleTabGroupCollapsed),
             "copy" => Ok(Self::Copy),
             "paste" => Ok(Self::Paste),
             "paste_unsafe" => Ok(Self::PasteUnsafe),
@@ -1953,7 +1971,7 @@ mod tests {
         // roundtrip test above covers ALL, and name() is exhaustive.
         assert_eq!(
             KeyAction::ALL.len(),
-            64,
+            67,
             "KeyAction::ALL should contain all variants"
         );
     }
@@ -2402,6 +2420,34 @@ mod tests {
     }
 
     #[test]
+    fn tab_group_actions_name_label_and_parse_round_trip() {
+        let cases = [
+            (
+                KeyAction::AddTabToNewGroup,
+                "add_tab_to_new_group",
+                "Add Tab to New Group",
+            ),
+            (
+                KeyAction::RemoveTabFromGroup,
+                "remove_tab_from_group",
+                "Remove Tab from Group",
+            ),
+            (
+                KeyAction::ToggleTabGroupCollapsed,
+                "toggle_tab_group_collapsed",
+                "Collapse Tab's Group",
+            ),
+        ];
+        for (action, name, label) in cases {
+            assert_eq!(action.name(), name);
+            assert_eq!(action.display_label(), label);
+            assert_eq!(name.parse::<KeyAction>().unwrap(), action);
+            assert!(KeyAction::ALL.contains(&action));
+            assert!(BindingMap::default().combo_for(action).is_none());
+        }
+    }
+
+    #[test]
     fn unbound_actions_not_in_default_map() {
         // These actions have no default binding.
         let map = BindingMap::default();
@@ -2410,6 +2456,9 @@ mod tests {
             KeyAction::MoveTabLeft,
             KeyAction::MoveTabRight,
             KeyAction::RenameTab,
+            KeyAction::AddTabToNewGroup,
+            KeyAction::RemoveTabFromGroup,
+            KeyAction::ToggleTabGroupCollapsed,
             KeyAction::SelectAll,
             KeyAction::SearchNext,
             KeyAction::SearchPrev,

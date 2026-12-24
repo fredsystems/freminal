@@ -448,6 +448,11 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
         SHELL_INTEGRATION,
         V0_13_2,
     ),
+    row(
+        "shell_integration.click_to_move_cursor",
+        SHELL_INTEGRATION,
+        V0_13_4,
+    ),
     row("command_blocks.enabled", COMMAND_BLOCKS, V0_9_0),
     row("command_blocks.show_duration", COMMAND_BLOCKS, V0_9_0),
     row(

@@ -27,8 +27,10 @@
 //! [`StyleProfile::defaults`] (in `freminal-common`) and record them in
 //! `Documents/DESIGN_DECISIONS.md`, "UI Chrome Styling and Bundled Assets".
 
+use freminal::gui::chrome_preview::{GalleryTabState, gallery_chip, gallery_tab};
 use freminal::gui::chrome_style::build_visuals;
 use freminal_common::gui_theme::{GuiTheme, StyleProfile};
+use freminal_common::tab_group::TabGroupColor;
 use freminal_common::themes::{self, ThemePalette};
 use freminal_windowing::{App, WindowConfig, WindowHandle, WindowId};
 
@@ -203,10 +205,13 @@ impl ChromeGallery {
                 ui.separator();
 
                 ui.label("Tabs");
+                let profile = self.draft.profile;
                 ui.horizontal(|ui| {
-                    let _ = ui.selectable_label(true, "Active tab");
-                    let _ = ui.selectable_label(false, "Inactive tab");
-                    let _ = ui.selectable_label(false, "Inactive tab");
+                    let _ = gallery_tab(ui, profile, GalleryTabState::Active, "Active tab");
+                    let _ = gallery_tab(ui, profile, GalleryTabState::Hovered, "Hovered tab");
+                    let _ = gallery_tab(ui, profile, GalleryTabState::Idle, "Inactive tab");
+                    let _ = gallery_tab(ui, profile, GalleryTabState::Belled, "Bell tab");
+                    let _ = gallery_chip(ui, profile, self.palette(), TabGroupColor::Blue, "Group");
                 });
 
                 ui.add_space(6.0);

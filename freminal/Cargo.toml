@@ -214,6 +214,9 @@ freminal-windowing = { path = "../freminal-windowing", features = ["test-utils"]
 # Builds the `log::Record`s the notification libraries emit, so the log-cap test
 # can forward them through `tracing-log` as the running program does.
 log.workspace = true
+# The shell-integration tests drive the real bash, zsh and fish through a
+# pseudo-terminal.
+portable-pty = { path = "../portable-pty" }
 proptest.workspace = true
 tempfile.workspace = true
 # Converts a `log::Record` into a tracing event (`format_trace`) in the log-cap test.

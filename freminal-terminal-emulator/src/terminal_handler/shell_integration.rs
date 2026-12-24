@@ -880,6 +880,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
     }
@@ -890,6 +891,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
             key: MarkerKey::freminal("test"),
@@ -903,6 +905,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
             key: MarkerKey::freminal("test"),
@@ -916,6 +919,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
             key: MarkerKey::freminal("test"),
@@ -935,6 +939,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::Code(42),
@@ -949,6 +954,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::NoCode,
@@ -965,6 +971,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("cycle1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
 
@@ -996,6 +1003,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("c1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::Code(0),
@@ -1006,6 +1014,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("c2"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::Code(127),
@@ -1016,6 +1025,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("c3"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::NoCode,
@@ -1030,6 +1040,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
             key: MarkerKey::freminal("test"),
@@ -1124,6 +1135,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         assert_eq!(handler.buffer().command_blocks().len(), 1);
         assert_eq!(
@@ -1141,6 +1153,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         assert_eq!(
             handler.buffer().command_blocks()[0].cwd.as_deref(),
@@ -1155,6 +1168,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("test"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         assert!(handler.buffer().command_blocks()[0].cwd.is_none());
     }
@@ -1167,6 +1181,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("c1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
             key: MarkerKey::freminal("c1"),
@@ -1213,6 +1228,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("c1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
             key: MarkerKey::freminal("c1"),
@@ -1242,6 +1258,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("c1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::NoCode,
@@ -1265,10 +1282,12 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("fid-a"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("fid-b"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         // Finish only the second block (fid-b)
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
@@ -1318,6 +1337,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("c1"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
             key: MarkerKey::freminal("c1"),
@@ -1353,6 +1373,7 @@ mod tests {
             handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
                 key: MarkerKey::freminal(fid.clone()),
                 kind: PromptKind::Initial,
+                click: None,
             }));
             handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
                 status: FinishStatus::Code(code),
@@ -1417,10 +1438,12 @@ mod tests {
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("first"),
             kind: PromptKind::Initial,
+            click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
             key: MarkerKey::freminal("second"),
             kind: PromptKind::Initial,
+            click: None,
         }));
 
         // Finish "second" only.

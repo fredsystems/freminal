@@ -388,6 +388,11 @@ pub(super) struct PerWindowState {
     /// is a fact about the one pointer, seen by no single pane.
     pub(super) pointer_hover: super::panes::pointer_hover::PointerHover,
 
+    /// Whether the pointer was over chrome when the last frame's damage was
+    /// decided, so the frame that takes it off the chrome presents the
+    /// cleared hover.
+    pub(super) pointer_chrome: super::chrome_damage::PointerChrome,
+
     /// Published frame state: cached rects, staged chrome signals, and the
     /// resize-overlay HUD — everything written once per completing
     /// `App::update` and read only from `is_chrome_interactive_at` /
@@ -489,6 +494,10 @@ pub(super) struct PerWindowState {
     /// commit.  Cleared when rename ends.
     pub(super) rename_buffer: String,
 
+    /// The tab group editor, while it is open. Closed when its group goes, when
+    /// its chip is not drawn, or when the tab bar is not drawn.
+    pub(super) group_editor: Option<super::group_editor::GroupEditor>,
+
     /// The tab currently being dragged along the tab bar, if any.
     ///
     /// Set when a mouse drag starts on a tab label, with the strip's run and
@@ -513,6 +522,11 @@ pub(super) struct PerWindowState {
     /// strip under the pointer. Frozen during a drag, like the run the drag
     /// began with.
     pub(super) tab_strip_start: usize,
+
+    /// The lists a grouped tab strip is built in, reused across frames so that
+    /// the strip allocates nothing once they have grown. Empty while the
+    /// window has no groups.
+    pub(super) tab_strip_buffers: super::tab_strip_entries::StripBuffers,
 
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must
     /// run against the active pane's `ViewState` + PTY `input_tx`.

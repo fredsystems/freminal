@@ -1732,6 +1732,8 @@ impl TerminalEmulator {
             window_extra_rows: extra_rows,
             height: term_height,
             cursor_pos,
+            cursor_wrap: self.internal.handler.buffer().wrap_state(),
+            prompt_click: self.internal.handler.prompt_click(),
             show_cursor,
             cursor_visual_style,
             active_screen,

@@ -1226,10 +1226,15 @@ impl Default for CloseGuardConfig {
 /// set_term_program = true
 /// sudo_preserve_terminfo = true
 /// reset_input_modes_on_command_end = true
+/// click_to_move_cursor = true
 /// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+// Four independent TOML toggles, each mapping directly to a documented
+// `[shell_integration]` key; collapsing them into an enum would distort the
+// schema.
+#[allow(clippy::struct_excessive_bools)]
 pub struct ShellIntegrationConfig {
     /// When `true`, freminal sets `TERM_PROGRAM=freminal` and
     /// `TERM_PROGRAM_VERSION` in the PTY environment, and injects the env
@@ -1265,6 +1270,16 @@ pub struct ShellIntegrationConfig {
     /// that set it clears it (or the terminal is reset).  Does not depend on
     /// `set_term_program`, and applies to running panes immediately.
     pub reset_input_modes_on_command_end: bool,
+    /// When `true`, clicking in a shell prompt's input line moves the shell's
+    /// cursor to the clicked spot.  This works for prompts whose shell asks for
+    /// it through OSC 133: the `cl=` option on the prompt marker (sent by
+    /// freminal's bash and zsh integration, and by other shells) or kitty's
+    /// `click_events=` (sent by fish 4.1 and later).  It takes a plain left
+    /// click with no modifier keys, while the running program has mouse
+    /// reporting off.
+    ///
+    /// Default: `true`.  Takes effect immediately, including in open panes.
+    pub click_to_move_cursor: bool,
 }
 
 impl Default for ShellIntegrationConfig {
@@ -1273,6 +1288,7 @@ impl Default for ShellIntegrationConfig {
             set_term_program: true,
             sudo_preserve_terminfo: true,
             reset_input_modes_on_command_end: true,
+            click_to_move_cursor: true,
         }
     }
 }
@@ -3399,6 +3415,7 @@ size = 14.0
         cfg.shell_integration.set_term_program = false;
         cfg.shell_integration.sudo_preserve_terminfo = false;
         cfg.shell_integration.reset_input_modes_on_command_end = false;
+        cfg.shell_integration.click_to_move_cursor = false;
         cfg.command_blocks.enabled = false;
         cfg.command_blocks.show_duration = false;
         cfg.command_blocks.duration_threshold_secs = 5.5;
@@ -3410,6 +3427,7 @@ size = 14.0
         assert!(!parsed.shell_integration.set_term_program);
         assert!(!parsed.shell_integration.sudo_preserve_terminfo);
         assert!(!parsed.shell_integration.reset_input_modes_on_command_end);
+        assert!(!parsed.shell_integration.click_to_move_cursor);
         assert!(!parsed.command_blocks.enabled);
         assert!(!parsed.command_blocks.show_duration);
         assert!((parsed.command_blocks.duration_threshold_secs - 5.5_f32).abs() < f32::EPSILON);
@@ -4788,6 +4806,8 @@ mode = "none"
         original.shell_integration.reset_input_modes_on_command_end = !Config::default()
             .shell_integration
             .reset_input_modes_on_command_end;
+        original.shell_integration.click_to_move_cursor =
+            !Config::default().shell_integration.click_to_move_cursor;
         original.command_blocks.enabled = !Config::default().command_blocks.enabled;
         original.notifications.enabled = !Config::default().notifications.enabled;
         original.notifications.osc99_filters = vec!["title:^build".to_owned()];
@@ -4922,6 +4942,11 @@ mode = "none"
             loaded.shell_integration.reset_input_modes_on_command_end,
             original.shell_integration.reset_input_modes_on_command_end,
             "shell_integration.reset_input_modes_on_command_end dropped"
+        );
+        assert_eq!(
+            loaded.shell_integration.click_to_move_cursor,
+            original.shell_integration.click_to_move_cursor,
+            "shell_integration.click_to_move_cursor dropped"
         );
         assert_eq!(
             loaded.command_blocks.enabled, original.command_blocks.enabled,
@@ -5227,6 +5252,50 @@ set_term_program = false
             cfg.shell_integration.reset_input_modes_on_command_end,
             "an omitted key keeps its default inside a present section"
         );
+    }
+
+    #[test]
+    fn click_to_move_cursor_defaults_on_and_merges_through_partial() {
+        assert!(
+            Config::default().shell_integration.click_to_move_cursor,
+            "click-to-move is on by default (an opt-out)"
+        );
+        let from_empty_section: ShellIntegrationConfig =
+            toml::from_str("").expect("empty section parses");
+        assert!(from_empty_section.click_to_move_cursor);
+
+        let mut cfg = Config::default();
+        let partial: ConfigPartial = toml::from_str(
+            r"
+[shell_integration]
+click_to_move_cursor = false
+",
+        )
+        .expect("valid TOML");
+        cfg.apply_partial(partial);
+        assert!(!cfg.shell_integration.click_to_move_cursor);
+        assert!(
+            cfg.shell_integration.set_term_program,
+            "an omitted key keeps its default inside a present section"
+        );
+
+        let toml = toml::to_string_pretty(&cfg).expect("serialise config");
+        assert!(
+            toml.contains("click_to_move_cursor = false"),
+            "the key is written under its documented name: {toml}"
+        );
+
+        // A layer that mentions only another key leaves this one at its default.
+        let mut cfg = Config::default();
+        let partial: ConfigPartial = toml::from_str(
+            r"
+[shell_integration]
+set_term_program = false
+",
+        )
+        .expect("valid TOML");
+        cfg.apply_partial(partial);
+        assert!(cfg.shell_integration.click_to_move_cursor);
     }
 
     #[test]
