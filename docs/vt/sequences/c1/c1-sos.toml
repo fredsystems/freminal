@@ -2,15 +2,18 @@ family = "c1"
 mnemonic = "SOS"
 name = "Start of String"
 syntax = "ESC X (0x98)"
-status = "missing"
-summary = "Is not recognised."
-internal_notes = """Not matched anywhere in the parser: the 8-bit form falls
-into `ansi.rs:596`'s `_ => {}` catch-all, and there is no 7-bit `b'X'` arm in
-`ansi_components/standard.rs`'s intermediate-less match, so it is `Invalid`
-in ANSI mode. COVERAGE's "ESC X / ESC V/W" row wrongly merged this with SPA
-and EPA under "Start/End Guarded Area"; SUPPORTED_CONTROL_CODES had it right
-as a separate "Start of String" row (183.5 status corrections: the code
-decides per R183.1)."""
+status = "stub"
+summary = "Consumed and ignored: the string is read up to ST and discarded."
+description = """The string that follows is never printed. It ends at `ESC \\`, at the
+8-bit ST (`0x9C`) while S8C1T is active, at a bare ESC (which starts a new
+escape sequence), or at CAN or SUB (which cancel it). BEL does not end it. The
+8-bit form (`0x98`) acts only when S8C1T is active, in ANSI mode, and at a UTF-8
+character boundary."""
+internal_notes = """7-bit entry is the `b'X'` arm of `ansiparser_inner_escape`
+in `ansi.rs`, 8-bit entry is the `0x98 | 0x9E` arm of the C1 match; both open
+`ParserInner::DiscardString` (`ansi_components/discard_string.rs`), which stores
+nothing and emits nothing, so it needs no size cap. xterm (`CASE_SOS`), kitty and
+Ghostty consume the string to ST and discard it likewise."""
 
 [[reference]]
 source = "ecma-48"
@@ -21,4 +24,4 @@ source = "xterm-ctlseqs"
 anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-X.1127"
 
 [gap]
-importance = "low"
+importance = "not-planned"

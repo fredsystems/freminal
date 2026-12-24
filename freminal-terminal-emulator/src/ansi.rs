@@ -10,6 +10,7 @@ use crate::{
         apc::ApcParser,
         csi::{AnsiCsiParser, CsiBuffers, CsiIntroducer},
         dcs::{DcsParser, ReplayModes},
+        discard_string::DiscardStringParser,
         osc::AnsiOscParser,
         standard::StandardParser,
         tracer::SequenceTraceable,
@@ -242,6 +243,9 @@ pub enum ParserInner {
     Standard(StandardParser),
     Dcs(DcsParser),
     Apc(ApcParser),
+    /// Start of String or Privacy Message: the body is consumed up to ST and
+    /// discarded.
+    DiscardString(DiscardStringParser),
     /// VT52: waiting for the command byte after ESC.
     Vt52Escape,
     /// VT52: `ESC Y` cursor address — waiting for row and column bytes.
@@ -677,8 +681,13 @@ impl FreminalAnsiParser {
                 0x8F => output.push(TerminalOutput::SingleShift(CharsetSlot::G3)),
                 // DECID (0x9A) ≡ ESC Z — answered like Primary Device Attributes
                 0x9A => output.push(TerminalOutput::RequestDeviceAttributes),
+                // SOS (0x98) ≡ ESC X and PM (0x9E) ≡ ESC ^ — the string is
+                // consumed up to ST and discarded
+                0x98 | 0x9E => {
+                    self.inner = ParserInner::DiscardString(DiscardStringParser::new());
+                    self.seq_trace.begin_string(1);
+                }
                 // ST (0x9C) — String Terminator (no-op when no string is open)
-                // PM (0x9E) — Privacy Message (ignored, no handler)
                 // Other bytes in 0x80–0x9F without defined C1 meaning — silently ignored
                 _ => {}
             }
@@ -727,6 +736,11 @@ impl FreminalAnsiParser {
             }
             b'_' => {
                 self.inner = ParserInner::Apc(ApcParser::new());
+                self.seq_trace.begin_string(2);
+            }
+            // SOS (`ESC X`) and PM (`ESC ^`): consumed to ST, never printed.
+            b'X' | b'^' => {
+                self.inner = ParserInner::DiscardString(DiscardStringParser::new());
                 self.seq_trace.begin_string(2);
             }
             b'\x1b' => {
@@ -840,7 +854,8 @@ impl FreminalAnsiParser {
     ///                  vt52_mode is Vt52).
     /// Escape         — waiting for the introducer byte after ESC:
     ///                    '[' → Csi    ']' → Osc    'P' → Dcs
-    ///                    '_' → Apc    anything else → StandardParser
+    ///                    '_' → Apc    'X' '^' → DiscardString
+    ///                    anything else → StandardParser
     ///                  ESC ESC restarts Escape; ESC '\' (ST) ends a string.
     /// Csi            — collecting CSI parameters and intermediates until a
     ///                  final byte in 0x40–0x7E is received; then dispatches
@@ -864,6 +879,10 @@ impl FreminalAnsiParser {
     ///                  `ESC ESC` pair is data).
     /// Apc            — Application Program Command; passes bytes to apc.rs
     ///                  until ST, a bare ESC, or CAN/SUB (as for Osc).
+    /// DiscardString  — Start of String / Privacy Message (`ESC X`, `ESC ^`,
+    ///                  and C1 0x98 / 0x9E under S8C1T); the body is dropped
+    ///                  as it arrives, up to ST, a bare ESC or CAN/SUB (as for
+    ///                  Apc). Nothing is stored or emitted.
     /// Vt52Escape     — waiting for the single command byte after ESC in VT52
     ///                  mode; 'Y' transitions to Vt52CursorAddress.
     /// Vt52CursorAddress — collects the row byte then column byte for the
@@ -1071,6 +1090,29 @@ impl FreminalAnsiParser {
                             }
                         }
                     }
+                    ParserInner::DiscardString(parser) => {
+                        let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+                            ParserOutcome::Finished
+                        } else {
+                            parser.discard_string_inner(b)
+                        };
+                        // The body is program content and was never stored; the
+                        // trace holds it too, so it leaves the trace as the
+                        // string ends.
+                        self.redact_ended_string(StringLabel::Discarded, &outcome);
+                        match outcome {
+                            ParserOutcome::Finished => {
+                                self.inner = ParserInner::Empty;
+                            }
+                            ParserOutcome::FinishedAtEsc => {
+                                self.restart_escape_with(b, &mut data_output, &mut output);
+                            }
+                            // The discard parser never reports a failure.
+                            ParserOutcome::Continue
+                            | ParserOutcome::Invalid(_)
+                            | ParserOutcome::InvalidParserFailure(_) => (),
+                        }
+                    }
                     ParserInner::Csi(parser) => {
                         // ECMA-48 §5.5: C0 control characters received during a
                         // control sequence are executed immediately; the control
@@ -1227,7 +1269,10 @@ impl FreminalAnsiParser {
 
                 if !matches!(
                     self.inner,
-                    ParserInner::Osc(_) | ParserInner::Dcs(_) | ParserInner::Apc(_)
+                    ParserInner::Osc(_)
+                        | ParserInner::Dcs(_)
+                        | ParserInner::Apc(_)
+                        | ParserInner::DiscardString(_)
                 ) {
                     self.string_utf8 = Utf8Tracker::NONE;
                 }
@@ -3040,12 +3085,118 @@ mod tests {
         );
         assert_eq!(p.inner, ParserInner::Empty);
 
-        // PM (0x9E) has no handler either and is ignored.
+        // 0x9E (PM) opens a discarded string: nothing is emitted, and the
+        // parser stays inside it until ST.
         let result2 = p.push(b"\x9E");
         assert!(
             result2.is_empty(),
-            "PM (0x9E) should be silently ignored: {result2:?}"
+            "PM (0x9E) should emit nothing: {result2:?}"
         );
+        assert!(matches!(p.inner, ParserInner::DiscardString(_)));
+    }
+
+    fn data_of(output: &[TerminalOutput]) -> Vec<u8> {
+        output
+            .iter()
+            .filter_map(|o| match o {
+                TerminalOutput::Data(d) => Some(d.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn seven_bit_sos_and_pm_are_consumed_to_st() {
+        for &intro in b"X^" {
+            let mut p = FreminalAnsiParser::new();
+            let result = p.push(&[0x1b, intro, b'b', b'o', b'd', b'y', 0x1b, b'\\', b'o', b'k']);
+            assert_eq!(result, vec![TerminalOutput::Data(b"ok".to_vec())]);
+            assert_eq!(p.inner, ParserInner::Empty);
+        }
+    }
+
+    #[test]
+    fn eight_bit_sos_and_pm_are_consumed_to_c1_st_under_s8c1t() {
+        for intro in [0x98_u8, 0x9E] {
+            let mut p = FreminalAnsiParser::new();
+            p.s8c1t_mode = S8c1t::EightBit;
+            let result = p.push(&[intro, b'b', b'o', b'd', b'y', 0x9C, b'o', b'k']);
+            assert_eq!(result, vec![TerminalOutput::Data(b"ok".to_vec())]);
+            assert_eq!(p.inner, ParserInner::Empty);
+        }
+    }
+
+    #[test]
+    fn eight_bit_sos_and_pm_without_s8c1t_are_not_introducers() {
+        // Without S8C1T the bytes are not C1 controls: the ground state keeps
+        // them as data, and no discard state opens.
+        for intro in [0x98_u8, 0x9E] {
+            let mut p = FreminalAnsiParser::new();
+            let result = p.push(&[intro, b'a']);
+            assert_eq!(p.inner, ParserInner::Empty);
+            assert_eq!(data_of(&result), vec![intro, b'a']);
+        }
+    }
+
+    #[test]
+    fn c1_st_is_body_under_s7c1t_and_ends_the_string_under_s8c1t() {
+        // `ESC X`, a body with 0x9C, then `ESC \`: under S7C1T the 0x9C is body.
+        let mut p = FreminalAnsiParser::new();
+        let result = p.push(b"\x1bXa\x9Cb\x1b\\ok");
+        assert_eq!(result, vec![TerminalOutput::Data(b"ok".to_vec())]);
+        // Under S8C1T the same 0x9C ends the string, so `b` is text.
+        let mut p = FreminalAnsiParser::new();
+        p.s8c1t_mode = S8c1t::EightBit;
+        let result = p.push(b"\x1bXa\x9Cb");
+        assert_eq!(result, vec![TerminalOutput::Data(b"b".to_vec())]);
+    }
+
+    #[test]
+    fn bare_esc_inside_a_discarded_string_restarts_an_escape() {
+        let mut p = FreminalAnsiParser::new();
+        let result = p.push(b"\x1b^abc\x1b[31mX");
+        assert!(
+            result.iter().any(|o| matches!(o, TerminalOutput::Sgr(_))),
+            "the SGR after the bare ESC must run: {result:?}"
+        );
+        assert_eq!(data_of(&result), b"X");
+        assert!(!result.contains(&TerminalOutput::Invalid));
+    }
+
+    #[test]
+    fn can_and_sub_cancel_a_discarded_string() {
+        for cancel in [0x18_u8, 0x1A] {
+            let mut p = FreminalAnsiParser::new();
+            let result = p.push(&[0x1b, b'^', b'a', b'b', cancel, b'x']);
+            assert_eq!(result, vec![TerminalOutput::Data(b"x".to_vec())]);
+        }
+    }
+
+    #[test]
+    fn bel_does_not_end_a_discarded_string() {
+        let mut p = FreminalAnsiParser::new();
+        let result = p.push(b"\x1bXa\x07b");
+        assert_eq!(result, Vec::new());
+        assert!(matches!(p.inner, ParserInner::DiscardString(_)));
+    }
+
+    #[test]
+    fn a_discarded_string_spanning_pushes_keeps_no_body_and_leaves_the_trace_redacted() {
+        let mut p = FreminalAnsiParser::new();
+        let body = vec![b'q'; 64 * 1024];
+        assert_eq!(p.push(b"\x1bX"), Vec::new());
+        for _ in 0..64 {
+            assert_eq!(p.push(&body), Vec::new());
+        }
+        assert!(matches!(p.inner, ParserInner::DiscardString(_)));
+        // A pending data buffer never grew with the body.
+        assert_eq!(p.pending_data, Vec::<u8>::new());
+        let result = p.push(b"\x1b\\done");
+        assert_eq!(result, vec![TerminalOutput::Data(b"done".to_vec())]);
+        let trace = p.current_trace_escaped();
+        assert!(!trace.contains("qqqq"), "body leaked into the trace");
+        assert!(trace.contains("SOS/PM"), "{trace}");
     }
 
     // ── Escape state: ESC ESC is logged as debug (line 308) ─────────────────
@@ -3516,6 +3667,7 @@ mod tests {
         assert!(std::mem::size_of::<StandardParser>() < MAX_BYTES);
         assert!(std::mem::size_of::<DcsParser>() < MAX_BYTES);
         assert!(std::mem::size_of::<ApcParser>() < MAX_BYTES);
+        assert!(std::mem::size_of::<DiscardStringParser>() < MAX_BYTES);
     }
 
     // ── CSI buffer reuse ────────────────────────────────────────────────────

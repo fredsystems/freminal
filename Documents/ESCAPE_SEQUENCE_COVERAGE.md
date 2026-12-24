@@ -28,7 +28,7 @@ Status:
 | Family            | Done | Partial | Stub | Missing | Total |
 | ----------------- | ---- | ------- | ---- | ------- | ----- |
 | C0 Control Codes  | 15   | 0       | 1    | 0       | 16    |
-| C1 Control Codes  | 12   | 0       | 0    | 4       | 16    |
+| C1 Control Codes  | 12   | 0       | 2    | 2       | 16    |
 | Escape Sequences  | 18   | 3       | 11   | 0       | 32    |
 | CSI Sequences     | 57   | 5       | 2    | 6       | 70    |
 | SGR               | 42   | 0       | 7    | 0       | 49    |
@@ -37,7 +37,7 @@ Status:
 | APC Sequences     | 1    | 0       | 1    | 0       | 2     |
 | DEC Private Modes | 40   | 0       | 5    | 0       | 45    |
 | ANSI Modes        | 2    | 0       | 2    | 0       | 4     |
-| Total             | 229  | 11      | 43   | 11      | 294   |
+| Total             | 229  | 11      | 45   | 9       | 294   |
 
 ## C0 Control Codes
 
@@ -73,9 +73,9 @@ Status:
 | `ESC D (0x84)` | IND — Index                       | done    | Moves the cursor down one line, scrolling at the bottom margin.                     | [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-D.1113](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-D.1113)                                                                                                      |
 | `ESC E (0x85)` | NEL — Next Line                   | done    | Combines Carriage Return and Line Feed.                                             | [ecma-48 §8.3.86](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-E.1114](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-E.1114)     |
 | `ESC ] (0x9D)` | OSC — Operating System Command    | done    | Introduces an operating-system command string.                                      | [ecma-48 §8.3.89](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5D.116D](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5D.116D) |
-| `ESC ^ (0x9E)` | PM — Privacy Message              | missing | Is not recognised.                                                                  | [ecma-48 §8.3.94](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5E.116E](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5E.116E) |
+| `ESC ^ (0x9E)` | PM — Privacy Message              | stub    | Consumed and ignored: the string is read up to ST and discarded.                    | [ecma-48 §8.3.94](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5E.116E](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5E.116E) |
 | `ESC M (0x8D)` | RI — Reverse Index                | done    | Moves the cursor up one line, scrolling at the top margin.                          | [ecma-48 §8.3.104](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-M.111C](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-M.111C)    |
-| `ESC X (0x98)` | SOS — Start of String             | missing | Is not recognised.                                                                  | [ecma-48 §8.3.128](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-X.1127](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-X.1127)    |
+| `ESC X (0x98)` | SOS — Start of String             | stub    | Consumed and ignored: the string is read up to ST and discarded.                    | [ecma-48 §8.3.128](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-X.1127](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-X.1127)    |
 | `ESC V (0x96)` | SPA — Start of Guarded Area       | missing | Is not recognised.                                                                  | [ecma-48 §8.3.129](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-V.1125](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-V.1125)    |
 | `ESC N (0x8E)` | SS2 — Single Shift 2              | done    | Maps the next printable character through G2, then clears.                          | [ecma-48 §8.3.141](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-N.111D](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-N.111D)    |
 | `ESC O (0x8F)` | SS3 — Single Shift 3              | done    | Maps the next printable character through G3, then clears.                          | [ecma-48 §8.3.142](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [xterm-ctlseqs #h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-O.111E](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-O.111E)    |
