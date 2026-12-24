@@ -155,7 +155,7 @@ Why each lane is ordered as it is:
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
-| 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
+| 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | In progress | 210                                |
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
@@ -14284,41 +14284,156 @@ production code changes.
 
 ---
 
-## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
+## Task 234 — Finish Recordings on Fatal Exits (v0.13.4; activated 2026-12-24)
 
 **Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
 ending as a normal quit: its open block is written and, where the handles can be released, its
-footer too.
+footer too. And a recording whose writer fails while freminal runs is reported on screen, and
+the recording toggle turns off.
 
-**Evidence (cleanup entry 210.C3).** Task 210 finishes recordings after `gui::run` returns and
-flushes them from the panic hook. Several fatal paths call `std::process::exit(1)` directly and
-skip both:
+**Evidence (cleanup entries 210.C3 and 210.C15).** Task 210 finishes recordings after
+`gui::run` returns, from the event loop's exit notification, and flushes them from the panic
+hook. Several fatal paths call `std::process::exit(1)` directly and skip all three, so the file
+has no footer and loses up to about two seconds of events. A writer that fails after the file
+was created (a header, block or footer write error, or a panic) is only an `error!` line: the
+toggle still shows recording on and nothing appears on screen.
 
-- the fatal-error window's Exit button (`freminal/src/gui/app_impl.rs`), shown when the shell
-  fails to start, which is exactly when a user records a session for a bug report;
-- another `app_impl.rs` exit, and the font-manager fatal paths in
-  `freminal/src/gui/terminal/widget.rs`.
+**Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). A user-visible fix,
+so it needs changelog entries.
 
-On those paths the file has no footer and loses up to about two seconds of events.
+### Audit (234.1): every `process::exit` in the `freminal` crate
 
-**Approach (decide at activation).** Either route each path through the normal event-loop exit,
-so `normal_run`'s finish runs, or call one shared helper before `exit` that calls
-`finish_recordings` (it clears the swap itself), or at least `flush_active_recordings`,
-with a short bound. List every `process::exit` in the GUI first.
+Found with a search for `process::exit` under `freminal/src` at `7f8e9432`:
 
-**Also: tell the user when a recording fails (210.C15).** When a recording writer fails after
-the file was created (a header, block or footer write error), freminal only logs it. The
-recording toggle still shows recording on, and nothing appears on screen.
+| Site                                                | When                                     | Recording? |
+| --------------------------------------------------- | ---------------------------------------- | ---------- |
+| `main.rs` `main`, config load failure               | Before logging and before `normal_run`   | Never      |
+| `main.rs` `main`, stdout filter directive parse     | Before `normal_run`                      | Never      |
+| `main.rs` `main`, file filter directive parse       | Before `normal_run`                      | Never      |
+| `app_impl.rs` `new_terminal_widget_or_exit`         | Font manager fails for a new window      | Possible   |
+| `app_impl.rs` `render_fatal_error`, Exit button     | The shell failed to start                | Possible   |
+| `widget.rs` `sync_pixels_per_point`                 | Font metrics fail after a scale change   | Possible   |
+| `widget.rs` `apply_config_changes`                  | Font rebuild fails on Settings Apply     | Possible   |
+| `widget.rs` `apply_config_changes_no_ctx`           | Same, from the Settings window           | Possible   |
+| `widget.rs` `apply_font_zoom`                       | Font size change fails                   | Possible   |
+| `widget.rs` `apply_font_preview_rebuild`            | Font preview rebuild fails               | Possible   |
 
-- Surface the failure through the recording toast category (`freminal-toast-options`) and turn
-  the toggle off.
-- Decide at activation how the GUI learns of the failure: a GUI-side poll of the writer's
-  outcome, or a message from the writer.
+The three `main.rs` exits run before `normal_run` creates the recording swap, so no recording
+can exist there; they are left alone. The seven GUI exits all run while a recording may be
+active (started with `--recording-path` or from the toggle) and are in scope. No other crate's
+production code calls `process::exit` on a path the GUI reaches.
 
-**Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
-user-visible fix, so it needs a changelog fragment.
+The writer's failure points (`recording.rs`): `run_writer` returns `Failed` when the header
+write fails; `BlockWriter` enters `SinkState::Failed` when a block write fails, and the writer
+then keeps draining and discarding events until every sender is gone; `finalize` can fail; and
+a panic unwinds through `WriterRegistration::drop`, which reports `Failed`. Only the header
+failure and the panic end the thread early, so "the writer exited" is not a usable failure
+signal: a block failure must be published when it happens.
 
-Decomposed at activation.
+### Rulings
+
+- **R234.1 — Fatal exits call one shared helper (approach (b) of the stub).** Routing each exit
+  through the event loop would mean turning five widget methods and their callers into
+  fallible paths, which is a refactor of font handling rather than a recording fix.
+  Instead `recording_exit` gets a diverging `exit_fatally(code: i32) -> !` that finishes
+  recordings and then calls `std::process::exit(code)`. Every GUI exit in the audit calls it.
+  - It finishes through `finish_recordings_once`, so it shares the normal quit's `Once`
+    (a later `on_exiting` or the `main.rs` backstop does nothing) and its 2 s bound.
+  - The widget has no swap. `normal_run` registers the application's swap once, in a
+    process-wide `OnceLock<RecordingSwap>` inside `recording_exit`
+    (`register_exit_swap`), before `gui::run`. That is the same `Arc` the GUI and every PTY
+    thread hold, so clearing it releases the handles and the footer gets written.
+  - With no registered swap (a test, or a future caller that never registered),
+    `exit_fatally` falls back to `flush_active_recordings` with the same bound, so the open
+    block is still written.
+  - A process-wide slot is acceptable here: the writer registry it pairs with is already
+    process-wide, and an exit is a process-wide event.
+- **R234.2 — The writer publishes its health on the handle; the GUI polls it every frame and
+  is woken when it changes (both halves of the stub's choice).**
+  - `recording.rs` gets a public `RecordingHealth { Writing, Failed }` and
+    `RecordingHandle::health()`. The state lives in an `Arc` shared by every clone of the
+    handle and by the writer; it is per recording, unlike the process-wide `FAILED_WRITERS`
+    count, so a new recording after a failed one starts as `Writing`.
+  - The writer marks it `Failed` at every failure point in the audit: the header write, the
+    first block write that puts the sink in `SinkState::Failed`, a failed finalize, and a panic
+    (the registration guard). Marking is idempotent.
+  - A poll alone would leave an idle window unaware until the next input, so the handle also
+    takes a wake callback, `RecordingHandle::wake_on_failure(Box<dyn Fn() + Send>)`, called
+    once when the state first becomes `Failed`. Registering after the failure calls it at
+    once, so no failure is missed whichever side comes first.
+  - The GUI passes `NotifyWake::waker()`: a GUI-started recording right after it starts, a
+    `--recording-path` recording when `FreminalGui` is built. Before the first frame the waker
+    reaches nothing, and the first frame's poll covers that case.
+- **R234.3 — What the user sees on a failure.**
+  - The GUI checks the current handle once per `update()`. On `Failed` it clears the swap
+    (only if it still holds that handle), joins the writer, clears `recording_path`, and
+    routes a toast through `FreminalToastCategory::Recording` with
+    `ToastKind::Error`, `ToastPlacement::WINDOW_CENTERED`, title "Recording failed" and
+    detail "Could not write `<path>`; the file is incomplete." (just "The file is incomplete."
+    when the path is unknown, as for a `--recording-path` recording, whose path the GUI does
+    not hold).
+  - Routed through the recording category as the stub says, so `routing_recording =
+    "disabled"` silences it like the started and stopped toasts. The toggle turns off either
+    way, because the menu reads the swap.
+  - The error text from the writer is not shown: it stays in the log, which already has it.
+
+### Fuzz-coverage decision
+
+No fuzzing. No untrusted input reaches the changed paths: the writer's health and the exit
+helper are driven by local I/O failures and the GUI's own fatal conditions, and the recording
+data the writer serializes is already freminal's own. The FREC reader and its `frec_blocks`
+target are untouched.
+
+### Subtasks (Task 234)
+
+- **234.1 — Audit and rulings.** The audit table and R234.1–R234.3 above. **Done**
+  (2026-12-24).
+- **234.2 — Writer health on the recording handle.** Scope:
+  `freminal-terminal-emulator/src/recording.rs`. Add `RecordingHealth`, the shared health
+  state, `RecordingHandle::health` and `RecordingHandle::wake_on_failure` per R234.2, and
+  mark the state at the four failure points. Add, behind `#[cfg(any(test, feature =
+  "test-utils"))]`, a `start_failing_recording(metadata, channel_capacity)` that runs a real
+  writer over a sink whose first write fails, so the GUI crate can test against a real failed
+  writer on every platform. Tests: a recording that writes normally stays `Writing` through a
+  finish; a header failure, a block failure (writer still running), a finalize failure and a
+  panic each give `Failed`; a wake registered before the failure runs exactly once; one
+  registered after the failure runs at once and exactly once; a new recording after a failed
+  one is `Writing`. Verification: the gate list.
+- **234.3 — Finish recordings before a fatal exit.** Scope: `freminal/src/recording_exit.rs`,
+  `freminal/src/main.rs`, `freminal/src/gui/app_impl.rs`,
+  `freminal/src/gui/terminal/widget.rs`. Add `register_exit_swap` and `exit_fatally` per
+  R234.1, with the finishing step in a separate function taking the registered swap as an
+  `Option` and the `Once` as parameters so it is testable without the process statics.
+  `normal_run` registers its swap before `gui::run`. Replace all seven GUI exits with
+  `exit_fatally(1)`, keeping each `error!` line before it. Tests: with a registered swap, a
+  real recording gets its footer (`parse_recording` succeeds) and the swap is cleared; a
+  second call does nothing; with no swap, a real recording whose handle is held elsewhere has
+  its open block written (the file grows past the header). Verification: the gate list, and
+  a search showing no `process::exit` left in `freminal/src/gui`.
+- **234.4 — Show a writer failure and turn the toggle off.** Scope:
+  `freminal/src/gui/recording.rs`, `freminal/src/gui/app_impl.rs` (one call in `update`),
+  `freminal/src/gui/mod.rs` (wake registration for a `--recording-path` handle in the
+  constructor). Per R234.3: `FreminalGui::poll_recording_health`, called once at the start of
+  each `update()`, and the wake registration in `start_recording`. Tests, using
+  `start_failing_recording`: a failed recording turns `is_recording()` off, clears the path
+  and pushes one error toast in the recording category; a second poll pushes nothing; with
+  `routing_recording = "disabled"` the toggle still turns off and no toast is pushed; a
+  healthy recording is left running; a swap that already holds a newer handle is not
+  cleared. Verification: the gate list.
+- **234.5 — Documentation and changelog.** Scope: `Documents/FREC_FORMAT.md` (the
+  "Fatal-error exit" bullet now describes the finish), `docs/recording.md` (fatal exits
+  finish the file; a failure shows a toast and stops the recording), the `routing_recording`
+  doc comment in `freminal-common/src/config.rs` and its description in
+  `nix/home-manager-module.nix` (started, stopped or failed), and `changelog.d/`: extend the
+  unreleased `recording-finished-on-quit.toml` to cover the fatal exits, and add
+  `recording-failure-notice.toml` (`kind = "fixed"`, `area = "recording"`). Verification:
+  `cargo xtask changelog check`, `cargo xtask lint-markdown`, `cargo xtask site-data`.
+- **234.6 — Branch reviews.** A spec review and an adversarial review of the whole branch;
+  every finding fixed or recorded as a 234.C entry.
+
+### Cleanup entries (Task 234)
+
+None yet.
 
 ---
 
