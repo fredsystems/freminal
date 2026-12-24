@@ -12559,7 +12559,14 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   `text-sizing-torn-block-scrollback.toml`. `site-data` still generates.
 - **246.4 — Gates and benchmarks.** The full gate list, and callgrind (`Ir`) against
   `41c7f321` on `flood_pipeline/*` and the scroll and multicell benches; above +2% needs an
-  explanation, above 5% is a stop, and any growth of `Cell` or `Row` is a stop.
+  explanation, above 5% is a stop, and any growth of `Cell` or `Row` is a stop. **Done**
+  (2026-12-23): every `bench_region_scroll/*` and `bench_region_scroll_declrmm/*` id is
+  identical to the instruction (+0.000%; the changed code runs only when a tall block is torn).
+  `flood_pipeline/seq_batch1` is bimodal from run to run on both binaries (about 2.96 M and
+  3.38 M `Ir`); same-mode pairs differ by +0.03% and -0.02%, and `seq_batch64` by -1.8% in the
+  first pair, within that spread. No type changed, so `Cell` and `Row` are unchanged. Gates:
+  `cargo xtask test`, clippy, fmt, machete, `typos`, `lint-markdown`, `changelog check`,
+  `vt check`, `check-windows`, `fuzz-replay`, `site-data`, all clean.
 - **246.5 — Final review.** An adversarial review of the whole branch; every finding fixed or
   recorded as a 246.Cn entry.
 
