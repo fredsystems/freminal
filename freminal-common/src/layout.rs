@@ -2455,59 +2455,146 @@ group = "a"
         assert!(resolved.windows[0].tabs[0].group.is_none());
     }
 
-    #[test]
-    fn a_layout_without_groups_serializes_exactly_as_before_groups_existed() {
-        let layout = Layout {
-            layout: LayoutMeta {
-                name: Some("Plain".to_owned()),
-                ..LayoutMeta::default()
-            },
-            windows: vec![LayoutWindow {
-                size: Some([800, 600]),
-                position: None,
-                monitor: None,
-                tab_groups: Vec::new(),
-                tabs: vec![LayoutTab {
-                    title: None,
-                    custom_name: Some("one".to_owned()),
-                    active: true,
-                    group: None,
-                    panes: vec![LayoutPane {
-                        id: "p".to_owned(),
-                        parent: None,
-                        position: None,
-                        split: None,
-                        ratio: 0.5,
-                        directory: None,
-                        command: None,
-                        shell: None,
-                        env: BTreeMap::new(),
-                        title: None,
-                        active: true,
-                    }],
-                }],
-            }],
-            tab_groups: Vec::new(),
-            tabs: Vec::new(),
-        };
-        let expected = r#"[layout]
-name = "Plain"
+    /// A layout without groups: two windows, tabs with names and panes with
+    /// directories, commands, a shell and environment.
+    const PLAIN_WINDOWS_LAYOUT: &str = r#"[layout]
+name = "Work"
+description = "Two windows"
+
+[layout.variables]
+project = "/home/user/project"
 
 [[windows]]
-size = [
-    800,
-    600,
-]
+size = [1600, 900]
+position = [10, 20]
+monitor = 1
 
 [[windows.tabs]]
-custom_name = "one"
+title = "editor"
+custom_name = "Edit"
+active = true
+
+[[windows.tabs.panes]]
+id = "root"
+split = "vertical"
+ratio = 0.6
+
+[[windows.tabs.panes]]
+id = "left"
+parent = "root"
+position = "first"
+directory = "/home/user/project"
+command = "nvim"
+title = "nvim"
+active = true
+
+[[windows.tabs.panes]]
+id = "right"
+parent = "root"
+position = "second"
+directory = "/home/user/project/src"
+shell = "/bin/zsh"
+
+[windows.tabs.panes.env]
+FOO = "bar"
+
+[[windows.tabs]]
+title = "logs"
+
+[[windows.tabs.panes]]
+id = "only"
+directory = "/var/log"
+command = "tail -f syslog"
+
+[[windows]]
+
+[[windows.tabs]]
+custom_name = "Second"
 active = true
 
 [[windows.tabs.panes]]
 id = "p"
-active = true
+directory = "/tmp"
 "#;
-        assert_eq!(layout.to_toml_string().expect("serialize"), expected);
+
+    /// [`PLAIN_WINDOWS_LAYOUT`] as the serializer wrote it before tab groups
+    /// existed.
+    const PLAIN_WINDOWS_LAYOUT_AS_WRITTEN_BEFORE_GROUPS: &str = r#"[layout]
+name = "Work"
+description = "Two windows"
+
+[layout.variables]
+project = "/home/user/project"
+
+[[windows]]
+size = [
+    1600,
+    900,
+]
+position = [
+    10,
+    20,
+]
+monitor = 1
+
+[[windows.tabs]]
+title = "editor"
+custom_name = "Edit"
+active = true
+
+[[windows.tabs.panes]]
+id = "root"
+split = "vertical"
+ratio = 0.6
+
+[[windows.tabs.panes]]
+id = "left"
+parent = "root"
+position = "first"
+directory = "/home/user/project"
+command = "nvim"
+title = "nvim"
+active = true
+
+[[windows.tabs.panes]]
+id = "right"
+parent = "root"
+position = "second"
+directory = "/home/user/project/src"
+shell = "/bin/zsh"
+
+[windows.tabs.panes.env]
+FOO = "bar"
+
+[[windows.tabs]]
+title = "logs"
+
+[[windows.tabs.panes]]
+id = "only"
+directory = "/var/log"
+command = "tail -f syslog"
+
+[[windows]]
+
+[[windows.tabs]]
+custom_name = "Second"
+active = true
+
+[[windows.tabs.panes]]
+id = "p"
+directory = "/tmp"
+"#;
+
+    /// Fails if a layout without groups is ever written differently from
+    /// older versions.
+    #[test]
+    fn a_layout_without_groups_serializes_exactly_as_before_groups_existed() {
+        let layout = parse(PLAIN_WINDOWS_LAYOUT);
+        layout.validate().expect("valid");
+        assert_eq!(
+            layout.to_toml_string().expect("serialize"),
+            PLAIN_WINDOWS_LAYOUT_AS_WRITTEN_BEFORE_GROUPS
+        );
     }
 
     #[test]

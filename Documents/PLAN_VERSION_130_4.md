@@ -4010,8 +4010,15 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
       top-level `[[tab_groups]]` for the single-window shorthand, plus `LayoutTab::group`.
       - `color` is always written.
       - `name`, `collapsed` (when true), `group` and the group arrays are left out when empty.
-        So a session without groups writes the same keys as before. That holds by construction
-        (every new field is skipped when empty), and a test pins it against a literal.
+        So a session without groups is written byte for byte as before.
+      - **Checked against the old build:** two group-free fixtures went through
+        `to_toml_string` on `0a2edba3` and on the branch.
+        - The first has two windows, tabs with names, and panes with directories, commands, a
+          shell and environment. The second is the single-window shorthand.
+        - The outputs are byte-identical.
+        - The old build's output, parsed and written again by the branch, is unchanged.
+        - The pinned test now uses the first fixture, with its expected text taken from the old
+          build's output.
       - Saved ids are `g1`, `g2`, … in tab order.
     - **Validation** (`LayoutError::Validation`, as the other structural errors):
       - a duplicate id in a window;
