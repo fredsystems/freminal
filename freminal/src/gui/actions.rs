@@ -1019,6 +1019,27 @@ impl super::FreminalGui {
                 win.renaming_tab = Some(tab_id);
                 win.rename_buffer = current;
             }
+            KeyAction::AddTabToNewGroup => {
+                let index = win.tabs.active_index();
+                win.add_tab_to_new_group(index);
+            }
+            KeyAction::RemoveTabFromGroup => {
+                // An ungrouped tab has nothing to leave: stay quiet rather
+                // than log on every keypress.
+                if win.tabs.active_tab().group.is_none() {
+                    return;
+                }
+                let index = win.tabs.active_index();
+                win.remove_tab_from_its_group(index);
+            }
+            KeyAction::ToggleTabGroupCollapsed => {
+                let Some(id) = win.tabs.active_tab().group else {
+                    return;
+                };
+                // The same path as the chip click: collapsing moves the
+                // active tab out of the group and settles the switch.
+                self.dispatch_tab_bar_action(super::TabBarAction::ToggleGroupCollapsed(id), win);
+            }
             KeyAction::SplitVertical => {
                 self.spawn_split_pane(win, super::panes::SplitDirection::Horizontal);
             }
@@ -2553,6 +2574,101 @@ mod follow_up_tests {
 
         assert_eq!(memberships(&win), vec![None, Some(0), None]);
         assert_eq!(win.follow_up.take(), FollowUpFrame::Needed);
+    }
+
+    #[test]
+    fn bound_add_tab_to_new_group_groups_the_active_tab_and_opens_the_editor() {
+        let (mut gui, mut win) = app_with_window(3);
+        win.tabs.switch_to(1).expect("tab exists");
+        assert!(win.group_editor.is_none(), "setup: no editor open");
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::AddTabToNewGroup),
+            FollowUpFrame::Needed
+        );
+
+        assert_eq!(memberships(&win), vec![None, Some(0), None]);
+        assert!(win.group_editor.is_some(), "the editor opens to name it");
+    }
+
+    #[test]
+    fn bound_remove_tab_from_group_ungroups_only_a_grouped_active_tab() {
+        let (mut gui, mut win) = app_with_window(3);
+        group_of(&mut win, &[0, 1]);
+        win.tabs.switch_to(0).expect("tab exists");
+
+        // The active tab (0) is grouped: it leaves.
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::RemoveTabFromGroup),
+            FollowUpFrame::Needed
+        );
+        assert_eq!(memberships(&win), vec![None, Some(0), None]);
+
+        // Now ungrouped: nothing changes and no frame is owed.
+        let before = memberships(&win);
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::RemoveTabFromGroup),
+            FollowUpFrame::NotNeeded
+        );
+        assert_eq!(memberships(&win), before);
+    }
+
+    #[test]
+    fn bound_toggle_tab_group_collapsed_collapses_moves_out_and_expands() {
+        use crate::gui::tab_groups::GroupCollapse;
+
+        let (mut gui, mut win) = app_with_window(4);
+        let id = group_of(&mut win, &[1, 2]);
+        win.tabs.switch_to(1).expect("tab exists");
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ToggleTabGroupCollapsed),
+            FollowUpFrame::Needed
+        );
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.collapse),
+            Some(GroupCollapse::Collapsed)
+        );
+        assert_eq!(win.tabs.active_index(), 3, "the active tab moved out");
+
+        // The active tab is no longer in the group, so the key does nothing.
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ToggleTabGroupCollapsed),
+            FollowUpFrame::NotNeeded
+        );
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.collapse),
+            Some(GroupCollapse::Collapsed)
+        );
+
+        // Expanded again and the active tab back inside, the key collapses
+        // once more.
+        win.tabs.toggle_group_collapse(id).expect("expand");
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.collapse),
+            Some(GroupCollapse::Expanded)
+        );
+        win.tabs.switch_to(1).expect("tab exists");
+        gui.apply_deferred_action(KeyAction::ToggleTabGroupCollapsed, &mut win, window_id());
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.collapse),
+            Some(GroupCollapse::Collapsed)
+        );
+    }
+
+    #[test]
+    fn bound_toggle_tab_group_collapsed_on_an_ungrouped_tab_does_nothing() {
+        let (mut gui, mut win) = app_with_window(3);
+        let before = (tab_ids(&win), memberships(&win), win.tabs.groups().to_vec());
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ToggleTabGroupCollapsed),
+            FollowUpFrame::NotNeeded
+        );
+        assert_eq!(
+            (tab_ids(&win), memberships(&win), win.tabs.groups().to_vec()),
+            before
+        );
     }
 
     #[test]

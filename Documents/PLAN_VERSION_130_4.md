@@ -3511,7 +3511,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Done        |
 | 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Done        |
 | 180.8  | Tab context-menu entries and the group editor popup                             | Done        |
-| 180.9  | Three unbound `KeyAction`s                                                      | Not started |
+| 180.9  | Three unbound `KeyAction`s                                                      | Done        |
 | 180.10 | Drag: a tab joins and leaves groups across chips                                | Not started |
 | 180.11 | Drag: a chip carries its whole group                                            | Not started |
 | 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Not started |
@@ -3827,6 +3827,17 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
   - `AddTabToNewGroup`, `RemoveTabFromGroup` and `ToggleTabGroupCollapsed` go through the whole
     `BindingMap` ritual (name, label and parse tables), with no default binding.
   - Tests: the parse and name round trip, and dispatch.
+  - **Done (2026-12-24).** The three actions have no default binding, a Tab menu entry each, and
+    entries in `config_example.toml` and the home-manager description. That description is
+    outside the listed scope; it lists every action, so it needed the three.
+    - The keys act on the active tab and reuse the tab-bar action helpers.
+    - On an ungrouped tab they do nothing, with no warning and no frame.
+  - **Review sent back:** the active tab is never inside a collapsed group, so the toggle key can
+    only collapse. Its label and menu entry therefore read "Collapse Tab's Group", while the
+    action keeps its ruled name.
+  - **Fixed by the task lead:** the example chords for two of the keys clashed with the
+    defaults Ctrl+Shift+U (unfold all) and Ctrl+Shift+K (focus pane up). They now suggest
+    free ones.
 - **180.10 — Tab drag across chips.**
   - Scope: `freminal/src/gui/tab_drag.rs`, `freminal/src/gui/menu.rs`.
   - Slots become item geometry, with variable chip widths frozen at pickup. A dragged tab moves

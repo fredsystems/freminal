@@ -805,6 +805,11 @@ limit = 10000
 #     move_tab_left   = (unbound)
 #     move_tab_right  = (unbound)
 #     rename_tab      = (unbound)
+#     add_tab_to_new_group        = (unbound)  # e.g. "Ctrl+Shift+G"
+#     remove_tab_from_group       = (unbound)  # e.g. "Ctrl+Alt+U"
+#     toggle_tab_group_collapsed  = (unbound)  # e.g. "Ctrl+Alt+G"
+#                     collapses the active tab's group; a collapsed group is
+#                     expanded by clicking its chip in the tab bar
 #
 #   Clipboard:
 #     copy            = "Ctrl+Shift+C"

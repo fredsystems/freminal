@@ -800,6 +800,48 @@ impl super::FreminalGui {
             return TabBarAction::SwitchTo(prev);
         }
 
+        ui.separator();
+
+        let active_group = win.tabs.active_tab().group;
+        if ui
+            .add(self.menu_button_for("Add Tab to New Group", KeyAction::AddTabToNewGroup))
+            .clicked()
+        {
+            ui.close();
+            return TabBarAction::AddToNewGroup(active);
+        }
+
+        if ui
+            .add_enabled(
+                active_group.is_some(),
+                self.menu_button_for("Remove Tab from Group", KeyAction::RemoveTabFromGroup),
+            )
+            .clicked()
+        {
+            ui.close();
+            return TabBarAction::RemoveFromGroup(active);
+        }
+
+        if let Some(group) = active_group {
+            if ui
+                .add(
+                    self.menu_button_for(
+                        "Collapse Tab's Group",
+                        KeyAction::ToggleTabGroupCollapsed,
+                    ),
+                )
+                .clicked()
+            {
+                ui.close();
+                return TabBarAction::ToggleGroupCollapsed(group);
+            }
+        } else {
+            ui.add_enabled(
+                false,
+                self.menu_button_for("Collapse Tab's Group", KeyAction::ToggleTabGroupCollapsed),
+            );
+        }
+
         TabBarAction::None
     }
 
