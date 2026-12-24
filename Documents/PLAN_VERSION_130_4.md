@@ -6072,7 +6072,7 @@ gates run against the previous subtask's commit.
   right. Impact: wrong selection or extra-cursor colour on Hebrew or Arabic text; mirrored marks
   on a right-to-left ligature inside a text-sizing block. Out of this task's scope (the first two
   predate it, and the third needs a right-to-left ligature in a block). Scheduled:
-  `FUTURE_PLANS.md` B.71, which has the approach and the verification.
+  `FUTURE_PLANS.md` B.73, which has the approach and the verification.
 
 ---
 

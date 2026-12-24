@@ -1005,7 +1005,7 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 
 ---
 
-### B.71 — Right-to-Left Runs: Glyph Cells in the Ordinary Paths
+### B.73 — Right-to-Left Runs: Glyph Cells in the Ordinary Paths
 
 **Severity: Low** | **Reference: Task 200 (cleanup entry 200.C12, PR #718 review)**
 
