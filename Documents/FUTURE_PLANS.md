@@ -967,20 +967,8 @@ conformance pass. **Scope:** Small.
 
 ### B.69 — Seeded Random Source for the Clipboard Fuzz Harness
 
-**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C8)**
-
-The `kitty_clipboard_session` harness gets its paste passwords from the OS random source
-(`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`), so an input with a
-paste event does not replay byte-identically: the issued-password needles and the replies
-differ per run. A nightly finding that involves a paste event may then not reproduce, and a
-replay that does not crash cannot show that the bug is fixed.
-
-**Approach:** give the harness a seeded random source, so a finding replays identically. Doing
-it behind the `test-utils` feature is a production API change (the emulator's paste-password
-source becomes injectable), so it needs the maintainer's ruling at activation. **Trigger:** the
-next nightly finding that involves a paste event, or the next change to the harness.
-**Scope:** Small (the paste-password source, the harness, and a test that the same input
-replays to the same written bytes).
+**Promoted to Task 247 (2026-12-23).** See `PLAN_VERSION_130_4.md`, Task 247, for the
+maintainer's ruling (R247.1) and the work.
 
 ---
 

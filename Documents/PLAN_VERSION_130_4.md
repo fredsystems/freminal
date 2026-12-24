@@ -157,6 +157,7 @@ Why each lane is ordered as it is:
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
 | 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
+| 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
 
 ---
 
@@ -10621,7 +10622,7 @@ logs and the replay of new findings.
 
 - Whether the replay step runs in the nightly job, or as a job triggered by its findings.
 
-**Moved (241.C8, 2026-12-23).** The seeded random source for the clipboard fuzz harness is `FUTURE_PLANS.md` B.69.
+**Moved (241.C8, 2026-12-23).** The seeded random source for the clipboard fuzz harness is `FUTURE_PLANS.md` B.69, promoted to Task 247 the same day.
 
 **Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
@@ -12700,7 +12701,7 @@ paths.
   R3).** The issued paste password comes from the OS random source. Status: scheduled to
   `FUTURE_PLANS.md` B.69 (first routed to Task 217, which completed without it; moved after the
   PR #707 review); a seeded source behind `test-utils` is a production API change that needs the
-  maintainer's ruling at activation.
+  maintainer's ruling at activation. Promoted to Task 247 on 2026-12-23 (ruling R247.1).
 - **241.C9 — Review nits.** R5 (nothing enforces that every needle can hold a verbatim byte):
   fixed in 241.5 by a test per target. R6 (`pub fn` in a private module): kept, because
   `clippy::redundant_pub_crate` rejects `pub(crate)` there. R7 (no test for the untracked
@@ -13245,6 +13246,140 @@ Apple SDK).
 fragment.
 
 Decomposed at activation.
+
+---
+
+## Task 247 — Seeded Random Source for the Clipboard Fuzz Harness (v0.13.4; activated 2026-12-23)
+
+**Goal.** An input to the `kitty_clipboard_session` fuzz target that contains a paste event
+replays byte-identically, so a nightly finding that involves a paste event reproduces, and a
+replay that passes shows the bug is fixed. Promoted from `FUTURE_PLANS.md` B.69 (cleanup entry
+241.C8) by the maintainer on 2026-12-23. No user-visible change, so no changelog fragment (the
+PR takes the `no-changelog` label).
+
+**Ruling R247.1 (maintainer, 2026-12-23).**
+
+- The emulator's paste-password source
+  (`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`) becomes injectable
+  behind the `test-utils` feature only.
+- Release builds keep the OS random source with no behaviour change, and the injectable seam
+  is not reachable without `test-utils`.
+- `kitty_clipboard_session` uses a seeded source derived deterministically from the fuzz
+  input.
+
+### 247 — Findings (2026-12-23, against `f9357e1d`)
+
+- **What the spec asks of the password.** The kitty clipboard specification ("Allowing
+  terminal applications to respond to paste events") says the terminal *should* send a one
+  time password with the listing, as the `pw` key, base64 encoded. It says nothing about how
+  the password is generated. freminal's own rules (the module documentation of
+  `kitty_paste_event.rs`) add that it is 16 bytes from the OS random source, single use,
+  scoped to its location, short lived and compared in constant time, and that no event is sent
+  when the random source fails. The release path keeps all of that; the seeded source exists
+  only with `test-utils` and is only used by the fuzz harness and tests.
+- **Where the source is used.** Two call sites take the OS source: `handle_kitty_paste_event`
+  (a `GuiReply::KittyPasteEvent`) and `release_held_kitty_paste_event` (a paste event held
+  while a read reply streamed). Both already go through a `fill` parameter that the unit tests
+  pin; only the two public-facing entry points name `system_random`.
+- **Where the source can live.** `PasteTokens` (one per pane, inside
+  `KittyClipboardReads`) is created once with the handler and never replaced: RIS, DECSTR and
+  `?5522 l` call `PasteTokens::clear`, which empties the live passwords and the held event. A
+  source stored there survives a reset, so a seeded harness stays seeded after an `Op::Ris`.
+- **How the harness reaches it.** The harness drives `TerminalEmulator` and already reaches
+  `emulator.internal.handler`; a paste event enters through `write_gui_reply`. The fuzz crate
+  enables the emulator's `test-utils`, so a `test-utils` method on `TerminalHandler` is
+  reachable from it and from nowhere in a release build.
+- **Seeds and regressions.** No committed input depends on a particular password: the harness
+  reads the issued password back from the written packets (`Ledger::latest_password`). The
+  existing seeds and regressions keep passing whatever the seed.
+
+### 247 — Subtasks
+
+#### 247.1 — An injectable paste-password source behind `test-utils`
+
+**Done (2026-12-23).** The seeded state is an `AtomicU64`, so `PasteTokens` stays `Send + Sync`
+in every feature set (lead review; a `Cell` made it `!Sync` only under `test-utils`). Seed 0
+pins `r80dezmoIOL0Zbmhap54bg==`. A lib-only build and clippy without dev-dependency features
+are clean, and `cargo tree -e normal,features -p freminal` shows no `test-utils` on the
+emulator.
+
+- **Scope.** `freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs` only.
+- **Change.**
+  - A domain enum `PasteRandomSource` with a `System` variant (the OS source, the default)
+    and, only under `#[cfg(feature = "test-utils")]`, a `Seeded` variant holding a small
+    deterministic generator (SplitMix64, no new dependency). Drawing from `Seeded` never fails
+    and advances its state, so successive passwords differ.
+  - `PasteTokens` holds the source; `PasteTokens::clear` leaves it alone.
+  - `handle_kitty_paste_event` and `release_held_kitty_paste_event` draw from the stored
+    source instead of naming `system_random`.
+  - `TerminalHandler::seed_paste_passwords(&mut self, seed: u64)`, public and only under
+    `test-utils`, switches the pane to the seeded source.
+  - `Debug` for `PasteTokens` still shows only the count.
+- **Tests.** A new handler and `PasteTokens::default()` use `System`; the same seed gives the
+  same password twice on two handlers, and a pinned password for a pinned seed; successive
+  seeded passwords differ; the seed survives RIS; the existing pinned-source tests still pass.
+- **Verification.** `cargo xtask test`; clippy `-D warnings`; and, with dev-dependency
+  features off, `cargo check -p freminal-terminal-emulator --lib`,
+  `cargo clippy -p freminal-terminal-emulator --lib -- -D warnings` and
+  `cargo tree -e normal,features -p freminal` showing no `test-utils` on the emulator.
+
+#### 247.2 — The harness seeds its passwords from the fuzz input
+
+**Done (2026-12-23).** `Session::run_input` (decode, seed from `paste_seed`, run) is the one
+path the fuzz target and the library tests that replay committed seeds and regressions share
+(lead review: those tests used the fixed default seed, so a paste-event regression would have
+replayed under a different password than in the target). A committed paste seed replays to
+identical written bytes twice; seed 7 with the test ops pins `2iEeamY703MRqr7Lhr7aPw==`.
+Fuzzing: `kitty_clipboard_session` itself is the reaching target; 120 s smoke, 17,045 runs,
+cov 7270, ft 35223, about 154 exec/s, no findings; after the `run_input` change a 60 s run
+reached cov 7498, ft 36282, 235 exec/s, no findings.
+
+- **Scope.** `fuzz/src/kitty_clipboard_session/` (`mod.rs`, `ops.rs`, `session.rs`),
+  `fuzz/fuzz_targets/kitty_clipboard_session.rs`, `fuzz/README.md`.
+- **Change.**
+  - `paste_seed(data: &[u8]) -> u64`: FNV-1a over the whole fuzz input.
+  - `Session::with_paste_seed(seed)` seeds the emulator; `Session::new()` uses a fixed seed,
+    so no harness path draws from the OS source.
+  - `Session::run_input(data)` decodes the input, seeds from `paste_seed(data)` and runs it;
+    the fuzz target and the library tests that replay committed inputs both call it.
+  - `fuzz/README.md` says the target replays byte-identically, paste events included.
+- **Tests.** The same ops with a paste event and a password read, run twice in one process,
+  write the same bytes; a pinned password for a pinned input proves the value does not change
+  between processes; `paste_seed` is pinned for a fixed input.
+- **Verification.** The fuzz crate's tests (through `cargo xtask fuzz-replay`) and a short
+  `cargo xtask fuzz kitty_clipboard_session --time 120` smoke.
+
+#### 247.3 — Final-review fixes (247.C1–247.C6)
+
+- **Scope.** `kitty_paste_event.rs` (C1, C2, C3, C5) and
+  `fuzz/src/kitty_clipboard_session/session.rs` (C6).
+- **Change and tests.** As each cleanup entry below describes.
+- **Verification.** `cargo xtask test`, clippy, fmt, the lib-only clippy, `fuzz-replay`.
+
+### 247 — Cleanup entries
+
+All six are findings of the final branch review (2026-12-23).
+
+- **247.C1 — The source was taken out of the pane for a whole paste-event call (R1).** Both
+  entry points swapped the source out with `std::mem::take`, so `System` stood in while
+  `send_kitty_paste_event` pumped the paced replies. A held paste event released inside that
+  pump would have drawn from the OS source, breaking replay in the harness. An unwritten
+  invariant (nothing is held while no stream runs) kept it from happening. Fix: the draw reads
+  the pane's source in place at the draw point (`fill` takes `&PasteRandomSource`), with no
+  take and restore. Status: fixed (247.3).
+- **247.C2 — No test of the held-and-released paste event with a seed (R2).** Fix: a seeded
+  test holds a paste event behind a read reply, releases it through the production path, and
+  checks the first and then the second draw. Status: fixed (247.3).
+- **247.C3 — `?5522 l` not covered by the seed-survives tests (R3).** Fix: the test turns
+  the mode off and on through the mode handler. Status: fixed (247.3).
+- **247.C4 — The 247.2 contract named `with_paste_seed` for the target (R4).** Fix: the
+  bullet names `Session::run_input`. Status: fixed in the docs.
+- **247.C5 — The `SeededPasteRandom::state` doc comment named the wrong type (R5).** Fix:
+  it says the atomic keeps `PasteRandomSource` and `PasteTokens` `Send + Sync`. Status: fixed
+  (247.3).
+- **247.C6 — No cross-process pin through `run_input` (R6).** Fix: the committed
+  `paste_event_then_password_read` seed, run through `run_input`, pins its issued password.
+  Status: fixed (247.3).
 
 ---
 
