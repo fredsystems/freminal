@@ -1021,6 +1021,41 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
+### B.76 — Image Placements Whose Origin Lies Before Row 0
+
+**Severity: Low** | **Reference: Task 253 (ruling R253.1, 2026-12-24)**
+
+A placement's origin is a `RowNumber`, which cannot be negative, and the primary screen's
+numbers start at 0. kitty's image rows can be negative, so it keeps an image whose top lies above
+the first line the terminal ever had. freminal cannot, and three places handle that case
+differently, each documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference from kitty:
+
+- **Unscroll** (`Buffer::remap_placements_by_screen` in `freminal-buffer/src/buffer/images.rs`):
+  an image straddling the window's top (or wholly below the region) keeps its screen rows by
+  moving its origin up by the rows the unscroll restored. When that origin would be before row 0
+  the image is removed, although part of it was on screen. Found by the `multicell_ops` fuzz
+  target (`fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`).
+- **Reflow** (`Buffer::remap_placements`, same file): a placement whose origin, moved back up
+  from the first row it still shows, would be before row 0 is removed.
+- **Placement** (`Buffer::make_room_for_inline_image`, same file): an image taller than the room
+  in a scroll region is aligned to the bottom margin, but when its top row would be before row 0
+  it is placed at the region's top row instead and cut at the bottom, so its top part shows
+  rather than its bottom part.
+
+**Approach (design open):** make such an origin representable, so all three keep the image where
+kitty does. Two candidates: a source-row offset on the placement (the origin stays at row 0 and
+the first rows of the image are skipped when drawn; it interacts with the row clip, the pixel
+conversion of the clip on a cell-size change, deletes by geometry and damage), or a primary
+namespace that does not start at 0 (a large base, so an origin can go below the first row ever
+numbered; it touches every place that assumes the primary screen starts at `RowNumber::ZERO`,
+and must keep the alternate namespace disjoint). Decide at activation. The oracle in
+`fuzz/src/multicell_ops/row_holders.rs` excuses the unscroll removal only when the moved origin
+cannot be numbered; that excuse goes when this lands. **Trigger:** a report of an image vanishing
+or showing the wrong part early in a session, or other work on placement anchoring. **Scope:**
+Medium (the placement model, its three users, renderer and damage, tests for each site).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

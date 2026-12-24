@@ -863,6 +863,49 @@ fn a_placement_straddling_the_top_edge_of_a_lower_region_does_not_move() {
     assert_eq!(clip_of(&buf, 1), (0, 0));
 }
 
+/// Five lines written on a screen five rows tall: rows 0 to 4 hold them, the
+/// cursor row is row 5 and the window starts at row 1, so row 0 is the only
+/// row in the scrollback. The region leaves the last row out.
+fn first_screenful_with_status_row() -> Buffer {
+    let mut buf = written(5);
+    buf.set_scroll_region(1, HEIGHT - 1);
+    buf
+}
+
+#[test]
+fn a_straddler_whose_screen_rows_would_start_before_row_zero_is_removed_and_its_image_freed() {
+    let mut buf = first_screenful_with_status_row();
+    let id = put_tall(&mut buf, 1, 0, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((-1, 0)));
+
+    buf.unscroll_n(1);
+
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        None,
+        "keeping its screen rows would put its origin before the first numbered row"
+    );
+    assert!(buf.image_store.get(id).is_none(), "no placement is left");
+}
+
+#[test]
+fn a_straddler_whose_shifted_origin_is_row_zero_keeps_its_screen_rows() {
+    let mut buf = written(6);
+    buf.set_scroll_region(1, HEIGHT - 1);
+    let id = put_tall(&mut buf, 1, 1, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((-1, 0)));
+
+    buf.unscroll_n(1);
+
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        Some((-1, 0)),
+        "the origin moves to row 0, which can be numbered"
+    );
+    assert_eq!(clip_of(&buf, 1), (0, 0));
+    assert!(buf.image_store.get(id).is_some(), "and the image is kept");
+}
+
 #[test]
 fn a_placement_inside_the_region_is_clipped_where_it_leaves_through_the_bottom() {
     let mut buf = with_status_line();

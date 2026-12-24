@@ -1413,7 +1413,9 @@ instead of leaving them blank. `Ps` missing or 0 means 1.
 - Images follow kitty's image scroll. With a region whose bottom margin is above the last
   row, an image wholly inside the region moves down with it, the part pushed past the
   region's bottom is clipped, and the image is deleted only when nothing is left; an image
-  straddling the region's edge (or the top of the screen) stays on its screen rows. With a
+  straddling the region's edge (or the top of the screen) stays on its screen rows, unless
+  its top row would then lie before the first row the terminal has numbered (see the
+  differences below), in which case it is removed. With a
   full-screen region every image moves with its text and nothing is clipped; one pushed
   past the bottom is kept and shows again when a later scroll brings its rows back.
 - The routing is `(CsiPrefix::None, CsiIntermediate::Plus)` in `csi_dispatch.rs`; the
@@ -1439,6 +1441,13 @@ rows; a full-screen scroll carries images into the scrollback on their text.
   the larger of the screen height and the history length and loses the lines that do not
   fit the region; freminal never pulls more lines from the scrollback than the region
   holds, so none of them are lost.
+- **An image whose screen rows would start before the first numbered row.** An image
+  that keeps its screen rows (straddling the region's edge or the top of the screen, or
+  wholly below the region) moves its origin with the rows below the region. When that
+  origin would lie before the first row the terminal has ever numbered, which is only
+  possible in a session's first screenful or so, or for a tall image placed that early,
+  the image is removed, as a reflow removes one whose origin would be before row 0. kitty
+  keeps it, since its rows can be negative.
 
 ### freminal current-state: unscroll — conformant (v0.13.4)
 

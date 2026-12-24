@@ -13416,7 +13416,9 @@ on 2026-12-24; reproduces on `main` (`dd62db30`).
 
 ### 253 — Rulings
 
-- **R253.1 — An unscroll straddler whose origin cannot be numbered (open).** Options:
+- **R253.1 — An unscroll straddler whose origin cannot be numbered.** Ruled by the maintainer
+  on 2026-12-24: **(c), represented properly later**, written up as `FUTURE_PLANS.md` B.76;
+  until then **(a)** now. Options as put:
   - **(a)** Keep the removal and document it as a difference from kitty, as the reflow rule
     does. The oracle excuses a screen-rows move whose new origin is before row 0
     (`checked_offset` is `None`); a buffer test pins the removal; the unscroll section of
@@ -13428,14 +13430,29 @@ on 2026-12-24; reproduces on `main` (`dd62db30`).
     namespace that does not start at 0). A data-model change; a `FUTURE_PLANS.md` entry rather
     than this task.
 
-  Recommendation: (a). It matches the existing reflow rule, needs no data-model change, and
-  the case only arises in a session's first screenful or so.
+  Recommendation was (a): it matches the existing reflow rule, needs no data-model change, and
+  the case only arises in a session's first screenful or so. The maintainer wants the image
+  kept the way kitty keeps it, at all three sites that share the limit (unscroll, reflow,
+  placement fallback), so B.76 records that with the design left open.
 
 ### 253 — Subtasks
 
 - **253.1 — Fix per R253.1, with the reproducer.** The minimised input goes into
   `fuzz/regressions/multicell_ops/` (with its line in `decoded_corpus.golden`) in the same
-  commit as the fix, with a regression test in the owning crate. Not started: waits on R253.1.
+  commit as the fix, with a regression test in the owning crate. Done, per R253.1 (a): no
+  buffer logic changes. The removal is documented in `remap_placements_by_screen`'s doc
+  comment and as a difference from kitty in `KITTY_PROTOCOL_REFERENCE.md` (unscroll). The
+  oracle records each placement's origin and excuses a missing straddler or below-region
+  placement only when that origin moved by the window's shift cannot be numbered
+  (`checked_offset` is `None`). Tests: two buffer tests in `unscroll_tests.rs` (the origin-0
+  straddler is removed and its image freed; one whose shifted origin is exactly row 0 keeps its
+  screen rows) and two oracle tests (the excuse applies; a numberable origin is still reported).
+  The oracle test and the regression replay fail without the excuse. Reproducer:
+  `fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`. It is
+  the `tmin` output with the extended selector byte `0xff` rewritten to `0x07`, the value it
+  decodes to, because committed inputs must not use an out-of-range selector. No changelog
+  fragment: unscroll has not shipped in a tag, and its unreleased fragment says nothing about
+  images. Keeping the image the way kitty does is `FUTURE_PLANS.md` B.76.
 - **253.2 — Sibling search.** `cargo xtask fuzz multicell_ops --time 600` after 253.1; record
   time, exec/s, `cov`, `ft` and findings. Not started.
 
