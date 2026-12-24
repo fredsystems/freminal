@@ -489,6 +489,10 @@ pub(super) struct PerWindowState {
     /// commit.  Cleared when rename ends.
     pub(super) rename_buffer: String,
 
+    /// The tab group editor, while it is open. Closed when its group goes, when
+    /// its chip is not drawn, or when the tab bar is not drawn.
+    pub(super) group_editor: Option<super::group_editor::GroupEditor>,
+
     /// The tab currently being dragged along the tab bar, if any.
     ///
     /// Set when a mouse drag starts on a tab label, with the strip's run and

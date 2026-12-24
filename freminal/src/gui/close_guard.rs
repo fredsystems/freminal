@@ -30,6 +30,7 @@ use freminal_windowing::App as _;
 
 use super::consent::ClosePrompt;
 use super::panes::{Pane, PaneId};
+use super::tab_groups::TabGroupId;
 use super::tabs::TabId;
 
 /// Information about one pane that has a running foreground command.
@@ -169,6 +170,17 @@ pub(in crate::gui) enum CloseScope {
     Pane,
     /// Close the tab at the given index.
     Tab(usize),
+    /// Close every tab of a tab group.
+    ///
+    /// The group is named by id and its tabs are found when the close is
+    /// confirmed, since tabs move and close while the prompt is open.
+    /// `tab_count` is the number of tabs the prompt told the user would close.
+    Group {
+        /// The group to close.
+        id: TabGroupId,
+        /// How many tabs the group held when the prompt opened.
+        tab_count: usize,
+    },
     /// Close this window (and, if it is the last, quit).
     Window,
     /// Close this window, which owns an open Settings modal with unsaved
@@ -297,6 +309,37 @@ impl super::FreminalGui {
         } else {
             win.consent.open_close(ClosePrompt {
                 scope: CloseScope::Tab(index),
+                running,
+            });
+        }
+    }
+
+    /// Close every tab of group `id`, guarding on running commands.
+    ///
+    /// One prompt covers the running commands of every pane in the group's
+    /// tabs. Nothing happens for a group that does not exist, or one that
+    /// holds every tab of the window: closing it would close the window, and
+    /// the window has its own close.
+    pub(in crate::gui) fn guarded_close_group(
+        &self,
+        win: &mut super::window::PerWindowState,
+        id: TabGroupId,
+    ) {
+        let Some(range) = win.tabs.group_tab_indices(id) else {
+            return;
+        };
+        let tab_count = range.len();
+        if tab_count >= win.tabs.tab_count() {
+            return;
+        }
+        let running: Vec<RunningCommandInfo> = range
+            .flat_map(|index| self.gather_running_for_tab(win, index))
+            .collect();
+        if running.is_empty() {
+            win.close_group(id);
+        } else {
+            win.consent.open_close(ClosePrompt {
+                scope: CloseScope::Group { id, tab_count },
                 running,
             });
         }

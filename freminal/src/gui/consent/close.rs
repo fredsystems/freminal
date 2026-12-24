@@ -59,7 +59,9 @@ impl ClosePrompt {
 const fn title(scope: CloseScope) -> &'static str {
     match scope {
         CloseScope::WindowUnsavedSettings => "Close — Unsaved Settings",
-        CloseScope::Pane | CloseScope::Tab(_) | CloseScope::Window => "Close — Running Commands",
+        CloseScope::Pane | CloseScope::Tab(_) | CloseScope::Group { .. } | CloseScope::Window => {
+            "Close — Running Commands"
+        }
     }
 }
 
@@ -72,11 +74,18 @@ fn banner(scope: CloseScope, running_count: usize) -> String {
     if scope == CloseScope::WindowUnsavedSettings {
         return "Settings has unsaved changes. Closing this window will discard them.".to_owned();
     }
-    format!(
+    let running = format!(
         "{running_count} pane{} {} a running command. Close anyway?",
         if running_count == 1 { "" } else { "s" },
         if running_count == 1 { "has" } else { "have" },
-    )
+    );
+    if let CloseScope::Group { tab_count, .. } = scope {
+        return format!(
+            "Closing this group closes {tab_count} tab{}. {running}",
+            if tab_count == 1 { "" } else { "s" },
+        );
+    }
+    running
 }
 
 /// Format one running-command entry for the prompt's list:
@@ -158,6 +167,23 @@ mod tests {
             banner(CloseScope::Tab(0), 3),
             "3 panes have a running command. Close anyway?"
         );
+    }
+
+    #[test]
+    fn banner_group_says_how_many_tabs_close_and_how_many_panes_run() {
+        let group = |tab_count| CloseScope::Group {
+            id: crate::gui::tab_groups::TabGroupId::first(),
+            tab_count,
+        };
+        assert_eq!(
+            banner(group(3), 2),
+            "Closing this group closes 3 tabs. 2 panes have a running command. Close anyway?"
+        );
+        assert_eq!(
+            banner(group(1), 1),
+            "Closing this group closes 1 tab. 1 pane has a running command. Close anyway?"
+        );
+        assert_eq!(title(group(2)), "Close — Running Commands");
     }
 
     #[test]

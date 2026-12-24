@@ -5155,6 +5155,7 @@ impl FreminalGui {
             || self.about_window_open
             || self.welcome.is_open()
             || win.renaming_tab.is_some()
+            || win.group_editor.is_some()
             || win.consent.is_open()
     }
 
@@ -5743,6 +5744,7 @@ impl FreminalGui {
             last_known_size: None,
             last_known_position: None,
             renaming_tab: None,
+            group_editor: None,
             rename_buffer: String::new(),
             dragging_tab: None,
             cancelled_press: super::tab_drag::CancelledPress::default(),

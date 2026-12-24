@@ -60,6 +60,7 @@ mod follow_up_frame;
 mod frame_damage;
 mod frame_drain;
 mod geometry_interop;
+mod group_editor;
 mod hidden_resize;
 mod hidden_sizing;
 mod host_capabilities;
@@ -134,6 +135,28 @@ enum TabBarAction {
     Reorder { from: usize, to: usize },
     /// User clicked a group's chip — collapse the group, or expand it.
     ToggleGroupCollapsed(tab_groups::TabGroupId),
+    /// User chose "Add to New Group" on the tab at `index` — put it in a new
+    /// group.
+    AddToNewGroup(usize),
+    /// User chose a group for the tab at `index` — move the tab to the end of
+    /// that group.
+    AddToGroup(usize, tab_groups::TabGroupId),
+    /// User chose "Remove from Group" on the tab at `index` — take it out of
+    /// its group.
+    RemoveFromGroup(usize),
+    /// User chose "New Tab in Group" — spawn a tab at the end of the group.
+    NewTabInGroup(tab_groups::TabGroupId),
+    /// User committed a new name for the group. A blank name clears it.
+    RenameGroup(tab_groups::TabGroupId, String),
+    /// User chose a colour for the group.
+    SetGroupColor(
+        tab_groups::TabGroupId,
+        freminal_common::tab_group::TabGroupColor,
+    ),
+    /// User chose "Ungroup" — dissolve the group and keep its tabs.
+    Ungroup(tab_groups::TabGroupId),
+    /// User chose "Close Group" — close every tab of the group.
+    CloseGroup(tab_groups::TabGroupId),
 }
 
 /// What the tab bar did this frame: the action the user took, whether a

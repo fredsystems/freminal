@@ -17,6 +17,7 @@ use super::layout_ops::LayoutPaneSpawn;
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
 use super::spawn_error::describe_spawn_error;
+use super::tab_groups::TabGroupId;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, tabs};
 
@@ -64,12 +65,30 @@ pub(super) fn spawn_size_for_grid(
     }
 }
 
+/// Where a newly spawned tab is put in the tab strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabPlacement {
+    /// After the last tab, in no group.
+    End,
+    /// After the last tab of the group.
+    EndOfGroup(TabGroupId),
+}
+
 impl FreminalGui {
     /// Spawn a new PTY-backed tab and add it to the tab manager.
     ///
     /// Uses the stored `Args` and `Config` to configure the new terminal.
     /// Logs an error and does nothing if the PTY fails to start.
     pub(super) fn spawn_new_tab(&self, win: &mut PerWindowState) {
+        self.spawn_tab_placed(win, TabPlacement::End);
+    }
+
+    /// Spawn a new PTY-backed tab exactly as [`Self::spawn_new_tab`] does and
+    /// put it where `placement` says. The new tab becomes the active tab.
+    ///
+    /// A tab placed in a group that no longer exists is kept as a plain new
+    /// tab at the end: the shell is already running.
+    pub(super) fn spawn_tab_placed(&self, win: &mut PerWindowState, placement: TabPlacement) {
         let theme =
             freminal_common::themes::by_slug(self.config.theme.active_slug(win.os_color_scheme))
                 .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
@@ -146,7 +165,15 @@ impl FreminalGui {
                     "Terminal".to_owned(),
                 );
                 let tab = tabs::Tab::new(id, pane);
-                win.tabs.add_tab(tab);
+                match placement {
+                    TabPlacement::End => win.tabs.add_tab(tab),
+                    TabPlacement::EndOfGroup(group) => {
+                        if let Err(rejected) = win.tabs.add_tab_to_group_end(tab, group) {
+                            warn!("The group for the new tab is gone; adding it ungrouped");
+                            win.tabs.add_tab(*rejected.tab);
+                        }
+                    }
+                }
             }
             Err(e) => {
                 error!("Failed to spawn new tab: {e:#}");
@@ -557,6 +584,51 @@ mod spawn_site_tests {
 
         assert_eq!(spawn_recorder::take(), vec![SHELL_AND_CLOSE]);
         assert_eq!(win.tabs.iter().count(), 2, "the tab was added");
+    }
+
+    /// A new tab in a collapsed group is spawned as a new tab is, lands last
+    /// in the group, shows the group again, and is the tab in view.
+    #[test]
+    fn a_new_tab_in_a_collapsed_group_expands_it_and_is_last_and_active() {
+        use crate::gui::TabBarAction;
+        use crate::gui::tab_groups::GroupCollapse;
+
+        let (gui, mut win) = gui_with_one_window();
+        gui.spawn_new_tab(&mut win);
+        let id = win.tabs.create_group_from_tab(0).expect("tab exists");
+        win.tabs
+            .set_group_collapse(id, GroupCollapse::Collapsed)
+            .expect("a tab outside the group is in view");
+        drop(spawn_recorder::take());
+
+        gui.dispatch_tab_bar_action(TabBarAction::NewTabInGroup(id), &mut win);
+
+        assert_eq!(spawn_recorder::take(), vec![SHELL_AND_CLOSE]);
+        let groups: Vec<_> = win.tabs.iter().map(|t| t.group).collect();
+        assert_eq!(groups, vec![Some(id), Some(id), None]);
+        assert_eq!(win.tabs.active_index(), 1, "the new tab is in view");
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.collapse),
+            Some(GroupCollapse::Expanded)
+        );
+    }
+
+    /// A tab spawned for a group that vanished in between is kept, as a plain
+    /// new tab, rather than dropped with its shell running.
+    #[test]
+    fn a_new_tab_for_a_vanished_group_stays_as_a_plain_tab() {
+        use crate::gui::TabBarAction;
+        use crate::gui::tab_groups::TabGroupId;
+
+        let (gui, mut win) = gui_with_one_window();
+        let gone = TabGroupId::first();
+        assert!(win.tabs.group(gone).is_none(), "setup: no such group");
+
+        gui.dispatch_tab_bar_action(TabBarAction::NewTabInGroup(gone), &mut win);
+
+        assert_eq!(win.tabs.tab_count(), 2);
+        assert_eq!(win.tabs.active_index(), 1);
+        assert!(win.tabs.iter().all(|t| t.group.is_none()));
     }
 
     /// A split opens the shell and closes with its child; it does not repeat

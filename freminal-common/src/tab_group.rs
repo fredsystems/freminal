@@ -51,6 +51,22 @@ impl TabGroupColor {
         Self::Grey,
         Self::Orange,
     ];
+
+    /// The colour's name, for tooltips and menu entries: "Red", "Green",
+    /// "Yellow", "Blue", "Magenta", "Cyan", "Grey" or "Orange".
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Red => "Red",
+            Self::Green => "Green",
+            Self::Yellow => "Yellow",
+            Self::Blue => "Blue",
+            Self::Magenta => "Magenta",
+            Self::Cyan => "Cyan",
+            Self::Grey => "Grey",
+            Self::Orange => "Orange",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -76,6 +92,16 @@ mod tests {
         );
         let unique: std::collections::HashSet<_> = TabGroupColor::ALL.into_iter().collect();
         assert_eq!(unique.len(), 8);
+    }
+
+    #[test]
+    fn every_label_is_distinct_and_non_empty() {
+        let labels: std::collections::HashSet<_> = TabGroupColor::ALL
+            .into_iter()
+            .map(TabGroupColor::label)
+            .collect();
+        assert_eq!(labels.len(), 8);
+        assert!(labels.iter().all(|label| !label.is_empty()));
     }
 
     #[test]

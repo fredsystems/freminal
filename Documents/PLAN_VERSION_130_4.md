@@ -3509,8 +3509,8 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.4  | `TabBarSample` samples membership and groups                                    | Done        |
 | 180.5  | `layout_tab_strip` over chips and tabs                                          | Done        |
 | 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Done        |
-| 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Not started |
-| 180.8  | Tab context-menu entries and the group editor popup                             | Not started |
+| 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Done        |
+| 180.8  | Tab context-menu entries and the group editor popup                             | Done        |
 | 180.9  | Three unbound `KeyAction`s                                                      | Not started |
 | 180.10 | Drag: a tab joins and leaves groups across chips                                | Not started |
 | 180.11 | Drag: a chip carries its whole group                                            | Not started |
@@ -3773,6 +3773,16 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     closed. It does nothing when the group holds every tab.
   - Every dispatch that changes the active tab calls `settle_tab_switch`.
   - Tests: unit tests for each dispatch arm, and the guard's scope summary.
+  - **Done (2026-12-24),** committed with 180.8: the new variants have no producer before its
+    menus, so clippy fails on dead code.
+    - `CloseScope::Group { id, tab_count }` carries the count for the prompt text only. The
+      tabs are resolved by group id at confirm time and closed by `TabId`, the active tab last.
+    - `consent/outcome.rs` gained one arm, outside the listed scope, because its match on the
+      scope is exhaustive.
+    - Close Group asks only when a pane is running a command, as a window close does (Q180.12).
+    - `NewTabInGroup` spawns through `spawn_tab_placed(TabPlacement::EndOfGroup)`; a group
+      that vanished leaves a plain new tab.
+    - Every arm settles a tab switch only when the active tab id changed, not its index.
 - **180.8 — Menus and the group editor.**
   - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/window.rs` (editor state),
     `freminal/src/gui/app_impl.rs` (overlay registration only).
@@ -3793,6 +3803,24 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - Escape restores;
     - a swatch applies;
     - the overlay is reported.
+  - **Done (2026-12-24).** `group_editor.rs` (new) holds the editor.
+    - It is a foreground `egui::Area` anchored under the chip. It closes when its group or its
+      chip is gone.
+    - "Add Tab to New Group" opens it from the dispatch arm, which knows the new id.
+    - A right-click on a chip opens it directly.
+    - It reports `TabBarPopup::Open`, which feeds `ui_overlay_open` and the popup sample, and it
+      registers in `modal_other_than_layout_picker_open`.
+    - Enter or a click outside commits a changed name, and Escape restores. When the same frame
+      also returns another action, the name goes to the model directly, because the bar returns
+      a single action.
+  - **Review sent back:** swatches are labelled (`TabGroupColor::label`, shown as a tooltip),
+    and an unnamed group reads "Unnamed blue group" in the submenu.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs +0.20% to +0.29%; `build_visuals` and `chrome/*` 0.00%.
+    - `stage_chrome_steady_frame` first measured +2.74%: the unchanged
+      `PopupPresence::still_open` had started being called out of line.
+    - Marking it `#[inline]` brought the frame to 1425 Ir against main's 1492 (−4.49%). That
+      also more than recovers 180.4's +32.
 - **180.9 — Keybindings.**
   - Scope: `freminal-common/src/keybindings.rs`, `freminal/src/gui/actions.rs`, the menu-bar
     entries in `freminal/src/gui/menu.rs`, `config_example.toml`.

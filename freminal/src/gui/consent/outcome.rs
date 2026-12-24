@@ -141,6 +141,10 @@ impl FreminalGui {
                 win.close_tab(index);
                 win.follow_up.request();
             }
+            CloseScope::Group { id, .. } => {
+                win.close_group(id);
+                win.follow_up.request();
+            }
             CloseScope::Window => {
                 // Mark this window as user-confirmed so the
                 // on_close_requested guard lets the resulting
