@@ -13007,6 +13007,12 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   Status: closed with no change (orchestrator, 2026-12-24): a production seam only for log
   coverage of identical calls costs more than it protects.
 
+- **245.C10 — macOS-only clippy failure in the OSC 99 show path.** Found by CI (`Check macos-latest
+  stable`) on PR #719: `show_on_platform` in `untracked.rs` matched `Ok`/`Err(_)` on the macOS
+  `show()` result, which `clippy::single_match_else` rejects. Local gates cannot catch it:
+  `check-macos` excludes `freminal-notify` and the default dev shell has no macOS target. Fix:
+  `if let Ok(handle) … else`. Verified by the macOS CI job. Status: fixed in this task.
+
 ---
 
 ## Task 248 — File-Transfer Symlink mtime Panic (v0.13.4; activated 2026-12-23)
