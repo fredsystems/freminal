@@ -851,16 +851,18 @@ fn debug_output_of_a_handler_with_an_unfinished_write_shows_no_content() {
             );
         }
         // The payload as a byte list, in either Debug form: "SECRET" is
-        // 83, 69, 67, 82, 69, 84. Matching the whole run with whitespace
-        // removed covers the compact and the pretty layout, and cannot be
-        // produced by a lone number elsewhere in the output (the
+        // 83, 69, 67, 82, 69, 84. With whitespace removed, the compact and
+        // the pretty layout read the same, so one check covers both. Neither
+        // check can be met by a lone number elsewhere in the output: the
         // process-wide generation counters print whatever value the other
-        // tests in this binary have advanced them to).
+        // tests in this binary have advanced them to, as `Generation(83,)`.
         let squeezed: String = shown.chars().filter(|c| !c.is_whitespace()).collect();
-        assert!(
-            !squeezed.contains("83,69,67,82,69,84"),
-            "the payload's bytes leaked into the Debug output"
-        );
+        for leaked in ["[83,69", "83,69,67,82,69,84"] {
+            assert!(
+                !squeezed.contains(leaked),
+                "the payload's bytes ({leaked}) leaked into the Debug output"
+            );
+        }
     }
 }
 

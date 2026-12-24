@@ -13144,6 +13144,12 @@ production code changes.
   the whole `kitty_clipboard` binary repeatedly and confirming the generation counters still
   vary while the test passes, and that the new check matches the payload in both `Debug`
   layouts.
+- **252.C1 — The byte-list prefix check was dropped.** Raised in the PR #720 review: a `Debug`
+  output that printed only `[83, 69` would have passed. Fix: also reject `[83,69` in the
+  whitespace-free output; a counter prints as `Generation(83,)` and cannot match it. Status:
+  fixed in this task.
+- **252.C2 — The completion row said "PR pending".** Raised in the same review. Fix: the row
+  names PR #720. Status: fixed in this task.
 
 ---
 

@@ -1048,7 +1048,7 @@ Update this section as tasks complete:
 | 220  | 2026-12-22 | 2026-12-23 | R220.1-R220.10; 220.1-220.6, C1-C10 (C4 B.67, C9 declined); PR #717 (`41c7f321`)                          |
 | 200  | 2026-12-22 | 2026-12-24 | R200.1-R200.14; 200.0-200.10, C1-C12 (C4 B.46, C12 B.73); PR #718 (`0a2edba3`)                            |
 | 245  | 2026-12-23 | 2026-12-24 | R245.1-R245.5; 245.1-245.2, C1-C10 (C9 closed, B.72 retired); PR #719 (`078bdf0b`)                        |
-| 252  | 2026-12-24 | 2026-12-24 | 252.1; counter-proof Debug assertion (nixos#3469 build); PR pending                                       |
+| 252  | 2026-12-24 | 2026-12-24 | 252.1, C1-C2; counter-proof Debug assertion (nixos#3469 build); PR #720                                   |
 
 ---
 
