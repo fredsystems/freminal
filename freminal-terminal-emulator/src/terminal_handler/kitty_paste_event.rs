@@ -134,8 +134,9 @@ impl PasteRandomSource {
 /// can replay the same paste-event passwords.
 #[cfg(feature = "test-utils")]
 pub(super) struct SeededPasteRandom {
-    /// An atomic so drawing takes `&self` like the system source, and the type
-    /// stays `Send + Sync` in every feature set.
+    /// An atomic so drawing takes `&self` like the system source, and so
+    /// `PasteRandomSource` and `PasteTokens` are `Send + Sync` whether or not
+    /// the feature is on.
     state: AtomicU64,
 }
 
@@ -322,22 +323,7 @@ impl TerminalHandler {
         location: ClipboardLocation,
         listing: &[String],
     ) {
-        self.send_kitty_paste_event_from_source(location, listing, Instant::now());
-    }
-
-    /// [`Self::send_kitty_paste_event`] drawing from the pane's own random
-    /// source. The source is taken out for the call, so the draw happens
-    /// exactly where it would with a supplied one (after the mode and held
-    /// checks), and is put back whether or not a draw was made.
-    fn send_kitty_paste_event_from_source(
-        &mut self,
-        location: ClipboardLocation,
-        listing: &[String],
-        now: Instant,
-    ) {
-        let source = std::mem::take(&mut self.kitty_clipboard_reads.paste_tokens.random);
-        self.send_kitty_paste_event(location, listing, |buffer| source.fill(buffer), now);
-        self.kitty_clipboard_reads.paste_tokens.random = source;
+        self.send_kitty_paste_event(location, listing, PasteRandomSource::fill, Instant::now());
     }
 
     /// Draw this pane's paste-event passwords from a deterministic generator
@@ -367,11 +353,7 @@ impl TerminalHandler {
     /// the reply has ended. Returns whether one was sent. Nothing happens while
     /// a read reply is still streaming, or when none is held.
     pub(super) fn release_held_kitty_paste_event(&mut self) -> HeldReplyRelease {
-        let source = std::mem::take(&mut self.kitty_clipboard_reads.paste_tokens.random);
-        let release =
-            self.release_held_kitty_paste_event_using(|buffer| source.fill(buffer), Instant::now());
-        self.kitty_clipboard_reads.paste_tokens.random = source;
-        release
+        self.release_held_kitty_paste_event_using(PasteRandomSource::fill, Instant::now())
     }
 
     /// [`Self::release_held_kitty_paste_event`] with the random source and the
@@ -380,7 +362,7 @@ impl TerminalHandler {
     /// written whole at once, leaves the other held replies free to go.
     fn release_held_kitty_paste_event_using(
         &mut self,
-        fill: impl FnOnce(&mut [u8]) -> Result<(), RandomUnavailable>,
+        fill: impl FnOnce(&PasteRandomSource, &mut [u8]) -> Result<(), RandomUnavailable>,
         now: Instant,
     ) -> HeldReplyRelease {
         if !self.kitty_clipboard_reads.paste_tokens.is_holding()
@@ -406,7 +388,7 @@ impl TerminalHandler {
         &mut self,
         location: ClipboardLocation,
         listing: &[String],
-        fill: impl FnOnce(&mut [u8]) -> Result<(), RandomUnavailable>,
+        fill: impl FnOnce(&PasteRandomSource, &mut [u8]) -> Result<(), RandomUnavailable>,
         now: Instant,
     ) {
         if self.paste_events != PasteEvents::Enabled {
@@ -425,7 +407,9 @@ impl TerminalHandler {
             return;
         }
         let mut bytes = [0_u8; PASTE_TOKEN_BYTES];
-        if fill(&mut bytes).is_err() {
+        // Drawn from the pane's own source where it lives, so a release from
+        // inside the pump uses the same source as a direct paste.
+        if fill(&self.kitty_clipboard_reads.paste_tokens.random, &mut bytes).is_err() {
             tracing::debug!("kitty paste event dropped: no random bytes for its password");
             return;
         }
@@ -492,14 +476,14 @@ mod tests {
     const PRIMARY: ClipboardLocation = ClipboardLocation::Primary;
 
     /// A random source that always gives `BYTES`.
-    fn fixed() -> impl FnOnce(&mut [u8]) -> Result<(), RandomUnavailable> {
-        |buffer| {
+    fn fixed() -> impl FnOnce(&PasteRandomSource, &mut [u8]) -> Result<(), RandomUnavailable> {
+        |_source, buffer| {
             buffer.copy_from_slice(&BYTES);
             Ok(())
         }
     }
 
-    fn broken(_buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
+    fn broken(_source: &PasteRandomSource, _buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
         Err(RandomUnavailable)
     }
 
@@ -639,7 +623,7 @@ mod tests {
     #[test]
     fn two_pastes_in_a_row_leave_only_the_second_password_working() {
         let (mut handler, _rx) = handler_with_rx(PasteEvents::Enabled);
-        let first = |buffer: &mut [u8]| {
+        let first = |_source: &PasteRandomSource, buffer: &mut [u8]| {
             buffer.fill(7);
             Ok(())
         };
@@ -979,6 +963,89 @@ mod tests {
             handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
             assert_eq!(password_in(&written(&rx)), seeded_password(99), "{kind:?}");
         }
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test]
+    fn the_seed_survives_the_mode_going_off_and_on() {
+        use freminal_common::buffer_states::mode::Mode;
+        use freminal_common::buffer_states::terminal_output::TerminalOutput;
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.seed_paste_passwords(99);
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::PasteEvents(
+            PasteEvents::Disabled,
+        ))]);
+        assert_eq!(handler.paste_events, PasteEvents::Disabled);
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::PasteEvents(
+            PasteEvents::Enabled,
+        ))]);
+        handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+        assert_eq!(password_in(&written(&rx)), seeded_password(99));
+    }
+
+    /// The first `count` passwords a handler seeded with `seed` issues, each
+    /// paste event streamed out before the next.
+    #[cfg(feature = "test-utils")]
+    fn seeded_passwords(seed: u64, count: usize) -> Vec<String> {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.seed_paste_passwords(seed);
+        let mut passwords = Vec::new();
+        for _ in 0..count {
+            handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+            passwords.push(password_in(&written(&rx)));
+            while handler.kitty_paste_event_streaming() {
+                let _ = handler.pump_paced_replies(PumpTrigger::Activity);
+            }
+            let _ = written(&rx);
+        }
+        passwords
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test]
+    fn a_held_paste_event_released_by_the_pump_draws_from_the_seed() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let expected = seeded_passwords(5, 3);
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.seed_paste_passwords(5);
+        // A full writer keeps the first paste event streaming.
+        let queued = Arc::new(AtomicUsize::new(
+            crate::terminal_handler::MAX_PACED_BYTES_PER_PUMP,
+        ));
+        handler.set_reply_budget(Arc::clone(&queued));
+        handler.handle_kitty_paste_event(CLIPBOARD, &names(&["a/b"]));
+        assert!(handler.kitty_paste_event_streaming());
+        let mut all = String::from_utf8_lossy(&written(&rx)).into_owned();
+
+        // The second event waits behind it and draws nothing yet.
+        handler.handle_kitty_paste_event(CLIPBOARD, &names(&["c/d"]));
+        assert!(handler.kitty_clipboard_reads.paste_tokens.is_holding());
+        all.push_str(&String::from_utf8_lossy(&written(&rx)));
+        assert!(!all.contains(&expected[1]), "{all:?}");
+
+        // The first stream ends; the pump releases the held event through the
+        // production path.
+        queued.store(0, Ordering::Relaxed);
+        for _ in 0..100 {
+            let _ = handler.pump_paced_replies(PumpTrigger::Activity);
+            all.push_str(&String::from_utf8_lossy(&written(&rx)));
+            if !handler.kitty_clipboard_reads.paste_tokens.is_holding()
+                && !handler.kitty_paste_event_streaming()
+            {
+                break;
+            }
+        }
+        assert!(!handler.kitty_clipboard_reads.paste_tokens.is_holding());
+        assert!(all.contains(&expected[0]), "{all:?}");
+        assert!(
+            all.contains(&expected[1]),
+            "the released event used the seed's second draw: {all:?}"
+        );
+
+        handler.handle_kitty_paste_event(CLIPBOARD, &names(&["e/f"]));
+        assert_eq!(password_in(&written(&rx)), expected[2]);
     }
 
     #[test]

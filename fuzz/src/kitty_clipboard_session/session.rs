@@ -865,7 +865,10 @@ mod tests {
         assert_eq!(second.verify(), Ok(()));
         assert_ne!(first.written.len(), 0);
         assert_eq!(first.written, second.written);
-        assert!(first.ledger().latest_password().is_some());
+        assert_eq!(
+            first.ledger().latest_password().map(|(text, _)| text),
+            Some("L5jwNWhdT0hZ8UBQtwjRuA==")
+        );
     }
 
     #[test]

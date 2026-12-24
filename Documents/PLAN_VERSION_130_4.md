@@ -10852,7 +10852,8 @@ reached cov 7498, ft 36282, 235 exec/s, no findings.
   - `paste_seed(data: &[u8]) -> u64`: FNV-1a over the whole fuzz input.
   - `Session::with_paste_seed(seed)` seeds the emulator; `Session::new()` uses a fixed seed,
     so no harness path draws from the OS source.
-  - The fuzz target builds `Session::with_paste_seed(paste_seed(data))`.
+  - `Session::run_input(data)` decodes the input, seeds from `paste_seed(data)` and runs it;
+    the fuzz target and the library tests that replay committed inputs both call it.
   - `fuzz/README.md` says the target replays byte-identically, paste events included.
 - **Tests.** The same ops with a paste event and a password read, run twice in one process,
   write the same bytes; a pinned password for a pinned input proves the value does not change
@@ -10860,9 +10861,37 @@ reached cov 7498, ft 36282, 235 exec/s, no findings.
 - **Verification.** The fuzz crate's tests (through `cargo xtask fuzz-replay`) and a short
   `cargo xtask fuzz kitty_clipboard_session --time 120` smoke.
 
+#### 247.3 — Final-review fixes (247.C1–247.C6)
+
+- **Scope.** `kitty_paste_event.rs` (C1, C2, C3, C5) and
+  `fuzz/src/kitty_clipboard_session/session.rs` (C6).
+- **Change and tests.** As each cleanup entry below describes.
+- **Verification.** `cargo xtask test`, clippy, fmt, the lib-only clippy, `fuzz-replay`.
+
 ### 247 — Cleanup entries
 
-None yet.
+All six are findings of the final branch review (2026-12-23).
+
+- **247.C1 — The source was taken out of the pane for a whole paste-event call (R1).** Both
+  entry points swapped the source out with `std::mem::take`, so `System` stood in while
+  `send_kitty_paste_event` pumped the paced replies. A held paste event released inside that
+  pump would have drawn from the OS source, breaking replay in the harness. An unwritten
+  invariant (nothing is held while no stream runs) kept it from happening. Fix: the draw reads
+  the pane's source in place at the draw point (`fill` takes `&PasteRandomSource`), with no
+  take and restore. Status: fixed (247.3).
+- **247.C2 — No test of the held-and-released paste event with a seed (R2).** Fix: a seeded
+  test holds a paste event behind a read reply, releases it through the production path, and
+  checks the first and then the second draw. Status: fixed (247.3).
+- **247.C3 — `?5522 l` not covered by the seed-survives tests (R3).** Fix: the test turns
+  the mode off and on through the mode handler. Status: fixed (247.3).
+- **247.C4 — The 247.2 contract named `with_paste_seed` for the target (R4).** Fix: the
+  bullet names `Session::run_input`. Status: fixed in the docs.
+- **247.C5 — The `SeededPasteRandom::state` doc comment named the wrong type (R5).** Fix:
+  it says the atomic keeps `PasteRandomSource` and `PasteTokens` `Send + Sync`. Status: fixed
+  (247.3).
+- **247.C6 — No cross-process pin through `run_input` (R6).** Fix: the committed
+  `paste_event_then_password_read` seed, run through `run_input`, pins its issued password.
+  Status: fixed (247.3).
 
 ---
 
