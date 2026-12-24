@@ -11426,6 +11426,9 @@ from terminal output, was found and is 248.C1.
   with an infinite or too-large value meaning `Duration::MAX`, so no block reaches it) and call
   it from the widget. Verification: unit tests in `freminal-common` for `2.0`, `0.0`,
   negative, NaN, `inf` and `f32::MAX`; the gate list. Scheduled: fixed in this task.
+  **Done** (2026-12-23): `CommandBlocksConfig::duration_threshold`; four tests, including
+  `inf` parsed from TOML; the old expression panicked on `inf`. The Settings slider is bounded
+  to 0–60 s, so only the file could reach it.
 
 ---
 
