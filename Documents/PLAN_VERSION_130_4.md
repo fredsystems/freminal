@@ -8649,6 +8649,13 @@ under Q211.1 (a), `special_key`, `move-keys`, `cl` as `line`, no bell suppressio
 
 A `reviewer` over the whole branch diff against this section; every finding fixed or scheduled.
 
+**Done (2026-12-23).** Two reviews, every finding fixed or recorded below; R211.13 ruled between
+them. Final gates at `5b1d9802`: `cargo xtask test` 19525 passed (2 skipped), clippy, fmt,
+machete, shellcheck, `check-windows`, `vt check`, `changelog check`, `lint-markdown`, `typos`,
+`fuzz-replay`; the pty tests ran locally with no skip (bash 1/1, zsh 1/1, fish 2/2). Final
+callgrind against `5395acb2`: `osc_prompts` +0.16%, `osc_prompts_cl` +0.25%, `snapshot_clean`
++0.35%, `snapshot_dirty` +0.03%, `flood` +0.06%, `ascii` +0.04%.
+
 **First review (2026-12-23), no blockers.** R1 focus arriving between press and release: the
 release is also checked against the focus grace (`FocusGrace`). R2 the report row and the keys
 use the live window and nothing is sent from a scrolled snapshot. R3 clicks over an
