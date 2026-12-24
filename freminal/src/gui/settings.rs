@@ -286,6 +286,11 @@ pub struct SettingsModal {
     word_characters_synced: Option<WordCharacterSet>,
     word_characters_forward_synced: Option<WordCharacterSet>,
 
+    /// How many distinct characters the last edit of each box had beyond what
+    /// a set keeps (0 when none); drives the note under the box.
+    word_characters_dropped: usize,
+    word_characters_forward_dropped: usize,
+
     /// Set by `show_security_tab` when the user clicks "Test Paste".  Consumed
     /// by `show` / `show_standalone` which return it as
     /// `SettingsAction::TestPaste` so the app can open the confirm dialog with
@@ -321,6 +326,8 @@ impl SettingsModal {
             word_characters_forward_text: String::new(),
             word_characters_synced: None,
             word_characters_forward_synced: None,
+            word_characters_dropped: 0,
+            word_characters_forward_dropped: 0,
             pending_test_paste: false,
         }
     }
@@ -336,6 +343,16 @@ impl SettingsModal {
         self.committed_preview = VisualPreview::from_config(live_config, self.os_color_scheme);
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
+        self.forget_word_character_boxes();
+    }
+
+    /// Make the word-character boxes show the draft again on the next frame,
+    /// whatever they held.
+    fn forget_word_character_boxes(&mut self) {
+        self.word_characters_synced = None;
+        self.word_characters_forward_synced = None;
+        self.word_characters_dropped = 0;
+        self.word_characters_forward_dropped = 0;
     }
 
     /// Serialize a config to the canonical TOML form used as the dirty-check
@@ -484,6 +501,7 @@ impl SettingsModal {
         self.key_recording = KeyRecordingState::Idle;
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
+        self.forget_word_character_boxes();
         // A click held back for a later frame must not outlive its session.
         self.clear_pending_clicks();
         self.is_open = true;
@@ -1441,7 +1459,8 @@ impl SettingsModal {
                 egui::TextEdit::singleline(&mut self.word_characters_text).desired_width(200.0),
             );
             if response.changed() {
-                let set = WordCharacterSet::new(&self.word_characters_text);
+                let (set, dropped) = WordCharacterSet::new_counting(&self.word_characters_text);
+                self.word_characters_dropped = dropped;
                 self.word_characters_synced = Some(set.clone());
                 self.draft.selection.word_characters = set;
             }
@@ -1452,6 +1471,7 @@ impl SettingsModal {
             "Letters and numbers always count as part of a word; so do these \
              characters. A \":\" followed by \"//\" stays in the word.",
         );
+        Self::show_over_cap_note(ui, self.word_characters_dropped);
 
         ui.add_space(8.0);
 
@@ -1462,7 +1482,9 @@ impl SettingsModal {
                     .desired_width(200.0),
             );
             if response.changed() {
-                let set = WordCharacterSet::new(&self.word_characters_forward_text);
+                let (set, dropped) =
+                    WordCharacterSet::new_counting(&self.word_characters_forward_text);
+                self.word_characters_forward_dropped = dropped;
                 self.word_characters_forward_synced = Some(set.clone());
                 self.draft.selection.word_characters_forward = set;
             }
@@ -1474,6 +1496,21 @@ impl SettingsModal {
              the right of the clicked character and on the lines below. Leave \
              empty to use the same characters both ways.",
         );
+        Self::show_over_cap_note(ui, self.word_characters_forward_dropped);
+    }
+
+    /// The note under a word-character box whose text held more distinct
+    /// characters than a set keeps; nothing when none were dropped.
+    fn show_over_cap_note(ui: &mut Ui, dropped: usize) {
+        if dropped > 0 {
+            ui.colored_label(
+                ui.visuals().weak_text_color(),
+                format!(
+                    "Only the first {} distinct characters are used.",
+                    WordCharacterSet::MAX_CHARACTERS
+                ),
+            );
+        }
     }
 
     /// Background image controls for the UI tab.
@@ -1605,6 +1642,7 @@ impl SettingsModal {
     /// by the top-level `VisualPreview` diff exactly like any other field.
     fn reset_draft_to_defaults(&mut self) {
         self.draft = Config::default();
+        self.forget_word_character_boxes();
         self.status_message = Some("Reset to defaults (not saved yet)".to_string());
     }
 
@@ -4539,6 +4577,86 @@ mod tests {
         );
         assert_eq!(modal.draft.selection.word_characters, draft);
         assert_eq!(modal.word_characters_synced.as_ref(), Some(&draft));
+    }
+
+    #[test]
+    fn reopening_shows_the_saved_normalised_word_characters() {
+        let (mut modal, _dir) = modal_with_temp_config();
+        let ctx = egui::Context::default();
+        focus_word_box(&ctx, &mut modal, WORD_LABEL);
+        select_all_in_word_box(&ctx, &mut modal, WORD_LABEL);
+        word_frame(
+            &ctx,
+            &mut modal,
+            vec![egui::Event::Text("aab".to_owned())],
+            WORD_LABEL,
+        );
+        assert_eq!(modal.word_characters_text, "aab");
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+
+        let saved = modal.applied_config().clone();
+        modal.open(&saved, Vec::new(), ColorScheme::Light);
+        word_frame(&ctx, &mut modal, Vec::new(), WORD_LABEL);
+
+        assert_eq!(modal.word_characters_text, "ab");
+    }
+
+    #[test]
+    fn restoring_defaults_and_reloading_refill_the_word_character_boxes() {
+        let mut modal = SettingsModal::new(None);
+        let ctx = egui::Context::default();
+        focus_word_box(&ctx, &mut modal, WORD_LABEL);
+        select_all_in_word_box(&ctx, &mut modal, WORD_LABEL);
+        // Typing the draft's own set leaves `synced` equal to the draft, so
+        // only the reset can bring the text back.
+        word_frame(
+            &ctx,
+            &mut modal,
+            vec![egui::Event::Text("zz".to_owned())],
+            WORD_LABEL,
+        );
+        assert_eq!(modal.word_characters_text, "zz");
+
+        modal.reset_draft_to_defaults();
+        word_frame(&ctx, &mut modal, Vec::new(), WORD_LABEL);
+        assert_eq!(modal.word_characters_text, "@-./_~?&=%+#");
+
+        modal.word_characters_text = "typed".to_owned();
+        modal.sync_from_config(&Config::default());
+        word_frame(&ctx, &mut modal, Vec::new(), WORD_LABEL);
+        assert_eq!(modal.word_characters_text, "@-./_~?&=%+#");
+    }
+
+    #[test]
+    fn an_over_cap_box_shows_a_note_with_the_limit_and_a_short_one_does_not() {
+        let note = format!(
+            "Only the first {} distinct characters are used.",
+            WordCharacterSet::MAX_CHARACTERS
+        );
+        let over_cap: String = ('\u{4E00}'..)
+            .take(WordCharacterSet::MAX_CHARACTERS + 1)
+            .collect();
+        let mut modal = SettingsModal::new(None);
+        let ctx = egui::Context::default();
+        focus_word_box(&ctx, &mut modal, WORD_LABEL);
+        select_all_in_word_box(&ctx, &mut modal, WORD_LABEL);
+
+        word_frame(
+            &ctx,
+            &mut modal,
+            vec![egui::Event::Text("ab".to_owned())],
+            WORD_LABEL,
+        );
+        assert!(word_frame(&ctx, &mut modal, Vec::new(), &note).is_none());
+
+        select_all_in_word_box(&ctx, &mut modal, WORD_LABEL);
+        word_frame(
+            &ctx,
+            &mut modal,
+            vec![egui::Event::Text(over_cap)],
+            WORD_LABEL,
+        );
+        assert!(word_frame(&ctx, &mut modal, Vec::new(), &note).is_some());
     }
 
     #[test]

@@ -10,17 +10,17 @@
 //! - a cell is a word character when its first code point is a Unicode
 //!   letter or number, or is in the configured set;
 //! - there are two configured sets. The main set applies to the clicked cell,
-//!   the cells before it and the rows above ([`WordScan::Backward`]). The
+//!   the cells before it and the rows above ([`WordScan::Backward`](crate::buffer_states::word_characters::WordScan::Backward)). The
 //!   forward set applies to the cells after it and the rows below
-//!   ([`WordScan::Forward`]) when it is not empty, and replaces the main set
+//!   ([`WordScan::Forward`](crate::buffer_states::word_characters::WordScan::Forward)) when it is not empty, and replaces the main set
 //!   for those scans rather than adding to it; an empty forward set means the
 //!   main set applies in both directions;
 //! - a `:` that is not otherwise a word character counts as one when the two
 //!   cells after it in the same row are both `/`, so a URL scheme is not cut
 //!   at its colon.
 //!
-//! [`WordCharacters::is_word_char`] decides one cell without the `://` rule;
-//! [`WordCharacters::is_word_at`] and [`WordFlags`] add it, for a row that can
+//! [`WordCharacters::is_word_char`](crate::buffer_states::word_characters::WordCharacters::is_word_char) decides one cell without the `://` rule;
+//! [`WordCharacters::is_word_at`](crate::buffer_states::word_characters::WordCharacters::is_word_at) and [`WordFlags`](crate::buffer_states::word_characters::WordFlags) add it, for a row that can
 //! be indexed and for a walk that visits a row's cells one at a time.
 
 use std::ops::ControlFlow;
@@ -105,6 +105,23 @@ impl WordCharacterSet {
     /// counts only, never as text.
     #[must_use]
     pub fn new(text: &str) -> Self {
+        let (set, dropped) = Self::new_counting(text);
+        if dropped > 0 {
+            tracing::warn!(
+                kept = set.text.chars().count(),
+                dropped,
+                "word character set is over its size limit; the extra characters are ignored"
+            );
+        }
+        set
+    }
+
+    /// Build a set from `text` like [`Self::new`], but log nothing and return
+    /// how many distinct characters were dropped because the set was full
+    /// (0 when none were). For callers that rebuild a set on every edit and
+    /// report the truncation themselves.
+    #[must_use]
+    pub fn new_counting(text: &str) -> (Self, usize) {
         let mut kept = String::new();
         let mut ascii = [0_u64; 2];
         let mut other: Vec<char> = Vec::new();
@@ -138,18 +155,14 @@ impl WordCharacterSet {
             kept.push(c);
             count += 1;
         }
-        if over_cap > 0 {
-            tracing::warn!(
-                kept = count,
-                dropped = over_cap,
-                "word character set is over its size limit; the extra characters are ignored"
-            );
-        }
-        Self {
-            text: kept.into_boxed_str(),
-            ascii,
-            other: other.into_boxed_slice(),
-        }
+        (
+            Self {
+                text: kept.into_boxed_str(),
+                ascii,
+                other: other.into_boxed_slice(),
+            },
+            over_cap,
+        )
     }
 
     /// The set kitty uses by default: `@-./_~?&=%+#`.
@@ -413,10 +426,11 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
         emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         self.len = 0;
-        if let Some((item, _)) = self.held[0].take() {
+        let [colon, slash] = std::mem::take(&mut self.held);
+        if let Some((item, _)) = colon {
             emit(item, false)?;
         }
-        if let Some((item, text)) = self.held[1].take() {
+        if let Some((item, text)) = slash {
             let word = self.rule.is_word_char(text, self.scan, self.clusters);
             emit(item, word)?;
         }
@@ -488,10 +502,11 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
         }
         // A `:` followed by two `/`: the colon is a word character.
         self.len = 0;
-        if let Some((colon, _)) = self.held[0].take() {
+        let [colon, slash] = std::mem::take(&mut self.held);
+        if let Some((colon, _)) = colon {
             emit(colon, true)?;
         }
-        if let Some((slash, slash_text)) = self.held[1].take() {
+        if let Some((slash, slash_text)) = slash {
             let word = self.rule.is_word_char(slash_text, self.scan, self.clusters);
             emit(slash, word)?;
         }
@@ -522,6 +537,65 @@ mod tests {
 
     fn is_word(rule: &WordCharacters, c: char, scan: WordScan) -> bool {
         rule.is_word_char(TChar::from(c), scan, &ClusterTable::new())
+    }
+
+    /// Push `items` through a fresh `WordFlags`, breaking when `break_at` is
+    /// emitted; return what was emitted.
+    fn emitted(
+        flags: &mut WordFlags<'_, usize, ClusterTable>,
+        text: &str,
+        start: usize,
+        break_at: Option<usize>,
+    ) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        for (i, c) in text.chars().enumerate() {
+            let item = start + i;
+            let flow = flags.push(item, TChar::from(c), &mut |it, w| {
+                out.push((it, w));
+                if Some(it) == break_at {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+            if flow.is_break() {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_break_while_items_are_held_leaves_nothing_stale() {
+        let r = rule("", "");
+        let table = ClusterTable::new();
+        // `:/` held, then `x` releases them; the colon's emit breaks, which
+        // used to leave the `/` held for the next row.
+        let mut flags = r.flags(WordScan::Backward, &table);
+        let first = emitted(&mut flags, ":/x", 0, Some(0));
+        assert_eq!(first, vec![(0, false)]);
+        // The same walker, pushed again: a lone colon is held, and releasing
+        // it at the end must emit only that colon.
+        let second = emitted(&mut flags, ":", 10, None);
+        assert_eq!(second, Vec::new());
+        let mut tail = Vec::new();
+        let _ = flags.finish(&mut |it, w| {
+            tail.push((it, w));
+            ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(tail, vec![(10, false)], "no stale `/` item");
+    }
+
+    #[test]
+    fn new_counting_reports_dropped_characters_and_agrees_with_new() {
+        let text: String = ('\u{4E00}'..)
+            .take(WordCharacterSet::MAX_CHARACTERS + 3)
+            .collect();
+        let (set, dropped) = WordCharacterSet::new_counting(&text);
+        assert_eq!(dropped, 3);
+        assert_eq!(set, WordCharacterSet::new(&text));
+        let (_, none) = WordCharacterSet::new_counting("ab");
+        assert_eq!(none, 0);
     }
 
     const BOTH: [WordScan; 2] = [WordScan::Backward, WordScan::Forward];

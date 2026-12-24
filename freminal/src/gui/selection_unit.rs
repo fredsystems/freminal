@@ -368,7 +368,7 @@ impl WindowUnit {
             first_col,
             end_row,
             end_col,
-            probe: (snap_row, cells[lo].0),
+            probe: (snap_row, cells[hit].0),
             reach: WindowReach::from_edges(above, below),
             text: UnitText::Present,
         }
@@ -823,6 +823,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
     use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
     const NEW: RowJoin = RowJoin::NewLogicalLine;
@@ -1131,9 +1132,12 @@ mod tests {
     /// A word's first and last cell as `(row, col)`.
     type Cells = ((u64, usize), (u64, usize));
 
-    /// A snapshot of a 10x4 terminal fed `data`, with the emulator.
+    /// A snapshot of a 10x4 terminal fed `data`, with the emulator. `rule` is
+    /// the `(main, forward)` word-character sets to set before the snapshot is
+    /// built; `None` keeps the default rule.
     fn emulator_with(
         data: &[u8],
+        rule: Option<(&str, &str)>,
     ) -> (
         freminal_terminal_emulator::interface::TerminalEmulator,
         TerminalSnapshot,
@@ -1141,6 +1145,15 @@ mod tests {
         let (mut emu, _pty) =
             freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
         let _ = emu.set_win_size(10, 4, 8, 16);
+        if let Some((main, forward)) = rule {
+            emu.internal
+                .handler
+                .buffer_mut()
+                .set_word_characters(Arc::new(WordCharacters::new(
+                    WordCharacterSet::new(main),
+                    WordCharacterSet::new(forward),
+                )));
+        }
         emu.handle_incoming_data(data);
         let snap = emu.build_snapshot();
         (emu, snap)
@@ -1217,7 +1230,7 @@ mod tests {
     #[test]
     fn a_word_over_a_wrap_agrees_with_the_buffer_from_both_halves() {
         for (name, data, upper, lower) in gap_cases() {
-            let (emu, snap) = emulator_with(data);
+            let (emu, snap) = emulator_with(data, None);
             assert_eq!(snap.row_joins[1], CONT, "{name}: setup");
             // Columns with text in every case (a click past the text is the
             // documented difference between the two).
@@ -1229,6 +1242,56 @@ mod tests {
             let (gui, buffer) = both_words(&emu, &snap, 0, 2);
             assert_eq!(gui, buffer, "{name}: upper half");
             assert_eq!(gui, upper, "{name}: upper half");
+        }
+    }
+
+    /// The rules the wrap cases are also run under: a forward set only, and a
+    /// set that makes a blank a word character.
+    const OTHER_RULES: [(&str, &str); 2] = [("", "-"), (" ", "")];
+
+    #[test]
+    fn a_word_over_a_wrap_agrees_with_the_buffer_under_other_rules() {
+        for (main, forward) in OTHER_RULES {
+            for (name, data, _, _) in gap_cases() {
+                let (emu, snap) = emulator_with(data, Some((main, forward)));
+                assert_eq!(snap.row_joins[1], CONT, "{name}: setup");
+                for row in 0..2 {
+                    for (start, width, _) in row_cells(&snap, row) {
+                        for col in start..start + width {
+                            let (gui, buffer) = both_words(&emu, &snap, row, col);
+                            assert_eq!(
+                                gui, buffer,
+                                "{name} under ({main:?}, {forward:?}): row {row} col {col}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_over_a_wrap_agrees_with_the_buffer_under_other_rules_for_blocks() {
+        for (main, forward) in OTHER_RULES {
+            for data in [
+                &b"abcdefghi\x1b]66;w=2;x\x07"[..],
+                b"abcdefgh\x1b]66;w=3;x\x07",
+                b"abcdefg\x1b]66;s=2:w=2;x\x07",
+                b"abcdefghij\x1b]66;w=2;x\x07\x1b[1;9H\x1b[K",
+            ] {
+                let (emu, snap) = emulator_with(data, Some((main, forward)));
+                for row in 0..snap.term_height {
+                    for (start, width, _) in row_cells(&snap, row) {
+                        for col in start..start + width {
+                            let (gui, buffer) = both_words(&emu, &snap, row, col);
+                            assert_eq!(
+                                gui, buffer,
+                                "{data:?} under ({main:?}, {forward:?}): row {row} col {col}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1268,7 +1331,7 @@ mod tests {
             ),
         ];
         for (name, data, upper, lower) in cases {
-            let (emu, snap) = emulator_with(data);
+            let (emu, snap) = emulator_with(data, None);
             assert_eq!(snap.row_joins[1], CONT, "{name}: setup");
             let (gui, buffer) = both_words(&emu, &snap, 1, 0);
             assert_eq!(gui, buffer, "{name}: lower half");
@@ -1281,33 +1344,6 @@ mod tests {
 
     // ── The configured word-character rule, against the emulator's ─────
 
-    /// Like [`emulator_with`], with the word-character rule set before the
-    /// snapshot is built.
-    fn emulator_with_rule(
-        data: &[u8],
-        main: &str,
-        forward: &str,
-    ) -> (
-        freminal_terminal_emulator::interface::TerminalEmulator,
-        TerminalSnapshot,
-    ) {
-        use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
-
-        let (mut emu, _pty) =
-            freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
-        let _ = emu.set_win_size(10, 4, 8, 16);
-        emu.internal
-            .handler
-            .buffer_mut()
-            .set_word_characters(Arc::new(WordCharacters::new(
-                WordCharacterSet::new(main),
-                WordCharacterSet::new(forward),
-            )));
-        emu.handle_incoming_data(data);
-        let snap = emu.build_snapshot();
-        (emu, snap)
-    }
-
     /// Both walks give the same word for every cell that holds text, and the
     /// word of the cell at `click` is `expected`.
     fn check_words(
@@ -1317,7 +1353,7 @@ mod tests {
         forward: &str,
         expected: &[((usize, usize), Cells)],
     ) {
-        let (emu, snap) = emulator_with_rule(data, main, forward);
+        let (emu, snap) = emulator_with(data, Some((main, forward)));
         for row in 0..snap.term_height {
             for (start, width, _) in row_cells(&snap, row) {
                 for col in start..start + width {
@@ -1331,6 +1367,49 @@ mod tests {
             assert_eq!(gui, want, "{name}: gui at ({row}, {col})");
             assert_eq!(buffer, want, "{name}: buffer at ({row}, {col})");
         }
+    }
+
+    /// The word the buffer resolves at the cell the snapshot's own ask names,
+    /// which is what widens the GUI's part of the word once the answer
+    /// settles, must end where the GUI's word ends.
+    #[test]
+    fn the_cell_asked_about_resolves_to_the_clicked_words_extent() {
+        // Five rows of a word: the window's first row continues one above it,
+        // and the clicked `r` is right of a `.` that only the main set allows.
+        let data = [&b"a".repeat(40)[..], b"foo.bar"].concat();
+        let (emu, snap) = emulator_with(&data, Some(("@-./_~?&=%+#", "-")));
+        assert_eq!(
+            snap.row_joins[0], CONT,
+            "setup: the word reaches past the top"
+        );
+        let foo_row = (0..snap.term_height)
+            .find(|&row| {
+                row_cells(&snap, row)
+                    .first()
+                    .is_some_and(|cell| cell.2 == TChar::Ascii(b'f'))
+            })
+            .expect("setup: the window shows `foo.bar`");
+        let unit = WindowUnit::word_around(&snap, foo_row, 6);
+        assert!(
+            unit.reach().reaches_above(),
+            "setup: the buffer must be asked"
+        );
+        let window_start = snap.total_rows - snap.term_height;
+        let (_, gui_end) = unit.cells(&snap, window_start);
+
+        let ask = unit.ask(&snap, window_start, SelectionUnitKind::Word);
+        let found = emu
+            .internal
+            .handler
+            .buffer()
+            .resolve_word_around(ask.cell.row, ask.cell.col)
+            .expect("the row exists");
+
+        assert_eq!(
+            (found.end.row, found.end.col),
+            (gui_end.row, gui_end.col),
+            "the buffer's word ends where the clicked word does"
+        );
     }
 
     #[test]

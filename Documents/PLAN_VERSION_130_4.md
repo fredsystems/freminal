@@ -10294,7 +10294,9 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   configuration key. Approach: decide between xterm's character classes and kitty's
   `select_by_word_characters` list (a maintainer decision on behaviour and configuration).
   Verification: handler tests per class. Scheduling: `FUTURE_PLANS.md` B.56 (number from the
-  orchestrator, 2026-12-22), which records both references and the open decision.
+  orchestrator, 2026-12-22), which records both references and the open decision. Status:
+  B.56 was promoted to Task 244 on 2026-12-23; R244.1–R244.5 settled the decision (kitty's
+  model), and Task 244 fixes it.
 - **221.C2 — `build_snapshot` allocated the window's joins twice on every snapshot.** Surface:
   the orchestrator's callgrind comparison against `main` (`846b31a1`) after merging it,
   2026-12-23, Ir inside `Bencher::iter`: `build_snapshot_80x24_clean` 1,958 → 2,793 (+42.65 %),
@@ -10788,10 +10790,52 @@ keep agreeing.
   cell, using the direction's table chosen once per row) and a cold `push_held`, called
   directly from the walk's per-entry closure. The remaining +1.84 % is the per-direction table
   in place of a fixed predicate.
+- **244.4** done (`7b7baaed`). Both keys, `SelectionConfig::word_characters()`, the pane seed at
+  all five spawn sites, the Apply/reload broadcast (one shared `Arc`, only when a key changed)
+  and the two Settings boxes. The boxes keep the text as typed and resynchronise from the draft
+  only when the draft differs from the set they last produced, so nothing is normalised per
+  frame. Four `selection_policy.rs` test literals gained `..SelectionConfig::default()` to
+  compile. `nix/nixos-module.nix` mirrors no per-key settings, so it is unchanged. No page
+  under `docs/` describes double-click selection; the keys reach users through the generated
+  configuration reference (`cargo xtask site-data` exports both with descriptions and
+  defaults).
+- **244.5** done. The changelog fragment (`double-click-word-characters.toml`, `changed`,
+  `selection`) landed with 244.4; the benchmark table is under 244.3; B.56 points here.
+
+### Final review (Task 244)
+
+The reviewer found two blocking issues, four should-fix and six nits. All are fixed in the review-fix commit
+except R12, which is resolved when the branch is merged.
+
+- **R1 (blocking).** The PTY-thread whole-word request probed the word's left end, so the
+  buffer decided the cells between it and the click with the forward rule. With a forward
+  set, the settled answer shrank the GUI's selection. Fixed: the probe is now the clicked
+  cell, and drag widening uses the same probe. The regression test resolves the buffer at
+  the cell `ask` returns; it failed before the fix.
+- **R2 (blocking).** `cargo xtask check-docs` failed on intra-doc links in the
+  `word_characters` module docs. Fixed with full-path links.
+- **R3.** A `Break` inside `WordFlags`' release left the held `/` for the next push. Both
+  slots are now taken before emitting. The test fails against the old code.
+- **R4.** The plan bookkeeping is done: Done notes, and 221.C1's status points here.
+- **R5.** The gap agreement cases also run under main `""` with forward `-`, and under a set
+  that contains a space.
+- **R6.** Opening the Settings window, a reload and a defaults restore now refill both boxes
+  with the saved, normalised set. An over-cap box shows a note. Edits use
+  `WordCharacterSet::new_counting`, which does not log, so only config load warns.
+- **R7.** `SelectionConfig::word_characters()` is renamed `word_rule()`.
+- **R8.** Tests check that the schema descriptions and `config_example.toml` state the real
+  limit.
+- **R9–R11.** Fixed the field order in the `Tables` literal, moved the test-module `use`
+  lines to the top, and made one `emulator_with` helper.
+- **R12.** The branch base is behind `main`, so the `MASTER_PLAN.md` and
+  `PLAN_VERSION_130.md` tables will conflict. The orchestrator resolves this at merge; the
+  branch changes none of the rows `main` changed.
+
+After the fixes, `resolve_word_mid` is at +1.37 % (76,105,140 → 77,147,833 Ir).
 
 ### Cleanup entries (Task 244)
 
-(None yet.)
+None. Every finding was fixed in the task.
 
 ---
 

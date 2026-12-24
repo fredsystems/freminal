@@ -433,12 +433,12 @@ pub fn compute(inputs: &UnicodeInputs) -> Result<Tables> {
     let letter_or_number = general_category.explicit_where(|value| value.starts_with(['L', 'N']));
 
     Ok(Tables {
-        letter_or_number,
         width_zero,
         width_two,
         emoji_vs16_widens: Ranges::from_unsorted(emoji.basic_vs16),
         emoji_vs15_narrows: basic_wide,
         invalid,
+        letter_or_number,
     })
 }
 

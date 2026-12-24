@@ -2222,7 +2222,7 @@ impl Default for SelectionConfig {
 impl SelectionConfig {
     /// The double-click word rule these settings describe.
     #[must_use]
-    pub fn word_characters(&self) -> WordCharacters {
+    pub fn word_rule(&self) -> WordCharacters {
         WordCharacters::new(
             self.word_characters.clone(),
             self.word_characters_forward.clone(),
@@ -5285,7 +5285,7 @@ mode = "both"
         let selection = SelectionConfig::default();
         assert_eq!(selection.word_characters.as_str(), "@-./_~?&=%+#");
         assert!(selection.word_characters_forward.is_empty());
-        assert_eq!(selection.word_characters(), WordCharacters::default());
+        assert_eq!(selection.word_rule(), WordCharacters::default());
     }
 
     #[test]
@@ -5303,7 +5303,7 @@ mode = "both"
         .expect("config should load");
         assert_eq!(cfg.selection.word_characters.as_str(), ":,\\");
         assert_eq!(cfg.selection.word_characters_forward.as_str(), "-→");
-        let rule = cfg.selection.word_characters();
+        let rule = cfg.selection.word_rule();
         assert_eq!(rule.main().as_str(), ":,\\");
         assert_eq!(rule.forward().as_str(), "-→");
     }
@@ -5327,7 +5327,7 @@ mode = "both"
         let cfg = Config::from_toml_str("[selection]\nword_characters = \"\"\n")
             .expect("config should load");
         assert!(cfg.selection.word_characters.is_empty());
-        assert!(cfg.selection.word_characters().main().is_empty());
+        assert!(cfg.selection.word_rule().main().is_empty());
     }
 
     #[test]
@@ -5351,6 +5351,24 @@ mode = "both"
         let back: Config = toml::from_str(&toml_str).expect("serialized TOML should round-trip");
         assert_eq!(back.selection.word_characters.as_str(), "a\"\\→");
         assert!(back.selection.word_characters_forward.is_empty());
+    }
+
+    #[test]
+    fn the_example_config_states_the_word_character_size_limit() {
+        let limit =
+            crate::buffer_states::word_characters::WordCharacterSet::MAX_CHARACTERS.to_string();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("config_example.toml");
+        let text = std::fs::read_to_string(&path).expect("config_example.toml is readable");
+        let section = text
+            .split("\n[selection]\n")
+            .nth(1)
+            .expect("the example has a [selection] section");
+        assert!(
+            section.contains(&format!("At most {limit} distinct characters")),
+            "the example must state the limit {limit}"
+        );
     }
 
     // ── Security config tests ────────────────────────────────────────
@@ -7157,6 +7175,33 @@ mod schema_tests {
             .into_iter()
             .filter(|(_, node)| node.get("properties").is_some())
             .collect()
+    }
+
+    #[test]
+    fn the_word_character_docs_state_the_real_size_limit() {
+        let limit =
+            crate::buffer_states::word_characters::WordCharacterSet::MAX_CHARACTERS.to_string();
+        let root = schemars::schema_for!(Config);
+        let selection = structs(&root)
+            .into_iter()
+            .find(|(name, _)| name == "SelectionConfig")
+            .map(|(_, node)| node)
+            .expect("the schema has a SelectionConfig");
+        let properties = selection
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .expect("SelectionConfig has properties");
+        for key in ["word_characters", "word_characters_forward"] {
+            let text = properties
+                .get(key)
+                .and_then(|node| <&Schema>::try_from(node).ok())
+                .and_then(description)
+                .unwrap_or_else(|| panic!("{key} has a description"));
+            assert!(
+                text.contains(&limit),
+                "{key}'s documentation must name the limit {limit}: {text}"
+            );
+        }
     }
 
     #[test]

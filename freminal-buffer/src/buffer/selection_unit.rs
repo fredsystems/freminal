@@ -612,6 +612,8 @@ pub(super) fn wrapped_head_of(role: CellRole) -> WrappedHead {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+    use std::sync::Arc;
 
     fn text(s: &str) -> Vec<TChar> {
         s.chars().map(TChar::from).collect()
@@ -1416,9 +1418,6 @@ mod tests {
     }
 
     // ── The configured word-character rule ──────────────────────────────
-
-    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
-    use std::sync::Arc;
 
     fn rule(main: &str, forward: &str) -> Arc<WordCharacters> {
         Arc::new(WordCharacters::new(

@@ -309,7 +309,7 @@ impl FreminalGui {
             || new_cfg.selection.word_characters_forward
                 != self.config.selection.word_characters_forward
         {
-            let rule = Arc::new(new_cfg.selection.word_characters());
+            let rule = Arc::new(new_cfg.selection.word_rule());
             for win in with_current(self.windows.values(), current.as_deref()) {
                 for tab in &win.tabs {
                     match tab.pane_tree.iter_panes() {
@@ -1440,6 +1440,7 @@ mod tests {
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99Expiry, Osc99Sound,
     };
+    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 
     use super::{
         Osc99FilterInstall, apply_pending_osc99_filter, install_osc99_filter, option_as_alt_for,
@@ -1770,8 +1771,6 @@ mod tests {
 
     // ── Word characters of `apply_config_state` ──────
 
-    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
-
     /// The `WordCharactersChange` rules waiting on `rx`.
     fn word_rule_changes(
         rx: &crossbeam_channel::Receiver<InputEvent>,
@@ -1790,7 +1789,7 @@ mod tests {
         let mut new = Config::default();
         new.selection.word_characters = WordCharacterSet::new(":,");
         new.selection.word_characters_forward = WordCharacterSet::new("-");
-        let expected = new.selection.word_characters();
+        let expected = new.selection.word_rule();
 
         gui.apply_config_state(new, None);
 
