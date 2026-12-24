@@ -14320,8 +14320,11 @@ Found with a search for `process::exit` under `freminal/src` at `7f8e9432`:
 
 The three `main.rs` exits run before `normal_run` creates the recording swap, so no recording
 can exist there; they are left alone. The seven GUI exits all run while a recording may be
-active (started with `--recording-path` or from the toggle) and are in scope. No other crate's
-production code calls `process::exit` on a path the GUI reaches.
+active (started with `--recording-path` or from the toggle) and are in scope. One more exit is
+on a path the GUI reaches (added by 234.C8): `pick_best_config` in
+`freminal-windowing/src/gl_context.rs` exits when glutin returns no GL config, which glutin's
+contract rules out once a display was built; `freminal-windowing` cannot reach
+`recording_exit`, so it is left alone.
 
 The writer's failure points (`recording.rs`): `run_writer` returns `Failed` when the header
 write fails; `BlockWriter` enters `SinkState::Failed` when a block write fails, and the writer
@@ -14441,7 +14444,65 @@ target are untouched.
 
 ### Cleanup entries (Task 234)
 
-None yet.
+Findings of the 234.6 spec review (S) and adversarial review (A), 2026-12-24. Each is fixed in
+this task unless its status says otherwise.
+
+- **234.C1 — The GUI froze when a block write failed (S R1, A R1; blocking).**
+  - *Found:* both reviews, in `handle_recording_failure` (234.4, `c16d402c`).
+  - *Impact:* after a block write fails the writer keeps draining until every sender is gone,
+    but the GUI joined it while still holding three clones of the handle (the polled `Arc`,
+    the compare-and-swap argument and the returned guard). A toggle-started recording on a full
+    disk hung `update()` forever. The tests missed it because `start_failing_recording` fails
+    at the header, which ends the writer on its own.
+  - *Fix:* drop every clone before touching the join handle, and do not join at all: the
+    failed writer does no more I/O, it is still registered, and the quit finish waits for it.
+    The join handle is dropped (detached). A test-utils helper whose sink takes the header and
+    refuses the first block (`start_recording_failing_after_header`) backs a GUI test that
+    sends an event, waits for the wake and polls; it hangs without the fix.
+  - *Verification:* that test, run with the old join restored, does not return.
+- **234.C2 — Stopping right after a failure said "Saved to" (A R2).**
+  - *Impact:* the poll runs once at the start of `update()`. A writer that failed after it,
+    followed by a stop in the same frame, gave "Recording stopped / Saved to `<path>`" for a
+    broken file, and no failure toast followed.
+  - *Fix:* `stop_recording` takes the handle out of the swap, and if its health is `Failed`
+    raises the failure toast instead; the handle is dropped before the join (the same pattern
+    as 234.C1).
+  - *Verification:* a test stopping a recording whose block write already failed gets the
+    error toast and returns.
+- **234.C3 — Docs and changelog promised a path for every failure (S R3, A R3).** A
+  `--recording-path` recording's toast has no path (R234.3). `docs/recording.md` and
+  `changelog.d/recording-failure-notice.toml` now say the path is shown for a recording
+  started from the menu or shortcut.
+- **234.C4 — Two health tests passed without their marks (A R4).** The header and finalize
+  tests read the state only after the registration guard, which marks it too. They now pause
+  the guard with the existing test hook and check the state before it runs.
+- **234.C5 — The wake ran inside the guard, before `done` (A R5, R6).** A panicking wake
+  during a writer panic would abort, and a slow one delays `finish_recordings`. The guard now
+  marks after sending `done`, `mark_failed` runs the wake under `catch_unwind`, and
+  `wake_on_failure` documents that the callback must neither block nor panic.
+- **234.C6 — `freminal` tests that start writers share the process registry (S R6, A R7).**
+  Under plain `cargo test` (threads, not nextest's processes) `finish_recordings` waited on
+  other tests' writers and `flush_active_recordings` could give up on a busy registry. The
+  `recording_exit` and `gui::recording` tests that start writers now hold one crate-wide test
+  lock.
+- **234.C7 — `start_failing_recording` covered only the header (A R8).** Its sink refuses
+  every write, not just the first, so only a header failure can be produced. Addressed by the
+  234.C1 helper; both helpers' docs say which failure they produce.
+- **234.C8 — The audit missed `freminal-windowing`'s exit (S R2).** `pick_best_config` in
+  `freminal-windowing/src/gl_context.rs` calls `process::exit(1)` when glutin returns no GL
+  config. glutin's contract makes that unreachable once a display was built, and
+  `freminal-windowing` cannot depend on the `freminal` crate's `recording_exit`. The audit
+  table gains the row and the sentence is corrected; no code change.
+- **234.C9 — The toast's title and detail were untested (S R4).** The title is a named
+  constant and the detail comes from one function, used by the poll and stop paths; tests pin
+  both detail branches and the placement.
+- **234.C10 — "Reads it up to the last part" is wrong for a header failure (S R5).**
+  `docs/recording.md` qualifies it: a recording that failed at its start may be empty.
+- **234.C11 — `FREC_FORMAT.md` overstated the fatal-exit footer (S R7).** It now says the
+  footer is written only when the handles are released within the bound; otherwise the file
+  behaves like a crash.
+- **234.C12 — 210.C3 and 210.C15 still said "scheduled" (S).** Both entries now point at this
+  task's commits.
 
 ---
 

@@ -86,6 +86,19 @@ fn finish_once(once: &Once, finish: impl FnOnce() -> FinishOutcome) {
     });
 }
 
+/// Serialises the tests that start recording writers.
+///
+/// Writers share one process-wide registry, which `finish_recordings` and
+/// `flush_active_recordings` walk, so under plain `cargo test` (threads, not one
+/// process per test) such tests must not overlap. Poison-tolerant: one failing test
+/// must not fail the others.
+#[cfg(test)]
+pub(crate) fn recording_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +155,7 @@ mod tests {
 
     #[test]
     fn a_registered_swap_is_cleared_and_the_recording_gets_its_footer() {
+        let _lock = recording_test_lock();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("fatal.frec");
         let (handle, mut join) =
@@ -159,6 +173,7 @@ mod tests {
 
     #[test]
     fn a_second_fatal_finish_with_the_same_once_does_nothing() {
+        let _lock = recording_test_lock();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let first = dir.path().join("first.frec");
         let second = dir.path().join("second.frec");
@@ -190,6 +205,7 @@ mod tests {
 
     #[test]
     fn without_a_swap_the_open_block_is_written() {
+        let _lock = recording_test_lock();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("flush.frec");
         let (handle, mut join) =

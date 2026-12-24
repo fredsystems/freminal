@@ -45,6 +45,24 @@ pub fn recording_term(shell: &ShellConfig) -> TermName {
     TermName::resolve(shell, TermPlatform::current(), None)
 }
 
+/// Title of the toast raised when a recording's writer fails.
+const RECORDING_FAILED_TITLE: &str = "Recording failed";
+
+/// Detail line of the failure toast; the recording's file is named when known.
+///
+/// A `--recording-path` recording has no known path here, so it gets the shorter text.
+fn recording_failure_detail(path: Option<&std::path::Path>) -> String {
+    path.map_or_else(
+        || "The file is incomplete.".to_owned(),
+        |path| {
+            format!(
+                "Could not write {}; the file is incomplete.",
+                path.display()
+            )
+        },
+    )
+}
+
 impl super::FreminalGui {
     /// Build a full [`TopologySnapshot`] describing every open window,
     /// tab, and pane at this instant.
@@ -228,8 +246,19 @@ impl super::FreminalGui {
             return;
         };
         if handle.health() == RecordingHealth::Failed {
-            self.handle_recording_failure(&handle);
+            self.handle_recording_failure(handle);
         }
+    }
+
+    /// Raise the "Recording failed" toast; `path` is the recording's file when known.
+    fn raise_recording_failure_toast(&self, path: Option<&std::path::Path>) {
+        self.route_freminal_toast(
+            freminal_common::config::FreminalToastCategory::Recording,
+            crate::gui::toast::ToastKind::Error,
+            RECORDING_FAILED_TITLE,
+            Some(recording_failure_detail(path)),
+            crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+        );
     }
 
     /// Turn recording off after `failed`'s writer failed, and tell the user.
@@ -237,48 +266,51 @@ impl super::FreminalGui {
     /// The swap is cleared only if it still holds `failed`; if a newer
     /// recording has replaced it, that recording's join handle and path are
     /// left alone.
-    fn handle_recording_failure(&mut self, failed: &Arc<RecordingHandle>) {
-        let current = Some(Arc::clone(failed));
+    fn handle_recording_failure(&mut self, failed: Arc<RecordingHandle>) {
+        let current = Some(Arc::clone(&failed));
         let previous = self
             .recording_swap
             .compare_and_swap(&current, None::<Arc<RecordingHandle>>);
         let cleared = previous
             .as_ref()
-            .is_some_and(|held| Arc::ptr_eq(held, failed));
+            .is_some_and(|held| Arc::ptr_eq(held, &failed));
+        // Release every clone of the handle held here.
+        drop(previous);
+        drop(current);
+        drop(failed);
         if !cleared {
             return;
         }
 
-        if let Some(mut join) = self.recording_join.take() {
-            join.join();
-        }
+        // Detach the writer instead of joining it. A failed writer does no more
+        // I/O and stays registered, so the quit finish waits for it; joining here
+        // could block the GUI on any sender that is still alive.
+        drop(self.recording_join.take());
 
         let path = self.recording_path.take();
-        let detail = path.as_ref().map_or_else(
-            || "The file is incomplete.".to_owned(),
-            |path| {
-                format!(
-                    "Could not write {}; the file is incomplete.",
-                    path.display()
-                )
-            },
-        );
         tracing::error!("Recording failed; the file is incomplete");
-        self.route_freminal_toast(
-            freminal_common::config::FreminalToastCategory::Recording,
-            crate::gui::toast::ToastKind::Error,
-            "Recording failed",
-            Some(detail),
-            crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-        );
+        self.raise_recording_failure_toast(path.as_deref());
     }
 
     fn stop_recording(&mut self) {
-        // Clear the swap first so PTY threads immediately stop emitting
+        // Take the handle out first so PTY threads immediately stop emitting
         // events. Dropping the handle(s) they may have cloned inside
         // `RecordingSwap` closes the sender side of the channel, which
         // causes the writer thread to exit its loop and finalize.
-        self.recording_swap.store(None);
+        let old = self.recording_swap.swap(None);
+        let failed = old
+            .as_ref()
+            .is_some_and(|handle| handle.health() == RecordingHealth::Failed);
+        drop(old);
+
+        if failed {
+            // Same reasoning as `handle_recording_failure`: no join.
+            drop(self.recording_join.take());
+            let path = self.recording_path.take();
+            tracing::error!("Recording failed; the file is incomplete");
+            self.raise_recording_failure_toast(path.as_deref());
+            return;
+        }
 
         if let Some(mut join) = self.recording_join.take() {
             // Block until the writer has flushed and finalized the file.
@@ -313,17 +345,22 @@ impl super::FreminalGui {
 mod tests {
     use std::sync::Arc;
 
-    use super::recording_term;
+    use super::{recording_failure_detail, recording_term};
     use crate::gui::test_support::gui_with_windows;
-    use crate::gui::toast::ToastKind;
+    use crate::gui::toast::{ToastKind, ToastPlacement};
+    use crate::recording_exit::recording_test_lock;
     use freminal_common::config::{Config, FreminalToastRouting, ShellConfig};
     use freminal_common::term_name::TermPlatform;
     use freminal_terminal_emulator::recording::{
-        RecordingMetadata, TopologySnapshot, parse_recording, start_failing_recording,
-        start_recording,
+        EventPayload, RecordingMetadata, TopologySnapshot, flush_active_recordings,
+        parse_recording, start_failing_recording, start_recording,
+        start_recording_failing_after_header,
     };
 
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
     fn recorded_term(shell: &ShellConfig) -> String {
+        let _lock = recording_test_lock();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("term.frec");
         let metadata = RecordingMetadata {
@@ -385,6 +422,7 @@ mod tests {
 
     #[test]
     fn a_failed_recording_turns_the_toggle_off_and_raises_one_error_toast() {
+        let _lock = recording_test_lock();
         let mut gui = gui_with_failed_recording(&Config::default());
         assert!(gui.is_recording());
 
@@ -395,10 +433,76 @@ mod tests {
         assert!(gui.recording_join.is_none());
         assert_eq!(gui.toasts.borrow().len(), 1);
         assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+        assert_eq!(
+            gui.toasts.borrow().last_placement(),
+            Some(ToastPlacement::WINDOW_CENTERED)
+        );
+    }
+
+    #[test]
+    fn the_failure_detail_names_the_file_when_it_is_known() {
+        assert_eq!(
+            recording_failure_detail(Some(std::path::Path::new("/tmp/a.frec"))),
+            "Could not write /tmp/a.frec; the file is incomplete."
+        );
+    }
+
+    #[test]
+    fn the_failure_detail_without_a_path_is_the_short_text() {
+        assert_eq!(recording_failure_detail(None), "The file is incomplete.");
+    }
+
+    /// A GUI holding a recording whose writer took the header and then failed its
+    /// first block write, with the writer still running. The handle is in the swap
+    /// and its join handle and a path are on the GUI.
+    fn gui_with_block_failed_recording() -> super::super::FreminalGui {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let (handle, join) = start_recording_failing_after_header(metadata(), 16).unwrap();
+        handle.emit(EventPayload::WindowClose { window_id: 0 });
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle.wake_on_failure(Box::new(move || {
+            let _ = tx.send(());
+        }));
+        gui.recording_swap.store(Some(Arc::new(handle)));
+        gui.recording_join = Some(join);
+        gui.recording_path = Some(std::path::PathBuf::from("/tmp/block-failed.frec"));
+        // The flush closes the open block, which the sink refuses.
+        flush_active_recordings(LIMIT);
+        rx.recv_timeout(LIMIT)
+            .expect("the writer reports its block failure");
+        gui
+    }
+
+    #[test]
+    fn a_block_failure_with_the_writer_still_running_does_not_hang_the_poll() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_block_failed_recording();
+
+        gui.poll_recording_health();
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_join.is_none());
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+    }
+
+    #[test]
+    fn stopping_a_recording_whose_block_write_failed_raises_the_failure_toast() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_block_failed_recording();
+
+        gui.toggle_recording();
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_join.is_none());
+        assert!(gui.recording_path.is_none());
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
     }
 
     #[test]
     fn a_second_poll_after_a_failure_pushes_nothing() {
+        let _lock = recording_test_lock();
         let mut gui = gui_with_failed_recording(&Config::default());
         gui.poll_recording_health();
         gui.poll_recording_health();
@@ -409,6 +513,7 @@ mod tests {
     #[test]
     fn disabled_recording_routing_still_turns_the_toggle_off_without_a_toast() {
         let mut config = Config::default();
+        let _lock = recording_test_lock();
         config.notifications.routing_recording = FreminalToastRouting::Disabled;
         let mut gui = gui_with_failed_recording(&config);
 
@@ -436,6 +541,7 @@ mod tests {
 
     #[test]
     fn a_healthy_recording_is_left_running() {
+        let _lock = recording_test_lock();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
         start_healthy(&mut gui, dir.path());
@@ -451,13 +557,14 @@ mod tests {
 
     #[test]
     fn a_failure_does_not_clear_a_newer_recording() {
+        let _lock = recording_test_lock();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
         let (failed, mut failed_join) = start_failing_recording(metadata(), 16).unwrap();
         let failed = Arc::new(failed);
         start_healthy(&mut gui, dir.path());
 
-        gui.handle_recording_failure(&failed);
+        gui.handle_recording_failure(Arc::clone(&failed));
 
         assert!(gui.is_recording(), "the newer recording stays");
         assert!(gui.recording_path.is_some());
