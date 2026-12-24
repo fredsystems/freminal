@@ -284,9 +284,12 @@ pub fn handle_pointer_button(
     match mouse_track {
         MouseTrack::XtMsex10 => {
             if current_state.button_pressed {
+                // X10 mode reports the button only, in every coordinate
+                // encoding: xterm's `EmitButtonCode` leaves the key state
+                // (Shift, Meta, Control) to the later tracking modes.
                 return Some(encode_x11_mouse_button(
                     ButtonReport::Press(button),
-                    current_state.modifiers,
+                    Modifiers::NONE,
                     &current_state.mouse_position,
                     encoding,
                     s8c1t,
@@ -2231,6 +2234,10 @@ mod tests {
                 hover_after(last, ALL_MODS, &MouseEncoding::X11, S8c1t::SevenBit),
                 b"\x1b[M_%#"
             );
+            assert_eq!(
+                hover_after(last, ALL_MODS, &MouseEncoding::Utf8, S8c1t::SevenBit),
+                b"\x1b[M_%#"
+            );
         }
     }
 
@@ -2253,6 +2260,15 @@ mod tests {
                 S8c1t::EightBit
             ),
             b"\x9b<35;41;31M"
+        );
+        assert_eq!(
+            hover_after(
+                PointerButton::Secondary,
+                Modifiers::NONE,
+                &MouseEncoding::Utf8,
+                S8c1t::EightBit
+            ),
+            b"\x9bMC%#"
         );
     }
 
@@ -2277,5 +2293,59 @@ mod tests {
         assert_eq!(held(PointerButton::Primary), b"\x1b[<32;5;3M");
         assert_eq!(held(PointerButton::Middle), b"\x1b[<33;5;3M");
         assert_eq!(held(PointerButton::Secondary), b"\x1b[<34;5;3M");
+    }
+
+    // ── X10 (`?9`) presses carry the button only ──────────────────
+
+    fn x10_press(button: PointerButton, modifiers: Modifiers, encoding: &MouseEncoding) -> Vec<u8> {
+        let state =
+            PreviousMouseState::new(button, true, FreminalMousePosition::new(4, 2), modifiers);
+        handle_pointer_button(
+            button,
+            &state,
+            &MouseTrack::XtMsex10,
+            encoding,
+            S8c1t::SevenBit,
+        )
+        .expect("an X10 press must report")
+    }
+
+    #[test]
+    fn x10_press_carries_the_button_and_no_modifier_bits() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        };
+        for modifiers in [Modifiers::NONE, shift, ctrl, alt, ALL_MODS] {
+            // Cb is ' ' + button: 0x20 for the primary button, '!' for middle.
+            assert_eq!(
+                x10_press(PointerButton::Primary, modifiers, &MouseEncoding::X11),
+                b"\x1b[M %#",
+                "default encoding, {modifiers:?}"
+            );
+            assert_eq!(
+                x10_press(PointerButton::Middle, modifiers, &MouseEncoding::X11),
+                b"\x1b[M!%#",
+                "default encoding, middle, {modifiers:?}"
+            );
+            assert_eq!(
+                x10_press(PointerButton::Primary, modifiers, &MouseEncoding::Utf8),
+                b"\x1b[M %#",
+                "?1005, {modifiers:?}"
+            );
+            assert_eq!(
+                x10_press(PointerButton::Primary, modifiers, &MouseEncoding::Sgr),
+                b"\x1b[<0;5;3M",
+                "SGR, {modifiers:?}"
+            );
+        }
     }
 }

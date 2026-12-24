@@ -3487,6 +3487,28 @@ fn terminal_rect_origin(
     freminal_common::geometry::point(pane_rect.min.x + gutter_inset, pane_rect.min.y)
 }
 
+/// What one pane's [`FreminalTerminalWidget::show`] hands back to the window's
+/// pane loop.
+#[derive(Debug)]
+pub struct PaneShowOutcome {
+    /// A primary press landed inside this pane's terminal rect, so an inactive
+    /// pane is focused by it.
+    pub left_clicked: bool,
+    /// Whether a middle press the terminal kept asks for the PRIMARY selection
+    /// to be pasted into this pane.
+    pub middle_click_paste: MiddleClickPasteRequest,
+    /// Whether a link was copied to the system clipboard from the context menu
+    /// this frame. Selection copies are completed by the window's per-frame
+    /// poll, not here.
+    pub copy_notice: CopyNotice,
+    /// Actions the frame's input queued for the window to apply once the pane
+    /// loop is done.
+    pub deferred_actions: Vec<freminal_common::keybindings::KeyAction>,
+    /// Whether a Reset Terminal key was pressed after the pane's program had
+    /// exited, so nothing was sent.
+    pub reset_refused: ResetRefusal,
+}
+
 impl FreminalTerminalWidget {
     /// Create a new `FreminalTerminalWidget`, loading fonts and initialising
     /// shared rendering resources from the provided config.
@@ -3704,8 +3726,7 @@ impl FreminalTerminalWidget {
     ///   text, dropped files) goes through its `gate_input`, so a held pane
     ///   (child ended) is marked to close instead of being sent anything.
     ///
-    /// Returns `(left_mouse_button_pressed, middle_click_paste, copy_notice,
-    /// deferred_actions, reset_refused)`. `reset_refused` is
+    /// Returns a [`PaneShowOutcome`]. Its `reset_refused` is
     /// `ResetRefusal::PaneHeld` iff a Reset Terminal key was pressed in this
     /// pane after its program had exited (nothing was sent). `middle_click_paste` is
     /// `MiddleClickPasteRequest::Requested` iff a middle press inside this
@@ -3753,13 +3774,7 @@ impl FreminalTerminalWidget {
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
         pane_life: &mut crate::gui::panes::PaneLife,
-    ) -> (
-        bool,
-        MiddleClickPasteRequest,
-        CopyNotice,
-        Vec<freminal_common::keybindings::KeyAction>,
-        ResetRefusal,
-    ) {
+    ) -> PaneShowOutcome {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
         // up-to-date.  We just read `ppp` for logical-pixel conversions.
@@ -6421,13 +6436,13 @@ impl FreminalTerminalWidget {
             CopyNotice::None
         };
 
-        (
-            left_mouse_button_pressed,
+        PaneShowOutcome {
+            left_clicked: left_mouse_button_pressed,
             middle_click_paste,
             copy_notice,
             deferred_actions,
             reset_refused,
-        )
+        }
     }
 
     /// Apply config changes that can be hot-reloaded at runtime.

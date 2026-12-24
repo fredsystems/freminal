@@ -1814,6 +1814,14 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         // for a PRIMARY paste.  All other events (keyboard, scroll, paste,
         // mouse tracking) are suppressed — they belong to the active pane.
         if matches!(pane_focus, PaneFocus::Inactive) {
+            // A release that lands while the window is unfocused may not be
+            // delivered, so an inactive pane forgets its presses too, as the
+            // active pane does: a press reported before the pane stopped being
+            // active would otherwise owe a release that may never come.
+            if matches!(event, Event::WindowFocused(false)) {
+                view_state.override_presses.clear();
+                view_state.reported_presses.clear();
+            }
             if let Event::PointerButton {
                 button,
                 pressed,
@@ -1829,7 +1837,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // press this pane reported before it stopped being active,
                     // so it must not be owed to the child later.
                     view_state.override_presses.release(*button);
-                    let _ = view_state.reported_presses.take_release(*button);
+                    view_state.reported_presses.forget_release(*button);
                 } else if terminal_rect.contains(*pos) {
                     if *button == PointerButton::Primary {
                         left_mouse_button_pressed = true;
@@ -2038,6 +2046,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 } else {
                     None
                 };
+                // "The active tracking mode would report this motion", not
+                // "this motion will be reported": the out-of-frame hook decides
+                // that, and may still decline (the press is not one this pane
+                // reported, the press began over chrome). This only keeps the
+                // arm from also extending the selection.
                 let report_wanted = !view_state.override_presses.owns_motion(moving_button)
                     && motion_track_wants_report(
                         effective_mouse_tracking,
@@ -2158,7 +2171,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                         view_state.override_presses.release(*button);
                         // Nothing is reported for a release outside the pane,
                         // so a release owed for its press is dropped with it.
-                        let _ = view_state.reported_presses.take_release(*button);
+                        view_state.reported_presses.forget_release(*button);
                     }
                     if *button == PointerButton::Primary
                         && !*pressed
@@ -12657,6 +12670,17 @@ mod reported_press_input_tests {
         pane_focus: PaneFocus,
         events: Vec<Event>,
     ) -> Vec<Vec<u8>> {
+        drive_with_placeholders(snap, view_state, pane_focus, &[], events)
+    }
+
+    /// [`drive`] with fold placeholders on screen.
+    fn drive_with_placeholders(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        pane_focus: PaneFocus,
+        placeholder_rects: &[(Rect, CommandBlockId)],
+        events: Vec<Event>,
+    ) -> Vec<Vec<u8>> {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut input_state = InputState::default();
         input_state.raw.events.extend(events);
@@ -12675,7 +12699,7 @@ mod reported_press_input_tests {
             binding_map: &binding_map,
             pane_focus,
             recording_ctx: None,
-            placeholder_rects: &[],
+            placeholder_rects,
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
@@ -12951,5 +12975,162 @@ mod reported_press_input_tests {
             vs.reported_presses,
             crate::gui::terminal::reported_presses::ReportedPresses::default()
         );
+    }
+
+    #[test]
+    fn an_inactive_pane_forgets_its_presses_when_the_window_loses_focus() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(&snap, &mut vs, vec![press(PointerButton::Primary)]),
+            vec![b"\x1b[<0;3;5M".to_vec()]
+        );
+        vs.override_presses.record(PointerButton::Middle);
+        // A pane-focus key made another pane active; the window then loses
+        // focus while this pane is inactive.
+        let _ = drive(
+            &snap,
+            &mut vs,
+            PaneFocus::Inactive,
+            vec![Event::WindowFocused(false)],
+        );
+        assert!(vs.reported_presses.is_empty());
+        assert!(!vs.override_presses.is_active());
+        assert_eq!(
+            active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new(),
+            "the release of a forgotten press is not owed"
+        );
+    }
+
+    #[test]
+    fn an_inactive_pane_keeps_its_presses_across_other_events() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        let _ = drive(
+            &snap,
+            &mut vs,
+            PaneFocus::Inactive,
+            vec![Event::WindowFocused(true)],
+        );
+        assert_eq!(
+            active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+            vec![b"\x1b[<0;3;5m".to_vec()]
+        );
+    }
+
+    // ── A drag follows the press record ───────────────────────────────
+
+    /// Whether the out-of-frame hook would now report a drag of the primary
+    /// button to a pane in this state, the press having begun over the
+    /// terminal. Sent bytes are discarded.
+    fn drag_is_reported(snap: &TerminalSnapshot, vs: &mut ViewState) -> bool {
+        use crate::gui::published_frame_state::PanePointerReportInputs;
+        use crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report;
+        use crate::gui::terminal::shift_override::{HeldPress, PressOrigin};
+
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let inputs = PanePointerReportInputs {
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            cell_size: egui::vec2(8.0, 16.0),
+            pixels_per_point: 1.0,
+            modal_or_drag: false,
+            context_menu: false,
+            search_overlay: false,
+            command_history: false,
+            scrollbar_drag: false,
+            scrollbar_hit_rect: None,
+        };
+        // Each probe is a fresh gesture position, so the hook's own
+        // unchanged-position check never hides a report.
+        vs.immediate_mouse_report.reset();
+        maybe_send_immediate_motion_report(
+            vs,
+            snap,
+            &input_tx,
+            Some(inputs),
+            Some(HeldPress::at_press(
+                PointerButton::Primary,
+                Modifiers::NONE,
+                PressOrigin::Terminal,
+            )),
+            freminal_windowing::PointerMotionEvent {
+                pos: CELL,
+                modifiers: Modifiers::NONE,
+            },
+        );
+        input_rx.try_iter().next().is_some()
+    }
+
+    #[test]
+    fn a_drag_of_a_reported_press_is_reported() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        assert!(drag_is_reported(&snap, &mut vs));
+    }
+
+    #[test]
+    fn a_drag_of_a_fold_placeholder_press_is_not_reported() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let placeholder = [(
+            Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 16.0)),
+            CommandBlockId(1),
+        )];
+        let _ = drive_with_placeholders(
+            &snap,
+            &mut vs,
+            PaneFocus::Active,
+            &placeholder,
+            vec![press(PointerButton::Primary)],
+        );
+        assert!(!drag_is_reported(&snap, &mut vs));
+    }
+
+    #[test]
+    fn a_drag_of_a_press_made_while_scrolled_back_is_not_reported_after_returning_to_live() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        vs.scroll_offset = 5;
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        vs.scroll_offset = 0;
+        assert!(!drag_is_reported(&snap, &mut vs));
+    }
+
+    #[test]
+    fn a_drag_of_a_press_made_before_tracking_was_enabled_is_not_reported() {
+        let mut vs = ViewState::new();
+        let off = snapshot(MouseTrack::NoTracking, MouseEncoding::Sgr);
+        let _ = active(&off, &mut vs, vec![press(PointerButton::Primary)]);
+        let any = snapshot(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        assert!(!drag_is_reported(&any, &mut vs));
+    }
+
+    #[test]
+    fn a_press_over_chrome_then_a_release_over_the_terminal_sends_nothing() {
+        // The press lands above the terminal rect (the tab bar), where the
+        // frame ignores it; the release lands over the terminal.
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let over_chrome = egui::pos2(20.0, -12.0);
+        assert_eq!(
+            active(
+                &snap,
+                &mut vs,
+                vec![
+                    Event::PointerButton {
+                        pos: over_chrome,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                    release(PointerButton::Primary),
+                ]
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+        assert!(vs.reported_presses.is_empty());
     }
 }

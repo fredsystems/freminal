@@ -33,12 +33,12 @@ use freminal_common::buffer_states::modes::mouse::MouseTrack;
 use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
 
 use crate::gui::mouse::{FreminalMousePosition, PreviousMouseState, handle_pointer_moved};
-use crate::gui::panes::PaneId;
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::view_state::ViewState;
 
 use super::coords::encode_egui_mouse_pos;
 use super::input::send_mouse_report;
+use super::reported_presses::PressReport;
 use super::shift_override::{HeldPress, PressOrigin};
 
 /// Whether `inputs`' cell dimensions
@@ -101,9 +101,19 @@ pub(in crate::gui) fn pointer_position_in_pane(
 /// yet say so, so a motion that carries a tab or menu press into the terminal
 /// before the next frame would otherwise be reported.
 ///
-/// `pane_id` is the pane being reported to. A held press that began in a
-/// different known pane (its [`PressOrigin`]) sends nothing here: the drag
-/// belongs to the pane whose program saw the press.
+/// While a button is held, a drag is reported only for a press this pane
+/// reported: the held button's slot in `ViewState::reported_presses` must be
+/// [`PressReport::Reported`]. The frame that handles the press records it, so
+/// a press that went nowhere (a fold placeholder click, a press made while
+/// scrolled back or before the tracking mode was set, one the Shift override
+/// took, one reported to another pane) never has its drag reported, and a
+/// motion that arrives before that frame sends nothing rather than a drag
+/// ahead of its own press. Nothing is sent in those cases and the position
+/// baseline is left alone, so the first motion after the frame settles the
+/// press is judged against the baseline from before the gesture and reports
+/// the drag at its new cell. That includes `?1003`: while a button is held
+/// whose press this pane did not report, not even a hover is sent; hover
+/// resumes with the release.
 ///
 /// `held_press` is the WINDOW-owned physical button state
 /// (`PerWindowState::held_pointer_button`) — see that field's doc for why
@@ -114,7 +124,6 @@ pub(in crate::gui) fn pointer_position_in_pane(
 /// defaults to `Primary` for (matching its own `Default` impl) since the
 /// identity is meaningless when nothing is held.
 pub(in crate::gui) fn maybe_send_immediate_motion_report(
-    pane_id: PaneId,
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
@@ -159,15 +168,6 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
         return;
     }
 
-    // A press that began in another pane was delivered to that pane's program
-    // only, and its drag stays that pane's even when this pane has since become
-    // the active one (a pane-focus key while the button is held). This pane's
-    // program never saw the press, so it is not told of a drag. A press whose
-    // pane is unknown keeps the ordinary handling.
-    if held_press.is_some_and(|held| held.origin.belongs_to_another_pane(pane_id)) {
-        return;
-    }
-
     // A press the Shift override took keeps the terminal in charge of that
     // button's whole gesture, so its motion is never reported. The press is
     // recorded in `override_presses` by the frame that handles it, but a motion
@@ -181,6 +181,17 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
         .owns_motion(held_press.map(|held| held.button))
         || held_press.is_some_and(|held| held.is_override_press(&snap.mouse_tracking))
     {
+        return;
+    }
+
+    // The drag belongs to the pane whose program saw the press. The frame that
+    // handles the press records whether this pane reported it; until then, and
+    // for a press this pane did not report, the drag is not this pane's to
+    // report. The baseline is left alone so the next motion after the frame is
+    // judged against what the program last saw.
+    if held_press.is_some_and(|held| {
+        view_state.reported_presses.press_of(held.button) != PressReport::Reported
+    }) {
         return;
     }
 
@@ -222,11 +233,6 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
 mod tests {
     use super::*;
     use freminal_common::buffer_states::modes::mouse::MouseEncoding;
-
-    /// The pane numbered `n`, as the window would name it.
-    fn pane(n: u64) -> PaneId {
-        crate::gui::panes::PaneIdGenerator::new(n).next_id()
-    }
 
     /// A minimal live `Receiver`/`Sender` pair plus the pieces
     /// `maybe_send_immediate_motion_report` needs, constructible headlessly
@@ -284,7 +290,6 @@ mod tests {
     fn unpublished_geometry_sends_nothing() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -303,7 +308,6 @@ mod tests {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         f.view_state.scroll_offset = 1;
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -337,7 +341,6 @@ mod tests {
                 _ => unreachable!(),
             }
             maybe_send_immediate_motion_report(
-                pane(1),
                 &mut f.view_state,
                 &f.snap,
                 &f.input_tx,
@@ -360,7 +363,6 @@ mod tests {
     fn position_outside_terminal_rect_sends_nothing() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -378,7 +380,6 @@ mod tests {
     fn no_tracking_sends_nothing() {
         let mut f = fixture(MouseTrack::NoTracking, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -402,27 +403,33 @@ mod tests {
     /// A held press of `button` that began with `at_press` modifiers over the
     /// terminal.
     fn held(button: egui::PointerButton, at_press: egui::Modifiers) -> HeldPress {
-        HeldPress::at_press(button, at_press, PressOrigin::Terminal(None))
+        HeldPress::at_press(button, at_press, PressOrigin::Terminal)
     }
 
-    /// Feed one motion at a fixed position and say whether it sent a report.
+    /// Feed one motion at a fixed position, after the frame has recorded the
+    /// held press as reported to this pane, and say whether it sent a report.
+    /// Each test below then isolates the one gate it is about.
     fn motion_sends_bytes(
         f: &mut Fixture,
         held_press: Option<HeldPress>,
         modifiers: egui::Modifiers,
     ) -> bool {
-        motion_sends_bytes_for(f, pane(1), held_press, modifiers)
+        if let Some(held) = held_press {
+            f.view_state
+                .reported_presses
+                .note_press(held.button, PressReport::Reported);
+        }
+        motion_sends_bytes_unrecorded(f, held_press, modifiers)
     }
 
-    /// Feed one motion reported for `reported_pane`.
-    fn motion_sends_bytes_for(
+    /// Feed one motion without touching `reported_presses`: the frame has not
+    /// recorded the held press, or recorded it as not reported.
+    fn motion_sends_bytes_unrecorded(
         f: &mut Fixture,
-        reported_pane: PaneId,
         held_press: Option<HeldPress>,
         modifiers: egui::Modifiers,
     ) -> bool {
         maybe_send_immediate_motion_report(
-            reported_pane,
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -584,7 +591,7 @@ mod tests {
         let press = HeldPress::at_press(
             egui::PointerButton::Primary,
             egui::Modifiers::NONE,
-            PressOrigin::Terminal(None),
+            PressOrigin::Terminal,
         );
         assert!(motion_sends_bytes(
             &mut f,
@@ -593,61 +600,97 @@ mod tests {
         ));
     }
 
-    // ── Press pane ─────────────────────────────────────────────────
+    // ── Drag only for a press this pane reported ─────────────────────
 
-    #[test]
-    fn a_drag_that_began_in_another_pane_is_not_reported_to_this_one() {
-        for tracking in [MouseTrack::XtMseBtn, MouseTrack::XtMseAny] {
-            let mut f = fixture(tracking.clone(), MouseEncoding::Sgr);
-            let press = HeldPress::at_press(
-                egui::PointerButton::Primary,
-                egui::Modifiers::NONE,
-                PressOrigin::Terminal(Some(pane(1))),
-            );
-            assert!(
-                !motion_sends_bytes_for(&mut f, pane(2), Some(press), egui::Modifiers::NONE),
-                "{tracking:?}"
-            );
-            assert_eq!(f.view_state.immediate_mouse_report.position, None);
-        }
+    fn left_press() -> HeldPress {
+        held(egui::PointerButton::Primary, egui::Modifiers::NONE)
     }
 
     #[test]
-    fn a_drag_is_still_reported_to_the_pane_the_press_began_in() {
+    fn a_drag_is_not_reported_for_a_press_this_pane_did_not_report() {
+        // Never recorded: the press went to another pane, was a fold
+        // placeholder click, was made while scrolled back, or before the
+        // tracking mode was set. All leave the slot at `NotReported`.
         for tracking in [MouseTrack::XtMseBtn, MouseTrack::XtMseAny] {
             let mut f = fixture(tracking.clone(), MouseEncoding::Sgr);
-            let press = HeldPress::at_press(
-                egui::PointerButton::Primary,
-                egui::Modifiers::NONE,
-                PressOrigin::Terminal(Some(pane(1))),
-            );
+            f.view_state
+                .reported_presses
+                .note_press(egui::PointerButton::Primary, PressReport::NotReported);
             assert!(
-                motion_sends_bytes_for(&mut f, pane(1), Some(press), egui::Modifiers::NONE),
+                !motion_sends_bytes_unrecorded(&mut f, Some(left_press()), egui::Modifiers::NONE),
                 "{tracking:?}"
+            );
+            assert_eq!(
+                f.view_state.immediate_mouse_report.position, None,
+                "{tracking:?}: the baseline is left alone"
             );
         }
     }
 
     #[test]
-    fn a_drag_with_an_unknown_press_pane_is_still_reported() {
+    fn a_drag_is_reported_for_a_press_this_pane_reported() {
+        for tracking in [MouseTrack::XtMseBtn, MouseTrack::XtMseAny] {
+            let mut f = fixture(tracking.clone(), MouseEncoding::Sgr);
+            assert!(
+                motion_sends_bytes(&mut f, Some(left_press()), egui::Modifiers::NONE),
+                "{tracking:?}"
+            );
+            assert!(f.view_state.immediate_mouse_report.position.is_some());
+        }
+    }
+
+    #[test]
+    fn only_the_held_buttons_own_press_record_counts() {
+        // Middle was reported, but the held button is primary.
         let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
-        assert!(motion_sends_bytes_for(
+        f.view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Middle, PressReport::Reported);
+        assert!(!motion_sends_bytes_unrecorded(
             &mut f,
-            pane(2),
-            Some(held(egui::PointerButton::Primary, egui::Modifiers::NONE)),
+            Some(left_press()),
             egui::Modifiers::NONE
         ));
     }
 
     #[test]
-    fn hover_in_another_pane_is_still_reported_with_no_button_held() {
+    fn a_held_press_the_frame_has_not_recorded_sends_nothing_until_it_does() {
+        // The motion arrives between the press and the frame that reports it:
+        // a drag now would reach the child before its own press.
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
-        assert!(motion_sends_bytes_for(
+        assert!(!motion_sends_bytes_unrecorded(
             &mut f,
-            pane(2),
-            None,
+            Some(left_press()),
             egui::Modifiers::NONE
         ));
+        assert_eq!(f.view_state.immediate_mouse_report.position, None);
+
+        // The frame reports the press; the next motion, at the same place, is
+        // judged against the untouched baseline and is sent.
+        assert!(motion_sends_bytes(
+            &mut f,
+            Some(left_press()),
+            egui::Modifiers::NONE
+        ));
+    }
+
+    #[test]
+    fn hover_is_not_reported_while_a_button_is_held_that_this_pane_did_not_report() {
+        // Under ?1003 too: the gesture belongs to whoever took the press, and
+        // hover resumes with the release.
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        assert!(!motion_sends_bytes_unrecorded(
+            &mut f,
+            Some(left_press()),
+            egui::Modifiers::NONE
+        ));
+        assert!(motion_sends_bytes(&mut f, None, egui::Modifiers::NONE));
+    }
+
+    #[test]
+    fn hover_is_reported_with_no_button_held() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        assert!(motion_sends_bytes(&mut f, None, egui::Modifiers::NONE));
     }
 
     #[test]
@@ -676,7 +719,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -698,7 +740,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -720,7 +761,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -742,7 +782,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -764,7 +803,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -786,7 +824,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -808,7 +845,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -830,7 +866,6 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -851,7 +886,6 @@ mod tests {
         // not be caught by the new finite/positive checks.
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -871,7 +905,6 @@ mod tests {
     fn xtmseany_reports_plain_motion_regardless_of_button_state() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -895,7 +928,6 @@ mod tests {
 
         // No button held -> no report.
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -913,9 +945,12 @@ mod tests {
         );
 
         // Hold the primary button (as `app_impl.rs` would pass in from
-        // `PerWindowState::held_pointer_button`), then move again.
+        // `PerWindowState::held_pointer_button`) whose press the frame has
+        // reported to this pane, then move again.
+        f.view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::Reported);
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -936,7 +971,6 @@ mod tests {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::SgrPixels);
 
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -950,7 +984,6 @@ mod tests {
         let first = sent_bytes(&f.input_rx).expect("first sub-cell move should report");
 
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -970,7 +1003,6 @@ mod tests {
         // Repeating the exact same position produces no third report (no
         // spurious duplicate at a stationary pointer).
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -1000,7 +1032,6 @@ mod tests {
         assert_eq!(f.view_state.immediate_mouse_report.position, None);
 
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -1021,7 +1052,6 @@ mod tests {
     fn first_motion_landing_at_the_pixel_origin_still_reports() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::SgrPixels);
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -1054,7 +1084,6 @@ mod tests {
         let pos = egui::pos2(16.0, 16.0);
 
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -1071,7 +1100,6 @@ mod tests {
         );
 
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -1093,7 +1121,6 @@ mod tests {
         f.view_state.immediate_mouse_report.reset();
 
         maybe_send_immediate_motion_report(
-            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
@@ -1125,7 +1152,6 @@ mod tests {
             let mut f = fixture(MouseTrack::XtMseAny, encoding.clone());
             f.snap.kitty_keyboard_flags = flags;
             maybe_send_immediate_motion_report(
-                pane(1),
                 &mut f.view_state,
                 &f.snap,
                 &f.input_tx,
