@@ -1538,6 +1538,15 @@ pub struct ViewState {
     /// out-of-frame motion reports. See `terminal::shift_override`.
     pub override_presses: crate::gui::terminal::shift_override::OverridePresses,
 
+    /// The button presses this pane reported to its child and has not yet seen
+    /// released. A release is reported only for a press recorded here.
+    ///
+    /// Per pane because each pane's child has its own report stream: a press
+    /// reported to one pane's child says nothing about another's, and a release
+    /// that lands in a different pane than its press must not reach it. See
+    /// `terminal::reported_presses`.
+    pub(in crate::gui) reported_presses: crate::gui::terminal::reported_presses::ReportedPresses,
+
     /// Current text selection state (anchor, end, `is_selecting`).
     ///
     /// Populated when the user clicks and drags with the primary mouse button
@@ -1832,6 +1841,7 @@ impl Default for ViewState {
             zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
             override_presses: crate::gui::terminal::shift_override::OverridePresses::default(),
+            reported_presses: crate::gui::terminal::reported_presses::ReportedPresses::default(),
             selection: SelectionState::default(),
             pending_pastes: PendingPastes::default(),
             folded_blocks: HashSet::new(),

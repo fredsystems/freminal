@@ -4100,6 +4100,9 @@ impl FreminalTerminalWidget {
             // will not reach this path either, and a record that outlived its
             // gesture would swallow the next click of that button.
             view_state.override_presses.clear();
+            // And a release the pane reported a press for will not arrive, so
+            // the record would owe the child a release after the next gesture.
+            view_state.reported_presses.clear();
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
                 // pane's `terminal_rect`; the same press+drag would
@@ -12682,6 +12685,35 @@ mod show_frame_tests {
         harness.cache.previous_live_suppression = InputSuppression::Suppressed;
         harness.show_frame(&snap, Vec::new());
         assert!(!harness.view_state.override_presses.is_active());
+    }
+
+    /// A press the pane reported has no release that can reach a suppressed
+    /// pane either, so the frame that suppresses it stops owing that release.
+    #[test]
+    fn a_suppressed_frame_forgets_the_presses_the_pane_reported() {
+        use crate::gui::terminal::reported_presses::{PressReport, ReportedPresses};
+
+        let mut harness = ShowHarness::new();
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        harness
+            .view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::Reported);
+
+        // An unsuppressed frame leaves it alone.
+        harness.show_frame(&snap, Vec::new());
+        assert_ne!(
+            harness.view_state.reported_presses,
+            ReportedPresses::default()
+        );
+
+        harness.cache.previous_live_suppression = InputSuppression::Suppressed;
+        harness.show_frame(&snap, Vec::new());
+        assert_eq!(
+            harness.view_state.reported_presses,
+            ReportedPresses::default()
+        );
     }
 
     /// A drag that never moved collapses when interrupted: nothing to publish.

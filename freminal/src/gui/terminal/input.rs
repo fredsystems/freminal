@@ -54,6 +54,7 @@ use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
 use super::middle_click::{MiddleClickPasteRequest, MiddleClickPolicy};
 use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use super::prompt_click::{PromptClickPolicy, PromptClickRelease};
+use super::reported_presses::PressReport;
 use super::shift_override::{ButtonPhase, ButtonRoute, route_pointer_button};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
@@ -1780,8 +1781,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // The release of a press the terminal holds (taken by the
                     // override, or a focus click), in this frame or an earlier
                     // one, ends it. An inactive pane reports nothing, so only
-                    // the record needs to go.
+                    // the records need to go. A release that lands here ends a
+                    // press this pane reported before it stopped being active,
+                    // so it must not be owed to the child later.
                     view_state.override_presses.release(*button);
+                    let _ = view_state.reported_presses.take_release(*button);
                 } else if terminal_rect.contains(*pos) {
                     if *button == PointerButton::Primary {
                         left_mouse_button_pressed = true;
@@ -1884,6 +1888,12 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // delivered, so the presses the override holds are
                     // forgotten with the rest of the gesture.
                     view_state.override_presses.clear();
+                    // The same for the presses reported to the child: their
+                    // releases are not owed once they may not be delivered.
+                    // `PointerGone` does not clear them: a held button's
+                    // release is delivered after the pointer leaves and
+                    // returns.
+                    view_state.reported_presses.clear();
                 }
                 // The held-key tracking (physical Super) is cleared on
                 // focus-loss by the window's key-identity table, which sees
@@ -2092,6 +2102,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // the gesture.
                     if !*pressed {
                         view_state.override_presses.release(*button);
+                        // Nothing is reported for a release outside the pane,
+                        // so a release owed for its press is dropped with it.
+                        let _ = view_state.reported_presses.take_release(*button);
                     }
                     if *button == PointerButton::Primary
                         && !*pressed
@@ -2143,7 +2156,19 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     effective_mouse_tracking,
                 );
 
-                let response = if shift_right_click || route != ButtonRoute::Normal {
+                // A release is reported only for a press this pane reported.
+                // Reading the record clears it, so every release ends its
+                // gesture whichever way it is handled.
+                let release_owed = if *pressed {
+                    PressReport::NotReported
+                } else {
+                    view_state.reported_presses.take_release(*button)
+                };
+
+                let response = if shift_right_click
+                    || route != ButtonRoute::Normal
+                    || (!*pressed && release_owed == PressReport::NotReported)
+                {
                     None
                 } else {
                     handle_pointer_button(
@@ -2198,7 +2223,22 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 {
                     view_state.unfold(block_id);
                     resend_scroll_window(snap, view_state, input_tx);
+                    // The press is consumed, not reported.
+                    view_state
+                        .reported_presses
+                        .note_press(*button, PressReport::NotReported);
                     continue;
+                }
+
+                if *pressed {
+                    view_state.reported_presses.note_press(
+                        *button,
+                        if response.is_some() {
+                            PressReport::Reported
+                        } else {
+                            PressReport::NotReported
+                        },
+                    );
                 }
 
                 if let Some(report) = response {
@@ -2206,8 +2246,12 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // bytes so the key encoder never sees it.
                     report
                 } else {
-                    // Mouse tracking is off (or overridden by Shift) — handle
-                    // text selection and right-click context menu.
+                    // No report: tracking is off, the press was the terminal's
+                    // (Shift override, a selection begun while tracking was
+                    // off), or this release's press was not reported by this
+                    // pane. The child gets nothing for an unpaired release; the
+                    // terminal finishes whatever gesture it holds, and a
+                    // release with none changes nothing here.
                     if *button == PointerButton::Secondary && *pressed {
                         // Record the right-clicked cell so the widget layer
                         // can open the context menu and detect URLs.
@@ -8483,10 +8527,11 @@ mod mouse_report_raw_path_tests {
                     vec![press.to_vec()],
                     "press, kitty flags {flags}, {encoding:?}"
                 );
+                // A release is reported only after the press it ends.
                 assert_eq!(
-                    drive(&snap, vec![button(false)], fresh_carry()),
-                    vec![release.to_vec()],
-                    "release, kitty flags {flags}, {encoding:?}"
+                    drive(&snap, vec![button(true), button(false)], fresh_carry()),
+                    vec![press.to_vec(), release.to_vec()],
+                    "press and release, kitty flags {flags}, {encoding:?}"
                 );
             }
         }
@@ -12398,5 +12443,358 @@ mod prompt_click_input_tests {
         let out = Gesture::new(prompt_snapshot("aid=freminal-1"), click_on(4)).run();
         assert_eq!(out.keys(), nothing());
         assert_eq!(out.pointer(), nothing());
+    }
+}
+
+/// A release reaches the child only for a press this pane reported to it.
+#[cfg(test)]
+mod reported_press_input_tests {
+    use super::*;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+
+    const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+
+    /// Cell (2, 4) at 8x16 px cells, aimed at its centre.
+    const CELL: egui::Pos2 = egui::pos2(20.0, 72.0);
+
+    fn snapshot(tracking: MouseTrack, encoding: MouseEncoding) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = encoding;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    fn sgr() -> TerminalSnapshot {
+        snapshot(MouseTrack::XtMseAny, MouseEncoding::Sgr)
+    }
+
+    fn x11() -> TerminalSnapshot {
+        snapshot(MouseTrack::XtMseAny, MouseEncoding::X11)
+    }
+
+    fn button(button: PointerButton, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::PointerButton {
+            pos: CELL,
+            button,
+            pressed,
+            modifiers,
+        }
+    }
+
+    fn press(b: PointerButton) -> Event {
+        button(b, true, Modifiers::NONE)
+    }
+
+    fn release(b: PointerButton) -> Event {
+        button(b, false, Modifiers::NONE)
+    }
+
+    /// Run `events` as one frame of a pane and return the reports sent.
+    fn drive(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        pane_focus: PaneFocus,
+        events: Vec<Event>,
+    ) -> Vec<Vec<u8>> {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
+            input: &input_state,
+            snap,
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::PointerInput(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn active(snap: &TerminalSnapshot, vs: &mut ViewState, events: Vec<Event>) -> Vec<Vec<u8>> {
+        drive(snap, vs, PaneFocus::Active, events)
+    }
+
+    #[test]
+    fn a_release_with_no_press_in_this_pane_sends_nothing() {
+        for snap in [sgr(), x11()] {
+            let mut vs = ViewState::new();
+            assert_eq!(
+                active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+                Vec::<Vec<u8>>::new(),
+                "{:?}",
+                snap.mouse_encoding
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_then_release_sends_both() {
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(
+                &sgr(),
+                &mut vs,
+                vec![
+                    press(PointerButton::Primary),
+                    release(PointerButton::Primary)
+                ]
+            ),
+            vec![b"\x1b[<0;3;5M".to_vec(), b"\x1b[<0;3;5m".to_vec()]
+        );
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(
+                &x11(),
+                &mut vs,
+                vec![
+                    press(PointerButton::Primary),
+                    release(PointerButton::Primary)
+                ]
+            ),
+            vec![b"\x1b[M #%".to_vec(), b"\x1b[M##%".to_vec()]
+        );
+    }
+
+    #[test]
+    fn each_button_pairs_with_its_own_press() {
+        let mut vs = ViewState::new();
+        let sent = active(
+            &sgr(),
+            &mut vs,
+            vec![
+                press(PointerButton::Primary),
+                press(PointerButton::Middle),
+                release(PointerButton::Secondary),
+                release(PointerButton::Middle),
+                release(PointerButton::Primary),
+            ],
+        );
+        assert_eq!(
+            sent,
+            vec![
+                b"\x1b[<0;3;5M".to_vec(),
+                b"\x1b[<1;3;5M".to_vec(),
+                b"\x1b[<1;3;5m".to_vec(),
+                b"\x1b[<0;3;5m".to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_in_another_pane_is_not_reported_and_the_origin_pane_forgets_it() {
+        let snap = sgr();
+        let mut pane_a = ViewState::new();
+        let mut pane_b = ViewState::new();
+        assert_eq!(
+            active(&snap, &mut pane_a, vec![press(PointerButton::Primary)]),
+            vec![b"\x1b[<0;3;5M".to_vec()]
+        );
+
+        // The pane changed mid-press: the release lands in B, which never saw
+        // the press.
+        assert_eq!(
+            active(&snap, &mut pane_b, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+
+        // A sees the same release while inactive: it reports nothing and stops
+        // owing it, so a later lone release in A is not reported either.
+        assert_eq!(
+            drive(
+                &snap,
+                &mut pane_a,
+                PaneFocus::Inactive,
+                vec![release(PointerButton::Primary)]
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            active(&snap, &mut pane_a, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn a_release_outside_the_pane_ends_the_owed_release() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        let outside = Event::PointerButton {
+            pos: egui::pos2(900.0, 72.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(active(&snap, &mut vs, vec![outside]), Vec::<Vec<u8>>::new());
+        assert_eq!(
+            active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn shift_right_click_reports_neither_press_nor_release() {
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(
+                &sgr(),
+                &mut vs,
+                vec![
+                    button(PointerButton::Secondary, true, SHIFT),
+                    release(PointerButton::Secondary),
+                ]
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+        assert!(
+            vs.context_menu_cell.is_some(),
+            "the press still opens the context menu"
+        );
+    }
+
+    #[test]
+    fn a_press_while_scrolled_back_owes_no_release() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        vs.scroll_offset = 5;
+        assert_eq!(
+            active(&snap, &mut vs, vec![press(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+        vs.scroll_offset = 0;
+        assert_eq!(
+            active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn a_press_before_tracking_was_enabled_owes_no_report_but_the_terminal_finishes_it() {
+        let mut vs = ViewState::new();
+        let off = snapshot(MouseTrack::NoTracking, MouseEncoding::Sgr);
+        assert_eq!(
+            active(
+                &off,
+                &mut vs,
+                vec![
+                    press(PointerButton::Primary),
+                    Event::PointerMoved(egui::pos2(76.0, 136.0)),
+                ]
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+        assert!(vs.selection.is_selecting);
+        let anchor = vs.selection.anchor;
+        assert_eq!(
+            active(&sgr(), &mut vs, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+        assert!(!vs.selection.is_selecting, "the terminal's gesture ends");
+        assert!(vs.selection.has_selection(), "the selection is kept");
+        assert_eq!(vs.selection.anchor, anchor);
+    }
+
+    #[test]
+    fn a_lone_release_changes_no_terminal_state() {
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(&sgr(), &mut vs, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+        assert!(!vs.selection.is_selecting);
+        assert!(!vs.selection.has_selection());
+        assert!(vs.context_menu_cell.is_none());
+    }
+
+    #[test]
+    fn tracking_off_still_finishes_the_terminals_own_selection_on_release() {
+        let off = snapshot(MouseTrack::NoTracking, MouseEncoding::Sgr);
+        let mut vs = ViewState::new();
+        let _ = active(&off, &mut vs, vec![press(PointerButton::Primary)]);
+        assert!(vs.selection.is_selecting);
+        let _ = active(&off, &mut vs, vec![release(PointerButton::Primary)]);
+        assert!(!vs.selection.is_selecting);
+    }
+
+    #[test]
+    fn losing_window_focus_between_press_and_release_drops_the_release() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(&snap, &mut vs, vec![press(PointerButton::Primary)]),
+            vec![b"\x1b[<0;3;5M".to_vec()]
+        );
+        let _ = active(&snap, &mut vs, vec![Event::WindowFocused(false)]);
+        assert_eq!(
+            active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn the_pointer_leaving_and_returning_keeps_the_release() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        let _ = active(&snap, &mut vs, vec![Event::PointerGone]);
+        assert_eq!(
+            active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+            vec![b"\x1b[<0;3;5m".to_vec()]
+        );
+    }
+
+    #[test]
+    fn x10_reports_the_press_only_and_the_release_clears_the_record() {
+        let snap = snapshot(MouseTrack::XtMsex10, MouseEncoding::X11);
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(
+                &snap,
+                &mut vs,
+                vec![
+                    press(PointerButton::Primary),
+                    release(PointerButton::Primary)
+                ]
+            ),
+            vec![b"\x1b[M #%".to_vec()]
+        );
+        assert_eq!(
+            vs.reported_presses,
+            crate::gui::terminal::reported_presses::ReportedPresses::default()
+        );
     }
 }

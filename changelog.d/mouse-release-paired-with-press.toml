@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "mouse"
+summary = "Programs with mouse reporting on receive a button release only after the press it belongs to."
+details = """
+A press on a toast or the menu bar, in another pane, while scrolled back, or as the Shift+right-click
+that opens the context menu, no longer sends the program a release with no press when the button is
+let go over the terminal.
+"""

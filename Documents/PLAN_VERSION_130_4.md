@@ -14360,7 +14360,14 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   `write_input_to_terminal`: chrome press then release over the terminal sends nothing; each
   button pairs independently; a press in pane A and release in pane B sends nothing to B; the
   Shift+right-click release, a scrolled-back press and a press before tracking was enabled send
-  no release; ordinary press/release still pair. Changelog fragment.
+  no release; ordinary press/release still pair. Changelog fragment. **Done** (2026-12-24):
+  `terminal/reported_presses.rs` (`ReportedPresses`, `PressReport`) and
+  `ViewState::reported_presses`. An unpaired release sends no report and falls through to the
+  terminal's own handling, which acts only when the terminal holds a gesture (a selection
+  begun while tracking was off is finished, not left stuck); review moved it there from an
+  early `continue`. 13 input tests (`reported_press_input_tests`), 5 unit tests and a
+  suppressed-frame test in `widget.rs`; 8 of the input tests failed with the pairing check
+  bypassed. One existing test sent a lone release and now sends the press first.
 - **243.4 — Drag motion only in the pane the press began in (R243.1).** `HeldPress` records
   the pane under the pointer at the press; out-of-frame drag motion is reported only to that
   pane. Tests in `pty_mouse_report.rs` and the `next_held_pointer_button` tests.
