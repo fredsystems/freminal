@@ -25,6 +25,14 @@ one carries the option `aid=freminal-<pid>`, where `<pid>` is the shell's
 process id, for example `ESC ] 133 ; D ; 0 ; aid=freminal-1234 BEL`. That is how
 Freminal knows a marker came from its own integration.
 
+The prompt-start marker (`A`) also asks Freminal to move the shell's cursor when
+the user clicks in the prompt. bash and zsh add `cl=line` after the `aid`
+(`ESC ] 133 ; A ; aid=freminal-1234 ; cl=line BEL`), and Freminal answers a
+click with Left and Right arrow keys. fish 4.1 and later add `click_events=1`
+instead, so Freminal reports the click to fish and fish places its own cursor;
+older fish gets `cl=line`. The `[shell_integration] click_to_move_cursor`
+setting turns the feature off.
+
 If a pane is running another tool's OSC 133 markers (a prompt framework, or a
 shell set up by something else), Freminal uses them until its own markers show
 up in that pane, and ignores them from then on.

@@ -1,6 +1,10 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-22 — "Program status (OSC 7501)": presentation now covers a tab badge
+Last updated: 2026-12-23 — Task 211 — new "Shell integration: click to move the cursor"
+section (the `cl=` and `click_events=` options on OSC 133 `A` and `N`, what freminal sends,
+and the differences from kitty), and the shell-integration roadmap row. No other section changed.
+
+Earlier: 2026-12-22 — "Program status (OSC 7501)": presentation now covers a tab badge
 across every pane of the tab with an icon per blocked kind, notifications and a window
 attention hint for a program that becomes blocked, done or failed while the user is not
 looking at its pane, and a ten-second per-pane rate limit. Difference 4 and "Where it
@@ -223,7 +227,7 @@ achievable and verifiable.
 | Unscroll (`CSI Ps + T`)                 | v0.13.4   | 142                                                   | Filled in; conformant (differences listed below)      |
 | DECCARA / DECSACE                       | v0.13.4   | 143                                                   | Filled in; conformant (differences listed below)      |
 | Color control (OSC 21) and colour stack | v0.13.4   | 144                                                   | Filled in; conformant except transparent colors       |
-| Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
+| Shell integration compatibility         | v0.13.4   | 145, 211                                              | Click to move filled in (differences listed below)    |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
 | Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check passed (2026-12-21)           |
 | Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Filled in; conformant (differences listed below)      |
@@ -1548,6 +1552,53 @@ Known differences from xterm:
 Implemented with the differences above. Reference data:
 `docs/vt/sequences/csi/csi-deccara.toml`, `csi-decsace.toml` and `dcs/dcs-decrqss.toml`. DECRARA
 is not planned.
+
+---
+
+## Shell integration: click to move the cursor
+
+Spec: the semantic-prompts proposal ("Cursor motion from mouse clicks") and the "Notes for
+shell developers" of kitty's shell-integration documentation (kitty 0.51.1 read for behaviour
+only). Reference data: `docs/vt/sequences/osc/osc-133-a.toml` and `osc-133-n.toml`.
+
+A shell asks for a click on the OSC 133 `A` or `N` marker that starts its prompt:
+
+- `cl=<value>` (proposal): freminal sends cursor keys. Every non-empty value is treated as
+  `line`, which the proposal allows.
+- `click_events=1|2` (kitty): freminal sends one SGR press, `CSI < 0 ; col ; row M`
+  (1-based), through `Introducer::Csi`. `1` gives the screen row, `2` the row relative to the
+  top line of the prompt. Sent whatever the pane's mouse encoding. Any other value is ignored.
+- Both present: `click_events` wins. Neither: the prompt is not clickable. Each `A` or `N`
+  replaces the previous request (`k=r` leaves it alone), and `C`, `D` and RIS clear it.
+
+The click is a left press and release on one cell with no modifier, not part of a double or
+triple click and not the click that dismisses a selection. It needs the primary screen at the
+live bottom, a running active pane with the cursor shown and mouse reporting off, and not
+within 1.5 double-click intervals of the window gaining focus (kitty's tie-breaker). Keys act
+only on the cursor's logical line and count glyphs, a wide character or cluster once, held
+between the `B` position and the end of the input. They are unmodified Left or Right presses
+in the pane's own encoding (DECCKM, kitty keyboard flags, S8C1T), sent as one input event to
+that pane only. `[shell_integration] click_to_move_cursor` (default on) disables the whole
+feature.
+
+### Documented differences from kitty (shell integration)
+
+- **Unflagged prompts.** kitty moves the cursor for every marked prompt. freminal does it only
+  for a prompt whose `A` or `N` asks, so a REPL that uses OSC 133 and binds arrows to history
+  is never sent keys it did not invite. freminal's own scripts ask; fish 4.1 and later ask
+  natively.
+- **`cl=` is always `line`.** `m`, `v`, `w` and up/down keys are not implemented; a click on
+  another logical line sends nothing.
+- **`move-keys=` is ignored.** Its value cannot hold the control bytes the keys need.
+- **`special_key=1` is ignored.** It needs kitty's own key binding in the shell.
+- **No bell suppression.** kitty ignores bells for a second after sending keys. freminal
+  clamps to the input instead, but the clamp cannot see a right prompt (zsh `RPROMPT`), so a
+  click between the input and a right prompt can send extra Right keys and the shell may beep.
+- **Setting.** `click_to_move_cursor` has no kitty equivalent (kitty removes the mouse mapping).
+
+### freminal current-state: shell integration click — conformant (v0.13.4)
+
+Implemented with the differences above.
 
 ## Graphics protocol completion
 

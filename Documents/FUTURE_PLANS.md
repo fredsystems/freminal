@@ -937,6 +937,27 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 
 ---
 
+### B.71 — Click to Move the Cursor: Right Prompts Defeat the End Clamp
+
+**Severity: Low** | **Reference: Task 211 (cleanup entry 211.C1)**
+
+A click in a prompt asks for cursor keys (`cl=line`) and freminal clamps the click to the end of
+the input, because it does not mute the shell's bell the way kitty does. The clamp cannot see a
+right prompt: with zsh `RPROMPT` (or fish's right prompt under `cl=line`), a click between the
+input and the right prompt sends extra Right keys. The shell stops at the end of the input and
+may beep.
+
+**Approach:** freminal's zsh script marks the right prompt (`OSC 133 ; P ; k=r`), the click
+target records where it starts, and the clamp stops before it. Verified by a zsh test with
+`RPROMPT` and a GUI test whose click in the gap sends exactly the keys to the end of the input.
+It was not done in Task 211 because wrapping `RPROMPT` interacts with prompt themes that set it
+after freminal's script runs, which wants its own design pass. **Trigger:** a report of beeps
+from clicking beside a right prompt, or the next change to the zsh script's prompt wrapping.
+**Scope:** Small to medium (the zsh script, the prompt target and its remap, the clamp, a zsh
+test and a GUI test).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
