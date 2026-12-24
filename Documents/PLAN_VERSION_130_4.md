@@ -13000,6 +13000,10 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   They log through the same `LoggedError::dbus` and `LoggedError::io` calls that the driven
   sites and the unit tests cover. `StartError::for_log` has its own unit test.
 
+  The same holds for the macOS and Windows show-failure branches (`plain_worker.rs`,
+  `untracked.rs`), raised in the PR #719 review: macOS logs a fixed kind with no error data,
+  and Windows logs only `LoggedError::winrt`, whose format the `hresult` and `winrt` tests pin.
+
   Status: closed with no change (orchestrator, 2026-12-24): a production seam only for log
   coverage of identical calls costs more than it protects.
 
