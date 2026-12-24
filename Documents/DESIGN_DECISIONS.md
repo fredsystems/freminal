@@ -5439,6 +5439,123 @@ maintainer accepted the rise over the 5% gate.
 
 ---
 
+## Tab Groups and the Pill Tab Bar (Task 180)
+
+Tabs in a window can be collected into named, coloured groups that collapse to a single chip, in
+the manner of Chromium's tab groups. In the same change the `Modern` profile's tab bar became
+pill-shaped and shorter. The user page is `docs/tabs.md`; the layout keys are in
+`LAYOUT_FORMAT.md`.
+
+### The model and its invariants
+
+The group model is a pure module, `freminal/src/gui/tab_groups.rs`: `TabGroupId` (a `NonZeroU64`,
+so `Option<TabGroupId>` costs a tab 8 bytes), `TabGroup` and every operation, which `TabManager`
+calls. `TabGroupColor` and `GroupCollapse` live in `freminal-common/src/tab_group.rs`, because the
+layout format carries them across the crate boundary. Collapse is an enum, never a `bool`, except
+for the layout file's own `collapsed = true` key.
+
+`TabManager` keeps three invariants after every operation, and a property test over random
+operation sequences checks them:
+
+- **A group's tabs are contiguous.** No operation can put another tab between them.
+- **Empty groups do not exist.** A group losing its last tab is deleted.
+- **The active tab is never inside a collapsed group.** Collapsing the active tab's group first
+  switches to the nearest tab outside it, right before left. A group holding every tab cannot be
+  collapsed. Switching to a tab in a collapsed group expands it. The one exception is the
+  temporary switch the frame drain makes to deliver work to a hidden tab
+  (`switch_to_without_reveal`), which must not change what the user sees.
+
+Groups are per window. Moving tabs or groups between windows is `FUTURE_PLANS.md` B.63.
+
+### Colours follow the theme
+
+A group stores one of eight colour **names**, not an RGB value, so it follows a theme change.
+Red, green, yellow, blue, magenta, cyan and grey are the theme's ANSI slots 1–6 and 8. Orange is
+the OKLab midpoint of red and yellow, because ANSI has no orange slot. The fill is the normal slot
+if it reaches 3:1 against the tab bar's surface, else the bright slot if that does. Otherwise it is
+the better of the two, pushed away from the surface until it reaches 3:1. That last step makes the
+floor a guarantee rather than a property of the shipped themes, and the ladder is one rule for the
+whole class, not tuning per theme. Chip text is the theme's background or foreground, whichever
+contrasts more, pushed the same way if it falls short of 4.5:1.
+Authored per-theme group colours were rejected because they would invent colours for every theme,
+and fixed sRGB colours because they clash with every theme. Users cannot pick an arbitrary colour.
+Tests check the 3:1 floor, chip text at 4.5:1, and inactive tab text on the bar at 4.5:1 for every
+bundled theme.
+
+### Dragging and membership
+
+A dropped tab takes its group from its new neighbours (`drop_membership`):
+
+- between two tabs of one group, it joins that group;
+- at the edge of its own group, it stays in it;
+- at the edge of another group, or between ungrouped tabs, it leaves its group.
+
+A drop next to a collapsed chip never joins it. The keyboard moves first join or leave a group
+without moving, and a tab alone in its group jumps a neighbouring group's whole run.
+
+The drag freezes the run's entries at pickup. A window without groups keeps the uniform slot
+geometry and allocates nothing, so plain windows pay nothing for groups. A grouped window freezes
+chips and tabs with their widths, and any change to them cancels the drag. Dragging a chip lifts
+the whole group as one block (`move_group`), whose gaps are only group boundaries. A target inside
+another group snaps to its nearer end, so a chip drop never fails. An expanded group lifts only
+when all of its tabs are in the shown run, which keeps the rule that a drag stays within the shown
+run.
+
+### Close Group and the menus
+
+Close Group goes through the close guard and asks only when a pane in the group is running a
+command, as closing a window does. It is unavailable when the group holds every tab, so it can
+never close the window. The group editor is a foreground `egui::Area` under the chip. It registers
+as a tab-bar popup and as a modal, as `freminal-modal-input-suppression` requires for a text field.
+The three key actions have no default chord, as in Chromium. The collapse action is labelled
+"Collapse Tab's Group", because the active tab is never in a collapsed group, so it can only
+collapse.
+
+### Chrome damage
+
+The tab-bar sample stores the groups themselves and compares them on every drawn frame. It is
+empty when a window has no groups, so the check costs a count comparison there. A group-change
+counter bumped by every operation was rejected: a missed bump leaves a stale bar that no test
+fails. The comparison costs about 32 instructions on a steady chrome frame, about 2% of
+`damage_decision/stage_chrome_steady_frame`, and was accepted.
+
+### Layout files
+
+Each window gets `[[tab_groups]]` (`id`, `name`, `color`, `collapsed`) and each tab
+`group = "<id>"`. Nested groups containing their tabs were rejected because they cannot express
+interleaved grouped and ungrouped tabs. Repeating the group's fields on every tab was rejected
+because the copies can disagree. A broken file is rejected by `validate()` rather than guessed at:
+a duplicate id, a tab naming an unknown group, a split group or an empty group. Every new field
+defaults and is skipped when empty, so old layouts load unchanged and a session without groups is
+written byte for byte as before. A test pins that against the output of the build before groups
+existed. Loading never puts the active tab inside a collapsed group.
+
+### The pill tab bar (`Modern` only)
+
+`Modern` draws pills (`freminal/src/gui/tab_geometry.rs`):
+
+- tabs sit 4 pt apart with no dividers;
+- an idle tab has no fill and a transparent 1 pt stroke, so no state change reflows the bar;
+- a hovered tab gets the hover fill, and the active tab is a filled pill with 8 pt corners;
+- the frame and panel margins are trimmed, which makes the bar 27 pt instead of 35.
+
+`Retro` keeps square tabs, dividers and its 37 pt bar. Making pills a separate option, or the look
+for both profiles, was rejected: the profile already is the style switch.
+
+Under `Modern` the close button shows only on the active tab, the tab under the pointer and a
+dragged tab, as a muted glyph with a round hover fill. That ruling came after the first hands-on
+build, where the button on every pill looked out of place. An idle tab reserves the button's
+space, so nothing moves when it appears. A press on that reserved space acts on the tab, because
+a touch tap arrives and presses in one frame, before any hover. The button counts as a close
+button only once it has been drawn in an earlier frame with no button down, so a press that began
+before it appeared belongs to the tab.
+
+Not building close buttons on idle tabs made the tab bar cheaper: the `tab_bar` benches fell
+30–35% against the commit before groups. `tab_bar/groups/12` and `tab_bar/overflow_groups/40`
+measure grouped windows.
+
+---
+
 ## Shared Consent Prompt (Task 133)
 
 ### One shell, one queue
