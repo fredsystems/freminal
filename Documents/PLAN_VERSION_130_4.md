@@ -13975,6 +13975,68 @@ production code changes.
 
 ---
 
+## Task 255 — Escape-Sequence Audit: Reference Data Fixes (v0.13.4; activated 2026-12-24)
+
+**Goal.** The escape-sequence reference under `docs/vt/` says what the code does. A read-only
+audit of every entry on `main` at `dd62db30` (three reports: CSI / DEC-mode / SGR, the other
+families, and the non-`done` entries) found wrong text, missing entries, stale internal notes
+and source problems that `cargo xtask vt check` cannot see. Added and activated by the
+orchestrator on 2026-12-24.
+
+**Ruling R254.1 (maintainer, 2026-12-24).** Reference-data-only fixes are this task. Fixes that
+need a code change are Task 254, which runs in parallel and updates the entries whose behaviour
+it changes. This task therefore leaves alone: SOS, PM, CAN, SUB and the 8-bit SOS/PM forms (and
+the CAN/SUB text in the `c0-in-sequences` concept page); `csi-decstbm`; `dec-mode-1007`;
+`osc-777`; every OSC entry that writes a reply (OSC 4, 10–12, 17, 19, 22, 52, 99 and the other
+replying OSC numbers), because Task 254 changes the reply terminator; DA1 and DA2; CUU, CUD,
+CUF, CNL, CPL, CUB and CUP; DECSCLM; the ANSI conformance levels (`ESC SP L/M/N`); `sgr-0`,
+`sgr-8`, `sgr-28`, OSC 8 and DECSCUSR; and DECLL and DECSMBV, which need an explicit ignore arm
+before they can be `stub` / `not-planned`.
+
+**Changelog.** None. The data under `docs/vt/` is not a product path for the "Changelog
+fragment" check, and no behaviour changes; the PR takes the `no-changelog` label. The corrected
+text reaches users through the generated references and the `site-data` bundle.
+
+**Gates (every commit).** `cargo xtask vt render` (the regenerated
+`ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md` committed with the data),
+`cargo xtask vt check`, `cargo xtask site-data --out <tmp>`, `cargo xtask lint-markdown`, and
+the `xtask` tests. Before the final report: `cargo xtask test`, clippy and `check-docs`.
+
+### Subtasks (Task 255)
+
+Every claim an edit makes is checked against the code and the cited source. A claim that
+cannot be checked is left out and listed in the subtask's note.
+
+- **255.1 — Wrong text in existing entries.** `csi-ed` (ED 3 erases saved lines only, and
+  drops every image placement, including those on screen); `ansi-mode-20` (LNM also makes Enter
+  send CR LF); `c1-apc` (the `@kitty-` kitten transport is a DCS; a non-graphics APC is logged
+  with its length); `esc-s8c1t` (it gates recognition of every received 8-bit C1 control);
+  `dec-mode-80` (DECSDM set draws at the top-left of the screen; reset leaves the cursor in
+  column 1 below the image); `dec-mode-2048` internal notes (drop the XTMODKEYS clause);
+  `osc-1337` (only `inline=1` is displayed; the default download form is ignored);
+  `dec-mode-1006` internal notes (`mouse_encoding`); `csi-xtsmgraphics` (sets fail; the status
+  codes); `csi-xtmodkeys` (`CSI > m` with no resource); the `?1006` / `?1016` reset behaviour;
+  `osc-9-4` (a soft reset clears it too); `dcs-decrqss` (DECSACE in the summary);
+  `dcs-xtgettcap` (hex-encoded name and value).
+- **255.2 — The `osc-parsing` concept page.** List every per-number cap (OSC 21, 52, 66,
+  1337, 5113, 5522, 7501) and correct "nothing is written back" for an over-cap OSC 5113
+  packet.
+- **255.3 — Demotions and gap text.** OSC 13–16, 18 and 113–116, 118 and `apc-other` to
+  `not-planned`; the `csi-da2-sp-intermediate` routing text; the `csi-decsca` note on the
+  B.54 conflict and the spare attribute bits.
+- **255.4 — Stale internal notes.** Line references and function names that no longer match
+  the code, in the entries this task may edit; symbol names in place of line numbers where
+  possible.
+- **255.5 — Sources.** The `conemu` id that names Ghostty's page; `osc-9-4` cites the ConEmu
+  page; per-number xterm anchors for the OSC entries this task may edit; the three sources no
+  entry cites (`dec-std-070`, `vt220`, `xterm-source`), cited where verified or removed.
+- **255.6 — VT52 escape sequences.** One `esc` entry per VT52-mode escape the parser handles.
+- **255.7 — Other missing entries.** Unknown OSC numbers, unassigned 8-bit C1 bytes, OSC 1337
+  sub-commands other than file transfer, SR, DECSED and DECSEL, DECCRA, DECERA, DECFRA and
+  DECSERA, and `?1015` as `not-planned`, each with the status the code supports.
+
+---
+
 ## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
 
 **Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
