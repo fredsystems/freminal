@@ -3423,6 +3423,9 @@ fn bench_render_sgr_decorations(c: &mut Criterion) {
                         &mut fg,
                     );
                     std::hint::black_box((bg.len(), deco.len(), fg.len()));
+                    // Returned so Criterion drops the cache, atlas, lines and
+                    // instance buffers after timing.
+                    (cache, atlas, lines, bg, deco, fg)
                 },
                 BatchSize::SmallInput,
             );

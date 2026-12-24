@@ -31,10 +31,12 @@ use super::super::{
 
 mod block_glyphs;
 mod cursor_block;
+mod glyph_cells;
 mod selected_blocks;
 
 pub(super) use block_glyphs::BlockDecorationGeometry;
 pub use cursor_block::{CursorBlockExtent, snapshot_cursor_block};
+pub(super) use glyph_cells::for_each_character;
 use selected_blocks::blocks_cover;
 pub use selected_blocks::{SelectedBlockRow, rows_with_blocks, selected_block_rows};
 

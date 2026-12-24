@@ -58,6 +58,7 @@ use freminal_common::buffer_states::text_sizing::{
     ExplicitWidth, FractionalScale, HorizontalAlign, TextScale, TextSizing, VerticalAlign,
 };
 
+use super::glyph_cells::glyph_cells;
 use super::{
     ExtraCursorTextColor, ExtraCursorTextRun, FgRenderOptions, RowGlyphParams,
     cell_effective_bg_undimmed, cell_effective_fg, fit_color_glyph_rect, gl_f32, gl_f32_u32,
@@ -607,17 +608,9 @@ pub(super) fn emit_scaled_run(
         viewport_right: style.viewport_right,
     };
 
-    // The column where the next leading glyph starts, and the cells of the
-    // glyph last placed, which a following mark that advances nothing shares.
-    let mut next_col = run.col_start;
-    let mut col = run.col_start;
-    let mut columns = 1;
-    for glyph in &run.glyphs {
-        if glyph.cell_width > 0 {
-            col = next_col;
-            columns = glyph.cell_width;
-            next_col += glyph.cell_width;
-        }
+    for cells in glyph_cells(run, base.cell_width) {
+        let glyph = cells.glyph;
+        let (col, columns) = (cells.col, cells.columns);
         let mut inputs = base;
         inputs.col_start = col;
         inputs.block.placement.columns = u8::try_from(columns).unwrap_or(u8::MAX);
@@ -2207,7 +2200,7 @@ mod tests {
             FG_INSTANCE_FLOATS, FgRenderOptions, build_foreground_instances,
         };
         use crate::gui::atlas::GlyphAtlas;
-        use crate::gui::font_manager::{FaceId, FontManager};
+        use crate::gui::font_manager::{FaceId, FontManager, GlyphStyle};
         use crate::gui::ligature_shaping::LigatureShaping;
         use crate::gui::shaping::{ShapingCache, VisibleContent, VisibleRowKeys};
         use freminal_common::buffer_states::{
@@ -2295,6 +2288,15 @@ mod tests {
             ),
         ) -> Drawn {
             let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            // The Hebrew test face, for the right-to-left runs.
+            fm.register_test_face(
+                include_bytes!(
+                    "../../../../tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf"
+                ),
+                &['\u{05E9}', '\u{05BC}'],
+                GlyphStyle::new(false, false),
+            )
+            .expect("the fixture font parses");
             let mut atlas = GlyphAtlas::new(512, 1024);
             let chars: Vec<TChar> = cells.iter().map(|c| c.0).collect();
             let widths: Vec<u8> = cells.iter().map(|c| c.1).collect();
@@ -2540,6 +2542,137 @@ mod tests {
                 assert_eq!(got.len(), 2, "{name}");
                 assert_eq!(got[0], red, "{name}");
                 assert_eq!(got[1], normal[1], "{name}: the next cell is not recoloured");
+            }
+        }
+
+        const HEBREW: [char; 4] = ['\u{05E9}'; 4];
+
+        /// Reverse the glyphs of every run: the visual order of a run shaped
+        /// right to left, each glyph still at the `x_px` of its source cell.
+        fn reverse_glyphs(line: &mut crate::gui::shaping::ShapedLine) {
+            for run in &mut line.runs {
+                run.glyphs.reverse();
+            }
+        }
+
+        /// The cell (by left edge) a drawn instance starts in.
+        fn cell_of(d: &Drawn, i: &[f32; 13]) -> usize {
+            (0..16_u8)
+                .rev()
+                .find(|&c| i[0] + 1e-3 >= f32::from(c) * d.cell_w)
+                .map_or(0, usize::from)
+        }
+
+        fn draw_with_opts(
+            cells: &[Cell],
+            edit: &dyn Fn(&mut crate::gui::shaping::ShapedLine),
+            opts: &FgRenderOptions<'_>,
+        ) -> Drawn {
+            draw_edited(
+                cells,
+                LineWidth::Normal,
+                (None, &[]),
+                &ClusterTableView::default(),
+                (edit, opts),
+            )
+        }
+
+        #[test]
+        fn a_right_to_left_run_puts_each_half_glyph_in_its_own_cell() {
+            for (name, f) in [("73", sup()), ("74", sub()), ("both", both())] {
+                let cells = [ch('H', 1, f), ch('I', 1, f), ch('J', 1, f)];
+                let ltr = draw_with_opts(&cells, &|_| (), &FgRenderOptions::all_visible(None));
+                let rtl =
+                    draw_with_opts(&cells, &reverse_glyphs, &FgRenderOptions::all_visible(None));
+                assert_eq!(rtl.instances.len(), 3, "{name}");
+                // The glyph shaped from cell 2 comes first, and is drawn exactly
+                // where the same glyph is in the left-to-right run.
+                for (k, i) in rtl.instances.iter().enumerate() {
+                    let want = &ltr.instances[2 - k];
+                    assert_eq!(
+                        (&i[..4], &i[8..]),
+                        (&want[..4], &want[8..]),
+                        "{name}: glyph {k} in its own cell"
+                    );
+                    let left = f32::from(u8::try_from(2 - k).unwrap()) * rtl.cell_w;
+                    assert!(
+                        i[0] >= left - 1e-3 && right(i) <= left + rtl.cell_w / 2.0 + 1.0,
+                        "{name}: {i:?} is in the half box of cell {}",
+                        2 - k
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_selected_cell_recolours_exactly_its_glyph_in_a_right_to_left_run() {
+            let f = sup();
+            let cells = [ch('H', 1, f), ch('I', 1, f), ch('J', 1, f)];
+            let plain_opts = FgRenderOptions::all_visible(None);
+            // Cell 1 only.
+            let selected = FgRenderOptions::all_visible(Some((1, 0, 1, 0)));
+            let normal = draw_with_opts(&cells, &reverse_glyphs, &plain_opts);
+            let got = draw_with_opts(&cells, &reverse_glyphs, &selected);
+            for (k, (g, n)) in got.instances.iter().zip(&normal.instances).enumerate() {
+                let cell = 2 - k;
+                if cell == 1 {
+                    assert_ne!(colour(g), colour(n), "cell 1 is recoloured");
+                } else {
+                    assert_eq!(colour(g), colour(n), "cell {cell} is not");
+                }
+            }
+        }
+
+        #[test]
+        fn a_mark_in_a_right_to_left_run_takes_the_cell_of_its_base() {
+            // Visual order: the second cell's glyph, then the first's and a
+            // mark that advances nothing after it.
+            let add_mark = |line: &mut crate::gui::shaping::ShapedLine| {
+                for run in &mut line.runs {
+                    run.glyphs.reverse();
+                    let mut mark = run.glyphs[1].clone();
+                    mark.cell_width = 0;
+                    run.glyphs.push(mark);
+                }
+            };
+            for (name, f) in [("73", sup()), ("74", sub()), ("both", both())] {
+                let cells = [ch('H', 1, f), ch('I', 1, f)];
+                let d = draw_with_opts(&cells, &add_mark, &FgRenderOptions::all_visible(None));
+                assert_eq!(d.instances.len(), 3, "{name}");
+                assert_eq!(cell_of(&d, &d.instances[0]), 1, "{name}");
+                for i in &d.instances[1..] {
+                    assert!(right(i) <= d.cell_w / 2.0 + 1.0, "{name}: {i:?} in cell 0");
+                }
+                assert_eq!(d.instances[1], d.instances[2], "{name}: mark over its base");
+            }
+        }
+
+        #[test]
+        fn shaped_hebrew_gets_one_half_glyph_per_cell_and_its_own_colour() {
+            let f = sup();
+            let cells: Vec<Cell> = HEBREW.iter().map(|&c| ch(c, 1, f)).collect();
+            let plain_opts = FgRenderOptions::all_visible(None);
+            let d = draw_with_opts(&cells, &|_| (), &plain_opts);
+            assert_eq!(d.instances.len(), 4);
+            let mut seen: Vec<usize> = d.instances.iter().map(|i| cell_of(&d, i)).collect();
+            // Right to left: the first glyph is over the last cell.
+            assert_eq!(seen, [3, 2, 1, 0]);
+            seen.sort_unstable();
+            for i in &d.instances {
+                let left = f32::from(u16::try_from(cell_of(&d, i)).unwrap()) * d.cell_w;
+                // Starts in its own cell (the glyph is wider than the half box).
+                assert!(i[0] >= left - 1e-3 && i[0] < left + d.cell_w, "{i:?}");
+                assert!(bottom(i) <= d.cell_h / 2.0 + 1.0, "{i:?}");
+            }
+            // Select cell 1: the glyph shaped from it, and only that one.
+            let selected = FgRenderOptions::all_visible(Some((1, 0, 1, 0)));
+            let got = draw_with_opts(&cells, &|_| (), &selected);
+            for (g, n) in got.instances.iter().zip(&d.instances) {
+                if cell_of(&d, n) == 1 {
+                    assert_ne!(colour(g), colour(n));
+                } else {
+                    assert_eq!(colour(g), colour(n));
+                }
             }
         }
 

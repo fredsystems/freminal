@@ -1005,6 +1005,34 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 
 ---
 
+### B.71 — Right-to-Left Runs: Glyph Cells in the Ordinary Paths
+
+**Severity: Low** | **Reference: Task 200 (cleanup entry 200.C12, PR #718 review)**
+
+A run whose first strong character is right to left is shaped right to left, so its glyphs
+arrive in visual order. Placement puts each glyph's `x_px` at its own source cell, so text is
+drawn where it belongs, but three things still assume increasing column order:
+
+- The ordinary foreground loop (`build_foreground_instances` in `renderer/vertex.rs`) gives each
+  glyph a column by adding `cell_width` from the run's start, so the selection, extra-cursor and
+  per-cell colour lookups read the wrong cell (a selected Hebrew letter can show another's
+  colour).
+- Placement measures the last glyph in output order to the end of the run's text
+  (`place_single_code_point_cells` and `place_glyphs_by_cell` in `shaping/placement.rs`), so in a
+  right-to-left run that glyph's `cell_width` is the whole run's and the sum of a run's widths is
+  too large. The renderer's `glyph_cells` (`renderer/vertex/glyph_cells.rs`) works around it.
+- A text-sizing block's per-character marks (`BlockDecorationGeometry::character_spans`) walk a
+  ligature's characters left to right, so a right-to-left ligature in a block gets its marks in
+  mirrored order.
+
+**Approach:** route the foreground loop through `glyph_cells`, give placement a glyph's width up
+to the next cell in source order, and walk `character_spans` in the run's order; then drop the
+workaround in `glyph_cells`. Callgrind `instanced_fg` and `shaping_*` before and after.
+**Trigger:** any right-to-left text work, or a report of wrong selection colour in Hebrew or
+Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

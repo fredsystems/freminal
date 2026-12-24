@@ -6163,7 +6163,7 @@ encoding gains one byte per format run in memory only.
   it). Decorations keep the cell's metrics.
 - **Inside a text-sizing block** the block's own scale wins and 73/74 are ignored. A frame is one
   rectangle around the block's whole box, a circle one ellipse per character and a stress mark
-  one dot per character above the block's top row, all at the block's size; underline, overline,
+  one dot per character inside the top of the block (on its top row), all at the block's size; underline, overline,
   strikethrough and the ideogram lines stay per row. Drawing them per row had put a line through
   the middle of a framed block and a ring on every row. A block split across faces is still
   marked whole, and one-row blocks on DECDWL/DECDHL rows follow the row's scale and clip.

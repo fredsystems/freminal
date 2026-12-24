@@ -6015,7 +6015,64 @@ gates run against the previous subtask's commit.
   `decaln_resets::overline_framing_ideogram_and_script_attributes_are_cleared_too`,
   `deccara::overline_framing_stress_and_superscript_change_and_sgr_zero_clears_them`, and the
   new SGRs in `deccara_sgr_matches_apply_sgr_for_everything_but_reset`. Fixed in the merge
-  commit (2026-12-23).
+  commit `96ce95b9` (2026-12-23).
+- **200.C7 Block stress dots described as "above the block's top row".** Found by PR #718
+  review. `push_block_row_marks` puts the dot inside the top of the block (block top plus the
+  stroke, clamped inside the block box, below any overline of the top row), so "above the top
+  row" in `sgr-64.toml`, the concept page and `DESIGN_DECISIONS.md` described a position outside
+  the block. R200.13's wording above is the ruling as recorded and means the same placement.
+  Fix: "inside the top of the block, on its top row" in all three; the changelog fragment and
+  `KITTY_PROTOCOL_REFERENCE.md` do not state it. Verify: `vt check`, `lint-markdown`. Fixed
+  (2026-12-23) in the PR #718 review commit.
+- **200.C8 The decoration benches time their fixture teardown.** Found by PR #718 review.
+  `bench_parse_sgr_decorations` (`buffer_benches.rs`) and `render_sgr_decorations`
+  (`render_loop_bench.rs`), both added in 200.0, consumed their `iter_batched` inputs, so the
+  drop of the populated `TerminalState`, and of the shaping cache, atlas, shaped lines and
+  instance buffers, was inside the timed routine. Fix: each routine returns what it built, so
+  Criterion drops it after timing; IDs unchanged. Verify: `cargo bench --no-run`, clippy. Fixed
+  (2026-12-23) in the PR #718 review commit.
+- **200.C9 Superscript and subscript in right-to-left runs.** Found by PR #718 review.
+  `emit_scaled_run` gave each glyph a column by adding widths from the run's start, but a run
+  shaped right to left (`guess_segment_properties`) lists its glyphs in visual order, each at the
+  `x_px` of its own source cell; so a superscript Hebrew run had each half-size glyph's pen,
+  clip and colour lookup on the wrong cell. The per-character ring (52) and dot (64) of ordinary
+  runs had the same walk, wrong with mixed widths. Fix: `renderer/vertex/glyph_cells.rs`
+  (`column_order`, `glyph_cells`, `GlyphCells::characters`, `for_each_character`): the order is
+  read from the first and last leading glyphs' `x_px`; a right-to-left run walks its cells from
+  the first glyph's right edge and gives the last glyph what is left (placement measures that
+  glyph to the end of the text); a zero-advance glyph keeps its base's cells; a right-to-left
+  ligature's characters are walked from its right edge. `emit_scaled_run` and the ring and dot
+  loops use it (`for_each_character` is out of line: inlined, it moved `push_curly_underline` and
+  cost `instanced_bg_decorated` +7.86 %). Tests: real shaped Hebrew (columns 3, 2, 1, 0, with a
+  mark), hand-reversed runs for 73/74/both, a selected cell recolouring exactly its glyph, a
+  mark taking its base's cell, ring and dot over mixed widths reversed; every right-to-left test
+  fails with the order forced to left to right. Callgrind against the merged tree: `instanced_fg`
+  -0.36 %, `render_sgr_decorations` -0.09 %, `shaping_full_redraw` -0.01 %, `instanced_bg*`
+  +0.00 %. Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C10 The `sgr_attributes` cell oracle accepted missing cells.** Found by PR #718 review.
+  `check_written` compared the found cells with the newest `found.len()` written ones, so an
+  empty or short result passed whenever nothing was wrong in what remained. The buffer's
+  scrollback limit (10 000) is never reached by the target's 600 steps, so no cell may be
+  missing. Fix: step `k` writes on row number `k`, so the rows dropped at the limit are
+  `row_base()`; `check_written` takes that count and requires exactly the rest, in order. Tests:
+  a missing visible cell, no cells after a write, and fewer cells than the dropped rows allow are
+  reported; dropped rows are excused. Verify: `fuzz-replay` (seeds still pass), a 120 s run.
+  Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C11 The `sgr_attributes` target never compressed.** Found by PR #718 review.
+  Compression ran only when compaction returned 0, when there is nothing compact to compress.
+  Fix: compaction then compression, as the idle tick does. The cells are then read through
+  `scrollback_as_tchars_and_tags`, the decompress-on-read path, because rows moved into a
+  compressed block (`Row::is_evicted`) hold only a placeholder; the old filter that skipped them
+  would have hidden them. Test: a 600-step run compacts and compresses (`run_counting`). Verify:
+  `fuzz-replay`, a 120 s run. Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C12 Right-to-left runs in the ordinary paths.** Found fixing 200.C9. The ordinary
+  foreground loop's colour lookup adds widths from the run's start (predates this task),
+  placement gives the last glyph in output order the rest of the run's text as its width, and
+  `BlockDecorationGeometry::character_spans` walks a right-to-left ligature's characters left to
+  right. Impact: wrong selection or extra-cursor colour on Hebrew or Arabic text; mirrored marks
+  on a right-to-left ligature inside a text-sizing block. Out of this task's scope (the first two
+  predate it, and the third needs a right-to-left ligature in a block). Scheduled:
+  `FUTURE_PLANS.md` B.71, which has the approach and the verification.
 
 ---
 

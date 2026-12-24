@@ -20,11 +20,12 @@ use freminal_terminal_emulator::LineWidth;
 
 use super::super::{
     colors::internal_color_to_gl,
-    shaping::{ShapedGlyph, ShapedLine, ShapedRun},
+    shaping::{ShapedLine, ShapedRun},
 };
 use super::vertex::{
-    BackgroundFrame, BlockDecorationGeometry, QUAD_FLOATS, QuadBounds, effective_fg, gl_f32,
-    gl_f32_u32, push_quad, quad_bounds, quad_vertices, run_col_count, x_scale,
+    BackgroundFrame, BlockDecorationGeometry, QUAD_FLOATS, QuadBounds, effective_fg,
+    for_each_character, gl_f32, gl_f32_u32, push_quad, quad_bounds, quad_vertices, run_col_count,
+    x_scale,
 };
 
 /// Vertical layout of a row's decorations.
@@ -314,8 +315,7 @@ fn push_run_stress(
     let x_of = |col: usize| gl_f32(col) * cell_px * scale;
 
     let start = deco.len();
-    let mut col = run.col_start;
-    for width in run.glyphs.iter().flat_map(ShapedGlyph::character_widths) {
+    for_each_character(run, cell_px, |col, width| {
         let dot = StressDot {
             x: (x_of(col), x_of(col + width)),
             top,
@@ -323,8 +323,7 @@ fn push_run_stress(
             base_width: base.min(height / layout.y_scale) * scale,
         };
         push_stress_dot(deco, &dot, color);
-        col += width;
-    }
+    });
     if let Some([row_top, row_bottom]) = layout.clip {
         clip_quads_to_rows(deco, start, row_top, row_bottom);
     }
@@ -594,12 +593,9 @@ pub(super) fn push_run_framing(
             );
         }
         Framing::Encircled => {
-            let mut col = run.col_start;
-            for width in run.glyphs.iter().flat_map(ShapedGlyph::character_widths) {
-                let end = col + width;
-                push_ellipse(deco, &metrics, (x_of(col), x_of(end)), color);
-                col = end;
-            }
+            for_each_character(run, cell_px, |col, width| {
+                push_ellipse(deco, &metrics, (x_of(col), x_of(col + width)), color);
+            });
         }
     }
     if let Some([row_top, row_bottom]) = layout.clip {
@@ -3379,6 +3375,42 @@ mod decoration_geometry {
     enum TrailingMark {
         Nothing,
         ZeroAdvance,
+    }
+
+    /// `line` with its glyphs in the visual order of a run shaped right to
+    /// left: reversed, each still at the `x_px` of its source cell.  The
+    /// shaper measures the last glyph's cells to the end of the text, so that
+    /// glyph's `cell_width` is the whole run's when `as_shaped` is set.
+    fn right_to_left(line: &Arc<ShapedLine>, as_shaped: bool) -> Arc<ShapedLine> {
+        let mut line = (**line).clone();
+        for run in &mut line.runs {
+            run.glyphs.reverse();
+            if as_shaped {
+                let total: usize = run.glyphs.iter().map(|g| g.cell_width).sum();
+                if let Some(last) = run.glyphs.last_mut() {
+                    last.cell_width = total;
+                }
+            }
+        }
+        Arc::new(line)
+    }
+
+    #[test]
+    fn encircle_and_stress_in_a_right_to_left_run_are_over_their_own_cells() {
+        for flags in [ring(), stressed()] {
+            for widths in [&[1, 2][..], &[2, 1, 1][..], &[1, 1, 2, 1][..]] {
+                let forward = make_wide_line(widths, flags, LineWidth::Normal);
+                let want = row_pixels(forward.clone());
+                assert!(!want.is_empty());
+                for as_shaped in [false, true] {
+                    assert_eq!(
+                        row_pixels(right_to_left(&forward, as_shaped)),
+                        want,
+                        "{flags:?} {widths:?} as_shaped {as_shaped}"
+                    );
+                }
+            }
+        }
     }
 
     /// Two rows (16 px cells) of an `s = 2` block whose one glyph covers the

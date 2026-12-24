@@ -120,11 +120,17 @@ pub fn step_for(byte: u8) -> Step {
 }
 
 /// The attribute words of the `x` cells in the buffer, oldest first.
-fn written_attributes(buffer: &Buffer) -> Vec<TextAttributes> {
+///
+/// Rows moved into a compressed block are read back first through the
+/// scrollback flatten, the decompress-on-read path the GUI uses, so every
+/// retained row is read and none is skipped.
+fn written_attributes(buffer: &mut Buffer) -> Vec<TextAttributes> {
+    if buffer.rows().iter().any(Row::is_evicted) {
+        let _ = buffer.scrollback_as_tchars_and_tags(0);
+    }
     buffer
         .rows()
         .iter()
-        .filter(|row| !row.is_evicted())
         .flat_map(|row| row.cells().iter())
         .filter(|cell| *cell.tchar() == TChar::Ascii(b'x'))
         .map(|cell| cell.tag().attributes)
@@ -141,15 +147,22 @@ fn first_difference(left: &[TextAttributes], right: &[TextAttributes]) -> Option
 
 /// Check the surviving cells against the attributes written, newest last.
 ///
-/// The buffer may have evicted the oldest cells, so the found cells are
-/// compared with the newest `found.len()` attributes the model wrote.
-fn check_written(written: &[TextAttributes], found: &[TextAttributes]) -> Result<(), Failure> {
-    let Some(start) = written.len().checked_sub(found.len()) else {
+/// Step `k` writes its cell on the row numbered `k`, so when the buffer has
+/// dropped its `dropped` oldest rows at the scrollback limit exactly the
+/// cells of the first `dropped` steps are gone. Every other written cell must
+/// still be there, in order, holding the attributes the model had for it.
+fn check_written(
+    written: &[TextAttributes],
+    found: &[TextAttributes],
+    dropped: usize,
+) -> Result<(), Failure> {
+    let start = dropped.min(written.len());
+    if found.len() != written.len() - start {
         return Err(Failure::CellCount {
             written: written.len(),
             found: found.len(),
         });
-    };
+    }
     let newest = written.get(start..).unwrap_or_default();
     first_difference(newest, found).map_or(Ok(()), |index| Err(Failure::WrittenCell { index }))
 }
@@ -159,6 +172,19 @@ fn check_written(written: &[TextAttributes], found: &[TextAttributes]) -> Result
 /// # Errors
 /// Returns the first oracle failure.
 pub fn run(data: &[u8]) -> Result<(), Failure> {
+    run_counting(data).map(|_| ())
+}
+
+/// Scrollback rows the idle pass of one run compacted and compressed.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+struct IdleWork {
+    compacted: usize,
+    compressed: usize,
+}
+
+/// [`run`], also returning the idle pass's work so tests can check that the
+/// compression path is reached.
+fn run_counting(data: &[u8]) -> Result<IdleWork, Failure> {
     let mut handler = TerminalHandler::new(COLUMNS, ROWS);
     let mut parser = FreminalAnsiParser::default();
     let mut model = Model::default();
@@ -184,19 +210,23 @@ pub fn run(data: &[u8]) -> Result<(), Failure> {
         handler.process_outputs(&parser.push(b"x\r\n"));
     }
 
-    let before = written_attributes(handler.buffer());
-    check_written(&written, &before)?;
+    let dropped = usize::try_from(handler.buffer().row_base().get()).unwrap_or(usize::MAX);
+    let before = written_attributes(handler.buffer_mut());
+    check_written(&written, &before, dropped)?;
 
+    // Compact, then compress the compacted rows, as the idle tick does.
     let buffer = handler.buffer_mut();
-    if buffer.compact_idle_scrollback(IDLE_BUDGET) == 0 {
-        let _ = buffer.compress_idle_scrollback(IDLE_BUDGET);
-    }
-    let after = written_attributes(handler.buffer());
+    let work = IdleWork {
+        compacted: buffer.compact_idle_scrollback(IDLE_BUDGET),
+        compressed: buffer.compress_idle_scrollback(IDLE_BUDGET),
+    };
+    let after = written_attributes(handler.buffer_mut());
     if let Some(index) = first_difference(&before, &after) {
         return Err(Failure::Compaction { index });
     }
 
-    check_byte_round_trip(handler.buffer())
+    check_byte_round_trip(handler.buffer())?;
+    Ok(work)
 }
 
 /// Every row survives the scrollback byte encoding with its cells equal.
@@ -286,7 +316,7 @@ mod tests {
         let written = [bold(), framed(), bold()];
         let found = [framed(), framed()];
         assert_eq!(
-            check_written(&written, &found),
+            check_written(&written, &found, 1),
             Err(Failure::WrittenCell { index: 1 })
         );
     }
@@ -296,7 +326,7 @@ mod tests {
         let written = [bold()];
         let found = [bold(), bold()];
         assert_eq!(
-            check_written(&written, &found),
+            check_written(&written, &found, 0),
             Err(Failure::CellCount {
                 written: 1,
                 found: 2
@@ -305,10 +335,56 @@ mod tests {
     }
 
     #[test]
-    fn evicted_oldest_cells_are_excused() {
+    fn a_missing_cell_with_nothing_dropped_is_reported() {
         let written = [bold(), framed(), bold()];
-        assert_eq!(check_written(&written, &[framed(), bold()]), Ok(()));
-        assert_eq!(check_written(&written, &written), Ok(()));
+        assert_eq!(
+            check_written(&written, &[framed(), bold()], 0),
+            Err(Failure::CellCount {
+                written: 3,
+                found: 2
+            })
+        );
+    }
+
+    #[test]
+    fn no_cells_after_a_write_is_reported() {
+        assert_eq!(
+            check_written(&[bold()], &[], 0),
+            Err(Failure::CellCount {
+                written: 1,
+                found: 0
+            })
+        );
+    }
+
+    #[test]
+    fn fewer_cells_than_the_dropped_rows_allow_is_reported() {
+        let written = [bold(), framed(), bold()];
+        assert_eq!(
+            check_written(&written, &[bold()], 1),
+            Err(Failure::CellCount {
+                written: 3,
+                found: 1
+            })
+        );
+    }
+
+    #[test]
+    fn a_long_run_compacts_and_compresses_its_scrollback() {
+        let data: Vec<u8> = (0..MAX_STEPS)
+            .map(|i| u8::try_from(i * 7 % 256).unwrap_or(0))
+            .collect();
+        let work = run_counting(&data).expect("clean run");
+        assert!(work.compacted > 0, "{work:?}");
+        assert!(work.compressed > 0, "{work:?}");
+    }
+
+    #[test]
+    fn the_cells_of_dropped_rows_are_excused() {
+        let written = [bold(), framed(), bold()];
+        assert_eq!(check_written(&written, &[framed(), bold()], 1), Ok(()));
+        assert_eq!(check_written(&written, &written, 0), Ok(()));
+        assert_eq!(check_written(&written, &[], 5), Ok(()));
     }
 
     #[test]

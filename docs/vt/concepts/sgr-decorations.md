@@ -27,7 +27,7 @@ SGR 73 draws text at half size against the top of the cell and SGR 74 against th
 
 ## Inside a text-sizing block
 
-Text in a text-sizing block (OSC 66) keeps the block's own size: superscript and subscript have no effect in it. In a block taller than one row, a frame is one rectangle around the whole block, with no line between its rows. A circle is one ellipse per character at the block's size, and a stress mark is one dot per character above the block's top row. Underline, overline, strikethrough and the ideogram lines are drawn on each row.
+Text in a text-sizing block (OSC 66) keeps the block's own size: superscript and subscript have no effect in it. In a block taller than one row, a frame is one rectangle around the whole block, with no line between its rows. A circle is one ellipse per character at the block's size, and a stress mark is one dot per character inside the top of the block, on its top row. Underline, overline, strikethrough and the ideogram lines are drawn on each row.
 
 ## Reporting
 

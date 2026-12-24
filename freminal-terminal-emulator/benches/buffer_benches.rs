@@ -497,8 +497,10 @@ fn bench_parse_sgr_decorations(c: &mut Criterion) {
         |b| {
             b.iter_batched(
                 TerminalState::default,
+                // The state is returned so Criterion drops it after timing.
                 |mut state| {
                     state.handle_incoming_data(&payload);
+                    state
                 },
                 BatchSize::SmallInput,
             );
