@@ -14032,7 +14032,11 @@ cannot be checked is left out and listed in the subtask's note.
   traced, so the page says only that it is answered.
 - **255.3 — Demotions and gap text.** OSC 13–16, 18 and 113–116, 118 and `apc-other` to
   `not-planned`; the `csi-da2-sp-intermediate` routing text; the `csi-decsca` note on the
-  B.54 conflict and the spare attribute bits.
+  B.54 conflict and the spare attribute bits. **Done** (2026-12-24): eleven entries
+  demoted, each with its reason in `internal_notes`; the DA2-SP routing text names
+  `greater_space()` and `warn_unhandled`; the DECSCA note records bits 19–23 of
+  `TextAttributes` as spare. Whether `csi-da2-sp-intermediate` belongs in the gaps list at all
+  (it names no feature) is left to the maintainer and listed in the final report.
 - **255.4 — Stale internal notes.** Line references and function names that no longer match
   the code, in the entries this task may edit; symbol names in place of line numbers where
   possible.

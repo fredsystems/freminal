@@ -2,7 +2,7 @@ family = "osc"
 name = "Set or Query the Pointer Foreground Color"
 syntax = "OSC 13 ; spec ST"
 status = "stub"
-summary = "Recognised and ignored; the mouse pointer's color is not customizable."
+summary = "Recognised and ignored; freminal deliberately has no custom pointer color."
 concepts = ["osc-parsing"]
 description = '''
 Nothing is stored or answered, but the value still occupies its place in an
@@ -11,10 +11,13 @@ it. For example, in `OSC 13 ; a ; b ; c ; d ; e ST` the values `a` to `d`
 belong to OSC 13 to 16 and are ignored, and `e` is applied as OSC 17, the
 selection background.
 '''
+internal_notes = """
+Pointer colour is not implemented on purpose: freminal draws no custom pointer colour, and the pointer shape is set with OSC 22. Consumed and ignored in ansi_components/osc_colors.rs.
+"""
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h3-Operating-System-Commands"
 
 [gap]
-importance = "low"
+importance = "not-planned"

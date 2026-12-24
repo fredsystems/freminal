@@ -2,16 +2,19 @@ family = "osc"
 name = "Reset the Tektronix Foreground Color"
 syntax = "OSC 115 ST"
 status = "stub"
-summary = "Recognised and ignored; freminal has no Tektronix emulation mode."
+summary = "Recognised and ignored; freminal deliberately has no Tektronix emulation mode."
 concepts = ["osc-parsing"]
 description = '''
 Freminal has no override for OSC 15 to reset, so this is a no-op (it never
 reaches the "unknown OSC" path, unlike a genuinely unrecognised sequence).
 '''
+internal_notes = """
+Not implemented on purpose: freminal has no Tektronix mode, so there is no Tektronix colour to set. Consumed and ignored in ansi_components/osc_colors.rs.
+"""
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h3-Operating-System-Commands"
 
 [gap]
-importance = "low"
+importance = "not-planned"
