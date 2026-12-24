@@ -7,7 +7,7 @@ summary = "Sets a tab stop at the current cursor column."
 description = """The 8-bit form (`0x88`) acts only when S8C1T is active, in
 ANSI mode, and at a UTF-8 character boundary."""
 internal_notes = """`TerminalOutput::HorizontalTabSet`; 7-bit dispatch
-`standard.rs:303`, 8-bit dispatch `ansi.rs:571`."""
+`standard.rs` (`standard_parser_inner`), 8-bit dispatch `ansi.rs` (`ansi_parser_inner_empty`)."""
 
 [[reference]]
 source = "ecma-48"

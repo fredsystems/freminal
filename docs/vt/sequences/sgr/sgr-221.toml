@@ -13,7 +13,7 @@ internal_notes = '''
 SGR.md note: "Kitty extension: clears bold only and leaves faint
 alone. Not in ECMA-48." COVERAGE: "SGR 221 clears bold only, SGR 222
 clears faint only; 22 still clears both and 21 is double underline,
-not bold-off (Task 140.1)." `freminal-common/src/sgr.rs:177`
+not bold-off (Task 140.1)." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`
 (`221 => Self::ResetBold`); the `ResetBold` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 

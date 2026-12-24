@@ -14039,7 +14039,11 @@ cannot be checked is left out and listed in the subtask's note.
   (it names no feature) is left to the maintainer and listed in the final report.
 - **255.4 — Stale internal notes.** Line references and function names that no longer match
   the code, in the entries this task may edit; symbol names in place of line numbers where
-  possible.
+  possible. **Done** (2026-12-24): 114 references in 85 entries now name their symbol;
+  `ansi-mode-4` names `insert_clusters_irm_aware`, `c1-st` names `AnsiOscParser`, and
+  `csi-decrara` says `dollar()` also routes DECCARA. Stale references left in hands-off entries
+  (`c0-can`, `c1-sos`, `c1-pm`, `csi-decll`, `csi-decsmbv`, the ANSI conformance levels,
+  `sgr-0`, `sgr-8`, `sgr-28`, and the circular note in `osc-99`) are handed to Task 254.
 - **255.5 — Sources.** The `conemu` id that names Ghostty's page; `osc-9-4` cites the ConEmu
   page; per-number xterm anchors for the OSC entries this task may edit; the three sources no
   entry cites (`dec-std-070`, `vt220`, `xterm-source`), cited where verified or removed.

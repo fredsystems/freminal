@@ -17,7 +17,7 @@ VT52 mode and Alt-prefixed text stay 7-bit; UTF-8 title and icon replies
 keep raw UTF-8.
 '''
 internal_notes = '''
-`standard.rs:184` dispatches to `TerminalOutput::EightBitControl`; the
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::EightBitControl`; the
 handler sets `S8c1t::EightBit` (Tasks 147.3, 147.4), matching xterm's
 `unparseputc1` (`charproc.c:9356-9365`).
 '''

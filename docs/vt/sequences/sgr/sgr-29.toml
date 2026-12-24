@@ -5,7 +5,7 @@ status = "done"
 summary = "Turns off strikethrough."
 codes = "29"
 internal_notes = '''
-`freminal-common/src/sgr.rs:108` (`29 => Self::NotStrikethrough`);
+`freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`29 => Self::NotStrikethrough`);
 the `NotStrikethrough` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 

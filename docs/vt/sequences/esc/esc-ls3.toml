@@ -5,9 +5,9 @@ syntax = "ESC o"
 status = "done"
 summary = "Invokes the G3 character set into GL, the left half of the code table."
 internal_notes = '''
-`standard.rs:296` dispatches to `TerminalOutput::InvokeGl(CharsetSlot::G3)`;
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::InvokeGl(CharsetSlot::G3)`;
 the `InvokeGl` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) applies it via `CharsetState::invoke_gl`
-(`freminal-common/src/buffer_states/charset.rs:178`) (Task 147.20).
+(`freminal-common/src/buffer_states/charset.rs`) (Task 147.20).
 '''
 
 [[reference]]

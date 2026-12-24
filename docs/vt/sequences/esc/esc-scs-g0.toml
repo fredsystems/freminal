@@ -14,9 +14,9 @@ alone resets it to ASCII. Extra intermediates before the final
 ignored as a whole with the slot unchanged.
 '''
 internal_notes = '''
-`standard.rs:247-269` dispatches `ESC ( C` through `designated_slot(b'(')`
+`standard.rs`, `standard_parser_inner` dispatches `ESC ( C` through `designated_slot(b'(')`
 = `CharsetSlot::G0` and `CharacterSet::from_designator_final`
-(`freminal-common/src/buffer_states/charset.rs:34-42`, supporting `B`, `A`,
+(`freminal-common/src/buffer_states/charset.rs`, supporting `B`, `A`,
 `0`). A second intermediate or an unknown final is debug-logged and leaves
 the slot unchanged (Task 147.20; Task 147 review A3, A4). `ESC ( A` (UK) is
 `done`, generalising the same path `ESC ) C` uses.

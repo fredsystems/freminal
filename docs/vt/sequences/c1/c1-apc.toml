@@ -10,8 +10,8 @@ length is logged. (Kitty's `@kitty-...` kitten transport is a DCS, not an APC; s
 [kitty kitten transport](/docs/vt/dcs-kitty-kitten/).) The 8-bit form
 (`0x9F`) acts only when S8C1T is active, in ANSI mode, and at a UTF-8
 character boundary."""
-internal_notes = """7-bit dispatch `ansi.rs:636-638`, 8-bit dispatch
-`ansi.rs:586-589`. Kitty graphics behaviour is the `apc` family's own
+internal_notes = """7-bit dispatch `ansi.rs` (`ansiparser_inner_escape`), 8-bit dispatch
+`ansi.rs` (`ansi_parser_inner_empty`). Kitty graphics behaviour is the `apc` family's own
 entry."""
 
 [[reference]]

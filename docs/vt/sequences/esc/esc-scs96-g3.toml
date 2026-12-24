@@ -5,9 +5,9 @@ status = "stub"
 summary = "Recognised and ignored; freminal has none of the 96-character sets this designator can select."
 description = "No modern terminal implements these sets: Ghostty has a TODO, kitty and WezTerm lack them."
 internal_notes = '''
-`standard.rs:324-339` (`is_ignored_designator`) treats the intermediate
+`standard.rs`, `is_ignored_designator` treats the intermediate
 `/` as a designator consumed through its final byte and ignored
-(`standard.rs:274-281`); the slot is left unchanged. Status corrected from
+(the `is_ignored_designator` arm of `standard_parser_inner`); the slot is left unchanged. Status corrected from
 COVERAGE's `missing` to `stub` (R183.6): recognised, not unrecognised.
 Not planned per COVERAGE and SUPPORTED_CONTROL_CODES (Task 147.20).
 '''

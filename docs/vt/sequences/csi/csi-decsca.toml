@@ -9,8 +9,8 @@ internal_notes = """
 Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
 `dispatch_csi`'s group match has no
 `(CsiPrefix::None, CsiIntermediate::DoubleQuote)` arm, so it falls to the
-outer `_ => None` (csi_dispatch.rs:99), and `warn_unhandled` logs and drops
-it (csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+outer `_ => None` (in `dispatch_csi`, `csi_dispatch.rs`), and `warn_unhandled` logs and drops
+it (called from `dispatch_csi`). No arm is specific to this sequence, so `stub`
 does not apply. Before, it was misrouted to DECSCUSR and changed the cursor
 style. Not planned: the buffer's cell model has no per-cell
 protected-character bit, so DECSED (`CSI ? Ps J`) and DECSEL

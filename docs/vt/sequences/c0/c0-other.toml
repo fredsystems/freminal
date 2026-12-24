@@ -11,9 +11,9 @@ internal_notes = """ECMA-48 Table 1 (5.2) assigns every one of these bit
 combinations a control function (SOH, STX, ETX, EOT, ACK, DLE, DC1-4, NAK,
 SYN, ETB, EM, IS4-IS1); freminal implements none of them. CAN (0x18) and SUB
 (0x1A) are their own entries (`c0-can`, `c0-sub`) because they cancel an
-in-progress sequence; this entry is the rest. Code: `ansi.rs:546-553`
+in-progress sequence; this entry is the rest. Code: `ansi.rs`, `ansi_parser_inner_empty`
 (`matches!(b, 0x00..=0x04 | 0x06 | 0x10..=0x1A | 0x1C..=0x1F | 0x7F)`), test
-`unassigned_c0_bytes_are_consumed_in_ground_state` (`ansi.rs:1611`). Was
+`unassigned_c0_bytes_are_consumed_in_ground_state` (`ansi.rs`). Was
 COVERAGE's "Other C0" row and SUPPORTED_CONTROL_CODES has no equivalent row
 (183.5 recon: "Rows to add"). Task 134.9."""
 
