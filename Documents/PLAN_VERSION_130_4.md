@@ -3507,8 +3507,8 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Done        |
 | 180.3  | Colour resolver and the every-theme contrast test                               | Done        |
 | 180.4  | `TabBarSample` samples membership and groups                                    | Done        |
-| 180.5  | `layout_tab_strip` over chips and tabs                                          | Not started |
-| 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Not started |
+| 180.5  | `layout_tab_strip` over chips and tabs                                          | Done        |
+| 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Done        |
 | 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Not started |
 | 180.8  | Tab context-menu entries and the group editor popup                             | Not started |
 | 180.9  | Three unbound `KeyAction`s                                                      | Not started |
@@ -3711,6 +3711,13 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
   - `layout_tab_strip` stays as the all-tabs case, and every existing test still passes
     unchanged.
   - Tests: pure property loops over mixed chip widths, as the existing ones do.
+  - **Done (2026-12-24),** committed with 180.6, its first caller. Without a caller, clippy
+    failed on dead code.
+    - `layout_tab_strip` and `layout_strip_items` share one private `layout_by`, so the all-tabs
+      case still allocates nothing.
+    - A test keeps the earlier all-tabs algorithm as an oracle and checks, bit for bit, that
+      `layout_tab_strip` matches it: tab counts 0–40, every active index and hint, and edge
+      widths.
 - **180.6 — Rendering with today's shapes.**
   - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/mod.rs`, `freminal/src/gui/window.rs`
     if state is needed, and `freminal/src/gui/tab_bar_bench.rs` only if a signature changes.
@@ -3731,6 +3738,26 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - a collapsed group drawing only its chip;
     - a click toggling collapse.
   - Bench gate.
+  - **Done (2026-12-24).**
+    - `tab_strip_entries.rs` (new) holds `StripEntries`:
+      - `Plain { count }` is a zero-allocation identity for a window with no groups, and still
+        uses `layout_tab_strip`.
+      - `Grouped` lists chips and shown tabs in `PerWindowState::tab_strip_buffers`, which are
+        reused every frame.
+    - Each chip is measured by a sizing pass of the same painter that draws it.
+    - The strip's visible range, the rename cancel, the stale-drag cancel and the overflow menu
+      now ask whether a tab is drawn.
+    - The overflow menu skips tabs hidden in a collapsed group. As before, it still lists the
+      drawn tabs too; its grouped layout comes in 180.12.
+  - **Review sent back:**
+    - the buffers moved from egui temp data into `PerWindowState`;
+    - tuple parameters became `TabPosition` and `ShownRun`.
+  - **Until 180.10,** a window with groups does not start a tab drag (`TODO(180.10)` in
+    `show_tab_bar`).
+  - **Gate (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs +0.06% to +0.33%;
+    - `build_visuals` and `chrome/*` ±0.02%;
+    - `stage_chrome_steady_frame` +2.14%, which is 180.4's accepted cost, unchanged.
 - **180.7 — Actions and dispatch.**
   - Scope: `freminal/src/gui/mod.rs` (`TabBarAction`), `freminal/src/gui/actions.rs`,
     `freminal/src/gui/close_guard.rs`, and `freminal/src/gui/consent/close.rs` if the prompt

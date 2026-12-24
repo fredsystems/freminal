@@ -514,6 +514,11 @@ pub(super) struct PerWindowState {
     /// began with.
     pub(super) tab_strip_start: usize,
 
+    /// The lists a grouped tab strip is built in, reused across frames so that
+    /// the strip allocates nothing once they have grown. Empty while the
+    /// window has no groups.
+    pub(super) tab_strip_buffers: super::tab_strip_entries::StripBuffers,
+
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must
     /// run against the active pane's `ViewState` + PTY `input_tx`.
     ///

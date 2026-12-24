@@ -542,6 +542,17 @@ impl super::FreminalGui {
                     warn!("TabBarAction::Reorder: move_tab({from}, {to}) failed: {e}");
                 }
             }
+            super::TabBarAction::ToggleGroupCollapsed(id) => {
+                // Collapsing the group that holds the active tab moves the
+                // active tab out of it, so the switch is settled like any
+                // other. A collapse that leaves no tab to show, or a group
+                // that no longer exists, changes nothing.
+                let previous = win.tabs.active_index();
+                if win.tabs.toggle_group_collapse(id).is_ok() && win.tabs.active_index() != previous
+                {
+                    win.settle_tab_switch(previous, "ToggleGroupCollapsed");
+                }
+            }
             super::TabBarAction::None => {}
         }
     }

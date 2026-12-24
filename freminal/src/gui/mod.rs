@@ -94,6 +94,7 @@ mod spawn_error;
 pub mod tab_bar_bench;
 mod tab_drag;
 mod tab_spawning;
+mod tab_strip_entries;
 mod tab_strip_layout;
 #[cfg(test)]
 mod test_support;
@@ -131,6 +132,8 @@ enum TabBarAction {
     ClearCustomName(usize),
     /// User finished dragging tab `from` over tab `to` — move it.
     Reorder { from: usize, to: usize },
+    /// User clicked a group's chip — collapse the group, or expand it.
+    ToggleGroupCollapsed(tab_groups::TabGroupId),
 }
 
 /// What the tab bar did this frame: the action the user took, whether a

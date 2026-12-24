@@ -21,8 +21,12 @@ use super::icons::ChromeIcon;
 use super::program_status_badge::ProgramStatusBadge;
 use super::program_status_watch::ProgramStatusLook;
 use super::tab_drag::{CancelledPress, DragPlacement, Slots, TAB_SLIDE_SECONDS, TabDrag, slot_of};
+use super::tab_groups::TabGroupId;
+use super::tab_strip_entries::{
+    ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
+};
 use super::tab_strip_layout::{
-    OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
+    OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout,
 };
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::cursor_appearance::EchoState;
@@ -153,6 +157,47 @@ struct TabFacts<'a> {
     /// The proof that the records the badge was read from were loaded this
     /// frame; the badge's tooltip is read from the same records.
     status_look: &'a ProgramStatusLook,
+    /// The colours of the group the tab is in, if it is in one.
+    group_ink: Option<GroupInk>,
+}
+
+/// The entries of the strip and the run of them the frame shows.
+#[derive(Clone, Copy)]
+struct ShownRun<'a> {
+    /// Every entry of the strip.
+    entries: &'a StripEntries,
+    /// The indices of the entries that are shown: a contiguous run.
+    visible: &'a std::ops::Range<usize>,
+}
+
+/// Where a tab sits in its window.
+#[derive(Debug, Clone, Copy)]
+struct TabPosition {
+    /// The tab's index in the whole tab list.
+    index: usize,
+    /// The index of the window's active tab.
+    active: usize,
+    /// How many tabs the window has.
+    count: usize,
+}
+
+/// What a group's chip is drawn from, besides its width.
+struct ChipFacts<'a> {
+    /// The group's name; `None` for an unnamed group, whose chip is a dot.
+    name: Option<&'a str>,
+    /// The group's colours.
+    ink: GroupInk,
+    /// The count and attention mark of a collapsed group.
+    summary: Option<CollapsedSummary>,
+}
+
+/// How wide a chip is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ChipFit {
+    /// As wide as its content: how a chip is measured.
+    Natural,
+    /// Exactly this wide, the content cut to fit: how a chip is drawn.
+    Fixed(f32),
 }
 
 /// Whether a tab may take the hovered look from the pointer being over it.
@@ -190,6 +235,10 @@ struct TabLabelStyle<'a> {
     /// The outer width of the tab, in points.
     width: f32,
 }
+
+/// Thickness of the line in a group's colour along the bottom edge of each of
+/// its tabs, in egui points.
+const GROUP_LINE_THICKNESS: f32 = 2.0;
 
 /// How far the strip's tab width may differ from the width a drag was frozen
 /// at before the drag is cancelled, in points. The width is recomputed every
@@ -816,18 +865,13 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         status_look: &ProgramStatusLook,
     ) -> TabBarOutput {
-        // Which tabs are drawn, and how wide. When tabs overflow, the room of
-        // the overflow button is taken out of the strip.
-        let count = win.tabs.tab_count();
-        let plan = Self::tab_strip_plan_with_overflow(
-            ui,
-            count,
-            win.tabs.active_index(),
-            win.tab_strip_start,
-        );
+        // What the strip draws, which entries of it are shown, and how wide
+        // the tabs are. When entries overflow, the room of the overflow button
+        // is taken out of the strip.
+        let (entries, plan) = self.plan_strip(ui, win, status_look);
         let visible = plan.layout.visible();
-        Self::cancel_stale_drag(ui, win, &visible, plan.tab_width);
-        Self::cancel_rename_of_undrawn_tab(win, &visible);
+        Self::cancel_stale_drag(ui, win, &entries, &visible, plan.tab_width);
+        Self::cancel_rename_of_undrawn_tab(win, &entries, &visible);
 
         // Whether the frame starts mid-drag, after the drag was cancelled if
         // it could not go on. The run the drag began with is frozen, so a
@@ -843,7 +887,17 @@ impl super::FreminalGui {
                     Some(drag) => {
                         self.show_dragged_strip(ui, win, row_id, &plan, drag, status_look)
                     }
-                    None => self.show_natural_strip(ui, win, row_id, &plan, &visible, status_look),
+                    None => self.show_natural_strip(
+                        ui,
+                        win,
+                        row_id,
+                        &plan,
+                        ShownRun {
+                            entries: &entries,
+                            visible: &visible,
+                        },
+                        status_look,
+                    ),
                 };
                 let StripOutcome {
                     mut action,
@@ -892,7 +946,11 @@ impl super::FreminalGui {
                         // A pickup and a release never share a frame: egui
                         // does not start a drag on a release frame. A later
                         // egui upgrade should re-check this.
-                        if let Some((from, rect)) = pickup {
+                        // TODO(180.10): a tab is not picked up while the window
+                        // has groups; dragging across chips is not built yet.
+                        if let Some((from, rect)) = pickup
+                            && !entries.has_groups()
+                        {
                             win.dragging_tab = Some(Self::begin_drag(
                                 ui, &win.tabs, row_id, &plan, &visible, from, rect,
                             ));
@@ -936,7 +994,50 @@ impl super::FreminalGui {
         if !mid_drag {
             win.tab_strip_start = visible.start;
         }
+        // Keep the lists a grouped strip was built in, for the next frame.
+        if let Some(buffers) = entries.into_buffers() {
+            win.tab_strip_buffers = buffers;
+        }
         output
+    }
+
+    /// What the strip draws this frame, with its chips measured, and how it is
+    /// laid out in the room `ui` has.
+    ///
+    /// A grouped strip is built in the window's `tab_strip_buffers`, which
+    /// are moved into the entries here and moved back by
+    /// [`Self::show_tab_bar`] at the end of the frame; a window without
+    /// groups leaves them where they are.
+    fn plan_strip(
+        &self,
+        ui: &mut egui::Ui,
+        win: &mut PerWindowState,
+        status_look: &ProgramStatusLook,
+    ) -> (StripEntries, TabStripPlan) {
+        let mut spare = std::mem::take(&mut win.tab_strip_buffers);
+        let mut entries = {
+            let win = &*win;
+            StripEntries::build(
+                &win.tabs,
+                status_look,
+                || {
+                    self.preview_theme
+                        .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
+                },
+                || std::mem::take(&mut spare),
+            )
+        };
+        // Whatever the build left (everything, for a window without groups)
+        // goes back where it was.
+        win.tab_strip_buffers = spare;
+        let win = &*win;
+        entries.measure_chips(Self::tab_strip_gap(ui), |chip| {
+            Self::measure_group_chip(ui, &win.tabs, chip)
+        });
+        let active_item = entries.item_of_tab(win.tabs.active_index()).unwrap_or(0);
+        let plan =
+            Self::tab_strip_plan_with_overflow(ui, &entries, active_item, win.tab_strip_start);
+        (entries, plan)
     }
 
     /// The text and sizing every tab of the frame is drawn with.
@@ -948,17 +1049,19 @@ impl super::FreminalGui {
         }
     }
 
-    /// Draw the shown tabs side by side in the horizontal layout of `ui`, a
-    /// divider between each two.
+    /// Draw the shown entries, the chips and tabs of `shown` (the strip's
+    /// entries and the run of them that is shown), side by side in the
+    /// horizontal layout of `ui`, a divider between each two.
     fn show_natural_strip(
         &self,
         ui: &mut egui::Ui,
         win: &mut PerWindowState,
         row_id: egui::Id,
         plan: &TabStripPlan,
-        visible: &std::ops::Range<usize>,
+        shown: ShownRun<'_>,
         status_look: &ProgramStatusLook,
     ) -> StripOutcome {
+        let ShownRun { entries, visible } = shown;
         let count = win.tabs.tab_count();
         let active = win.tabs.active_index();
         let renaming = win.renaming_tab;
@@ -971,23 +1074,41 @@ impl super::FreminalGui {
             CancelledPress::Clear => TabHover::Allowed,
         };
 
-        for (run_pos, index) in visible.clone().enumerate() {
+        for (run_pos, item) in visible.clone().enumerate() {
             if run_pos > 0 {
                 Self::tab_separator(ui);
             }
-            let Some(tab) = win.tabs.iter().nth(index) else {
-                continue;
-            };
-            let facts = self.tab_facts(tab, index, active, count, status_look);
-            let mut edit = TabEditState {
-                renaming,
-                rename_buffer: &mut win.rename_buffer,
-                dragged: None,
-                hover,
-            };
-            let (interaction, rect) =
-                Self::show_strip_tab(ui, row_id, tab, facts, &mut edit, &style, None);
-            outcome.absorb(index, rect, interaction);
+            match entries.entry(item) {
+                Some(StripEntry::Tab { index, ink }) => {
+                    let Some(tab) = win.tabs.iter().nth(index) else {
+                        continue;
+                    };
+                    let position = TabPosition {
+                        index,
+                        active,
+                        count,
+                    };
+                    let facts = self.tab_facts(tab, position, ink, status_look);
+                    let mut edit = TabEditState {
+                        renaming,
+                        rename_buffer: &mut win.rename_buffer,
+                        dragged: None,
+                        hover,
+                    };
+                    let (interaction, rect) =
+                        Self::show_strip_tab(ui, row_id, tab, facts, &mut edit, &style, None);
+                    outcome.absorb(index, rect, interaction);
+                }
+                Some(chip @ StripEntry::Chip { group, width, .. }) => {
+                    if let Some(facts) = Self::chip_facts(&win.tabs, chip) {
+                        let action = Self::show_group_chip(ui, row_id, group, &facts, width);
+                        if !matches!(action, TabBarAction::None) {
+                            outcome.action = action;
+                        }
+                    }
+                }
+                None => {}
+            }
         }
         outcome
     }
@@ -1061,7 +1182,12 @@ impl super::FreminalGui {
             let Some(tab) = win.tabs.iter().nth(index) else {
                 continue;
             };
-            let facts = self.tab_facts(tab, index, active, count, status_look);
+            let position = TabPosition {
+                index,
+                active,
+                count,
+            };
+            let facts = self.tab_facts(tab, position, None, status_look);
             let mut edit = TabEditState {
                 renaming,
                 rename_buffer: &mut win.rename_buffer,
@@ -1178,15 +1304,20 @@ impl super::FreminalGui {
     }
 
     /// The state tab `index` of `count` is drawn in, `active` being the
-    /// window's active tab.
+    /// window's active tab. `group_ink` is the colours of the tab's group, if
+    /// it is in one.
     fn tab_facts<'a>(
         &self,
         tab: &Tab,
-        index: usize,
-        active: usize,
-        count: usize,
+        position: TabPosition,
+        group_ink: Option<GroupInk>,
         status_look: &'a ProgramStatusLook,
     ) -> TabFacts<'a> {
+        let TabPosition {
+            index,
+            active,
+            count,
+        } = position;
         let activity = if index == active {
             TabActivity::Active
         } else {
@@ -1200,6 +1331,7 @@ impl super::FreminalGui {
             echo: TabBarSample::lock_of(tab, indicator),
             program_status: TabBarSample::program_status_of(tab, status_look),
             status_look,
+            group_ink,
         }
     }
 
@@ -1219,6 +1351,7 @@ impl super::FreminalGui {
     fn cancel_stale_drag(
         ui: &egui::Ui,
         win: &mut PerWindowState,
+        entries: &StripEntries,
         visible: &std::ops::Range<usize>,
         tab_width: f32,
     ) {
@@ -1238,10 +1371,14 @@ impl super::FreminalGui {
             .take(drag.run.len())
             .map(|tab| tab.id)
             .eq(drag.run_ids.iter().copied());
-        let same_strip = drag.run == *visible
+        // A drag runs over a strip of tabs alone, where an entry is a tab. A
+        // window that has groups is not one, so a drag that was live when the
+        // first group appeared cannot go on.
+        let same_strip = !entries.has_groups()
+            && drag.run == *visible
             && same_tabs
             && (drag.slots.width - tab_width).abs() <= SAME_WIDTH_TOLERANCE
-            && visible.contains(&drag.from);
+            && entries.is_drawn(drag.from, visible);
         if escaped || !held || !same_strip {
             win.dragging_tab = None;
             if down {
@@ -1255,18 +1392,21 @@ impl super::FreminalGui {
     /// editor is not drawn, so the rename could not be finished or cancelled,
     /// while a rename in progress keeps keyboard input away from the terminal.
     ///
-    /// A drag that is still live has been cancelled by now unless its run is
-    /// `visible`, so `visible` is the run the frame draws either way.
-    fn cancel_rename_of_undrawn_tab(win: &mut PerWindowState, visible: &std::ops::Range<usize>) {
+    /// A tab hidden in a collapsed group is not drawn either. `visible` is the
+    /// run of `entries` the frame shows.
+    fn cancel_rename_of_undrawn_tab(
+        win: &mut PerWindowState,
+        entries: &StripEntries,
+        visible: &std::ops::Range<usize>,
+    ) {
         let Some(renaming) = win.renaming_tab else {
             return;
         };
         let drawn = win
             .tabs
             .iter()
-            .skip(visible.start)
-            .take(visible.len())
-            .any(|tab| tab.id == renaming);
+            .position(|tab| tab.id == renaming)
+            .is_some_and(|index| entries.is_drawn(index, visible));
         if !drawn {
             win.renaming_tab = None;
             win.rename_buffer.clear();
@@ -1276,10 +1416,12 @@ impl super::FreminalGui {
     /// Cancel any rename when the tab bar is not drawn this frame (one tab and
     /// `show_single_tab` off). The inline editor lives in the bar, so with the
     /// bar hidden a rename could be neither finished nor cancelled, while it
-    /// keeps keyboard input away from the terminal. No tab is drawn, so this
-    /// is [`Self::cancel_rename_of_undrawn_tab`] with an empty run.
+    /// keeps keyboard input away from the terminal. No tab is drawn.
     pub(super) fn cancel_rename_of_hidden_tab_bar(win: &mut PerWindowState) {
-        Self::cancel_rename_of_undrawn_tab(win, &(0..0));
+        if win.renaming_tab.is_some() {
+            win.renaming_tab = None;
+            win.rename_buffer.clear();
+        }
     }
 
     /// The gap between one shown tab and the next, and between the last tab
@@ -1338,16 +1480,16 @@ impl super::FreminalGui {
     /// never fit in less room, so a plan that overflowed still overflows.
     fn tab_strip_plan_with_overflow(
         ui: &mut egui::Ui,
-        count: usize,
-        active: usize,
+        entries: &StripEntries,
+        active_item: usize,
         start_hint: usize,
     ) -> TabStripPlan {
-        let plan = Self::tab_strip_plan(ui, count, active, start_hint, 0.0);
+        let plan = Self::tab_strip_plan(ui, entries, active_item, start_hint, 0.0);
         if !plan.layout.has_overflow() {
             return plan;
         }
         let reserve = Self::overflow_button_width(ui) + Self::tab_strip_gap(ui);
-        Self::tab_strip_plan(ui, count, active, start_hint, reserve)
+        Self::tab_strip_plan(ui, entries, active_item, start_hint, reserve)
     }
 
     /// Draw what follows the last shown tab: a divider, the overflow button
@@ -1640,6 +1782,11 @@ impl super::FreminalGui {
         tabs.iter()
             .enumerate()
             .map(|(index, tab)| {
+                // A tab hidden in a collapsed group has no entry, so it does
+                // not widen the menu.
+                if tabs.is_hidden(index) {
+                    return 0.0;
+                }
                 let activity = if index == active {
                     TabActivity::Active
                 } else {
@@ -1676,6 +1823,10 @@ impl super::FreminalGui {
         let mut tooltip = TabBarTooltip::Idle;
         let active = tabs.active_index();
         for (index, tab) in tabs.iter().enumerate() {
+            // A tab hidden in a collapsed group is reached through its chip.
+            if tabs.is_hidden(index) {
+                continue;
+            }
             let activity = if index == active {
                 TabActivity::Active
             } else {
@@ -1715,26 +1866,26 @@ impl super::FreminalGui {
         (action, tooltip)
     }
 
-    /// Lay the tab strip out for `count` tabs in the width `ui` has left.
+    /// Lay the tab strip out for `entries` in the width `ui` has left.
     ///
     /// The strip is what remains of the bar after the "+" button and
     /// `reserve` (the room for a button that is drawn beside it). Each shown
     /// tab, with its gap, takes an equal share held between the tab width
     /// bounds; the gap is added to the bounds and taken off the result, so
-    /// `n` tabs and their gaps fill the strip exactly.
+    /// `n` tabs and their gaps fill the strip exactly. A chip's measured
+    /// width carries its gap the same way, so chips fill it exactly too.
     fn tab_strip_plan(
         ui: &mut egui::Ui,
-        count: usize,
-        active: usize,
+        entries: &StripEntries,
+        active_item: usize,
         start_hint: usize,
         reserve: f32,
     ) -> TabStripPlan {
         let gap = Self::tab_strip_gap(ui);
         let strip = ui.available_width() - Self::plus_button_width(ui) - reserve;
-        let layout = layout_tab_strip(
+        let layout = entries.layout(
             strip,
-            count,
-            active,
+            active_item,
             start_hint,
             TAB_MIN_WIDTH + gap,
             TAB_MAX_WIDTH + gap,
@@ -1771,7 +1922,7 @@ impl super::FreminalGui {
     fn tab_frame(ui: &egui::Ui, look: TabLook, bell: TabBellDot) -> egui::Frame {
         let v = ui.visuals();
         let corner = v.menu_corner_radius;
-        let stroke_width = v.widgets.inactive.bg_stroke.width.max(1.0);
+        let stroke_width = Self::tab_stroke_width(ui);
 
         // Fill + border colors per state, read from the themed `Visuals`
         // (built from the active palette's `ChromeRole`s in `chrome_style.rs`):
@@ -1812,6 +1963,22 @@ impl super::FreminalGui {
             // Uniform padding for every state keeps the tab a constant height,
             // so the label is vertically centered and hover never reflows.
             .inner_margin(egui::Margin::symmetric(8, 4))
+    }
+
+    /// The stroke width of a tab's frame, the same in every state.
+    fn tab_stroke_width(ui: &egui::Ui) -> f32 {
+        ui.visuals().widgets.inactive.bg_stroke.width.max(1.0)
+    }
+
+    /// The line in a group's colour along the bottom edge of a tab of that
+    /// group, inside the tab's frame: `frame` is the frame's outer rect and
+    /// `stroke_width` the width of its stroke, which the line sits inside of.
+    fn group_line_rect(frame: egui::Rect, stroke_width: f32) -> egui::Rect {
+        let bottom = frame.bottom() - stroke_width;
+        egui::Rect::from_min_max(
+            egui::pos2(frame.left() + stroke_width, bottom - GROUP_LINE_THICKNESS),
+            egui::pos2(frame.right() - stroke_width, bottom),
+        )
     }
 
     /// The bell a tab's frame is tinted by. The floating tab is not tinted: it
@@ -2006,6 +2173,7 @@ impl super::FreminalGui {
             echo,
             program_status,
             status_look,
+            group_ink,
         } = facts;
         let is_active = activity == TabActivity::Active;
         let is_renaming = edit.renaming == Some(tab.id);
@@ -2149,11 +2317,162 @@ impl super::FreminalGui {
             }
             resting => resting,
         };
-        prepared.frame = Self::tab_frame(ui, look, frame_bell);
-        prepared.paint(ui);
-        let frame_response = prepared.allocate_space(ui);
+        let frame_response = Self::paint_tab_frame(ui, prepared, look, frame_bell, group_ink);
 
         (interaction, frame_response.rect)
+    }
+
+    /// Paint the frame of a tab whose content is laid out in `prepared`, in the
+    /// `look` and tinted by `bell`, and allocate its room. A tab in a group
+    /// gets the group's colour line along its bottom edge, painted over the
+    /// frame.
+    fn paint_tab_frame(
+        ui: &mut egui::Ui,
+        mut prepared: egui::containers::frame::Prepared,
+        look: TabLook,
+        bell: TabBellDot,
+        group_ink: Option<GroupInk>,
+    ) -> egui::Response {
+        let outer = prepared.frame.widget_rect(prepared.content_ui.min_rect());
+        prepared.frame = Self::tab_frame(ui, look, bell);
+        prepared.paint(ui);
+        if let Some(ink) = group_ink {
+            let line = Self::group_line_rect(outer, Self::tab_stroke_width(ui));
+            ui.painter().rect_filled(line, 0.0, ink.fill);
+        }
+        prepared.allocate_space(ui)
+    }
+
+    /// What the chip entry `chip` is drawn from, or `None` for an entry that
+    /// is not a chip or whose group no longer exists.
+    fn chip_facts(tabs: &TabManager, chip: StripEntry) -> Option<ChipFacts<'_>> {
+        let StripEntry::Chip {
+            group,
+            ink,
+            summary,
+            ..
+        } = chip
+        else {
+            return None;
+        };
+        let group = tabs.group(group)?;
+        Some(ChipFacts {
+            name: group.name.as_deref(),
+            ink,
+            summary,
+        })
+    }
+
+    /// The width chip entry `chip`'s content takes, measured by laying the
+    /// chip out in a hidden sizing pass. Nothing is allocated in `ui` and
+    /// nothing is drawn.
+    ///
+    /// The chip is drawn by the same [`Self::paint_group_chip`], so the width
+    /// the strip is laid out with is the width the chip has when drawn.
+    fn measure_group_chip(ui: &mut egui::Ui, tabs: &TabManager, chip: &StripEntry) -> f32 {
+        let StripEntry::Chip { group, .. } = *chip else {
+            return 0.0;
+        };
+        let Some(facts) = Self::chip_facts(tabs, *chip) else {
+            return 0.0;
+        };
+        // Room for a chip twice as wide as the widest it is ever drawn, so
+        // that a long name measures wider than that and is held at the bound.
+        let room = egui::Rect::from_min_size(
+            ui.next_widget_position(),
+            egui::vec2(2.0 * TAB_MAX_WIDTH, ui.spacing().interact_size.y),
+        );
+        let builder = egui::UiBuilder::new()
+            .id_salt(("group_chip_probe", group))
+            .max_rect(room)
+            .layout(egui::Layout::left_to_right(egui::Align::Center))
+            .sizing_pass()
+            .invisible();
+        let mut probe = ui.new_child(builder);
+        Self::paint_group_chip(&mut probe, &facts, ChipFit::Natural)
+            .rect
+            .width()
+    }
+
+    /// The content of a chip, drawn in the order a right-to-left row lays it
+    /// out: the attention mark and the count of a collapsed group, then the
+    /// name or, for an unnamed group, a dot. Read left to right the chip is
+    /// the name, the count, the mark. The name is the part that is cut when
+    /// the chip is narrower than its content.
+    fn show_chip_content(ui: &mut egui::Ui, facts: &ChipFacts<'_>) {
+        let on_fill = facts.ink.on_fill;
+        if let Some(summary) = facts.summary {
+            match summary.attention {
+                ChipAttention::Badge(badge) => {
+                    Self::show_program_status_badge(ui, badge, on_fill);
+                }
+                ChipAttention::Bell => {
+                    ui.label(ChromeIcon::Bell.rich_text_colored(on_fill));
+                }
+                ChipAttention::Quiet => {}
+            }
+            ui.label(
+                egui::RichText::new(summary.count.to_string())
+                    .size(11.0)
+                    .color(on_fill),
+            );
+        }
+        match facts.name {
+            Some(name) => {
+                let text = egui::RichText::new(name).size(13.0).color(on_fill);
+                ui.add(egui::Label::new(text).truncate().selectable(false));
+            }
+            None => {
+                ui.label(ChromeIcon::RecordDot.rich_text_colored(on_fill));
+            }
+        }
+    }
+
+    /// Draw a group's chip: a frame of a tab's geometry filled in the group's
+    /// colour, holding its content. Returns the frame's response.
+    fn paint_group_chip(ui: &mut egui::Ui, facts: &ChipFacts<'_>, fit: ChipFit) -> egui::Response {
+        let frame = Self::tab_frame(ui, TabLook::Idle, TabBellDot::Hidden).fill(facts.ink.fill);
+        let margin = frame.total_margin().sum().x;
+        let mut prepared = frame.begin(ui);
+        {
+            let content = &mut prepared.content_ui;
+            let layout = match fit {
+                ChipFit::Natural => egui::Layout::left_to_right(egui::Align::Center),
+                ChipFit::Fixed(width) => {
+                    content.set_width((width - margin).max(0.0));
+                    egui::Layout::right_to_left(egui::Align::Center)
+                }
+            };
+            content.set_min_height(content.spacing().interact_size.y);
+            Self::show_clipped_row(content, layout, |ui| Self::show_chip_content(ui, facts));
+        }
+        prepared.paint(ui);
+        prepared.allocate_space(ui)
+    }
+
+    /// Draw a group's chip, `width` wide, under an id of its own (like a tab,
+    /// so that its widgets keep their identity), and handle a click on it:
+    /// the primary button toggles the group's collapse. The whole chip is the
+    /// click target and shows the pointing hand.
+    fn show_group_chip(
+        ui: &mut egui::Ui,
+        row_id: egui::Id,
+        group: TabGroupId,
+        facts: &ChipFacts<'_>,
+        width: f32,
+    ) -> TabBarAction {
+        let scope = egui::UiBuilder::new().scope_id(row_id.with(("group_chip", group)));
+        ui.scope_builder(scope, |ui| {
+            let response = Self::paint_group_chip(ui, facts, ChipFit::Fixed(width))
+                .interact(egui::Sense::click())
+                .clickable();
+            if response.clicked() {
+                TabBarAction::ToggleGroupCollapsed(group)
+            } else {
+                TabBarAction::None
+            }
+        })
+        .inner
     }
 
     /// Show the floating "Save Layout" name-entry prompt.
@@ -2362,6 +2681,8 @@ mod tests {
         shown_text_rects: Vec<(String, egui::Rect)>,
         /// Every rectangle painted, in paint order.
         rects: Vec<egui::Rect>,
+        /// Every rectangle painted with its fill and stroke width.
+        painted: Vec<(egui::Rect, egui::Color32, f32)>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
     }
@@ -2414,6 +2735,22 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect_rects(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Collect the rect, fill and stroke width of every rectangle in `shape`.
+    fn collect_painted(
+        shape: &egui::epaint::Shape,
+        out: &mut Vec<(egui::Rect, egui::Color32, f32)>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) => out.push((rect.rect, rect.fill, rect.stroke.width)),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_painted(inner, out);
                 }
             }
             _ => {}
@@ -2546,6 +2883,7 @@ mod tests {
                     text_rects: Vec::new(),
                     shown_text_rects: Vec::new(),
                     rects: Vec::new(),
+                    painted: Vec::new(),
                     selected_fills: 0,
                 });
             };
@@ -2564,6 +2902,7 @@ mod tests {
         let mut text_rects = Vec::new();
         let mut shown_text_rects = Vec::new();
         let mut rects = Vec::new();
+        let mut painted = Vec::new();
         let mut selected_fills = 0;
         let mut stroked: Vec<StrokedRect> = Vec::new();
         for clipped in &output.shapes {
@@ -2576,6 +2915,7 @@ mod tests {
                 &mut shown_text_rects,
             );
             collect_rects(&clipped.shape, &mut rects);
+            collect_painted(&clipped.shape, &mut painted);
             selected_fills += count_fills(&clipped.shape, selection);
         }
         let cursor = output.platform_output.cursor_icon;
@@ -2594,6 +2934,7 @@ mod tests {
         frame.text_rects = text_rects;
         frame.shown_text_rects = shown_text_rects;
         frame.rects = rects;
+        frame.painted = painted;
         frame.selected_fills = selected_fills;
         frame
     }
@@ -5174,6 +5515,341 @@ mod tests {
                 .map(|pane| pane.view_state.effective_font_size(base));
             assert_eq!(effective, Some(expected_size), "{action:?}");
         }
+    }
+
+    // ---- tab groups ----
+
+    use crate::gui::tab_groups::{GroupCollapse, TabGroupId};
+    use freminal_common::tab_group::TabGroupColor;
+
+    /// A window of `count` numbered tabs with tabs `members` in one group
+    /// named `name`, the first tab active. Returns the group's id.
+    fn grouped_window(
+        count: usize,
+        members: std::ops::Range<usize>,
+        name: Option<&str>,
+    ) -> (FreminalGui, PerWindowState, TabGroupId) {
+        let (gui, mut win) = numbered_window(count);
+        let id = win
+            .tabs
+            .create_group_from_tab(members.start)
+            .expect("the first member exists");
+        for index in members.start + 1..members.end {
+            win.tabs.add_tab_to_group(index, id).expect("a member");
+        }
+        win.tabs
+            .set_group_name(id, name.map(str::to_owned))
+            .expect("the group exists");
+        win.tabs.switch_to(0).expect("tab 0 is not in the group");
+        (gui, win, id)
+    }
+
+    /// The fill the group `id` is drawn in under the window's theme.
+    fn group_fill(gui: &FreminalGui, win: &PerWindowState, id: TabGroupId) -> egui::Color32 {
+        let color: TabGroupColor = win.tabs.group(id).expect("the group").color;
+        let palette = win.effective_theme(&gui.config.theme).palette;
+        crate::gui::colors::rgb_to_color32(palette.tab_group_colors(color).fill)
+    }
+
+    /// The frames of chips: the stroked rectangles painted in `fill`.
+    fn chip_frames(frame: &BarFrame, fill: egui::Color32) -> Vec<egui::Rect> {
+        frame
+            .painted
+            .iter()
+            .filter(|(_, painted, stroke)| *painted == fill && *stroke > 0.0)
+            .map(|(rect, _, _)| *rect)
+            .collect()
+    }
+
+    /// The colour lines under grouped tabs: the unstroked rectangles in `fill`.
+    fn group_lines(frame: &BarFrame, fill: egui::Color32) -> Vec<egui::Rect> {
+        frame
+            .painted
+            .iter()
+            .filter(|(_, painted, stroke)| *painted == fill && *stroke <= 0.0)
+            .map(|(rect, _, _)| *rect)
+            .collect()
+    }
+
+    #[test]
+    fn a_chip_is_drawn_before_the_first_tab_of_its_group() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (_ctx, frame) = first_frame(&gui, &mut win, 1400.0);
+        let chips = chip_frames(&frame, group_fill(&gui, &win, id));
+        assert_eq!(chips.len(), 1, "one chip: {:?}", frame.painted);
+        let chip = chips[0];
+
+        // The strip reads tab 0, the chip, tabs 1 and 2, tab 3.
+        let tabs = &frame.tab_frames;
+        assert_eq!(tabs.len(), 4, "every tab is drawn");
+        assert!(tabs[0].right() < chip.left(), "the chip follows tab 0");
+        assert!(chip.right() < tabs[1].left(), "the chip is before tab 1");
+        assert!(chip.left() < tabs[1].left());
+        assert!(shown(&frame, "work") == 1, "the chip shows its name");
+    }
+
+    #[test]
+    fn a_collapsed_group_draws_its_chip_and_none_of_its_tabs() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let (_ctx, frame) = first_frame(&gui, &mut win, 1400.0);
+
+        assert_eq!(chip_frames(&frame, group_fill(&gui, &win, id)).len(), 1);
+        assert_eq!(frame.tab_frames.len(), 2, "only tabs 0 and 3 are drawn");
+        assert_eq!(shown(&frame, "tab-01"), 0);
+        assert_eq!(shown(&frame, "tab-02"), 0);
+        assert_eq!(shown(&frame, "tab-00"), 1);
+        assert_eq!(shown(&frame, "tab-03"), 1);
+        assert_eq!(shown(&frame, "2"), 1, "the chip shows the tab count");
+        // The two hidden tabs have no colour line either.
+        assert_eq!(group_lines(&frame, group_fill(&gui, &win, id)), []);
+    }
+
+    #[test]
+    fn a_collapsed_chip_shows_the_bell_of_a_hidden_tab() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        win.tabs
+            .iter_mut()
+            .nth(2)
+            .expect("tab 2")
+            .active_pane_mut()
+            .expect("pane")
+            .bell_active = true;
+        let bell = ChromeIcon::Bell.glyph();
+        let (ctx, open) = first_frame(&gui, &mut win, 1400.0);
+        assert_eq!(shown(&open, &bell), 1, "the tab's own bell is drawn");
+
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let collapsed = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(shown(&collapsed, &bell), 1, "the chip carries the bell");
+    }
+
+    #[test]
+    fn clicking_a_chip_toggles_its_group_and_never_hides_the_active_tab() {
+        for active in [0, 1] {
+            let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+            win.tabs.switch_to(active).expect("switch");
+            let ctx = egui::Context::default();
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let chip = chip_frames(&frame, group_fill(&gui, &win, id))[0];
+
+            let action = click_at(&ctx, &gui, &mut win, 1400.0, chip.center());
+            assert!(
+                matches!(action, TabBarAction::ToggleGroupCollapsed(clicked) if clicked == id),
+                "the chip asks to toggle its group"
+            );
+
+            gui.dispatch_tab_bar_action(action, &mut win);
+            assert_eq!(
+                win.tabs.group(id).expect("the group").collapse,
+                GroupCollapse::Collapsed
+            );
+            assert!(!win.tabs.is_hidden(win.tabs.active_index()));
+            if active == 1 {
+                assert_eq!(win.tabs.active_index(), 3, "the active tab moved out");
+            } else {
+                assert_eq!(win.tabs.active_index(), 0);
+            }
+
+            // A second click expands it again.
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let chip = chip_frames(&frame, group_fill(&gui, &win, id))[0];
+            let action = click_at(&ctx, &gui, &mut win, 1400.0, chip.center());
+            gui.dispatch_tab_bar_action(action, &mut win);
+            assert_eq!(
+                win.tabs.group(id).expect("the group").collapse,
+                GroupCollapse::Expanded
+            );
+        }
+    }
+
+    #[test]
+    fn collapsing_a_group_that_holds_every_tab_changes_nothing() {
+        let (gui, mut win, id) = grouped_window(2, 0..2, Some("all"));
+        gui.dispatch_tab_bar_action(TabBarAction::ToggleGroupCollapsed(id), &mut win);
+        assert_eq!(
+            win.tabs.group(id).expect("the group").collapse,
+            GroupCollapse::Expanded
+        );
+        assert_eq!(win.tabs.active_index(), 0);
+    }
+
+    #[test]
+    fn toggling_a_group_that_is_gone_does_nothing() {
+        let (gui, mut win, id) = grouped_window(3, 1..3, None);
+        win.tabs.ungroup(id).expect("ungroup");
+        gui.dispatch_tab_bar_action(TabBarAction::ToggleGroupCollapsed(id), &mut win);
+        assert_eq!(win.tabs.active_index(), 0);
+        assert_eq!(win.tabs.groups(), []);
+    }
+
+    #[test]
+    fn a_chip_shows_the_pointing_hand() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let ctx = egui::Context::default();
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let chip = chip_frames(&frame, group_fill(&gui, &win, id))[0];
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(chip.center())],
+        );
+        let over = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(over.cursor, egui::CursorIcon::PointingHand);
+    }
+
+    #[test]
+    fn each_grouped_tab_has_a_colour_line_inside_its_bottom_edge() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (_ctx, frame) = first_frame(&gui, &mut win, 1400.0);
+        let lines = group_lines(&frame, group_fill(&gui, &win, id));
+        assert_eq!(lines.len(), 2, "tabs 1 and 2 have one: {lines:?}");
+
+        for (line, tab) in lines.iter().zip(&frame.tab_frames[1..3]) {
+            assert!((line.height() - super::GROUP_LINE_THICKNESS).abs() < EPS);
+            assert!(
+                tab.expand(EPS).contains_rect(*line),
+                "the line {line:?} is inside the tab {tab:?}"
+            );
+            assert!(
+                tab.bottom() - line.bottom() < 3.0,
+                "the line is along the bottom edge"
+            );
+        }
+    }
+
+    #[test]
+    fn the_colour_line_runs_inside_the_stroke_along_the_bottom() {
+        let outer = egui::Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(110.0, 30.0));
+        let line = FreminalGui::group_line_rect(outer, 1.0);
+        assert_eq!(
+            line,
+            egui::Rect::from_min_max(egui::pos2(11.0, 27.0), egui::pos2(109.0, 29.0))
+        );
+    }
+
+    #[test]
+    fn an_unnamed_chip_is_at_least_the_chip_minimum_wide() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, None);
+        let (_ctx, frame) = first_frame(&gui, &mut win, 1400.0);
+        let chips = chip_frames(&frame, group_fill(&gui, &win, id));
+        assert_eq!(chips.len(), 1);
+        assert!(
+            chips[0].width() >= crate::gui::tab_strip_layout::CHIP_MIN_WIDTH - EPS,
+            "a dot chip is {} wide",
+            chips[0].width()
+        );
+        assert!(chips[0].width() < TAB_MIN_WIDTH);
+        assert_eq!(
+            shown(&frame, &ChromeIcon::RecordDot.glyph()),
+            1,
+            "an unnamed group shows a dot"
+        );
+    }
+
+    #[test]
+    fn a_long_group_name_is_cut_and_the_chip_is_capped_at_the_tab_minimum() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some(LONG_TITLE));
+        let (_ctx, frame) = first_frame(&gui, &mut win, 1400.0);
+        let chips = chip_frames(&frame, group_fill(&gui, &win, id));
+        assert_eq!(chips.len(), 1);
+        assert!(
+            (chips[0].width() - TAB_MIN_WIDTH).abs() <= MEASURED_WIDTH_TOLERANCE,
+            "the chip is {} wide",
+            chips[0].width()
+        );
+        assert!(
+            frame.texts.iter().any(|t| t.starts_with("/home/")
+                && t.ends_with('\u{2026}')
+                && t.len() < LONG_TITLE.len()),
+            "the name is cut with an ellipsis: {:?}",
+            frame.texts
+        );
+    }
+
+    #[test]
+    fn a_chip_is_drawn_at_the_same_width_on_every_frame() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let ctx = egui::Context::default();
+        let first = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let second = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let fill = group_fill(&gui, &win, id);
+        assert_eq!(chip_frames(&first, fill), chip_frames(&second, fill));
+    }
+
+    #[test]
+    fn a_grouped_tab_is_not_picked_up() {
+        let (gui, mut win, _id) = grouped_window(4, 1..3, Some("work"));
+        let ctx = egui::Context::default();
+        let first = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let press = first.tab_frames[0].center() - egui::vec2(20.0, 0.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(press)],
+        );
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(press, true)],
+        );
+        let mut last = None;
+        for step in [12.0, 12.0, 30.0, 60.0] {
+            last = Some(drag_to(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                press + egui::vec2(step, 0.0),
+            ));
+        }
+        assert!(win.dragging_tab.is_none(), "no drag started");
+        assert_eq!(last.expect("frames ran").drag, TabBarDragState::Idle);
+    }
+
+    #[test]
+    fn the_overflow_menu_of_a_grouped_window_lists_undrawn_tabs_not_hidden_ones() {
+        let (gui, mut win, id) = grouped_window(10, 1..4, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let ctx = egui::Context::default();
+        let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert!(overflow_button(&before).is_some(), "the entries overflow");
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+
+        // A tab the strip leaves out is named only by the menu.
+        let titles = numbered_titles(10);
+        let left_out: Vec<&String> = titles
+            .iter()
+            .enumerate()
+            .filter(|(index, title)| *index >= 4 && shown(&before, title) == 0)
+            .map(|(_, title)| title)
+            .collect();
+        assert!(!left_out.is_empty(), "a tab is left out of the strip");
+        for title in left_out {
+            assert_eq!(shown(&open, title), 1, "the menu lists {title}");
+        }
+        // The tabs behind the collapsed chip are in neither.
+        for title in &titles[1..4] {
+            assert_eq!(shown(&open, title), 0, "{title} is hidden");
+        }
+    }
+
+    #[test]
+    fn a_rename_of_a_tab_hidden_in_a_collapsed_group_is_cancelled() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let hidden = win.tabs.iter().nth(1).expect("tab 1").id;
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        win.renaming_tab = Some(hidden);
+        win.rename_buffer = "typing".to_owned();
+        let (_ctx, _frame) = first_frame(&gui, &mut win, 1400.0);
+        assert_eq!(win.renaming_tab, None);
+        assert_eq!(win.rename_buffer, "");
     }
 }
 
