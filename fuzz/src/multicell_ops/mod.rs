@@ -120,6 +120,17 @@
 //!   Only rows at or after the splice are renumbered, so the holders that
 //!   matter sit on or below the bottom of the region. Without a translation
 //!   (a scroll that rotates the screen's rows in place) nothing is checked.
+//! - **A line move leaves no stub of a block from the scrollback**
+//!   (`straddling_tear`): a block more than one row tall whose top-left cell was
+//!   in the scrollback, and which was whole, is after a scroll, reverse index,
+//!   insert or delete of lines, unscroll, or the line save of a region either
+//!   still whole where the move's translation sends its top row, or gone: no
+//!   lower-row cell of it is left in any retained row. Cell edits and line size
+//!   changes still leave a stub on the screen's rows only and are not held to
+//!   this. A block that cannot be told from another (same size, text and left
+//!   column), or that has a packed row, is not followed. Text is not a line
+//!   move here, so the scroll an autowrap makes is covered by the buffer's
+//!   unit tests, not by this oracle.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -148,6 +159,7 @@ mod oracles;
 mod reclaim_text;
 mod refused_block;
 mod row_holders;
+mod straddling_tear;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

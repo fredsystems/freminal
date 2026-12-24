@@ -63,6 +63,8 @@ pub mod pty_write;
 pub mod selection_policy;
 /// SGR (Select Graphic Rendition) parameter types.
 pub mod sgr;
+/// Colours a tab group can take.
+pub mod tab_group;
 pub mod term_name;
 /// Terminal window size type.
 pub mod terminal_size;

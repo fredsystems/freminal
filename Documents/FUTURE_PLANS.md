@@ -897,19 +897,8 @@ keep a double line double, on screen and in the scrollback. **Scope:** Small to 
 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
-
-When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
-that straddles the top of the visible window, freminal erases the block only on the screen's
-rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
-`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
-character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
-rows included, through `blank_tall_block_from` after decompressing them.
-
-**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
-row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
-notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
-**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+**Promoted to Task 246** (maintainer, 2026-12-23). See `PLAN_VERSION_130_4.md`, Task 246.
+Cell edits and line-size changes, which the task leaves alone, are Task 249 (R246.5).
 
 ### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
 
@@ -993,6 +982,22 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 
 ---
 
+### B.74 — Refresh the Search Corpus After In-Place Edits
+
+**Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
+
+The GUI's search corpus is refreshed only when the buffer's extent changes
+(`freminal/src/gui/search.rs`), so while a search is open, a match on text that an in-place edit
+removed (an erase, an overwrite, or erasing a torn text-sizing block's scrollback rows) stays
+highlighted until something else triggers a refresh. Highlights only; nothing is written.
+
+**Approach:** refresh the corpus when rows it covers change content (for example through a
+content generation bumped by row edits), not only on an extent change, and check the cost with
+a large scrollback. **Trigger:** a user report of a stale match, or the next change to the
+search corpus. **Scope:** Small (the refresh trigger, a GUI test).
+
+---
+
 ### B.71 — Click to Move the Cursor: Right Prompts Defeat the End Clamp
 
 **Severity: Low** | **Reference: Task 211 (cleanup entry 211.C1)**
@@ -1039,6 +1044,88 @@ to the next cell in source order, and walk `character_spans` in the run's order;
 workaround in `glyph_cells`. Callgrind `instanced_fg` and `shaping_*` before and after.
 **Trigger:** any right-to-left text work, or a report of wrong selection colour in Hebrew or
 Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
+
+---
+
+### B.75 — Length Caps for Tab Custom Names and Group Names
+
+**Severity: Low** | **Reference: Task 180 (cleanup entry 180.C3, final review R19)**
+
+Two names a user types are not capped:
+
+- a tab's custom name, entered in the rename field and saved as `custom_name` in layouts;
+- a tab group's name, entered in the group editor and saved as `name` in `[[tab_groups]]`.
+
+Neither text field sets a `char_limit`, and layout loading accepts either name at any length.
+
+**Impact:**
+
+- **UI.** The tab bar and the overflow menu cut a name at the tab's width, so a long name looks
+  the same as a medium one. But the whole string is laid out and measured on every drawn
+  frame, so a very long name costs frame time. The same applies to a group chip and the
+  overflow menu's group header.
+- **Layout files.** A layout can carry an arbitrarily long name, which is kept and saved back
+  unchanged.
+- **Trust boundary.** None new. Both names come only from the user: the UI fields, or layout
+  files the user writes or saves. A title set by a program through OSC 0/1/2 is already capped
+  at `MAX_TITLE_BYTES` (4096 bytes, cut at a UTF-8 boundary) in
+  `freminal-terminal-emulator/src/ansi_components/osc.rs`, so the shell-set title shown in a tab,
+  and saved as a layout `title`, is bounded today.
+
+**Approach:** one shared cap for both names, so they behave alike.
+
+- **Suggested value:** 256 characters. That is well above what a tab (about 32 average
+  characters at `TAB_MAX_WIDTH`) or the overflow menu (about 64) can show, and it bounds the
+  per-frame layout cost.
+- **Fields:** the rename and group-editor fields stop accepting input at the cap
+  (`char_limit`).
+- **Layout files:** decide whether a longer name is a validation error, like other broken
+  layout files, or is truncated on load at a character boundary. Truncation is kinder to a
+  hand-edited file; rejection matches `validate()`'s "reject rather than guess". The choice
+  needs a ruling.
+
+**Trigger:** a report of a slow tab bar with a long name, or the next change to either rename
+field. **Scope:** Small (one constant, the two fields, the layout load path, and tests at the
+cap for both fields and both layout keys).
+
+---
+
+### B.76 — Image Placements Whose Origin Lies Before Row 0
+
+**Severity: Low** | **Reference: Task 253 (ruling R253.1, 2026-12-24)**
+
+A placement's origin is a `RowNumber`. The primary screen's numbers start at 0 and the alternate
+screen's at `RowNumber::ALTERNATE_BASE`, and `RowNumber::checked_offset` refuses to go below
+either. kitty's image rows can be negative, so it keeps an image whose top lies above the first
+line the terminal ever had. freminal cannot, and three places handle that case differently, each
+documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference from kitty. Unscroll exists only on
+the primary screen; reflow and placement hit the limit on both screens:
+
+- **Unscroll** (`Buffer::remap_placements_by_screen` in `freminal-buffer/src/buffer/images.rs`):
+  an image straddling the window's top (or wholly below the region) keeps its screen rows by
+  moving its origin up by the rows the unscroll restored. When that origin would be before row 0
+  the image is removed, although part of it was on screen. Found by the `multicell_ops` fuzz
+  target (`fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`).
+- **Reflow** (`Buffer::remap_placements`, same file): a placement whose origin, moved back up
+  from the first row it still shows, would be before row 0 is removed.
+- **Placement** (`Buffer::make_room_for_inline_image`, same file): an image taller than the room
+  in a scroll region is aligned to the bottom margin, but when its top row would be before row 0
+  it is placed at the region's top row instead and cut at the bottom, so its top part shows
+  rather than its bottom part.
+
+**Approach (design open):** make such an origin representable, so all three keep the image where
+kitty does. Two candidates: a source-row offset on the placement (the origin stays at row 0 and
+the first rows of the image are skipped when drawn; it interacts with the row clip, the pixel
+conversion of the clip on a cell-size change, deletes by geometry and damage; it covers both
+screens at once), or namespaces that do not start at their first row (a large base for the
+primary screen and headroom above `ALTERNATE_BASE` for the alternate one, so an origin can go
+below the first row ever numbered on either; it touches every place that assumes the primary
+screen starts at `RowNumber::ZERO` or the alternate at `ALTERNATE_BASE`, and the two must stay
+disjoint). Decide at activation. The oracle in
+`fuzz/src/multicell_ops/row_holders.rs` excuses the unscroll removal only when the moved origin
+cannot be numbered; that excuse goes when this lands. **Trigger:** a report of an image vanishing
+or showing the wrong part early in a session, or other work on placement anchoring. **Scope:**
+Medium (the placement model, its three users, renderer and damage, tests for each site).
 
 ---
 
@@ -1125,6 +1212,25 @@ changed while the offset did not (the pinned case), in the same place the GUI re
 fold action. **Trigger:** a report of blank rows below a fold while output streams into a full
 scrollback, or the next change to fold rendering. **Scope:** Small (one resend condition and a
 test with a fold, a full scrollback and a pinned view).
+
+---
+
+### B.63 — Move Tabs and Tab Groups Between Windows
+
+**Severity: Low** | **Reference: Task 180 (ruling R180.10)**
+
+Tabs and tab groups belong to one window. Freminal has no way to move a tab, or a whole group,
+to another window or out into a new one; browsers offer both, from a tab's or group's menu and by
+dragging out of the strip. Task 180 ruled groups per window and left this out.
+
+**Approach:** a "Move Tab to Window" / "Move Group to Window" menu entry (and a "New Window"
+target) that hands the `Tab` values `TabManager::close_tab` already returns to the target
+window's manager, with the group recreated there under the same name and colour. The panes'
+PTY threads and snapshot handles move with their `Tab`; hidden-tab sizing and the window's chrome
+samples must pick them up on the target's next frame. Dragging a tab out of the strip is a second
+step: it needs a cross-window drag the windowing layer does not offer today. **Trigger:** a user
+request, or multi-window work that already touches tab ownership. **Scope:** Medium (the menu
+path); Large with drag-out.
 
 ---
 

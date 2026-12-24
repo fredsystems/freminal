@@ -47,6 +47,7 @@ use crate::gui::program_status_badge::{
     ProgramStatusAck, ProgramStatusBadge, badge_for, shown_badge, tooltip_text,
 };
 use crate::gui::program_status_watch::ProgramStatusLook;
+use crate::gui::tab_groups::{TabGroup, TabGroupId};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
 use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
@@ -96,7 +97,8 @@ pub struct ChromeSignals {
     pub tab_set_changed: bool,
     /// Any tab's label changed vs. last frame: its resolved display name
     /// (rename, OSC title, or a `TabTitlePolicy` recombination of the two) or
-    /// its bell dot.
+    /// its bell dot. Also fires when a tab joins or leaves a group or a group
+    /// is created, deleted, renamed, recoloured, collapsed or expanded.
     pub tab_title_changed: bool,
     /// The active tab's rendered pane set (split/close) or zoom state
     /// changed vs. last frame — pane borders move/appear/disappear — or the
@@ -386,7 +388,14 @@ impl PasswordIndicator {
 }
 
 /// What the tab bar shows: the tab set, which tab is active, each tab's
-/// label, each tab's bell dot and each tab's password lock.
+/// label, each tab's bell dot and password lock, which group each tab is in,
+/// and each group's name, colour and collapse state.
+///
+/// **Classification: BOUNDABLE-WITH-WORK**, like a title change. The group
+/// chips and the bars under grouped tabs sit inside the tab strip, but chrome
+/// damage has no bounded form (it is `Changed` or `Unchanged`), so a group
+/// change is reported through the same `tab_title_changed` row and presented
+/// in full.
 ///
 /// Sampled at the moment the tab bar is drawn, **before** anything that can
 /// change those values later in the same frame (the window-command drain that
@@ -407,6 +416,14 @@ pub struct TabBarSample {
     pub tab_titles: Vec<String>,
     /// Each tab's bell dot and password lock, in the same order as `tab_ids`.
     pub tab_badges: Vec<TabBadges>,
+    /// The window's groups in creation order — captures a group's creation or
+    /// deletion, a rename, a colour change and a collapse change.
+    pub groups: Vec<TabGroup>,
+    /// The group each tab is in, parallel to `tab_ids` — captures a tab
+    /// joining or leaving a group. Empty when the window has no groups,
+    /// because then no tab can be in one (`TabManager` never lets a tab name a
+    /// group that does not exist). Otherwise it has one entry per tab.
+    pub tab_groups: Vec<Option<TabGroupId>>,
 }
 
 /// The small marks the tab bar draws on a tab besides its label.
@@ -483,6 +500,38 @@ impl TabBarSample {
             .extend(tabs.iter().enumerate().map(|(index, tab)| {
                 Self::badges_of(tab, tab.active_pane(), index, active_index, indicator, look)
             }));
+        // `TabGroup`'s derived `Clone` rebuilds every name, so each retained
+        // slot is overwritten field by field to keep its `String` allocation.
+        let live = tabs.groups();
+        self.groups.truncate(live.len());
+        for (slot, group) in self.groups.iter_mut().zip(live) {
+            slot.id = group.id;
+            slot.name.clone_from(&group.name);
+            slot.color = group.color;
+            slot.collapse = group.collapse;
+        }
+        let retained = self.groups.len();
+        self.groups.extend_from_slice(&live[retained..]);
+        self.tab_groups.clear();
+        if !live.is_empty() {
+            self.tab_groups.extend(tabs.iter().map(Tab::group));
+        }
+    }
+
+    /// Whether the groups and each tab's membership still match this sample.
+    ///
+    /// Kept apart from the per-tab walk of [`Self::still_shows`] so that walk
+    /// stays as small as it is without groups: a window with no groups pays
+    /// one length comparison and never reaches here. The caller has already
+    /// checked that the group counts agree.
+    fn groups_still_shown(&self, tabs: &TabManager) -> bool {
+        self.groups.as_slice() == tabs.groups()
+            && self.tab_groups.len() == tabs.tab_count()
+            && self
+                .tab_groups
+                .iter()
+                .copied()
+                .eq(tabs.iter().map(Tab::group))
     }
 
     /// The password lock the bar draws for `tab`. This is the single
@@ -515,6 +564,25 @@ impl TabBarSample {
     /// name and a shell title under a combining policy.
     #[must_use]
     pub fn still_shows(
+        &self,
+        tabs: &TabManager,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+        indicator: PasswordIndicator,
+        look: &ProgramStatusLook,
+    ) -> bool {
+        self.groups.len() == tabs.groups().len()
+            && (self.groups.is_empty() || self.groups_still_shown(tabs))
+            && self.tabs_still_shown(tabs, title_policy, title_separator, indicator, look)
+    }
+
+    /// The tab set, active tab, titles and badges half of [`Self::still_shows`].
+    ///
+    /// A function of its own so the group checks stay outside it: with them
+    /// inside, the per-tab walk below stops being inlined, which costs every
+    /// frame about 130 instructions (measured with callgrind on
+    /// `damage_decision/stage_chrome_steady_frame`).
+    fn tabs_still_shown(
         &self,
         tabs: &TabManager,
         title_policy: freminal_common::config::TabTitlePolicy,
@@ -1002,6 +1070,11 @@ impl PopupPresence {
     /// without building one: the same popups in the same fixed order
     /// [`Self::refill`] writes them.
     #[must_use]
+    // Inlined into the frame's chrome staging, where it runs on every drawn
+    // frame; left to the compiler it was sometimes called out of line,
+    // costing a steady frame about 40 instructions (measured with callgrind on
+    // `damage_decision/stage_chrome_steady_frame`).
+    #[inline]
     pub fn still_open(
         &self,
         menu_dropdown: MenuDropdown,
@@ -1129,7 +1202,9 @@ pub fn diff_tab_snapshots(
         tab_set_changed: prev.tab_bar.tab_ids != current.tab_bar.tab_ids
             || prev.tab_bar.active_tab_id != current.tab_bar.active_tab_id,
         tab_title_changed: prev.tab_bar.tab_titles != current.tab_bar.tab_titles
-            || prev.tab_bar.tab_badges != current.tab_bar.tab_badges,
+            || prev.tab_bar.tab_badges != current.tab_bar.tab_badges
+            || prev.tab_bar.groups != current.tab_bar.groups
+            || prev.tab_bar.tab_groups != current.tab_bar.tab_groups,
         pane_layout_changed: prev.pane_ids != current.pane_ids
             || prev.zoomed_pane != current.zoomed_pane
             || prev.layout != current.layout,
@@ -1187,16 +1262,90 @@ pub const fn decide_chrome_damage(
 /// third parameter (rather than pre-merging into `border_rects` at the call
 /// site, or duplicating this function's `rect.contains(pos)` scan at each
 /// caller) so both consumers share one tested implementation.
+///
+/// Each rect is grown by `reach`, the distance from a widget at which egui
+/// (`style.interaction.interact_radius`) still reports it hovered. A pointer
+/// just outside a tab therefore still draws the tab hovered, and counts as
+/// over chrome here, so the event that carries it beyond that distance is
+/// the one that sees the chrome change.
 pub fn point_in_chrome_rects(
     pos: egui::Pos2,
     head_rects: Option<&[egui::Rect]>,
     border_rects: &[egui::Rect],
     toast_rects: &[egui::Rect],
+    reach: f32,
 ) -> bool {
     let Some(head) = head_rects else { return true };
-    head.iter().any(|r| r.contains(pos))
-        || border_rects.iter().any(|r| r.contains(pos))
-        || toast_rects.iter().any(|r| r.contains(pos))
+    let near = |r: &egui::Rect| r.expand(reach).contains(pos);
+    head.iter().any(near) || border_rects.iter().any(near) || toast_rects.iter().any(near)
+}
+
+/// Whether the pointer was over chrome the last time the frame's damage was
+/// decided.
+///
+/// Pointer motion forces a full present while the pointer is over chrome,
+/// because the hover fills the plain painter draws change under it. The frame
+/// that takes the pointer *off* the chrome changes those same pixels (the
+/// hover is cleared), yet the pointer is outside the chrome rects on that
+/// frame, so the position alone cannot see it: the previous frame's
+/// [`PointerChrome`] is what says the chrome was hovered a frame ago.
+///
+/// **Classification: BOUNDABLE-NOW** in principle (the cleared hover is one
+/// widget's rect), but chrome pixels have no bounded present form, so the
+/// leave is presented in full, exactly as the arrival is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerChrome {
+    /// The pointer is over the terminal, outside the chrome and the reach
+    /// from which egui still hovers it.
+    #[default]
+    Away,
+    /// The pointer is over chrome (the menu bar, tab bar, pane borders or a
+    /// toast), or within egui's hover reach of it. Before any frame has
+    /// published the chrome rects, the pointer is conservatively over chrome
+    /// wherever it is.
+    Over,
+    /// The pointer is not in the window.
+    Gone,
+    /// The pointer left the window from the chrome on the previous frame.
+    /// egui clears the hover of a pointer that has gone one frame late, so
+    /// that frame still drew it; this frame presents the chrome again, and a
+    /// repaint is requested so it comes without more input. (A pointer that
+    /// moves to the terminal clears the hover on the frame it moves.)
+    Settling,
+}
+
+impl PointerChrome {
+    /// Where the pointer at `pos` is, given whether a position is over the
+    /// chrome. A pointer that has left the window (`None`) is [`Self::Gone`].
+    #[must_use]
+    pub fn of(pos: Option<egui::Pos2>, over_chrome: impl FnOnce(egui::Pos2) -> bool) -> Self {
+        match pos {
+            None => Self::Gone,
+            Some(pos) if over_chrome(pos) => Self::Over,
+            Some(_) => Self::Away,
+        }
+    }
+
+    /// Whether going from `self` (the previous frame) to `now`, an
+    /// observation from [`Self::of`], takes the pointer off the chrome (which
+    /// clears a hover drawn on the previous frame) or follows a frame that
+    /// may have drawn the hover still.
+    #[must_use]
+    pub const fn is_left_by(self, now: Self) -> bool {
+        matches!(
+            (self, now),
+            (Self::Over, Self::Away | Self::Gone) | (Self::Settling, _)
+        )
+    }
+
+    /// What to remember after a frame that observed `now`.
+    #[must_use]
+    pub const fn after(self, now: Self) -> Self {
+        match (self, now) {
+            (Self::Over, Self::Gone) => Self::Settling,
+            (_, now) => now,
+        }
+    }
 }
 
 /// Per-pane inputs to the OR-accumulated `foreground_overlay_open` scan in
@@ -1678,6 +1827,8 @@ mod tests {
                     lock: EchoState::Normal,
                     program_status: None,
                 }],
+                groups: Vec::new(),
+                tab_groups: Vec::new(),
             },
             pane_ids: vec![PaneId::first()],
             zoomed_pane: None,
@@ -2427,6 +2578,202 @@ mod tests {
         );
     }
 
+    /// Asserts that `change` alters what the tab bar shows: the sample of the
+    /// changed window differs, `still_shows` on the old sample says so, and the
+    /// diff reports a tab-label change.
+    fn assert_group_change_is_seen(
+        what: &str,
+        change: impl FnOnce(&mut crate::gui::tabs::TabManager),
+    ) {
+        use crate::gui::tabs::TabManager;
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 3);
+        tabs.switch_to(2).expect("tab 2 exists");
+        let group = tabs.create_group_from_tab(0).expect("tab 0 exists");
+        tabs.add_tab_to_group(1, group).expect("the group exists");
+        let policy = TabTitlePolicy::Prefix;
+        let sample =
+            |tabs: &TabManager, look: &crate::gui::program_status_watch::ProgramStatusLook| {
+                TabBarSample::sample(tabs, policy, ": ", PasswordIndicator::Enabled, look)
+            };
+
+        let look = refresh_program_status(&mut tabs);
+        let before = sample(&tabs, &look);
+        assert!(
+            before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look),
+            "{what}: an unchanged grouped window"
+        );
+        change(&mut tabs);
+        let look = refresh_program_status(&mut tabs);
+        let after = sample(&tabs, &look);
+        assert_ne!(after, before, "{what}: sample");
+        assert!(
+            !before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look),
+            "{what}: still_shows"
+        );
+        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+        let diff = diff_tab_snapshots(
+            &ChromeTabSnapshot {
+                tab_bar: before,
+                ..ChromeTabSnapshot::default()
+            },
+            &ChromeTabSnapshot {
+                tab_bar: after,
+                ..ChromeTabSnapshot::default()
+            },
+        );
+        assert!(diff.tab_title_changed, "{what}: diff");
+    }
+
+    #[test]
+    fn a_tab_joining_a_group_changes_the_sample() {
+        assert_group_change_is_seen("join", |tabs| {
+            let group = tabs.groups()[0].id;
+            tabs.add_tab_to_group(2, group).expect("the group exists");
+        });
+    }
+
+    #[test]
+    fn a_tab_leaving_a_group_changes_the_sample() {
+        assert_group_change_is_seen("leave", |tabs| {
+            tabs.remove_tab_from_group(1).expect("tab 1 exists");
+        });
+    }
+
+    #[test]
+    fn a_group_rename_changes_the_sample() {
+        assert_group_change_is_seen("rename", |tabs| {
+            let group = tabs.groups()[0].id;
+            tabs.set_group_name(group, Some("work".to_owned()))
+                .expect("the group exists");
+        });
+    }
+
+    #[test]
+    fn a_group_colour_change_changes_the_sample() {
+        use freminal_common::tab_group::TabGroupColor;
+
+        assert_group_change_is_seen("colour", |tabs| {
+            let group = tabs.groups()[0].id;
+            let next = TabGroupColor::ALL
+                .into_iter()
+                .find(|c| *c != tabs.groups()[0].color)
+                .expect("more than one colour exists");
+            tabs.set_group_color(group, next).expect("the group exists");
+        });
+    }
+
+    #[test]
+    fn a_group_collapse_change_changes_the_sample() {
+        use freminal_common::tab_group::GroupCollapse;
+
+        // The active tab (2) is outside the group, so collapsing succeeds.
+        assert_group_change_is_seen("collapse", |tabs| {
+            let group = tabs.groups()[0].id;
+            tabs.set_group_collapse(group, GroupCollapse::Collapsed)
+                .expect("the active tab is outside the group");
+        });
+    }
+
+    #[test]
+    fn refilling_a_recycled_sample_with_groups_equals_a_fresh_sample() {
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut grouped, _grouped_rx) = window_of(&mut ids, 3);
+        let first = grouped.create_group_from_tab(0).expect("tab 0 exists");
+        grouped
+            .set_group_name(first, Some("a-rather-long-group-name".to_owned()))
+            .expect("the group exists");
+        grouped.create_group_from_tab(2).expect("tab 2 exists");
+        let (mut single, _single_rx) = window_of(&mut ids, 1);
+        let only = single.create_group_from_tab(0).expect("tab 0 exists");
+        single
+            .set_group_name(only, Some("x".to_owned()))
+            .expect("the group exists");
+        let (mut plain, _plain_rx) = window_of(&mut ids, 2);
+        let policy = TabTitlePolicy::Prefix;
+        let look_grouped = refresh_program_status(&mut grouped);
+        let look_single = refresh_program_status(&mut single);
+        let look_plain = refresh_program_status(&mut plain);
+        let fresh =
+            |tabs, look| TabBarSample::sample(tabs, policy, ": ", PasswordIndicator::Enabled, look);
+
+        // Two groups shrink to one, then to none, then grow back to two.
+        let mut sample = fresh(&grouped, &look_grouped);
+        sample.refill(
+            &single,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look_single,
+        );
+        assert_eq!(sample, fresh(&single, &look_single));
+        sample.refill(
+            &plain,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look_plain,
+        );
+        assert_eq!(sample, fresh(&plain, &look_plain));
+        sample.refill(
+            &grouped,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look_grouped,
+        );
+        assert_eq!(sample, fresh(&grouped, &look_grouped));
+        assert_eq!(sample.groups.len(), 2);
+    }
+
+    #[test]
+    fn a_window_with_no_groups_samples_no_group_membership() {
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 3);
+        let look = refresh_program_status(&mut tabs);
+        let sample = TabBarSample::sample(
+            &tabs,
+            TabTitlePolicy::Prefix,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look,
+        );
+        assert_eq!(sample.groups.len(), 0);
+        assert_eq!(sample.tab_groups.len(), 0);
+    }
+
+    #[test]
+    fn removing_the_last_group_is_seen_and_empties_the_membership() {
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 3);
+        let group = tabs.create_group_from_tab(0).expect("tab 0 exists");
+        let policy = TabTitlePolicy::Prefix;
+        let look = refresh_program_status(&mut tabs);
+        let mut sample =
+            TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
+        assert_eq!(sample.tab_groups, [Some(group), None, None]);
+
+        tabs.ungroup(group).expect("the group exists");
+        let look = refresh_program_status(&mut tabs);
+        assert!(!sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+        sample.refill(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
+        assert_eq!(sample.groups.len(), 0);
+        assert_eq!(sample.tab_groups.len(), 0);
+        assert!(sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+    }
+
     #[test]
     fn refilling_layout_and_popups_equals_fresh_samples_whatever_they_held_before() {
         let rect = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(10.0, 10.0));
@@ -3017,6 +3364,7 @@ mod tests {
             None,
             &[],
             &[],
+            0.0
         ));
     }
 
@@ -3030,7 +3378,45 @@ mod tests {
             Some(&[]),
             &[],
             &[],
+            0.0
         ));
+    }
+
+    #[test]
+    fn point_in_chrome_rects_grows_every_kind_of_rect_by_the_hover_reach() {
+        let rect =
+            |x0, y0, x1, y1| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        let head = [rect(0.0, 0.0, 100.0, 20.0)];
+        let border = [rect(200.0, 0.0, 206.0, 100.0)];
+        let toast = [rect(300.0, 50.0, 400.0, 80.0)];
+        let over = |pos, reach| point_in_chrome_rects(pos, Some(&head), &border, &toast, reach);
+
+        // Just beyond each rect's edge: out with no reach, in within it, out
+        // again past it.
+        for (just_beyond, far) in [
+            (egui::pos2(50.0, 24.0), egui::pos2(50.0, 30.0)),
+            (egui::pos2(210.0, 50.0), egui::pos2(220.0, 50.0)),
+            (egui::pos2(350.0, 84.0), egui::pos2(350.0, 95.0)),
+        ] {
+            assert!(!over(just_beyond, 0.0), "{just_beyond:?}");
+            assert!(over(just_beyond, 5.0), "{just_beyond:?}");
+            assert!(!over(far, 5.0), "{far:?}");
+        }
+    }
+
+    #[test]
+    fn pointer_chrome_follows_the_position_it_is_given() {
+        use super::PointerChrome;
+        let over = |pos: egui::Pos2| pos.y < 10.0;
+        assert_eq!(PointerChrome::of(None, over), PointerChrome::Gone);
+        assert_eq!(
+            PointerChrome::of(Some(egui::pos2(0.0, 5.0)), over),
+            PointerChrome::Over
+        );
+        assert_eq!(
+            PointerChrome::of(Some(egui::pos2(0.0, 15.0)), over),
+            PointerChrome::Away
+        );
     }
 
     #[test]
@@ -3044,6 +3430,7 @@ mod tests {
             Some(&head),
             &[],
             &[],
+            0.0
         ));
     }
 
@@ -3058,6 +3445,7 @@ mod tests {
             Some(&head),
             &[],
             &[],
+            0.0
         ));
     }
 
@@ -3072,6 +3460,7 @@ mod tests {
             Some(&[]),
             &border,
             &[],
+            0.0
         ));
     }
 
@@ -3086,6 +3475,7 @@ mod tests {
             Some(&[]),
             &border,
             &[],
+            0.0
         ));
     }
 
@@ -3104,6 +3494,7 @@ mod tests {
             Some(&head),
             &border,
             &[],
+            0.0
         ));
     }
 
@@ -3123,6 +3514,7 @@ mod tests {
             Some(&[]),
             &[],
             &toast,
+            0.0
         ));
     }
 
@@ -3137,6 +3529,7 @@ mod tests {
             Some(&[]),
             &[],
             &toast,
+            0.0
         ));
     }
 
@@ -3159,6 +3552,7 @@ mod tests {
             Some(&head),
             &border,
             &toast,
+            0.0
         ));
     }
 
@@ -3188,7 +3582,7 @@ mod tests {
     //   `self.windows.get(&window_id).is_none_or(|win|
     //        point_in_chrome_rects(pos, win.published.chrome_head_rects(),
     //            win.published.chrome_border_rects(),
-    //            win.published.chrome_toast_rects()))`
+    //            win.published.chrome_toast_rects(), 0.0))`
     // (The three rect fields live on `PublishedFrameState`, reached via
     // `win.published`.)
     // The point-in-rects half is pinned exhaustively above. The distinct
@@ -3212,8 +3606,9 @@ mod tests {
     fn is_chrome_interactive_at_unknown_window_is_conservative_true() {
         // Mirror of the wrapper: `None` window => true, else delegate.
         let decide = |window_present: Option<WindowRectsFixture<'_>>, pos: egui::Pos2| -> bool {
-            window_present
-                .is_none_or(|(head, border, toast)| point_in_chrome_rects(pos, head, border, toast))
+            window_present.is_none_or(|(head, border, toast)| {
+                point_in_chrome_rects(pos, head, border, toast, 0.0)
+            })
         };
 
         // Unknown window (None) -> true regardless of position.

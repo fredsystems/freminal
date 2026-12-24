@@ -11,9 +11,10 @@
 //! tab keeps the strip inside the bar, and the tabs that do not fit even at the
 //! minimum width are listed in an overflow menu instead of being clipped.
 //!
-//! [`layout_tab_strip`] is the whole policy and is pure: it takes the width the
-//! strip may use and the tab count, and says how wide each tab is and which of
-//! them are shown. Drawing the tabs is left to the caller.
+//! [`layout_strip_items`] is the whole policy and is pure: it takes the width
+//! the strip may use and the chips and tabs in it, and says how wide each tab is
+//! and which items are shown. [`layout_tab_strip`] is the same for a strip of
+//! tabs alone. Drawing the items is left to the caller.
 
 use std::ops::Range;
 
@@ -71,16 +72,45 @@ const _: () = assert!(
     "the tab width bounds must be positive and ordered"
 );
 
-/// How the tab strip is laid out: the width of every shown tab and which tabs
+/// Narrowest a group chip is ever drawn, in egui points. Scaled with the
+/// display, untouched by terminal zoom.
+///
+/// A chip is fixed at the width the caller measures from its text, and the
+/// caller holds that width at or above this, so an empty or one-letter group
+/// name still leaves a chip that can be clicked. It sits below
+/// [`TAB_MIN_WIDTH`] because a chip carries a name and no close button. The
+/// layout itself accepts any width.
+pub(super) const CHIP_MIN_WIDTH: f32 = 24.0;
+
+const _: () = assert!(
+    CHIP_MIN_WIDTH > 0.0 && CHIP_MIN_WIDTH < TAB_MIN_WIDTH,
+    "a chip is narrower than a tab"
+);
+
+/// One item of the tab strip, in strip order.
+///
+/// A chip is a group's label: a fixed width that the caller measures from its
+/// text. A tab has no width of its own and takes the share the layout works
+/// out for every shown tab.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum StripItem {
+    /// A group chip of a fixed width, in the units `available` is given in.
+    Chip { width: f32 },
+    /// A tab, which takes the shared tab width.
+    Tab,
+}
+
+/// How the tab strip is laid out: the width of every shown tab and which items
 /// are shown.
 ///
-/// The shown tabs are one contiguous run that always contains the active tab;
-/// every other tab is overflowed and is reached through the overflow menu.
+/// The shown items are one contiguous run that always contains the active
+/// item; every other item is overflowed and is reached through the overflow
+/// menu.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct TabStripLayout {
     tab_width: f32,
     visible: Range<usize>,
-    tab_count: usize,
+    item_count: usize,
 }
 
 impl TabStripLayout {
@@ -89,36 +119,69 @@ impl TabStripLayout {
         self.tab_width
     }
 
-    /// Indices of the shown tabs: a contiguous run.
+    /// Indices of the shown items: a contiguous run.
     pub(super) fn visible(&self) -> Range<usize> {
         self.visible.clone()
     }
 
-    /// Whether any tab is left out of the strip.
+    /// Whether any item is left out of the strip.
     pub(super) const fn has_overflow(&self) -> bool {
-        self.visible.end - self.visible.start < self.tab_count
+        self.visible.end - self.visible.start < self.item_count
     }
+}
+
+/// What a run of items costs at the minimum tab width: the chips' widths and
+/// the number of tabs, each of which is charged `min`.
+#[derive(Debug, Clone, Copy)]
+struct RunCost {
+    chips: f32,
+    tabs: usize,
+}
+
+impl RunCost {
+    const EMPTY: Self = Self {
+        chips: 0.0,
+        tabs: 0,
+    };
+
+    /// This cost with `item` added.
+    fn with(self, item: StripItem) -> Self {
+        match item {
+            StripItem::Chip { width } => Self {
+                chips: self.chips + sane_width(width),
+                tabs: self.tabs,
+            },
+            StripItem::Tab => Self {
+                chips: self.chips,
+                tabs: self.tabs + 1,
+            },
+        }
+    }
+
+    /// Whether the run fits in `available` with every tab at `min`.
+    fn fits(self, available: f32, min: f32) -> bool {
+        tab_count_f32(self.tabs).mul_add(min, self.chips) <= available
+    }
+}
+
+/// A width the layout can use: non-finite and negative widths count as zero.
+const fn sane_width(width: f32) -> f32 {
+    if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn tab_count_f32(count: usize) -> f32 {
+    count.approx_as::<f32>().unwrap_or(f32::MAX)
 }
 
 /// Lay out a strip of `tab_count` tabs in `available` width.
 ///
-/// Every shown tab gets an equal share of `available`, held between `min` and
-/// `max`. When even the minimum width does not fit all the tabs, as many as fit
-/// at the minimum are shown and the rest are overflowed. The run of shown tabs
-/// always contains `active`, so the tab being used is never hidden. Only one
-/// tab is ever shown when `available` is narrower than `min`, because the
-/// active tab must stay reachable.
-///
-/// The run is sticky. `start_hint` is where the run began last time. While the
-/// run from there still holds `active` it stays where it is, so choosing
-/// another shown tab never moves the strip under the pointer. Otherwise the
-/// run moves by the least that brings `active` in: it starts at `active` when
-/// `active` lies before it, and ends at `active` when `active` lies past it.
-/// The run is then slid back inside the tabs, which also follows tabs being
-/// closed. A hint of 0 starts at the first tab.
-///
-/// A non-finite or negative `available` counts as zero, and an `active` past
-/// the last tab counts as the last tab.
+/// This is [`layout_strip_items`] for a strip with no chips; see it for the
+/// rules. Here every shown tab gets an equal share of `available`, held between
+/// `min` and `max`.
 pub(super) fn layout_tab_strip(
     available: f32,
     tab_count: usize,
@@ -127,70 +190,175 @@ pub(super) fn layout_tab_strip(
     min: f32,
     max: f32,
 ) -> TabStripLayout {
-    let min = if min.is_finite() { min.max(0.0) } else { 0.0 };
+    layout_by(
+        available,
+        tab_count,
+        |_| StripItem::Tab,
+        active,
+        start_hint,
+        min,
+        max,
+    )
+}
+
+/// Lay out a strip of `items` in `available` width.
+///
+/// Every shown tab gets an equal share of the room left after the shown chips,
+/// held between `min` and `max`. When the chips and every tab at `min` fit,
+/// everything is shown. Otherwise the shown items are one contiguous run that
+/// holds `active_item`, so the item being used is never hidden, and the rest are
+/// overflowed. The run always has at least one item, so only one is shown when
+/// `available` is narrower than it, and never has all of them when there is
+/// more than one.
+///
+/// The run is sticky. `start_hint` is where the run began last time. The run is
+/// filled rightward from there for as long as the next item fits. While that
+/// run still holds `active_item` it stays where it is, so choosing another
+/// shown item never moves the strip under the pointer. Otherwise the run moves
+/// by the least that brings `active_item` in: it starts at `active_item` when
+/// that lies before the hint, and ends at it when it lies past the run. A run
+/// that reaches the last item then slides left for as long as more items fit,
+/// which also follows items being closed. A hint of 0 starts at the first item.
+/// Feeding a layout's start back as the hint gives the same layout.
+///
+/// A non-finite or negative `available` counts as zero, as does any such chip
+/// width, and an `active_item` past the last item counts as the last item.
+pub(super) fn layout_strip_items(
+    available: f32,
+    items: &[StripItem],
+    active_item: usize,
+    start_hint: usize,
+    min: f32,
+    max: f32,
+) -> TabStripLayout {
+    layout_by(
+        available,
+        items.len(),
+        |index| items.get(index).copied().unwrap_or(StripItem::Tab),
+        active_item,
+        start_hint,
+        min,
+        max,
+    )
+}
+
+/// The layout of `item_count` items, the item at each index given by `item`.
+fn layout_by(
+    available: f32,
+    item_count: usize,
+    item: impl Fn(usize) -> StripItem,
+    active: usize,
+    start_hint: usize,
+    min: f32,
+    max: f32,
+) -> TabStripLayout {
+    let min = sane_width(min);
     let max = if max.is_finite() { max.max(min) } else { min };
 
-    if tab_count == 0 {
+    if item_count == 0 {
         return TabStripLayout {
             tab_width: max,
             visible: 0..0,
-            tab_count,
+            item_count,
         };
     }
 
-    let available = if available.is_finite() {
-        available.max(0.0)
-    } else {
-        0.0
-    };
-    let active = active.min(tab_count - 1);
-    let count_f = tab_count.approx_as::<f32>().unwrap_or(f32::MAX);
+    let available = sane_width(available);
+    let active = active.min(item_count - 1);
 
-    if count_f * min <= available {
+    let all = (0..item_count).fold(RunCost::EMPTY, |cost, index| cost.with(item(index)));
+    if all.fits(available, min) {
         return TabStripLayout {
-            tab_width: (available / count_f).clamp(min, max),
-            visible: 0..tab_count,
-            tab_count,
+            tab_width: shared_width(available, all, min, max),
+            visible: 0..item_count,
+            item_count,
         };
     }
 
-    // Past this point `count * min > available >= 0`, so `min` is positive. At
-    // least one tab is shown even when `available` is narrower than `min`.
-    //
-    // The division can round up to `tab_count` when `available` is a hair
-    // short of `tab_count * min`, so the count is held below `tab_count`:
-    // everything fitting would contradict the overflow this branch is for.
-    // (With a single tab the one shown tab is the whole strip.)
-    let fits = (available / min)
-        .floor()
-        .approx_as::<usize>()
-        .unwrap_or(1)
-        .min(tab_count - 1)
-        .max(1);
-    let start = sticky_run_start(start_hint, fits, active, tab_count);
-    let visible = start..(start + fits);
-    let shown_f = fits.approx_as::<f32>().unwrap_or(f32::MAX);
+    // Past this point something does not fit. The run is held below every item
+    // so that the overflow this branch is for never contradicts itself when
+    // float rounding makes the last item look as if it fits. (With a single
+    // item the one shown item is the whole strip.)
+    let cap = (item_count - 1).max(1);
+    let fill = Fill {
+        item: &item,
+        item_count,
+        available,
+        min,
+        cap,
+    };
+
+    let mut start = start_hint.min(item_count - 1);
+    if active < start {
+        start = active;
+    }
+    let (mut end, mut cost) = fill.right(start, start + 1, RunCost::EMPTY.with(item(start)));
+
+    if active >= end {
+        // The run does not reach the active item: end it there, as full as it
+        // can be, then fill rightward again with whatever room is left.
+        (start, cost) = fill.left(active, active + 1, RunCost::EMPTY.with(item(active)));
+        (end, cost) = fill.right(start, active + 1, cost);
+    }
+
+    if end == item_count {
+        (start, cost) = fill.left(start, end, cost);
+    }
 
     TabStripLayout {
-        tab_width: (available / shown_f).clamp(min, max),
-        visible,
-        tab_count,
+        tab_width: shared_width(available, cost, min, max),
+        visible: start..end,
+        item_count,
     }
 }
 
-/// Where a run of `fits` tabs starts: at `hint` while the run holds `active`,
-/// else moved by the least that brings `active` in, and always inside
-/// `0..tab_count`. `fits` is at least 1 and at most `tab_count`, and `active`
-/// is below `tab_count`.
-fn sticky_run_start(hint: usize, fits: usize, active: usize, tab_count: usize) -> usize {
-    let start = if active < hint {
-        active
-    } else if active >= hint.saturating_add(fits) {
-        active + 1 - fits
-    } else {
-        hint
-    };
-    start.min(tab_count - fits)
+/// The width each tab of a run costing `cost` takes: the room left after the
+/// chips, shared equally, between `min` and `max`.
+fn shared_width(available: f32, cost: RunCost, min: f32, max: f32) -> f32 {
+    if cost.tabs == 0 {
+        return max;
+    }
+    ((available - cost.chips) / tab_count_f32(cost.tabs)).clamp(min, max)
+}
+
+/// The room and rules for growing a run of items.
+struct Fill<'a, F: Fn(usize) -> StripItem> {
+    item: &'a F,
+    item_count: usize,
+    available: f32,
+    min: f32,
+    /// Most items a run may hold.
+    cap: usize,
+}
+
+impl<F: Fn(usize) -> StripItem> Fill<'_, F> {
+    /// Grow the run `start..end`, which costs `cost`, rightward while the next
+    /// item fits.
+    fn right(&self, start: usize, mut end: usize, mut cost: RunCost) -> (usize, RunCost) {
+        while end < self.item_count && end - start < self.cap {
+            let next = cost.with((self.item)(end));
+            if !next.fits(self.available, self.min) {
+                break;
+            }
+            cost = next;
+            end += 1;
+        }
+        (end, cost)
+    }
+
+    /// Grow the run `start..end`, which costs `cost`, leftward while the
+    /// previous item fits. Returns the new start.
+    fn left(&self, mut start: usize, end: usize, mut cost: RunCost) -> (usize, RunCost) {
+        while start > 0 && end - start < self.cap {
+            let next = cost.with((self.item)(start - 1));
+            if !next.fits(self.available, self.min) {
+                break;
+            }
+            cost = next;
+            start -= 1;
+        }
+        (start, cost)
+    }
 }
 
 #[cfg(test)]
@@ -458,6 +626,301 @@ mod tests {
     fn max_below_min_is_raised_to_min() {
         let l = layout_tab_strip(1000.0, 2, 0, 0, 100.0, 50.0);
         assert!((l.tab_width() - 100.0).abs() < f32::EPSILON);
+    }
+
+    const CHIP_WIDTHS: [f32; 3] = [0.0, CHIP_MIN_WIDTH, 400.0];
+
+    fn strip(available: f32, items: &[StripItem], active: usize, hint: usize) -> TabStripLayout {
+        layout_strip_items(available, items, active, hint, MIN, MAX)
+    }
+
+    /// The strip whose items are the digits of `code` in base 4 (`count` of
+    /// them): 0 is a tab, 1 to 3 are chips of the widths in `CHIP_WIDTHS`.
+    fn items_from(mut code: usize, count: usize) -> Vec<StripItem> {
+        let mut items = Vec::new();
+        for _ in 0..count {
+            items.push(match code % 4 {
+                0 => StripItem::Tab,
+                digit => StripItem::Chip {
+                    width: CHIP_WIDTHS[digit - 1],
+                },
+            });
+            code /= 4;
+        }
+        items
+    }
+
+    fn for_each_strip(mut check: impl FnMut(&[StripItem], f32, &str)) {
+        for count in 0..=5_usize {
+            for code in 0..4_usize.pow(u32::try_from(count).unwrap_or(0)) {
+                let items = items_from(code, count);
+                for available in [0.0, 30.0, 99.0, 180.0, 350.0, 520.0, 900.0, 5000.0] {
+                    check(&items, available, &format!("{items:?} in {available}"));
+                }
+            }
+        }
+    }
+
+    fn run_cost(items: &[StripItem], run: Range<usize>, tab_width: f32) -> f32 {
+        items[run]
+            .iter()
+            .map(|item| match item {
+                StripItem::Chip { width } => *width,
+                StripItem::Tab => tab_width,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_chip_and_three_tabs_that_all_fit_share_the_rest() {
+        let items = [
+            StripItem::Chip { width: 50.0 },
+            StripItem::Tab,
+            StripItem::Tab,
+            StripItem::Tab,
+        ];
+        let l = strip(650.0, &items, 2, 0);
+        assert_eq!(l.visible(), 0..4);
+        assert!(!l.has_overflow());
+        assert!((l.tab_width() - 200.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_collapsed_group_is_a_chip_that_takes_no_tab_share() {
+        // Chip, a collapsed group's chip, then two tabs: 40 + 30 + 2 * 100.
+        let items = [
+            StripItem::Chip { width: 40.0 },
+            StripItem::Chip { width: 30.0 },
+            StripItem::Tab,
+            StripItem::Tab,
+        ];
+        let l = strip(270.0, &items, 3, 0);
+        assert_eq!(l.visible(), 0..4);
+        assert!((l.tab_width() - 100.0).abs() < f32::EPSILON);
+
+        // One short of fitting: the run holds the active tab, ends there, and
+        // takes as much as fits to its left.
+        let l = strip(269.0, &items, 3, 0);
+        assert_eq!(l.visible(), 1..4);
+        assert!(l.has_overflow());
+    }
+
+    /// The earlier all-tabs layout, kept as an oracle so that generalising the
+    /// layout to chips cannot change any all-tabs result. Returns the tab width
+    /// and the shown run.
+    fn reference_layout(
+        available: f32,
+        tab_count: usize,
+        active: usize,
+        start_hint: usize,
+        min: f32,
+        max: f32,
+    ) -> (f32, Range<usize>) {
+        let min = if min.is_finite() { min.max(0.0) } else { 0.0 };
+        let max = if max.is_finite() { max.max(min) } else { min };
+
+        if tab_count == 0 {
+            return (max, 0..0);
+        }
+
+        let available = if available.is_finite() {
+            available.max(0.0)
+        } else {
+            0.0
+        };
+        let active = active.min(tab_count - 1);
+        let count_f = tab_count.approx_as::<f32>().unwrap_or(f32::MAX);
+
+        if count_f * min <= available {
+            return ((available / count_f).clamp(min, max), 0..tab_count);
+        }
+
+        let fits = (available / min)
+            .floor()
+            .approx_as::<usize>()
+            .unwrap_or(1)
+            .min(tab_count - 1)
+            .max(1);
+        let start = reference_run_start(start_hint, fits, active, tab_count);
+        let shown_f = fits.approx_as::<f32>().unwrap_or(f32::MAX);
+
+        ((available / shown_f).clamp(min, max), start..(start + fits))
+    }
+
+    fn reference_run_start(hint: usize, fits: usize, active: usize, tab_count: usize) -> usize {
+        let start = if active < hint {
+            active
+        } else if active >= hint.saturating_add(fits) {
+            active + 1 - fits
+        } else {
+            hint
+        };
+        start.min(tab_count - fits)
+    }
+
+    #[test]
+    fn strip_of_tabs_alone_matches_the_reference_layout() {
+        let mut widths = vec![
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -5.0,
+            0.0,
+            1.0,
+            MIN - 0.5,
+            MIN,
+            f32::MAX,
+            1.0e9,
+        ];
+        for multiple in [1.0_f32, 2.0, 3.0, 7.0, 12.0, 40.0, 41.0] {
+            let exact = multiple * MIN;
+            widths.extend([
+                exact,
+                f32::from_bits(exact.to_bits() - 1),
+                f32::from_bits(exact.to_bits() + 1),
+                0.5_f32.mul_add(MIN, exact),
+            ]);
+        }
+        for count in 0..=40_usize {
+            for &available in &widths {
+                for active in 0..=count.max(1) {
+                    for hint in 0..=count + 2 {
+                        let (width, run) =
+                            reference_layout(available, count, active, hint, MIN, MAX);
+                        let got = layout_tab_strip(available, count, active, hint, MIN, MAX);
+                        let case = format!("{count} tabs, {available}, {active}, hint {hint}");
+                        assert_eq!(got.visible(), run, "{case}");
+                        assert!(
+                            got.tab_width().to_bits() == width.to_bits(),
+                            "{case}: {} against {width}",
+                            got.tab_width()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_active_item_is_always_shown_and_the_run_is_never_empty_nor_everything() {
+        for_each_strip(|items, available, case| {
+            for active in 0..items.len() {
+                let l = strip(available, items, active, 0);
+                let run = l.visible();
+                assert!(run.contains(&active), "active {active} shown: {case}");
+                assert!(run.start < run.end && run.end <= items.len(), "{case}");
+                assert_eq!(l.has_overflow(), run.len() < items.len(), "{case}");
+                if items.len() > 1 && l.has_overflow() {
+                    assert!(
+                        run.len() < items.len(),
+                        "never all when overflowing: {case}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_shown_run_fits_and_everything_shows_when_everything_fits_at_min() {
+        for_each_strip(|items, available, case| {
+            let chips: f32 = items
+                .iter()
+                .map(|item| match item {
+                    StripItem::Chip { width } => *width,
+                    StripItem::Tab => 0.0,
+                })
+                .sum();
+            let tabs = items.iter().filter(|i| **i == StripItem::Tab).count();
+            let fits_at_min =
+                tabs.approx_as::<f32>().unwrap_or(0.0).mul_add(MIN, chips) <= available;
+            for active in 0..items.len() {
+                let l = strip(available, items, active, 0);
+                if fits_at_min {
+                    assert_eq!(l.visible(), 0..items.len(), "{case}");
+                } else if l.visible().len() > 1 {
+                    let used = run_cost(items, l.visible(), l.tab_width());
+                    assert!(used <= available + 0.01, "{used} fits: {case}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_tab_width_stays_between_the_bounds() {
+        for_each_strip(|items, available, case| {
+            for active in 0..items.len() {
+                let width = strip(available, items, active, 0).tab_width();
+                assert!((MIN..=MAX).contains(&width), "{width}: {case}");
+            }
+        });
+    }
+
+    #[test]
+    fn feeding_the_start_back_gives_the_same_layout() {
+        for_each_strip(|items, available, case| {
+            for active in 0..items.len() {
+                for hint in 0..=items.len() {
+                    let first = strip(available, items, active, hint);
+                    let again = strip(available, items, active, first.visible().start);
+                    assert_eq!(first, again, "active {active}, hint {hint}: {case}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn moving_the_active_item_by_one_moves_the_run_by_the_least() {
+        for_each_strip(|items, available, case| {
+            for active in 0..items.len() {
+                for hint in 0..items.len() {
+                    let old = strip(available, items, active, hint);
+                    let run = old.visible();
+                    if active + 1 < items.len() {
+                        let new = strip(available, items, active + 1, run.start);
+                        if run.contains(&(active + 1)) {
+                            assert_eq!(new.visible(), run, "stays: {case}");
+                        } else {
+                            assert!(new.visible().start >= run.start, "only right: {case}");
+                        }
+                    }
+                    if active > 0 {
+                        let new = strip(available, items, active - 1, run.start);
+                        if run.contains(&(active - 1)) {
+                            assert_eq!(new.visible(), run, "stays: {case}");
+                        } else {
+                            assert_eq!(new.visible().start, active - 1, "starts there: {case}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn unusable_widths_never_panic_and_still_show_the_active_item() {
+        let bad = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0, f32::MAX];
+        for width in bad {
+            let items = [
+                StripItem::Chip { width },
+                StripItem::Tab,
+                StripItem::Chip { width },
+                StripItem::Tab,
+            ];
+            for available in [width, 0.0, 300.0] {
+                for active in 0..items.len() {
+                    let l = strip(available, &items, active, 0);
+                    assert!(l.visible().contains(&active), "{width} in {available}");
+                    assert!(l.tab_width().is_finite());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_items_show_nothing() {
+        let l = strip(800.0, &[], 0, 0);
+        assert_eq!(l.visible(), 0..0);
+        assert!(!l.has_overflow());
     }
 
     /// Width of `text` in the 13 pt proportional chrome font, in points.

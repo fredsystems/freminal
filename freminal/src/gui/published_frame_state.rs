@@ -199,6 +199,11 @@ pub(super) struct PublishedFrameState {
     /// The most recently laid-out toast pill hit-rects, appended whenever
     /// the app-level toast-rendering block actually runs `ToastStack::show`.
     chrome_toast_rects: Vec<egui::Rect>,
+    /// How far from a chrome rect egui still reports a widget in it as
+    /// hovered: the interaction radius of the style the last frame drew with.
+    /// Published with the head rects, every frame, for the out-of-frame
+    /// pointer-motion gate, which has no style to read it from.
+    chrome_hover_reach: f32,
     /// The individual chrome-damage signals computed during the most recent
     /// `update()`, staged here because the final chrome-damage decision
     /// also needs a post-toast-render sample only available after
@@ -302,6 +307,26 @@ impl PublishedFrameState {
     /// Publish this frame's menu-bar + tab-bar rects.
     pub(super) fn publish_chrome_head_rects(&mut self, rects: Vec<egui::Rect>) {
         self.chrome_head_rects = Some(rects);
+    }
+
+    /// Publish how far from a chrome rect egui still reports a hover.
+    pub(super) const fn publish_chrome_hover_reach(&mut self, reach: f32) {
+        self.chrome_hover_reach = reach;
+    }
+
+    /// Whether a pointer at `pos` can hover chrome: inside any chrome rect
+    /// grown by egui's hover reach, or anywhere while no frame has published
+    /// the rects yet. The one answer the pointer-motion gate and the frame's
+    /// damage decision both use, so they cannot disagree about whether the
+    /// pointer has left the chrome.
+    pub(super) fn pointer_over_chrome(&self, pos: egui::Pos2) -> bool {
+        super::chrome_damage::point_in_chrome_rects(
+            pos,
+            self.chrome_head_rects(),
+            self.chrome_border_rects(),
+            self.chrome_toast_rects(),
+            self.chrome_hover_reach,
+        )
     }
 
     /// The split-border drag-sensor rects from the most recent frame.

@@ -28,12 +28,12 @@ pub(in crate::gui) struct ClosePrompt {
 impl ClosePrompt {
     /// The window title, specific to the scope.
     pub(super) const fn title(&self) -> &'static str {
-        title(self.scope)
+        title(&self.scope)
     }
 
     /// Draw the prompt's body: the banner and the list of running entries.
     pub(super) fn body(&self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new(banner(self.scope, self.running.len())).strong());
+        ui.label(egui::RichText::new(banner(&self.scope, self.running.len())).strong());
         ui.add_space(8.0);
 
         egui::ScrollArea::vertical()
@@ -56,10 +56,12 @@ impl ClosePrompt {
 }
 
 /// The window title for the close-guard prompt, specific to `scope`.
-const fn title(scope: CloseScope) -> &'static str {
+const fn title(scope: &CloseScope) -> &'static str {
     match scope {
         CloseScope::WindowUnsavedSettings => "Close — Unsaved Settings",
-        CloseScope::Pane | CloseScope::Tab(_) | CloseScope::Window => "Close — Running Commands",
+        CloseScope::Pane | CloseScope::Tab(_) | CloseScope::Group { .. } | CloseScope::Window => {
+            "Close — Running Commands"
+        }
     }
 }
 
@@ -68,15 +70,23 @@ const fn title(scope: CloseScope) -> &'static str {
 /// `running_count` is only meaningful for the running-command scopes
 /// (`Pane` / `Tab` / `Window`); `WindowUnsavedSettings` ignores it — that
 /// guard has nothing to list, just the unsaved-edits warning.
-fn banner(scope: CloseScope, running_count: usize) -> String {
-    if scope == CloseScope::WindowUnsavedSettings {
+fn banner(scope: &CloseScope, running_count: usize) -> String {
+    if matches!(scope, CloseScope::WindowUnsavedSettings) {
         return "Settings has unsaved changes. Closing this window will discard them.".to_owned();
     }
-    format!(
+    let running = format!(
         "{running_count} pane{} {} a running command. Close anyway?",
         if running_count == 1 { "" } else { "s" },
         if running_count == 1 { "has" } else { "have" },
-    )
+    );
+    if let CloseScope::Group { tabs, .. } = scope {
+        let tab_count = tabs.len();
+        return format!(
+            "Closing this group closes {tab_count} tab{}. {running}",
+            if tab_count == 1 { "" } else { "s" },
+        );
+    }
+    running
 }
 
 /// Format one running-command entry for the prompt's list:
@@ -151,19 +161,38 @@ mod tests {
     #[test]
     fn banner_running_commands_pluralizes() {
         assert_eq!(
-            banner(CloseScope::Window, 1),
+            banner(&CloseScope::Window, 1),
             "1 pane has a running command. Close anyway?"
         );
         assert_eq!(
-            banner(CloseScope::Tab(0), 3),
+            banner(&CloseScope::Tab(0), 3),
             "3 panes have a running command. Close anyway?"
         );
     }
 
     #[test]
+    fn banner_group_says_how_many_tabs_close_and_how_many_panes_run() {
+        let group = |tab_count: u64| CloseScope::Group {
+            id: crate::gui::tab_groups::TabGroupId::first(),
+            tabs: (0..tab_count)
+                .map(crate::gui::tabs::TabId::offset)
+                .collect(),
+        };
+        assert_eq!(
+            banner(&group(3), 2),
+            "Closing this group closes 3 tabs. 2 panes have a running command. Close anyway?"
+        );
+        assert_eq!(
+            banner(&group(1), 1),
+            "Closing this group closes 1 tab. 1 pane has a running command. Close anyway?"
+        );
+        assert_eq!(title(&group(2)), "Close — Running Commands");
+    }
+
+    #[test]
     fn banner_unsaved_settings_ignores_running_count() {
         assert_eq!(
-            banner(CloseScope::WindowUnsavedSettings, 0),
+            banner(&CloseScope::WindowUnsavedSettings, 0),
             "Settings has unsaved changes. Closing this window will discard them."
         );
     }
@@ -171,11 +200,11 @@ mod tests {
     #[test]
     fn title_distinguishes_settings_from_running_commands() {
         assert_eq!(
-            title(CloseScope::WindowUnsavedSettings),
+            title(&CloseScope::WindowUnsavedSettings),
             "Close — Unsaved Settings"
         );
-        assert_eq!(title(CloseScope::Window), "Close — Running Commands");
-        assert_eq!(title(CloseScope::Pane), "Close — Running Commands");
-        assert_eq!(title(CloseScope::Tab(1)), "Close — Running Commands");
+        assert_eq!(title(&CloseScope::Window), "Close — Running Commands");
+        assert_eq!(title(&CloseScope::Pane), "Close — Running Commands");
+        assert_eq!(title(&CloseScope::Tab(1)), "Close — Running Commands");
     }
 }
