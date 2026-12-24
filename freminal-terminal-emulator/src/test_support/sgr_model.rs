@@ -19,7 +19,8 @@
 //! `60`/`61`, `62`/`63` and `64` are three independent ideogram parts that
 //! `65` clears together, and `73`/`74` are two independent flags that `75`
 //! clears together. Codes that touch no packed field (colours, reverse video's
-//! neighbours, fonts, conceal, unknown numbers) must leave it untouched.
+//! neighbours, fonts, unknown numbers) must leave it untouched. `8` conceals and
+//! `28` reveals.
 //!
 //! Compiled only for this crate's tests and behind the `test-utils` feature,
 //! like the rest of [`crate::test_support`].
@@ -27,8 +28,9 @@
 use freminal_common::buffer_states::{
     cursor::ReverseVideo,
     fonts::{
-        BlinkState, FontDecorationFlags, FontDecorations, FontWeight, Framing, IdeogramOverline,
-        IdeogramStress, IdeogramUnderline, Overline, Subscript, Superscript, UnderlineStyle,
+        BlinkState, Concealment, FontDecorationFlags, FontDecorations, FontWeight, Framing,
+        IdeogramOverline, IdeogramStress, IdeogramUnderline, Overline, Subscript, Superscript,
+        UnderlineStyle,
     },
     format_tag::FormatTag,
     text_attributes::TextAttributes,
@@ -83,6 +85,7 @@ impl Flag {
 pub enum Field {
     Weight,
     Blink,
+    Concealment,
     Underline,
     Italic,
     Faint,
@@ -114,6 +117,7 @@ pub struct Mismatch {
 pub struct Model {
     weight: FontWeight,
     blink: BlinkState,
+    concealment: Concealment,
     underline: UnderlineStyle,
     italic: Flag,
     faint: Flag,
@@ -147,6 +151,7 @@ impl Model {
             5 => self.blink = BlinkState::Slow,
             6 => self.blink = BlinkState::Fast,
             7 => self.reverse = ReverseVideo::On,
+            8 => self.concealment = Concealment::Concealed,
             9 => self.strikethrough = Flag::On,
             21 => self.underline = UnderlineStyle::Double,
             22 => {
@@ -157,6 +162,7 @@ impl Model {
             24 => self.underline = UnderlineStyle::None,
             25 => self.blink = BlinkState::None,
             27 => self.reverse = ReverseVideo::Off,
+            28 => self.concealment = Concealment::Visible,
             29 => self.strikethrough = Flag::Off,
             51 => self.framing = Framing::Framed,
             52 => self.framing = Framing::Encircled,
@@ -181,7 +187,7 @@ impl Model {
             }
             221 => self.weight = FontWeight::Normal,
             222 => self.faint = Flag::Off,
-            // Colours, fonts, conceal, proportional spacing and unknown
+            // Colours, fonts, proportional spacing and unknown
             // numbers own no packed field.
             _ => {}
         }
@@ -208,7 +214,9 @@ impl Model {
         flags.set_ideogram_stress(self.ideogram_stress);
         flags.set_superscript(self.superscript);
         flags.set_subscript(self.subscript);
-        TextAttributes::new(self.weight, flags, self.blink)
+        let mut attrs = TextAttributes::new(self.weight, flags, self.blink);
+        attrs.set_concealment(self.concealment);
+        attrs
     }
 
     /// Compare `tag` with the model, field by field and then as a whole word.
@@ -227,6 +235,9 @@ impl Model {
         }
         if attrs.blink() != self.blink {
             return fail(Field::Blink);
+        }
+        if attrs.concealment() != self.concealment {
+            return fail(Field::Concealment);
         }
         if flags.underline_style() != self.underline
             || flags.contains(FontDecorations::Underline) != self.underline.is_active()

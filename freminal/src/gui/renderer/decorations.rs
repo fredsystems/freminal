@@ -13,8 +13,8 @@
 
 use conv2::ConvUtil;
 use freminal_common::buffer_states::fonts::{
-    FontDecorationFlags, FontDecorations, Framing, IdeogramOverline, IdeogramUnderline, Overline,
-    UnderlineStyle,
+    Concealment, FontDecorationFlags, FontDecorations, Framing, IdeogramOverline,
+    IdeogramUnderline, Overline, UnderlineStyle,
 };
 use freminal_terminal_emulator::LineWidth;
 
@@ -87,6 +87,11 @@ pub(super) fn push_run_decorations(
     y_top: f32,
     line_width: LineWidth,
 ) {
+    // Concealed text draws no decoration: not an underline, a strikethrough,
+    // a line, a frame or a stress dot. Its background is drawn elsewhere.
+    if run.concealment == Concealment::Concealed {
+        return;
+    }
     let cell_width = frame.cell_width;
     let cell_height = gl_f32_u32(frame.cell_height);
     let colors = frame.colors;
@@ -221,7 +226,10 @@ pub(super) fn push_row_framing(
     line_width: LineWidth,
 ) {
     for (index, run) in line.runs.iter().enumerate() {
-        if run.block.is_none() && run.font_decorations.has_framing() {
+        if run.block.is_none()
+            && run.concealment == Concealment::Visible
+            && run.font_decorations.has_framing()
+        {
             push_run_framing(deco, frame, (line, index), y_top, line_width);
         }
     }
@@ -1011,7 +1019,7 @@ mod decoration_geometry {
     use crate::gui::shaping::{BlockPlacement, GlyphCharacters, ShapedBlock};
     use freminal_common::buffer_states::cursor::StateColors;
     use freminal_common::buffer_states::fonts::{
-        BlinkState, FontDecorationFlags, FontWeight, IdeogramStress,
+        BlinkState, Concealment, FontDecorationFlags, FontWeight, IdeogramStress,
     };
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::buffer_states::text_sizing::{
@@ -1163,6 +1171,7 @@ mod decoration_geometry {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             });
             col_start += cells;
@@ -1642,6 +1651,7 @@ mod decoration_geometry {
                 colors: default_colors(),
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             }],
             line_width: lw,

@@ -18,7 +18,7 @@ use conv2::{ConvUtil, ValueFrom};
 
 use freminal_common::buffer_states::{
     cluster_table::ClusterLookup,
-    fonts::{BlinkState, FontDecorationFlags, FontWeight},
+    fonts::{BlinkState, Concealment, FontDecorationFlags, FontWeight},
     format_tag::FormatTag,
     multicell_span::MulticellSpan,
     tchar::TChar,
@@ -84,6 +84,8 @@ pub struct TextRun {
     pub char_widths: Vec<usize>,
     /// Blink state for all characters in this run.
     pub blink: BlinkState,
+    /// Whether the text of this run is hidden (SGR 8).
+    pub concealment: Concealment,
     /// Set when this run is one row's slice of a text sizing block: the
     /// block's text as one run, with its sizing. `None` for ordinary text.
     pub block: Option<BlockPlacement>,
@@ -231,6 +233,8 @@ pub struct ShapedRun {
     pub url: Option<Arc<freminal_common::buffer_states::url::Url>>,
     /// Blink state for all glyphs in this run.
     pub blink: BlinkState,
+    /// Whether the text of this run is hidden (SGR 8).
+    pub concealment: Concealment,
     /// Set for a text sizing block's run: its sizing, the pixel size to
     /// rasterise its glyphs at, and the text's natural width. `None` for
     /// ordinary text, whose glyphs are rasterised at the base size.
@@ -1213,6 +1217,7 @@ fn segment_line(
                 text: run_text.clone(),
                 char_widths: run_char_widths.clone(),
                 blink: current_tag.attributes.blink(),
+                concealment: current_tag.attributes.concealment(),
                 block: None,
             });
 
@@ -1248,6 +1253,7 @@ fn segment_line(
             text: run_text,
             char_widths: run_char_widths,
             blink: current_tag.attributes.blink(),
+            concealment: current_tag.attributes.concealment(),
             block: None,
         });
     }
@@ -1474,6 +1480,7 @@ pub fn shape_placeholder_line(
                 text: run_text.clone(),
                 char_widths: run_char_widths.clone(),
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             });
             run_text.clear();
@@ -1500,6 +1507,7 @@ pub fn shape_placeholder_line(
             text: run_text,
             char_widths: run_char_widths,
             blink: BlinkState::None,
+            concealment: Concealment::Visible,
             block: None,
         });
     }
@@ -1694,6 +1702,7 @@ mod tests {
             text: text.to_string(),
             char_widths: vec![1; width],
             blink: BlinkState::None,
+            concealment: Concealment::Visible,
             block: None,
         }
     }
@@ -2370,6 +2379,7 @@ mod tests {
                 url: "https://example.invalid".to_string(),
             })),
             blink: BlinkState::Slow,
+            concealment: Concealment::Visible,
             ..make_run("hi", 7, FaceId::PrimaryRegular)
         };
 
@@ -2837,6 +2847,78 @@ mod tests {
             &mut fm,
         );
         assert_eq!(runs.len(), 2, "background color change must break the run");
+    }
+
+    /// A tag over `start..end` whose text is concealed.
+    fn concealed_tag(start: usize, end: usize) -> FormatTag {
+        let mut tag = make_tag(start, end);
+        tag.attributes.set_concealment(Concealment::Concealed);
+        tag
+    }
+
+    #[test]
+    fn concealment_change_breaks_run_so_a_ligature_cannot_span_it() {
+        // "->" with only '-' concealed: two runs, so the pair is shaped apart
+        // and a ligature cannot draw the concealed half.
+        let mut fm = test_font_manager();
+        let chars = vec![TChar::Ascii(b'-'), TChar::Ascii(b'>')];
+        let tags = vec![concealed_tag(0, 1), make_tag(1, 2)];
+
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
+        assert_eq!(runs.len(), 2, "concealment change must break the run");
+        assert_eq!(runs[0].concealment, Concealment::Concealed);
+        assert_eq!(runs[0].text, "-");
+        assert_eq!(runs[1].concealment, Concealment::Visible);
+        assert_eq!(runs[1].text, ">");
+    }
+
+    #[test]
+    fn a_shaped_run_carries_its_concealment() {
+        let mut fm = test_font_manager();
+        let chars = vec![TChar::Ascii(b'a'), TChar::Ascii(b'b'), TChar::Ascii(b'c')];
+        let widths = vec![1_u8; chars.len()];
+        let tags = vec![make_tag(0, 1), concealed_tag(1, 2), make_tag(2, 3)];
+        let epochs = vec![1];
+        let line_widths = vec![LineWidth::Normal];
+        let cell_width = f32::from(u16::try_from(fm.cell_width()).unwrap());
+        let lines = ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &widths,
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &line_widths,
+                row_keys: VisibleRowKeys::new(
+                    freminal_common::buffer_states::row_number::RowNumber::ZERO,
+                    &epochs,
+                ),
+            },
+            &mut fm,
+            cell_width,
+            LigatureShaping::Disabled,
+        );
+        let states: Vec<(usize, Concealment)> = lines[0]
+            .runs
+            .iter()
+            .map(|run| (run.col_start, run.concealment))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (0, Concealment::Visible),
+                (1, Concealment::Concealed),
+                (2, Concealment::Visible)
+            ]
+        );
     }
 
     // -- Bundled-font ligature smoke test --
@@ -5567,7 +5649,11 @@ mod block_sizing {
         let spans = [span(0, 1, 0, 2, 1, b'X')];
         // Three epochs for one line: the keys belong to another window.
         let epochs = [1, 2, 3];
-        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+        let keys = VisibleRowKeys::new(
+            freminal_common::buffer_states::row_number::RowNumber::ZERO,
+            &epochs,
+        )
+        .with_multicells(&spans);
 
         let lines = shape(&mut cache, &mut fm, &window, keys);
 
@@ -5584,7 +5670,11 @@ mod block_sizing {
         let window = join(&[top, lower]);
         let spans = [span(0, 1, 0, 2, 1, b'X'), span(1, 1, 1, 2, 1, b'X')];
         let epochs = [1, 1];
-        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+        let keys = VisibleRowKeys::new(
+            freminal_common::buffer_states::row_number::RowNumber::ZERO,
+            &epochs,
+        )
+        .with_multicells(&spans);
 
         let lines = shape(&mut cache, &mut fm, &window, keys);
 
@@ -5599,7 +5689,11 @@ mod block_sizing {
         let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
         let spans = [span(0, 1, 0, 2, 1, b'X')];
         let epochs = [1];
-        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+        let keys = VisibleRowKeys::new(
+            freminal_common::buffer_states::row_number::RowNumber::ZERO,
+            &epochs,
+        )
+        .with_multicells(&spans);
 
         let lines = shape(&mut cache, &mut fm, &window, keys);
 
@@ -5626,7 +5720,10 @@ mod block_sizing {
             &mut cache,
             &mut fm,
             &window,
-            VisibleRowKeys::new(RowNumber::ZERO, &epochs),
+            VisibleRowKeys::new(
+                freminal_common::buffer_states::row_number::RowNumber::ZERO,
+                &epochs,
+            ),
         );
 
         assert_eq!(block_of(&lines[0]).len(), 0);
@@ -5643,7 +5740,11 @@ mod block_sizing {
         ]);
         let spans = [span(0, 1, 0, 2, 1, b'X'), span(1, 1, 1, 2, 1, b'X')];
         let epochs = [1, 2];
-        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+        let keys = VisibleRowKeys::new(
+            freminal_common::buffer_states::row_number::RowNumber::ZERO,
+            &epochs,
+        )
+        .with_multicells(&spans);
 
         let lines = shape(&mut cache, &mut fm, &window, keys);
 
@@ -5671,7 +5772,11 @@ mod block_sizing {
         let epochs = [1];
 
         let double = [span(0, 1, 0, 2, 1, b'X')];
-        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&double);
+        let keys = VisibleRowKeys::new(
+            freminal_common::buffer_states::row_number::RowNumber::ZERO,
+            &epochs,
+        )
+        .with_multicells(&double);
         let first = shape(&mut cache, &mut fm, &window, keys);
         let size_double = block_of(&first[0])[0].size_px;
 
@@ -5679,7 +5784,11 @@ mod block_sizing {
         // differs, so only the key and the line hash can tell.
         let window3 = join(&[row_with_block(b'a', Some(b'X'), b'b', 3)]);
         let triple = [span(0, 1, 0, 3, 1, b'X')];
-        let keys3 = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&triple);
+        let keys3 = VisibleRowKeys::new(
+            freminal_common::buffer_states::row_number::RowNumber::ZERO,
+            &epochs,
+        )
+        .with_multicells(&triple);
         let before = cache.stats();
         let second = shape(&mut cache, &mut fm, &window3, keys3);
         let size_triple = block_of(&second[0])[0].size_px;
@@ -5750,7 +5859,11 @@ mod block_sizing {
         let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
         let spans = [span(0, 1, 0, 2, 1, b'X')];
         let epochs = [1];
-        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+        let keys = VisibleRowKeys::new(
+            freminal_common::buffer_states::row_number::RowNumber::ZERO,
+            &epochs,
+        )
+        .with_multicells(&spans);
 
         let before = shape(&mut cache, &mut fm, &window, keys);
         let size_before = block_of(&before[0])[0].size_px;

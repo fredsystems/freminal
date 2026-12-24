@@ -15,8 +15,8 @@ right, changes nothing.
 `Pm` is any list of SGR codes, applied in order, so colours, underline styles and the colon forms
 (`38:2::r:g:b`) work, not only the attributes the VT510 lists (bold, underline, blink, inverse and
 their resets). With no attribute, and for `CSI $ r` alone, the attribute is SGR 0, which resets every
-attribute and colour in the area but keeps an OSC 8 hyperlink. SGR 8 and 28 have no effect, as in
-`CSI m`.
+attribute and colour in the area but keeps an OSC 8 hyperlink. SGR 8 and 28 conceal and reveal the
+text in the area, as in `CSI m`.
 
 DECSACE (`CSI Ps * x`) chooses the extent. In rectangle mode every cell of the rectangle
 changes, blank cells included, so a background colour is visible across the whole rectangle. In
@@ -31,8 +31,7 @@ later ones are dropped and the rest are still applied.
 Differences from xterm: xterm accepts only SGR 0, 1, 4, 5, 7, 8 and their resets, and its SGR 0
 clears only those, leaving colours. With no attribute, and for `CSI $ r` alone, xterm changes no
 attribute (it only marks cells not yet drawn as drawn when the extent is a rectangle), where
-freminal applies SGR 0, as the VT510 and kitty do. xterm's SGR 8 and 28 conceal and reveal text;
-they have no effect here, as for `CSI m`. A default corner under origin mode is the corner of the
+freminal applies SGR 0, as the VT510 and kitty do. A default corner under origin mode is the corner of the
 scroll region, as in the VT510, where xterm offsets a default value twice. Digits past the
 parameter limit are dropped, where xterm folds them into its last value. On a double-width or
 double-height row the columns are storage columns, as in xterm, not the visible half-width

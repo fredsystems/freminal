@@ -24,8 +24,8 @@ use freminal_common::{
     buffer_states::{
         cursor::ReverseVideo,
         fonts::{
-            BlinkState, FontDecorations, FontWeight, Framing, IdeogramOverline, IdeogramStress,
-            IdeogramUnderline, Overline, Subscript, Superscript, UnderlineStyle,
+            BlinkState, Concealment, FontDecorations, FontWeight, Framing, IdeogramOverline,
+            IdeogramStress, IdeogramUnderline, Overline, Subscript, Superscript, UnderlineStyle,
         },
         format_tag::FormatTag,
     },
@@ -88,6 +88,11 @@ impl TerminalHandler {
         // Reverse video
         if fmt.colors.reverse_video == ReverseVideo::On {
             parts.push("7".to_string());
+        }
+
+        // Conceal follows reverse video, as in xterm's DECRQSS reply.
+        if fmt.attributes.concealment() == Concealment::Concealed {
+            parts.push("8".to_string());
         }
 
         // SGR 51–75 attributes, ascending: 51/52, 53, 60/61, 62/63, 64, 73, 74.
@@ -318,11 +323,17 @@ pub(super) fn apply_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
             tag.attributes.set_blink(BlinkState::None);
         }
 
+        // Conceal
+        SelectGraphicRendition::Conceal => {
+            tag.attributes.set_concealment(Concealment::Concealed);
+        }
+        SelectGraphicRendition::Revealed => {
+            tag.attributes.set_concealment(Concealment::Visible);
+        }
+
         // Intentionally ignored attributes and unknown codes — these have no FormatTag
         // equivalent.  Silently ignore for forward compatibility.
         SelectGraphicRendition::NoOp
-        | SelectGraphicRendition::Conceal
-        | SelectGraphicRendition::Revealed
         | SelectGraphicRendition::PrimaryFont
         | SelectGraphicRendition::AlternativeFont1
         | SelectGraphicRendition::AlternativeFont2
@@ -804,6 +815,41 @@ mod tests {
         assert_eq!(tag.attributes.blink(), BlinkState::Fast);
         apply_sgr(&mut tag, &SelectGraphicRendition::Reset);
         assert_eq!(tag.attributes.blink(), BlinkState::None);
+    }
+
+    #[test]
+    fn sgr_8_conceals_and_28_reveals() {
+        let mut tag = FormatTag::default();
+        assert_eq!(tag.attributes.concealment(), Concealment::Visible);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Conceal);
+        assert_eq!(tag.attributes.concealment(), Concealment::Concealed);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Revealed);
+        assert_eq!(tag.attributes.concealment(), Concealment::Visible);
+    }
+
+    #[test]
+    fn sgr_0_clears_conceal_and_the_other_attributes_survive_it() {
+        let mut tag = FormatTag::default();
+        apply_sgr(&mut tag, &SelectGraphicRendition::Conceal);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Reset);
+        assert_eq!(tag, FormatTag::default());
+
+        // 7;8 keeps both, and 28 does not undo the reverse video.
+        apply_sgr(&mut tag, &SelectGraphicRendition::ReverseVideo);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Conceal);
+        assert_eq!(tag.colors.reverse_video, ReverseVideo::On);
+        assert_eq!(tag.attributes.concealment(), Concealment::Concealed);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Revealed);
+        assert_eq!(tag.colors.reverse_video, ReverseVideo::On);
+    }
+
+    #[test]
+    fn deccara_conceals_and_reveals_through_the_same_mapping() {
+        let mut tag = FormatTag::default();
+        apply_deccara_sgr(&mut tag, &SelectGraphicRendition::Conceal);
+        assert_eq!(tag.attributes.concealment(), Concealment::Concealed);
+        apply_deccara_sgr(&mut tag, &SelectGraphicRendition::Revealed);
+        assert_eq!(tag.attributes.concealment(), Concealment::Visible);
     }
 
     #[test]
@@ -1552,6 +1598,17 @@ mod tests {
         assert_eq!(response_after(&[53, 55]), "0");
         assert_eq!(response_after(&[60, 61, 62, 63, 64, 65]), "0");
         assert_eq!(response_after(&[73, 74, 75]), "0");
+    }
+
+    #[test]
+    fn build_sgr_response_reports_conceal_after_reverse_video() {
+        assert_eq!(response_after(&[8]), "0;8");
+        assert_eq!(response_after(&[8, 28]), "0");
+        assert_eq!(response_after(&[8, 0]), "0");
+        assert_eq!(response_after(&[8, 7]), "0;7;8");
+        assert_eq!(response_after(&[8, 7, 9, 5, 1, 31]), "0;1;5;9;7;8;31");
+        // 28 reveals; it is not what the report names.
+        assert_eq!(response_after(&[7, 8, 28]), "0;7");
     }
 
     #[test]

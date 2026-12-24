@@ -7,9 +7,10 @@
 
 use core::fmt;
 
-use crate::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
+use crate::buffer_states::fonts::{BlinkState, Concealment, FontDecorationFlags, FontWeight};
 
-/// Font weight, font decorations and blink state, packed into three bytes.
+/// Font weight, font decorations, blink state and concealment, packed into
+/// three bytes.
 ///
 /// The three bytes are a little-endian 24-bit word:
 ///
@@ -17,11 +18,12 @@ use crate::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
 /// Bits 0–15:  FontDecorationFlags (see its own layout)
 /// Bit  16:    weight (0 = Normal, 1 = Bold)
 /// Bits 17–18: blink (0 = None, 1 = Slow, 2 = Fast)
-/// Bits 19–23: spare, always zero
+/// Bit  19:    concealment (0 = Visible, 1 = Concealed)
+/// Bits 20–23: spare, always zero
 /// ```
 ///
 /// The all-zero word is the default: normal weight, no decorations, no
-/// blink. Alignment is one byte, so embedding this type never adds padding to
+/// blink, visible. Alignment is one byte, so embedding this type never adds padding to
 /// the structure that holds it.
 #[derive(Clone, Copy, Eq)]
 pub struct TextAttributes([u8; 3]);
@@ -33,6 +35,7 @@ impl TextAttributes {
     const WEIGHT_BOLD: u8 = 0b0000_0001;
     const BLINK_SHIFT: u8 = 1;
     const BLINK_MASK: u8 = 0b0000_0110;
+    const CONCEALED: u8 = 0b0000_1000;
 
     #[inline]
     const fn widened(self) -> u32 {
@@ -97,6 +100,27 @@ impl TextAttributes {
         self.0[2] = (self.0[2] & !Self::BLINK_MASK) | (value << Self::BLINK_SHIFT);
     }
 
+    /// Whether the text is concealed (SGR 8).
+    #[inline]
+    #[must_use]
+    pub const fn concealment(self) -> Concealment {
+        if self.0[2] & Self::CONCEALED == 0 {
+            Concealment::Visible
+        } else {
+            Concealment::Concealed
+        }
+    }
+
+    /// Replace the concealment, leaving every other field untouched.
+    #[inline]
+    pub const fn set_concealment(&mut self, concealment: Concealment) {
+        let bit = match concealment {
+            Concealment::Visible => 0,
+            Concealment::Concealed => Self::CONCEALED,
+        };
+        self.0[2] = (self.0[2] & !Self::CONCEALED) | bit;
+    }
+
     /// The font decorations.
     #[inline]
     #[must_use]
@@ -151,6 +175,7 @@ impl fmt::Debug for TextAttributes {
             .field("font_weight", &self.font_weight())
             .field("decorations", &self.decorations())
             .field("blink", &self.blink())
+            .field("concealment", &self.concealment())
             .finish()
     }
 }
@@ -306,7 +331,38 @@ mod tests {
             FontDecorationFlags::from_raw_bits(0xFFFF),
             BlinkState::Fast,
         );
-        assert_eq!(attrs.0[2] & 0b1111_1000, 0);
+        assert_eq!(attrs.0[2] & 0b1111_0000, 0);
+    }
+
+    #[test]
+    fn concealment_defaults_to_visible_and_does_not_bleed_into_other_fields() {
+        assert_eq!(TextAttributes::DEFAULT.concealment(), Concealment::Visible);
+        for decorations in every_decoration_set() {
+            for weight in WEIGHTS {
+                for blink in BLINKS {
+                    let mut attrs = TextAttributes::new(weight, decorations, blink);
+                    let plain = attrs;
+                    attrs.set_concealment(Concealment::Concealed);
+                    assert_eq!(attrs.concealment(), Concealment::Concealed);
+                    assert_eq!(attrs.decorations(), decorations);
+                    assert_eq!(attrs.font_weight(), weight);
+                    assert_eq!(attrs.blink(), blink);
+                    assert_ne!(attrs, plain, "concealment is part of equality");
+                    attrs.set_concealment(Concealment::Visible);
+                    assert_eq!(attrs, plain);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_setters_leave_concealment_alone() {
+        let mut attrs = TextAttributes::DEFAULT;
+        attrs.set_concealment(Concealment::Concealed);
+        attrs.set_font_weight(FontWeight::Bold);
+        attrs.set_blink(BlinkState::Fast);
+        attrs.set_decorations(FontDecorationFlags::from_raw_bits(0xFFFF));
+        assert_eq!(attrs.concealment(), Concealment::Concealed);
     }
 
     #[test]
@@ -319,5 +375,6 @@ mod tests {
         let dbg = format!("{attrs:?}");
         assert!(dbg.contains("Bold"), "{dbg}");
         assert!(dbg.contains("Slow"), "{dbg}");
+        assert!(dbg.contains("Visible"), "{dbg}");
     }
 }

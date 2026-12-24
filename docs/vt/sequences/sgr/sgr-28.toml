@@ -1,18 +1,23 @@
 family = "sgr"
 name = "Reveal"
 syntax = "CSI 28 m"
-status = "stub"
-summary = "Reverses conceal (SGR 8); freminal recognises this but conceal already has no visual effect to reverse."
+status = "done"
+summary = "Reverses conceal (SGR 8): the text that follows is drawn again."
 codes = "28"
+description = """
+Clears the concealed attribute for the text written after it. Text already written as concealed
+stays concealed; only a DECCARA with SGR 28 changes cells already on the screen. SGR 0 also clears
+the attribute, and a DECRQSS `m` reply stops reporting `8`.
+"""
 internal_notes = '''
-SGR.md note: "Not concealed." Completion "not planned".
-`freminal-common/src/sgr.rs:107` (`28 => Self::Revealed`);
-`apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm.
+The `Revealed` arm of `apply_sgr` (`terminal_handler/sgr.rs`) sets `Concealment::Visible` through
+`TextAttributes::set_concealment`. See the SGR 8 entry for storage and rendering.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
 
-[gap]
-importance = "not-planned"
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"
