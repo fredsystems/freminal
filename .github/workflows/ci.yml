@@ -141,7 +141,7 @@ jobs:
   #
   # `cargo xtask check` also runs a lib/bin-only clippy pass with default
   # features, so on the Windows and macOS legs it catches non-test code that
-  # reaches an item existing only under `test-utils` or `cfg(test)` (macOS:
+  # reaches an item existing only under a crate's `test-utils` feature (macOS:
   # including `freminal` and `freminal-notify`, which no local gate checks).
   #
   # MSRV: `cargo xtask check-msrv` runs plain `cargo check` (no clippy, warnings

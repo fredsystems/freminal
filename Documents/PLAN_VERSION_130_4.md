@@ -156,7 +156,7 @@ Why each lane is ordered as it is:
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
-| 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
+| 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | In progress | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
 | 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
@@ -6598,6 +6598,9 @@ Findings from CodeRabbit on PR #710 (`4e92d654`):
     - That is an xtask change and a skill change, both outside this task. Scheduled to
       Task 228 (stub below), confirmed by the orchestrator.
     - Its clippy form (`-D warnings`) would at first fail on 201.C26.
+    - **Prevention done in Task 228 (228.2, `ab025299`):** the lib/bin-only pass runs in
+      `check-windows`, `check` and the default-features step. The skill line is handed to the
+      maintainer (228.3).
 - **201.C26 (pre-existing; scheduled to Task 228 with 201.C25's check).** The same lib-only
   Windows build warns that `UNKNOWN_SIZE_BLOCK_SIZE` and `default_block_size` in
   `freminal-terminal-emulator/src/terminal_handler/file_transfer/rsync.rs` are never used.
@@ -6607,6 +6610,8 @@ Findings from CodeRabbit on PR #710 (`4e92d654`):
     lib-only check would fail.
   - Fix it together with that check: give the items the same gate as their callers, or find
     out why Windows has no caller.
+  - **Fixed in Task 228 (228.1, `4ec6e9f8`):** the only non-test caller is the unix-only rsync
+    basis; both items now carry its gate plus `test` and `test-utils`.
 
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
@@ -14322,7 +14327,7 @@ Decomposed at activation.
 
 ---
 
-## Task 228 — Lib-Only Cross-Platform Check (stub, v0.13.4)
+## Task 228 — Lib-Only Cross-Platform Check (v0.13.4; activated 2026-12-24)
 
 **Goal.** A test-only item reached from non-test library code is caught on the developer's
 machine, before the release package build in CI.
@@ -14430,7 +14435,7 @@ fragment (the PR takes the `no-changelog` label).
 - **228.1 — Done (2026-12-24, `4ec6e9f8`).** Both items carry
   `#[cfg(any(unix, test, feature = "test-utils"))]` with the reason inline; the lib-only
   Windows run is clean. `fuzz-replay` passes.
-- **228.2 — Done (2026-12-24).** `lib_only_clippy_args` runs from `check_windows` (third
+- **228.2 — Done (2026-12-24, `ab025299`).** `lib_only_clippy_args` runs from `check_windows` (third
   pass) and `check` (second pass), pinned by two unit tests. The `agents.md` row for
   `check-windows` and the comment on CI's `check` matrix describe the pass. The `xtask ci` row
   needed no change: it does not list the clippy passes.
@@ -14443,6 +14448,44 @@ fragment (the PR takes the `no-changelog` label).
   - Gates on the combined tree: `cargo xtask test`, workspace clippy (all targets, all
     features), machete, fmt, `check-docs`, `check-windows` (three passes), `check-macos`,
     `check`, `lint-markdown`, `fuzz-replay`: all pass.
+
+- **228.3 — Done (2026-12-24): skill line handed to the maintainer, corrected.** Lanes do
+  not edit skills, so the line goes in the task's final report. The stub's wording is
+  superseded by this one, after review findings R2, R3 and R6: `cfg(test)` is not part of the
+  class (`--all-targets` still builds each library without `cfg(test)`), the first Windows
+  pass already lints `freminal` with Windows cfgs, and the pass excludes `xtask`. Proposed
+  addition to `freminal-windows-crosscheck`, under what the gate catches:
+
+  > `check-windows` also runs a lib/bin-only pass with dev-dependency features off, the way a
+  > release package builds. It catches non-test code that reaches an item existing only under
+  > a crate's `test-utils` feature on some platforms, which the `--all-targets` passes hide
+  > because test targets turn those features on through dev-dependencies. It is the only
+  > local check of `freminal`'s library code on a non-Linux target with those features off,
+  > since `check-macos` excludes `freminal`; CI runs the same pass natively on macOS through
+  > `cargo xtask check`.
+
+**Review (2026-12-24, adversarial reviewer over `7f8e9432..4ac1e710`).** No blocking findings.
+
+- **R1 (should-fix) — stub item 3 not carried into the activation.** Fixed: 228.3 above.
+- **R2 (should-fix) — "or `cfg(test)`" in the class description.** Fixed in the xtask doc
+  and the CI comment (the `fix: 228.R2-R9` commit) and in the 228.3 line.
+- **R3 (should-fix) — `check_windows` doc overclaimed.** Fixed in the same commit.
+- **R4 (should-fix) — status left at Stub; 201.C25/C26 not closed.** Fixed here: the lane
+  table and the heading say In progress, and 201.C25/C26 point at their commits.
+  `MASTER_PLAN.md` is left to the orchestrator, which adds its rows at merge.
+- **R5 (nit) — `cargo xtask ci` never ran the pass locally on Linux.** Fixed: the pass also
+  runs in `test_default_features`, whose doc claimed to catch default-build leaks but used
+  `--all-targets`. Ruling **R228.4**: the pass runs from `check` (CI matrix),
+  `check-windows` (local cross) and `test_default_features` (local `ci`).
+- **R6 (nit) — `--workspace` unified `freminal-common`'s `schema` on through `xtask`.**
+  Fixed. Ruling **R228.5** amends R228.1: the pass is `--workspace --exclude xtask`. `xtask`
+  never ships, its normal dependency is what turns `schema` on, and the all-targets passes
+  still lint it.
+- **R7 (nit) — `check()` doc said "with the real SDK" for Windows too.** Fixed.
+- **R8 (nit) — redundant `!contains` asserts after exact `assert_eq!`.** Fixed: dropped.
+- **R9 (nit) — 228.2 note had no hash.** Fixed.
+- **R10, R11 (nit) — CI cost not measured; the native macOS leg not proven.** Neither can be
+  done locally. Recorded as 228.C2.
 
 **Cleanup entries.**
 
@@ -14467,6 +14510,17 @@ fragment (the PR takes the `no-changelog` label).
     flake fileset name no dependency of the crate, so they needed nothing. `check-windows`
     (no manifest warning), machete, `cargo deny --locked check`, workspace clippy,
     `check-macos`, `cargo xtask test` and `fuzz-replay` pass.
+- **228.C2 — prove the pass on CI's native legs (from review R10, R11).**
+  - *Surface:* review of the branch. The local gates cannot run the pass natively on macOS
+    or measure CI time.
+  - *Impact:* until the PR's CI runs, the claim that the macOS leg passes rests on a cfg
+    audit (the only `test-utils`-plus-platform gate is `PlainSink::nowhere`, now unused off
+    Linux), and the added CI time is unknown.
+  - *Fix and verification:* on the PR's first CI run, confirm the lib/bin pass ran and passed
+    in each stable `check` leg (ubuntu, windows, macos, arm), and record one leg's added time
+    here.
+  - *Scheduling:* this task's PR, before merge (the orchestrator's CI review; listed in the
+    PR description).
 
 ---
 
