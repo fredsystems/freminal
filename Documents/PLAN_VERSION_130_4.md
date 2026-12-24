@@ -14411,7 +14411,10 @@ target are untouched.
   real recording gets its footer (`parse_recording` succeeds) and the swap is cleared; a
   second call does nothing; with no swap, a real recording whose handle is held elsewhere has
   its open block written (the file grows past the header). Verification: the gate list, and
-  a search showing no `process::exit` left in `freminal/src/gui`.
+  a search showing no `process::exit` left in `freminal/src/gui`. **Done** (2026-12-24): all
+  seven GUI exits call `exit_fatally(1)`; the `None` test was made deterministic in review
+  (it now flushes once before reading the header-only length) and fails with the flush
+  removed.
 - **234.4 — Show a writer failure and turn the toggle off.** Scope:
   `freminal/src/gui/recording.rs`, `freminal/src/gui/app_impl.rs` (one call in `update`),
   `freminal/src/gui/mod.rs` (wake registration for a `--recording-path` handle in the

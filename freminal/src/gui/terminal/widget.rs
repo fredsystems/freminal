@@ -3671,7 +3671,7 @@ impl FreminalTerminalWidget {
             .update_pixels_per_point(ppp)
             .unwrap_or_else(|e| {
                 error!("fatal: font manager could not recompute metrics for pixels_per_point change: {e}");
-                std::process::exit(1);
+                crate::recording_exit::exit_fatally(1);
             })
     }
 
@@ -6445,7 +6445,7 @@ impl FreminalTerminalWidget {
             .rebuild(new_config, pixels_per_point)
             .unwrap_or_else(|e| {
                 error!("fatal: font manager rebuild failed during config apply: {e}");
-                std::process::exit(1);
+                crate::recording_exit::exit_fatally(1);
             });
         let ligatures_changed = old_config.font.ligatures != new_config.font.ligatures;
         let needs_pane_atlas_clear = rebuild_result.font_changed() || ligatures_changed;
@@ -6488,7 +6488,7 @@ impl FreminalTerminalWidget {
             .rebuild(new_config, pixels_per_point)
             .unwrap_or_else(|e| {
                 error!("fatal: font manager rebuild failed during config apply (no-ctx): {e}");
-                std::process::exit(1);
+                crate::recording_exit::exit_fatally(1);
             });
         let ligatures_changed = old_config.font.ligatures != new_config.font.ligatures;
         let needs_pane_atlas_clear = rebuild_result.font_changed() || ligatures_changed;
@@ -6535,7 +6535,7 @@ impl FreminalTerminalWidget {
             .set_font_size(effective_size)
             .unwrap_or_else(|e| {
                 error!("fatal: font manager could not apply font zoom: {e}");
-                std::process::exit(1);
+                crate::recording_exit::exit_fatally(1);
             })
     }
 
@@ -6573,7 +6573,7 @@ impl FreminalTerminalWidget {
             .rebuild(&synthetic_config, pixels_per_point)
             .unwrap_or_else(|e| {
                 error!("fatal: font manager rebuild failed during font preview: {e}");
-                std::process::exit(1);
+                crate::recording_exit::exit_fatally(1);
             })
             .font_changed()
     }
