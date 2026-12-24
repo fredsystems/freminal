@@ -5,8 +5,9 @@ syntax = "ESC _ (0x9F)"
 status = "done"
 summary = "Introduces an application program command string."
 description = """Delegated to the APC parser, which dispatches `_G...` to
-the kitty graphics protocol handler; other APC commands, including kitty's
-`@kitty-...` kitten transport, are consumed silently. The 8-bit form
+the kitty graphics protocol handler. Any other APC command is ignored, and only its
+length is logged. (Kitty's `@kitty-...` kitten transport is a DCS, not an APC; see
+[kitty kitten transport](/docs/vt/dcs-kitty-kitten/).) The 8-bit form
 (`0x9F`) acts only when S8C1T is active, in ANSI mode, and at a UTF-8
 character boundary."""
 internal_notes = """7-bit dispatch `ansi.rs:636-638`, 8-bit dispatch

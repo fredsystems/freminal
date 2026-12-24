@@ -3,9 +3,14 @@ mnemonic = "S8C1T"
 name = "8-Bit Controls"
 syntax = "ESC SP G"
 status = "done"
-summary = "Switches the terminal's own C1 control replies to their 8-bit single-byte form."
+summary = "Makes the terminal recognize 8-bit C1 controls, and send its own C1 replies in 8-bit form."
 description = '''
-Enables `0x9B` as the CSI introducer and `0x8E` / `0x8F` as SS2 / SS3.
+While set, the terminal recognizes received 8-bit C1 controls: IND (`0x84`), NEL (`0x85`),
+HTS (`0x88`), RI (`0x8D`), SS2 (`0x8E`), SS3 (`0x8F`), DCS (`0x90`), DECID (`0x9A`), CSI (`0x9B`),
+ST (`0x9C`, which ends an open string), OSC (`0x9D`) and APC (`0x9F`). Other bytes from `0x80` to
+`0x9F` are ignored. A byte that continues a UTF-8 character is text, not a control. While reset
+(the default), these bytes are not treated as controls; they are passed through as ordinary text bytes.
+
 Every CSI or SS3 introducer freminal generates then goes out 8-bit: key
 reports, focus reports, mouse reports and the bracketed-paste markers.
 VT52 mode and Alt-prefixed text stay 7-bit; UTF-8 title and icon replies
