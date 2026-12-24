@@ -4,9 +4,16 @@ name = "Single-Width Line"
 syntax = "ESC # 5"
 status = "done"
 summary = "Returns the current line to normal single-width, single-height."
+description = '''
+Does not move the cursor and leaves a pending wrap as it is.
+
+While left and right margin mode (`CSI ? 69 h`) is set the control is ignored: a line that is
+still double stays double, as in xterm. That is a line from the other screen (parked by `?47`,
+`?1047` or `?1049`) or a scrollback line pulled back by a taller resize.
+'''
 internal_notes = '''
-`standard.rs:210` dispatches to `TerminalOutput::SingleWidthLine`;
-the `SingleWidthLine` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) resets `LineWidth::Normal` via
+The ESC parser (`standard.rs`) dispatches to `TerminalOutput::SingleWidthLine`; the handler's
+`set_line_size` (which does nothing under DECLRMM) resets `LineWidth::Normal` via
 `Buffer::set_cursor_line_width`.
 '''
 

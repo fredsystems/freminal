@@ -10,6 +10,8 @@
 //!
 //! - [`apply_sgr`] — pure function: maps a single [`SelectGraphicRendition`]
 //!   variant onto a [`FormatTag`] in-place.
+//! - [`apply_deccara_sgr`] — the same mapping for DECCARA, where SGR 0 keeps
+//!   the cell's hyperlink.
 //! - [`TerminalHandler::handle_sgr`] — applies the SGR via [`apply_sgr`] and
 //!   propagates the format to the buffer (palette indices are kept, not
 //!   resolved).
@@ -191,6 +193,26 @@ impl TerminalHandler {
             TerminalColor::BrightWhite => parts.push("58;5;15".to_string()),
             _ => {}
         }
+    }
+}
+
+/// Apply one SGR value to a cell's tag for DECCARA.
+///
+/// The same as [`apply_sgr`] except for `Reset`: that resets every
+/// SGR-controlled field to its default but keeps the tag's OSC 8 hyperlink and
+/// its `start` / `end` span. A hyperlink is not part of the rendition SGR 0
+/// controls, so xterm and kitty both leave it on the cells; `CSI m` never has
+/// to care because it acts on the tag of text not yet written.
+pub(super) fn apply_deccara_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
+    if matches!(sgr, SelectGraphicRendition::Reset) {
+        *tag = FormatTag {
+            start: tag.start,
+            end: tag.end,
+            url: tag.url.take(),
+            ..FormatTag::default()
+        };
+    } else {
+        apply_sgr(tag, sgr);
     }
 }
 
@@ -415,6 +437,79 @@ mod tests {
     // ------------------------------------------------------------------
     // apply_sgr unit tests (pure function, no buffer involved)
     // ------------------------------------------------------------------
+
+    fn linked_tag() -> FormatTag {
+        let mut tag = FormatTag {
+            start: 3,
+            end: 9,
+            url: Some(std::sync::Arc::new(
+                freminal_common::buffer_states::url::Url {
+                    id: None,
+                    url: "https://example.com".to_string(),
+                },
+            )),
+            ..FormatTag::default()
+        };
+        apply_sgr(&mut tag, &SelectGraphicRendition::Bold);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Italic);
+        apply_sgr(&mut tag, &SelectGraphicRendition::SlowBlink);
+        apply_sgr(&mut tag, &SelectGraphicRendition::ReverseVideo);
+        apply_sgr(
+            &mut tag,
+            &SelectGraphicRendition::Foreground(TerminalColor::Red),
+        );
+        apply_sgr(
+            &mut tag,
+            &SelectGraphicRendition::Background(TerminalColor::Blue),
+        );
+        tag
+    }
+
+    #[test]
+    fn deccara_sgr_reset_clears_the_rendition_and_keeps_the_hyperlink_and_span() {
+        let mut tag = linked_tag();
+        let url = tag.url.clone();
+
+        apply_deccara_sgr(&mut tag, &SelectGraphicRendition::Reset);
+
+        assert_eq!(
+            tag,
+            FormatTag {
+                start: 3,
+                end: 9,
+                url,
+                ..FormatTag::default()
+            }
+        );
+    }
+
+    #[test]
+    fn deccara_sgr_matches_apply_sgr_for_everything_but_reset() {
+        for sgr in [
+            SelectGraphicRendition::Bold,
+            SelectGraphicRendition::NormalIntensity,
+            SelectGraphicRendition::Underline,
+            SelectGraphicRendition::NotBlinking,
+            SelectGraphicRendition::Foreground(TerminalColor::Custom(1, 2, 3)),
+            SelectGraphicRendition::UnderlineColor(TerminalColor::PaletteIndex(9)),
+            SelectGraphicRendition::Conceal,
+            SelectGraphicRendition::Framed,
+            SelectGraphicRendition::Encircled,
+            SelectGraphicRendition::Overlined,
+            SelectGraphicRendition::IdeogramDoubleOverline,
+            SelectGraphicRendition::IdeogramStress,
+            SelectGraphicRendition::IdeogramAttributes,
+            SelectGraphicRendition::Superscript,
+            SelectGraphicRendition::Subscript,
+            SelectGraphicRendition::NeitherSuperscriptNorSubscript,
+        ] {
+            let mut expected = linked_tag();
+            let mut actual = linked_tag();
+            apply_sgr(&mut expected, &sgr);
+            apply_deccara_sgr(&mut actual, &sgr);
+            assert_eq!(actual, expected, "{sgr:?}");
+        }
+    }
 
     #[test]
     fn sgr_bold_sets_font_weight() {

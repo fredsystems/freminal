@@ -1,0 +1,8 @@
+kind = "changed"
+area = "shell-integration"
+summary = "Reset Terminal keeps the shell prompt and the command you were typing when shell integration is active."
+details = """
+After the reset clears the screen, an open prompt and whatever you typed after it are put back at the top
+with the cursor in place, so you can carry on editing. Without shell integration, or while a command is
+running, the screen is left blank as before. The modes the shell had set stay reset until its next prompt.
+"""

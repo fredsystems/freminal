@@ -1,0 +1,10 @@
+kind = "changed"
+area = "scrollback"
+summary = "Lines scrolled off the top of a scroll region that starts at the first row are now kept in the scrollback."
+details = """
+A line feed, wrapping text or `CSI Ps S` (scroll up) at the bottom of a region that starts at the
+first row now saves the lines that leave the top, as xterm and kitty do, even when the region
+stops above the last row, for example under a status line. Before, such a region discarded them,
+and scroll up discarded them even for a full-screen region. Regions that start lower, the alternate
+screen, and regions narrowed by left and right margins still discard them.
+"""

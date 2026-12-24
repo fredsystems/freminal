@@ -20,9 +20,11 @@
 //! | Prefix | Intermediate | Finals                                                              |
 //! |--------|--------------|---------------------------------------------------------------------|
 //! | none   | none         | ``A B C D E F G H I J K L M P S T X Z @ ` b d f g m h l n c r s u t x`` |
-//! | none   | `$`          | `p` (DECRQM, ANSI)                                                  |
+//! | none   | `$`          | `p` (DECRQM, ANSI), `r` (DECCARA)                                   |
+//! | none   | `*`          | `x` (DECSACE)                                                       |
 //! | none   | `!`          | `p` (DECSTR)                                                        |
 //! | none   | `#`          | `P Q R` (XTPUSHCOLORS, XTPOPCOLORS, XTREPORTCOLORS)                 |
+//! | none   | `+`          | `T` (kitty unscroll)                                                |
 //! | none   | SP           | `q` (DECSCUSR)                                                      |
 //! | `?`    | none         | `h l n u S s r`, and `W` only as `CSI ? 5 W` (DECST8C)              |
 //! | `?`    | `$`          | `p` (DECRQM, private)                                               |
@@ -48,8 +50,10 @@ use super::csi_commands::{
     da::ansi_parser_inner_csi_finished_da,
     dch::ansi_parser_inner_csi_finished_dch,
     dec_modes::push_split_mode_params,
+    deccara::ansi_parser_inner_csi_finished_deccara,
     decreqtparm::ansi_parser_inner_csi_finished_decreqtparm,
     decrqm::ansi_parser_inner_csi_finished_decrqm,
+    decsace::ansi_parser_inner_csi_finished_decsace,
     decscusr::ansi_parser_inner_csi_finished_decscusr,
     decslpp::ansi_parser_inner_csi_finished_decslpp,
     decslrm::ansi_parser_inner_csi_finished_decslrm,
@@ -70,6 +74,7 @@ use super::csi_commands::{
     sgr::ansi_parser_inner_csi_finished_sgr,
     su::ansi_parser_inner_csi_finished_su,
     tbc::ansi_parser_inner_csi_finished_tbc,
+    unscroll::ansi_parser_inner_csi_finished_unscroll,
     vpa::ansi_parser_inner_csi_finished_vpa,
     xtcolors::{
         ansi_parser_inner_csi_finished_xtpopcolors, ansi_parser_inner_csi_finished_xtpushcolors,
@@ -122,6 +127,8 @@ pub fn dispatch_csi(
         (CsiPrefix::None, CsiIntermediate::Bang) => bang(key.final_byte, params, output),
         (CsiPrefix::None, CsiIntermediate::Hash) => hash(key.final_byte, params, output),
         (CsiPrefix::None, CsiIntermediate::Dollar) => dollar(key.final_byte, params, output),
+        (CsiPrefix::None, CsiIntermediate::Plus) => plus(key.final_byte, params, output),
+        (CsiPrefix::None, CsiIntermediate::Star) => star(key.final_byte, params, output),
         (CsiPrefix::Question, CsiIntermediate::Dollar) => {
             question_dollar(key.final_byte, params, output)
         }
@@ -188,12 +195,13 @@ fn plain_modes_and_reports(
         b'n' => ansi_parser_inner_csi_finished_dsr(params, output),
         b'c' => ansi_parser_inner_csi_finished_da(params, output),
         b'r' => ansi_parser_inner_csi_finished_decstbm(params, output),
-        // With params this is DECSLRM (set left/right margins); empty it is
-        // SCOSC (save cursor). The handler (`process_outputs`) ignores
-        // SetLeftAndRightMargins when DECLRMM is not active, so the parse is
-        // always safe.
+        // With params this is DECSLRM (set left/right margins), which the
+        // handler (`process_outputs`) ignores while DECLRMM is not active.
+        // Empty it is SCOSC (save cursor) with DECLRMM reset and DECSLRM with
+        // every parameter defaulted with it set (xterm `CASE_ANSI_SC`); the
+        // parser cannot see the mode, so the handler decides.
         b's' if params.is_empty() => {
-            output.push(TerminalOutput::SaveCursor);
+            output.push(TerminalOutput::SaveCursorOrSetLeftAndRightMargins);
             ParserOutcome::Finished
         }
         b's' => ansi_parser_inner_csi_finished_decslrm(params, output),
@@ -391,6 +399,26 @@ fn dollar(
     match final_byte {
         // DECRQM (ANSI mode).
         b'p' => Some(ansi_parser_inner_csi_finished_decrqm(params, output)),
+        // DECCARA. `CSI ? ... $ r` stays unhandled.
+        b'r' => Some(ansi_parser_inner_csi_finished_deccara(params, output)),
+        _ => None,
+    }
+}
+
+/// `CSI Ps * <final>`.
+fn star(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Option<ParserOutcome> {
+    match final_byte {
+        // DECSACE. `CSI Ps x` without the `*` stays DECREQTPARM.
+        b'x' => Some(ansi_parser_inner_csi_finished_decsace(params, output)),
+        _ => None,
+    }
+}
+
+/// `CSI Ps + <final>`.
+fn plus(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Option<ParserOutcome> {
+    match final_byte {
+        // Kitty unscroll. `CSI Ps T` without the `+` stays SD.
+        b'T' => Some(ansi_parser_inner_csi_finished_unscroll(params, output)),
         _ => None,
     }
 }

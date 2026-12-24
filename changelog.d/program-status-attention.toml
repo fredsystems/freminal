@@ -1,0 +1,21 @@
+kind = "added"
+area = "notifications"
+summary = "A program that reports it is blocked, done or failed can now notify you, or flag the window, when you are not looking at its pane."
+details = """
+When a program running in a pane reports through OSC 7501 that it is waiting for you (for
+example an assistant asking for approval), has finished or has failed, and that pane is not the
+keyboard-focused pane of a focused window, freminal raises a notification naming the program,
+what it said, and the tab and pane. Each pane notifies at most once every 10 seconds. A
+notification obeys `[notifications] enabled`, which stays `false` by default, and is routed by
+three new keys: `routing_program_blocked` (default `"system_when_unfocused"`),
+`routing_program_done` (default `"disabled"`) and `routing_program_error` (default
+`"system_when_unfocused"`).
+
+The new `program_status_attention` key (`"blocked"` by default, `"blocked_or_error"` or `"off"`)
+also asks the window manager for attention when the window is unfocused or minimised, including a
+window on another workspace. It does not depend on `enabled`.
+
+The tab badge now shows the most urgent status across every pane of the tab instead of only the
+active pane, and a blocked badge uses a question mark, a shield, a padlock or a hand depending on
+what the program is waiting for.
+"""

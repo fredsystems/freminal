@@ -1,0 +1,9 @@
+kind = "added"
+area = "terminal"
+summary = "DECCARA, `CSI Pt ; Pl ; Pb ; Pr ; Pm $ r`, now changes the colours and attributes of a rectangle of the screen, and DECSACE, `CSI Ps * x`, selects its extent."
+details = """
+Any text style or colour works, as in kitty, not only the attributes the VT420 lists. `CSI Ps * x` selects an exact
+rectangle (`2`) or a stream of cells (anything else, the default); a program can read the setting back
+with `DCS $ q * x ST`. Only the visible screen changes, and the cursor and current colours stay as they
+were. Previously the sequence was ignored.
+"""

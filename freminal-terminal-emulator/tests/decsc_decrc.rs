@@ -12,6 +12,7 @@
 //! cursor at home had been saved.  Everything is driven through raw bytes,
 //! exactly as the PTY thread does.
 
+use freminal_buffer::buffer::WrapState;
 use freminal_buffer::cell::Cell;
 use freminal_common::buffer_states::{
     fonts::{
@@ -273,10 +274,11 @@ fn decrc_after_a_narrowing_resize_keeps_pending_wrap_on_the_reflowed_cell() {
     feed(&mut h, "\x1b8");
 
     // The saved 'j' reflowed to the last column of the second row, so the
-    // cursor is still just past it (Ghostty `Screen.resize`).
+    // cursor is still on it, with the wrap pending.
     let row = pos(&h).1;
     assert_eq!(text_at(&h, 4, row), "j");
-    assert_eq!(pos(&h).0, 5, "pending wrap at the new right edge");
+    assert_eq!(pos(&h).0, 4, "pending wrap at the new right edge");
+    assert_eq!(h.buffer().wrap_state(), WrapState::Pending);
 
     feed(&mut h, "K");
     assert_eq!(pos(&h).1, row + 1, "the print wrapped");
@@ -376,4 +378,69 @@ fn decstr_and_ris_clear_the_new_sgr_attributes() {
     feed(&mut h, SET_NEW_ATTRIBUTES);
     feed(&mut h, "\x1b7\x1bc\x1b8");
     assert_eq!(*h.current_format(), FormatTag::default());
+}
+
+#[test]
+fn decstr_from_a_pending_wrap_keeps_the_wrap_so_the_next_print_wraps() {
+    let mut h = TerminalHandler::new(10, 5);
+    feed(&mut h, "abcdefghij");
+    assert_eq!(pos(&h), (9, 0));
+
+    feed(&mut h, "\x1b[!pK");
+
+    assert_eq!(text_at(&h, 9, 0), "j", "the last column is not overwritten");
+    assert_eq!(text_at(&h, 0, 1), "K", "the print wrapped");
+    assert_eq!(pos(&h), (1, 1));
+}
+
+#[test]
+fn decstr_then_decrc_puts_the_cursor_home_without_a_pending_wrap() {
+    let mut h = TerminalHandler::new(10, 5);
+    feed(&mut h, "abcdefghij");
+
+    feed(&mut h, "\x1b[!p\x1b8K");
+
+    assert_eq!(text_at(&h, 0, 0), "K", "written at the home position");
+    assert_eq!(text_at(&h, 1, 0), "b", "the rest of the row is untouched");
+    assert_eq!(pos(&h), (1, 0), "the print did not wrap");
+}
+
+#[test]
+fn decstr_from_a_settled_cursor_leaves_the_cursor_where_it_is() {
+    let mut h = TerminalHandler::new(10, 5);
+    feed(&mut h, "\x1b[3;4H\x1b[!p");
+    assert_eq!(pos(&h), (3, 2));
+    feed(&mut h, "K");
+    assert_eq!(text_at(&h, 3, 2), "K");
+}
+
+#[test]
+fn ht_from_a_pending_wrap_leaves_it_pending_so_the_next_print_wraps() {
+    let mut h = TerminalHandler::new(10, 5);
+    feed(&mut h, "abcdefghij\tK");
+    assert_eq!(text_at(&h, 9, 0), "j");
+    assert_eq!(text_at(&h, 0, 1), "K", "the tab did not clear the wrap");
+}
+
+#[test]
+fn el_0_and_ech_from_a_pending_wrap_settle_it_so_the_next_print_overwrites() {
+    for erase in ["\x1b[K", "\x1b[X"] {
+        let mut h = TerminalHandler::new(10, 5);
+        feed(&mut h, "abcdefghij");
+        feed(&mut h, erase);
+        feed(&mut h, "K");
+        assert_eq!(text_at(&h, 9, 0), "K", "{erase:?}");
+        assert_eq!(pos(&h).1, 0, "{erase:?}: no wrap");
+    }
+}
+
+#[test]
+fn el_1_and_el_2_from_a_pending_wrap_keep_it_so_the_next_print_wraps() {
+    for erase in ["\x1b[1K", "\x1b[2K"] {
+        let mut h = TerminalHandler::new(10, 5);
+        feed(&mut h, "abcdefghij");
+        feed(&mut h, erase);
+        feed(&mut h, "K");
+        assert_eq!(text_at(&h, 0, 1), "K", "{erase:?}");
+    }
 }

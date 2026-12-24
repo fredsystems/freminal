@@ -1035,7 +1035,7 @@ marker `freminal=1;fid=<pid>-<counter>` and dropped everything else. It was
 replaced because it used two options no other tool knows and a per-command
 counter the shells had to maintain, while the proposal already provides an
 identifier. A counter is not needed: a `D` closes the innermost open block
-with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v6`; their marker
+with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v7`; their marker
 functions are `__freminal_mark_prompt_start` and the `__FREMINAL_MARK_A` /
 `__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
 left by the old form: the load guard returns early on a re-source, so this only
@@ -1221,7 +1221,7 @@ changes.
 ```text
 $FREMINAL_RESOURCES_DIR/shell-integration/    (or user fallback)
 ├── bash/
-│   └── freminal-init.bash       — sourced via $ENV in POSIX bash mode
+│   └── freminal-init.bash       — sourced via $ENV (login) or --rcfile (non-login)
 ├── zsh/
 │   ├── .zshenv                  — read by zsh when $ZDOTDIR points here
 │   └── freminal-integration     — sourced from .zshenv after user's rc
@@ -1234,10 +1234,47 @@ $FREMINAL_RESOURCES_DIR/shell-integration/    (or user fallback)
 The bash, zsh, and fish entries use the shell-specific subdirectory
 structures required by each shell's standard startup-file discovery:
 
-- **bash**'s `$ENV` env var (set when `--posix` is active) points to a
-  single file. Our `freminal-init.bash` first runs `set +o posix` to
-  return to bash mode, then sources `~/.bashrc` (or `~/.bash_profile`
-  for login shells), then installs our hooks.
+- **bash** has two launch kinds. The rule is that integration on starts the
+  same kind of shell, reading the same startup files, as integration off:
+  the Unix default program is started by `portable_pty` as a login shell,
+  an explicit shell as a non-login one.
+  - **Login** (Unix default program): `[shell, "--posix", "--login"]` with
+    `ENV` pointing at `freminal-init.bash`. An interactive bash in POSIX mode
+    reads only `$ENV` and none of its own startup files, so the script is the
+    only way in. It runs `set +o posix`, restores the user's `ENV`, then reads
+    the login files itself: `/etc/profile`, then the first of
+    `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists.
+  - **Known limitation.** The login launch needs POSIX mode to read `$ENV`, and
+    bash does not import exported functions whose names are not identifiers
+    (`my-func`) in POSIX mode, so they are missing from that bash; shells
+    started from it import them. The integration started bash with `--posix`
+    before the login launch existed, so this is not new.
+  - **Which program decides the kind.** The shell kind is decided from the
+    program `portable_pty` will run, not from freminal's own `SHELL`: an
+    explicit shell as given, otherwise `CommandBuilder::get_shell()` on a copy
+    of the builder with the pane's `env` applied, on every platform (Unix: the
+    `SHELL` if executable, else the password database; Windows: `ComSpec`,
+    which is `cmd.exe` and none of the recognised shells, so a Windows default
+    program is never injected and never replaced).
+  - **Non-login** (an explicit shell; on Windows a bash is always an explicit
+    one): the script is
+    passed as `--rcfile` and `ENV` is left alone. Bash reads its compiled-in
+    system bashrc itself before the rcfile; that path differs per distribution
+    and cannot be discovered from outside, which is why the script does not
+    try to read it. The script reads `~/.bashrc`.
+  - **`ENV` restore.** Left exported, `ENV` would make every interactive `sh`
+    or `bash --posix` in the session run the integration again and would lose
+    the user's own value. The user's value travels in `__FREMINAL_BASH_ENV`
+    (set, possibly empty, when the user had one) and
+    `__FREMINAL_BASH_RESTORE_ENV=1` asks the script to put it back; neither
+    sentinel is left in the environment. The spawn code re-asserts them after
+    the per-pane environment is applied, so a pane `env` naming `ENV` or
+    `TERM_PROGRAM` cannot stop the startup files from loading.
+  - **Order and errors.** The startup files are read before the `TERM_PROGRAM`
+    guard, because they are the shell's own startup rather than part of the
+    integration. Their errors and prompts are not silenced: after
+    `set +o posix` a failing `.` does not abort the script, so the hook
+    install is not at risk.
 - **zsh** treats `$ZDOTDIR` as a directory and looks for `.zshenv`,
   `.zshrc`, etc. inside it. Our `.zshenv` (written independently; the
   same restore-then-chain sequence Ghostty and kitty use) restores the
@@ -1473,7 +1510,8 @@ re-prompted. The dialog shows the pane title, because `CommandBlock` carries no 
   Exit. A failed sub-pane with other shells alive is only a toast plus a skipped pane.
 - **Bash injection must keep the shell as `args[0]`.** On a default-program builder the first pushed
   argument becomes the executable, so `cmd.arg("--posix")` made bash unspawnable. Use
-  `replace_default_prog([shell, "--posix"])`.
+  `replace_default_prog([shell, "--posix", "--login"])` (a non-login bash is `--rcfile <script>`
+  instead).
 - **Reader shutdown is classified, not silenced.** The PTY consumer thread exits first when the GUI
   drops the input channel, so the reader may legitimately fail one last send. A flag set by the consumer
   before it exits distinguishes expected teardown (`debug`) from a receiver that vanished early
@@ -2287,13 +2325,16 @@ version policy is in the `freminal-unicode-tables` skill.
 ### Long clusters: a per-pane cluster table, `TChar` stays `Copy`
 
 - `TChar` is 16 bytes: tag, 14 inline bytes, length. Cell text over 14 bytes is
-  `TChar::Cluster(ClusterId)`, an id into a per-pane, append-only, deduplicated table shared by both
+  `TChar::Cluster(ClusterId)`, an id into a per-pane, deduplicated table shared by both
   screens, read by a snapshot through a cheap view. The natural width is packed into the id's top
-  three bits, so code that writes cells without the tables (REP, DECALN) needs none. The table never
-  shrinks; RIS keeps it, because snapshot-side holders of ids outlive RIS.
+  three bits, so code that writes cells without the tables (REP, DECALN) needs none. The table was
+  built append-only and a reset keeps it, because snapshot-side holders of ids outlive RIS; entries
+  no row holds are now freed by a sweep ("Cluster Table Reclamation (Task 193)").
 - Caps: 256 bytes per cell, 1 MiB of cluster text per table, 65,536 entries (the entry cap binds for
   15- and 16-byte clusters). A full table costs 5–7 MiB per pane. Past a cap, new long clusters in
-  that pane are U+FFFD until it closes. Multicell text has its own budgets (Task 104).
+  that pane are drawn as U+FFFD, stored inline in the cell. A later sweep frees room for clusters
+  written afterwards; it cannot restore a cell already holding U+FFFD, which needs a redraw.
+  Multicell text has its own budgets (Task 104).
 - Copy-on-write copies the entry list once per snapshot cycle while the table grows: O(n) per cycle,
   bounded by the cap, accepted. Paged storage is `FUTURE_PLANS.md` B.17.
 - _Rejected: `TChar::Cluster(Arc<Box<str>>)`._ It removes `Copy`, and measured 2.5–5x on hot paths
@@ -3471,8 +3512,8 @@ the cursor into the visible window. Row identity rules are in the `freminal-row-
   drop limit (slightly conservative). Deletes keep the unextended window.
 - **A scrolled-back view keeps its place across a resize**, translated on the PTY side: the view's top
   row is noted by `RowNumber` and followed through the reflow log. Translating the GUI's offset was
-  rejected, because it is a mirror of the snapshot. Output still resets the view to the bottom, so a
-  shell's redraw after the resize undoes it at a prompt (Task 215).
+  rejected, because it is a mirror of the snapshot. Since Task 215 output keeps the view too, so a
+  shell's redraw after the resize no longer undoes it (see "A Scrolled-Back View Keeps Its Place").
 - **An autowrap at a region bottom marks the line wrapped** when the wrap scrolls whole rows, on both
   screens, so reverse wrap, reflow and URL grouping see one line, as in xterm. Column-confined scrolls
   and one-row regions keep a new logical line (deviations; full-width region scrolling under DECLRMM
@@ -4240,12 +4281,13 @@ a reproducer without its fix turns `main` red.
 Each is a `[security]` policy checked before any side effect, off or narrowest by default.
 
 - **Kitty graphics file and shared-memory transmission** (`t=f`, `t=t`, `t=s`;
-  `allow_kitty_file_transfer`, off). It reads, and for `t=t`/`t=s` deletes, a path the sender
-  chooses, and replies would let a remote party probe the disk. Off means nothing is opened,
-  read or deleted and the reply is the same failed-open `EBADF` as an unreadable file; when on,
-  every failure on a file-backed medium collapses to that one reply. A consent prompt instead
-  of the boolean is Task 202. A Windows UNC or device path is refused before any filesystem
-  call, because resolving it contacts the host and leaks an NTLMv2 challenge-response.
+  `allow_kitty_file_transfer`, `ask` by default; it was off before Task 202). It reads, and
+  for `t=t`/`t=s` deletes, a path the sender chooses, and replies would let a remote party probe
+  the disk. Refused means nothing is opened, read or deleted and the reply is the same
+  failed-open `EBADF` as an unreadable file; when allowed, every failure on a file-backed
+  medium collapses to that one reply. A Windows UNC or device path is refused before any
+  filesystem call, because resolving it contacts the host and leaks an NTLMv2
+  challenge-response.
 - **OSC 52 write** (`allow_clipboard_write`, `active_pane`). Only the active pane of the focused
   window may write; a write from a background tab, an unfocused split or an unfocused window is
   dropped with no toast, because a background program could otherwise replace what the user
@@ -4877,13 +4919,47 @@ time.
 - **Output types are separate from input types**, so a field added to an input schema is never
   published by accident; escape-sequence internal notes have no output field at all.
 - **The bundle is the contract between the repositories:** reproducible (sorted keys, fixed archive
-  order and times), with a `schema_version` bumped on breaking changes.
+  order and times), with a `schema_version` bumped on any change to a file's shape, because the
+  website validates the bundle strictly. The shape is derived from the output types, and a test
+  freezes each version's shape file by its digest.
 - **Published text carries no internal references**, checked by the same rule as the changelog; a
   violation fails the export.
 - **The configuration reference comes from the code:** a JSON schema derived on `Config` behind a
   feature only xtask enables, descriptions from doc comments, defaults from `Config::default()`. A
   test requires every option and enum value to carry a doc comment, because that comment is the
   published description. `config_example.toml` stays as the hand-written example.
+- **Each option also says where else it is set, and since when (Task 209).** For every option,
+  `config.json` carries three more fields:
+  - `settings`: the tab and heading of its control in the Settings window.
+  - `home_manager`: its Home Manager option path.
+  - `since`: the release that introduced it.
+
+  Where each comes from:
+  - The Settings location and the release are declared in one table,
+    `freminal-common/src/config_reference.rs`, next to the `SettingsTab` and `SettingsGroup`
+    enums the Settings window takes its labels from. So a tab or heading cannot be renamed in
+    the window without the reference following it.
+  - The Settings location cannot be derived from the imperative egui code.
+  - The release cannot be derived from git at export time: release jobs use shallow clones,
+    and a nightly's tag does not exist when the pull request adding the option is written. So
+    an option not yet released declares the upcoming release, and the site shows it as
+    unreleased.
+  - The Home Manager path is read from the hand-written module's `inherit` lists, and from
+    where each list is written into the generated file.
+    - The parser reads Nix strings and comments, and rejects three things: any use of the
+      settings attrset it does not recognise (including inside a string interpolation), a
+      block comment, and any section that never reaches the result.
+    - A test fails when a non-deprecated option is missing from the module.
+  - The Settings window's tab functions may not draw a heading from a string literal, so a new
+    heading has to become a `SettingsGroup`. Moving a control to another tab still needs its
+    reference row updated by hand.
+  - A test pins how many options each past release introduced, so a new option cannot be
+    copied with an old release number.
+  - There is no NixOS field: the NixOS module installs the terminfo entry and has no settings.
+
+  The website validates the bundle with strict schemas that reject unknown keys, so even these
+  added fields raised `schema_version` to 2. The order is fixed: the website accepts the new
+  version (and keeps accepting the old one for older bundles) before freminal produces it.
 - **Themes and keybindings** are exported from the code, and the site renders each theme as a
   terminal mock-up, so there are no screenshots to go stale.
 - **Escape-sequence data** is exported after the same validation as `cargo xtask vt check`; the
@@ -5423,7 +5499,8 @@ The decision is three-valued: allowed, allowed for the session, denied. Whether
 "allow for this session" is offered is the request's choice, so the button
 appears only when it can mean something. A request can be withdrawn by its
 `ConsentId`, which removes a queued or shown prompt with no answer and no toast.
-Only two protocols exist, file transfer and clipboard; adding another is a
+Three protocols exist, file transfer, clipboard and kitty graphics image files
+(whose session button reads "Allow for this pane"); adding another is a
 deliberate change to the type.
 
 ### The wire
@@ -5526,11 +5603,13 @@ ordinary path stayed within noise.
 Block text is interned under its own per-entry cap (`MAX_MULTICELL_TEXT_BYTES`, 4096) and
 its own table budget (`MAX_MULTICELL_TABLE_BYTES`, 256 KiB), counted apart from the
 ordinary cluster budget; without the split, 4096-byte entries would starve ordinary
-clusters after a few hundred distinct texts. A refused intern discards the whole sequence
-rather than drawing U+FFFD. The table never shrinks: a correct sweep would have to
-decompress all compressed scrollback and coordinate with snapshots the GUI still holds,
-which is an architectural change of its own (scheduled separately), not part of the
-protocol.
+clusters after a few hundred distinct texts. A text refused for want of room does not
+discard the sequence: the block is placed with its size and geometry and U+FFFD as its text,
+as a long cluster is (Task 193, "Exhausted block text"); only a text refused for itself, over
+the per-entry cap, is discarded. The table first shipped append-only, because a correct sweep
+had to see every holder (compressed scrollback, snapshots the GUI still holds) and was an
+architectural change of its own; it is now reclaimed under "Cluster Table Reclamation
+(Task 193)", and the budget is exhausted only by text still in use.
 
 ### Damage stays row-granular
 
@@ -5724,8 +5803,29 @@ digit-only payloads were once eaten by the numeric token parser.
 ### Program status (OSC 7501)
 
 The protocol rules are in `KITTY_PROTOCOL_REFERENCE.md`. OSC `9;4` progress is deliberately not
-mapped onto the root record, and a status change raises no notification, toast or sound, so
-there is nothing to rate-limit. Acknowledgement state lives on `ViewState`, because the
+mapped onto the root record. A status change can raise a notification and a window-attention
+hint, under these rules:
+
+- The user is "looking" only at the keyboard-focused pane of a focused, non-minimised window;
+  a visible split neighbour is not watched.
+- Only a transition into `blocked` (a kind change counts), `done` or `error` fires; a repeat of
+  the same state does not. A transition seen while looking is consumed and never fires later.
+- One pane fires at most once per 10 seconds, shared by the notification and the hint; a
+  transition dropped by the limit is not deferred. Several arriving in one look fire one
+  notice, chosen blocked over error over done. Only a transition that would be shown (routed
+  somewhere, or raising the hint) counts; any other is consumed without ranking or starting
+  the window, so a silent `done` under the defaults cannot swallow a later `blocked` hint.
+- Routing obeys `[notifications] enabled`; the attention hint does not, because it is the
+  cheap signal for a user who turned notifications off.
+- The check walks every pane of every tab in a pass that does not wait for a frame, because
+  Wayland withholds frames from a window on another workspace and that is exactly where the
+  user is not looking.
+- The tab badge is chosen across all panes of the tab, ties to the active pane, because a
+  blocked program in a split neighbour is the one that needs the user.
+- Clicking a notification and withdrawing one when its record clears are not done: plain
+  notifications are untracked, so there is no handle to act on.
+
+Acknowledgement state lives on `ViewState`, because the
 typing path has no `Pane`. Closing a dead background tab must not acknowledge or focus the
 tab it reveals, and a no-op tab switch acknowledges nothing. Focus stays per tab: the active
 pane of every tab is the one told it is focused.
@@ -5846,6 +5946,63 @@ covers the close, a child that exits under either exit policy, and a held pane (
 background job still writing after its child exits is discarded without an error log and does
 not block, until the pane closes and the line is hung up. The wait costs about 0.5 µs per read
 of up to 4 KiB (`pipe_io/poll_read_4x4k`).
+
+---
+
+## A Scrolled-Back View Keeps Its Place (Task 215)
+
+Output used to return a scrolled-back view to the bottom, so a shell's prompt redraw after a resize
+undid the resize's translation at once. The maintainer ruled (R215.1) that output, including that
+redraw, does not move a scrolled-back view. Row identity rules are in the `freminal-row-addressing`
+skill.
+
+- **The PTY thread keeps owning the offset.** The GUI's `ViewState::scroll_offset` still mirrors
+  the snapshot. Around each `handle_incoming_data` on a scrolled-back primary screen the row at the
+  top of the view is noted by `RowNumber` with the reflow generation, and the offset is recomputed
+  from it afterwards: the resize path's own machinery (`scrolled_view_top_row`,
+  `scroll_offset_for_top_row`), shared by both paths. A view at the bottom keeps following output at
+  the cost of one branch.
+- **Where the row cannot be kept.** An evicted top row leaves the view at the oldest row retained,
+  and the history moves under it (kitty caps its scroll position at the history size; xterm's
+  Scroll Lock stops holding past `saveLines`). Entering or leaving the alternate screen, ED 3, RIS
+  (and Reset Terminal) and Clear Scrollback return to the bottom, as in kitty, even when output
+  follows in the same read. Row numbers alone cannot tell that apart from eviction (the noted row
+  falls below `row_base` either way), so the buffer keeps a `HistoryEpoch` that advances when the
+  history is erased or swapped away (never on eviction, scrolling or reflow); a noted view or a
+  queued request from another epoch goes to the bottom. A fold extension of the flatten window is
+  kept while the view stays back and dropped with it.
+- **GUI requests name a row.** With output no longer resetting the view, a request sent as a
+  distance from the bottom landed rows away whenever output arrived before the PTY thread applied
+  it; during a flood the view could not be scrolled back at all. `InputEvent::ScrollView` carries
+  `ScrollTarget::LiveBottom` or `TopRow { row, numbered_in, history }`, built from the snapshot the
+  request was computed from and followed through the reflow log on arrival.
+- **Typing returns to the bottom (R215.9).** A `Key` (a press or repeat of a typing key, pastes,
+  dropped paths, history inserts, broadcast copies) returns the view before its bytes are written,
+  so the echo lands at the bottom; this keeps what the echo used to do, so there is no option. A
+  paste sent as a kitty paste event (`GuiReply::KittyPasteEvent`) returns it too. Key releases and
+  modifier or lock keys on their own, which the kitty keyboard protocol can report as bytes, travel
+  as `InputEvent::KeyReport` and keep the view, as kitty's press-only, non-modifier rule does
+  (kitty counts Caps Lock, Scroll Lock and Num Lock as modifiers); kitty does not return on a
+  paste. Mouse reports and the alternate screen's wheel-to-arrow bytes travel as
+  `InputEvent::PointerInput`; they, focus reports, the other GUI replies and consent answers keep
+  the view. The PTY thread classifies every `InputEvent` and every `GuiReply` kind without a
+  wildcard, and a typed key that moved the view republishes the snapshot (with the echo off nothing
+  else would).
+- **Nothing marks new output while scrolled back (R215.10).** The scrollbar is shown while scrolled
+  back, and its thumb moves as the history grows. A held view during output produces no pane
+  damage (the merge cache is keyed by the window's first `RowNumber` and row epochs carry over), so
+  the thumb, painted outside per-pane damage, adds its own damage when it moves: its old and new
+  rects, converted to framebuffer pixels as the gutter and progress-bar damage are, merged into the
+  pane's region (a full present only when a rect does not convert). The thumb appearing, vanishing
+  or changing hover alpha still presents everything (`FUTURE_PLANS.md` B.61).
+- **The emulator re-flattens a window that slid.** At capacity, a view held at the oldest row keeps
+  the same offset while eviction moves its rows; the snapshot cache, keyed on the offset, would
+  have reused the old text. `build_snapshot` also compares the window's first `RowNumber` with the
+  previous snapshot's and drops the cache when it moved (one compare at the live bottom).
+- **Held output keeps the view too.** Output held behind a consent prompt or a partly applied
+  file-transfer packet is applied later by the pump, a consent's expiry or the program's end; each
+  of those paths notes and restores the view exactly as `handle_incoming_data` does, through one
+  shared pair of helpers.
 
 ---
 
@@ -6053,6 +6210,158 @@ cells must survive eviction, idle compaction and compression, and the compact-ro
 every eighth step a DECRQSS report is replayed into a fresh handler and must reproduce the
 attributes and colours. Neither byte-stream target could assert per-field state, which is why
 this one is direct. The same model drives `tests/sgr_packed_word.rs` in the normal test run.
+
+---
+
+## Cluster Table Reclamation (Task 193)
+
+The per-pane cluster table holds the text of grapheme clusters longer than a cell stores inline,
+and of text sizing (OSC 66) block text. It first shipped append-only, so a long session (a clock
+redrawn with OSC 66, many distinct long clusters) ran out of room: new clusters became U+FFFD and
+new blocks were dropped. Entries no row holds are now freed. What the budgets mean when they are
+genuinely full of live text changed for blocks only: see "Exhausted block text" below.
+
+### Exhausted block text keeps the block and draws U+FFFD
+
+When live content holds the whole block-text budget, a new text-sizing block with an explicit
+width keeps its size and geometry (scale, width, rows and columns, alignment) and draws U+FFFD as
+its text, the fallback a long grapheme cluster already got. The maintainer chose this over
+discarding the block because the layout a program asked for survives, the cursor moves as it
+would for a stored block, and clusters and blocks stop failing differently.
+
+- The table says why it refused (`MulticellRefusal`): `Room` (the budget or entry cap has no room;
+  the pressure counters already record exactly these) or `Text` (empty, or over the 4096-byte
+  per-entry cap). Only `Room` falls back; `Text` still discards, as do C1 controls and invalid
+  UTF-8 (refused before the table) and geometric refusals (a block taller than its region, a
+  scaled block on a DECDWL/DECDHL row).
+- The substitute is an inline `Utf8` U+FFFD, so it needs no table room and goes through the same
+  shaping path as any block text. Because it is stored in the cell, it is permanent: freeing room
+  later does not bring the original text back, and only blocks drawn after room is free keep
+  their text. `TChar::from_block_text` is the placement path's entry point;
+  `from_multicell_text` keeps returning `None` for any refusal, which the code that drops
+  characters joined onto an existing block relies on (it keeps the block's old text).
+- `multicell_ops` cannot hold 256 KiB of live block text on its small screen, so the room
+  fallback is covered by a unit test in the target's refused-block module and the oracle's
+  "nothing drawn" premise simply sees a drawn block.
+
+### Raw ids are never reissued; slots are
+
+- `ClusterId` is 3 width bits, 13 generation bits and 16 index bits. The entry cap is 65,536, so
+  every index fits. Freeing a slot bumps its generation, so a reused slot issues an id no holder
+  has seen. A slot whose generation is used up is retired and never reused (after 8,191 reuses; a
+  table needs about 5 × 10⁸ reuses before the entry cap could bind again). A stale id resolves to
+  nothing (U+FFFD in a cell), never to another entry's text.
+- The danger is not a view reading a freed entry: views are copy-on-write, so a published
+  snapshot keeps resolving its own cells whatever the table does later. The danger is **raw-id
+  equality across time**. Row epochs compare `TChar` by raw id, the snapshot flatten caches
+  (`previous_visible_snap`, `merge_cache`, the per-row cache entries) keep ids across snapshots,
+  and the GUI's `last_rendered_visible` is compared with each new snapshot, a hidden pane
+  keeping it for hours. A reused raw id would compare equal to an older holder's and hide a
+  change. With ids never reissued, every one of those comparisons stays exact, so none of those
+  caches is a root and none needs invalidating.
+- _Rejected: a snapshot epoch_, with a GUI acknowledgement like the reflow one, holding freed
+  slots in quarantine until every pane acknowledged. A hidden pane or a withheld frame stalls
+  it, and it adds an input event and GUI state. _Also rejected: quarantine on view liveness_
+  (a `Weak` of the slots), because `last_rendered_visible` carries no view. The GUI needed no
+  change.
+- No index is lost to the layout: both intern paths refuse once the slot count reaches 65,536,
+  so the largest index ever issued is 65,535. Raw ids never leave the process: the only
+  serialisation is a compact row's byte form, held in memory in compressed scrollback blocks
+  and read by fuzz targets, never in a recording, a layout or the site-data bundle.
+
+### The sweep and its triggers
+
+- A sweep runs on the PTY thread in one call, so no cell copy can move an id out of the scanned
+  region. It marks every id its roots hold in a 65,536-bit set, then frees each occupied slot
+  whose slot index is unmarked: the dedup entry goes, the bytes return to the budget they were
+  counted against (cluster or block text), the generation is bumped and the slot joins a FIFO
+  free list. Interning takes a free slot before it appends one, so the cost is on the intern
+  path only, never per cell. Marking is by slot, so a holder of an older generation keeps the
+  slot until the next sweep: conservative and harmless.
+- **Roots:** rows at every storage tier (live cells and compact rows' stored characters);
+  compressed scrollback blocks, which record the sorted ids they hold when they are made, so a
+  sweep never decompresses (a block's rows cannot change while it is compressed, because
+  touching one decompresses and removes it); both parked screens (the primary while the
+  alternate is up and the alternate while the primary is up); and REP's last character, which
+  survives every cell and lives in the emulator, passed as an extra root. Saved cursors, marks,
+  command blocks, placements, the image store and the reflow log hold no `TChar`.
+- **Triggers (pressure, with a backstop).** The idle tick, after compaction and compression,
+  sweeps when one budget (entries, cluster bytes, block-text bytes) is at least half used and
+  that same budget has grown by a sixteenth of its cap since the last sweep, or when anything
+  was refused since the last sweep, whatever the backoff says. The PTY thread arms the idle tick
+  while a sweep is due, not only when the scrollback moved: a program that redraws in place (a
+  clock, a status line) never changes the scrollback extent, so without this its pane would never
+  tick and the pressure and recovery triggers would be unreachable. A sweep resets every counter
+  the due state is read from, and a table with no live entry is never due, so the tick disarms
+  again after the sweep rather than spinning. A constant-time check after each batch of output
+  (and after resumed deferred output) sweeps only when the refusals since the last sweep reach a
+  backoff threshold _and_ the work bound below is met, for a flood that never lets the idle tick
+  fire. Neither trigger posts a snapshot: no cell's content changed. Eager sweeping on every
+  idle tick was rejected: it scans about 1.2 million cells at the default scrollback every
+  100 ms of idleness for no gain.
+- **The backoff recovers; the work bound limits the cost.** A sweep that followed refusals is
+  _fruitful_ only if it freed at least a sixteenth of the capacity of a budget that was refusing
+  (entries for the entry cap, bytes for a byte budget). A fruitful sweep returns the threshold
+  to 1; any other doubles it, up to the entry cap. Two failures shaped this. With a doubling-only
+  rule, a table that had been full of live text carried a large threshold into a clear, ED 3 or
+  RIS, and new long clusters stayed U+FFFD until that many refusals had piled up: the idle tick
+  now sweeps on any refusal. The idle tick can do that because it runs only at the idle cadence
+  (the PTY thread's 100 ms idle arm): a stream pausing just over that between bursts gets one
+  sweep per pause, never one per call. And with "anything freed" as the reset rule, a 32-byte
+  call that interned one entry, killed it and was refused made every end-of-output sweep free
+  exactly that entry and reset the threshold: a full sweep per call. A sweep with no refusal
+  behind it (due by pressure) keeps the older rule: it returns the threshold to 1 if it freed
+  anything and doubles it if it freed nothing. A table with no live entry is never due, since a
+  sweep frees only live entries.
+- **The end-of-output sweep is bounded by work, not by the backoff.** The backoff does not bound
+  the work a stream can make sweeps cost: a stream that keeps the block-text budget full of live
+  text and, on every call, erases a row of four 4 KiB texts, writes four new ones and is refused a
+  fifth made every call sweep (500 sweeps in 500 calls of about 20.5 KB), each scanning every
+  stored cell. The end-of-output check therefore sweeps only when the input processed since the
+  last sweep is at least a sixteenth (`RECLAIM_WORK_DIVISOR`) of the work that sweep did
+  (the first sweep has no previous sweep and is allowed). Work is everything a sweep walks: the
+  stored cells of every row of the active and both parked screens (a compact row counts its
+  stored characters, and a row with none counts 1), the ids recorded by every compressed block
+  (a block with none counts 1), the table's slots for each pass it makes over them, and the
+  words of the marks set it clears. The emulator adds the length of each read to a saturating
+  counter once per call, before any deferral, and a sweep restarts it. The backstop's sweep work
+  is therefore amortised O(1) per input byte (at most 16 units of work per byte, plus one
+  sweep), whatever the stream does; the sixteenth rule governs the backoff only. The bound uses
+  the previous sweep's cost, so after ED 3 or RIS shrinks the buffer the backstop can wait for up
+  to a sixteenth of that old sweep's work in bytes. The idle tick is not held to the bound, and
+  it stays armed while a sweep is due, so what the bound holds back at the end of a flood is
+  swept when the stream pauses.
+- **The idle tick's cost is accepted.** Sweeping on any refusal at the idle cadence costs one full
+  sweep per idle pause. The worst case is a stream that has the table refuse one entry and then
+  pauses for about 100 ms: a sweep each time, about ten a second in one pane. A program that is
+  not hostile can do the same by accident: with a table full of live text, one that redraws a new
+  long cluster in place every 200 ms or more gets a fruitless sweep per redraw. Both are accepted
+  as the idle cadence.
+- The 8 KiB mark set is a field of the buffer, allocated at the first sweep and cleared per sweep,
+  so a sweep allocates nothing after that. The buffer owns it because the buffer fills it from
+  its rows and blocks; the table only reads it. A buffer that never sweeps holds none.
+- **Generation exhaustion is an accepted limit.** A slot can be reused 8,191 times before it is
+  retired; a hostile stream that interns and frees every slot repeatedly retires them all after
+  about 8.6 GB of output. From then on long clusters in that pane show as U+FFFD and long
+  text-sizing block text is refused, through the same constant-time refusal path a full table
+  uses, with no sweep storm (a table with nothing live is never due, and with a live remnant the
+  backoff bounds end-of-output sweeps). Nothing crashes or leaks, other panes are unaffected, and
+  RIS does not recover it; a new pane does. A legitimate workload does not come near it (a clock
+  redrawn once a second would need centuries). Reusing a retired slot would break raw-id
+  uniqueness while a published snapshot can still name the id, so the fix is deferred.
+- RIS keeps the table, as before, for the same reason ids are never reissued; the sweep after it
+  frees what the discarded rows held.
+
+### How it is fuzzed
+
+The `multicell_ops` target gained operations for compressing scrollback, a forced sweep that
+ignores pressure, and long distinct cluster texts. Three oracles guard the design: **identity
+over time** (every raw id the run has ever seen resolves to the same text or to nothing,
+forever); **a sweep changes no text** (replay twins, because `Buffer` is not `Clone`: the run
+up to a sweep and through it are replayed and both screens are read in full, decompressed, so
+compressed rows and the parked screen are covered); and the **accounting self-check**, a debug
+assertion at the end of every sweep that the counters, lookup map and free list agree with the
+slots. Removing the compressed-block marking makes a seed fail.
 
 ---
 

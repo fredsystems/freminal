@@ -32,11 +32,20 @@ use freminal_common::{
 
 use crate::buffer::images::native_size;
 use crate::{
-    buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult},
+    buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult, WrapState},
     image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
     row::Row,
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+
+/// The cursor holds a pending wrap on column `column`.
+fn assert_pending_at(buf: &Buffer, column: usize, message: &str) {
+    assert_eq!(
+        (buf.cursor.pos.x, buf.wrap_state()),
+        (column, WrapState::Pending),
+        "{message}"
+    );
+}
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -715,7 +724,7 @@ fn pending_wrap_at_the_screen_edge_right_of_the_margins(origin: Decom) -> Buffer
     buf.set_declrmm(Declrmm::Disabled);
     buf.set_decom(origin);
     buf.insert_text(&text("abcdefghij"));
-    assert_eq!(buf.cursor.pos.x, 10, "precondition: pending wrap");
+    assert_pending_at(&buf, 9, "precondition: pending wrap");
     buf.set_declrmm(Declrmm::Enabled);
     buf.restore_left_right_margins(2, 5);
     buf
@@ -729,7 +738,7 @@ fn decrc_restores_a_pending_wrap_saved_at_the_screen_edge_right_of_the_margins()
     buf.set_cursor_pos(Some(0), Some(3));
     buf.restore_cursor();
 
-    assert_eq!(buf.cursor.pos.x, 10, "still a pending wrap");
+    assert_pending_at(&buf, 9, "still a pending wrap");
 }
 
 #[test]
@@ -742,9 +751,10 @@ fn decrc_clamping_a_pending_wrap_to_the_right_margin_keeps_it_pending() {
     buf.restore_cursor();
 
     assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
-    assert_eq!(
-        buf.cursor.pos.x, 6,
-        "pending past the right margin (column 5)"
+    assert_pending_at(
+        &buf,
+        5,
+        "pending on the right margin, the column clamped to",
     );
 }
 
@@ -1129,15 +1139,12 @@ fn parking_the_primary_moves_its_image_store() {
 fn decrc_restores_pending_wrap_so_the_next_print_wraps() {
     let mut buf = Buffer::new(10, 5);
     buf.insert_text(&text("abcdefghij"));
-    assert_eq!(buf.cursor.pos.x, 10, "precondition: pending wrap");
+    assert_pending_at(&buf, 9, "precondition: pending wrap");
     buf.save_cursor();
 
     buf.set_cursor_pos(Some(0), Some(3));
     buf.restore_cursor();
-    assert_eq!(
-        buf.cursor.pos.x, 10,
-        "pending wrap is restored, not clamped"
-    );
+    assert_pending_at(&buf, 9, "pending wrap is restored, not clamped");
     assert_eq!(buf.cursor_screen_pos().y, 0);
 
     buf.insert_text(&text("K"));
@@ -1159,7 +1166,7 @@ fn decrc_without_pending_wrap_restores_the_column_as_before() {
 
     buf.insert_text(&text("K"));
     assert_eq!(buf.cursor_screen_pos().y, 0, "K stayed on the row");
-    assert_eq!(buf.cursor.pos.x, 10, "and it entered pending wrap itself");
+    assert_pending_at(&buf, 9, "and it entered pending wrap itself");
 }
 
 #[test]
@@ -1169,13 +1176,13 @@ fn decrc_after_a_narrowing_resize_keeps_pending_wrap_on_the_reflowed_cell() {
     let mut buf = Buffer::new(10, 5);
     buf.set_cursor_pos(Some(0), Some(2));
     buf.insert_text(&text("abcdefghij"));
-    assert_eq!(buf.cursor.pos.x, 10, "precondition: pending wrap");
+    assert_pending_at(&buf, 9, "precondition: pending wrap");
     buf.save_cursor();
 
     buf.set_size(5, 5, 0);
     buf.set_cursor_pos(Some(0), Some(0));
     buf.restore_cursor();
-    assert_eq!(buf.cursor.pos.x, 5, "pending wrap at the new right edge");
+    assert_pending_at(&buf, 4, "pending wrap at the new right edge");
 
     let row = buf.cursor_screen_pos().y;
     buf.insert_text(&text("K"));
@@ -1210,7 +1217,7 @@ fn decrc_pending_wrap_survives_an_alternate_screen_round_trip() {
     buf.switch_to_primary();
     buf.restore_cursor();
 
-    assert_eq!(buf.cursor.pos.x, 10, "pending wrap still restored");
+    assert_pending_at(&buf, 9, "pending wrap still restored");
     buf.insert_text(&text("K"));
     assert_eq!(buf.cursor_screen_pos().y, 1);
 }

@@ -37,8 +37,9 @@ pub const MAX_XTGETTCAP_NAMES: usize = 64;
 pub const MAX_XTGETTCAP_NAME_HEX_LEN: usize = 128;
 
 /// The non-alphanumeric bytes of the DECRQSS selectors freminal answers
-/// (`m`, `r`, `SP q` and `" p`): the space and the double quote.
-const DECRQSS_SELECTOR_BYTES: &[u8] = b" \"";
+/// (`m`, `r`, `SP q`, `" p` and `* x`): the space, the double quote and the
+/// asterisk.
+const DECRQSS_SELECTOR_BYTES: &[u8] = b" \"*";
 
 impl TerminalHandler {
     /// Handle a DCS (Device Control String) sequence.
@@ -139,6 +140,7 @@ impl TerminalHandler {
     /// - `m`     → current SGR attributes
     /// - `r`     → current scroll region (DECSTBM)
     /// - `SP q`  → current cursor style (DECSCUSR)  (note: space + q)
+    /// - `* x`   → attribute change extent (DECSACE): `0` stream, `2` rectangle
     ///
     /// Response format: `DCS Ps $ r Pt ST`
     /// - `Ps = 1` for valid request, `Ps = 0` for invalid.
@@ -166,6 +168,12 @@ impl TerminalHandler {
                     CursorVisualStyle::VerticalLineCursorSteady => 6,
                 };
                 self.write_dcs_response(&format!("1$r{style_num} q"));
+            }
+            // * x = DECSACE: the stored selection, `0` for the stream and `2`
+            // for the rectangle (xterm replies with the stored value).
+            b"*x" => {
+                let extent = self.attribute_change_extent.report_param();
+                self.write_dcs_response(&format!("1$r{extent}*x"));
             }
             // "p = DECSCL (Set Conformance Level) query.
             //
@@ -613,6 +621,38 @@ mod tests {
         // Freminal claims VT525 (level 5) with 7-bit C1 controls (Ps2=1)
         // Response format: DCS 1 $ r 65 ; 1 " p ST
         assert_eq!(response, "\x1bP1$r65;1\"p\x1b\\");
+    }
+
+    #[test]
+    fn decrqss_decsace_reports_the_stream_by_default() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        handler.handle_device_control_string(&build_dcs_payload(b"$q*x"));
+
+        assert_eq!(recv_pty_response(&rx), "\x1bP1$r0*x\x1b\\");
+    }
+
+    #[test]
+    fn decrqss_decsace_reports_the_rectangle_after_it_is_selected() {
+        use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        handler.process_outputs(&[TerminalOutput::SelectAttributeChangeExtent(
+            AttributeChangeExtent::Rectangle,
+        )]);
+        handler.handle_device_control_string(&build_dcs_payload(b"$q*x"));
+        assert_eq!(recv_pty_response(&rx), "\x1bP1$r2*x\x1b\\");
+
+        handler.process_outputs(&[TerminalOutput::SelectAttributeChangeExtent(
+            AttributeChangeExtent::Stream,
+        )]);
+        handler.handle_device_control_string(&build_dcs_payload(b"$q*x"));
+        assert_eq!(recv_pty_response(&rx), "\x1bP1$r0*x\x1b\\");
     }
 
     #[test]

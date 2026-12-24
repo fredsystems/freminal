@@ -17,10 +17,13 @@ reflow; only `ED 2`, `ED 3`, `RIS` and the alternate-screen `?1049` entry remove
 `f=32` and `f=100` (PNG) are supported, each within its own size limit (10000 px per side, 400 MiB
 per transfer, 1 MiB per APC command).
 
-Reading a file or shared-memory segment from the host disk (`t=f`, `t=t`, `t=s`) is off by
-default and gated by `[security] allow_kitty_file_transfer`; while off, nothing is read, unlinked
-or deleted, and a denied or failed read always answers the same `EBADF` code so a script cannot
-distinguish why it failed.
+Reading a file or shared-memory segment from the host disk (`t=f`, `t=t`, `t=s`) follows
+`[security] allow_kitty_file_transfer`: `"ask"` (the default) asks the user first, `"allow"`
+reads without asking and `"deny"` refuses. While the user is asked, the pane's later output waits,
+so the image is placed where it arrived; an unanswered request is refused after 30 seconds. A
+query (`a=q`) of a host medium is refused without asking until the pane is allowed. Until a read
+is allowed nothing is read, unlinked or deleted, and a refused or failed read always answers the
+same `EBADF` code, so a program cannot tell why it failed.
 """
 internal_notes = '''
 COVERAGE: "Transmit, put, delete, query (`a=q`), feature queries (`a=q,e=`), animation
@@ -40,9 +43,17 @@ the size the pixel data implies (`S` for PNG); at most 10000 px per side (`EINVA
 `ENOMEM`), 400 MiB per transfer, 1 MiB per APC; a chunked transfer never allocates from `S=`; an
 oversize or dropped chunk (also inside `DCS tmux`) abandons the transfer with one `EFBIG`; `a=q`
 runs the full load and stores nothing; `N=1` marks data transient (evicted first). **Host media**
-(`t=f`, `t=t`, `t=s`) are off by default and enabled by `[security] allow_kitty_file_transfer`;
-while off nothing is read, unlinked or deleted; every failure (disabled, open, path refusal,
-window, size, truncation, decode) gets the uniform `EBADF:Failed to read image file`. `S=`/`O=`
+(`t=f`, `t=t`, `t=s`) follow `[security] allow_kitty_file_transfer` (`ask` default, `allow`,
+`deny`; a legacy bool maps true to allow, false to deny). Under `ask` the command is kept and a
+consent request (`ConsentProtocol::ImageFile`) goes to the GUI; the pane's output is held
+(`input_hold`) until the answer, a 30 s timeout, a policy change or pane exit settles it, then
+the command runs at its stream position. Allow is one command, "Allow for this pane" a pane
+grant, Deny a sticky pane refusal; both survive RIS/DECSTR and a policy change clears them. `a=q`
+of a host medium without a grant is refused at once; the feature query lists host media only
+under `allow` or a grant. Until a read is allowed nothing is read, unlinked or deleted; every
+failure or refusal (policy, deny, timeout, not asked, open, path refusal, window, size,
+truncation, decode) gets the uniform `EBADF:Failed to read image file`. The first refusal in a
+pane (not a query) raises one toast (`routing_kitty_file_images`). `S=`/`O=`
 select the range; shared-memory names are accepted with or without a leading `/` and passed
 unmodified to `shm_open`/`shm_unlink` (a `..` component and an over-long name are refused), read
 with `pread` (never `mmap`) and unlinked only when owned by the effective uid; on Windows `t=f` /

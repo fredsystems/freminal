@@ -87,6 +87,8 @@ pub enum ChromeIcon {
     Hand,
     /// Check mark — a program reports it is done.
     Check,
+    /// Shield — a program is blocked waiting for a permission.
+    Shield,
 }
 
 impl ChromeIcon {
@@ -115,6 +117,7 @@ impl ChromeIcon {
         Self::Hourglass,
         Self::Hand,
         Self::Check,
+        Self::Shield,
     ];
 
     /// The Nerd Font codepoint for this icon.
@@ -168,6 +171,8 @@ impl ChromeIcon {
             Self::Hand => '\u{f256}',
             // nf-fa-check
             Self::Check => '\u{f00c}',
+            // nf-fa-shield
+            Self::Shield => '\u{f132}',
         }
     }
 
@@ -266,7 +271,7 @@ mod tests {
             codepoints.len(),
             "duplicate codepoints in ChromeIcon::ALL"
         );
-        assert_eq!(before, 21, "ChromeIcon::ALL must list every variant");
+        assert_eq!(before, 22, "ChromeIcon::ALL must list every variant");
     }
 
     #[test]

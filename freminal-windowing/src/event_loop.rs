@@ -2004,26 +2004,37 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        // First, before any window and before winit drops the event loop:
-        // `run_app` disconnects the Wayland display when the loop is dropped,
-        // which happens before the handler is, and the guest clipboard must be
-        // gone by then.
-        self.clipboard.release();
-        // The event loop is shutting down irreversibly. Any windows still in
-        // the map (e.g. when `exit()` was called without routing every window
-        // through `close_window`) must have their egui-glow painters torn down
-        // so they don't leak / warn on drop.
-        let ids: Vec<winit::window::WindowId> = self.windows.keys().copied().collect();
-        for winit_id in ids {
-            if let Some(state) = self.windows.get_mut(&winit_id) {
-                state.destroy_egui(|gl, ctx| {
-                    self.app.on_window_destroying(WindowId(winit_id), gl, ctx);
-                });
-            }
-        }
-        self.windows.clear();
-        debug!("Event loop exiting; all painters destroyed");
+        shut_down(&mut self.app, &mut self.clipboard, &mut self.windows);
     }
+}
+
+/// What `exiting` does, apart from the event loop it is called with.
+///
+/// The clipboard goes first, before any window and before winit drops the event
+/// loop: `run_app` disconnects the Wayland display when the loop is dropped, which
+/// happens before the handler is, and the guest clipboard must be gone by then.
+/// The event loop is shutting down irreversibly, so any window still in the map
+/// (e.g. when `exit()` was called without routing every window through
+/// `close_window`) has its egui-glow painter torn down so it does not leak or warn
+/// on drop. The app is told last ([`App::on_exiting`]), once its per-window state
+/// is gone.
+fn shut_down<A: App>(
+    app: &mut A,
+    clipboard: &mut ClipboardHost,
+    windows: &mut HashMap<winit::window::WindowId, WindowState>,
+) {
+    clipboard.release();
+    let ids: Vec<winit::window::WindowId> = windows.keys().copied().collect();
+    for winit_id in ids {
+        if let Some(state) = windows.get_mut(&winit_id) {
+            state.destroy_egui(|gl, ctx| {
+                app.on_window_destroying(WindowId(winit_id), gl, ctx);
+            });
+        }
+    }
+    windows.clear();
+    debug!("Event loop exiting; all painters destroyed");
+    app.on_exiting();
 }
 
 /// Side-effect flags a viewport command raises that the caller must action
@@ -3217,5 +3228,16 @@ mod tests {
     fn a_position_relative_to_a_monitor_is_not_set_at_creation() {
         let attrs = super::window_attributes(&config_at(Some((10, 20)), Some(1)));
         assert_eq!(attrs.position, None);
+    }
+
+    #[test]
+    fn shutting_down_tells_the_app_exactly_once() {
+        let mut app = DummyApp::default();
+        let mut clipboard = crate::clipboard::ClipboardHost::new();
+        let mut windows = HashMap::new();
+
+        super::shut_down(&mut app, &mut clipboard, &mut windows);
+        assert_eq!(app.exiting_calls, 1);
+        assert!(windows.is_empty());
     }
 }

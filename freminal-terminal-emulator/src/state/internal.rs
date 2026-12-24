@@ -55,7 +55,7 @@ use conv2::ValueFrom;
 use super::deferred_outputs::{DeferredOutputs, Pending, ResumedOutput};
 use crate::terminal_handler::{
     BatchAttention, CommandBlockClosure, InputHold, InputReportingReset, PacedProgress,
-    PumpTrigger, TerminalHandler as NewHandler,
+    PumpTrigger, ReclaimTrigger, TerminalHandler as NewHandler,
 };
 
 /// Deepest tmux DCS passthrough nesting `TerminalState` will process.
@@ -483,11 +483,19 @@ impl TerminalState {
     /// Each value is applied as if the application had sent it, side effects
     /// included: xterm's `restoremodes()` runs each mode's update hook, so
     /// restoring origin mode homes the cursor and restoring `?2048` sends a
-    /// size report.
+    /// size report. `?3` is the exception: `restoremodes()` does not run a
+    /// DECCOLM for it but clears the screen, homes the cursor and resizes only
+    /// when the width differs, so it goes to
+    /// `TerminalHandler::restore_column_mode`.
     fn restore_modes(&mut self, selection: &XtModeSelection) {
         for &key in selection.keys() {
             let mode = self.handler.mode_to_restore(key, selection);
-            self.replay_mode(mode);
+            match mode {
+                Mode::Deccolm(deccolm) if key == SavedModeKey::ColumnMode => {
+                    self.handler.restore_column_mode(&deccolm);
+                }
+                mode => self.replay_mode(mode),
+            }
         }
     }
 
@@ -701,7 +709,7 @@ impl TerminalState {
     fn parse_and_process(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         loop {
-            if !self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held {
+            if self.defers_new_input() {
                 self.deferred.push_raw(rest);
                 return;
             }
@@ -773,6 +781,18 @@ impl TerminalState {
         progress
     }
 
+    /// Whether bytes fed now are kept unparsed instead of acted on: output is
+    /// already waiting behind a partly applied file-transfer packet, or the
+    /// packet is still held.
+    ///
+    /// The one answer both [`Self::parse_and_process`] and callers that must
+    /// know whether a byte sequence takes effect at once (a reset that is
+    /// bracketed by a capture and a restore) read.
+    #[must_use]
+    pub(crate) fn defers_new_input(&self) -> bool {
+        !self.deferred.is_empty() || self.handler.input_hold() == InputHold::Held
+    }
+
     /// Whether output is waiting for a file-transfer packet to be applied.
     #[must_use]
     pub(crate) const fn has_deferred_outputs(&self) -> bool {
@@ -788,7 +808,7 @@ impl TerminalState {
     /// outputs before them are applied, so they are read under the modes those
     /// outputs left the parser in.
     pub(crate) fn resume_deferred_outputs(&mut self) {
-        if self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held {
+        if self.deferred.is_empty() || self.handler.input_hold() == InputHold::Held {
             return;
         }
         let (items, mut wire_modes) = self.deferred.take();
@@ -823,8 +843,18 @@ impl TerminalState {
             let raw = self.deferred.take_raw();
             self.parse_and_process(&raw);
         }
+        // The resumed output is a batch of its own: rows it renumbered must
+        // reach the reflow log before the consumer builds a snapshot.
+        self.handler.record_scroll_reflow_remap();
         self.window_commands
             .extend(self.handler.take_window_commands());
+        // Held output can turn entries away like a fresh read can, and the
+        // pump that resumes it is not a read, so it needs the same
+        // constant-time backstop `handle_incoming_data` ends with. Its bytes
+        // were counted toward the work bound when they were read, so none are
+        // added here.
+        self.handler
+            .reclaim_clusters_if_due(ReclaimTrigger::AfterOutput);
         self.deferred.note_resumed();
     }
 
@@ -833,13 +863,16 @@ impl TerminalState {
     ///
     /// The held file fails and every session ends (staged files are deleted,
     /// prompts withdrawn; no new replies are sent, and replies already queued
-    /// drain to the closed PTY), and OSC 5113 is ignored from here on. With
+    /// drain to the closed PTY), and OSC 5113 is ignored from here on. An image
+    /// request waiting for the user has its prompt withdrawn and is dropped
+    /// unanswered, and later ones are refused without a prompt. With
     /// nothing able to hold, one pass acts on the waiting outputs in order and
     /// then parses the bytes that waited, so what the program printed last
     /// reaches the screen and the waiting work is emptied. Safe to call again:
     /// later calls find nothing to do.
     pub(crate) fn finish_deferred_work(&mut self) {
         self.handler.end_file_transfers_exited();
+        self.handler.end_image_consent_exited();
         self.resume_deferred_outputs();
         self.window_commands
             .extend(self.handler.take_window_commands());
@@ -934,7 +967,7 @@ impl TerminalState {
         {
             InputHold::Held
         } else {
-            self.handler.file_transfer_hold()
+            self.handler.input_hold()
         };
         if hold == InputHold::Held {
             self.handler.require_batch_attention();
@@ -1106,6 +1139,9 @@ impl TerminalState {
         // Only the length is logged: the bytes are program output and can
         // carry clipboard, title, notification or file content.
         trace!(bytes = incoming.len(), "PTY data received");
+        // Once per call: the end-of-output cluster sweep is held back until
+        // enough input has gone by since the last one.
+        self.handler.note_output_bytes(incoming.len());
         let now = Instant::now();
 
         // Reassemble with any leftover bytes from a split UTF-8 sequence.
@@ -1188,11 +1224,23 @@ impl TerminalState {
         // it, as it does when the read ends at the wrapper.
         self.parse_and_process(&incoming);
 
+        // Rows renumbered by scrolling during the batch leave one pending
+        // translation in the buffer; move it into the reflow log once, so the
+        // batch is one entry however many lines it scrolled.
+        self.handler.record_scroll_reflow_remap();
+
         // Drain window commands queued by the new handler into the shared vec
         // so that the GUI's existing drain loop in handle_window_manipulation
         // can consume them.
         self.window_commands
             .extend(self.handler.take_window_commands());
+
+        // Once per call, never per cell: a flood that never lets the idle
+        // tick fire must still recover table room once the table has turned
+        // an entry away. A sweep changes no cell's text, so no snapshot or
+        // dirty state follows from it.
+        self.handler
+            .reclaim_clusters_if_due(ReclaimTrigger::AfterOutput);
 
         let elapsed = now.elapsed();
         if elapsed.as_millis() > 0 {
@@ -2233,6 +2281,8 @@ mod payload_free_logs {
         Default,
         /// File transmission allowed.
         FilesAllowed,
+        /// File transmission waits for the user.
+        FilesAsking,
         /// OSC 99 honoured.
         Osc99Supported,
     }
@@ -2258,6 +2308,10 @@ mod payload_free_logs {
             Host::Default => HostCapabilities::default(),
             Host::FilesAllowed => HostCapabilities {
                 kitty_file_transmission: KittyFileTransmission::Allowed,
+                ..HostCapabilities::default()
+            },
+            Host::FilesAsking => HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
                 ..HostCapabilities::default()
             },
             Host::Osc99Supported => HostCapabilities {
@@ -2539,7 +2593,7 @@ mod payload_free_logs {
     fn a_kitty_file_transmission_logs_none_of_its_path() {
         let path = format!("/tmp/{MARKER}/image.png");
         let encoded = base64::encode(path.as_bytes());
-        for host in [Host::Default, Host::FilesAllowed] {
+        for host in [Host::Default, Host::FilesAllowed, Host::FilesAsking] {
             for medium in ["f", "t", "s"] {
                 let body = format!("Ga=t,t={medium},f=100,i=1;{encoded}");
                 assert_payload_free(
@@ -2548,6 +2602,76 @@ mod payload_free_logs {
                     &string_sequence(b'_', body.as_bytes()),
                     std::slice::from_ref(&encoded),
                 );
+            }
+        }
+    }
+
+    /// The consent requests the state queued for the GUI, which hold the
+    /// path as the user is to see it, taken out of the shared queue.
+    fn take_consent_ids(
+        state: &mut TerminalState,
+    ) -> Vec<freminal_common::buffer_states::consent::ConsentId> {
+        std::mem::take(&mut state.window_commands)
+            .into_iter()
+            .filter_map(|command| match command {
+                freminal_common::buffer_states::window_manipulation::WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn answering_a_kitty_file_request_logs_none_of_its_path() {
+        use freminal_common::buffer_states::consent::{
+            ConsentAnswer, ConsentDecision, ConsentNotAsked,
+        };
+
+        let path = format!("/tmp/{MARKER}/image.png");
+        let encoded = base64::encode(path.as_bytes());
+        let mut forbidden = spellings("SECRET");
+        forbidden.push(encoded.clone());
+        let body = format!("Ga=T,t=f,f=100,i=1;{encoded}");
+        let command = string_sequence(b'_', body.as_bytes());
+
+        let answers = [
+            ConsentAnswer::Decided(ConsentDecision::Allowed),
+            ConsentAnswer::Decided(ConsentDecision::AllowedForSession),
+            ConsentAnswer::Decided(ConsentDecision::Denied),
+            ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull),
+        ];
+        for answer in answers {
+            let (mut state, _rx) = state_for(Host::FilesAsking);
+            let mut logs = capture(|| state.handle_incoming_data(&command));
+            let ids = take_consent_ids(&mut state);
+            assert_eq!(ids.len(), 1, "the command asked the user: {answer:?}");
+            logs.extend(capture(|| {
+                let _ = state.deliver_consent(ids[0], answer);
+            }));
+            // A refusal that follows a deny, a query, a second command, and
+            // a pane that ends all log too.
+            logs.extend(capture(|| {
+                state.handle_incoming_data(&command);
+                // A query whose payload decodes to the path, and one whose
+                // payload is the raw, undecodable path.
+                state.handle_incoming_data(b"\x1b_Ga=q,t=f,f=100,i=2;");
+                state.handle_incoming_data(encoded.as_bytes());
+                state.handle_incoming_data(b"\x1b\\");
+                state.handle_incoming_data(b"\x1b_Ga=q,t=f,f=100,i=3;");
+                state.handle_incoming_data(path.as_bytes());
+                state.handle_incoming_data(b"\x1b\\");
+                state.finish_deferred_work();
+            }));
+            assert!(
+                !logs.is_empty(),
+                "the capture saw nothing for {answer:?}, so it proves nothing"
+            );
+            for (level, message) in &logs {
+                for needle in &forbidden {
+                    assert!(
+                        !message.contains(needle),
+                        "{answer:?}: a {level} log carries the path: {message}"
+                    );
+                }
             }
         }
     }

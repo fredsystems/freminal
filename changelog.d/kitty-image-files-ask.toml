@@ -1,0 +1,21 @@
+kind = "changed"
+area = "graphics"
+summary = "Images a program asks the terminal to read from a file or shared memory now show after you allow them, instead of failing silently."
+details = """
+Programs such as editor image plugins send kitty graphics as a file path (`t=f`, `t=t`) or a
+shared-memory name (`t=s`) instead of the image itself. These used to be refused by default with
+no sign. Now freminal asks first: a prompt names the tab, the pane and the path, and the pane's
+output pauses until you answer. **Allow** reads that image, **Allow for this pane** reads it and
+every later one from the pane until it closes, and **Deny** refuses it and every later one from
+the pane without asking again. A request left unanswered for 30 seconds is refused. A refused
+image gets the same reply as an unreadable file, and nothing is read before you allow it. A path
+too long to show in full, or one that is not text, is refused without a prompt.
+
+`[security] allow_kitty_file_transfer` now takes `"ask"` (the new default), `"allow"` or
+`"deny"`, and can be changed on the Settings window's Security tab. Existing configs keep their
+meaning: `true` reads as `"allow"` and `false` as `"deny"`.
+
+The first refused image in a pane shows a toast naming that setting. Turn the toast off with
+`[notifications] routing_kitty_file_images = "disabled"`. Images sent directly through the
+terminal (`t=d`) are not affected.
+"""

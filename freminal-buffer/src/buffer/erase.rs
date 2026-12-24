@@ -59,6 +59,11 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
+        // A cursor holding a pending wrap is on the last column, which is
+        // erased like any other, and with the right part cleared the line
+        // cannot be wrapping (xterm `ClearRight` ends in `ResetWrap`).
+        self.settle_wrap();
+
         if row >= self.rows.len() || n == 0 {
             // Row doesn't exist yet, or no cell is erased.
             return;
@@ -111,29 +116,25 @@ impl Buffer {
     ///
     /// Only effective when DECLRMM (`?69`) is active; the caller
     /// (`TerminalHandler::handle_set_left_right_margins`) must gate on that flag.
-    /// If parameters are invalid, resets to full-width.
+    ///
+    /// Follows xterm's `CASE_ANSI_SC` (`charproc.c`): a left of 0 is 1, and a
+    /// right of 0 or past the width is the width, so `usize::MAX` means "the
+    /// right edge". Only when the right margin is then greater than the left
+    /// are the margins set and the cursor homed (with the current origin
+    /// mode, as DECSTBM does); otherwise nothing changes and the cursor stays.
     pub fn set_left_right_margins(&mut self, left1: usize, right1: usize) {
-        // 0 → treat as 1 (reset)
-        if left1 == 0 || right1 == 0 {
-            self.reset_scroll_region_left_right();
+        let left = left1.max(1);
+        let right = if right1 == 0 || right1 > self.width {
+            self.width
+        } else {
+            right1
+        };
+
+        if right > left {
+            self.scroll_region_left = left - 1;
+            self.scroll_region_right = right - 1;
             self.set_cursor_pos(Some(0), Some(0));
-            return;
         }
-
-        let left = left1.saturating_sub(1);
-        let right = right1.saturating_sub(1);
-
-        if left >= right || right >= self.width {
-            self.reset_scroll_region_left_right();
-            self.set_cursor_pos(Some(0), Some(0));
-            return;
-        }
-
-        self.scroll_region_left = left;
-        self.scroll_region_right = right;
-
-        // DECSLRM homes the cursor to (col 0, row 0) — just like DECSTBM.
-        self.set_cursor_pos(Some(0), Some(0));
     }
 
     /// Put back left/right margins that were in force earlier, as 0-based
@@ -142,7 +143,8 @@ impl Buffer {
     /// [`Self::set_left_right_margins`] (DECSLRM) homes the cursor, which a
     /// restore must not do. Margins that no longer fit the width (a resize
     /// since they were captured) or are not a valid pair fall back to the full
-    /// width, as DECSLRM does for invalid parameters.
+    /// width; this fallback exists only for a restore, DECSLRM itself ignores
+    /// an invalid pair.
     ///
     /// Does nothing unless DECLRMM (`?69`) is enabled: with it off the margins
     /// are full width by construction ([`Self::set_declrmm`]).
@@ -152,10 +154,10 @@ impl Buffer {
         }
         if left >= right || right >= self.width {
             self.reset_scroll_region_left_right();
-            return;
+        } else {
+            self.scroll_region_left = left;
+            self.scroll_region_right = right;
         }
-        self.scroll_region_left = left;
-        self.scroll_region_right = right;
     }
 
     /// Return the current left/right margins as 0-based inclusive `(left, right)`.
@@ -164,8 +166,10 @@ impl Buffer {
         (self.scroll_region_left, self.scroll_region_right)
     }
 
-    /// Erase from cursor to end of display (ED 0)
+    /// Erase from cursor to end of display (ED 0). Settles a pending wrap (xterm
+    /// `ClearBelow` starts with `ClearRight`).
     pub fn erase_to_end_of_display(&mut self) {
+        self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
 
@@ -201,10 +205,18 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase from beginning of display to cursor (ED 1)
+    /// Erase from beginning of display to cursor (ED 1).
+    ///
+    /// Keeps a pending wrap (xterm `ClearAbove` calls only `ClearLeft`), except
+    /// with the cursor on the screen's last column of its last row, where
+    /// xterm's `do_erase_display` turns ED 1 into ED 2 (`ClearScreen`), which
+    /// settles it.
     pub fn erase_to_beginning_of_display(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
+        if self.is_cursor_on_last_screen_row() && cursor_x + 1 >= self.width {
+            self.settle_wrap();
+        }
 
         // PTY always operates at live bottom (scroll_offset = 0)
         let visible_start = self.visible_window_start(0);
@@ -234,8 +246,10 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase entire display (ED 2)
+    /// Erase entire display (ED 2). Settles a pending wrap (xterm
+    /// `ClearScreen` calls `ResetWrap`).
     pub fn erase_display(&mut self) {
+        self.settle_wrap();
         // PTY always operates at live bottom (scroll_offset = 0)
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
@@ -286,6 +300,7 @@ impl Buffer {
     /// row index moves down with the screen. On the alternate screen, which
     /// has no scrollback, this is ED 2.
     pub fn erase_display_to_scrollback(&mut self) {
+        self.settle_wrap();
         if self.kind == BufferType::Alternate || self.height == 0 {
             self.erase_display();
             return;
@@ -326,8 +341,10 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase from cursor to end of line (EL 0)
+    /// Erase from cursor to end of line (EL 0). Settles a pending wrap (xterm
+    /// `ClearRight` ends in `ResetWrap`).
     pub fn erase_line_to_end(&mut self) {
+        self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
 
@@ -346,7 +363,8 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase from beginning of line to cursor (EL 1)
+    /// Erase from beginning of line to cursor (EL 1). Keeps a pending wrap
+    /// (xterm `ClearLeft` does not call `ResetWrap`).
     pub fn erase_line_to_beginning(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
@@ -362,7 +380,8 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase entire line (EL 2)
+    /// Erase entire line (EL 2). Keeps a pending wrap (xterm `ClearLine` does not
+    /// call `ResetWrap`).
     pub fn erase_line(&mut self) {
         let cursor_y = self.cursor.pos.y;
 

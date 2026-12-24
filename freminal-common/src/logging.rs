@@ -39,7 +39,7 @@
 /// ```ignore
 /// use freminal_common::send_or_log;
 ///
-/// send_or_log!(input_tx, InputEvent::ScrollOffset(0), "Failed to send scroll offset");
+/// send_or_log!(input_tx, InputEvent::FocusChange(true), "Failed to send focus change");
 /// ```
 #[macro_export]
 macro_rules! send_or_log {

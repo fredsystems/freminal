@@ -47,7 +47,8 @@ use freminal::gui::terminal::damage_bench::{
 };
 use freminal::gui::terminal::dirty_bench::{BenchImage, DirtyFrame, DirtyFrameScenario};
 use freminal::gui::window_bench::{
-    ChromeVerdict, DrainFixture, PlainRect, PointerPx, WindowFixture, WindowShape,
+    ChromeVerdict, DrainFixture, PlainRect, PointerPx, ProgramStatusFloodFixture, WindowFixture,
+    WindowShape,
 };
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
@@ -66,6 +67,7 @@ use freminal_common::colors::{
 use freminal_common::config::Config;
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
+use freminal_notify::PlainSink;
 use freminal_terminal_emulator::LineWidth;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::SelectionShape;
@@ -2952,7 +2954,11 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 ///   to / different from the recorded one.
 /// * `stage_chrome_steady_frame`: the chrome part of one drawn frame of a
 ///   4-tab, 3-pane window that changed nothing: snapshot take, tab-bar and
-///   layout refill, staging and diff, commit and recycle.
+///   layout refill, staging and diff, commit and recycle. The window's
+///   program-status records are loaded once when the fixture is built, as a
+///   real frame loads them before it stages the chrome; that load is the
+///   program-status watch's cost, measured by the `program_status_watch_*`
+///   benchmarks, so this one times chrome staging only.
 /// * `pointer_gate_move_within_content` / `pointer_gate_move_into_fold_placeholder`:
 ///   the whole repaint decision for one `CursorMoved` in that window, within a
 ///   cell of plain content and across the edge of a fold placeholder.
@@ -3178,13 +3184,21 @@ fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, row
 ///   pays.
 /// * `drain_window_commands_reports`: one size report queued on each of the 16
 ///   panes, each released from its budget and answered on its reply channel.
+/// * `program_status_watch_steady`: the program-status drain over the same
+///   panes with no record changed.
+/// * `program_status_watch_one_change`: the same drain with one pane's records
+///   replaced every iteration, no notice due.
+/// * `program_status_watch_flood_256`: the same drain over one pane of 256
+///   records with long, prefix-sharing ids, one record's state alternating.
+/// * `program_status_watch_flood_evict_256`: the same pane where each change
+///   drops the front record and pushes a new id, shifting every other record.
 ///
 /// Only the drain call is timed (`iter_custom` sums the durations the fixture
 /// measures); queueing the commands, the surrounding egui pass and reading the
 /// replies are outside the measurement.
 fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
     let window_id = WindowId::for_test(1);
-    let mut fixture = DrainFixture::new(4, 4).expect("the window builds");
+    let mut fixture = DrainFixture::new(4, 4, PlainSink::nowhere).expect("the window builds");
 
     group.bench_function("drain_window_commands_steady", |b| {
         b.iter_custom(|iters| {
@@ -3200,6 +3214,39 @@ fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
                 .map(|_| fixture.drain_frame(window_id, std::hint::black_box(1)))
                 .sum()
         });
+    });
+
+    // The program-status drain over the same 16 panes with no record
+    // changed: one snapshot load and one pointer comparison per pane.
+    group.bench_function("program_status_watch_steady", |b| {
+        b.iter_custom(|iters| (0..iters).map(|_| fixture.program_status_frame()).sum());
+    });
+
+    // The same drain when one pane's records change every iteration (two
+    // prebuilt lists in turn), with routing and attention off so no notice
+    // reaches a sink: the cost of a change frame.
+    group.bench_function("program_status_watch_one_change", |b| {
+        b.iter_custom(|iters| {
+            (0..iters)
+                .map(|_| fixture.program_status_one_change_frame())
+                .sum()
+        });
+    });
+
+    // One pane holding 256 records with 127-byte ids that share a long
+    // prefix, one record's state alternating between two lists.
+    let mut flood = ProgramStatusFloodFixture::new(PlainSink::nowhere).expect("the window builds");
+    group.bench_function("program_status_watch_flood_256", |b| {
+        b.iter_custom(|iters| (0..iters).map(|_| flood.frame()).sum());
+    });
+
+    // The same pane when each change is an eviction: the second list is the
+    // first with its front record dropped and a new id pushed, so every later
+    // record moves one place.
+    let mut evicting =
+        ProgramStatusFloodFixture::evicting(PlainSink::nowhere).expect("the window builds");
+    group.bench_function("program_status_watch_flood_evict_256", |b| {
+        b.iter_custom(|iters| (0..iters).map(|_| evicting.frame()).sum());
     });
 }
 

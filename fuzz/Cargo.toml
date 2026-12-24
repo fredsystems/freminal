@@ -89,6 +89,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "frec_blocks"
+path = "fuzz_targets/frec_blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "gui_reply"
 path = "fuzz_targets/gui_reply.rs"
 test = false

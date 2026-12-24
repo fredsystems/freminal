@@ -5,6 +5,7 @@
 
 use crate::{
     buffer_states::{
+        attribute_change_extent::AttributeChangeExtent,
         charset::{CharacterSet, CharsetSlot},
         color_stack::ColorStackIndex,
         mode::Mode,
@@ -110,6 +111,23 @@ pub enum DecStatusQuery {
     MultiSession,
 }
 
+/// The four raw rectangle parameters of a DEC rectangle control, as sent.
+///
+/// Values are 1-based. A field is `None` when its parameter was absent or 0,
+/// which both mean the default; the buffer resolves the defaults against the
+/// screen, the origin mode and the margins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RectangleParams {
+    /// Top row (`Pt`).
+    pub top: Option<usize>,
+    /// Left column (`Pl`).
+    pub left: Option<usize>,
+    /// Bottom row (`Pb`).
+    pub bottom: Option<usize>,
+    /// Right column (`Pr`).
+    pub right: Option<usize>,
+}
+
 /// High-level actions produced by the ANSI/OSC parser.
 ///
 /// This enum represents normalized terminal effects (cursor movement,
@@ -160,6 +178,9 @@ pub enum TerminalOutput {
     ScrollUp(usize),
     /// SD — Scroll Down Ps lines (content moves down, blank at top)
     ScrollDown(usize),
+    /// Unscroll (kitty `CSI Ps + T`) — scroll down Ps lines, pulling the
+    /// newest scrollback lines back onto the top of the screen
+    Unscroll(usize),
     Delete(usize),
     Erase(usize),
     Sgr(SelectGraphicRendition),
@@ -204,6 +225,13 @@ pub enum TerminalOutput {
         left_margin: usize,
         right_margin: usize,
     },
+    /// A bare `CSI s`. The parser cannot see left and right margin mode, so
+    /// the handler decides: with DECLRMM set it is DECSLRM with every
+    /// parameter defaulted (the margins go to the full width and the cursor
+    /// homes); with it reset it is SCOSC, a save cursor (xterm
+    /// `CASE_ANSI_SC`). `CSI Pl ; Pr s` is [`Self::SetLeftAndRightMargins`],
+    /// which does nothing while DECLRMM is reset.
+    SaveCursorOrSetLeftAndRightMargins,
     SetTopAndBottomMargins {
         top_margin: usize,
         bottom_margin: usize,
@@ -327,6 +355,18 @@ pub enum TerminalOutput {
     /// `CSI # R` (XTREPORTCOLORS) — report the colour stack's depth and
     /// pointer.
     ReportColorStack,
+    /// DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; Ps... $ r`): change the attributes of
+    /// the cells in `area` by applying `attributes` (SGR values, in order)
+    /// to each. The parser sends `[Reset]` when the sequence carries no
+    /// attribute values at all. An empty list (every value was rejected) changes
+    /// no attribute; the rectangle extent still stores default blanks where
+    /// nothing is drawn, as xterm still marks those cells drawn.
+    ChangeAttributesInRectangle {
+        area: RectangleParams,
+        attributes: Vec<SelectGraphicRendition>,
+    },
+    /// DECSACE (`CSI Ps * x`): select which cells DECCARA changes.
+    SelectAttributeChangeExtent(AttributeChangeExtent),
 }
 
 // Inherently large: exhaustive `Display` impl for all `TerminalOutput` variants used in
@@ -359,6 +399,7 @@ impl std::fmt::Display for TerminalOutput {
             Self::DeleteLines(n) => write!(f, "DeleteLines({n})"),
             Self::ScrollUp(n) => write!(f, "ScrollUp({n})"),
             Self::ScrollDown(n) => write!(f, "ScrollDown({n})"),
+            Self::Unscroll(n) => write!(f, "Unscroll({n})"),
             Self::Delete(n) => write!(f, "Delete({n})"),
             Self::Erase(n) => write!(f, "Erase({n})"),
             Self::Sgr(sgr) => write!(f, "Sgr({sgr:?})"),
@@ -394,6 +435,9 @@ impl std::fmt::Display for TerminalOutput {
                 right_margin,
             } => {
                 write!(f, "SetLeftAndRightMargins({left_margin}, {right_margin})")
+            }
+            Self::SaveCursorOrSetLeftAndRightMargins => {
+                write!(f, "SaveCursorOrSetLeftAndRightMargins")
             }
             Self::SetTopAndBottomMargins {
                 top_margin,
@@ -467,6 +511,15 @@ impl std::fmt::Display for TerminalOutput {
             Self::PushColors(index) => write!(f, "PushColors({index:?})"),
             Self::PopColors(index) => write!(f, "PopColors({index:?})"),
             Self::ReportColorStack => write!(f, "ReportColorStack"),
+            Self::ChangeAttributesInRectangle { area, attributes } => {
+                write!(
+                    f,
+                    "ChangeAttributesInRectangle(area={area:?}, attributes={attributes:?})"
+                )
+            }
+            Self::SelectAttributeChangeExtent(extent) => {
+                write!(f, "SelectAttributeChangeExtent({extent:?})")
+            }
         }
     }
 }
@@ -572,6 +625,45 @@ mod tests {
             crate::buffer_states::multi_cursor::MultiCursorQuery::Support,
         ));
         assert_eq!(output.to_string(), "MultiCursor(Query(Support))");
+    }
+
+    #[test]
+    fn display_change_attributes_in_rectangle() {
+        let output = TerminalOutput::ChangeAttributesInRectangle {
+            area: RectangleParams {
+                top: Some(2),
+                left: None,
+                bottom: Some(5),
+                right: Some(9),
+            },
+            attributes: vec![SelectGraphicRendition::Reset],
+        };
+        assert_eq!(
+            output.to_string(),
+            "ChangeAttributesInRectangle(area=RectangleParams { top: Some(2), left: None, bottom: Some(5), right: Some(9) }, attributes=[Reset])"
+        );
+    }
+
+    #[test]
+    fn display_select_attribute_change_extent() {
+        assert_eq!(
+            TerminalOutput::SelectAttributeChangeExtent(AttributeChangeExtent::Rectangle)
+                .to_string(),
+            "SelectAttributeChangeExtent(Rectangle)"
+        );
+        assert_eq!(
+            TerminalOutput::SelectAttributeChangeExtent(AttributeChangeExtent::Stream).to_string(),
+            "SelectAttributeChangeExtent(Stream)"
+        );
+    }
+
+    #[test]
+    fn rectangle_params_default_is_all_absent() {
+        let area = RectangleParams::default();
+        assert_eq!(area.top, None);
+        assert_eq!(area.left, None);
+        assert_eq!(area.bottom, None);
+        assert_eq!(area.right, None);
     }
 
     #[test]
@@ -693,6 +785,14 @@ mod tests {
         }
         .to_string();
         assert_eq!(s, "SetLeftAndRightMargins(2, 10)");
+    }
+
+    #[test]
+    fn display_save_cursor_or_set_left_and_right_margins() {
+        assert_eq!(
+            TerminalOutput::SaveCursorOrSetLeftAndRightMargins.to_string(),
+            "SaveCursorOrSetLeftAndRightMargins"
+        );
     }
 
     #[test]

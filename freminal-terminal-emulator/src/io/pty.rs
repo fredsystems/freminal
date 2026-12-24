@@ -900,6 +900,120 @@ fn detect_shell(program: &str) -> Option<Shell> {
     }
 }
 
+/// The shell program that will actually run, for deciding which integration to
+/// inject.
+///
+/// An explicit shell (`--shell`, `[shell] path`, a layout override) is the
+/// program as given.  A default-program builder runs whatever
+/// [`CommandBuilder::get_shell`] resolves, which is what `portable_pty` runs on
+/// each platform: on Unix the builder's `SHELL` if it is executable, otherwise
+/// the account's login shell; on Windows `ComSpec` (`cmd.exe`), which is none
+/// of the recognised shells.  The pane's `env` is applied to the builder only
+/// after the integration is injected, so it is applied to a copy here exactly
+/// as [`run_terminal`] applies it, and the answer matches what is run.
+fn resolve_shell_program(
+    cmd: &CommandBuilder,
+    explicit: Option<&str>,
+    pane_env: Option<&HashMap<String, String>>,
+) -> String {
+    if let Some(program) = explicit {
+        return program.to_owned();
+    }
+    let mut probe = cmd.clone();
+    if let Some(env) = pane_env {
+        apply_extra_env(&mut probe, env);
+    }
+    probe.get_shell()
+}
+
+/// Decide whether and how a spawn gets shell integration: the recognised shell
+/// and the program that will run it.
+///
+/// Only a shell spawn with `term_program` set to `Advertise` can be injected, so
+/// the program is not resolved otherwise (resolving it runs the builder's
+/// executability check, which logs a warning for a `SHELL` that is not
+/// executable).  `explicit` is the shell named by `--shell`, `[shell] path` or a
+/// layout; `cmd` is the builder before the pane's `env` is applied.
+///
+/// On macOS the login launch of Apple's `/bin/bash` is not planned either (see
+/// [`is_apple_system_bash_login`]): it starts as it does with integration off.
+fn plan_shell_integration(
+    cmd: &CommandBuilder,
+    program_kind: SpawnedProgramKind,
+    term_program: TermProgramEnv,
+    explicit: Option<&str>,
+    pane_env: Option<&HashMap<String, String>>,
+) -> Option<(Shell, String)> {
+    if program_kind != SpawnedProgramKind::Shell || term_program != TermProgramEnv::Advertise {
+        return None;
+    }
+    let program = resolve_shell_program(cmd, explicit, pane_env);
+    let shell = detect_shell(&program)?;
+    if shell == Shell::Bash
+        && declines_bash_injection(
+            HostOs::current(),
+            BashLaunch::select(TermPlatform::current(), cmd),
+            &program,
+        )
+    {
+        info!(
+            "shell integration is not loaded into macOS's built-in bash: it ignores ENV in POSIX \
+             mode, which the login launch relies on; set [shell] path or install a newer bash"
+        );
+        return None;
+    }
+    Some((shell, program))
+}
+
+/// The operating system freminal is running on, as far as the bash launch
+/// decision cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostOs {
+    MacOs,
+    Windows,
+    Other,
+}
+
+impl HostOs {
+    const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Apple's bash lives here; it is a real file, so its canonical path is itself.
+const APPLE_SYSTEM_BASH: &str = "/bin/bash";
+
+/// Whether this launch is the login injection into Apple's own bash.
+///
+/// Apple's bash 3.2 never reads `$ENV` in an interactive POSIX-mode shell, which
+/// is the way the login launch gets the integration script in, so the launch
+/// would give a `--posix` shell with no integration.  Such a spawn is left as it
+/// would be with integration off.  An explicit shell is a non-login launch, which
+/// uses `--rcfile` and works there, so only the login launch is declined.
+///
+/// `canonical` is the canonicalized program.  The program is identified by its
+/// path rather than by running it to see whether it honours `ENV`, because a
+/// spawn must not run an extra process.
+fn is_apple_system_bash_login(os: HostOs, launch: BashLaunch, canonical: &Path) -> bool {
+    os == HostOs::MacOs && launch == BashLaunch::Login && canonical == Path::new(APPLE_SYSTEM_BASH)
+}
+
+/// [`is_apple_system_bash_login`] for a program as resolved: canonicalizes it
+/// (as given when that fails) only when the OS and launch could make it true.
+fn declines_bash_injection(os: HostOs, launch: BashLaunch, program: &str) -> bool {
+    if os != HostOs::MacOs || launch != BashLaunch::Login {
+        return false;
+    }
+    let canonical = std::fs::canonicalize(program).unwrap_or_else(|_| PathBuf::from(program));
+    is_apple_system_bash_login(os, launch, &canonical)
+}
+
 /// Apply shell-integration env injection to `cmd` for `shell`, using
 /// `resources` as the shell-integration resources directory.  Called
 /// from [`run_terminal`] when (a) no explicit positional command was
@@ -909,7 +1023,8 @@ fn detect_shell(program: &str) -> Option<Shell> {
 /// `shell_program` is the resolved shell executable path (from `--shell`,
 /// a layout override, or `$SHELL`).  It is required so that shells which
 /// need extra spawn-time arguments (currently only bash, which needs
-/// `--posix`) can be promoted from a *default-prog* builder to an explicit
+/// `--posix --login` for the login launch or `--rcfile` for the non-login one)
+/// can be promoted from a *default-prog* builder to an explicit
 /// `[shell, args...]` builder.
 ///
 /// # The default-prog / explicit-arg trap
@@ -923,31 +1038,67 @@ fn detect_shell(program: &str) -> Option<Shell> {
 /// the filesystem" — producing a blank window for every bash user.  To add
 /// args we must therefore seed `args[0]` with the real shell path via
 /// [`CommandBuilder::replace_default_prog`].
+///
+/// # bash
+///
+/// Integration on must start the same kind of shell, reading the same
+/// startup files, as integration off.  `portable_pty` starts the Unix default
+/// program as a login shell (`argv[0]` `-bash`) and an explicit shell as a
+/// non-login one, so [`BashLaunch`] picks the same kind:
+///
+/// - **Login** (Unix default program): `[shell, "--posix", "--login"]` with
+///   `ENV` set to the integration script.  An interactive bash in POSIX mode
+///   reads only `$ENV`, so the script is the way in; it leaves POSIX mode and
+///   reads the login files itself.  The user's own `ENV` is kept in
+///   `__FREMINAL_BASH_ENV` and `__FREMINAL_BASH_RESTORE_ENV=1` tells the
+///   script to put it back.  An exported `BASHOPTS` is copied to
+///   `__FREMINAL_BASH_OPTS` so the script can re-apply it.
+/// - **Non-login** (an explicit shell; on Windows the only bash there is, since
+///   the default program is `cmd.exe`): the script is
+///   passed as `--rcfile`.  `ENV` is untouched and all sentinels are removed,
+///   so bash reads its own system bashrc and then the script.
+///
+/// The returned [`BashInjection`] lets the caller re-assert the bash
+/// environment after the per-pane environment (which may name `ENV` or the
+/// sentinels) is applied.
 fn inject_shell_integration_env(
     cmd: &mut CommandBuilder,
     shell: Shell,
     resources: &Path,
     shell_program: &str,
-) {
+) -> Option<BashInjection> {
     match shell {
         Shell::Bash => {
-            // bash sources `$ENV` when invoked in POSIX mode but not in
-            // its normal interactive mode.  We launch with `--posix` so
-            // the file is sourced; the script's first action is to
-            // disable POSIX mode again.
-            //
-            // `--posix` is an *argument*, so the builder must carry the
-            // resolved shell as `args[0]`.  Use `replace_default_prog`
-            // (not `arg`) so `args[0]` is the shell, not the flag.  If the
-            // builder is somehow no longer a default-prog builder, fall
-            // back to appending the flag to whatever program is set.
-            cmd.env("ENV", resources.join("bash").join("freminal-init.bash"));
-            if cmd.is_default_prog() {
-                if let Err(e) = cmd.replace_default_prog([shell_program, "--posix"]) {
-                    error!("failed to set bash shell-integration argv: {e}");
+            let script = resources.join("bash").join("freminal-init.bash");
+            match BashLaunch::select(TermPlatform::current(), cmd) {
+                BashLaunch::Login => {
+                    let user_env = cmd.get_env("ENV").map(OsStr::to_os_string);
+                    let login = BashLogin { script, user_env };
+                    login.apply(cmd, None);
+                    // `--posix` and `--login` are *arguments*, so the builder
+                    // must carry the resolved shell as `args[0]`; use
+                    // `replace_default_prog` (not `arg`) for that.
+                    if let Err(e) = cmd.replace_default_prog([shell_program, "--posix", "--login"])
+                    {
+                        error!("failed to set bash shell-integration argv: {e}");
+                    }
+                    Some(BashInjection::Login(login))
                 }
-            } else if let Err(e) = cmd.arg("--posix") {
-                error!("failed to append --posix to bash argv: {e}");
+                BashLaunch::NonLogin => {
+                    BashInjection::NonLogin.apply(cmd, None);
+                    if cmd.is_default_prog() {
+                        if let Err(e) = cmd.replace_default_prog([
+                            OsStr::new(shell_program),
+                            OsStr::new("--rcfile"),
+                            script.as_os_str(),
+                        ]) {
+                            error!("failed to set bash shell-integration argv: {e}");
+                        }
+                    } else if let Err(e) = cmd.args([OsStr::new("--rcfile"), script.as_os_str()]) {
+                        error!("failed to append --rcfile to bash argv: {e}");
+                    }
+                    Some(BashInjection::NonLogin)
+                }
             }
         }
         Shell::Zsh => {
@@ -961,6 +1112,7 @@ fn inject_shell_integration_env(
                 cmd.env("__FREMINAL_ZSH_ZDOTDIR", existing);
             }
             cmd.env("ZDOTDIR", resources.join("zsh"));
+            None
         }
         Shell::Fish => {
             // Prepend our resources directory to $XDG_DATA_DIRS so fish
@@ -969,8 +1121,139 @@ fn inject_shell_integration_env(
                 .unwrap_or_else(|_| String::from("/usr/local/share:/usr/share"));
             let combined = format!("{}:{existing}", resources.display());
             cmd.env("XDG_DATA_DIRS", combined);
+            None
         }
     }
+}
+
+/// Env var holding the user's own `ENV` while the integration script is `ENV`.
+const BASH_SAVED_ENV: &str = "__FREMINAL_BASH_ENV";
+/// Env var telling the integration script to restore `ENV` from [`BASH_SAVED_ENV`].
+const BASH_RESTORE_ENV: &str = "__FREMINAL_BASH_RESTORE_ENV";
+/// Env var carrying the `BASHOPTS` the login shell would have started with, for
+/// the integration script to re-apply after POSIX-mode startup.
+const BASH_INHERITED_OPTS: &str = "__FREMINAL_BASH_OPTS";
+
+/// Which kind of bash the integration starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BashLaunch {
+    /// A login shell started in POSIX mode so that it reads `$ENV`.
+    Login,
+    /// A non-login shell that reads the integration script as its rcfile.
+    NonLogin,
+}
+
+impl BashLaunch {
+    /// Login exactly when the spawn without integration would be a login
+    /// shell: the Unix default program.  An explicit shell is non-login, and
+    /// so is every bash on Windows, where the default program is `cmd.exe` and a
+    /// bash can only be one the user named.
+    const fn select(platform: TermPlatform, cmd: &CommandBuilder) -> Self {
+        match platform {
+            TermPlatform::Other if cmd.is_default_prog() => Self::Login,
+            TermPlatform::Other | TermPlatform::Windows => Self::NonLogin,
+        }
+    }
+}
+
+/// What a bash injection set up, so it can be re-asserted after the per-pane
+/// environment (which may name `ENV` or the sentinels) is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BashInjection {
+    /// A login launch: `ENV` is the script and the sentinels carry the user's.
+    Login(BashLogin),
+    /// A non-login launch: the sentinels must stay absent, or the script would
+    /// run its login-only steps.
+    NonLogin,
+}
+
+impl BashInjection {
+    /// Re-establish the injected environment over the pane's own `env`.
+    fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
+        match self {
+            Self::Login(login) => login.apply(cmd, pane_env),
+            Self::NonLogin => {
+                cmd.env_remove(BASH_SAVED_ENV);
+                cmd.env_remove(BASH_RESTORE_ENV);
+                cmd.env_remove(BASH_INHERITED_OPTS);
+            }
+        }
+    }
+}
+
+/// What a login-kind bash injection set up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BashLogin {
+    script: PathBuf,
+    /// The user's `ENV` before injection, if any (an empty value counts).
+    user_env: Option<OsString>,
+}
+
+impl BashLogin {
+    /// Make `ENV` the script and the sentinels reflect the effective user
+    /// `ENV`: the pane's own value when it sets one, otherwise the value the
+    /// builder had before injection.
+    fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
+        let effective = pane_env
+            .and_then(|env| env.get("ENV"))
+            .map(OsString::from)
+            .or_else(|| self.user_env.clone());
+        match effective {
+            Some(value) => cmd.env(BASH_SAVED_ENV, value),
+            None => cmd.env_remove(BASH_SAVED_ENV),
+        }
+        cmd.env(BASH_RESTORE_ENV, "1");
+        cmd.env("ENV", escape_env_path(&self.script));
+        // Starting in POSIX mode makes bash read `BASHOPTS` before the POSIX
+        // defaults are applied and read it back as live state afterwards, so the
+        // script cannot tell the user's options from those defaults.  The value
+        // the child will get (the pane's, after the pane env) travels alongside.
+        let inherited = cmd.get_env("BASHOPTS").map(OsStr::to_os_string);
+        match inherited {
+            Some(value) => cmd.env(BASH_INHERITED_OPTS, value),
+            None => cmd.env_remove(BASH_INHERITED_OPTS),
+        }
+    }
+}
+
+/// `path` as the value of `ENV` that makes bash open `path`.
+///
+/// An interactive bash in POSIX mode expands `$ENV` (parameter, command and
+/// arithmetic expansion, as inside double quotes) before it opens the file, so
+/// a path holding `$`, a backtick or a backslash would name another file.  Each
+/// of the three gets a backslash.  A double quote needs none: the expansion does
+/// not parse quotes.  The saved user `ENV` is not passed through this; the
+/// script puts it back verbatim.
+///
+/// Only the ASCII bytes are touched, so a path that is not valid UTF-8 keeps
+/// its bytes.  The login launch exists only on Unix; elsewhere the path is
+/// converted lossily because it is never used.
+#[cfg(unix)]
+fn escape_env_path(path: &Path) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let bytes = path.as_os_str().as_bytes();
+    let mut escaped = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if matches!(byte, b'\\' | b'$' | b'`') {
+            escaped.push(b'\\');
+        }
+        escaped.push(byte);
+    }
+    OsString::from_vec(escaped)
+}
+
+/// See the Unix version; the login launch is never used off Unix.
+#[cfg(not(unix))]
+fn escape_env_path(path: &Path) -> OsString {
+    let mut escaped = String::new();
+    for ch in path.to_string_lossy().chars() {
+        if matches!(ch, '\\' | '$' | '`') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    OsString::from(escaped)
 }
 
 /// Set or clear [`SHELL_FEATURES_ENV`](super::shell_features::SHELL_FEATURES_ENV) for a spawn.
@@ -1039,21 +1322,20 @@ pub fn run_terminal(
     // Shell-integration env injection is only valid in that case — running an
     // explicit program (e.g. `freminal -- htop`) must not have its env mutated.
     let spawning_shell = command.is_none();
-    // Resolve the shell program path used for `detect_shell` later.  When
-    // `shell` was `None` we fall back to `$SHELL`; if that's also unset we
-    // can't detect anything and skip injection.
-    let shell_program: Option<String> = if spawning_shell {
-        shell.clone().or_else(|| std::env::var("SHELL").ok())
-    } else {
-        None
-    };
     let mut cmd = if let Some((prog, args)) = command {
         let mut c = CommandBuilder::new(prog);
         c.args(args)
             .map_err(|e| PtyInitError::Spawn(e.to_string()))?;
         c
     } else {
-        shell.map_or_else(CommandBuilder::new_default_prog, CommandBuilder::new)
+        shell
+            .as_deref()
+            .map_or_else(CommandBuilder::new_default_prog, CommandBuilder::new)
+    };
+    let program_kind = if spawning_shell {
+        SpawnedProgramKind::Shell
+    } else {
+        SpawnedProgramKind::Command
     };
 
     // TERMINFO is searched before `~/.terminfo` and is not exclusive: ncurses
@@ -1093,29 +1375,35 @@ pub fn run_terminal(
     // When we're spawning a bare interactive shell (no positional command)
     // and `term_program` is `Advertise`, detect the shell flavour and inject
     // the env that makes our shipped integration scripts auto-load.  The
-    // scripts emit OSC 133 markers tagged `freminal=1; fid=<id>` so the
+    // scripts emit OSC 133 markers tagged `aid=freminal-<pid>` so the
     // command-block tracker can recognise them.
     //
     // Falls back silently when the resources directory can't be resolved
     // (e.g. unusual platforms or stripped installs).
     //
-    // `inject_shell_integration_env` mutates `cmd` directly — for bash it
-    // must promote the default-prog builder to `[shell, "--posix"]` rather
-    // than appending `--posix` as a bare arg (which would make
-    // `portable_pty` spawn a program literally named `--posix`; see the
-    // function's docs).
-    let injected_shell = if spawning_shell
-        && term_program == TermProgramEnv::Advertise
-        && let (Some(prog), Some(resources)) = (
-            shell_program.as_deref(),
-            freminal_common::config::shell_integration_dir(),
-        )
-        && let Some(shell) = detect_shell(prog)
+    // `inject_shell_integration_env` mutates `cmd` directly.  For bash it
+    // starts the same kind of shell as without integration: a login shell
+    // (`[shell, "--posix", "--login"]` with `ENV` set to the script) for the
+    // Unix default program, otherwise a non-login shell with `--rcfile`.  The
+    // argv is built from the resolved shell rather than by appending a bare
+    // flag, which would make `portable_pty` spawn a program literally named
+    // after the flag (see the function's docs).  A bash injection is returned
+    // so it can be re-asserted after the per-pane env is applied.
+    let (injected_shell, bash_injection) = if let Some((shell, prog)) = plan_shell_integration(
+        &cmd,
+        program_kind,
+        term_program,
+        shell.as_deref(),
+        extra_env,
+    ) && let Some(resources) =
+        freminal_common::config::shell_integration_dir()
     {
-        inject_shell_integration_env(&mut cmd, shell, resources.path(), prog);
-        Some(shell)
+        (
+            Some(shell),
+            inject_shell_integration_env(&mut cmd, shell, resources.path(), &prog),
+        )
     } else {
-        None
+        (None, None)
     };
     // Tell the injected scripts which optional features are on.
     // Runs on every spawn so an inherited list is always dropped unless this
@@ -1180,6 +1468,11 @@ pub fn run_terminal(
     if let Some(env) = extra_env {
         apply_extra_env(&mut cmd, env);
     }
+    // A pane `env` naming `ENV` or the bash sentinels must not replace the
+    // integration script; its `ENV` becomes the user's, restored by the script.
+    if let Some(injection) = &bash_injection {
+        injection.apply(&mut cmd, extra_env);
+    }
 
     // Captured before `spawn_command` consumes `cmd`, so a failure can be
     // explained without ever printing the environment.
@@ -1193,12 +1486,6 @@ pub fn run_terminal(
         cwd: spawn_working_dir(&cmd),
         path_var: cmd.get_env("PATH").map(OsStr::to_os_string),
     };
-    let program_kind = if spawning_shell {
-        SpawnedProgramKind::Shell
-    } else {
-        SpawnedProgramKind::Command
-    };
-
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
         let failure = from_spawn_error(program_kind, e.chain(), &probe);
         debug!("{failure}");
@@ -1380,6 +1667,11 @@ pub fn run_terminal(
 
                 let data = buf[..amount_read].to_vec();
 
+                // `send` waits when the channel is full, which is how a held
+                // pane stalls the program: this thread stops reading, the
+                // kernel buffer fills and the program blocks in `write`. The
+                // pane's close wake cannot reach a thread parked here; the
+                // consumer dropping the receiver does, and fails the send.
                 if let Err(e) = send_tx.send(PtyRead {
                     buf: data,
                     read_amount: amount_read,
@@ -2338,12 +2630,18 @@ mod child_term_real_pty_tests {
 
 #[cfg(test)]
 mod shell_integration_injection_tests {
+    #[cfg(unix)]
+    use super::resolve_shell_program;
     use super::{
-        Shell, SudoTerminfo, apply_spawn_shell_features, detect_shell, inject_shell_integration_env,
+        BashInjection, BashLaunch, BashLogin, HostOs, Shell, SpawnedProgramKind, SudoTerminfo,
+        TermPlatform, TermProgramEnv, apply_extra_env, apply_spawn_shell_features,
+        declines_bash_injection, detect_shell, escape_env_path, inject_shell_integration_env,
+        is_apple_system_bash_login, plan_shell_integration,
     };
     use crate::io::shell_features::SHELL_FEATURES_ENV;
     use portable_pty::CommandBuilder;
-    use std::ffi::OsStr;
+    use std::collections::HashMap;
+    use std::ffi::{OsStr, OsString};
     use std::path::Path;
 
     fn features_after(
@@ -2398,43 +2696,674 @@ mod shell_integration_injection_tests {
         assert_eq!(detect_shell("/usr/bin/nu"), None);
     }
 
+    /// An executable file named `name` in `dir`; detection is by basename, so
+    /// the content does not matter.
+    #[cfg(unix)]
+    fn fixture_shell(dir: &Path, name: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").expect("write fixture");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fixture");
+        path.to_string_lossy().into_owned()
+    }
+
+    /// What `run_terminal` does for a default-program builder whose `SHELL` is
+    /// `builder_shell`: the same planning helper, then the injection.  Returns
+    /// the plan (shell and program) and the resulting argv.
+    #[cfg(unix)]
+    fn plan_default_prog(
+        builder_shell: &str,
+        pane_env: Option<&HashMap<String, String>>,
+    ) -> (Option<(Shell, String)>, Vec<String>) {
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("SHELL", builder_shell);
+        let plan = plan_shell_integration(
+            &cmd,
+            SpawnedProgramKind::Shell,
+            TermProgramEnv::Advertise,
+            None,
+            pane_env,
+        );
+        if let Some((shell, program)) = &plan {
+            inject_shell_integration_env(&mut cmd, *shell, Path::new(RESOURCES), program);
+        }
+        (plan, argv_of(&cmd))
+    }
+
+    /// Anything but a shell spawn with `TERM_PROGRAM` advertised is not
+    /// planned, and the program is not even resolved (so a non-executable
+    /// `SHELL` is not probed, and its warning not logged, for nothing).
+    #[cfg(unix)]
+    #[test]
+    fn integration_is_planned_only_for_an_advertised_shell_spawn() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let bash = fixture_shell(dir.path(), "bash");
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("SHELL", &bash);
+        let plan =
+            |kind, term_program| plan_shell_integration(&cmd, kind, term_program, None, None);
+        assert_eq!(
+            plan(SpawnedProgramKind::Shell, TermProgramEnv::Advertise),
+            Some((Shell::Bash, bash))
+        );
+        assert_eq!(
+            plan(SpawnedProgramKind::Command, TermProgramEnv::Advertise),
+            None
+        );
+        assert_eq!(plan(SpawnedProgramKind::Shell, TermProgramEnv::Omit), None);
+        assert_eq!(
+            plan(SpawnedProgramKind::Command, TermProgramEnv::Omit),
+            None
+        );
+    }
+
+    /// An explicit shell is the program as given, even when the builder's
+    /// `SHELL` names another.
+    #[cfg(unix)]
+    #[test]
+    fn integration_plan_uses_an_explicit_shell_as_given() {
+        let mut cmd = CommandBuilder::new("/usr/bin/fish");
+        cmd.env("SHELL", "/bin/sh");
+        assert_eq!(
+            plan_shell_integration(
+                &cmd,
+                SpawnedProgramKind::Shell,
+                TermProgramEnv::Advertise,
+                Some("/usr/bin/fish"),
+                None,
+            ),
+            Some((Shell::Fish, "/usr/bin/fish".to_owned()))
+        );
+    }
+
+    /// The builder's `SHELL`, not freminal's own, decides the shell kind and is
+    /// the bash that is run (as the login argv).
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_detects_the_builders_shell() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let bash = fixture_shell(dir.path(), "bash");
+        let (plan, argv) = plan_default_prog(&bash, None);
+        assert_eq!(plan, Some((Shell::Bash, bash.clone())));
+        assert_eq!(argv, [bash.as_str(), "--posix", "--login"]);
+
+        for (name, kind) in [("zsh", Shell::Zsh), ("fish", Shell::Fish)] {
+            let path = fixture_shell(dir.path(), name);
+            let (plan, _) = plan_default_prog(&path, None);
+            assert_eq!(plan, Some((kind, path)));
+        }
+    }
+
+    /// A pane `env` `SHELL` overrides the builder's.
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_pane_shell_overrides_the_builders() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let dash = fixture_shell(dir.path(), "dash");
+        let fish = fixture_shell(dir.path(), "fish");
+        let pane = HashMap::from([("SHELL".to_owned(), fish.clone())]);
+        let (plan, _) = plan_default_prog(&dash, Some(&pane));
+        assert_eq!(plan, Some((Shell::Fish, fish)));
+
+        let bash = fixture_shell(dir.path(), "bash");
+        let pane = HashMap::from([("SHELL".to_owned(), dash.clone())]);
+        let (plan, argv) = plan_default_prog(&bash, Some(&pane));
+        assert_eq!(plan, None);
+        assert!(argv.is_empty(), "no injection into a default-prog builder");
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("SHELL", &bash);
+        assert_eq!(resolve_shell_program(&cmd, None, Some(&pane)), dash);
+    }
+
+    /// A builder `SHELL` naming another shell gets no injection, whatever
+    /// freminal's own `SHELL` is.
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_other_shell_is_not_injected() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let dash = fixture_shell(dir.path(), "dash");
+        let (plan, argv) = plan_default_prog(&dash, None);
+        assert_eq!(plan, None);
+        assert_eq!(argv, Vec::<String>::new(), "no injection");
+    }
+
+    /// A `SHELL` that is not executable is not the program, as with
+    /// `CommandBuilder::get_shell`; the account's login shell (host-specific,
+    /// `/bin/sh` when the password database has none) stands in, and it is an
+    /// executable file.
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_non_executable_shell_is_not_chosen() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("bash");
+        std::fs::write(&path, "").expect("write fixture");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod fixture");
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("SHELL", &path);
+        let chosen = resolve_shell_program(&cmd, None, None);
+        assert_ne!(Path::new(&chosen), path);
+        let mode = std::fs::metadata(&chosen)
+            .unwrap_or_else(|e| panic!("chosen shell {chosen:?} does not exist: {e}"))
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0, "chosen shell {chosen:?} is not executable");
+    }
+
+    /// An explicit shell is used as given, not replaced by the builder's `SHELL`.
+    #[cfg(unix)]
+    #[test]
+    fn explicit_shell_is_used_as_given() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let zsh = fixture_shell(dir.path(), "zsh");
+        let mut cmd = CommandBuilder::new("/usr/bin/fish");
+        cmd.env("SHELL", &zsh);
+        let pane = HashMap::from([("SHELL".to_owned(), zsh)]);
+        assert_eq!(
+            resolve_shell_program(&cmd, Some("/usr/bin/fish"), Some(&pane)),
+            "/usr/bin/fish"
+        );
+    }
+
     /// Regression test for the blank-window-on-bash bug.
     ///
-    /// bash needs `--posix` as a spawn-time argument.  The naive
-    /// implementation called `cmd.arg("--posix")` on a default-prog
-    /// builder, which makes `args[0] == "--posix"` — `portable_pty` then
-    /// tries to spawn a program literally named `--posix`, fails with
-    /// "doesn't exist on the filesystem", and the pane never starts (blank
-    /// window).  zsh users were unaffected because their branch adds no
-    /// args.  The fix promotes the builder to `[shell, "--posix"]` so the
-    /// shell stays `args[0]`.
+    /// A login bash needs `--posix` and `--login` as spawn-time arguments.
+    /// Calling `cmd.arg("--posix")` on a default-prog builder makes
+    /// `args[0] == "--posix"` — `portable_pty` then tries to spawn a program
+    /// literally named `--posix`, fails with "doesn't exist on the
+    /// filesystem", and the pane never starts (blank window).  zsh users were
+    /// unaffected because their branch adds no args.  The builder is promoted
+    /// to `[shell, "--posix", "--login"]` so the shell stays `args[0]`.
+    #[cfg(unix)]
     #[test]
     fn bash_injection_keeps_shell_as_argv0_not_posix_flag() {
         let mut cmd = CommandBuilder::new_default_prog();
         assert!(cmd.is_default_prog());
 
-        inject_shell_integration_env(
-            &mut cmd,
-            Shell::Bash,
-            Path::new("/tmp/freminal-resources"),
-            "/usr/bin/bash",
+        inject_bash(&mut cmd);
+
+        assert_eq!(
+            argv_of(&cmd),
+            ["/usr/bin/bash", "--posix", "--login"],
+            "args[0] must be the shell executable, never a flag"
+        );
+        assert_eq!(env_of(&cmd, "ENV"), Some(escaped_script()));
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV").as_deref(),
+            Some("1")
+        );
+    }
+
+    const RESOURCES: &str = "/tmp/freminal-resources";
+
+    /// The integration script as the injection builds it (platform separators).
+    fn script_path() -> std::path::PathBuf {
+        Path::new(RESOURCES).join("bash").join("freminal-init.bash")
+    }
+
+    fn script() -> String {
+        script_path().to_string_lossy().into_owned()
+    }
+
+    /// The script as the login launch puts it in `ENV` (escaped for bash).
+    fn escaped_script() -> String {
+        escape_env_path(&script_path())
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn argv_of(cmd: &CommandBuilder) -> Vec<String> {
+        cmd.get_argv()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn env_of(cmd: &CommandBuilder, key: &str) -> Option<String> {
+        cmd.get_env(key).map(|v| v.to_string_lossy().into_owned())
+    }
+
+    fn inject_bash(cmd: &mut CommandBuilder) -> Option<BashInjection> {
+        inject_shell_integration_env(cmd, Shell::Bash, Path::new(RESOURCES), "/usr/bin/bash")
+    }
+
+    /// The Unix default program is a login shell; the saved `ENV` mirrors the
+    /// builder's (set, empty, or unset).
+    #[cfg(unix)]
+    #[test]
+    fn bash_login_saves_the_builders_env() {
+        for (before, saved) in [
+            (Some("/home/u/.shrc"), Some("/home/u/.shrc")),
+            (Some(""), Some("")),
+            (None, None),
+        ] {
+            let mut cmd = CommandBuilder::new_default_prog();
+            cmd.env_remove("ENV");
+            cmd.env("__FREMINAL_BASH_ENV", "stale");
+            if let Some(value) = before {
+                cmd.env("ENV", value);
+            }
+            assert!(inject_bash(&mut cmd).is_some());
+            assert_eq!(env_of(&cmd, "ENV"), Some(escaped_script()));
+            assert_eq!(env_of(&cmd, "__FREMINAL_BASH_ENV").as_deref(), saved);
+            assert_eq!(
+                env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV").as_deref(),
+                Some("1")
+            );
+        }
+    }
+
+    /// An explicit shell is non-login: `--rcfile`, `ENV` untouched, sentinels gone.
+    #[test]
+    fn bash_explicit_shell_uses_rcfile_and_leaves_env_alone() {
+        for before in [Some("/home/u/.shrc"), None] {
+            let mut cmd = CommandBuilder::new("/usr/bin/bash");
+            cmd.env_remove("ENV");
+            cmd.env("__FREMINAL_BASH_ENV", "stale");
+            cmd.env("__FREMINAL_BASH_RESTORE_ENV", "1");
+            if let Some(value) = before {
+                cmd.env("ENV", value);
+            }
+            assert_eq!(inject_bash(&mut cmd), Some(BashInjection::NonLogin));
+            assert_eq!(argv_of(&cmd), ["/usr/bin/bash", "--rcfile", &script()]);
+            assert_eq!(env_of(&cmd, "ENV").as_deref(), before);
+            assert_eq!(env_of(&cmd, "__FREMINAL_BASH_ENV"), None);
+            assert_eq!(env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV"), None);
+        }
+    }
+
+    /// The launch kind for each platform and program: login only for the
+    /// default program on a non-Windows platform.
+    #[test]
+    fn bash_launch_kind_follows_platform_and_program() {
+        let default_prog = CommandBuilder::new_default_prog();
+        let explicit = CommandBuilder::new("/usr/bin/bash");
+        assert_eq!(
+            BashLaunch::select(TermPlatform::Other, &default_prog),
+            BashLaunch::Login
+        );
+        assert_eq!(
+            BashLaunch::select(TermPlatform::Other, &explicit),
+            BashLaunch::NonLogin
+        );
+        assert_eq!(
+            BashLaunch::select(TermPlatform::Windows, &default_prog),
+            BashLaunch::NonLogin
+        );
+        assert_eq!(
+            BashLaunch::select(TermPlatform::Windows, &explicit),
+            BashLaunch::NonLogin
+        );
+    }
+
+    /// Only the macOS login launch of Apple's `/bin/bash` is declined; an
+    /// explicit `/bin/bash` keeps the non-login `--rcfile` launch, and any other
+    /// bash or OS keeps its launch.
+    #[test]
+    fn apple_system_bash_login_is_declined_only_on_macos() {
+        let bin_bash = Path::new("/bin/bash");
+        let brew = Path::new("/opt/homebrew/bin/bash");
+        let launch = |os, kind, path: &Path| is_apple_system_bash_login(os, kind, path);
+        assert!(launch(HostOs::MacOs, BashLaunch::Login, bin_bash));
+        assert!(!launch(HostOs::MacOs, BashLaunch::NonLogin, bin_bash));
+        assert!(!launch(HostOs::MacOs, BashLaunch::Login, brew));
+        assert!(!launch(HostOs::Other, BashLaunch::Login, bin_bash));
+        assert!(!launch(HostOs::Windows, BashLaunch::Login, bin_bash));
+        assert!(!launch(HostOs::Windows, BashLaunch::NonLogin, bin_bash));
+    }
+
+    /// The impure wrapper never canonicalizes (or declines) off macOS, and an
+    /// unresolvable program is compared as given.
+    #[test]
+    fn declining_resolves_the_program_only_for_the_macos_login_launch() {
+        assert!(!declines_bash_injection(
+            HostOs::Other,
+            BashLaunch::Login,
+            "/bin/bash"
+        ));
+        assert!(!declines_bash_injection(
+            HostOs::MacOs,
+            BashLaunch::NonLogin,
+            "/bin/bash"
+        ));
+        assert!(!declines_bash_injection(
+            HostOs::MacOs,
+            BashLaunch::Login,
+            "/nonexistent-dir/bash"
+        ));
+    }
+
+    /// Windows' default program is `ComSpec` (`cmd.exe`), so freminal's `SHELL`
+    /// naming a bash gets no injection, whether it is set on the builder or in
+    /// the pane's `env`; a pane `ComSpec` naming bash is what would run, so it
+    /// counts.
+    #[cfg(windows)]
+    #[test]
+    fn windows_default_program_is_cmd_and_gets_no_injection() {
+        let plan = |cmd: &CommandBuilder, pane: Option<&HashMap<String, String>>| {
+            plan_shell_integration(
+                cmd,
+                SpawnedProgramKind::Shell,
+                TermProgramEnv::Advertise,
+                None,
+                pane,
+            )
+        };
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("ComSpec", r"C:\Windows\System32\cmd.exe");
+        cmd.env("SHELL", r"C:\Git\bin\bash.exe");
+        assert_eq!(plan(&cmd, None), None);
+        let pane = HashMap::from([("SHELL".to_owned(), r"C:\Git\bin\bash.exe".to_owned())]);
+        assert_eq!(plan(&cmd, Some(&pane)), None);
+
+        let pane = HashMap::from([("ComSpec".to_owned(), r"C:\Git\bin\bash.exe".to_owned())]);
+        assert_eq!(
+            plan(&cmd, Some(&pane)),
+            Some((Shell::Bash, r"C:\Git\bin\bash.exe".to_owned()))
+        );
+    }
+
+    /// An explicit bash on Windows is non-login and gets `--rcfile`.
+    #[cfg(windows)]
+    #[test]
+    fn windows_explicit_bash_gets_rcfile() {
+        let program = r"C:\Git\bin\bash.exe";
+        let mut cmd = CommandBuilder::new(program);
+        let plan = plan_shell_integration(
+            &cmd,
+            SpawnedProgramKind::Shell,
+            TermProgramEnv::Advertise,
+            Some(program),
+            None,
+        );
+        assert_eq!(plan, Some((Shell::Bash, program.to_owned())));
+        assert_eq!(
+            inject_shell_integration_env(&mut cmd, Shell::Bash, Path::new(RESOURCES), program),
+            Some(BashInjection::NonLogin)
+        );
+        assert_eq!(argv_of(&cmd), [program, "--rcfile", &script()]);
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV"), None);
+    }
+
+    /// A pane `env` `ENV` must not replace the script: it becomes the saved
+    /// user `ENV`.  Sentinel names in the pane env cannot disable the restore.
+    #[test]
+    fn bash_login_pane_env_is_moved_into_the_sentinel() {
+        let login = BashLogin {
+            script: script_path(),
+            user_env: Some("/builder/env".into()),
+        };
+        let mut cmd = CommandBuilder::new_default_prog();
+        let pane = HashMap::from([
+            ("ENV".to_owned(), "/pane/env".to_owned()),
+            ("__FREMINAL_BASH_ENV".to_owned(), "/evil".to_owned()),
+            ("__FREMINAL_BASH_RESTORE_ENV".to_owned(), "0".to_owned()),
+        ]);
+        apply_extra_env(&mut cmd, &pane);
+        login.apply(&mut cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, "ENV"), Some(escaped_script()));
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_ENV").as_deref(),
+            Some("/pane/env")
+        );
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV").as_deref(),
+            Some("1")
         );
 
-        let argv = cmd.get_argv();
+        // Without a pane `ENV`, the builder's value is restored even if the
+        // pane env overwrote the sentinel.
+        let pane = HashMap::from([("__FREMINAL_BASH_ENV".to_owned(), "/evil".to_owned())]);
+        apply_extra_env(&mut cmd, &pane);
+        login.apply(&mut cmd, Some(&pane));
         assert_eq!(
-            argv.first().map(|a| a.to_str()),
-            Some(Some("/usr/bin/bash")),
-            "args[0] must be the shell executable, never the --posix flag"
+            env_of(&cmd, "__FREMINAL_BASH_ENV").as_deref(),
+            Some("/builder/env")
+        );
+    }
+
+    /// A non-login bash does not read `ENV`, so a pane's `ENV` simply passes
+    /// through the re-assertion.
+    #[test]
+    fn bash_non_login_pane_env_passes_through() {
+        let mut cmd = CommandBuilder::new("/usr/bin/bash");
+        let injection = inject_bash(&mut cmd).expect("bash injection");
+        let pane = HashMap::from([("ENV".to_owned(), "/pane/env".to_owned())]);
+        apply_extra_env(&mut cmd, &pane);
+        injection.apply(&mut cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, "ENV").as_deref(), Some("/pane/env"));
+    }
+
+    /// A pane `env` naming the login-only sentinels must not reach a non-login
+    /// bash: the script would run its login-only steps.  The re-assertion after
+    /// the pane env removes them again.
+    #[test]
+    fn bash_non_login_pane_env_cannot_set_the_sentinels() {
+        let mut cmd = CommandBuilder::new("/usr/bin/bash");
+        let injection = inject_bash(&mut cmd).expect("bash injection");
+        let pane = HashMap::from([
+            ("__FREMINAL_BASH_ENV".to_owned(), "/evil".to_owned()),
+            ("__FREMINAL_BASH_RESTORE_ENV".to_owned(), "1".to_owned()),
+        ]);
+        apply_extra_env(&mut cmd, &pane);
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV").as_deref(),
+            Some("1"),
+            "the pane env does set them before the re-assertion"
+        );
+        injection.apply(&mut cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_ENV"), None);
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV"), None);
+    }
+
+    /// The login launch carries the `BASHOPTS` the child will get: the
+    /// builder's, replaced by the pane's when the pane sets one, and removed
+    /// (even a stale sentinel) when there is none.
+    #[test]
+    fn bash_login_carries_the_inherited_bashopts() {
+        let login = BashLogin {
+            script: script_path(),
+            user_env: None,
+        };
+
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("BASHOPTS", "cmdhist:inherit_errexit");
+        cmd.env("__FREMINAL_BASH_OPTS", "stale");
+        login.apply(&mut cmd, None);
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("cmdhist:inherit_errexit")
+        );
+
+        let pane = HashMap::from([
+            ("BASHOPTS".to_owned(), "shift_verbose".to_owned()),
+            ("__FREMINAL_BASH_OPTS".to_owned(), "evil".to_owned()),
+        ]);
+        apply_extra_env(&mut cmd, &pane);
+        login.apply(&mut cmd, Some(&pane));
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("shift_verbose"),
+            "the pane's BASHOPTS is the one the child gets"
+        );
+
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env_remove("BASHOPTS");
+        cmd.env("__FREMINAL_BASH_OPTS", "stale");
+        login.apply(&mut cmd, None);
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+
+        // A pane env that sets only the sentinel cannot invent options.
+        let pane = HashMap::from([("__FREMINAL_BASH_OPTS".to_owned(), "evil".to_owned())]);
+        apply_extra_env(&mut cmd, &pane);
+        login.apply(&mut cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+    }
+
+    /// The login injection sets the sentinel at spawn from the builder's
+    /// `BASHOPTS`; a non-login launch never carries it, whether a stale value
+    /// was on the builder or the pane env names it.
+    #[cfg(unix)]
+    #[test]
+    fn bash_inherited_bashopts_sentinel_follows_the_launch_kind() {
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("BASHOPTS", "extglob");
+        assert!(matches!(
+            inject_bash(&mut cmd),
+            Some(BashInjection::Login(_))
+        ));
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("extglob")
+        );
+
+        let mut cmd = CommandBuilder::new("/usr/bin/bash");
+        cmd.env("BASHOPTS", "extglob");
+        cmd.env("__FREMINAL_BASH_OPTS", "stale");
+        let injection = inject_bash(&mut cmd).expect("bash injection");
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+        let pane = HashMap::from([("__FREMINAL_BASH_OPTS".to_owned(), "evil".to_owned())]);
+        apply_extra_env(&mut cmd, &pane);
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("evil"),
+            "the pane env does set it before the re-assertion"
+        );
+        injection.apply(&mut cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+        assert_eq!(env_of(&cmd, "BASHOPTS").as_deref(), Some("extglob"));
+    }
+
+    /// Bash expands `$ENV` like the inside of double quotes, so `\`, `$` and a
+    /// backtick in the script path each get a backslash; other characters,
+    /// double quotes and spaces included, are left alone.
+    #[test]
+    fn env_path_escapes_expansion_characters_only() {
+        for (path, escaped) in [
+            ("/plain/dir/s.bash", "/plain/dir/s.bash"),
+            ("/a$x/s", "/a\\$x/s"),
+            ("/a`b/s", "/a\\`b/s"),
+            ("/a\\b/s", "/a\\\\b/s"),
+            ("/a\\$x/s", "/a\\\\\\$x/s"),
+            ("/a \"q\" ~!{b}*/s", "/a \"q\" ~!{b}*/s"),
+        ] {
+            assert_eq!(escape_env_path(Path::new(path)), OsString::from(escaped));
+        }
+    }
+
+    /// Only ASCII bytes are escaped: a path that is not valid UTF-8 keeps its bytes.
+    #[cfg(unix)]
+    #[test]
+    fn env_path_keeps_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(OsStr::from_bytes(b"/a\xff$\xfe/s"));
+        assert_eq!(
+            escape_env_path(path).as_os_str().as_bytes(),
+            b"/a\xff\\$\xfe/s"
+        );
+    }
+
+    /// The script path in `ENV` is escaped, and the saved user `ENV` is not: the
+    /// script puts that one back verbatim.
+    #[cfg(unix)]
+    #[test]
+    fn bash_login_escapes_the_script_path_but_not_the_saved_env() {
+        let login = BashLogin {
+            script: std::path::PathBuf::from("/res/$a`b\\c/freminal-init.bash"),
+            user_env: Some("/home/u/$HOME/.shrc".into()),
+        };
+        let mut cmd = CommandBuilder::new_default_prog();
+        login.apply(&mut cmd, None);
+        assert_eq!(
+            env_of(&cmd, "ENV").as_deref(),
+            Some("/res/\\$a\\`b\\\\c/freminal-init.bash")
         );
         assert_eq!(
-            argv.get(1).map(|a| a.to_str()),
-            Some(Some("--posix")),
-            "--posix must be the second argv element"
+            env_of(&cmd, "__FREMINAL_BASH_ENV").as_deref(),
+            Some("/home/u/$HOME/.shrc")
         );
-        // The ENV var that makes the integration script auto-load must be set.
+    }
+
+    /// A real `bash --posix -i` opens the script named by the injected `ENV`
+    /// even when its directory holds `$x`, a backtick and a backslash, which
+    /// bash would otherwise expand into another path.
+    #[cfg(unix)]
+    #[test]
+    fn bash_opens_an_env_script_whose_directory_needs_escaping() {
+        use std::process::{Command, Stdio};
+
+        let bash_works = Command::new("bash")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !bash_works {
+            eprintln!("SKIP: bash is not installed");
+            return;
+        }
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+
+        // macOS's built-in bash never reads `$ENV` in POSIX mode.  The fixture
+        // builds its marker at run time, so an echoed `ENV` could not match it.
+        let probe = tmp.path().join("probe-env");
+        std::fs::write(&probe, "printf 'ENV%sREAD\\n' _\n").expect("write probe");
+        let mut probe_cmd = Command::new("bash");
+        probe_cmd
+            .args(["--posix", "--noediting", "-i"])
+            .env_clear()
+            .env("ENV", &probe)
+            .env("HOME", tmp.path())
+            .env("TERM", "dumb")
+            .stdin(Stdio::null());
+        if let Some(path) = std::env::var_os("PATH") {
+            probe_cmd.env("PATH", path);
+        }
+        let probed = probe_cmd.output().expect("run bash probe");
+        if !String::from_utf8_lossy(&probed.stdout).contains("ENV_READ") {
+            // Only Apple's bash is known to ignore `ENV` here; elsewhere a failed
+            // probe must fail the test rather than skip it.
+            if cfg!(target_os = "macos") {
+                eprintln!("SKIP: this bash ignores ENV in POSIX mode (macOS's built-in bash)");
+                return;
+            }
+            panic!("bash did not read ENV in POSIX mode: {probed:?}");
+        }
+
+        let dir = tmp.path().join("a$x`b\\c");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let script = dir.join("freminal-init.bash");
+        std::fs::write(&script, "printf 'ENV_SCRIPT_RAN\\n'\n").expect("write script");
+
+        let login = BashLogin {
+            script,
+            user_env: None,
+        };
+        let mut cmd = CommandBuilder::new_default_prog();
+        login.apply(&mut cmd, None);
+        let env_value = cmd.get_env("ENV").expect("ENV is set").to_os_string();
+
+        let mut bash = Command::new("bash");
+        bash.args(["--posix", "-i"])
+            .env_clear()
+            .env("ENV", env_value)
+            .env("HOME", tmp.path())
+            .env("TERM", "dumb")
+            .stdin(Stdio::null());
+        if let Some(path) = std::env::var_os("PATH") {
+            bash.env("PATH", path);
+        }
+        let output = bash.output().expect("run bash");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(
-            cmd.get_env("ENV").is_some(),
-            "bash integration must set $ENV to the init script"
+            combined.contains("ENV_SCRIPT_RAN"),
+            "bash did not read the ENV script: {combined:?}"
         );
     }
 
@@ -3411,5 +4340,190 @@ mod start_program_failure_tests {
         let text = error.to_string();
         assert!(text.contains(program), "{text}");
         assert!(text.contains("os error"), "{text}");
+    }
+}
+
+/// The reader thread's channel to the consumer is bounded, so a consumer that
+/// does not receive stalls the reader (and, through the kernel's buffer, the
+/// child), and a dropped receiver ends a reader that is blocked that way.
+///
+/// Every channel here comes from `pty_read_channel`, the constructor
+/// production uses. The waits are hang guards, never what a test asserts on.
+#[cfg(all(test, unix))]
+mod read_backpressure_tests {
+    use super::{PtySpawnConfig, PtyWrite, ReplyQueue, run_terminal};
+    use crate::io::{
+        ChildExitStatus, PTY_READ_QUEUE_CAPACITY, PtyRead, SudoTerminfo, TermProgramEnv,
+        pty_read_channel,
+    };
+    use crossbeam_channel::{Receiver, Sender};
+    use freminal_common::{pty_write::FreminalTerminalSize, term_name::TermName};
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// How long a test waits for something that must happen before it calls the
+    /// run hung.
+    const HANG_GUARD: Duration = Duration::from_secs(30);
+
+    /// A child that writes `0`, `1`, `2`, ... one per line, for as long as it
+    /// can write.
+    const COUNTER: &str = "i=0; while :; do echo $i; i=$((i+1)); done";
+
+    /// Ends the flooding child when the test ends, even if an assertion failed.
+    struct KillOnDrop(Pid);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = kill(self.0, Signal::SIGKILL);
+        }
+    }
+
+    /// A flooding child and the ends of its pane's channels.
+    struct Flood {
+        reads: Receiver<PtyRead>,
+        close: Sender<PtyWrite>,
+        exit: Receiver<ChildExitStatus>,
+        reader_shutdown: Arc<AtomicBool>,
+        _guard: KillOnDrop,
+    }
+
+    impl Flood {
+        /// `None` when the pane cannot be started.
+        fn start() -> Option<Self> {
+            let (close, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();
+            let (_reply_tx, reply_rx) = crossbeam_channel::bounded::<PtyWrite>(1);
+            let (send_tx, reads) = pty_read_channel();
+            let spawn_cfg = PtySpawnConfig {
+                command: Some((
+                    String::from("/bin/sh"),
+                    vec![String::from("-c"), String::from(COUNTER)],
+                )),
+                shell: None,
+                cwd: Some(std::path::Path::new("/")),
+                extra_env: None,
+                term: &TermName::default(),
+                term_program: TermProgramEnv::Omit,
+                sudo_terminfo: SudoTerminfo::Unchanged,
+            };
+            let result = run_terminal(
+                write_rx,
+                ReplyQueue {
+                    rx: reply_rx,
+                    queued_bytes: Arc::new(AtomicUsize::new(0)),
+                    pending_resize: Arc::new(arc_swap::ArcSwapOption::const_empty()),
+                },
+                send_tx,
+                spawn_cfg,
+                None,
+                &FreminalTerminalSize {
+                    width: 80,
+                    height: 24,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                0,
+            )
+            .ok()?;
+            let raw = result.child_pid?;
+            let pid = Pid::from_raw(i32::try_from(raw).ok()?);
+            Some(Self {
+                reads,
+                close,
+                exit: result.child_exit_rx,
+                reader_shutdown: result.reader_shutdown,
+                _guard: KillOnDrop(pid),
+            })
+        }
+
+        /// Wait until the channel is full, checking after every look that it
+        /// never holds more than its bound.
+        fn wait_until_full(&self) {
+            // The bound is part of the channel itself: an unbounded one has no
+            // capacity, whatever it happens to hold when it is looked at.
+            assert_eq!(self.reads.capacity(), Some(PTY_READ_QUEUE_CAPACITY));
+            let deadline = Instant::now() + HANG_GUARD;
+            loop {
+                let queued = self.reads.len();
+                assert!(queued <= PTY_READ_QUEUE_CAPACITY, "{queued} queued");
+                if queued == PTY_READ_QUEUE_CAPACITY {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the flood never filled the channel"
+                );
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    /// The whole numbers in `bytes`, in order; a partial last line is left out.
+    fn numbers(bytes: &[u8]) -> Vec<u64> {
+        let text = String::from_utf8_lossy(bytes);
+        let mut lines: Vec<&str> = text.split("\r\n").collect();
+        lines.pop();
+        lines
+            .iter()
+            .filter_map(|line| line.trim().parse::<u64>().ok())
+            .collect()
+    }
+
+    #[test]
+    fn a_consumer_that_does_not_receive_leaves_the_flood_at_the_bound_and_loses_nothing() {
+        let Some(flood) = Flood::start() else {
+            panic!("the flooding pane must start");
+        };
+        flood.wait_until_full();
+
+        // Take far more than the bound while the child keeps writing: every read
+        // arrives, in order, so the channel only made the child wait.
+        let mut bytes = Vec::new();
+        let deadline = Instant::now() + HANG_GUARD;
+        for _ in 0..4 * PTY_READ_QUEUE_CAPACITY {
+            let read = flood
+                .reads
+                .recv_deadline(deadline)
+                .expect("the flood goes on once the consumer receives again");
+            assert!(flood.reads.len() <= PTY_READ_QUEUE_CAPACITY);
+            bytes.extend_from_slice(&read.buf[..read.read_amount]);
+        }
+        let seen = numbers(&bytes);
+        assert!(seen.len() > 100, "{} numbers", seen.len());
+        for pair in seen.windows(2) {
+            assert_eq!(pair[0] + 1, pair[1], "output went missing");
+        }
+    }
+
+    #[test]
+    fn dropping_the_receiver_ends_a_reader_blocked_on_a_full_channel_and_the_pane_closes() {
+        let Some(flood) = Flood::start() else {
+            panic!("the flooding pane must start");
+        };
+        flood.wait_until_full();
+        // What the consumer does before it exits: the failed send is then an
+        // expected teardown.
+        flood.reader_shutdown.store(true, Ordering::Release);
+        let Flood {
+            reads, close, exit, ..
+        } = flood;
+
+        // The pane closes while the reader is blocked in `send` and the
+        // receiver is still alive and not receiving. The close wake cannot
+        // reach a thread parked there, so the writer thread now waits for it.
+        drop(close);
+        // The receiver's drop fails the blocked send. The reader then discards
+        // until the close wakes it, and the writer thread goes on to hang the
+        // child up: the child's end by SIGHUP is how that is seen from outside.
+        drop(reads);
+
+        let status = exit.recv_timeout(HANG_GUARD);
+        let hung_up = matches!(
+            status,
+            Ok(ChildExitStatus::Signalled(number)) if Signal::try_from(number) == Ok(Signal::SIGHUP)
+        );
+        assert!(hung_up, "the child was not hung up: {status:?}");
     }
 }

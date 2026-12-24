@@ -127,18 +127,27 @@ fn parse_entry(entry: &str) -> Result<TransparentBackgroundColor, TransparentCol
     Ok(TransparentBackgroundColor { rgb, opacity })
 }
 
-/// Split the Settings text form of the list (entries separated by whitespace,
-/// as in `kitty.conf`) into list entries.
+/// Split the Settings text form of the list (one entry per line) into list
+/// entries.
+///
+/// Each line is trimmed and blank lines are dropped. A newline cannot occur
+/// in a colour specification, whereas a space can (`dark slate gray`,
+/// `oklch(0.7 0.1 200)`), so lines keep every valid entry whole.
 #[must_use]
 pub fn transparent_colors_from_text(text: &str) -> Vec<String> {
-    text.split_whitespace().map(str::to_owned).collect()
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
-/// Join list entries into the Settings text form, the inverse of
-/// [`transparent_colors_from_text`].
+/// Join list entries into the Settings text form, one per line: the inverse
+/// of [`transparent_colors_from_text`] for entries that hold no newline and
+/// are not blank.
 #[must_use]
 pub fn transparent_colors_to_text(entries: &[String]) -> String {
-    entries.join(" ")
+    entries.join("\n")
 }
 
 #[cfg(test)]
@@ -324,13 +333,33 @@ mod tests {
     }
 
     #[test]
-    fn the_text_form_round_trips_a_space_separated_list() {
-        let entries = transparent_colors_from_text("  red@0.5   #00ff00@0.3 ");
-        assert_eq!(entries, list(&["red@0.5", "#00ff00@0.3"]));
+    fn the_text_form_round_trips_entries_with_internal_spaces() {
+        let entries = list(&["dark slate gray@0.5", "blue@0.3", "oklch(0.7 0.1 200)@0.4"]);
+        let text = transparent_colors_to_text(&entries);
+        assert_eq!(transparent_colors_from_text(&text), entries);
+        let resolved = resolve_transparent_background_colors(&transparent_colors_from_text(&text));
+        assert_eq!(resolved.issues, Vec::new());
+        assert_eq!(resolved.colors.iter().count(), 3);
+    }
+
+    #[test]
+    fn the_text_form_takes_one_trimmed_entry_per_line() {
         assert_eq!(
-            transparent_colors_to_text(&entries),
-            "red@0.5 #00ff00@0.3".to_owned()
+            transparent_colors_from_text("  red@0.5 \r\n\r\n\n  #00ff00@0.3\n"),
+            list(&["red@0.5", "#00ff00@0.3"])
         );
-        assert_eq!(transparent_colors_from_text("   "), Vec::<String>::new());
+        assert_eq!(
+            transparent_colors_to_text(&list(&["red@0.5", "#00ff00@0.3"])),
+            "red@0.5\n#00ff00@0.3".to_owned()
+        );
+        assert_eq!(
+            transparent_colors_from_text(" \n  \r\n"),
+            Vec::<String>::new()
+        );
+        // Spaces alone no longer separate entries.
+        assert_eq!(
+            transparent_colors_from_text("red@0.5 blue"),
+            list(&["red@0.5 blue"])
+        );
     }
 }

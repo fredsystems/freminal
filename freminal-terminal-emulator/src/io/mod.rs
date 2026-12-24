@@ -28,6 +28,7 @@ pub use term_program_env::TermProgramEnv;
 // can use the same definitions without creating a circular dependency.
 pub use freminal_common::pty_write::{FreminalTerminalSize, PtyWrite};
 
+use freminal_buffer::buffer::HistoryEpoch;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 use freminal_common::themes::ThemePalette;
@@ -38,6 +39,51 @@ use crate::snapshot::BufferExtent;
 pub struct PtyRead {
     pub buf: Vec<u8>,
     pub read_amount: usize,
+}
+
+/// How many [`PtyRead`]s the channel from a pane's reader thread to its
+/// consumer holds: 256 reads.
+///
+/// That is at most 1 MiB, since each read fills up to the reader's 4096-byte
+/// buffer. The capacity counts reads, not bytes, so line-at-a-time output fills
+/// it with a few kilobytes.
+///
+/// The channel is bounded so that a consumer that stops receiving stops the
+/// program too. While the pane's output is held (a file-transfer packet that is
+/// partly applied, or an image-file request waiting for the user) the consumer
+/// does not receive, and the reader, blocked in `send` on the full channel,
+/// stops reading the terminal; its kernel buffer then fills and the program
+/// blocks in `write`. Queued without a bound, `cat /dev/zero` after a held
+/// command would grow memory for as long as the hold lasts.
+///
+/// The number is just under four of the GUI consumer's batches: a batch is the
+/// read the consumer waits for plus up to 64 more it takes without waiting, 65
+/// in all. The reader can therefore queue several whole batches ahead while the
+/// consumer parses one. It is not one batch: the consumer takes reads one at a
+/// time and frees a slot as it goes, and with a queue of 64 reads (one less than
+/// a batch) the reader and the consumer wait on each other more often. A `seq`
+/// flood ran 5.5% slower at the median than with the unbounded channel at 64,
+/// with one sample four times slower, and 2.8% slower at 256. A held pane costs
+/// 1 MiB at most, and the kernel's terminal buffering (a few kilobytes in the
+/// line discipline, more in the flip buffers) is what fills next, so the program
+/// blocks soon after the channel is full. In a flood the old unbounded channel
+/// kept growing, since parsing is slower than reading; the bound moves that
+/// excess out of freminal's memory and into the program's `write`.
+///
+/// A reader blocked in `send` cannot see the pane's close wake (the wake is a
+/// readiness wait before each read); it ends because the receiver is dropped,
+/// which fails the send. Every owner of the receiver must therefore drop it
+/// when the pane ends, and none may hold it while waiting for the reader.
+pub const PTY_READ_QUEUE_CAPACITY: usize = 256;
+
+/// The channel a pane's reader thread sends its reads on and its consumer
+/// receives them from, bounded to [`PTY_READ_QUEUE_CAPACITY`].
+#[must_use]
+pub fn pty_read_channel() -> (
+    crossbeam_channel::Sender<PtyRead>,
+    crossbeam_channel::Receiver<PtyRead>,
+) {
+    crossbeam_channel::bounded(PTY_READ_QUEUE_CAPACITY)
 }
 
 /// The geometry of a text selection.
@@ -55,14 +101,101 @@ pub enum SelectionShape {
     Block,
 }
 
+/// Where a scroll request from the GUI wants the view to be.
+///
+/// A distance from the live bottom would land on a different row whenever
+/// output arrives between the snapshot the GUI computed it from and the moment
+/// the PTY thread applies it, so a scrolled-back target names the row instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollTarget {
+    /// The live view: the newest rows, following output.
+    LiveBottom,
+    /// A scrolled-back view whose first row is `row`.
+    TopRow {
+        /// The row's logical number in the snapshot the request was computed
+        /// from.
+        row: RowNumber,
+        /// The reflow generation `row` was numbered in. The PTY thread follows
+        /// the row through every reflow after it to find where the text went.
+        numbered_in: ReflowGeneration,
+        /// The history `row` was taken from. If the scrollback was erased, the
+        /// terminal reset or the screen switched since, the row names nothing
+        /// and the PTY thread puts the view at the live bottom.
+        history: HistoryEpoch,
+    },
+}
+
+/// What a double or triple click selects around the clicked cell.
+///
+/// Carried on the input channel with [`InputEvent::ResolveSelectionUnit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SelectionUnitKind {
+    /// A run of word characters, continued over soft wraps.
+    Word,
+    /// The whole logical line: every row joined by a soft wrap.
+    Line,
+}
+
+/// Which of the two questions a [`InputEvent::ResolveSelectionUnit`] request
+/// asks, and so which answer it supersedes.
+///
+/// A selection can have one request of each slot outstanding at once: the
+/// unit the user clicked, and the unit under the pointer the edge of a drag is
+/// moving over. The emulator keeps the newest answer of each slot, so a request
+/// of one slot never overwrites the other slot's answer, however the two are
+/// batched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnitRequestSlot {
+    /// The unit of the click that began the selection.
+    ClickedUnit,
+    /// The unit under the pointer, for the edge a drag is moving.
+    MovingEdge,
+}
+
+/// Names one [`InputEvent::ResolveSelectionUnit`] request so the answer in a
+/// snapshot can be matched to the click that asked.
+///
+/// The GUI allocates ids, one counter per pane, and never reuses one: an
+/// answer whose id is not the pending one is stale and is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UnitRequestId(u64);
+
+impl UnitRequestId {
+    /// The first id a counter hands out.
+    pub const FIRST: Self = Self(0);
+
+    /// The id after this one.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
 /// Events sent from the GUI thread to the PTY processing thread.
 ///
 /// The GUI sends these through a `crossbeam_channel::Sender<InputEvent>`.
 /// The PTY thread receives them in its `select!` loop alongside `PtyRead`.
 #[derive(Debug, Clone)]
 pub enum InputEvent {
-    /// Raw bytes to write to the PTY (keyboard input).
+    /// Typed keys and pasted or inserted text, written to the PTY.
+    ///
+    /// Typing goes to the live bottom, where the cursor is, so the PTY thread
+    /// returns a scrolled-back view there before writing these bytes.
     Key(Vec<u8>),
+    /// Bytes the pointer produced for the child: mouse reports, and the
+    /// alternate screen's wheel converted to arrow keys.
+    ///
+    /// Written to the child like [`InputEvent::Key`], but they are not typing,
+    /// so they leave a scrolled-back view where it is.
+    PointerInput(Vec<u8>),
+    /// Key bytes that are not typing: a key release, or a modifier key pressed,
+    /// repeated or released on its own, which the kitty keyboard protocol
+    /// reports.
+    ///
+    /// Written to the child like [`InputEvent::Key`], but releasing Shift after
+    /// scrolling back is not an act of typing, so they leave a scrolled-back
+    /// view where it is.
+    KeyReport(Vec<u8>),
     /// New terminal dimensions in character cells and font pixel size.
     ///
     /// Fields: `(width_chars, height_chars, font_pixel_width, font_pixel_height)`.
@@ -71,19 +204,23 @@ pub enum InputEvent {
     Resize(usize, usize, usize, usize),
     /// Window focus gained (`true`) or lost (`false`).
     FocusChange(bool),
-    /// Desired scroll window: scroll offset (rows from the bottom, 0 = live
+    /// Desired scroll window: the row the view should start at (or the live
     /// view) plus extra rows to flatten above the visible window.
     ///
     /// Sent by the GUI when the user scrolls up/down on the primary screen, or
     /// when command-block folds in the visible window change. The PTY thread
-    /// stores both and uses them when building the next snapshot so the
-    /// flattened window covers `term_height + extra_rows` rows (the extra rows
-    /// sit above the normal visible window).
+    /// resolves `target` against the buffer as it is when the event arrives,
+    /// and uses the result and `extra_rows` when building the next snapshot so
+    /// the flattened window covers `term_height + extra_rows` rows (the extra
+    /// rows sit above the normal visible window).
     ///
     /// `extra_rows` is `0` in the common case (no folds in view). It only
     /// moves the top of the flatten window; the live bottom, `show_cursor`,
     /// and scroll position are unaffected.
-    ScrollOffset { offset: usize, extra_rows: usize },
+    ScrollView {
+        target: ScrollTarget,
+        extra_rows: usize,
+    },
     /// The user selected a new color theme in the Settings Modal.
     ///
     /// The PTY thread updates `handler.set_theme()` so subsequent snapshots
@@ -134,12 +271,37 @@ pub enum InputEvent {
         /// `start_col` and `end_col` (the same column range on each row).
         shape: SelectionShape,
     },
+    /// Resolve a double or triple click's unit over the whole buffer.
+    ///
+    /// The GUI sends it when the unit it computed inside the snapshot window
+    /// reaches the window's edge across a soft wrap, so rows it does not hold
+    /// (scrollback above, rows below a scrolled-back view) are part of it. The
+    /// PTY thread carries the cell through any reflow since `reflow`, resolves
+    /// the unit, and the next snapshot carries the answer in
+    /// [`TerminalSnapshot::resolved_units`](crate::snapshot::TerminalSnapshot::resolved_units),
+    /// in the answer of `slot`.
+    ResolveSelectionUnit {
+        /// Names the request; the answer carries it back.
+        request: UnitRequestId,
+        /// The answer this request replaces: only the newest answer of each
+        /// slot is kept.
+        slot: UnitRequestSlot,
+        /// Resolve a word or a whole line.
+        kind: SelectionUnitKind,
+        /// The clicked cell's stable row number.
+        row: RowNumber,
+        /// The clicked cell's column (0-indexed).
+        col: usize,
+        /// The reflow generation `row` is numbered in.
+        reflow: ReflowGeneration,
+    },
     /// Erase the scrollback buffer, leaving the visible display intact.
     ///
     /// Triggered by the `ClearScrollback` `KeyAction`. The PTY thread calls
     /// `buffer_mut().erase_scrollback()` and resets `requested_scroll_offset` to 0
     /// (the GUI must also reset its local `ViewState::scroll_offset` so the
-    /// next frame renders from the live view).
+    /// next frame renders from the live view). The scrollback the view was
+    /// scrolled into is gone, so the view returns to the bottom.
     ClearScrollback,
     /// Reset the terminal to its power-on state.
     ///
@@ -247,6 +409,13 @@ const _: () = assert!(size_of::<InputEvent>() <= 56);
 pub struct SearchCorpus {
     /// The buffer rows this corpus covers.
     pub extent: BufferExtent,
+    /// The newest reflow generation at the moment the corpus was cut.
+    ///
+    /// Row numbers in the corpus are those of the buffer after that reflow
+    /// (or a splice that renumbered rows). A consumer that has already applied
+    /// a newer generation holds anchors numbered from after a renumbering this
+    /// corpus predates, and must not accept it.
+    pub reflow: ReflowGeneration,
     /// Scrollback followed by the visible window, rows separated by
     /// [`TChar::NewLine`].
     pub chars: Vec<TChar>,

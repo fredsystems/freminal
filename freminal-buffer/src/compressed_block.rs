@@ -23,6 +23,7 @@
 //! [`CompactRow::to_row`].
 
 use conv2::ValueFrom;
+use freminal_common::buffer_states::tchar::{ClusterId, TChar};
 
 use crate::compact_row::CompactRow;
 
@@ -49,10 +50,25 @@ pub struct CompressedBlock {
     /// itself, so callers can read it via [`CompressedBlock::row_count`]
     /// without paying for a decompress.
     row_count: u32,
+    /// The distinct [`ClusterId`]s held by every `TChar::Cluster` in this
+    /// block's rows (text-sizing block text included), sorted ascending by
+    /// [`ClusterId::raw`]. `None` when the rows hold no cluster, which is
+    /// nearly every block, so the common case allocates nothing.
+    ///
+    /// Recorded once in [`CompressedBlock::from_rows`] and exact for the
+    /// block's whole life: a block's rows never change while compressed
+    /// (touching one decompresses it and removes it). A sweep over the cluster
+    /// table reads it to mark this block's ids without decompressing.
+    cluster_ids: Option<Box<[ClusterId]>>,
 }
 
 impl CompressedBlock {
     /// Build a compressed block from a run of `CompactRow`s.
+    ///
+    /// Also records the block's cluster-id summary (see
+    /// [`CompressedBlock::cluster_ids`]) from the rows' characters. The
+    /// summary is not part of the compressed payload, and it stays exact
+    /// because the rows are immutable while compressed.
     ///
     /// Serializes `rows` (via [`CompactRow::to_bytes`]) into one
     /// contiguous buffer prefixed with a little-endian `u32` row count,
@@ -76,11 +92,38 @@ impl CompressedBlock {
         let decompressed_len = u32::value_from(plain.len()).unwrap_or(u32::MAX);
         let compressed = lz4_flex::block::compress(&plain);
 
+        let mut ids: Vec<ClusterId> = rows
+            .iter()
+            .flat_map(CompactRow::chars)
+            .filter_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        ids.sort_unstable_by_key(|id| id.raw());
+        ids.dedup();
+        let cluster_ids = if ids.is_empty() {
+            None
+        } else {
+            Some(ids.into_boxed_slice())
+        };
+
         Self {
             compressed,
             decompressed_len,
             row_count,
+            cluster_ids,
         }
+    }
+
+    /// The distinct cluster ids held by this block's rows, sorted ascending
+    /// by [`ClusterId::raw`]; empty when the rows hold none.
+    ///
+    /// Read without decompressing: it is recorded when the block is built and
+    /// stays exact because the rows never change while compressed.
+    #[must_use]
+    pub fn cluster_ids(&self) -> &[ClusterId] {
+        self.cluster_ids.as_deref().unwrap_or(&[])
     }
 
     /// Decompress this block back into its original `CompactRow`s,
@@ -171,10 +214,16 @@ impl CompressedBlock {
     /// Heap bytes retained by this block's backing allocation, computed
     /// from allocation *capacity* (the real resident cost), not `len()`.
     /// Mirrors the accounting style of [`CompactRow::heap_bytes`] and
-    /// `Buffer::heap_bytes`.
+    /// `Buffer::heap_bytes`. Includes the cluster-id summary when the block
+    /// has one (a boxed slice's length is its allocation), so a block of
+    /// cluster-heavy rows is not under-reported.
     #[must_use]
     pub const fn heap_bytes(&self) -> usize {
-        self.compressed.capacity()
+        let summary = match &self.cluster_ids {
+            Some(ids) => ids.len().saturating_mul(std::mem::size_of::<ClusterId>()),
+            None => 0,
+        };
+        self.compressed.capacity().saturating_add(summary)
     }
 }
 
@@ -501,6 +550,148 @@ mod tests {
         // `compressed_bytes()` (which reports `len()`).
         assert!(block.heap_bytes() >= block.compressed_bytes());
         assert!(block.compressed_bytes() > 0);
+    }
+
+    #[test]
+    fn heap_bytes_counts_the_cluster_summary() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+
+        let mut table = ClusterTable::new();
+        let a = long_cluster("e", 15, &mut table);
+        let b = long_cluster("o", 17, &mut table);
+        let block = CompressedBlock::from_rows(&[row_holding(&[a, b])]);
+
+        let ids = block.cluster_ids().len();
+        assert_eq!(ids, 2);
+        assert_eq!(
+            block.heap_bytes(),
+            block.compressed.capacity() + std::mem::size_of_val(block.cluster_ids()),
+            "the summary allocation is part of the block's heap cost"
+        );
+    }
+
+    #[test]
+    fn heap_bytes_of_an_ascii_block_is_only_the_compressed_payload() {
+        let compact = [CompactRow::from_row(&ascii_row(20, "hello"))];
+        let block = CompressedBlock::from_rows(&compact);
+        assert!(block.cluster_ids.is_none());
+        assert_eq!(block.heap_bytes(), block.compressed.capacity());
+    }
+
+    fn row_holding(chars: &[TChar]) -> CompactRow {
+        let mut row = Row::new(20);
+        row.insert_text(
+            0,
+            chars,
+            &freminal_common::buffer_states::format_tag::FormatTag::default(),
+        );
+        CompactRow::from_row(&row)
+    }
+
+    /// A cluster too long for inline storage, distinct per (`base`, `len`).
+    fn long_cluster(
+        base: &str,
+        len: usize,
+        table: &mut freminal_common::buffer_states::cluster_table::ClusterTable,
+    ) -> TChar {
+        let mut text = String::from(base);
+        while text.len() < len {
+            text.push('\u{0301}');
+        }
+        let tchar = TChar::from_cluster(&text, table);
+        assert!(matches!(tchar, TChar::Cluster(_)));
+        tchar
+    }
+
+    fn cluster_ids_of(tchar: TChar) -> ClusterId {
+        match tchar {
+            TChar::Cluster(id) => id,
+            other => panic!("expected a cluster, got {other:?}"),
+        }
+    }
+
+    /// Every cluster id found by decompressing `block`, sorted and deduplicated.
+    fn ids_found_by_decompressing(block: &CompressedBlock) -> Vec<ClusterId> {
+        let mut ids: Vec<ClusterId> = block
+            .decompress()
+            .expect("block should decompress")
+            .iter()
+            .flat_map(|row| row.chars().to_vec())
+            .filter_map(|c| match c {
+                TChar::Cluster(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        ids.sort_unstable_by_key(|id| id.raw());
+        ids.dedup();
+        ids
+    }
+
+    #[test]
+    fn plain_ascii_block_has_an_empty_cluster_summary() {
+        let compact: Vec<CompactRow> = [ascii_row(20, "hello"), ascii_row(20, "world")]
+            .iter()
+            .map(CompactRow::from_row)
+            .collect();
+        let block = CompressedBlock::from_rows(&compact);
+        assert_eq!(block.cluster_ids().len(), 0);
+        assert!(block.cluster_ids.is_none(), "no allocation for no clusters");
+    }
+
+    #[test]
+    fn cluster_summary_is_the_distinct_ids_sorted() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+
+        let mut table = ClusterTable::new();
+        let a = long_cluster("e", 15, &mut table);
+        let b = long_cluster("o", 17, &mut table);
+        let c = long_cluster("u", 19, &mut table);
+        let (ida, idb, idc) = (cluster_ids_of(a), cluster_ids_of(b), cluster_ids_of(c));
+
+        // Out of order, and `a` repeated within a row and across rows.
+        let rows = [
+            row_holding(&[c, a, TChar::Ascii(b'x'), a]),
+            row_holding(&[b, TChar::Ascii(b'y')]),
+            row_holding(&[a, c]),
+        ];
+        let block = CompressedBlock::from_rows(&rows);
+
+        let mut expected = vec![ida, idb, idc];
+        expected.sort_unstable_by_key(|id| id.raw());
+        assert_eq!(expected.len(), 3, "the three clusters are distinct");
+        assert_eq!(block.cluster_ids(), expected.as_slice());
+    }
+
+    #[test]
+    fn cluster_summary_includes_text_sizing_block_text() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+
+        let mut table = ClusterTable::new();
+        let text = TChar::from_multicell_text("qqqqqqqqqqqqqqqqqqqqqqqq", &mut table).unwrap();
+        let id = cluster_ids_of(text);
+
+        let block = CompressedBlock::from_rows(&[row_holding(&[TChar::Ascii(b'a'), text])]);
+        assert_eq!(block.cluster_ids(), &[id]);
+    }
+
+    #[test]
+    fn cluster_summary_agrees_with_decompressing_the_block() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+
+        let mut table = ClusterTable::new();
+        let a = long_cluster("e", 15, &mut table);
+        let b = long_cluster("o", 17, &mut table);
+        let block_text = TChar::from_multicell_text("zzzzzzzzzzzzzzzzzzzz", &mut table).unwrap();
+        let rows = [
+            row_holding(&[a, TChar::Ascii(b'x')]),
+            row_holding(&[TChar::Ascii(b'y')]),
+            row_holding(&[b, a, block_text]),
+        ];
+        let block = CompressedBlock::from_rows(&rows);
+
+        let found = ids_found_by_decompressing(&block);
+        assert_eq!(found.len(), 3);
+        assert_eq!(block.cluster_ids(), found.as_slice());
     }
 
     #[test]

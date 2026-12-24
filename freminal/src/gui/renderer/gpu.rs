@@ -1818,10 +1818,12 @@ impl TerminalRenderer {
             vp_h,
             buf_idx,
         );
-        // A listed cell replaces what lies under it, so it shows exactly its
-        // listed opacity, unless something is drawn under the cells that it
-        // must composite over: a background image, or an image placed below
-        // the cell backgrounds.
+        // The choice is per pane, as in kitty, which blends every cell
+        // background once any layer is drawn. With a background image or any
+        // below-background image in the pane, every listed cell composites
+        // over what is beneath it, whether or not an image covers that cell.
+        // Otherwise a listed cell replaces what lies under it and shows
+        // exactly its listed opacity.
         let listed_blend =
             if self.bg_img_texture.is_some() || !image_layers.below_background.is_empty() {
                 RangeBlend::Over
