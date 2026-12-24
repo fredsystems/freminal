@@ -10837,6 +10837,15 @@ emulator.
 
 #### 247.2 — The harness seeds its passwords from the fuzz input
 
+**Done (2026-12-23).** `Session::run_input` (decode, seed from `paste_seed`, run) is the one
+path the fuzz target and the library tests that replay committed seeds and regressions share
+(lead review: those tests used the fixed default seed, so a paste-event regression would have
+replayed under a different password than in the target). A committed paste seed replays to
+identical written bytes twice; seed 7 with the test ops pins `2iEeamY703MRqr7Lhr7aPw==`.
+Fuzzing: `kitty_clipboard_session` itself is the reaching target; 120 s smoke, 17,045 runs,
+cov 7270, ft 35223, about 154 exec/s, no findings; after the `run_input` change a 60 s run
+reached cov 7498, ft 36282, 235 exec/s, no findings.
+
 - **Scope.** `fuzz/src/kitty_clipboard_session/` (`mod.rs`, `ops.rs`, `session.rs`),
   `fuzz/fuzz_targets/kitty_clipboard_session.rs`, `fuzz/README.md`.
 - **Change.**

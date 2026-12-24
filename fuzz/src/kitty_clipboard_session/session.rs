@@ -9,7 +9,7 @@ use super::ledger::{Exemption, Expectation, Ledger, Quiescence};
 use super::ops::{
     ConsentChoice, LogCapture, MAX_RAW_BYTES, MimeShape, MimeSpec, ModeAction, NAME_MARKER, Op,
     OutcomeSpec, PW_MARKER, ReadSpec, SecretSpec, TagSpec, WriteEnd, WriteSpec, WriterDrain,
-    defuse_ids,
+    decode_input, defuse_ids, paste_seed,
 };
 use super::oracles::{
     OracleFailure, break_spellings, check_bounded, check_caps, check_framing, check_no_payload,
@@ -58,6 +58,10 @@ const RAW_EPILOGUE: &[u8] = b"\x18\x1b<";
 /// name echoed in every `DATA` packet it travels in, plus framing.
 const SUPPLIED_ITEM_OVERHEAD: usize = 768;
 
+/// The paste-password seed of [`Session::new`], so no harness path draws from
+/// the operating system's random source.
+const DEFAULT_PASTE_SEED: u64 = 0;
+
 /// What the fake GUI has been asked and has not answered.
 #[derive(Default)]
 struct FakeGui {
@@ -95,6 +99,9 @@ pub struct Session {
     writer: WriterDrain,
     open_write: Option<usize>,
     mode: ModeKnowledge,
+    /// Every byte drained from the emulator, in order.
+    #[cfg(test)]
+    written: Vec<u8>,
 }
 
 impl Default for Session {
@@ -105,10 +112,18 @@ impl Default for Session {
 
 impl Session {
     /// A session whose host offers PRIMARY and any MIME type and asks the user
-    /// before a read.
+    /// before a read, with the fixed [`DEFAULT_PASTE_SEED`].
     #[must_use]
     pub fn new() -> Self {
-        let (emulator, write_rx) = TerminalEmulator::new_headless(None);
+        Self::with_paste_seed(DEFAULT_PASTE_SEED)
+    }
+
+    /// A session like [`Session::new`] whose emulator issues paste passwords
+    /// from `seed`, so the same operations always write the same bytes.
+    #[must_use]
+    pub fn with_paste_seed(seed: u64) -> Self {
+        let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+        emulator.internal.handler.seed_paste_passwords(seed);
         let mut session = Self {
             emulator,
             drain: Box::new(move || write_rx.try_iter().collect()),
@@ -122,8 +137,20 @@ impl Session {
             writer: WriterDrain::Draining,
             open_write: None,
             mode: ModeKnowledge::Reset,
+            #[cfg(test)]
+            written: Vec::new(),
         };
         session.apply_support();
+        session
+    }
+
+    /// Decode a whole fuzz input, seed the paste passwords from it and run it:
+    /// exactly what the fuzz target does for each input.
+    #[must_use]
+    pub fn run_input(data: &[u8]) -> Self {
+        let (logs, ops) = decode_input(data);
+        let mut session = Self::with_paste_seed(paste_seed(data));
+        session.run(&ops, logs);
         session
     }
 
@@ -207,6 +234,8 @@ impl Session {
     fn drain_writes(&mut self) {
         for message in (self.drain)() {
             if let PtyWrite::Write(bytes) = message {
+                #[cfg(test)]
+                self.written.extend_from_slice(&bytes);
                 self.ledger.record_write(&bytes);
             }
         }
@@ -675,7 +704,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ops::{CancelByte, DATA_MARKER, decode_input, decode_ops};
+    use super::super::ops::{CancelByte, DATA_MARKER, decode_ops};
     use super::super::ops::{MimeShape, MimeSpec, TagShape, TagSpec};
     use super::super::packets::WireStatus;
     use super::super::test_support::{noise, plain, plain_text, read_spec, write_spec};
@@ -767,6 +796,85 @@ mod tests {
         ]);
         assert_eq!(session.verify(), Ok(()));
         assert_eq!(session.ledger().mode_replies, vec![1, 2]);
+    }
+
+    fn paste_ops() -> Vec<Op> {
+        let paste = || Op::PasteEvent {
+            location: ClipboardLocation::Clipboard,
+            listing: vec![plain_text()],
+        };
+        let password_read = || Op::ReadWithPastePassword {
+            tag: plain(),
+            location: ClipboardLocation::Clipboard,
+            name: SecretSpec::Marked(vec![1]),
+        };
+        vec![
+            Op::Mode5522(ModeAction::Set),
+            paste(),
+            password_read(),
+            paste(),
+            Op::Ris,
+            Op::Mode5522(ModeAction::Set),
+            paste(),
+            password_read(),
+        ]
+    }
+
+    fn run_seeded(seed: u64) -> Session {
+        let mut session = Session::with_paste_seed(seed);
+        session.run(&paste_ops(), LogCapture::Captured);
+        session
+    }
+
+    #[test]
+    fn the_same_seed_and_operations_write_the_same_bytes() {
+        let first = run_seeded(7);
+        let second = run_seeded(7);
+        assert_eq!(first.verify(), Ok(()));
+        assert_ne!(first.written.len(), 0);
+        assert_eq!(first.written, second.written);
+    }
+
+    #[test]
+    fn a_different_seed_writes_a_different_password() {
+        let first = run_seeded(7);
+        let other = run_seeded(8);
+        assert_eq!(other.verify(), Ok(()));
+        assert_ne!(first.written, other.written);
+        assert_ne!(
+            first.ledger().latest_password(),
+            other.ledger().latest_password()
+        );
+    }
+
+    #[test]
+    fn a_committed_paste_seed_replays_byte_for_byte_through_the_fuzz_target_path() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("seeds")
+            .join("kitty_clipboard_session")
+            .join("paste_event_then_password_read");
+        let data = crate::corpus_files::read(&path);
+        let (_, ops) = decode_input(&data);
+        assert!(
+            ops.iter().any(|op| matches!(op, Op::PasteEvent { .. })),
+            "the seed holds a paste event"
+        );
+        let first = Session::run_input(&data);
+        let second = Session::run_input(&data);
+        assert_eq!(first.verify(), Ok(()));
+        assert_eq!(second.verify(), Ok(()));
+        assert_ne!(first.written.len(), 0);
+        assert_eq!(first.written, second.written);
+        assert!(first.ledger().latest_password().is_some());
+    }
+
+    #[test]
+    fn a_pinned_seed_issues_a_pinned_password() {
+        let session = run_seeded(7);
+        assert_eq!(
+            session.ledger().latest_password().map(|(text, _)| text),
+            Some("2iEeamY703MRqr7Lhr7aPw==")
+        );
     }
 
     /// Raw bytes that spell the data marker once the terminal has dropped
@@ -912,8 +1020,7 @@ mod tests {
                 "{name} has no {wanted} operation: {:?}",
                 ops.iter().map(family).collect::<Vec<_>>()
             );
-            let mut session = Session::new();
-            session.run(&ops, logs);
+            let session = Session::run_input(&bytes);
             assert_eq!(session.verify(), Ok(()), "seed {name}");
         }
     }
@@ -935,9 +1042,7 @@ mod tests {
             if bytes.is_empty() {
                 continue;
             }
-            let (logs, ops) = decode_input(&bytes);
-            let mut session = Session::new();
-            session.run(&ops, logs);
+            let session = Session::run_input(&bytes);
             assert_eq!(session.verify(), Ok(()), "{:?}", entry.file_name());
             seen += 1;
         }
