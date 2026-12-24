@@ -81,7 +81,7 @@ use super::{
         main_cursor_color,
     },
     input::{
-        InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
+        InputCarryState, PaneFocus, ResetRefusal, WriteInputParams, scroll_overlay_passthrough,
         write_input_to_terminal,
     },
     key_identity::KeyIdentityTable,
@@ -3705,7 +3705,9 @@ impl FreminalTerminalWidget {
     ///   (child ended) is marked to close instead of being sent anything.
     ///
     /// Returns `(left_mouse_button_pressed, middle_click_paste, copy_notice,
-    /// deferred_actions)`. `middle_click_paste` is
+    /// deferred_actions, reset_refused)`. `reset_refused` is
+    /// `ResetRefusal::PaneHeld` iff a Reset Terminal key was pressed in this
+    /// pane after its program had exited (nothing was sent). `middle_click_paste` is
     /// `MiddleClickPasteRequest::Requested` iff a middle press inside this
     /// pane's terminal rect asked for the PRIMARY selection to be pasted (the
     /// caller focuses the pane if needed and starts the read). `copy_notice`
@@ -3756,6 +3758,7 @@ impl FreminalTerminalWidget {
         MiddleClickPasteRequest,
         CopyNotice,
         Vec<freminal_common::keybindings::KeyAction>,
+        ResetRefusal,
     ) {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
@@ -4022,6 +4025,8 @@ impl FreminalTerminalWidget {
         // A middle press the terminal kept this frame (it asks the caller to
         // paste PRIMARY into this pane).
         let mut middle_click_paste = MiddleClickPasteRequest::NotRequested;
+        // A Reset Terminal key this pane refused because its program exited.
+        let mut reset_refused = ResetRefusal::NotRefused;
         // Set to `true` iff a link is copied to the system clipboard from the
         // context menu this frame (selection copies complete elsewhere).
         let mut copied_to_clipboard = false;
@@ -4171,6 +4176,7 @@ impl FreminalTerminalWidget {
             cache.previous_scroll_amount = result.carry.scroll_amount;
             self.bound_keys = result.carry.bound_keys;
             deferred_actions = result.deferred_actions;
+            reset_refused = result.reset_refused;
         }
 
         // Blink state must be computed here — cannot call `ui.input` inside
@@ -6420,6 +6426,7 @@ impl FreminalTerminalWidget {
             middle_click_paste,
             copy_notice,
             deferred_actions,
+            reset_refused,
         )
     }
 

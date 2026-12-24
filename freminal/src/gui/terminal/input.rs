@@ -648,6 +648,9 @@ fn request_output_range_copy(
 ///
 /// **All bound keys are consumed** — they are never forwarded to the PTY,
 /// regardless of whether the action is handled here or deferred.
+///
+/// Returns [`ResetRefusal::PaneHeld`] when the action was Reset Terminal and
+/// the pane's program has exited, so nothing was sent.
 // Clippy `too_many_lines` fires at 106 lines because the
 // in-body `if let Err` blocks are `send_or_log!` macro calls (which rustfmt
 // formats on multiple lines). The function is a flat `match` over
@@ -662,7 +665,8 @@ pub(super) fn dispatch_binding_action(
     snap: &TerminalSnapshot,
     pane_life: PaneLife,
     deferred_actions: &mut Vec<KeyAction>,
-) {
+) -> ResetRefusal {
+    let mut reset_refusal = ResetRefusal::NotRefused;
     match action {
         // `KeyAction::Paste` is intentionally NOT handled here. It is deferred
         // to `dispatch_deferred_action` (via the `other` arm below) so the
@@ -789,12 +793,13 @@ pub(super) fn dispatch_binding_action(
         }
         // Acts on this pane only: `input_tx` is the focused pane's own
         // channel, and the broadcast-input fan-out applies to typed bytes, not
-        // to actions. A held pane has no child to reset, so the request is not
-        // sent; the action is deferred so the GUI layer can say so in a toast,
-        // which this call site cannot raise.
+        // to actions. A pane whose program has exited has no child to reset,
+        // so the request is not sent and the refusal is returned for the
+        // caller, which knows which pane this is, to say so in a toast; this
+        // call site cannot raise one.
         KeyAction::ResetTerminal => {
             if request_terminal_reset(input_tx, pane_life) == TerminalResetRequest::PaneHeld {
-                deferred_actions.push(KeyAction::ResetTerminal);
+                reset_refusal = ResetRefusal::PaneHeld;
             }
         }
         KeyAction::FoldPreviousCommand => {
@@ -829,6 +834,7 @@ pub(super) fn dispatch_binding_action(
         // not available here.  Defer them to the GUI layer.
         other => deferred_actions.push(other),
     }
+    reset_refusal
 }
 
 /// Ask a pane's PTY consumer to reset its terminal.
@@ -836,14 +842,15 @@ pub(super) fn dispatch_binding_action(
 /// The one place the [`InputEvent::ResetTerminal`] request is made: the bound
 /// key and the Edit menu entry both call it, so the two cannot diverge.
 ///
-/// A held pane's child has ended, so there is nothing to reset: the request is
-/// not sent and [`TerminalResetRequest::PaneHeld`] tells the caller to say so.
+/// Once the pane's program has exited (the pane is held, or already marked to
+/// close) there is nothing to reset: the request is not sent and
+/// [`TerminalResetRequest::PaneHeld`] tells the caller to say so.
 #[must_use]
 pub fn request_terminal_reset(
     input_tx: &Sender<InputEvent>,
     pane_life: PaneLife,
 ) -> TerminalResetRequest {
-    if pane_life == PaneLife::Held {
+    if !pane_life.accepts_reports() {
         return TerminalResetRequest::PaneHeld;
     }
     send_or_log!(
@@ -859,7 +866,21 @@ pub fn request_terminal_reset(
 pub enum TerminalResetRequest {
     /// The pane's PTY consumer was asked to reset its terminal.
     Sent,
-    /// The pane is held after its program exited: nothing was sent.
+    /// The pane's program has exited (the pane is held or closing): nothing
+    /// was sent.
+    PaneHeld,
+}
+
+/// Whether a Reset Terminal key was refused by the pane it was pressed in.
+///
+/// Reported by [`dispatch_binding_action`] and carried out of
+/// [`write_input_to_terminal`] so the caller, which knows the pane, can say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetRefusal {
+    /// No Reset Terminal was refused.
+    NotRefused,
+    /// Reset Terminal was pressed in a pane whose program has exited: nothing
+    /// was sent.
     PaneHeld,
 }
 
@@ -1237,6 +1258,9 @@ pub(super) struct WriteInputResult {
     /// pane (see [`MiddleClickPolicy::request_for`]).
     pub(super) middle_click_paste: MiddleClickPasteRequest,
     pub(super) deferred_actions: Vec<KeyAction>,
+    /// A Reset Terminal key was pressed in this pane after its program had
+    /// exited, so nothing was sent; the caller says so in a toast.
+    pub(super) reset_refused: ResetRefusal,
 }
 
 /// Which kind of unit a double or triple click selected.
@@ -1630,6 +1654,7 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
 /// - `middle_click_paste` — [`MiddleClickPasteRequest::Requested`] if a middle press inside this pane's rect asked for the PRIMARY selection to be pasted (the caller focuses the pane and starts the read).
 /// - `deferred_actions` — [`KeyAction`]s dispatched by the binding map this frame that the caller must still apply (e.g. actions that need state outside this function's scope).
+/// - `reset_refused` — [`ResetRefusal::PaneHeld`] if a Reset Terminal key was refused because the pane's program has exited; the caller, which knows the pane, says so.
 ///
 /// ## Active-pane gating
 ///
@@ -1709,9 +1734,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             left_mouse_button_pressed: false,
             middle_click_paste: MiddleClickPasteRequest::NotRequested,
             deferred_actions: Vec::new(),
+            reset_refused: ResetRefusal::NotRefused,
         };
     }
 
+    let mut reset_refused = ResetRefusal::NotRefused;
     let mut state_changed = false;
     let mut last_reported_mouse_pos = last_reported_mouse_pos;
     let mut left_mouse_button_pressed = false;
@@ -1840,14 +1867,17 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         match keys.handle(event_index) {
             KeyOutcome::NotKeyboard => {}
             KeyOutcome::Bound(action) => {
-                dispatch_binding_action(
+                if dispatch_binding_action(
                     action,
                     view_state,
                     input_tx,
                     snap,
                     *keys.pane_life,
                     &mut deferred_actions,
-                );
+                ) == ResetRefusal::PaneHeld
+                {
+                    reset_refused = ResetRefusal::PaneHeld;
+                }
                 state_changed = true;
                 continue;
             }
@@ -2659,6 +2689,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         left_mouse_button_pressed,
         middle_click_paste,
         deferred_actions,
+        reset_refused,
     }
 }
 
@@ -8866,6 +8897,34 @@ mod logical_row_seam_tests {
         );
     }
 
+    /// A reset key on a pane whose program has exited sends nothing and
+    /// returns the refusal; a running pane returns none.
+    #[test]
+    fn reset_terminal_on_an_ended_pane_returns_the_refusal_and_sends_nothing() {
+        for (life, expected_refusal, expected_events) in [
+            (PaneLife::Running, ResetRefusal::NotRefused, 1),
+            (PaneLife::Held, ResetRefusal::PaneHeld, 0),
+            (PaneLife::CloseRequested, ResetRefusal::PaneHeld, 0),
+        ] {
+            let mut vs = ViewState::new();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut deferred = Vec::new();
+
+            let refusal = dispatch_binding_action(
+                KeyAction::ResetTerminal,
+                &mut vs,
+                &tx,
+                &snapshot_at_base(100),
+                life,
+                &mut deferred,
+            );
+
+            assert_eq!(refusal, expected_refusal, "{life:?}");
+            assert_eq!(rx.try_iter().count(), expected_events, "{life:?}");
+            assert!(deferred.is_empty(), "{life:?}: never deferred");
+        }
+    }
+
     /// `CopyLastCommandOutput` resolves the block's boundary rows against the
     /// snapshot and sends them as row numbers, not buffer indices.
     #[test]
@@ -9901,6 +9960,7 @@ mod held_pane_input_tests {
     struct Driven {
         sent: Vec<InputEvent>,
         deferred: Vec<KeyAction>,
+        reset_refused: ResetRefusal,
         view_state: ViewState,
     }
 
@@ -9958,6 +10018,7 @@ mod held_pane_input_tests {
         Driven {
             sent: input_rx.try_iter().collect(),
             deferred: result.deferred_actions,
+            reset_refused: result.reset_refused,
             view_state,
         }
     }
@@ -10287,10 +10348,10 @@ mod held_pane_input_tests {
     }
 
     /// The reset key on a held pane has no child to reset: nothing is sent,
-    /// the action is deferred so the GUI layer can say so, and the pane stays
-    /// held.
+    /// the refusal is reported (not deferred, so no later frame step can act
+    /// on whichever pane is active by then), and the pane stays held.
     #[test]
-    fn the_reset_key_on_a_held_pane_sends_nothing_and_defers() {
+    fn the_reset_key_on_a_held_pane_sends_nothing_and_reports_the_refusal() {
         let mut life = PaneLife::Held;
         let driven = drive_records_on(
             &snapshot(MouseTrack::XtMseBtn),
@@ -10303,12 +10364,13 @@ mod held_pane_input_tests {
             "no reset reaches the ended child: {:?}",
             driven.sent
         );
-        assert_eq!(driven.deferred, vec![KeyAction::ResetTerminal]);
+        assert_eq!(driven.deferred, Vec::<KeyAction>::new());
+        assert_eq!(driven.reset_refused, ResetRefusal::PaneHeld);
         assert_eq!(life, PaneLife::Held, "and the pane is not closed");
     }
 
-    /// The control for the test above: a running pane gets the reset and defers
-    /// nothing.
+    /// The control for the test above: a running pane gets the reset and
+    /// reports no refusal.
     #[test]
     fn the_reset_key_on_a_running_pane_is_sent_and_not_deferred() {
         let mut life = PaneLife::Running;
@@ -10324,15 +10386,16 @@ mod held_pane_input_tests {
             driven.sent
         );
         assert_eq!(driven.deferred, Vec::<KeyAction>::new());
+        assert_eq!(driven.reset_refused, ResetRefusal::NotRefused);
     }
 
-    /// `request_terminal_reset` sends one reset unless the pane is held, and
-    /// says which it did.
+    /// `request_terminal_reset` sends one reset only while the pane's program
+    /// runs, and says which it did.
     #[test]
-    fn request_terminal_reset_sends_unless_the_pane_is_held() {
+    fn request_terminal_reset_sends_only_while_the_pane_runs() {
         for (life, expected_request, expected_events) in [
             (PaneLife::Running, TerminalResetRequest::Sent, 1),
-            (PaneLife::CloseRequested, TerminalResetRequest::Sent, 1),
+            (PaneLife::CloseRequested, TerminalResetRequest::PaneHeld, 0),
             (PaneLife::Held, TerminalResetRequest::PaneHeld, 0),
         ] {
             let (tx, rx) = crossbeam_channel::unbounded();

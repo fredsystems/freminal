@@ -527,6 +527,16 @@ pub(super) struct PerWindowState {
     /// processing each frame.
     pub(super) pending_menu_actions: Vec<freminal_common::keybindings::KeyAction>,
 
+    /// The panes where Reset Terminal was refused because their program had
+    /// exited, in the order the refusals happened.
+    ///
+    /// Recorded by the code that knows which pane it was (the pane loop for
+    /// the bound key, the menu dispatch for the Edit menu entry), so the
+    /// toast that says so is anchored to that pane whatever is active by the
+    /// time it is raised. Drained once per frame by
+    /// `FreminalGui::raise_held_pane_reset_toasts`, which never sends anything.
+    pub(super) refused_resets: Vec<super::panes::PaneId>,
+
     /// The layout picker for this window.
     ///
     /// Opened by `KeyAction::LoadLayout`, rendered every frame while open as a

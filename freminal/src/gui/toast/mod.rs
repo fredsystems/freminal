@@ -874,6 +874,14 @@ impl ToastStack {
         self.entries.last().map(|t| t.placement)
     }
 
+    /// Whether a toast titled `title` is on the stack at `placement` and not
+    /// fading out, so a producer can avoid stacking a repeat of it.
+    pub(super) fn has_toast_at(&self, placement: ToastPlacement, title: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|t| t.closing.is_none() && t.placement == placement && t.title == title)
+    }
+
     /// Whether the stack currently has no toasts. Used by the frame-damage
     /// aggregation: a visible toast animates its own region each
     /// frame, so its presence forces a full-frame present.
@@ -2042,6 +2050,29 @@ mod tests {
         assert_eq!(s.take_events(), vec![closed(1)]);
         s.sweep_expired(t0 + ANIM_OUT * 2);
         assert_eq!(s.take_events(), NO_EVENTS, "Closed is emitted once");
+    }
+
+    #[test]
+    fn has_toast_at_matches_placement_and_title_and_ignores_a_fading_toast() {
+        let mut s = ToastStack::default();
+        let here = ToastPlacement::pane_centered(WindowId::for_test(1), PaneId::first());
+        let elsewhere = ToastPlacement::pane_centered(WindowId::for_test(2), PaneId::first());
+        assert!(!s.has_toast_at(here, "gone"), "an empty stack has none");
+
+        s.push_positioned(ToastKind::Info, "gone", None, here);
+        assert!(s.has_toast_at(here, "gone"));
+        assert!(!s.has_toast_at(elsewhere, "gone"), "another placement");
+        assert!(!s.has_toast_at(here, "other"), "another title");
+
+        s.push_keyed(
+            ToastKey(7),
+            info_content("fading"),
+            ToastLifetime::UntilDismissed,
+            here,
+        );
+        assert!(s.has_toast_at(here, "fading"));
+        s.close_keyed(ToastKey(7));
+        assert!(!s.has_toast_at(here, "fading"), "a closing toast is gone");
     }
 
     /// A settled keyed toast (past its entry), for the exit-fade tests.

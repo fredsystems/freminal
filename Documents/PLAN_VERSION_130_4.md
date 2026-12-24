@@ -14367,7 +14367,10 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   begun while tracking was off is finished, not left stuck); review moved it there from an
   early `continue`. 13 input tests (`reported_press_input_tests`), 5 unit tests and a
   suppressed-frame test in `widget.rs`; 8 of the input tests failed with the pairing check
-  bypassed. One existing test sent a lone release and now sends the press first.
+  bypassed. One existing test sent a lone release and now sends the press first. Deviation from
+  the contract: the record is **not** cleared on pointer loss (`PointerGone`), because winit
+  delivers a held button's release after the pointer leaves and comes back; window focus loss
+  does clear it. A test pins this.
 - **243.4 — Drag motion only in the pane the press began in (R243.1).** `HeldPress` records
   the pane under the pointer at the press; out-of-frame drag motion is reported only to that
   pane. Tests in `pty_mouse_report.rs` and the `next_held_pointer_button` tests. **Done**
@@ -14422,10 +14425,12 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   `terminal_rect`, arrives while A is inactive (a pane-focus key while the button is held), or
   follows a window focus loss or a suppressed frame. A's record is dropped and A's child sees a
   press with no release. Pre-existing; 243.3 only made the record follow it. xterm does the
-  same for a release outside its text area: `SendMousePosition` and `EditorButton` both start
-  with `ValidMouseEvent`, which rejects a button event whose position lies outside the screen
-  limits (`button.c` v1.686), so a press with no release is xterm behaviour too, and programs
-  already cope with it. The pane-switch case has no xterm counterpart. Recommended: no change.
+  same for a release outside its text area: `SendMousePosition` checks `ValidMouseEvent` and
+  `EditorButton` its wrapper `ValidButtonEvent`, which reject a button event whose position lies
+  outside the text area (`button.c` v1.686). `EditorButton` returns before it clears the
+  button from `screen->mouse_button`, so xterm even goes on reporting later motion as a drag of
+  that button. A press with no release is xterm behaviour too, and programs already cope with
+  it. The pane-switch case has no xterm counterpart. Recommended: no change.
   Reporting a synthetic release at a clamped position would invent bytes xterm never sends.
   Status: **awaiting the orchestrator's ruling before merge**. If ruled for a change, it
   becomes a subtask of this task.
@@ -14435,6 +14440,65 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   the category list in `.opencode/skills/freminal-toast-options/SKILL.md`. Skills are outside
   a task lead's scope, so this is scheduled to the orchestrator's skill pass at merge.
   Verification: the skill names all eight variants.
+
+Entries 243.C3–243.C12 come from the branch reviews (spec and adversarial, 2026-12-24).
+
+- **243.C3 — A deferred Reset Terminal could reset a pane the user did not target (blocking).**
+  Surface: 243.5 deferred a bare `KeyAction::ResetTerminal`, and `apply_deferred_action`
+  re-resolved the *active* pane, toasting it if held and otherwise sending a reset. The active
+  pane can change between the deferral and the apply (`[NextTab, ResetTerminal]` in one frame,
+  a click-to-focus later in the pane loop, a split), so a running pane could be reset. Fix:
+  carry the refusing pane's id (key path through `WriteInputResult`, menu path directly) into
+  a per-window list that a frame step drains, toasting only a pane that still exists and is
+  still held. Nothing on that path sends a reset. Verification: tests for both sequences.
+  Scheduled: fixed in this task. **Done** (2026-12-24): `ResetRefusal` on `WriteInputResult`,
+  `PerWindowState::refused_resets`, and `FreminalGui::raise_held_pane_reset_toasts` after the
+  deferred actions. `ResetTerminal` is back on the already-handled list.
+- **243.C4 — Holding the reset key on a held pane stacked toasts.** Each auto-repeat raised one
+  toast. Fix: one such toast per pane on screen (dedupe the frame's refusals, skip while one is
+  showing). Verification: repeated refusals give one toast. Scheduled: fixed in this task.
+  **Done** (2026-12-24): `ToastStack::has_toast_at` (a fading toast does not count).
+- **243.C5 — `CloseRequested` panes were treated as running.** `CloseRequested` is reached only
+  from `Held`, so its program has exited too. Fix: refuse whenever the pane does not accept
+  reports. Scheduled: fixed in this task. **Done** (2026-12-24).
+- **243.C6 — A toast test could pass with no pane; the docs promised the toast
+  unconditionally.** The GUI notices an exit at its next frame, and a reset in that instant is
+  dropped by the PTY guard with no toast. Fix: `expect` in the test, and a docs sentence that
+  does not over-promise. Scheduled: fixed in this task. **Done** (2026-12-24).
+- **243.C7 — Chorded drags lose the held button.** Pre-existing (spec review N2): the window
+  keeps one held press, so releasing the last-pressed of two buttons makes later motion a
+  hover, where xterm reports a drag of the lowest held button. Impact: rare chorded drags.
+  Scope: the held-button state becomes a per-button set. Scheduled: `FUTURE_PLANS.md` B.76,
+  because it reshapes window-owned state that Task 180 (tab bar revamp, in flight) also reads.
+- **243.C8 — Drag motion could reach a child that never got the press, or reach it before the
+  press.** Spec review R2: the out-of-frame motion path did not consult `reported_presses`, so
+  a fold-placeholder press, a press made while scrolled back, or one made before `?1002` was
+  set still had its drag reported. Out-of-frame motion between a press and the frame that
+  reports it was sent *before* the press report (pre-existing ordering defect). Fix: report a
+  drag only when the held button's slot in the pane's `reported_presses` is `Reported`; before
+  the frame has settled the press, nothing is sent and the position baseline is left alone, so
+  the next motion reports the drag at the new cell. This makes 243.4's press-pane gate
+  redundant: a pane that did not report the press never has the slot set. The gate also
+  misfires on a press made in the instant after a layout change (adversarial R6). So the gate and
+  the `PressOrigin::Terminal` pane payload are removed. Verification: the 243.4 tests keep
+  passing through the new gate; new tests for the fold, scrolled-back and late-`?1002` cases and
+  for no motion before the frame. The suppression of hover while another pane's button is held
+  (adversarial R9) is documented and tested. Scheduled: fixed in this task.
+- **243.C9 — A pane on a hidden tab kept its press record.** Adversarial R3: only the active
+  tab's panes run `write_input_to_terminal`, so a press reported before a tab switch stayed
+  `Reported` and a later unpaired release in that pane was sent. Fix: clear both press records
+  (`reported_presses`, `override_presses`) of every pane not run this frame. Scheduled: fixed
+  in this task.
+- **243.C10 — Inactive panes skipped the focus-loss clear.** Adversarial R4: the inactive
+  branch `continue`s before the `WindowFocused(false)` arm. Fix: clear there too. Scheduled:
+  fixed in this task.
+- **243.C11 — X10 (`?9`) press reports carried modifier bits.** Pre-existing (spec review N1):
+  xterm's `EmitButtonCode` writes `' ' + button` in X10 mode, without `KeyState`. Fix: X10
+  presses carry the button only, with exact-byte tests. Scheduled: fixed in this task.
+- **243.C12 — Test and comment gaps from the reviews.** `?1005` rows in the modifier and
+  8-bit no-button tests (spec R3); a named method instead of `let _ = take_release(..)` (spec
+  N4); an end-to-end chrome-press, terminal-release test (spec N6); a comment that the in-frame
+  `report_wanted` is not "will be reported" (adversarial R8). Scheduled: fixed in this task.
 
 ---
 

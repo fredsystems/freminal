@@ -55,7 +55,7 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     ExtraCursorAppearances, cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
+use super::terminal::input::{BroadcastTarget, PaneFocus, ResetRefusal, broadcast_targets};
 use super::terminal::middle_click::MiddleClickPasteRequest;
 use super::terminal::primary_selection::PrimarySupport;
 use super::terminal::shift_override::PressOrigin;
@@ -3514,9 +3514,17 @@ impl freminal_windowing::App for FreminalGui {
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
-                let (left_clicked, middle_click_paste, copy_notice, deferred_actions) =
-                    show_result.inner;
+                let (
+                    left_clicked,
+                    middle_click_paste,
+                    copy_notice,
+                    deferred_actions,
+                    reset_refused,
+                ) = show_result.inner;
                 all_deferred_actions.extend(deferred_actions);
+                if reset_refused == ResetRefusal::PaneHeld {
+                    win.refused_resets.push(pane_id);
+                }
 
                 // Drain this pane's in-frame repaint needs
                 // (bell flash, cursor trail, animated image, gutter hover,
@@ -4327,6 +4335,11 @@ impl freminal_windowing::App for FreminalGui {
             for action in all_deferred_actions {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
             }
+
+            // Say so, in the pane where each Reset Terminal was refused,
+            // after every deferred action ran so a pane they closed gets
+            // no toast.
+            self.raise_held_pane_reset_toasts(&mut win, window_id);
 
             // Drain the active pane's pending pastes, oldest first: ones the
             // windowing layer injected as an `Event::Paste`, or ones a bound
@@ -5759,6 +5772,7 @@ impl FreminalGui {
             cancelled_press: super::tab_drag::CancelledPress::default(),
             tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
+            refused_resets: Vec::new(),
             layout_picker: super::layout_picker::LayoutPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
