@@ -58,7 +58,8 @@ which keys `cl=` sends.
   are sent as plain 7-bit `CSI` whatever DECCKM, the kitty keyboard flags or S8C1T
   say, because the scripts bind those exact bytes. The point is that a click never
   runs the user's own Left or Right bindings, such as accepting an autosuggestion.
-  It asks for nothing on its own, is ignored together with `click_events` (which
+  Each key moves the shell's cursor by one glyph (a grapheme cluster), the unit
+  freminal counts for arrow keys too. It asks for nothing on its own, is ignored together with `click_events` (which
   wins) and on a marker from any other tool, and any value but `1` is ignored.
 
 When both `cl=` and `click_events=` are present, `click_events` wins. Each `A`
@@ -71,7 +72,7 @@ not dismiss a selection and is not part of a double or triple click. It acts
 only on the primary screen at the live bottom of a running, active pane with the
 cursor shown and no mouse reporting, and not within about 1.5 double-click
 intervals of the window gaining focus. The `[shell_integration]
-click_to_move_cursor` option (on by default) turns it off for every shell.
+click_to_move_cursor = false` option (the default is `true`) turns it off for every shell.
 
 Differences from kitty: freminal acts only on prompts that ask with `cl=` or
 `click_events=`, while kitty also moves the cursor for prompts that do not.

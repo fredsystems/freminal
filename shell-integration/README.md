@@ -33,11 +33,16 @@ Freminal then answers a click with a private key pair, `CSI 64976 u` (left) and
 `CSI 64977 u` (right), instead of arrow keys. The scripts bind those two
 sequences to the shell's own move-only cursor commands, so a click never runs
 the user's own Left/Right bindings (accepting an autosuggestion, for example).
-The option is honoured only on markers from these scripts. fish 4.1 and later
+Each key moves the cursor by one glyph (a grapheme cluster), which is what
+Freminal counts. bash and zsh with `COMBINING_CHARS` do that with their own
+`backward-char` / `forward-char`; fish moves with this script's own functions,
+which step over one `\X` cluster. A ZWJ emoji sequence takes bash and zsh
+two keys. The option is honoured only on markers from these scripts. fish 4.1 and later
 add `click_events=1` instead, so Freminal reports the click to fish and fish
 places its own cursor; fish 3.1 to 4.0.x use `cl=line;freminal_move_keys=1`
 like bash and zsh; older fish gets plain `cl=line` and ordinary arrow keys. The
-`[shell_integration] click_to_move_cursor` setting turns the feature off.
+`[shell_integration] click_to_move_cursor = false` setting turns the feature off
+(the default is `true`).
 
 If a pane is running another tool's OSC 133 markers (a prompt framework, or a
 shell set up by something else), Freminal uses them until its own markers show

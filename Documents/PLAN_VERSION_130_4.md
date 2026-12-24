@@ -9798,7 +9798,8 @@ new decision.
   `bind \e\[64976u` for modes `default`, `insert`, `visual`. Below 3.0 (`math` not a builtin) the
   marker stays plain `cl=line`. *Amended by the second review:* the `commandline` variant starts
   at 3.1 (fish 3.0 erases user binds when its defaults install), and `replace` / `replace_one`
-  are bound too; zsh also binds `main`.
+  are bound too; zsh also binds `main`. *Amended by 211.C8:* the passive functions move by code
+  point, so fish 3.1–4.0.x all use the `commandline` functions, which move by one grapheme cluster.
 - **Scripts stay at v8** (v8 is unreleased): the strippers remove the v7 `A` and the final v8 `A`.
   *Amended by the second review:* bash writes the option through a prompt-time expansion of an
   unexported variable, so a child bash that inherits `PS1` without the script sends arrows.
@@ -10120,6 +10121,46 @@ residuals; R211.9's script options as amended.
   pass under `TERM=xterm-256color`, `dumb` and unset, under `env -i` with the host's bash first on
   `PATH`, and in the Linux Nix sandbox check phase (`nix build .#freminal`); the other shell tests
   showed no `TERM` sensitivity. Status: fixed in this task.
+- **211.C5 — Kitty reference reversed the setting** (CodeRabbit on PR #723). The text said the
+  default-on setting disables the feature. Fix: `click_to_move_cursor = false` disables it; the
+  default is `true`. Status: fixed in this task.
+- **211.C6 — Inactive panes never recorded window focus** (CodeRabbit). The inactive-pane filter
+  `continue`d before the `WindowFocused` arm, so a pane that became active right after the window
+  regained focus skipped the focus grace that the active pane applied. Fix: every pane records the
+  focus gain before the filter; only the active pane forwards focus reports to the child. Tests:
+  an inactive pane records the gain and sends no report; once active, a click within the grace
+  sends nothing. Status: fixed in this task.
+- **211.C7 — Click and focus tests depended on wall-clock time** (CodeRabbit). The grace and
+  multi-click tests backdated `Instant::now()`, so a stall of about 200 ms could flip the result.
+  Fix: the input path takes `now` from its caller (`WriteInputParams::now`), and the tests set a
+  fixed `now` and place every earlier time relative to it. No margin was widened. Status: fixed in
+  this task.
+- **211.C8 — fish moved the private keys by code point, the GUI counts glyphs** (CodeRabbit).
+  Measured in real shells across `e` + U+0301: bash 5.3 readline `forward-char`/`backward-char`
+  moves the accented `e` as one unit (UTF-8 locale), and zsh with COMBINING_CHARS snaps the cursor
+  to whole clusters after any widget, so both agree with the GUI's one-per-glyph count. fish's
+  `*-char-passive` (4.0.8, 4.9.3) and the script's `commandline -C` functions (3.1.2 to 4.9.3)
+  moved one code point per key. (The lead's first measurement reported bash moving by code point;
+  the implementer's locale-checked probe refuted it, and the lead reproduced the refutation.)
+  Decision: the private pair moves one glyph per key, the GUI count is unchanged, and fish is fixed
+  on its side: the `commandline` functions move by one `\X` (extended grapheme cluster) and are
+  used from fish 3.1 to 4.0.x, replacing the passive variant. pty regressions in both directions
+  for bash, zsh and fish, plus a ZWJ sequence for fish. Residuals (documented): zsh without
+  COMBINING_CHARS draws a combining mark as `<0301>` markup, so a click past one lands too far
+  right; how bash and zsh move over a ZWJ sequence is recorded as measured. Status: fixed in this
+  task.
+- **211.C9 — The readline probe inherited `BASH_ENV`** (CodeRabbit). Fix: the probe runs with the
+  same isolation as the other shell tests. Status: fixed in this task.
+- **211.C10 — The fish variant tests ran on any fish** (CodeRabbit). The passive functions exist
+  from fish 4.0 (absent from 3.7.1's `bind --function-names`, present on 4.0.8). The script picked
+  its variant by version, so fish 3 never got the passive binds, and this was not a product bug.
+  The passive variant is gone with 211.C8. The `commandline` test needs fish 3.1 and otherwise
+  prints a `SKIP:` line naming the version (parser unit-tested). Status: fixed in this task.
+- **211.C11 — fish's `commandline` right move measured only the first line** (CodeRabbit).
+  `string length -- (string join \n -- (commandline -b))` splits the buffer per line again, so on a
+  later line of a multi-line command a right move did nothing (fish 3.7.1: 6 for `echo a\nbc`,
+  where 9 is right). Fix: the whole buffer is measured through `string collect -N` (fish 3.1 and
+  later). pty regression on a two-line command for both fish variants. Status: fixed in this task.
 
 ---
 

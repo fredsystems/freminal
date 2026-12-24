@@ -535,6 +535,14 @@ mod tests {
     }
 
     #[test]
+    fn the_private_pair_counts_a_cluster_once() {
+        // The `e` with its combining accent is one glyph, so two presses reach
+        // its start from after the `x`, as they do with arrows.
+        let snap = private_prompt("e\u{301}x", "");
+        assert_eq!(click(&snap, 0, 2), Some(keys(b"\x1b[64976u", 2)));
+    }
+
+    #[test]
     fn a_pending_wrap_cursor_is_after_its_cell() {
         // Ten glyphs fill a ten-column row; the cursor holds a pending wrap.
         let snap = snapshot_of(

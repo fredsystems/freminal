@@ -44,8 +44,8 @@ if __freminal_should_init
     # start with `<major>.<minor>` is treated as unknown.  Only fish builtins, so
     # it works on fish 3 too.  Prints one of:
     #   native       fish 4.1 and later place the cursor on a click themselves
-    #   passive      fish 4.0.x: the move-only `*-char-passive` bind functions exist
-    #   commandline  fish 3.1 to 3.x: move with `commandline -C`
+    #   commandline  fish 3.1 to 4.0.x: the script's cluster-aware `commandline -C`
+    #                functions below
     #   none         anything older (fish before 3.1 installs its default key
     #                bindings after `vendor_conf.d` and erases ours), or a
     #                version that cannot be read
@@ -65,9 +65,9 @@ if __freminal_should_init
                 test $major -eq 4; and test $minor -ge 1
             end
             echo native
-        else if test $major -eq 4
-            echo passive
-        else if test $major -eq 3; and test $minor -ge 1
+        else if test $major -eq 4; or begin
+                test $major -eq 3; and test $minor -ge 1
+            end
             echo commandline
         else
             echo none
@@ -83,44 +83,78 @@ if __freminal_should_init
         switch (__freminal_move_variant $argv)
             case native
                 echo click_events=1
-            case passive commandline
+            case commandline
                 echo cl=line\;freminal_move_keys=1
             case '*'
                 echo cl=line
         end
     end
 
-    # The move-only key actions of the `commandline` variant.  The position is
-    # clamped to the buffer at both ends: an out-of-range position is an error.
+    # The move-only key actions of the `commandline` variant.  Each key moves the
+    # cursor over one glyph (a grapheme cluster, `\X`), the unit freminal counts
+    # when it works out how many keys a click needs: a letter with its combining
+    # accent, or a ZWJ emoji sequence, is one key.  fish's own
+    # `backward-char-passive` and `forward-char-passive` (4.0 only) move by code
+    # point, which is why they are not used.  The position is clamped to the
+    # buffer at both ends: an out-of-range position is an error.
+    #
+    # `commandline -b` prints one element per line, so the buffer is collected
+    # with `string collect -N` into one string that keeps its newlines;
+    # `commandline` adds one trailing newline of its own, which is not in the
+    # buffer.  `string sub` prints its result with a newline of its own, and
+    # a command substitution splits that on newlines, so the pieces are joined
+    # again with `\n`.  A match that is a newline reads back as an empty element.
     function __freminal_cursor_left
         set -l pos (commandline -C)
-        if test $pos -gt 0
-            commandline -C (math $pos - 1)
+        if test $pos -le 0
+            return
         end
+        set -l buffer (commandline -b | string collect -N)
+        if test (count $buffer) -eq 0
+            return
+        end
+        set -l before (string join \n -- (string sub -l $pos -- $buffer[1]))
+        set -l clusters (string match -ra '\X' -- $before)
+        set -l step 1
+        if test (count $clusters) -gt 0; and test -n "$clusters[-1]"
+            set step (string length -- $clusters[-1])
+        end
+        if test $step -gt $pos
+            set step $pos
+        end
+        commandline -C (math $pos - $step)
     end
 
     function __freminal_cursor_right
         set -l pos (commandline -C)
-        set -l length (string length -- (string join \n -- (commandline -b)))
-        if test (count $length) -eq 0
+        set -l buffer (commandline -b | string collect -N)
+        if test (count $buffer) -eq 0
             return
         end
-        if test $pos -lt $length[1]
-            commandline -C (math $pos + 1)
+        set -l length (math (string length -- $buffer[1]) - 1)
+        if test $pos -ge $length
+            return
         end
+        set -l after (string join \n -- (string sub -s (math $pos + 1) -l (math $length - $pos) -- $buffer[1]))
+        set -l first (string match -r '^\X' -- $after)
+        set -l step 1
+        if test (count $first) -gt 0; and test -n "$first[1]"
+            set step (string length -- $first[1])
+        end
+        if test (math $pos + $step) -gt $length
+            set step (math $length - $pos)
+        end
+        commandline -C (math $pos + $step)
     end
 
-    # Binds the private cursor-move keys (CSI 64976 u and CSI 64977 u) to a
-    # move-only action for the named variant (`passive` or `commandline`; the
-    # others bind nothing), in every key mode.  A click then only moves the
-    # cursor, whatever the user bound to Left and Right.
+    # Binds the private cursor-move keys (CSI 64976 u and CSI 64977 u) to the
+    # move-only functions above for the `commandline` variant (the others bind
+    # nothing), in every key mode.  A click then only moves the cursor, whatever
+    # the user bound to Left and Right.
     function __freminal_bind_move_keys
         set -l left
         set -l right
         switch $argv[1]
-            case passive
-                set left backward-char-passive
-                set right forward-char-passive
             case commandline
                 set left __freminal_cursor_left
                 set right __freminal_cursor_right

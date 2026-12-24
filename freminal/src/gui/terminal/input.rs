@@ -1187,6 +1187,10 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     pub(super) middle_click: MiddleClickPolicy,
     /// Whether a click on a shell prompt may move the shell's cursor.
     pub(super) prompt_click: PromptClickPolicy,
+    /// The time of this call, read once by the caller. The focus grace, the
+    /// click count and the prompt-click release all measure from it, so one
+    /// frame sees one instant and a test can fix it.
+    pub(super) now: Instant,
     pub(super) carry: InputCarryState,
 }
 
@@ -1588,7 +1592,7 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off or while a Shift-override press is down. |
 /// | `MouseWheel` (Ctrl alone) | Zoom: wheel up defers `ZoomIn`, down `ZoomOut`, one per notch. Consumed: never reported to the application, never scrolls. |
 /// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollView`. |
-/// | `WindowFocused`      | Sends `InputEvent::FocusChange`; clears mouse position on unfocus. |
+/// | `WindowFocused`      | Sends `InputEvent::FocusChange` (active pane only); clears mouse position on unfocus. Gaining focus is recorded for every pane. |
 /// | `Paste`              | Bracketed-paste wrapped if `RlBracket::Bracketed` is set. |
 ///
 /// ## Mouse tracking suppression
@@ -1656,6 +1660,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         primary_selection,
         middle_click,
         prompt_click,
+        now,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
@@ -1750,6 +1755,14 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         // and clipboard contents, and this runs before active-pane
         // filtering. Keep raw input out of the log at every level.
         trace!("event: {}", describe_event_for_log(event));
+
+        // Every pane learns that the window gained focus, active or not: the
+        // click that focuses the window may land on an inactive pane, which
+        // becomes the active one before the next frame, and that click must
+        // still count as the one that focused the window.
+        if matches!(event, Event::WindowFocused(true)) {
+            view_state.note_window_focus_gained(now);
+        }
 
         // Non-active panes: only detect the primary left-click press, so the
         // caller can implement click-to-focus, and the middle press that asks
@@ -1852,9 +1865,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 continue;
             }
             Event::WindowFocused(focused) => {
-                if *focused {
-                    view_state.note_window_focus_gained(Instant::now());
-                }
                 // Forward focus change to the PTY consumer thread so it can
                 // send the focus-reporting escape sequence if enabled. A held
                 // pane's child has ended, so there is nobody to tell.
@@ -2224,7 +2234,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             // rows are evicted.
                             let row = snap.row_number_at(abs_row);
                             let coord = LogicalCell { col: x, row };
-                            let now = Instant::now();
                             let click_count = view_state.register_click(coord, now);
                             view_state.note_primary_press(*modifiers, now);
 
@@ -2361,7 +2370,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 snap,
                                 view_state,
                                 release_modifiers: *modifiers,
-                                now: Instant::now(),
+                                now,
                                 policy: prompt_click,
                                 pane_focus,
                                 pane_life: *keys.pane_life,
@@ -3208,6 +3217,7 @@ mod mouse_report_scope_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4294,6 +4304,14 @@ mod primary_on_release_tests {
         support: PrimarySupport::Available,
     };
 
+    /// The instant every frame in this module runs at: read once, so a click
+    /// sequence split across drives cannot straddle the double-click timeout
+    /// however long the test takes.
+    fn frame_now() -> Instant {
+        static NOW: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *NOW.get_or_init(Instant::now)
+    }
+
     fn snapshot() -> TerminalSnapshot {
         let mut snap = TerminalSnapshot::empty();
         snap.mouse_tracking = MouseTrack::NoTracking;
@@ -4363,6 +4381,7 @@ mod primary_on_release_tests {
             primary_selection: policy,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: frame_now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4616,12 +4635,12 @@ mod primary_on_release_tests {
         let snap = block_snapshot();
         let mut vs = ViewState::new();
         let at = cell_centre(5, 4);
-        // One click per drive, each continuing the previous: the handler
-        // reads the wall clock, so the previous click is pinned to now.
+        // One click per drive, each continuing the previous: every drive runs
+        // at the same instant, so the previous click is pinned to it.
         let mut sent = Vec::new();
         for n in 0..3 {
             if n > 0 {
-                vs.last_click_time = Some(std::time::Instant::now());
+                vs.last_click_time = Some(frame_now());
             }
             sent.extend(drive_on(
                 &snap,
@@ -4716,6 +4735,14 @@ mod multi_click_selection_tests {
 
     /// The cells of one row: each character with the columns it spans.
     type Cells = Vec<(TChar, u8)>;
+
+    /// The instant every frame in this module runs at: read once, so a click
+    /// sequence split across drives cannot straddle the double-click timeout
+    /// however long the test takes.
+    fn frame_now() -> Instant {
+        static NOW: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *NOW.get_or_init(Instant::now)
+    }
 
     fn snapshot() -> TerminalSnapshot {
         let mut snap = TerminalSnapshot::empty();
@@ -4857,6 +4884,7 @@ mod multi_click_selection_tests {
             primary_selection: ENABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: frame_now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4898,11 +4926,10 @@ mod multi_click_selection_tests {
         let _ = drive_on(snap, view_state, click(at));
     }
 
-    /// The handler reads the wall clock, so a sequence split across two
-    /// drives could straddle the double-click timeout under load; this pins
-    /// the previous click to now so the next click continues the sequence.
+    /// Every drive runs at [`frame_now`]; this puts the previous click at that
+    /// same instant so the next click continues the sequence.
     fn pin_previous_click_to_now(view_state: &mut ViewState) {
-        view_state.last_click_time = Some(Instant::now());
+        view_state.last_click_time = Some(frame_now());
     }
 
     /// Triple-click at `(col, screen_row)` on `snap` and check that the row's
@@ -5598,7 +5625,7 @@ mod multi_click_selection_tests {
         assert!(vs.selection.has_selection(), "fixture: the word");
 
         vs.last_click_time =
-            Instant::now().checked_sub(DOUBLE_CLICK_TIMEOUT + Duration::from_millis(50));
+            frame_now().checked_sub(DOUBLE_CLICK_TIMEOUT + Duration::from_millis(50));
         assert!(vs.last_click_time.is_some(), "fixture: an expired click");
         let sent = drive_on(&snap, &mut vs, click(at));
 
@@ -7227,6 +7254,7 @@ mod pointer_moved_frame_path_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7300,6 +7328,7 @@ mod pointer_moved_frame_path_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7364,6 +7393,7 @@ mod pointer_moved_frame_path_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7407,6 +7437,7 @@ mod pointer_moved_frame_path_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: result.carry,
         });
 
@@ -7618,6 +7649,7 @@ mod alt_text_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -8405,6 +8437,7 @@ mod mouse_report_raw_path_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry,
         });
         input_rx
@@ -8596,6 +8629,7 @@ mod logical_row_seam_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -8939,6 +8973,7 @@ mod super_hold_state_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -9352,6 +9387,7 @@ mod zoom_wheel_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: Some(tracked_mouse()),
                 scroll_amount: 0.0,
@@ -9845,6 +9881,7 @@ mod held_pane_input_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -10623,6 +10660,7 @@ mod shift_override_input_tests {
             primary_selection: PRIMARY_ON,
             middle_click: MIDDLE_ON,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -11310,6 +11348,7 @@ mod middle_click_paste_input_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: policy,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -11641,6 +11680,7 @@ mod program_status_ack_tests {
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
             prompt_click: PromptClickPolicy::Disabled,
+            now: Instant::now(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -11771,6 +11811,7 @@ mod event_log_tests {
                 primary_selection: PrimarySelectionPolicy::DISABLED,
                 middle_click: MiddleClickPolicy::DISABLED,
                 prompt_click: PromptClickPolicy::Disabled,
+                now: Instant::now(),
                 carry: InputCarryState {
                     last_reported_mouse_pos: None,
                     scroll_amount: 0.0,
@@ -11916,6 +11957,10 @@ mod prompt_click_input_tests {
         life: PaneLife,
         policy: PromptClickPolicy,
         view_state: ViewState,
+        /// The instant the frame runs at. Every time a test sets on the view
+        /// state is an offset from this, so no result depends on how long the
+        /// test takes.
+        now: Instant,
     }
 
     /// What the frame did.
@@ -11959,6 +12004,7 @@ mod prompt_click_input_tests {
                 life: PaneLife::Running,
                 policy: PromptClickPolicy::Enabled,
                 view_state: ViewState::new(),
+                now: Instant::now(),
             }
         }
 
@@ -11996,6 +12042,7 @@ mod prompt_click_input_tests {
                 primary_selection: PrimarySelectionPolicy::DISABLED,
                 middle_click: MiddleClickPolicy::DISABLED,
                 prompt_click: self.policy,
+                now: self.now,
                 carry: InputCarryState {
                     last_reported_mouse_pos: None,
                     scroll_amount: 0.0,
@@ -12108,7 +12155,9 @@ mod prompt_click_input_tests {
     fn a_double_click_sends_nothing() {
         let snap = prompt_snapshot("cl=line");
         let mut gesture = Gesture::new(snap.clone(), click_on(4));
-        gesture.view_state.last_click_time = Some(Instant::now());
+        // The first click was half the double-click time before this frame.
+        gesture.view_state.last_click_time = gesture.now.checked_sub(DOUBLE_CLICK_TIMEOUT / 2);
+        assert!(gesture.view_state.last_click_time.is_some(), "fixture");
         gesture.view_state.last_click_pos = Some(cell(&snap, 4));
         gesture.view_state.click_count = 1;
         let out = gesture.run();
@@ -12285,7 +12334,7 @@ mod prompt_click_input_tests {
     #[test]
     fn a_click_long_after_the_window_gained_focus_sends_keys() {
         let mut gesture = cursor_keys_prompt(click_on(4));
-        gesture.view_state.window_focused_at = Instant::now().checked_sub(Duration::from_secs(10));
+        gesture.view_state.window_focused_at = gesture.now.checked_sub(Duration::from_secs(10));
         assert!(gesture.view_state.window_focused_at.is_some(), "fixture");
         assert_eq!(gesture.run().keys(), vec![LEFT_THREE.to_vec()]);
     }
@@ -12294,8 +12343,44 @@ mod prompt_click_input_tests {
     fn a_click_within_the_grace_of_the_focus_sends_nothing() {
         let mut gesture = cursor_keys_prompt(click_on(4));
         let just_inside = DOUBLE_CLICK_TIMEOUT;
-        gesture.view_state.window_focused_at = Instant::now().checked_sub(just_inside);
+        gesture.view_state.window_focused_at = gesture.now.checked_sub(just_inside);
         assert!(gesture.view_state.window_focused_at.is_some(), "fixture");
+        assert_eq!(gesture.run().keys(), nothing());
+    }
+
+    #[test]
+    fn an_inactive_pane_records_the_window_gaining_focus_and_reports_nothing() {
+        let mut gesture = cursor_keys_prompt(vec![Event::WindowFocused(true)]);
+        gesture.focus = PaneFocus::Inactive;
+        let now = gesture.now;
+        let out = gesture.run();
+        assert_eq!(out.view_state.window_focused_at, Some(now));
+        assert!(
+            !out.sent
+                .iter()
+                .any(|event| matches!(event, InputEvent::FocusChange(_))),
+            "an inactive pane is told nothing"
+        );
+    }
+
+    #[test]
+    fn a_click_within_the_grace_that_a_then_inactive_pane_recorded_sends_nothing() {
+        // The window gained focus while this pane was inactive; the click
+        // that focused it makes the pane active, and is still the focusing
+        // click.
+        let mut inactive = cursor_keys_prompt(vec![Event::WindowFocused(true)]);
+        inactive.focus = PaneFocus::Inactive;
+        let focused_at = inactive.now;
+        let out = inactive.run();
+        assert_eq!(
+            out.view_state.window_focused_at,
+            Some(focused_at),
+            "fixture: the inactive pane recorded the focus"
+        );
+        let mut gesture = cursor_keys_prompt(click_on(4));
+        gesture.view_state = out.view_state;
+        // The click comes well inside the grace after the focus.
+        gesture.now = focused_at + Duration::from_millis(50);
         assert_eq!(gesture.run().keys(), nothing());
     }
 

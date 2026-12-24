@@ -157,6 +157,7 @@ fn frame(
         primary_selection: PrimarySelectionPolicy::DISABLED,
         middle_click: MiddleClickPolicy::DISABLED,
         prompt_click: PromptClickPolicy::Disabled,
+        now: std::time::Instant::now(),
         carry: InputCarryState {
             last_reported_mouse_pos: None,
             scroll_amount: 0.0,

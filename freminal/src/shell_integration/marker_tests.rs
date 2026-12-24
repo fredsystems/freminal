@@ -1468,10 +1468,10 @@ fn fish_move_variant_for(version: &str) -> String {
         .to_string()
 }
 
-/// fish 4.1 and later place the cursor themselves, 4.0.x has the move-only
-/// `*-char-passive` functions, 3.1 and later 3.x move with `commandline -C`, and
-/// anything older (fish before 3.1 erases bindings made before its defaults
-/// install) or unreadable binds nothing.
+/// fish 4.1 and later place the cursor themselves, 3.1 to 4.0.x move with the
+/// script's cluster-aware `commandline -C` functions, and anything older (fish
+/// before 3.1 erases bindings made before its defaults install) or unreadable
+/// binds nothing.
 #[test]
 fn fish_move_variant_follows_the_version() {
     if !TestShell::Fish.is_installed() {
@@ -1482,8 +1482,8 @@ fn fish_move_variant_follows_the_version() {
         ("5.0.0", "native"),
         ("4.10.0", "native"),
         ("4.1.0", "native"),
-        ("4.0.8", "passive"),
-        ("4.0.0", "passive"),
+        ("4.0.8", "commandline"),
+        ("4.0.0", "commandline"),
         ("3.7.1", "commandline"),
         ("3.1.0", "commandline"),
         ("3.0.2", "none"),

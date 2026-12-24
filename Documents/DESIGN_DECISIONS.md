@@ -1122,15 +1122,34 @@ maintainer on 2026-12-21:
   - A click over an autosuggestion moves the cursor to the end of the input
     (the suggestion text is part of the snapshot's line, but is not accepted),
     and the shell may beep.
-  - fish's `commandline` variant (3.1-3.x) and fish's arrows move by code
-    point, so a decomposed combining cluster takes two moves.
+  - zsh without `setopt COMBINING_CHARS` draws a combining mark as
+    `<0301>`-style markup, so the line is wider on screen than freminal's grid
+    shows and a click after one lands too far right.
+  - Arrow keys (third-party prompts, older fish) are counted one per glyph, an
+    approximation: the real unit of that shell's line editor is unknown.
+  - A ZWJ sequence takes bash and zsh with `COMBINING_CHARS` more than one key:
+    measured on bash 5.3 and zsh 5.9, a man, a zero width joiner and a woman
+    takes two Left presses to cross (the editors move the woman, then the man
+    with the joiner; measured from the end of `a`, the sequence and `b`, three
+    presses reach before the sequence), where freminal counts one glyph. A click after such a sequence
+    lands one key off in those shells. Combining marks (`e` plus an accent) are
+    one key in both.
+
+  The private pair's contract is "one key moves one glyph" (a grapheme cluster),
+  the unit the GUI counts for arrows as well. bash's readline and zsh with
+  `COMBINING_CHARS` move a base character with its combining marks as one unit
+  already, so the pair is bound to their own `backward-char` / `forward-char`
+  (`.backward-char` / `.forward-char` in zsh). fish has no move by cluster
+  (`backward-char-passive` and `forward-char-passive`, fish 4.0 only, move by
+  code point), so the script binds the pair to its own functions that step over
+  the first or last `\X` match of the text beside the cursor.
 
   The request is kept per prompt on the PTY thread (`PromptClickTarget`,
   replaced by each `A`/`N`, set up with the `B` position, cleared by `C`, `D`
   and RIS) for the emitter whose markers act in the pane, and published in the
   snapshot; the GUI decides and sends the bytes.
-  `[shell_integration] click_to_move_cursor` (default on) gates it for every
-  emitter. freminal does not copy kitty's one-second bell mute; it clamps the
+  `[shell_integration] click_to_move_cursor = false` (the default is `true`)
+  turns it off for every emitter. freminal does not copy kitty's one-second bell mute; it clamps the
   click to the input, which a right prompt defeats (`FUTURE_PLANS.md` B.71).
 
 OSC 7 also accepts `kitty-shell-cwd://`, the scheme kitty's shell integration

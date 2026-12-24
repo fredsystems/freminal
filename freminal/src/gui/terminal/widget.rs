@@ -4154,6 +4154,7 @@ impl FreminalTerminalWidget {
                     primary_selection,
                     middle_click: self.middle_click_policy(),
                     prompt_click: self.prompt_click,
+                    now: std::time::Instant::now(),
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         scroll_amount: cache.previous_scroll_amount,

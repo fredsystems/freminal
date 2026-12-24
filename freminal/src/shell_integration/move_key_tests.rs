@@ -22,19 +22,26 @@
 //! time.  A wait that does not finish within [`STEP_TIMEOUT`] fails with the
 //! screen so far rather than hanging.
 //!
+//! Each key moves the cursor by one glyph (a grapheme cluster), which is what
+//! freminal counts when it works out how many keys a click needs. The steps
+//! that type a combining mark need a UTF-8 locale, found by probing a list with
+//! bash; without one they print a `SKIP:` line and the rest still run.
+//!
 //! A shell that is not on `PATH` (and, for bash, one whose readline does not
-//! work) is skipped with a visible `SKIP:` message.
+//! work) is skipped with a visible `SKIP:` message, as is a fish too old for
+//! the variant under test.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use super::sync_to_disk;
-use super::test_shells::{BASH_STATE_RESET, TestShell};
+use super::test_shells::{BASH_STATE_RESET, TestShell, isolate_shell_env};
 
 /// The private left key: `CSI 64976 u`.
 const PRIVATE_LEFT: &[u8] = b"\x1b[64976u";
@@ -62,7 +69,9 @@ fn first_on_path(name: &str, usable: impl Fn(&Path) -> bool) -> Option<PathBuf> 
 /// and a bash without readline cannot bind keys.
 fn readline_bash() -> Option<PathBuf> {
     first_on_path("bash", |candidate| {
-        Command::new(candidate)
+        let mut command = Command::new(candidate);
+        isolate_shell_env(&mut command);
+        command
             .args(["-c", "bind -V"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -70,6 +79,64 @@ fn readline_bash() -> Option<PathBuf> {
             .status()
             .is_ok_and(|status| status.success())
     })
+}
+
+/// The locales tried, in order, for one that makes a shell read UTF-8.
+const LOCALE_CANDIDATES: [&str; 3] = ["C.UTF-8", "en_US.UTF-8", "UTF-8"];
+
+/// Whether `bash` run with `locale` counts `\u{e9}` as one character.
+fn counts_one_character(bash: &Path, locale: &str) -> bool {
+    let mut command = Command::new(bash);
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
+        command.env("LOCALE_ARCHIVE", archive);
+    }
+    command
+        .env("LANG", locale)
+        .args(["-c", "x=\u{e9}; echo ${#x}"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout == b"1\n")
+}
+
+/// The first of [`LOCALE_CANDIDATES`] a bash on `PATH` reads as UTF-8, found
+/// once. `None` when there is no bash or no candidate works.
+fn utf8_locale() -> Option<&'static str> {
+    static LOCALE: OnceLock<Option<&'static str>> = OnceLock::new();
+    *LOCALE.get_or_init(|| {
+        let bash = readline_bash().or_else(|| first_on_path("bash", |_| true))?;
+        LOCALE_CANDIDATES
+            .into_iter()
+            .find(|locale| counts_one_character(&bash, locale))
+    })
+}
+
+/// `(major, minor)` of the version `fish --version` printed (`fish, version
+/// 4.0.8`, or `fish, version 4.1.0-123-gabcdef`), or `None` when `text` names
+/// none.
+fn parse_fish_version(text: &str) -> Option<(u32, u32)> {
+    let (_, rest) = text.split_once("version ")?;
+    let mut numbers = rest.split(|c: char| !c.is_ascii_digit() && c != '.');
+    let mut parts = numbers.next()?.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// The version of the fish at `fish`.
+fn fish_version(fish: &Path) -> Option<(u32, u32)> {
+    let output = Command::new(fish)
+        .arg("--version")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    parse_fish_version(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// The first zsh or fish on `PATH`.
@@ -298,12 +365,16 @@ impl Drop for PtyShell {
 }
 
 /// The lines of `screen` that are command output of the form `R<digit>:...`.
+/// A line holding a quote is a line of the command being edited (the second
+/// line of a multi-line command starts the same way), not its output.
 fn result_lines(screen: &str) -> Vec<&str> {
     screen
         .lines()
         .filter(|line| {
             let mut chars = line.chars();
-            chars.next() == Some('R') && chars.next().is_some_and(|c| c.is_ascii_digit())
+            chars.next() == Some('R')
+                && chars.next().is_some_and(|c| c.is_ascii_digit())
+                && !line.contains('\'')
         })
         .collect()
 }
@@ -320,11 +391,49 @@ enum Suggestion<'a> {
     Shown(&'a [u8]),
 }
 
-/// Types the five command lines that exercise the move keys, in a shell where
-/// plain Right inserts `Q`, and checks what they printed.  With a
+/// Whether the steps that type a combining mark run.
+#[derive(Clone, Copy)]
+enum Combining {
+    /// They run: the locale reads UTF-8.
+    Check,
+    /// They do not: no UTF-8 locale was found.
+    NoLocale,
+    /// They do not: zsh with its default options moves by code point and draws
+    /// a combining mark as `<0301>` markup, so one glyph is not one key there.
+    /// The `COMBINING_CHARS` variant runs them.
+    ZshDefaultOptions,
+}
+
+/// Whether the steps that only fish's `commandline` functions need run: a
+/// command line of several lines (they measure the whole buffer) and a ZWJ
+/// sequence (they step by cluster). bash and zsh move with their editors, which
+/// have their own limits, so those steps are not part of their tests.
+#[derive(Clone, Copy)]
+enum FishSteps {
+    /// They are not part of this shell's test.
+    Absent,
+    /// They run after the shared steps.
+    Check,
+}
+
+/// What the steps of one run cover.
+#[derive(Clone, Copy)]
+struct Steps<'a> {
+    suggestion: Suggestion<'a>,
+    combining: Combining,
+    fish: FishSteps,
+}
+
+/// Types the command lines that exercise the move keys, in a shell where plain
+/// Right inserts `Q`, and checks what they printed.  With a
 /// [`Suggestion::Shown`] the fourth line has a suggestion on screen when the
 /// private right is pressed at its end; the key must not accept it.
-fn drive_move_keys(shell: &mut PtyShell, suggestion: Suggestion<'_>) {
+fn drive_move_keys(shell: &mut PtyShell, steps: Steps<'_>) {
+    let Steps {
+        suggestion,
+        combining,
+        fish,
+    } = steps;
     shell.wait_for_first_prompt();
     // The shell has now read a full line, so the typed lines below are not lost
     // to start-up.
@@ -348,13 +457,71 @@ fn drive_move_keys(shell: &mut PtyShell, suggestion: Suggestion<'_>) {
     shell.submit(start);
     // Private left at the start of the line moves nothing.
     shell.run_line(&[b"echo R5:ab", LINE_START, PRIVATE_LEFT, b"true; "]);
+    let mut expected = vec!["R1:QZab", "R2:aZb", "R3:aZb", "R4:abZ", "R5:ab"];
+    match combining {
+        Combining::Check => {
+            // `e` and a combining accent are one glyph, one key: the two lefts
+            // from the end cross `x` and then `e` with its accent.
+            shell.run_line(&[
+                "echo R6:e\u{301}x".as_bytes(),
+                PRIVATE_LEFT,
+                PRIVATE_LEFT,
+                b"Z",
+            ]);
+            // From the start, nine rights pass the eight characters of
+            // `echo R7:` and then `e` with its accent, ending before `x`.
+            let mut seven: Vec<&[u8]> = vec!["echo R7:e\u{301}x".as_bytes(), LINE_START];
+            seven.extend(std::iter::repeat_n(PRIVATE_RIGHT, 9));
+            seven.push(b"Z");
+            shell.run_line(&seven);
+            expected.push("R6:Ze\u{301}x");
+            expected.push("R7:e\u{301}Zx");
+        }
+        Combining::ZshDefaultOptions => eprintln!(
+            "SKIP: zsh without COMBINING_CHARS moves by code point and draws combining marks as markup: the combining-mark steps (R6, R7) run in the COMBINING_CHARS variant"
+        ),
+        Combining::NoLocale => eprintln!(
+            "SKIP: no UTF-8 locale among {LOCALE_CANDIDATES:?}: the combining-mark steps (R6, R7) did not run"
+        ),
+    }
+    match fish {
+        FishSteps::Absent => {}
+        FishSteps::Check => {
+            // An open quote makes Enter insert a newline instead of running the
+            // line. The cursor goes three left of the end (before `b`) on the
+            // second line, then one right over `b`: a move measured against only
+            // one line of the buffer would not reach it.
+            let start = shell.output.len();
+            shell.type_parts(&[
+                b"echo 'R8:a",
+                b"\r",
+                b"R9:bc'",
+                PLAIN_LEFT,
+                PLAIN_LEFT,
+                PLAIN_LEFT,
+                PRIVATE_RIGHT,
+                b"Z",
+            ]);
+            shell.submit(start);
+            expected.push("R8:a");
+            expected.push("R9:bZc");
+            if matches!(combining, Combining::Check) {
+                // A man, a zero width joiner and a woman are one glyph, one key:
+                // the two lefts from the end cross `b` and then the whole
+                // sequence.
+                shell.run_line(&[
+                    "echo R10:a\u{1f468}\u{200d}\u{1f469}b".as_bytes(),
+                    PRIVATE_LEFT,
+                    PRIVATE_LEFT,
+                    b"Z",
+                ]);
+                expected.push("R10:aZ\u{1f468}\u{200d}\u{1f469}b");
+            }
+        }
+    }
 
     let screen = shell.screen();
-    assert_eq!(
-        result_lines(&screen),
-        vec!["R1:QZab", "R2:aZb", "R3:aZb", "R4:abZ", "R5:ab"],
-        "screen: {screen:?}"
-    );
+    assert_eq!(result_lines(&screen), expected, "screen: {screen:?}");
 }
 
 /// The synced scripts, the fake home and the other files a session needs.
@@ -368,6 +535,15 @@ impl Session {
         assert!(!sync_to_disk(&tmp.path().join("resources")).has_errors());
         std::fs::create_dir_all(tmp.path().join("home")).expect("mkdir home");
         Self { tmp }
+    }
+
+    /// Whether the combining-mark steps can run: the shells need a UTF-8 locale.
+    fn combining() -> Combining {
+        if utf8_locale().is_some() {
+            Combining::Check
+        } else {
+            Combining::NoLocale
+        }
     }
 
     fn resources(&self) -> PathBuf {
@@ -388,6 +564,10 @@ impl Session {
         }
         command.env("HOME", self.home());
         command.env("TERM", "xterm-256color");
+        command.env("LANG", utf8_locale().unwrap_or("C"));
+        if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
+            command.env("LOCALE_ARCHIVE", archive);
+        }
         command.env("TERM_PROGRAM", "freminal");
         command.cwd(self.home());
         command
@@ -427,14 +607,20 @@ fn bash_private_move_keys_move_without_running_the_users_right_binding() {
             std::ffi::OsStr::new("-i"),
         ])
         .expect("bash arguments");
-    drive_move_keys(&mut PtyShell::spawn(command), Suggestion::Absent);
+    drive_move_keys(
+        &mut PtyShell::spawn(command),
+        Steps {
+            suggestion: Suggestion::Absent,
+            combining: Session::combining(),
+            fish: FishSteps::Absent,
+        },
+    );
 }
 
 /// zsh started the way freminal starts it (`ZDOTDIR` holding the real
 /// `.zshenv`), with the user's own `.zshrc` binding plain Right to a widget that
-/// inserts `Q`.
-#[test]
-fn zsh_private_move_keys_move_without_running_the_users_right_binding() {
+/// inserts `Q`, followed by `extra_rc`.
+fn drive_zsh(extra_rc: &str, combining: Combining) {
     let Some(zsh) = shell_on_path(TestShell::Zsh) else {
         eprintln!("SKIP: zsh is not on PATH");
         return;
@@ -446,12 +632,13 @@ fn zsh_private_move_keys_move_without_running_the_users_right_binding() {
     std::fs::write(user_dir.join(".zshenv"), "setopt no_global_rcs\n").expect("write .zshenv");
     std::fs::write(
         user_dir.join(".zshrc"),
-        "\
+        format!(
+            "\
 PROMPT='P> '
 HISTFILE=\"$HOME/.zsh_history\"
 unsetopt BEEP
 bindkey -e
-ins-q() { LBUFFER+=Q }
+ins-q() {{ LBUFFER+=Q }}
 zle -N ins-q
 for map in emacs viins; do bindkey -M $map '\\e[C' ins-q; done
 # What an autosuggestion plugin does: the widgets a click must not run are
@@ -460,7 +647,9 @@ zle -N forward-char ins-q
 zle -N backward-char ins-q
 # The test's own plain Left still moves: it is bound to the builtin.
 for map in emacs viins; do bindkey -M $map '\\e[D' .backward-char; done
-",
+{extra_rc}
+"
+        ),
     )
     .expect("write .zshrc");
 
@@ -468,7 +657,27 @@ for map in emacs viins; do bindkey -M $map '\\e[D' .backward-char; done
     command.env("ZDOTDIR", session.resources().join("zsh"));
     command.env("__FREMINAL_ZSH_ZDOTDIR", &user_dir);
     command.arg("-i").expect("zsh arguments");
-    drive_move_keys(&mut PtyShell::spawn(command), Suggestion::Absent);
+    drive_move_keys(
+        &mut PtyShell::spawn(command),
+        Steps {
+            suggestion: Suggestion::Absent,
+            combining,
+            fish: FishSteps::Absent,
+        },
+    );
+}
+
+/// zsh with its default options.
+#[test]
+fn zsh_private_move_keys_move_without_running_the_users_right_binding() {
+    drive_zsh("", Combining::ZshDefaultOptions);
+}
+
+/// zsh with `COMBINING_CHARS`, under which its own `forward-char` moves by whole
+/// cluster, as the private keys must.
+#[test]
+fn zsh_private_move_keys_move_by_cluster_with_combining_chars() {
+    drive_zsh("setopt COMBINING_CHARS", Session::combining());
 }
 
 /// fish with the real script loaded the way freminal loads it (`vendor_conf.d`
@@ -507,7 +716,14 @@ __freminal_bind_move_keys {variant}
     command.env("XDG_DATA_DIRS", session.resources());
     command.arg("-i").expect("fish arguments");
     let mut shell = PtyShell::spawn(command);
-    drive_move_keys(&mut shell, Suggestion::Shown(b"SUGGESTED"));
+    drive_move_keys(
+        &mut shell,
+        Steps {
+            suggestion: Suggestion::Shown(b"SUGGESTED"),
+            combining: Session::combining(),
+            fish: FishSteps::Check,
+        },
+    );
     let screen = shell.screen();
     assert!(
         !screen.contains("commandline:") && !screen.to_lowercase().contains("error"),
@@ -515,25 +731,55 @@ __freminal_bind_move_keys {variant}
     );
 }
 
-/// fish 4.0.x's variant: the documented move-only `*-char-passive` functions.
-#[test]
-fn fish_passive_private_move_keys_move_without_running_the_users_right_binding() {
+/// The first fish on `PATH` if its version is at least `minimum`; otherwise
+/// prints a `SKIP:` line naming `missing` and returns `None`.
+fn fish_with(minimum: (u32, u32), missing: &str) -> Option<PathBuf> {
     let Some(fish) = shell_on_path(TestShell::Fish) else {
         eprintln!("SKIP: fish is not on PATH");
-        return;
+        return None;
     };
-    drive_fish_variant(&fish, "passive");
+    match fish_version(&fish) {
+        Some(version) if version >= minimum => Some(fish),
+        Some((major, minor)) => {
+            eprintln!("SKIP: fish {major}.{minor} has no {missing}");
+            None
+        }
+        None => {
+            eprintln!("SKIP: the version of fish could not be read, so {missing} is unknown");
+            None
+        }
+    }
 }
 
-/// fish 3.x's variant: script functions that set `commandline -C`, clamped at
-/// both ends of the line.
+/// fish 3.1 to 4.0.x: the script's cluster-aware functions that set
+/// `commandline -C`, clamped at both ends of the buffer. They need
+/// `commandline -C`, from fish 3.1.
 #[test]
 fn fish_commandline_private_move_keys_move_without_running_the_users_right_binding() {
-    let Some(fish) = shell_on_path(TestShell::Fish) else {
-        eprintln!("SKIP: fish is not on PATH");
+    let Some(fish) = fish_with((3, 1), "`commandline -C`") else {
         return;
     };
     drive_fish_variant(&fish, "commandline");
+}
+
+#[test]
+fn parse_fish_version_reads_the_major_and_minor_of_each_form() {
+    assert_eq!(parse_fish_version("fish, version 3.1.2\n"), Some((3, 1)));
+    assert_eq!(parse_fish_version("fish, version 4.0.8"), Some((4, 0)));
+    assert_eq!(
+        parse_fish_version("fish, version 4.1.0-123-gabcdef\n"),
+        Some((4, 1))
+    );
+    assert_eq!(parse_fish_version("fish, version 10.12"), Some((10, 12)));
+}
+
+#[test]
+fn parse_fish_version_rejects_text_without_a_version() {
+    assert_eq!(parse_fish_version(""), None);
+    assert_eq!(parse_fish_version("fish, version\n"), None);
+    assert_eq!(parse_fish_version("fish, version 4\n"), None);
+    assert_eq!(parse_fish_version("fish, version x.y\n"), None);
+    assert_eq!(parse_fish_version("zsh 5.9"), None);
 }
 
 #[test]

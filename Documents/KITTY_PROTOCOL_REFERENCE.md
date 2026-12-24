@@ -1583,11 +1583,13 @@ The click is a left press and release on one cell with no modifier, not part of 
 triple click and not the click that dismisses a selection. It needs the primary screen at the
 live bottom, a running active pane with the cursor shown and mouse reporting off, and not
 within 1.5 double-click intervals of the window gaining focus (kitty's tie-breaker). Keys act
-only on the cursor's logical line and count glyphs, a wide character or cluster once, held
-between the `B` position and the end of the input. They are unmodified Left or Right presses
-in the pane's own encoding (DECCKM, kitty keyboard flags, S8C1T), except under
-`freminal_move_keys=1` (above), sent as one input event to that pane only.
-`[shell_integration] click_to_move_cursor` (default on) disables the whole feature.
+only on the cursor's logical line, held between the `B` position and the end of the input. With
+presses they count one per glyph (a wide character or cluster once). Under
+`freminal_move_keys=1` that is exact, because the private keys move by one glyph in freminal's
+scripts; with arrows it is an approximation, because a third-party shell's unit is unknown. They are unmodified Left or Right presses in the pane's own encoding
+(DECCKM, kitty keyboard flags, S8C1T), except under `freminal_move_keys=1` (above), sent as
+one input event to that pane only. Setting `[shell_integration] click_to_move_cursor = false`
+disables the whole feature; the default is `true`.
 
 ### Documented differences from kitty (shell integration)
 
@@ -1607,6 +1609,16 @@ in the pane's own encoding (DECCKM, kitty keyboard flags, S8C1T), except under
   autosuggestion can run on a click there. A zsh child that inherits an exported `PROMPT`
   without freminal's script (rare) sends the private keys with nothing bound to them and types
   stray characters on a click; bash does not have this problem.
+- **Arrow keys count one per glyph.** A third-party prompt's arrows move over a unit freminal
+  cannot know, so a click on text with a combining mark may land one position off there.
+- **Combining marks in zsh.** Without `setopt COMBINING_CHARS`, zsh draws a combining mark as
+  `<0301>`-style markup rather than combining it, so the line is wider on screen than freminal's
+  grid shows and a click after one lands too far right. zsh also moves by code point then, so
+  the keys land inside the accent.
+- **ZWJ sequences in bash and zsh.** With `setopt COMBINING_CHARS` zsh, and bash, move a man, a
+  zero width joiner and a woman in two keys (the man with the joiner, then the woman), where
+  freminal counts one glyph, so a click after such a sequence lands one key off. A combining mark
+  is one key in both. fish's script steps by `\X`, so it moves the whole sequence in one key.
 - **A click over an autosuggestion.** The suggestion is part of the line freminal sees, so the
   click moves the cursor to the end of the input; it does not accept the suggestion, and the
   shell may beep.
