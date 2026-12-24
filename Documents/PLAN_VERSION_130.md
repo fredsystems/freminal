@@ -130,6 +130,7 @@ re-decomposed at activation.
 | 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
+| 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | In progress | 102                                |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
