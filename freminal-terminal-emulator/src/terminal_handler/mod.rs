@@ -57,6 +57,7 @@ use freminal_common::{
         osc::ITerm2InlineImageData,
         pointer_shape::PointerShape,
         progress::ProgressReport,
+        prompt_click::PromptClickTarget,
         tchar::TChar,
         terminal_output::{TabClearMode, TerminalOutput},
         terminal_sections::TerminalSections,
@@ -148,6 +149,7 @@ mod placement_rescale;
 mod pointer_shape_stack;
 mod program_status;
 pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
+mod prompt_click;
 mod prompt_restore;
 pub use prompt_restore::{PromptPhase, PromptRestore};
 mod protocol_owner;
@@ -374,6 +376,10 @@ pub struct TerminalHandler {
     /// Whether freminal's own shell integration has emitted a marker in this
     /// pane.  Once it has, markers from other emitters are ignored.
     shell_integration_presence: ShellIntegrationPresence,
+    /// The prompt a click may move the cursor in, from the newest acting
+    /// `A` or `N` that asked for it; `None` when the shell asked for nothing,
+    /// the command is running or the prompt's row is gone.
+    prompt_click: Option<PromptClickTarget>,
     /// Last graphic character written (for REP — CSI b).
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
@@ -738,6 +744,7 @@ impl TerminalHandler {
             last_command_block_closure: CommandBlockClosure::NotClosed,
             running_command: None,
             shell_integration_presence: ShellIntegrationPresence::NotSeen,
+            prompt_click: None,
             last_graphic_char: None,
             ascii_cell_scratch: Vec::new(),
             current_working_directory: None,
@@ -1764,6 +1771,7 @@ impl TerminalHandler {
     /// [`ReflowLog::push`]).
     fn record_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
+            self.remap_prompt_click(&remap);
             Arc::make_mut(&mut self.reflow_log).push(remap);
         }
     }
@@ -1782,6 +1790,7 @@ impl TerminalHandler {
     /// translation pending.
     pub(crate) fn record_scroll_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
+            self.remap_prompt_click(&remap);
             Arc::make_mut(&mut self.reflow_log).record(remap);
         }
     }

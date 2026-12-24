@@ -8425,6 +8425,13 @@ Verification: `cargo xtask test`; clippy `-D warnings`.
 
 ##### 211.2 — The prompt target on the PTY thread and in the snapshot
 
+**Done (2026-12-23).** Review sent back one fix: a `B` with a pending wrap records the input start
+one past the last column (the input starts on the next row); `map_cell` translates such a cell by
+its offset in the logical line. C and D clear the whole target; an `A` on the alternate screen
+replaces it with an alternate-namespace row, which the GUI ignores. Callgrind Ir against
+`5395acb2`: `snapshot_clean` +0.35% (7 Ir per snapshot), `snapshot_dirty` +0.03%, `flood` +0.06%,
+`osc_prompts` +0.30%, `osc_prompts_cl` +0.37%, `ascii` +0.04%.
+
 Scope: `freminal-common/src/buffer_states/prompt_click.rs`; `freminal-terminal-emulator/src/`
 `terminal_handler/{mod.rs,osc.rs,reset.rs}` and a new `terminal_handler/prompt_click.rs` for the
 lifecycle and remap helpers; `freminal-terminal-emulator/src/snapshot.rs` and the snapshot builder;

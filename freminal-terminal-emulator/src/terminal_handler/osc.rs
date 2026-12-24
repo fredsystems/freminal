@@ -447,6 +447,9 @@ impl TerminalHandler {
         {
             self.shell_integration_presence = ShellIntegrationPresence::Active;
             self.buffer.remove_open_blocks(MarkerOrigin::Foreign);
+            // A foreign prompt's click request belongs to an emitter that no
+            // longer acts.
+            self.clear_prompt_click();
             // Drop a claim that no later marker could end, because foreign
             // markers are ignored from now on.  Housekeeping with no visible
             // effect.
@@ -464,8 +467,9 @@ impl TerminalHandler {
             return;
         }
         match marker {
-            FtcsMarker::PromptStart { kind, .. } => {
+            FtcsMarker::PromptStart { kind, click, .. } => {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;
+                self.note_prompt_request(*kind, *click);
                 if *kind != PromptKind::Initial {
                     return;
                 }
@@ -482,8 +486,9 @@ impl TerminalHandler {
                 };
                 self.open_prompt_block(key, prior);
             }
-            FtcsMarker::NewCommand { kind, .. } => {
+            FtcsMarker::NewCommand { kind, click, .. } => {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;
+                self.note_prompt_request(*kind, *click);
                 if *kind != PromptKind::Initial {
                     return;
                 }
@@ -500,6 +505,7 @@ impl TerminalHandler {
                 }
                 self.ftcs_state = FtcsState::InCommand;
                 self.buffer.mark_command_start_row(key);
+                self.note_prompt_input_start();
             }
             FtcsMarker::OutputStart { .. } => {
                 let Some(block) = self.buffer.open_block_for_marker(key) else {
@@ -512,6 +518,7 @@ impl TerminalHandler {
                 // The block the marker targets, which for a foreign `C` with
                 // no `aid` is not the marker's own key.
                 let target = block.key.clone();
+                self.clear_prompt_click();
                 self.ftcs_state = FtcsState::InOutput;
                 self.buffer.mark_output_start_row(key);
                 // `C` means the command was executed; remember which one,
@@ -565,6 +572,7 @@ impl TerminalHandler {
             return;
         }
         self.clear_running_command_for(&finished, claim);
+        self.clear_prompt_click();
         self.last_exit_code = status.exit_code();
         self.ftcs_state = FtcsState::None;
         self.last_command_block_closure = CommandBlockClosure::Closed;
