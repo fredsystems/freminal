@@ -5,15 +5,24 @@ syntax = "CSI Pt ; Pb r"
 status = "done"
 summary = "Sets the top and bottom scrolling margins to rows Pt and Pb."
 description = '''
+Pt defaults to 1 (a zero Pt is also 1). Pb defaults to the last line: a missing Pb, a zero Pb and
+a Pb past the bottom of the screen all mean the last line. So `CSI 5 r`, `CSI 5;0 r` and
+`CSI 5;999 r` all set the region from line 5 to the last line. `CSI r` sets the whole screen.
+
+A region whose bottom is not below its top (`CSI 10;5 r`, or `CSI 30 r` on a 24-line screen) is
+ignored: the margins stay as they were and the cursor does not move.
+
 Setting the margins homes the cursor, which clears a pending wrap.
 '''
 example = 'printf "\e[5;20r"'
 internal_notes = '''
-COVERAGE: "Double-decrement bug fixed; correct 0-based region from 1-based
-params". The "DECSTBM double-decrement" entry in the Known Bugs table
-records the fix: removed an extra `-1` from `Buffer::set_scroll_region`.
+`ansi_parser_inner_csi_finished_decstbm` (`csi_commands/decstbm.rs`) sends a zero or missing Pb as
+`usize::MAX`, "no bottom given", and rejects an explicit Pb that is not above Pt. `Buffer::set_scroll_region`
+(`freminal-buffer/src/buffer/scroll.rs`) clamps a zero or oversized bottom to the screen height, then
+ignores a region whose bottom is not below its top, then homes the cursor.
 
-xterm `CASE_DECSTBM` homes with `CursorSet`, which calls `ResetWrap`.
+xterm `CASE_DECSTBM` applies the same defaults and the same `bot > top` test, and homes with
+`CursorSet`, which calls `ResetWrap`.
 '''
 
 [[reference]]

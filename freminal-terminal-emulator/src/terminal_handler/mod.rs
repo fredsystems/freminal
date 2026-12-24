@@ -3089,7 +3089,7 @@ mod tests {
         // CSI r with no params: parser sends (1, usize::MAX)
         handler.handle_set_scroll_region(1, usize::MAX);
 
-        // usize::MAX >= height → invalid → resets to full screen [0, 23]
+        // usize::MAX is "no bottom given": the last line, so the full screen [0, 23]
         let (top, bottom) = handler.buffer().scroll_region();
         assert_eq!(top, 0);
         assert_eq!(bottom, 23);
@@ -3099,32 +3099,34 @@ mod tests {
     fn test_handle_scroll_region_single_row() {
         let mut handler = TerminalHandler::new(80, 24);
 
-        // top == bottom (1-based) → 0-based top >= bottom → resets to full screen
+        // top == bottom (1-based) → ignored: the region stays as it was
+        handler.handle_set_scroll_region(3, 10);
         handler.handle_set_scroll_region(5, 5);
         let (top, bottom) = handler.buffer().scroll_region();
-        assert_eq!(top, 0);
-        assert_eq!(bottom, 23);
+        assert_eq!(top, 2);
+        assert_eq!(bottom, 9);
     }
 
     #[test]
     fn test_handle_scroll_region_inverted() {
         let mut handler = TerminalHandler::new(80, 24);
 
-        // Inverted range → invalid → resets to full screen
+        // Inverted range → ignored: the region stays as it was
+        handler.handle_set_scroll_region(3, 10);
         handler.handle_set_scroll_region(20, 5);
         let (top, bottom) = handler.buffer().scroll_region();
-        assert_eq!(top, 0);
-        assert_eq!(bottom, 23);
+        assert_eq!(top, 2);
+        assert_eq!(bottom, 9);
     }
 
     #[test]
     fn test_handle_scroll_region_bottom_beyond_screen() {
         let mut handler = TerminalHandler::new(80, 24);
 
-        // bottom (1-based 30) exceeds height (24) → 0-based 29 >= 24 → resets
-        handler.handle_set_scroll_region(1, 30);
+        // bottom (1-based 30) exceeds height (24) → clamped to the last line
+        handler.handle_set_scroll_region(5, 30);
         let (top, bottom) = handler.buffer().scroll_region();
-        assert_eq!(top, 0);
+        assert_eq!(top, 4);
         assert_eq!(bottom, 23);
     }
 
