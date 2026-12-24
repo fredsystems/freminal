@@ -129,7 +129,7 @@ Why each lane is ordered as it is:
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
-| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
+| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | In progress | 104                                |
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
@@ -147,7 +147,7 @@ Why each lane is ordered as it is:
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
-| 225 | Transparent Background Colours            | v0.13.4   | M     | In progress | 144; Lane C, after 144             |
+| 225 | Transparent Background Colours            | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
@@ -356,7 +356,8 @@ kitty's behaviour, read for behaviour only (clean room):
   - **Approach:** see `FUTURE_PLANS.md` B.45.
   - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
-    `multicell_ops` operations (193 and 220 are expected to).
+    `multicell_ops` operations (193 and 220 are expected to). Absorbed into Task 193 as
+    193.7 (R193.4, 2026-12-22).
 
 - **142.C5 — a tall block torn at the window top by a plain scroll keeps its scrollback rows.**
   - **Surface:** R193.5 follow-up check (ii).
@@ -3569,6 +3570,563 @@ the skip-past-a-block caveat and verification in the 213.C10 entry (Task 213).
 - Whether block text should fall back to something visible, as U+FFFD does for clusters, while
   the budget is exhausted.
 - Benchmarks: the idle compaction and compression ticks (`freminal-bench-table`) gate the sweep.
+
+### Activation (Task 193, 2026-12-22)
+
+Branch `task-193/table-reclamation`, cut from Task 143's branch (`5589ce09`). The sections
+below supersede the stub where they differ.
+
+#### Where a cluster id lives (survey, 2026-12-22)
+
+Owner: one `ClusterTable` per `Buffer` (`buffer/mod.rs`, `clusters()` / `clusters_mut()`).
+Both screens share it, and RIS keeps it. Ids are `ClusterId(u32)`: the low 29 bits are the
+index and the top 3 bits are the natural width. The entry cap is 65,536, so only 16 index bits
+are ever used. A block's text is a `TChar::Cluster` in the `dx == 0` cell of each of its rows.
+Holders, by kind:
+
+- **Roots, which the sweep must scan:**
+  - the live rows: `Live` cells, and `CompactRow::chars`, which is in memory as a
+    `Vec<TChar>`;
+  - compressed blocks (`Buffer.blocks`), which have no id summary today;
+  - the parked screens (`parked_primary` / `parked_alternate`: rows and blocks);
+  - `TerminalHandler::last_graphic_char`, which is REP's character, survives every cell, and
+    lives in the emulator, not the buffer.
+  - Not roots: `SavedCursor`, marks, command blocks, placements, the image store and the
+    reflow log carry no `TChar`. Unscroll moves `Row`s and keeps no store of its own.
+- **Caches that keep ids across snapshots and compare them as raw values:**
+  - `previous_visible_snap`, `stashed_visible_snap_other_buffer`, `merge_cache`,
+    `multicells_cache` and the per-row `RowCacheEntry`;
+  - row-epoch bumps (`TChar ==` on raw ids);
+  - the GUI's `last_rendered_visible`, compared `!=` with each new snapshot's `visible_chars`
+    (`frame_dirty.rs`). A hidden pane may keep it for hours.
+- **Paired holders, which resolve through their own view:**
+  - published snapshots (`TerminalSnapshot.clusters`);
+  - the search corpus (`cached_full_buffer` and its `clusters`).
+  - The shaping caches hash the text, not the id.
+- **The threat.** The views are copy-on-write, so a held snapshot keeps resolving its own
+  cells whatever the table does later. The danger is raw-id equality across time: a reused
+  raw id compares equal to an older holder's id and hides a change.
+
+#### Design (R193.1, R193.2 ruled)
+
+- **Raw ids are never reissued; storage slots are.**
+  - `ClusterId` becomes 3 width bits, 13 generation bits and 16 index bits. Every id of a
+    65,536-entry table fits.
+  - Freeing a slot bumps its generation. A reused slot therefore issues a raw id that no
+    holder has ever seen.
+  - A slot whose generation is exhausted (after 8,191 reuses) is retired and never reused.
+    That takes about 5 × 10⁸ reuses per table before the entry cap could bind again.
+  - Resolution checks the generation. A stale id resolves to `None` (shown as U+FFFD), never
+    to another entry's text.
+- **No snapshot epoch.** Copy-on-write already keeps every published view correct, and raw-id
+  uniqueness keeps every raw comparison (epochs, the snapshot caches,
+  `last_rendered_visible`) exact. The GUI needs no change and no acknowledgement path.
+- **Sweep: mark and free, on the PTY thread.**
+  - The sweep runs in one call, with nothing else running, so a cell copy cannot move an id
+    out of the scanned region.
+  - It marks the slot of every id in the roots above into a reusable 65,536-bit set (8 KiB),
+    then frees every occupied slot that is unmarked. Marks are per slot, which is
+    conservative: a stale id in a root keeps its slot's current entry alive until the next
+    sweep. Freeing removes the dedup map entry,
+    subtracts the slot's bytes from the budget it was counted in (cluster or block text),
+    bumps the generation and puts the slot on a FIFO free list.
+  - Interning takes a slot from the free list before it appends one. That is the cluster
+    intern path only, never a per-cell cost.
+  - Compressed blocks: at compression time each block records the sorted, deduplicated ids
+    it holds (`None` when it holds none, which is nearly every block). The sweep reads the
+    summary and never decompresses. A block's rows cannot change while it is compressed:
+    touching a block decompresses it and removes it.
+- **When the sweep runs (R193.2, amended by R193.6).** On the idle tick, after compaction and
+  compression, when one budget is under pressure and has grown since the last sweep, or when
+  anything was refused since the last sweep. A per-call backstop covers a flood that never
+  lets the idle tick fire: a constant-time check of the refusal count against a backoff
+  threshold, after each `handle_incoming_data` call and after resumed deferred output.
+
+#### Rulings (Task 193)
+
+- **R193.1 (orchestrator, 2026-12-22): generation bits in the id (above).**
+  - Rejected: a snapshot epoch with a GUI acknowledgement, like `ReflowApplied`, holding
+    freed slots in quarantine until every pane acknowledges. Hidden panes and withheld
+    frames stall it, and it adds an `InputEvent` and GUI state.
+  - Rejected: quarantine on view liveness (`Weak` of the entries vector). The GUI's
+    `last_rendered_visible` carries no view, and a hidden pane holds one indefinitely.
+  - **No index is lost.** `MAX_CLUSTER_TABLE_ENTRIES` is `1 << 16` (65,536), and both
+    `intern` and `intern_multicell` refuse once `entries.len()` reaches it. The largest index
+    ever issued is therefore 65,535, which fits 16 bits.
+  - **Raw ids never leave the process.** Checked 2026-12-22. The only serialisation is
+    `CompactRow`'s byte form (`compact_row.rs`, `TCHAR_TAG_CLUSTER`), and it is read and
+    written only in memory: compressed scrollback blocks, and the fuzz targets. FREC
+    recordings hold PTY bytes and topology. Layouts hold no cells. `site-data` (xtask) does
+    not name `TChar` or `ClusterId`.
+  - Required tests:
+    - a stale id resolves to U+FFFD, never to another entry's text;
+    - retirement on an exhausted generation is exercised, through a lower generation
+      ceiling injected under `cfg(test)`.
+- **R193.2 (orchestrator, 2026-12-22): pressure-triggered, with the post-batch backstop.** The
+  backstop is a constant-time check per batch, never per cell, and it is covered by the
+  write-path benchmarks (`bench_cluster_text`, `bench_flood_pipeline`).
+  - The trigger, as amended by R193.6:
+    - **Pressure:** for one budget (entries, cluster bytes or block-text bytes), at least half
+      of that budget in use and growth since the last sweep of at least 1/16 of that same
+      budget.
+    - **Idle tick:** sweeps on pressure, or on any refusal since the last sweep.
+    - **Backstop:** sweeps only when the refusals since the last sweep reach the backoff
+      threshold, and (R193.8) the bytes processed since the last sweep are at least 1/16 of
+      the cells that sweep scanned.
+    - **Threshold:** after refusals, a sweep that frees at least 1/16 of the capacity of a
+      budget that was refusing resets it to 1; any other sweep after refusals doubles it, up
+      to the entry cap. A pressure sweep with no refusal behind it keeps the earlier rule: it
+      resets the threshold if it freed anything and doubles it if it freed nothing.
+    - **Arming:** the PTY loop arms the idle tick while a sweep is due. Output that redraws in
+      place changes no scrollback extent, so nothing else would arm it (final review R1).
+  - Eager (a sweep every idle tick) is the alternative. It scans the whole scrollback (about
+    1.2 M `TChar`s at 10k × 124) every 100 ms of idleness for no gain.
+- **R193.3 (maintainer, 2026-12-23): (b), exhausted block text draws U+FFFD and keeps its
+  geometry.** When live content genuinely holds the whole budget, a text-sizing block keeps
+  its size and draws U+FFFD, as a long cluster does. Implemented in 193.8. The options were:
+  - (a) Keep today's behaviour: the block is discarded.
+  - (b) Draw the block with U+FFFD as its text, keeping its geometry, as ordinary clusters
+    already fall back.
+  - Recommended: (b). The screen layout a program asked for is kept, and the two kinds stop
+    failing differently.
+- **R193.4 (orchestrator, 2026-12-22): B.45 is absorbed here as 193.7.** Its trigger, "the
+  next task that adds `multicell_ops` operations", fires in 193.5. `FUTURE_PLANS.md` B.45 and
+  Task 220's stub are marked accordingly.
+- **R193.6 (orchestrator, 2026-12-22): the backoff recovers and cannot be forced.** From the
+  193.10 reviews:
+  - **Recovery failure:** fruitless sweeps doubled the threshold while the table was full of
+    live text. After a clear, ED 3 or RIS, new long clusters stayed U+FFFD until that many
+    refusals had piled up.
+  - **Forced sweeps:** a 32-byte call could make the end-of-call sweep free exactly one entry
+    and reset the threshold, every call.
+  - **Ruled:**
+    - (1) the idle tick sweeps on any refusal since the last sweep;
+    - (2) a sweep is fruitful only if it frees at least 1/16 of the capacity of a budget that
+      was refusing;
+    - the marks set becomes a reusable field.
+  - Regression tests come from both reproductions. Sweeps are asserted as a counter.
+- **R193.7 (orchestrator, 2026-12-22; confirmed by the maintainer, 2026-12-23): generation
+  exhaustion is an accepted limit.** See "Trust boundary (Task 193)" below and
+  `FUTURE_PLANS.md` B.57.
+- **R193.5 (orchestrator, 2026-12-22): a splice and an image straddling the region follow
+  kitty.** An image straddling the region's boundary stays at its screen rows. One wholly
+  inside the region moves, is clipped at the region's edge, and is dropped only when nothing is
+  left. Fixed in Task 142; see 193.C4.
+
+#### Trust boundary (Task 193)
+
+- **Sweep cost under hostile output (R193.6; final review R3, ruling pending).**
+  - **Per sweep:** at most one per call, at O(stored cells + block summaries + slots), and it
+    never decompresses.
+  - **What the 1/16 rule does:** it stops the cheap form (500 sweeps from 500 32-byte calls)
+    but does not make sweeps amortised O(1) per intern. A stream that interns 1/16 of a budget
+    per call and then gets refused still forces a sweep per call. For block text that is
+    4 × 4 KiB of text, about 20.5 KB per call. The final review showed 500 sweeps in 500 such
+    calls.
+  - **The real bound:** one sweep per 1/16 of a budget interned (16 KiB of block text, 64 KiB
+    of cluster text, or 4,096 entries). Each sweep scans the whole uncompressed scrollback
+    (about 1.2 M cells at 10k × 124). That is a linear slowdown, not a hang.
+  - **R193.8 (orchestrator, 2026-12-22): the backstop is bounded by work.** The end-of-call
+    backstop also requires the bytes processed since the last sweep to be at least 1/16 of the
+    cells the last sweep scanned (a named constant). Backstop sweep work is then amortised O(1)
+    per input byte, whatever the stream. The idle tick is not bound by it, because it runs only
+    at idle cadence. Pinned by a counter test (cells scanned ≤ k × bytes) on the 20.5 KB stream.
+- **Generation exhaustion (R193.7; accepted limit, confirmed by the maintainer on
+  2026-12-23).**
+  - **How:** each slot can be reused 8,191 times before it is retired. A hostile stream that
+    interns and frees every slot repeatedly retires them all after about 8.6 GB of output.
+  - **Effect:** from then on, long clusters in that pane show as U+FFFD, and so does long
+    text-sizing block text, with the block keeping its size (R193.3). This goes through the same
+    constant-time refusal path a full table uses. No sweep storm follows.
+  - **Not affected:** no crash, no leak, no effect on other panes. RIS keeps the table, so it
+    does not recover; a new pane does.
+  - **Why accepted:** a legitimate workload never gets close (a once-a-second clock would need
+    centuries). Reusing a retired slot would break raw-id uniqueness while a published
+    snapshot can still name the id.
+  - **Fix:** scheduled as `FUTURE_PLANS.md` B.57.
+
+#### Subtasks (Task 193)
+
+Order: 193.0 → 193.1 → 193.2 → 193.3 → 193.4 → 193.5 → 193.6 → 193.7 → 193.9 → 193.10 →
+193.8. 193.8 depends on R193.3 and runs last, with its own docs, tests and a gate re-run.
+Each subtask gets its own benchmark gate where it touches a benchmarked crate.
+
+- **193.0 — Benchmarks first.**
+  - Scope: `freminal-terminal-emulator/benches/buffer_benches.rs` and
+    `freminal-buffer/benches/buffer_row_bench.rs`, public API only, so both compile on
+    `main`.
+  - New group `bench_cluster_text`, through `handle_incoming_data`, with these IDs:
+    - `distinct_clusters_4096`: 4096 distinct 20-byte clusters;
+    - `repeated_cluster_4096`;
+    - `text_sizing_clock_1000`: one OSC 66 `w=2` 20-byte clock redrawn 1,000 times at a
+      fixed CUP.
+  - Plus a probe that prints the table's entries and bytes after the 20,000-redraw clock
+    scenario. This is the memory report.
+  - Done (`7ea1e0c2`). Probe on the old code: 13,107 entries, 262,140 block-text bytes, the
+    last redraw not drawn.
+- **193.1 — Table: generation ids, slots, free list, reclaim API.**
+  - Scope: `freminal-common/src/buffer_states/{tchar.rs,cluster_table.rs}`.
+  - New layout: `ClusterId` (width, generation, index), and a slot vector shared by the
+    views. Each slot holds its text, its generation and its budget kind, as a named enum.
+  - New types: `ClusterMarks` (the bitset) and `ClusterTable::reclaim(&ClusterMarks) ->
+    ReclaimOutcome`. Plus pressure state and a `reclaim_due()` query; FIFO reuse; retirement.
+  - Tests:
+    - a view taken before a reclaim resolves its old ids;
+    - a stale generation resolves to `None`;
+    - a reused slot issues a new raw id;
+    - every budget's accounting is restored;
+    - retirement at generation exhaustion;
+    - interning the same text after a free gives a new id;
+    - every existing test keeps passing.
+  - Done (`7665f2e5`).
+- **193.2 — Compressed block id summary.**
+  - Scope: `freminal-buffer/src/{compressed_block.rs,buffer/compression.rs}`.
+  - The summary is built from the compact rows' `chars` when the block is made, and dropped
+    with the block.
+  - Tests: an empty summary for a block of plain rows; an exact set for a block with
+    clusters and block text; the summary matches a decompression.
+  - Done (`184125ac`).
+- **193.3 — `Buffer::reclaim_clusters`.**
+  - Scope: `freminal-buffer/src/buffer/` (a new module `cluster_reclaim.rs`, plus the
+    `mod.rs` registration) and the bench file.
+  - The call is `reclaim_clusters(extra_roots)`. It marks live rows, compact rows, block
+    summaries and both parked screens, then calls `ClusterTable::reclaim`.
+  - Tests: survivors keep their text across a reclaim at every storage tier, on the
+    alternate screen, in a parked primary, after a reflow, after unscroll and after RIS. Freed
+    ids stay unresolvable.
+  - Benches in group `bench_cluster_reclaim`:
+    - `sweep_plain/10000` (10k compacted and compressed rows, no clusters);
+    - `sweep_clusters/10000` (a cluster every row, half of them compressed);
+    - `due_check` (the not-due idle cost).
+  - Done (`33e92dcf`). Also touched, outside the scope as written: `freminal-buffer/src/row.rs`
+    (`Row::mark_clusters`) and `freminal-buffer/src/compact_row.rs` (`CompactRow::chars`).
+    Each sweep allocates its 8 KiB `ClusterMarks` rather than keeping a
+    scratch field (accepted: sweeps are rare). Superseded by R193.6: the marks set is now a
+    reusable `Buffer` field.
+- **193.4 — Emulator and PTY wiring.**
+  - Scope: `freminal-terminal-emulator/src/{terminal_handler/mod.rs,interface.rs}` and
+    `freminal/src/gui/pty.rs`.
+  - `TerminalEmulator::reclaim_clusters_if_due(ReclaimTrigger)` passes `last_graphic_char` as
+    a root. The idle arm calls it after compression, and the data arm runs the per-batch
+    backstop. Neither posts a snapshot: the content is unchanged.
+  - Tests:
+    - REP after a reclaim repeats the right text;
+    - a snapshot held across a reclaim, and the next snapshot, resolve every cell;
+    - the clock scenario never runs out (20,000 redraws: the block is drawn every time).
+  - Done (`554933c7`). The backstop is in `TerminalState::handle_incoming_data`. Probe after:
+    341 entries, 6,820 block-text bytes, the last redraw drawn, 3 sweeps.
+- **193.5 — Fuzz: reclaim in `multicell_ops`.**
+  - Scope: `fuzz/src/multicell_ops/`, the target, seeds and dictionary.
+  - New operations: `CompressIdle`, `ReclaimClusters` (forced, ignoring pressure), and a long
+    or distinct cluster text.
+  - Oracles:
+    - every raw id the run has ever seen resolves to the same text, or to nothing, forever;
+    - a reclaim changes no cell's resolved text;
+    - the table's accounting equals the sum over occupied slots.
+  - A hand-made violation test for each oracle; seeds; `fuzz-replay`; a 300 s run.
+  - Done. New operations are extended selectors 3–5 (`CompressIdle`, `ReclaimClusters`,
+    `LongClusters`).
+    - Identity oracle: runs after every op on the active screen's uncompressed rows.
+    - Rule 2: `Buffer` is not `Clone`, so it uses replay twins. At each sweep the ops before it
+      and the ops through it are replayed and both screens are read in full, decompressed. The
+      after-sweep twin's ids also go through the identity oracle. That covers compressed rows
+      and the parked screen. `ReplayDiverged` guards the replay.
+    - Accounting: a `debug_assert!` at the end of `ClusterTable::reclaim`.
+    - Seeds: `reclaim_after_compress`, `reclaim_block_text_superseded`,
+      `reclaim_alternate_screen`.
+    - Break-check: with `mark_blocks` removed, `reclaim_after_compress` fails with
+      `ReclaimChangedText`.
+    - Throughput (orchestrator condition), 60 s with an empty corpus: HEAD 473 exec/s (cov
+      11,082, ft 45,902); after 501 exec/s (cov 12,751, ft 61,029), with the three new seeds
+      added. No drop, so the twin comparison is not bounded. `TWIN_COMPARISONS_PER_INPUT` is
+      `MAX_OPS`. Nightly minutes are unchanged.
+    - The 300 s run is in 193.10.
+- **193.6 — 213.C10: the refused-block oracle.** Scope: `fuzz/src/multicell_ops/`. As in the
+  213.C10 entry: it applies to a block discarded at its first fit. Break-check on the 213.C9
+  seed with the fix reverted, in a scratch copy.
+  - Done. New rule `RefusedBlockChangedScreen`, in `refused_block.rs`. After a tall block (scale
+    above 1) that draws nothing, on a screen showing no lower block row before the op, these
+    equal what they were before: every retained row (cells, width, origin, join), the row count
+    and first row number, the cursor and the pending wrap.
+    - Why the narrowing: with no lower block row on the screen, the block cannot skip past
+      another one, so any refusal is a first-fit refusal.
+    - Excluded: one-row blocks (a width discard legitimately takes a wrap); a screen already
+      showing a tall block; compressed rows.
+    - Break-check: with 213.C9's pre-wrap verdict removed, the 213.C9 seed and noise seed 24
+      fail with `RefusedBlockChangedScreen`.
+    - Also carries the 193.C1 fix. The smoke run found 193.C2.
+- **193.7 — B.45 (R193.4).** Command-block and placement operations, with
+  survivor oracles through splices.
+  - Done. Extended selectors 6 (`CommandBlock`: open, command start, output start, close) and 7
+    (`PlaceImage`, up to 2×3 cells). The new oracle is `row_holders.rs`.
+    - After every op that records a remap, each surviving command block's four boundaries and
+      each placement's first shown row and column sit on the content they were on.
+    - Failure variants: `CommandBlockDropped`, `CommandBlockSurvivedLoss`,
+      `CommandBlockBoundaryMoved`, `PlacementDropped`, `PlacementRowMoved`,
+      `PlacementColumnChanged`.
+    - Break-check, in a scratch copy: each boundary's remap, the block drop rule, the block
+      start, the placement remap and its guard each fail a new seed (`splice_command_block`,
+      `splice_placement`). Forcing `inserted` or `removed` to 0 is caught first by the existing
+      `MovedRowContentChanged`.
+    - Interim: a drop is accepted when a splice removed the first shown row (193.C4, until the
+      R193.5 swap). Regression: `placement_first_row_removed_by_splice`.
+    - Smoke: 60 s against the existing corpus, 371 exec/s (cov 14,256, ft 70,562), no finding.
+      That is about 22% below 193.5's 473 baseline, under the 30% bound, though the corpus
+      differs.
+- **193.8 — Exhausted block text (last; only if R193.3 rules (b)).**
+  - Scope: the text sizing path (`text_sizing.rs`, `attach.rs`) and the tests that pin
+    today's discard.
+  - It carries its own doc and changelog edits, and re-runs the 193.10 gates.
+  - Done (R193.3 (b)).
+    - **Code:** `insert_explicit_width_block` (`text_sizing.rs`) used to return early when the
+      table refused the text. Now `ClusterTable::try_intern_multicell` says why it refused
+      (`MulticellRefusal { Text, Room }`), and `TChar::from_block_text` turns a `Room` refusal
+      into an inline U+FFFD, so the block keeps its geometry. A `Text` refusal (over 4096
+      bytes) is still discarded, and C1, invalid UTF-8 and geometric refusals are unchanged.
+    - **Tests:** six emulator tests in `tests/cluster_reclaim.rs`, against a twin screen with
+      an empty table. Size, U+FFFD, cursor, following text and a scale-3 block all failed
+      first. The regression guard (4097 bytes, C1) passed both before and after.
+    - **Fuzz:** the target cannot hold 256 KiB of live block text, so the room fallback is
+      covered by a fuzz-crate unit test (`refused_block.rs`), and the docs say so. The
+      refused-block rule stays sound: a room refusal now draws the block.
+    - **Docs:** `docs/kitty-protocols.md`, `KITTY_PROTOCOL_REFERENCE.md`, `osc-66.toml`,
+      `DESIGN_DECISIONS.md`, the changelog fragment, and `FUTURE_PLANS.md` B.57.
+    - **Not changed:** code points joining an existing block (`block_text_after_attach`) whose
+      longer text the table refuses are dropped, and the block keeps its old text and geometry.
+      That is existing, documented behaviour, nothing is lost, and the ruling covers placing a
+      block. Flagged to the orchestrator in case U+FFFD is wanted there too.
+    - **Fuzz:** 300 s `multicell_ops` run on `fb3a949b` clean (89,021 execs, cov 15,041, ft 83,647).
+- **193.9 — Docs and changelog.**
+  - The `cluster_table` module docs and the `intern_multicell` comment.
+  - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 "never shrinks" text, and a new Task
+    193 entry.
+  - `KITTY_PROTOCOL_REFERENCE.md` (the text-sizing differences list) and
+    `docs/kitty-protocols.md`.
+  - A `changelog.d` fragment.
+  - Done.
+    - Stale "append-only" claims corrected in `snapshot.rs` and `interface.rs`.
+    - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 entries are corrected, and a new section,
+      "Cluster Table Reclamation (Task 193)", is added.
+    - `KITTY_PROTOCOL_REFERENCE.md` and `docs/kitty-protocols.md` updated.
+    - Fragment: `changelog.d/cluster-table-reclaim.toml` (fixed).
+    - `MASTER_PLAN.md`: the 193 row is In progress, and a Completion Tracking row is added at the
+      table's end (this branch has no 196 row).
+    - The bench-table skill proposal is 193.C5.
+- **193.10 — Gates, reviews and the memory report.**
+  - Gates: write-path Ir against `main` for `bench_cluster_text`, `bench_parse_plain_text`,
+    `buffer_insert_*`, `bench_flood_pipeline`, `bench_visible_flatten`,
+    `bench_build_snapshot` and both idle ticks; sweep cost.
+  - The RSS and table size before and after for the clock scenario.
+  - A conformance review and an adversarial review; the full gate list.
+  - Progress:
+    - **Reviews:** both done. Round 1 fixes are in `ae55fdd5`. Round 2 (R193.6, R193.7)
+      follows; the held-output resume test stays in `tests/file_transfer.rs`, which owns the
+      file-transfer rig it needs.
+    - **Fuzz:** 300 s runs before round 2 were clean (`multicell_ops` 46,261 execs, cov 14,474;
+      `terminal_state` 35,628 execs, cov 28,613).
+    - **Timed runs:** not run (PSI above 2). The orchestrator runs callgrind.
+    - **Final review (whole branch):**
+      - R1, blocking: the idle tick was never armed for in-place redraws. Fixed in round 3:
+        `idle_deadline_for` treats the backlog as pending while `cluster_sweep_due()` is `Due`.
+        It cannot spin, because a sweep resets the due state.
+      - R2: docs that depended on R1, true now.
+      - R3: forced-sweep cost, ruled R193.8 and implemented in round 3. `ReclaimWork` in
+        `TerminalHandler`; `ReclaimOutcome.scanned`; `RECLAIM_WORK_DIVISOR = 16`. The 500-call
+        20.5 KB stream is pinned at cells scanned ≤ 16 × bytes + one sweep.
+      - R4–R6: plan and `MASTER_PLAN.md` text fixed.
+      - R7: the idle-cadence wording.
+      - Break-checks: the arming is pinned by the `pty.rs` test
+        `an_in_place_redraw_that_leaves_a_cluster_sweep_due_arms_the_tick_until_it_sweeps`. The
+        integration tests' `idle_tick_when_armed` mirrors the rule but cannot see the loop. The
+        work bound is pinned by the three integration tests (counter, waits-for-bound, flood
+        recovery).
+      - Review of `ca79fde8`, no blocking findings. Fixed in round 4:
+        - R1: the helper's doc and the break-check line above;
+        - R2: `scanned` counts everything the sweep walks (rows, blocks, slots, marks words);
+        - R3: idle-tick cost quantified and accepted as idle cadence;
+        - R4: the previous-scan lag after ED 3 or RIS documented;
+        - R5, R6: wording and a test name.
+        - `scanned` is now `work`. Counter test: 166 backstop sweeps did 130.9 M units for
+          10.27 M bytes, against a limit of 165.1 M (about 21% headroom).
+    - **Final 300 s fuzz** on `ca79fde8`, clean:
+      - `multicell_ops`: 66,679 execs, cov 14,666, ft 79,530;
+      - `terminal_state`: 35,562 execs, cov 29,952, ft 138,292.
+    - **Clock memory report** (`cluster_clock_probe`, 20,000 redraws):
+
+      | Code            | Entries | Block-text bytes | Last redraw drawn | RSS KiB (before → after) | Sweeps |
+      | --------------- | ------- | ---------------- | ----------------- | ------------------------ | ------ |
+      | Before the task | 13,107  | 262,140          | no                | 107,564 → 107,564        | —      |
+      | Final           | 341     | 6,820            | yes               | 107,456 → 107,456        | 3      |
+
+      RSS is flat in both: the table is a small fraction of the process, and its cap is 256 KiB
+      of block text.
+      - Deviation: `reset.rs` got `reset_clipboard_write_and_records` extracted (two statements
+        moved, no behaviour change) to stay under `too_many_lines`. Resumed deferred output is
+        not counted twice, because its bytes were counted when read.
+
+#### Cleanup entries (Task 193)
+
+- **193.C1 — the DECCARA oracle read compressed scrollback rows.**
+  - **Surface:** 193.6's 60 s smoke. `AttributeSnapshot::capture`
+    (`fuzz/src/multicell_ops/attribute_change.rs`) called `cells()` on every retained row.
+    193.5's `CompressIdle` op made packed scrollback rows reachable, and reading one panics by
+    design.
+  - **Impact:** a harness panic, not a product bug. Only scrollback rows were packed (checked
+    on the reproducer: rows 0 and 1, window start 4).
+  - **Scope of fix:** `attribute_change.rs`.
+  - **Approach:** a packed row is captured as `None` and skipped only when it is outside the
+    visible window. An on-screen row is never skipped.
+  - **Verification:** regression `fuzz/regressions/multicell_ops/attribute_change_over_packed_scrollback`
+    and a test that fails without the guard; `fuzz-replay`.
+  - **Status:** fixed in 193.6's commit.
+- **193.C2 — `BlockPastBottom` after `Unscroll` with a block taller than the screen.**
+  - **Surface:** 193.6's 60 s smoke. The input reproduces at the 193.5 commit, without 193.6's
+    files. Ops: a scale-6 block on a 3-row screen, `LineFeed`, `CarriageReturn`,
+    `ReclaimClusters`, `Unscroll(5)`. It fails with `BlockPastBottom { row: 1, rows: 3 }` after
+    the unscroll.
+  - **Triage:** an oracle false positive. `unscroll_n` restores what history holds, as
+    documented.
+    - Minimal input: a scale-3 block on a 4-row screen, 4 LF, `CompactIdle`, `CompressIdle`, CUP
+      1;1, EL 1, `Unscroll(5)`.
+    - The EL tears the block whose top row is in history, and the oracle excuses it as
+      `StraddlesHistory`. Its memory of the remnant was rebuilt from each scan, and a scan skips
+      packed rows, so the memory was lost once the top row was packed. The unscroll then brought
+      the lone top row back to the last screen row as if it were a fresh block.
+    - The same torn state is reachable by real sequences (OSC 66, LF ×4, CUP, EL 1, `CSI 5 + T`),
+      with or without compression. It is not on `main`, which has neither unscroll nor the
+      compress op in the fuzz target.
+  - **Scope of fix:** `fuzz/src/multicell_ops/oracles.rs`, harness only.
+  - **Approach:** while any retained row is packed, `check_rows` keeps the remembered partial
+    signatures alongside the ones just met (`PackedRows`). No new signature is excused, and the
+    memory is dropped once no row is packed.
+  - **Verification:** regression
+    `fuzz/regressions/multicell_ops/block_remnant_restored_from_packed_scrollback`; a session
+    test and three unit tests, all failing with the branch disabled in a scratch copy;
+    `fuzz-replay`; a 60 s smoke (450 exec/s, cov 12,851, ft 63,232) with no finding.
+  - **Status:** fixed in its own commit after 193.6.
+- **193.C3 — does a lone top block row on the last screen row draw past the bottom?**
+  - **Surface:** a side question from the 193.C2 triage. It is the state that triage reaches
+    by real sequences.
+  - **Impact:** none. `freminal/src/gui/renderer/vertex/block_glyphs.rs` draws each block row's
+    own slice, clipped to that row's cell rectangle, so a remnant row never draws outside its
+    row.
+  - **Scope of fix, approach:** none needed.
+  - **Verification:** read of the module docs and `push_clipped`; the per-row clip is pinned
+    there by the existing test
+    `a_colour_emoji_is_fitted_to_the_block_never_enlarged_and_clipped_per_row`.
+  - **Status:** closed, no defect (2026-12-22).
+- **193.C4 — a splice drops an image whose first shown row it removes.**
+  - **Surface:** 193.7's 60 s smoke. The minimal input: region rows 0–3, a 1×2 image at row 3
+    (its second row on the status row), `CSI 2 + T`. It fails with `PlacementDropped`.
+  - **Impact:** `remap_placements` follows a placement through its first shown row, so the
+    unscroll drops the whole image, including the part on the status row. Its doc says a
+    placement is removed only when none of its shown rows is retained. The splice remap is Task
+    142's code, which is not on `main`.
+  - **Ruling R193.5 (orchestrator, 2026-12-22): (c), following kitty.** Kitty's
+    `scroll_filter_margins_func` in `graphics.c`, used when the region is not the whole screen,
+    moves only a placement wholly inside the region: it clips it at the region's edge and
+    drops it only when nothing is left. A placement straddling the boundary is left at its
+    screen rows. Freminal does the same.
+  - **Scope of fix:** Task 142's splice remap and the `remap_placements` doc, on 142's branch
+    (142's lead). In this task: the 193.7 interim narrowing (the drop is accepted only when a
+    splice removed the first shown row, marked `TODO(193)`) is swapped for the kitty rule once
+    the fix is merged in through 143. The swap requires a straddling placement to keep its
+    screen rows and fails any other drop.
+  - **Verification:** after the merge, the regression
+    `placement_first_row_removed_by_splice` passes under the kitty rule, and the narrowing is
+    removed.
+  - **Status:** fixed in Task 142 (142.11, `609769e1`; merged via PR #702 and into this
+    branch at `6f151ae3`). The 193.7 swap is done.
+    - **Oracle:** `row_holders.rs` reads the splice kind (pure removal, pure insert, or
+      follow-text) from the remap and the captured rows, and classes each placement as
+      straddler, below, inside or scrollback. Straddlers and placements below keep their screen
+      rows, placements inside are clipped at the leaving edge and dropped only when no row is
+      left, and the rest follow their text. New variants: `PlacementDroppedWhileVisible`,
+      `PlacementLeftScreenRows`, `PlacementClipWrong`. The `TODO(193)` exemption is removed.
+    - **Tests and seeds:** the regression `placement_first_row_removed_by_splice` now asserts
+      the straddler stays on screen row 3. New seeds: `splice_placement_inside_clipped`,
+      `save_splice_placement_inside`.
+    - **Break-check, in a scratch copy:**
+      - with 142.11 reverted, the regression, both new seeds and `splice_placement` fail;
+      - each rule broken in turn (wrong clip edge, straddler or below not shifted, inside never
+        deleted, straddler deleted) fails a seed.
+    - **Fuzz:** 300 s `multicell_ops` run clean (52,483 execs, cov 14,794, ft 81,183). Kitty deletes torn multi-line characters on a scroll
+    (`nuke_multiline_chars_torn_by_scroll` in `screen.c`), where freminal keeps remnants. 142's
+    lead is recording that difference as a `FUTURE_PLANS.md` entry.
+- **193.C5 — the bench-table skill does not name the new benchmarks.**
+  - **Surface:** 193.9. `freminal-bench-table` has no row for the cluster table, so a later
+    change to `cluster_table.rs` or `cluster_reclaim.rs` would not be told which benchmarks
+    gate it.
+  - **Scope of fix:** `.opencode/skills/freminal-bench-table/SKILL.md`. Task leads make no
+    skill edits, so this is a proposal.
+  - **Approach:** add two rows:
+    - Cluster table interning and the post-call backstop (`cluster_table.rs`,
+      `TerminalState::handle_incoming_data`):
+      `freminal-terminal-emulator/benches/buffer_benches.rs`, `bench_cluster_text`
+      (`distinct_clusters_4096`, `repeated_cluster_4096`, `text_sizing_clock_1000`), plus the
+      write-path benches.
+    - The cluster sweep (`freminal-buffer/src/buffer/cluster_reclaim.rs`,
+      `ClusterTable::reclaim`): `freminal-buffer/benches/buffer_row_bench.rs`,
+      `bench_cluster_reclaim` (`sweep_plain/10000`, `sweep_clusters/10000`, `due_check`).
+    - The memory probe `cluster_clock_probe` (in `buffer_benches.rs`) prints entries, bytes and
+      RSS for the 20,000-redraw clock.
+  - **Verification:** the skill lists both groups.
+  - **Status:** scheduled to the orchestrator, to apply to the skill when Task 193 merges.
+- **193.C6 — `cargo xtask ci` stops at `typos` on files this task does not touch.**
+  - **Surface:** 193.10's full CI run. `typos` 1.53.0 in the dev shell reports 19 errors, the
+    same 19 at the branch base `5589ce09`. Examples:
+    - the DECID mnemonic in a VT sequence file name under `docs/vt/sequences/c1/`;
+    - two test names with a possessive misspelt as a plural;
+    - escape-sequence fixture text, where a CUP is followed by capital letters.
+  - **Impact:** `cargo xtask ci` fails before its later steps run locally. None of the hits is
+    in a file the branch changes (`typos` over the branch's changed files is clean).
+  - **Scope of fix:** `typos.toml` (exclusions for fixtures and VT mnemonics) and the two test
+    names.
+  - **Approach:** allow the VT mnemonics (DECID in lower case), exclude escape-sequence fixture files, and
+    rename the two misspelt test names. Check whether the newer `typos` or the files'
+    arrival introduced the hits.
+  - **Verification:** `typos` clean at the repository root; `cargo xtask ci` green.
+  - **Status (2026-12-23):** fixed by Task 242 on `main`, which reached this branch with the
+    merge of `aac3ad97`; `typos` is clean. Originally: scheduled to the orchestrator, repository
+    tooling outside this task's scope
+    (it touches other tasks' files). The remaining CI steps were run one by one for Task 193.
+- **193.C7 — the docs implied freed room restores a block already drawn as U+FFFD.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844889), at `docs/kitty-protocols.md`.
+  - **Impact:** documentation only. `TChar::from_block_text` stores an inline U+FFFD, so a
+    later sweep cannot bring the text back. Only blocks drawn after room is free keep their
+    text, and a program must redraw an existing one.
+  - **Scope of fix, approach:** reworded `docs/kitty-protocols.md`, the changelog fragment,
+    `osc-66.toml`, `DESIGN_DECISIONS.md` (the Task 104 caps line and the exhausted-block-text
+    bullet) and `KITTY_PROTOCOL_REFERENCE.md` (two bullets).
+  - **Verification:** `lint-markdown`, `changelog check`, `vt check`.
+  - **Status:** fixed (2026-12-23).
+- **193.C8 — `build_reclaim_buffer` built about 3,100 scrollback rows, not 10,000.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844900), at
+    `freminal-buffer/benches/buffer_row_bench.rs`.
+  - **Impact:** `TChar::NewLine` passed to `insert_text` is stored as a cell and does not
+    advance a row. Counted: 3,124 scrollback rows (plain) and 3,205 (clusters), so the
+    5,000-row compression budget compressed all of `sweep_clusters`' scrollback and no compact
+    rows were swept. No timing had been recorded from it.
+  - **Scope of fix, approach:** each line now ends with `handle_cr()` and `handle_lf()`. Before
+    timing, the builder asserts 10,000–10,031 scrollback rows; for `sweep_plain`, at least
+    10,000 compressed; for `sweep_clusters`, exactly 5,000 compressed and at least 5,000
+    compact. `bench_cluster_text` and `cluster_clock_probe` go through `handle_incoming_data`,
+    where `\r\n` is a real CR/LF, so they were correct.
+  - **Verification:** `bench_cluster_reclaim --test` passes with the assertions.
+  - **Status:** fixed (2026-12-23). No timed run: CPU pressure was 12.7. `sweep_clusters/10000`
+    now sweeps about three times the rows. It is a new benchmark with no `main` counterpart,
+    and a quiet-machine run is with the orchestrator.
+- **193.C9 — `CompressedBlock::heap_bytes()` left out the cluster-id summary.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844906), at
+    `freminal-buffer/src/compressed_block.rs`.
+  - **Impact:** `Buffer::heap_bytes().blocks_bytes` under-reported blocks holding clusters, by
+    4 bytes per distinct id.
+  - **Scope of fix, approach:** add `len() * size_of::<ClusterId>()` for a present summary,
+    saturating. A boxed slice's length is its allocation.
+  - **Verification:** `heap_bytes_counts_the_cluster_summary` (two ids) and
+    `heap_bytes_of_an_ascii_block_is_only_the_compressed_payload`. No figure elsewhere pins an
+    absolute value.
+  - **Status:** fixed (2026-12-23).
 
 ---
 
@@ -10481,6 +11039,9 @@ line-width op under `?69`) that make a line double under DECLRMM.
 
 **Open at activation.** Whether any golden or seed changes meaning, and whether the
 `multicell_ops` oracle needs a rule for it.
+
+**Not in scope:** `FUTURE_PLANS.md` B.45 (command blocks and placements fuzzed through
+splices). It was absorbed into Task 193 as 193.7 (R193.4, 2026-12-22).
 
 **Verification.** A test per control under DECLRMM, each failing first; the existing
 double-size tests that set the size before DECLRMM unchanged.

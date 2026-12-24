@@ -96,7 +96,7 @@ re-decomposed at activation.
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
-| 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
+| 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | In progress | 104                                |
 | 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Complete    | 104                                |
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
 | 196 | OSC Parser Bulk Terminator Scan             | v0.13.4   | M     | Complete    | 102                                |
@@ -125,7 +125,7 @@ re-decomposed at activation.
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
-| 225 | Transparent Background Colours              | v0.13.4   | M     | In progress | 144; Lane C, after 144             |
+| 225 | Transparent Background Colours              | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |

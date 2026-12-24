@@ -92,6 +92,7 @@ impl Buffer {
             next_block_id: 0,
             decompress_scratch: Vec::new(),
             clusters: ClusterTable::new(),
+            cluster_marks: None,
         }
     }
 
@@ -111,9 +112,10 @@ impl Buffer {
     /// Also preserves the cluster table ([`Buffer::clusters`]). RIS discards
     /// every row of both screens, but a `TChar::Cluster` id can still be held
     /// outside the rows (the snapshot-level flatten caches, published
-    /// snapshots), which a reset cannot reach; resetting the table would let a
-    /// reused index resolve such a stale id to the wrong text. The table is
-    /// capped, so keeping it is bounded.
+    /// snapshots), which a reset cannot reach; a fresh table would issue those
+    /// raw ids again and let a stale id resolve to the wrong text. The kept
+    /// table never reissues a raw id, and the next
+    /// [`Buffer::reclaim_clusters`] sweep frees what the discarded rows held.
     ///
     /// Row numbers are never reset: the fresh screen is numbered from past the
     /// last row number issued on the screen being discarded, so a stale

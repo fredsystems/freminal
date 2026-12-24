@@ -37,8 +37,8 @@ use freminal_common::buffer_states::{
 
 use super::{
     KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
-    MultipartImageState, PointerShapeStack, ScreenScoped, TerminalHandler, Vt52SavedModes,
-    color_stack::ColorStack, color_state::ColorState, cursor_ops::SavedDecscState,
+    MultipartImageState, PointerShapeStack, ProgramStatusRecords, ScreenScoped, TerminalHandler,
+    Vt52SavedModes, color_stack::ColorStack, color_state::ColorState, cursor_ops::SavedDecscState,
     notify_99::PendingOsc99,
 };
 
@@ -257,6 +257,27 @@ fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboard
     reads.paste_tokens.clear();
 }
 
+/// RIS-only session state: the in-flight transfers (see
+/// [`reset_in_flight_transfers`]) and every program-status record.
+///
+/// Program Status Protocol, "Records and ids": RIS removes every record. The
+/// records' placements are emptied by `buffer.full_reset()`. DECSTR keeps both.
+fn reset_session_records(
+    multipart_state: &mut Option<MultipartImageState>,
+    kitty_transfer: &mut KittyTransfer,
+    pending_osc99: &mut PendingOsc99,
+    kitty_clipboard_write: &mut KittyClipboardWrite,
+    program_status: &mut ProgramStatusRecords,
+) {
+    reset_in_flight_transfers(
+        multipart_state,
+        kitty_transfer,
+        pending_osc99,
+        kitty_clipboard_write,
+    );
+    program_status.clear_all();
+}
+
 impl TerminalHandler {
     /// Reset the handler per the reset table.  See the module documentation.
     ///
@@ -311,6 +332,7 @@ impl TerminalHandler {
             cell_size_knowledge: _,    // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
             batch_attention: _,        // says a payload or a hold is waiting: survives both
+            reclaim_work: _, // counts input against the cluster table, which a reset keeps: survives both
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,
@@ -361,9 +383,7 @@ impl TerminalHandler {
                 *last_graphic_char = None;
                 reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
-                reset_in_flight_transfers(multipart, transfer, osc99, clip_write);
-                // Program Status Protocol, "Records and ids": RIS removes every record.
-                program_status.clear_all(); // placements are emptied by `buffer.full_reset()`
+                reset_session_records(multipart, transfer, osc99, clip_write, program_status);
                 reset_report_toggles(application_escape_key, in_band_resize_enabled);
                 reset_sixel(sixel_mode, color_registers, shared_palette);
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
