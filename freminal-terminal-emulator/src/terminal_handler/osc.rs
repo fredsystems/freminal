@@ -1994,6 +1994,35 @@ mod tests {
     }
 
     #[test]
+    fn fresh_line_works_on_the_alternate_screen() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b[?1049h"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_with_autowrap_off_at_the_last_column_moves_to_the_next_row() {
+        let mut state = TerminalState::default();
+        let (width, _) = state.handler.win_size();
+        // With autowrap off the cursor stays on the last column, so the line
+        // feed is the only thing that can move it down.
+        let mut bytes = b"\x1b[?7l".to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', width + 3));
+        assert_eq!(feed_cursor(&mut state, &bytes), (width - 1, 0));
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_with_linefeed_newline_mode_moves_one_row_not_two() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b[20h"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+    }
+
+    #[test]
     fn fresh_line_acts_from_a_foreign_emitter_after_freminal_latched() {
         let mut state = TerminalState::default();
         state.handler.handle_osc(&ftcs(FtcsMarker::PromptStart {

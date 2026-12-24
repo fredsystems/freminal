@@ -203,6 +203,10 @@ fn zsh_prompt_is_where_zsh_drew_it() {
     let user_dir = session.tmp.path().join("zdotdir");
     std::fs::create_dir_all(&user_dir).expect("mkdir zdotdir");
     // Keep the host's global rc files out; PROMPT_SP stays at its default (on).
+    // zsh always reads the global zshenv first and no option skips it;
+    // `no_global_rcs` only keeps the later global files out.  A host global
+    // zshenv that exports ZDOTDIR would therefore defeat this test, a known
+    // limitation of running against the host's own /etc.
     std::fs::write(user_dir.join(".zshenv"), "setopt no_global_rcs\n").expect("write .zshenv");
     std::fs::write(
         user_dir.join(".zshrc"),

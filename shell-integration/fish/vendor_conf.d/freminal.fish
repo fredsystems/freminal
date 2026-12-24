@@ -50,6 +50,8 @@ if set -q __FREMINAL_FISH_DATA_DIR
                 set -eg XDG_DATA_DIRS
             end
         else
+            # Splits on ':', so a resources path containing ':' is not
+            # supported (such a path cannot be an XDG_DATA_DIRS entry anyway).
             set -l items (string split : -- $XDG_DATA_DIRS)
             set -l at (contains -i -- $entry $items)
             if test -n "$at"

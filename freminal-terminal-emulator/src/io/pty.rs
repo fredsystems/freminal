@@ -1168,17 +1168,78 @@ impl ShellInjection {
     }
 }
 
-/// The value `key` has for the child: the pane's own when it sets one,
-/// otherwise `builder_value`.  An empty value counts as set.
-fn effective_env_value(
+/// Every sentinel variable the integration scripts read.
+const SENTINELS: [&str; 6] = [
+    BASH_SAVED_ENV,
+    BASH_RESTORE_ENV,
+    BASH_INHERITED_OPTS,
+    ZSH_SAVED_ZDOTDIR,
+    FISH_DATA_DIR,
+    FISH_SAVED_XDG_DATA_DIRS,
+];
+
+/// Remove every shell-integration sentinel from `cmd`.
+///
+/// An earlier freminal shell whose script never ran (a global zshenv that
+/// exported `ZDOTDIR`, say) can leave the sentinels exported.  A spawn that does
+/// not inject must not pass them on, and an injecting one sets only its own.
+fn remove_inherited_sentinels(cmd: &mut CommandBuilder) {
+    for sentinel in SENTINELS {
+        cmd.env_remove(sentinel);
+    }
+}
+
+/// Apply the pane's `env` to `cmd`, then settle the sentinels.
+///
+/// A pane `env` naming `ENV`, `ZDOTDIR`, `XDG_DATA_DIRS` or a sentinel must not
+/// replace the integration: the sentinels the pane (or the environment) set are
+/// removed, and the injection, when there is one, re-asserts its own over the
+/// pane's values, which become the user's.  A spawn without injection ends with
+/// no sentinel at all.
+fn apply_pane_env(
+    cmd: &mut CommandBuilder,
+    pane_env: Option<&HashMap<String, String>>,
+    injection: Option<&ShellInjection>,
+) {
+    if let Some(env) = pane_env {
+        apply_extra_env(cmd, env);
+    }
+    remove_inherited_sentinels(cmd);
+    if let Some(injection) = injection {
+        injection.apply(cmd, pane_env);
+    }
+}
+
+/// Whether the pane's `env` names `key` on `platform`: an exact match, or on
+/// Windows, where environment variable names are case-insensitive, any letter case.
+fn pane_env_names(
+    platform: TermPlatform,
+    pane_env: Option<&HashMap<String, String>>,
     key: &str,
-    builder_value: Option<&OsString>,
+) -> bool {
+    pane_env.is_some_and(|env| {
+        env.keys().any(|name| match platform {
+            TermPlatform::Windows => name.eq_ignore_ascii_case(key),
+            TermPlatform::Other => name == key,
+        })
+    })
+}
+
+/// The value `key` has for the child: what the builder holds when the pane's
+/// `env` names the key (the pane env was applied to it, which on Windows folds
+/// letter case), otherwise `saved`, the builder's value before injection.  An
+/// empty value counts as set.
+fn effective_env_value(
+    cmd: &CommandBuilder,
+    key: &str,
+    saved: Option<&OsString>,
     pane_env: Option<&HashMap<String, String>>,
 ) -> Option<OsString> {
-    pane_env
-        .and_then(|env| env.get(key))
-        .map(OsString::from)
-        .or_else(|| builder_value.cloned())
+    if pane_env_names(TermPlatform::current(), pane_env, key) {
+        cmd.get_env(key).map(OsStr::to_os_string)
+    } else {
+        saved.cloned()
+    }
 }
 
 /// What a zsh injection set up.
@@ -1195,7 +1256,7 @@ impl ZshInjection {
     /// `ZDOTDIR`: the pane's own value when it sets one, otherwise the value the
     /// builder had before injection.  The sentinel is removed when there is none.
     fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
-        match effective_env_value("ZDOTDIR", self.user_zdotdir.as_ref(), pane_env) {
+        match effective_env_value(cmd, "ZDOTDIR", self.user_zdotdir.as_ref(), pane_env) {
             Some(value) => cmd.env(ZSH_SAVED_ZDOTDIR, value),
             None => cmd.env_remove(ZSH_SAVED_ZDOTDIR),
         }
@@ -1219,8 +1280,12 @@ impl FishInjection {
     /// freminal's entry and the effective user value (removed when there is
     /// none).  The separator is `:` on every platform, as in the XDG spec.
     fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
-        let effective =
-            effective_env_value("XDG_DATA_DIRS", self.user_xdg_data_dirs.as_ref(), pane_env);
+        let effective = effective_env_value(
+            cmd,
+            "XDG_DATA_DIRS",
+            self.user_xdg_data_dirs.as_ref(),
+            pane_env,
+        );
         let mut combined = OsString::from(self.resources.as_os_str());
         combined.push(":");
         match effective.as_deref().filter(|value| !value.is_empty()) {
@@ -1304,10 +1369,7 @@ impl BashLogin {
     /// `ENV`: the pane's own value when it sets one, otherwise the value the
     /// builder had before injection.
     fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
-        let effective = pane_env
-            .and_then(|env| env.get("ENV"))
-            .map(OsString::from)
-            .or_else(|| self.user_env.clone());
+        let effective = effective_env_value(cmd, "ENV", self.user_env.as_ref(), pane_env);
         match effective {
             Some(value) => cmd.env(BASH_SAVED_ENV, value),
             None => cmd.env_remove(BASH_SAVED_ENV),
@@ -1480,6 +1542,9 @@ pub fn run_terminal(
             cmd.env(key, value);
         }
     }
+    // Start from a clean slate: sentinels inherited from an earlier freminal
+    // shell must not reach this spawn.
+    remove_inherited_sentinels(&mut cmd);
     // Spawn-time shell-integration env injection.
     //
     // When we're spawning a bare interactive shell (no positional command)
@@ -1581,15 +1646,7 @@ pub fn run_terminal(
 
     // Apply per-pane extra environment variables from the layout.
     // These are applied last so they can override any default env vars set above.
-    if let Some(env) = extra_env {
-        apply_extra_env(&mut cmd, env);
-    }
-    // A pane `env` naming `ENV`, `ZDOTDIR`, `XDG_DATA_DIRS` or a sentinel must
-    // not replace the integration: its value becomes the user's, which the
-    // script restores.
-    if let Some(injection) = &shell_injection {
-        injection.apply(&mut cmd, extra_env);
-    }
+    apply_pane_env(&mut cmd, extra_env, shell_injection.as_ref());
 
     // Captured before `spawn_command` consumes `cmd`, so a failure can be
     // explained without ever printing the environment.
@@ -2751,9 +2808,10 @@ mod shell_integration_injection_tests {
     use super::resolve_shell_program;
     use super::{
         BashInjection, BashLaunch, BashLogin, HostOs, Shell, ShellInjection, SpawnedProgramKind,
-        SudoTerminfo, TermPlatform, TermProgramEnv, apply_extra_env, apply_spawn_shell_features,
-        declines_bash_injection, detect_shell, escape_env_path, inject_shell_integration_env,
-        is_apple_system_bash_login, plan_shell_integration,
+        SudoTerminfo, TermPlatform, TermProgramEnv, apply_extra_env, apply_pane_env,
+        apply_spawn_shell_features, declines_bash_injection, detect_shell, effective_env_value,
+        escape_env_path, inject_shell_integration_env, is_apple_system_bash_login, pane_env_names,
+        plan_shell_integration, remove_inherited_sentinels,
     };
     use crate::io::shell_features::SHELL_FEATURES_ENV;
     use portable_pty::CommandBuilder;
@@ -3539,8 +3597,7 @@ mod shell_integration_injection_tests {
         Path::new(SPAWN_RESOURCES).join("zsh")
     }
 
-    /// What `run_terminal` does for a shell: inject, apply the pane env, then
-    /// re-assert the injection over it.
+    /// What `run_terminal` does for a shell: inject, then settle the pane env.
     fn spawn_env(
         shell: Shell,
         mut cmd: CommandBuilder,
@@ -3552,11 +3609,129 @@ mod shell_integration_injection_tests {
             Path::new(SPAWN_RESOURCES),
             "/usr/bin/shell",
         );
-        if let Some(env) = pane {
-            apply_extra_env(&mut cmd, env);
-        }
-        injection.apply(&mut cmd, pane);
+        apply_pane_env(&mut cmd, pane, Some(&injection));
         cmd
+    }
+
+    const ALL_SENTINELS: [&str; 6] = [
+        "__FREMINAL_BASH_ENV",
+        "__FREMINAL_BASH_RESTORE_ENV",
+        "__FREMINAL_BASH_OPTS",
+        ZSH_SENTINEL,
+        FISH_DIR_SENTINEL,
+        FISH_SAVED_SENTINEL,
+    ];
+
+    /// Give the builder every sentinel, as if inherited from an earlier freminal shell.
+    fn inherit_sentinels(cmd: &mut CommandBuilder) {
+        for sentinel in ALL_SENTINELS {
+            cmd.env(sentinel, "inherited");
+        }
+    }
+
+    fn assert_no_sentinels(cmd: &CommandBuilder) {
+        for sentinel in ALL_SENTINELS {
+            assert_eq!(env_of(cmd, sentinel), None, "{sentinel} must be absent");
+        }
+    }
+
+    #[test]
+    fn inherited_sentinels_are_removed() {
+        let mut cmd = CommandBuilder::new("/usr/bin/htop");
+        inherit_sentinels(&mut cmd);
+        remove_inherited_sentinels(&mut cmd);
+        assert_no_sentinels(&cmd);
+    }
+
+    /// A spawn with no injection (an explicit command, or `TermProgramEnv::Omit`,
+    /// which plans none) carries no sentinel, including one the pane env names.
+    #[test]
+    fn a_spawn_without_injection_carries_no_sentinel() {
+        let mut cmd = CommandBuilder::new("/usr/bin/htop");
+        let plan = plan_shell_integration(
+            &cmd,
+            SpawnedProgramKind::Shell,
+            TermProgramEnv::Omit,
+            Some("/usr/bin/zsh"),
+            None,
+        );
+        assert_eq!(plan, None);
+        inherit_sentinels(&mut cmd);
+        apply_pane_env(&mut cmd, None, None);
+        assert_no_sentinels(&cmd);
+
+        let pane: HashMap<String, String> = ALL_SENTINELS
+            .iter()
+            .map(|name| ((*name).to_owned(), "evil".to_owned()))
+            .collect();
+        let mut cmd = CommandBuilder::new("/usr/bin/htop");
+        apply_pane_env(&mut cmd, Some(&pane), None);
+        assert_no_sentinels(&cmd);
+    }
+
+    /// A zsh spawn does not pass on the fish sentinels (or the bash ones), whether
+    /// inherited or named by the pane env, and still sets its own.
+    #[test]
+    fn a_zsh_spawn_drops_the_other_shells_sentinels() {
+        let mut cmd = zsh_builder(Some("/home/u/zdot"));
+        inherit_sentinels(&mut cmd);
+        let pane: HashMap<String, String> = [FISH_DIR_SENTINEL, FISH_SAVED_SENTINEL]
+            .iter()
+            .map(|name| ((*name).to_owned(), "evil".to_owned()))
+            .collect();
+        let cmd = spawn_env(Shell::Zsh, cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, FISH_DIR_SENTINEL), None);
+        assert_eq!(env_of(&cmd, FISH_SAVED_SENTINEL), None);
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_ENV"), None);
+        assert_eq!(env_of(&cmd, ZSH_SENTINEL).as_deref(), Some("/home/u/zdot"));
+    }
+
+    #[test]
+    fn a_pane_key_is_named_exactly_on_unix_and_in_any_case_on_windows() {
+        let pane = HashMap::from([("Zdotdir".to_owned(), "/pane".to_owned())]);
+        assert!(pane_env_names(
+            TermPlatform::Windows,
+            Some(&pane),
+            "ZDOTDIR"
+        ));
+        assert!(!pane_env_names(TermPlatform::Other, Some(&pane), "ZDOTDIR"));
+        let pane = HashMap::from([("ZDOTDIR".to_owned(), "/pane".to_owned())]);
+        assert!(pane_env_names(
+            TermPlatform::Windows,
+            Some(&pane),
+            "ZDOTDIR"
+        ));
+        assert!(pane_env_names(TermPlatform::Other, Some(&pane), "ZDOTDIR"));
+        assert!(!pane_env_names(TermPlatform::Windows, None, "ZDOTDIR"));
+        assert!(!pane_env_names(
+            TermPlatform::Windows,
+            Some(&pane),
+            "XDG_DATA_DIRS"
+        ));
+    }
+
+    /// The effective value is the builder's once the pane env names the key
+    /// (the builder holds the pane's value then, whatever the key's case on
+    /// Windows), otherwise the saved one.
+    #[test]
+    fn the_effective_value_is_read_back_from_the_builder_when_the_pane_names_the_key() {
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("ZDOTDIR", "/pane/zdot");
+        let saved = OsString::from("/saved");
+        let pane = HashMap::from([("ZDOTDIR".to_owned(), "/pane/zdot".to_owned())]);
+        assert_eq!(
+            effective_env_value(&cmd, "ZDOTDIR", Some(&saved), Some(&pane)).as_deref(),
+            Some(OsStr::new("/pane/zdot"))
+        );
+        assert_eq!(
+            effective_env_value(&cmd, "ZDOTDIR", Some(&saved), None).as_deref(),
+            Some(OsStr::new("/saved"))
+        );
+        let other = HashMap::from([("OTHER".to_owned(), "x".to_owned())]);
+        assert_eq!(
+            effective_env_value(&cmd, "ZDOTDIR", None, Some(&other)),
+            None
+        );
     }
 
     fn zsh_builder(zdotdir: Option<&str>) -> CommandBuilder {

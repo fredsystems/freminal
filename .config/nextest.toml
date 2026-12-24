@@ -25,5 +25,5 @@ fail-fast = false
 # shell feature is missing, and still pass. nextest hides the output of passing
 # tests, so show it: a skip must be visible in the CI log.
 [[profile.default.overrides]]
-filter = 'package(freminal) and test(/^shell_integration::/)'
+filter = '(package(freminal) and test(/^shell_integration::/)) or (package(freminal-terminal-emulator) and test(/shell_integration_injection_tests::/))'
 success-output = "immediate"

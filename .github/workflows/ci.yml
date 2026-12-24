@@ -246,6 +246,9 @@ jobs:
       # tests need; Homebrew's bin comes first on the runner's PATH.
       - name: Install the shells the shell-integration tests run
         if: runner.os == 'macOS'
+        # Homebrew would otherwise update itself before installing.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install fish bash
       # The clipboard crate's live tests run against the runner's own
       # clipboard, which belongs to the job. They skip unless the variable is
