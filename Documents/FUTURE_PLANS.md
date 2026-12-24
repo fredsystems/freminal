@@ -1046,6 +1046,22 @@ search corpus. **Scope:** Small (the refresh trigger, a GUI test).
 
 ---
 
+### B.74 — Text-Sizing Block Left Reaching Past the Bottom of the Buffer (fuzz finding)
+
+**Severity: Medium** | **Reference: Task 246 (cleanup entry 246.C4)**
+
+A 300 s `multicell_ops` run during Task 246 failed the structure oracle with `BlockPastBottom`:
+a tall block's top-left cell is on a row with fewer rows below it than the block is tall. The
+same input fails on `main` before Task 246, so the bug is older. Some operation keeps a block it
+should have refused or erased.
+
+**Approach:** minimise the input, find the operation that leaves the block, fix it, and commit
+the reproducer under `fuzz/regressions/multicell_ops/` with the fix and a regression test in
+`freminal-buffer`. **Trigger:** as soon as a task can be allocated; the input reproduces with
+`cargo fuzz run multicell_ops <input> -- -runs=1`. **Scope:** Small to medium.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

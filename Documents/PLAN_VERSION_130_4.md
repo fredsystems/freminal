@@ -12553,7 +12553,9 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   editable row put back to the window start all seven fail the new oracle. Nine unit tests
   fire on hand-made stubs. Runs at CPU `avg10` 0.00: two 300 s runs; the second 114,548 runs at
   about 380 exec/s, `cov` 15063, `ft` 80643, no finding; the first found 246.C2, which
-  predates this task.
+  predates this task. After the final-review fixes, 300 s in fork mode (`--on-crash
+  keep-going`, two jobs, CPU `avg10` 1.58): about 102,000 runs at about 200 exec/s, `cov`
+  15358, `ft` 84191, one finding, 246.C4, which also fails on the base.
 - **246.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing, "Editing
   controls, scrolling and the screen", reconciled against the code), the `osc-66.toml` entry,
   and a changelog fragment (`kind = "fixed"`, `area = "scrollback"`). Verification:
@@ -12628,6 +12630,19 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   (for example a content generation bumped by row edits), not only on an extent change.
   Verification: a GUI test that searches, erases a matched row in place and checks the match
   is gone after the next frame. Status: scheduled to `FUTURE_PLANS.md` B.73.
+- **246.C4 — `multicell_ops` finds a block reaching past the bottom of the buffer.** Surface:
+  the post-review 300 s `multicell_ops` run. The input (local artifact
+  `crash-2f9a516927de76b85bdab2bf5ddf420e004eee48`, not committed) fails the structure oracle
+  with `BlockPastBottom { row: 1, rows: 4 }` at op 45. It fails identically on the base
+  `41c7f321`, so it predates this task. Impact: a tall block's top-left cell sits on a row with
+  fewer rows below it than the block is tall, a block the buffer should have refused or erased;
+  until triaged it is unknown which operation leaves it. Scope of fix: the operation the
+  minimised input ends on, in `freminal-buffer` (likely a resize, an alternate-screen switch or
+  a margin-confined scroll that keeps a block it should erase). Approach: minimise, find the
+  operation, fix it, and commit the reproducer under `fuzz/regressions/multicell_ops/` with the
+  fix. Verification: `fuzz-replay` with the reproducer; a regression test in
+  `freminal-buffer`. Status: scheduled to `FUTURE_PLANS.md` B.74, for the orchestrator to
+  allocate a task (outside this task's scroll-tear scope).
 
 ---
 
