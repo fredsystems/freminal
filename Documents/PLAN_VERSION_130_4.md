@@ -13000,9 +13000,8 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   They log through the same `LoggedError::dbus` and `LoggedError::io` calls that the driven
   sites and the unit tests cover. `StartError::for_log` has its own unit test.
 
-  Status: open, awaiting the orchestrator's disposition. The task lead recommends closing it
-  with no change, because a production seam only for log coverage of identical calls costs
-  more than it protects.
+  Status: closed with no change (orchestrator, 2026-12-24): a production seam only for log
+  coverage of identical calls costs more than it protects.
 
 ---
 
