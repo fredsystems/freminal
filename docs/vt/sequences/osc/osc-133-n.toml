@@ -2,7 +2,7 @@ family = "osc"
 mnemonic = "FTCS_NEW_COMMAND"
 name = "New Command"
 syntax = "OSC 133 ; N [ ; aid=id ] [ ; k=kind ] [ ; cl=value ] [ ; click_events=1|2 ] [ ; freminal_move_keys=1 ] ST"
-status = "partial"
+status = "done"
 summary = "Starts a new prompt like A, first finishing the open command with the same aid."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
@@ -14,11 +14,11 @@ The `cl=`, `click_events=` and `freminal_move_keys=` options work as they do on
 `A`: they ask freminal to turn a click in the prompt into cursor keys or a click
 report (see `OSC 133 ; A`), and the new prompt replaces whatever the previous one asked for.
 
-The proposal's fresh-line behaviour is not implemented.
+Unlike the proposal, freminal does not do a fresh-line first, as kitty, foot,
+Konsole and Contour do not either: the prompt is shown exactly as the shell drew
+it, and a line break the shell did not print would move it. A shell that wants
+one can send `OSC 133 ; L` before it.
 '''
-
-[gap]
-importance = "low"
 
 [[reference]]
 source = "semantic-prompts"

@@ -14730,6 +14730,10 @@ after verification, no commit.
   pane `env`, R237.6), `shell-integration/README.md`, `docs/vt/sequences/osc/osc-133-{a,n,l}.toml`
   and `docs/vt/concepts/osc-133-freminal.md`, `Documents/DESIGN_DECISIONS.md` (the B.39 line),
   `Documents/FUTURE_PLANS.md` (B.39 becomes a pointer), a `changelog.d/` fragment.
+  *Done:* user page, README, `osc-133-l` done, `osc-133-n` done (its only gap was the
+  fresh-line), `osc-133-a` partial (click options), concept page, the "Shell Integration
+  Architecture" fish paragraph (it said no restore was needed), B.39 a pointer, three fragments.
+  Review: the concept page had merged kitty's `k` marker with the `k=` option; fixed.
 
 #### 237 — Cleanup entries
 

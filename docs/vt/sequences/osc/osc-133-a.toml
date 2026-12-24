@@ -24,8 +24,11 @@ A primary `A`, from any emitter, also tells the program-status feature that a
 new prompt has started, which removes `working` and `blocked` program-status
 records (see `OSC 7501`).
 
-The proposal's fresh-line behaviour (moving to a new line first when the cursor
-is not in the first column) is not implemented.
+Unlike the proposal, freminal does not do a fresh-line first (moving to a new
+line when the cursor is not in the first column), as kitty, foot, Konsole and
+Contour do not either: the prompt is shown exactly as the shell drew it, and a
+line break the shell did not print would move it. A shell that wants one can
+send `OSC 133 ; L` before it.
 
 Two options ask freminal to act on a click in the prompt. A prompt that carries
 neither gets no click handling. A third, `freminal_move_keys=1`, only changes

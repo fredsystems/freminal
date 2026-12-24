@@ -670,16 +670,9 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.39 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
 
-**Severity: Low** | **Reference: Task 145.C4 (R145.8)**
-
-The semantic-prompts proposal says `OSC 133 ; L` does a fresh-line (a `\r\n` unless the cursor is
-already in the first column), and that `A` and `N` do one before starting the prompt. freminal
-consumes `L` and does not add the fresh-line to `A` or `N`, so a prompt after output with no final
-newline starts mid-line, as it always has. Adding it moves the cursor at every prompt from every
-shell integration (freminal's own included, for example after zsh's `PROMPT_SP` mark), so it was
-kept out of Task 145. **Trigger:** a user report of a prompt starting mid-line, or the next
-shell-integration task. **Scope:** Small (handler arms, stream tests, the `osc-133-a`/`-l`
-entries), plus a manual check in all three shells.
+**Status: done in Task 237 (2026-12-24).** `OSC 133 ; L` does the fresh-line; `A` and `N`
+deliberately do not, as kitty, foot and Konsole do not. See `DESIGN_DECISIONS.md`, "The OSC 133
+marker convention", for the decision and its reason.
 
 ---
 
