@@ -16578,6 +16578,43 @@ Entries 243.C3–243.C12 come from the branch reviews (spec and adversarial, 202
   merge base `8c2f0507` the path adds one reach comparison per toast and nothing else (the
   anchors vector holds `Copy` data of the same length as before; the per-group clone inside
   `group_and_layout` predates the branch), over a stack capped at five toasts.
+- **243.C19 — No benchmark covered toast layout (CodeRabbit, PR #730).** CodeRabbit asked for
+  before/after numbers for C14/C18's change to `ToastStack::layout_positioned`, and
+  `performance-benchmarks` says to add a benchmark first where none exists. Fix:
+  `freminal/benches/toast_layout_bench.rs` on a doc-hidden `gui::toast_layout_bench` fixture,
+  with a full stack of five `EveryWindow` toasts and a mixed stack where two are owned by
+  another window; measured with callgrind against the merge base `8c2f0507`. Scheduled: fixed
+  in this task. **Done** (2026-12-25). Callgrind (valgrind 3.27.1,
+  `--toggle-collect='*Bencher*iter*'`, `--profile-time 3`), inclusive Ir of the fixture's `run`
+  divided by its calls; the base is a `git archive` of `8c2f0507` with the same fixture, the
+  same visibility widenings, and the two foreign toasts as plain `pane_centered` (the base has
+  no reach, so it lays them out window-centred):
+
+  | Bench id                      | Base Ir/call | Branch Ir/call | Change |
+  | ----------------------------- | -----------: | -------------: | -----: |
+  | `toast_layout/every_window/5` |       11,697 |         11,959 |  +2.2% |
+  | `toast_layout/mixed/5`        |       11,026 |          7,147 | -35.2% |
+
+  The `every_window` +2.2% is not the branch's code. Per call, the anchor vector costs 86.5 Ir
+  on the base and 92.0 on the branch (the reach comparison and the `Option`), and
+  `group_and_layout` 1,038.5 against 1,030.5. The rest is code generation in functions whose
+  source is identical on both sides (`layout_one_toast`, `layout_toasts`, `buttons.rs`): the
+  branch build emits `layout_buttons`, a `ToastTextRun` extend and an `IntoIter` drop out of
+  line where the base inlined them into `layout_one_toast` (+325.5, +92.5, +33.0 against
+  -195.0). `mixed` lays out three toasts instead of five, because a window leaves out the two
+  another window owns. Under the 5% fix threshold; no change.
+- **243.C20 — A forgotten press lost its release after the pointer left the pane (CodeRabbit,
+  PR #730).** C17's release was sent at the hover baseline, which presence loss clears. A press
+  held while the pointer left the pane, followed by an overlay, a tab switch or focus loss
+  before the release, found no position, dropped the record and sent nothing, so the program
+  kept the button down (R243.3 broken). Fix: the last position reported to the program is kept
+  apart from the hover baseline, set only when a report is sent, and the forget paths read it;
+  fresh-hover detection after presence loss is unchanged. Verification: a test per forget path
+  after a leave, each failing without the fix, and a re-entry hover test. Scheduled: fixed in
+  this task. **Done** (2026-12-25): `ImmediateMouseReportState::last_reported`, set by
+  `note_sent` (press, release and wheel reports) and by the motion hook only when it sends;
+  `reset` leaves it. `send_forgotten_release` reads it, which covers all five forget paths.
+  With the old read, five tests fail.
 
 ---
 

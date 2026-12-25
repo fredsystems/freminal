@@ -51,7 +51,7 @@ pub(super) fn lighten(rgba: [f32; 4], amount: f32) -> [f32; 4] {
 /// its buttons instead (the same luma test that picks dark text,
 /// [`ToastKind::prefers_dark_text`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ButtonTint {
+pub(in crate::gui) enum ButtonTint {
     /// The fill is lighter than the pill (dark pills).
     Lighten,
     /// The fill is darker than the pill (light pills).

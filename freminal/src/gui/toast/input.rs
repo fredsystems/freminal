@@ -17,7 +17,7 @@ use crate::gui::renderer::ToastTextMetrics;
 
 /// One measured toast button label, input to [`layout_toasts`](super::layout::layout_toasts).
 #[derive(Debug, Clone)]
-pub(super) struct ToastButtonInput {
+pub(in crate::gui) struct ToastButtonInput {
     /// The exact label that was measured, already whitespace-normalized and
     /// fitted to the maximum button width (see
     /// [`fit_text`](super::layout::fit_text)).
@@ -42,7 +42,7 @@ pub(super) struct ToastButtonInput {
 /// measures text exactly once (via `ToastTextRenderer::measure`) and the
 /// layout function never re-shapes it.
 #[derive(Debug, Clone)]
-pub(super) struct ToastLayoutInput {
+pub(in crate::gui) struct ToastLayoutInput {
     /// Stable id, matching `Toast::id`, used to key the returned outputs
     /// back to their source toast (e.g. for hit-testing dismiss clicks).
     pub id: u64,

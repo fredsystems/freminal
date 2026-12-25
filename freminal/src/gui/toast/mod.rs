@@ -62,6 +62,9 @@ mod layout;
 mod test_support;
 
 use self::hit::{PointerOver, ToastClickPart, ToastTarget};
+// The layout types `ToastStack::layout_positioned` takes and returns, for the
+// layout benchmark's fixture in `gui`.
+pub(super) use self::input::ToastLayoutInput;
 
 // ---------------------------------------------------------------------------
 //  Animation constants
@@ -152,7 +155,7 @@ impl ToastKind {
     /// notification, which the bell glyph reads as clearly at toast size.
     /// Adding a dedicated glyph per kind is out of scope — `ChromeIcon`
     /// variants are not extended here.
-    const fn icon(self) -> ChromeIcon {
+    pub(super) const fn icon(self) -> ChromeIcon {
         match self {
             Self::Error | Self::Warning => ChromeIcon::Warning,
             Self::Info => ChromeIcon::Bell,

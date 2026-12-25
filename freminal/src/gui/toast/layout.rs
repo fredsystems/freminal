@@ -100,7 +100,7 @@ pub(super) struct ToastGeometry {
 /// rects are in **logical** points (window space) since that is the space
 /// egui's own pointer/hover queries operate in.
 #[derive(Debug, Clone)]
-pub(super) struct ToastLayoutOutput {
+pub(in crate::gui) struct ToastLayoutOutput {
     /// Matches the source [`ToastLayoutInput::id`].
     pub id: u64,
     /// The pill background quad.
@@ -970,7 +970,7 @@ impl ToastStack {
     /// A [`ToastReach::OriginWindow`] toast is left out of every window but
     /// its origin, so the result can be shorter than `inputs` for that reason
     /// as well; callers match outputs to entries by id.
-    pub(super) fn layout_positioned(
+    pub(in crate::gui) fn layout_positioned(
         &self,
         inputs: &[ToastLayoutInput],
         this_window_id: WindowId,
