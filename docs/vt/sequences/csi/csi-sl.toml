@@ -7,9 +7,9 @@ summary = "Not supported; freminal does not recognise this sequence, so the scre
 internal_notes = """
 Status corrected per the 183.10 audit (R183.10: unrouted CSI is `missing`,
 not `stub`). `space()` routes only final byte `q` (DECSCUSR,
-csi_dispatch.rs:280-286); final byte `@` falls to `_ => None`
-(csi_dispatch.rs:284), and `warn_unhandled` logs and drops it
-(csi_dispatch.rs:102-105). There is no arm specific to this final byte, so
+csi_dispatch.rs); final byte `@` falls to `_ => None`
+(also in `space()`), and `warn_unhandled` logs and drops it
+(called from `dispatch_csi`). There is no arm specific to this final byte, so
 `stub` does not apply. Before the dispatch table existed, this final byte
 (without the SP check) was misrouted to ICH and inserted blank characters
 instead.

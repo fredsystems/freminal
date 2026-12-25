@@ -19,7 +19,7 @@ ISO_LEVEL5_SHIFT, MEDIA_REVERSE, IME commits): the reported flags can only
 describe what the encoder itself tracks. The reply is framed by the handler
 and honours S8C1T (Task 130.3). See
 freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
-(`Some(b'?')` arm, `scorc.rs:40-43`, `TerminalOutput::KittyKeyboardQuery`) and
+(`Some(b'?')` arm of `ansi_parser_inner_csi_finished_scorc`, `TerminalOutput::KittyKeyboardQuery`) and
 terminal_handler/kitty_keyboard_stack.rs (`KittyKeyboardStack::current`).
 """
 

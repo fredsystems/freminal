@@ -7,7 +7,7 @@ codes = "6"
 internal_notes = '''
 SGR.md note: "MS-DOS ANSI.SYS, 150+ per minute; Freminal implements at
 ~3 Hz (167 ms on/off)". Not in xterm's `CSI Pm m` list (it jumps from
-Ps=5 to Ps=7). `freminal-common/src/sgr.rs:85` (`6 => Self::FastBlink`);
+Ps=5 to Ps=7). `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`6 => Self::FastBlink`);
 the `FastBlink` arm of `apply_sgr` (`terminal_handler/sgr.rs`) drives the faster blink timer.
 '''
 

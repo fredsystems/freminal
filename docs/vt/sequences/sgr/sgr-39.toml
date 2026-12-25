@@ -6,7 +6,7 @@ summary = "Resets the foreground color to the terminal's default."
 codes = "39"
 internal_notes = '''
 SGR.md note: "Implementation defined (according to standard)."
-`freminal-common/src/sgr.rs:123` (`39 => Self::Foreground(TerminalColor::Default)`).
+`freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`39 => Self::Foreground(TerminalColor::Default)`).
 '''
 
 [[reference]]

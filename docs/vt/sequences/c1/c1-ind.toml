@@ -22,7 +22,7 @@ C1 forms.
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first."""
 internal_notes = """`TerminalOutput::Index`; 7-bit dispatch
-`standard.rs:301`, 8-bit dispatch `ansi.rs:567`. Below-margin rule:
+`standard.rs` (`standard_parser_inner`), 8-bit dispatch `ansi.rs` (`ansi_parser_inner_empty`). Below-margin rule:
 Task 148.C3. ECMA-48's 5th edition removed INDEX (IND) from the C1 set
 (Annex F.8.2, "already declared deprecated in the fourth Edition ... now been
 removed"), so it is cited to xterm's control sequences instead.

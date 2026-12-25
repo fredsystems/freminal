@@ -8,10 +8,10 @@ description = """A no-op when no string is open. The 8-bit form (`0x9C`)
 ends a string only while S8C1T is active, in ANSI mode, and at a UTF-8
 character boundary; a `0x9C` byte that is a UTF-8 continuation byte (`Ü` is
 `C3 9C`) does not end the string."""
-internal_notes = """7-bit dispatch `ansi.rs:617-622` (`ESC \\`), 8-bit no-op
-branch `ansi.rs:594-599`. String-side termination:
-`DcsParser::terminate_c1_st` (`dcs.rs:604-611`),
-`OscParser::terminate_c1_st` (`osc.rs:371-378`), and the matching APC path.
+internal_notes = """7-bit dispatch `ansi.rs` (`ansiparser_inner_escape`; `ESC \\`), 8-bit no-op
+branch `ansi.rs` (the `_ => {}` arm of `ansi_parser_inner_empty`). String-side termination:
+`DcsParser::terminate_c1_st` (`dcs.rs`),
+`AnsiOscParser::terminate_c1_st` (`osc.rs`), and the matching APC path.
 CAN and SUB still cancel an open string regardless of S8C1T."""
 
 [[reference]]

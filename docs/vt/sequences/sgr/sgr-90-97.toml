@@ -8,7 +8,7 @@ internal_notes = '''
 SGR.md note: "Not in standard; originally implemented by aixterm."
 Bright black, red, green, yellow, blue, magenta, cyan, white
 respectively. COVERAGE: "SGR 30–37 / 90–97 follow OSC 4 overrides of
-0–15 (132.9–132.12)." `freminal-common/src/sgr.rs:161-168`.
+0–15 (132.9–132.12)." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`.
 '''
 
 [[reference]]

@@ -1,0 +1,24 @@
+family = "esc"
+name = "VT52: Exit VT52 Mode"
+syntax = "ESC < (VT52 mode)"
+status = "done"
+summary = "Leaves VT52 mode and returns to ANSI mode. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Bytes that follow in the same write are already
+parsed as ANSI. The modes and character-set state that entering VT52 mode saved are restored; see
+DECANM.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `Mode(Decanm::Ansi)`; `apply_parser_mode_change` flips the parser
+immediately and the handler restores the saved state (`terminal_handler/mod.rs`,
+`vt52_saved_modes.rs`).
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-lt.5AE"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

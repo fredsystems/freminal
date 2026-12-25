@@ -3,7 +3,7 @@ mnemonic = "DECRQSS"
 name = "Request Selection or Setting"
 syntax = "DCS $ q Pt ST"
 status = "done"
-summary = "Reports the terminal's current SGR attributes, scroll margins, cursor style or conformance level for a setting the host names."
+summary = "Reports the terminal's current SGR attributes, scroll margins, cursor style, conformance level or rectangular-area extent (DECSACE) for a setting the host names."
 concepts = ["dcs-apc-limits"]
 description = """
 Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR), `" p` (DECSCL) and `* x` (DECSACE); an

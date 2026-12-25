@@ -7,8 +7,7 @@ summary = "Reports the terminal's text-area size, in both cells and pixels, in b
 internal_notes = """
 Added per the 183.5 audit: present in the code (`InBandResizeMode`) but missing from COVERAGE and
 SUPPORTED_CONTROL_CODES. Set sends an in-band size report immediately; DECRQM supported. tmux queries
-`?2048` via DECRQM to check support for `in-band-resize`; this is the DEC private mode equivalent of
-`CSI > 4 ; Pv m`.
+`?2048` via DECRQM to check support for `in-band-resize`.
 """
 
 [[reference]]

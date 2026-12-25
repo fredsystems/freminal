@@ -7,7 +7,8 @@ summary = "Answers termcap/terminfo capability queries by hex-encoded name."
 concepts = ["dcs-apc-limits"]
 description = """
 Each `;`-separated name is hex-decoded and looked up; a known capability answers
-`DCS 1 + r name = value ST`, an unknown one `DCS 0 + r name ST`. A name that is not well-formed
+`DCS 1 + r name = value ST`, an unknown one `DCS 0 + r name ST`. In the reply the name is the
+request's own hex text and the value is hex-encoded too. A name that is not well-formed
 hex gets a bare `DCS 0 + r ST` with no echo, so a malformed request cannot inject bytes into its
 own reply. At most 64 names are answered per request, and a name over 128 hex characters is
 answered `DCS 0 + r ST` without being echoed.

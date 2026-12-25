@@ -168,7 +168,8 @@ Why each lane is ordered as it is:
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
 | 253 | Unscroll Drops a Straddling Image         | v0.13.4   | S     | Complete    | 142; fixes 250                     |
-| 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
+| 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | Complete    | None; R254.1–R254.4 ruled          |
+| 255 | Escape-Sequence Audit: Reference Data     | v0.13.4   | M     | Complete    | None; 255.C3 ruled                 |
 | 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
 
 ---
@@ -15690,6 +15691,166 @@ production code changes.
 
 ---
 
+## Task 255 — Escape-Sequence Audit: Reference Data Fixes (v0.13.4; activated 2026-12-24)
+
+**Goal.** The escape-sequence reference under `docs/vt/` says what the code does. A read-only
+audit of every entry on `main` at `dd62db30` (three reports: CSI / DEC-mode / SGR, the other
+families, and the non-`done` entries) found wrong text, missing entries, stale internal notes
+and source problems that `cargo xtask vt check` cannot see. Added and activated by the
+orchestrator on 2026-12-24.
+
+**Ruling R254.1 (maintainer, 2026-12-24).** Reference-data-only fixes are this task. Fixes that
+need a code change are Task 254, which runs in parallel and updates the entries whose behaviour
+it changes. This task therefore leaves alone: SOS, PM, CAN, SUB and the 8-bit SOS/PM forms (and
+the CAN/SUB text in the `c0-in-sequences` concept page); `csi-decstbm`; `dec-mode-1007`;
+`osc-777`; every OSC entry that writes a reply (OSC 4, 10–12, 17, 19, 22, 52, 99 and the other
+replying OSC numbers), because Task 254 changes the reply terminator; DA1 and DA2; CUU, CUD,
+CUF, CNL, CPL, CUB and CUP; DECSCLM; the ANSI conformance levels (`ESC SP L/M/N`); `sgr-0`,
+`sgr-8`, `sgr-28`, OSC 8 and DECSCUSR; and DECLL and DECSMBV, which need an explicit ignore arm
+before they can be `stub` / `not-planned`.
+
+**Changelog.** None. The data under `docs/vt/` is not a product path for the "Changelog
+fragment" check, and no behaviour changes; the PR takes the `no-changelog` label. The corrected
+text reaches users through the generated references and the `site-data` bundle.
+
+**Gates (every commit).** `cargo xtask vt render` (the regenerated
+`ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md` committed with the data),
+`cargo xtask vt check`, `cargo xtask site-data --out <tmp>`, `cargo xtask lint-markdown`, and
+the `xtask` tests. Before the final report: `cargo xtask test`, clippy and `check-docs`.
+
+### Subtasks (Task 255)
+
+Every claim an edit makes is checked against the code and the cited source. A claim that
+cannot be checked is left out and listed in the subtask's note.
+
+- **255.1 — Wrong text in existing entries.** `csi-ed` (ED 3 erases saved lines only, and
+  drops every image placement, including those on screen); `ansi-mode-20` (LNM also makes Enter
+  send CR LF); `c1-apc` (the `@kitty-` kitten transport is a DCS; a non-graphics APC is logged
+  with its length); `esc-s8c1t` (it gates recognition of every received 8-bit C1 control);
+  `dec-mode-80` (DECSDM set draws at the top-left of the screen; reset leaves the cursor in
+  column 1 below the image); `dec-mode-2048` internal notes (drop the XTMODKEYS clause);
+  `osc-1337` (only `inline=1` is displayed; the default download form is ignored);
+  `dec-mode-1006` internal notes (`mouse_encoding`); `csi-xtsmgraphics` (sets fail; the status
+  codes); `csi-xtmodkeys` (`CSI > m` with no resource); the `?1006` / `?1016` reset behaviour;
+  `osc-9-4` (a soft reset clears it too); `dcs-decrqss` (DECSACE in the summary);
+  `dcs-xtgettcap` (hex-encoded name and value). **Done** (2026-12-24, `12152858`): every claim
+  checked against its symbol; ED 2 and ED 22 also clear the multiple-cursor extras, so the
+  `csi-ed` text says so. The `?1005` entry got the same reset sentence. Unverified xterm
+  comparisons (S8C1T reception, `CSI > m`) were left out. The `esc-s8c1t` list of ignored
+  8-bit bytes still includes PM and SOS; Task 254 updates it when it consumes those strings.
+- **255.2 — The `osc-parsing` concept page.** List every per-number cap (OSC 21, 52, 66,
+  1337, 5113, 5522, 7501) and correct "nothing is written back" for an over-cap OSC 5113
+  packet. **Done** (2026-12-24): a table of the seven caps, each traced to its constant in
+  `ansi_components/osc.rs` (OSC 66 in `osc_text_sizing.rs`), with how the 52, 66 and 7501 values
+  are built. An over-cap OSC 5113 packet fails every open file (`EINVAL:Packet too large`), and
+  an over-cap OSC 5522 packet answers a write in flight once with `EINVAL`. Reply terminators are
+  not described (Task 254). Whether the 5522 status is paced through the status queue was not
+  traced, so the page says only that it is answered.
+- **255.3 — Demotions and gap text.** OSC 13–16, 18 and 113–116, 118 and `apc-other` to
+  `not-planned`; the `csi-da2-sp-intermediate` routing text; the `csi-decsca` note on the
+  B.54 conflict and the spare attribute bits. **Done** (2026-12-24): eleven entries
+  demoted, each with its reason in `internal_notes`; the DA2-SP routing text names
+  `greater_space()` and `warn_unhandled`; the DECSCA note records bits 19–23 of
+  `TextAttributes` as spare. Whether `csi-da2-sp-intermediate` belongs in the gaps list at all
+  (it names no feature) is left to the maintainer and listed in the final report.
+- **255.4 — Stale internal notes.** Line references and function names that no longer match
+  the code, in the entries this task may edit; symbol names in place of line numbers where
+  possible. **Done** (2026-12-24): 114 references in 85 entries now name their symbol;
+  `ansi-mode-4` names `insert_clusters_irm_aware`, `c1-st` names `AnsiOscParser`, and
+  `csi-decrara` says `dollar()` also routes DECCARA. Stale references left in hands-off entries
+  (`c0-can`, `c1-sos`, `c1-pm`, `csi-decll`, `csi-decsmbv`, the ANSI conformance levels,
+  `sgr-0`, `sgr-8`, `sgr-28`, and the circular note in `osc-99`) are handed to Task 254. Four
+  in-scope entries it missed are fixed in 255.C1.
+- **255.5 — Sources.** The `conemu` id that names Ghostty's page; `osc-9-4` cites the ConEmu
+  page; per-number xterm anchors for the OSC entries this task may edit; the three sources no
+  entry cites (`dec-std-070`, `vt220`, `xterm-source`), cited where verified or removed.
+  **Done** for the first three (2026-12-24): `conemu` is now `ghostty-conemu-osc`; `osc-9-4`
+  cites ConEmu's `ConEmu_specific_OSC` section first; 17 OSC entries carry their per-number
+  ctlseqs anchor, each confirmed in the page's HTML. The generic anchor stays on the replying
+  entries (OSC 4, 10–12, 17, 19, 52), handed to Task 254. The unused sources are settled after
+  255.7, whose new entries may cite them.
+- **255.6 — VT52 escape sequences.** One `esc` entry per VT52-mode escape the parser handles.
+  **Done** (2026-12-24): fifteen `esc-vt52-*` entries (`done`) and `esc-vt52-other`
+  (`stub`, `not-planned`), each citing its per-sequence ctlseqs anchor and VT220 section 4.20
+  (`chapter4.html#S4.20`), so the `vt220` source is now cited. Cursor, reverse-index and
+  cursor-address text was checked against `move_cursor_relative`, `cursor_forward_target`,
+  `cursor_back`, `handle_ri` and `handle_cursor_pos`. `esc-vt52-other` says CAN and SUB cancel
+  inside a VT52 escape; Task 254 owns CAN/SUB and checks that sentence if it changes them.
+- **255.7 — Other missing entries.** Unknown OSC numbers, unassigned 8-bit C1 bytes, OSC 1337
+  sub-commands other than file transfer, SR, DECSED and DECSEL, DECCRA, DECERA, DECFRA and
+  DECSERA, and `?1015` as `not-planned`, each with the status the code supports.
+  **Done** (2026-12-24): twelve entries. `osc-other` and `osc-1337-other` are `stub` / `low`;
+  `c1-other` is `stub` / `not-planned`, following `c0-other`'s precedent; SR, DECSED, DECSEL,
+  DECCRA, DECERA, DECFRA and DECSERA are `missing` / `low`, with the rectangle and protection
+  entries pointing at B.54; `dec-mode-1015` is `missing` / `not-planned` (it answers DECRQM with
+  0). ECMA-48 5.3 and 8.3.135, the six VT510 pages and every ctlseqs anchor were confirmed.
+  This also settles 255.5's unused sources: `xterm-source` (its URL is the xterm home page, not
+  the source) and `dec-std-070` (the PDF could not be fetched or read) were removed, because no
+  entry cites them. Re-adding `dec-std-070` later needs its URL confirmed first; prose in
+  `csi-decstr` and `dec-mode-3` still mentions DEC STD 070 by name.
+
+### Cleanup entries (Task 255)
+
+- **255.C1 — Final review findings in the new and corrected entries.** Surface: the
+  whole-branch review after 255.7 (R1, R2, R6–R15). Impact: `esc-vt52-cursor-left` overstated
+  `?45`, which wraps only onto a soft-wrapped row above (only `?1045` wraps onto any row). Four
+  entries kept `~2016-2033` line references that 255.4 missed (`dec-mode-1001`,
+  `dec-mode-1034`, `ansi-mode-2`, `ansi-mode-12`). There were also smaller inaccuracies: the
+  margin stops in the VT52 cursor entries, the VT52 ignore state, which keypad keys change in
+  VT52 application mode, S8C1T only applying in ANSI mode, the `?1015` log text, the
+  XTSMGRAPHICS `Pa` status, the DECSDM placement note, the ECMA-48 table reference in
+  `c1-other`, and over-long lines. Scope: those entries only. Verification: each claim checked
+  against its symbol; the gate list. Scheduled: fixed in this task. **Done** (2026-12-24): all
+  twelve items. `c1-other` and `esc-vt52-other` set to `low` (255.C3). `osc-other` names OSC 5,
+  6, 105 and 106, which ctlseqs defines.
+- **255.C2 — `?1015` has no ignore arm.** Surface: review R4. Impact: `dec-mode-1015` is
+  `missing` + `not-planned` as the contract asked (precedent: `csi-decsca`, `csi-decrara`).
+  But the skill's rule for a deliberately ignored sequence is `stub` + `not-planned`, and the
+  mode falls to `Mode::Unknown`, which logs at warn level, so any program can trigger the
+  warning. Scope: an explicit debug-level ignore arm for `?1015` (DECRQM still answers 0), then
+  the entry becomes `stub`. This is the same treatment R254.1 gives DECLL and DECSMBV.
+  Scheduled: handed to Task 254 (a code change, so not this task under R254.1).
+- **255.C3 — Gap importances without a maintainer ruling.** Surface: review R3, R14 and the
+  255.3 note. `c1-other` and `esc-vt52-other` were written as `not-planned` following
+  `c0-other`; they are set to `low` until ruled, because `not-planned` is a maintainer
+  decision. `osc-other` is `low`, and some unmapped OSC numbers could be implemented later.
+  `csi-da2-sp-intermediate` is `missing` / `low` but names no feature. Scope: one ruling per
+  entry; data-only. Scheduled: the orchestrator puts them to the maintainer before Task 255
+  merges, and any change lands on this branch. **Resolved** (maintainer ruling, 2026-12-24,
+  every recommendation accepted): `c1-other`, `esc-vt52-other` and `osc-other` are
+  `not-planned`; the `csi-da2-sp-intermediate` entry is removed (the combination has no meaning
+  in any source, so it is not a gap). The parser's handling of `CSI > SP c` is unchanged. Its
+  only remaining mention is a pointer in `csi-da2`'s `internal_notes`, which is on the
+  hands-off list, so Task 254 drops that pointer when it edits DA2.
+- **255.C5–255.C11 — CodeRabbit review on PR #729.** Each finding was checked against the
+  code at `861ec5dc` (after the Task 254 merge) and the cited source; all seven held, and all
+  are fixed in this task.
+  - **255.C5 (`csi-decsca`):** bit 19 of `TextAttributes` is now concealment, so the spare bits
+    are 20–23 (mask `0b1111_0000`); the field list names bit 19.
+  - **255.C6 (`dec-mode-2`):** only the implemented VT52 commands have their own entries; the
+    printer controls and the rest share `esc-vt52-other`.
+  - **255.C7 (VT52 cursor entries):** `save_and_clear_modes_for_vt52` clears DECAWM, `?45`,
+    `?1045` and DECLRMM on entry. Nothing in VT52 mode can set them again: the VT52 table
+    ignores `ESC [`, and 8-bit C1 is recognised only in ANSI mode. So `esc-vt52-cursor-left`
+    stops at column 0, and `esc-vt52-cursor-right` stops at the last column (halved on a
+    double-width row). The DECLRMM case in `esc-vt52-reverse-lf`'s notes is marked
+    unreachable. Top and bottom margins are not cleared on entry, so the margin text in the
+    up, down and reverse-index entries stands. No other `esc-vt52-*` entry claims a cleared mode.
+  - **255.C8 (`osc-1337`):** the tokenizer moved to `internal_notes`; the description gives the
+    64-argument limit (`MAX_ITERM2_FILE_ARGS`).
+  - **255.C9 (`osc-other`):** per ctlseqs, OSC 5 sets a special colour, OSC 105 resets it, and
+    OSC 6 / OSC 106 enable or disable a special-colour mode.
+  - **255.C10 (`esc-vt52-other`):** the summary says a C0 control inside the escape is still
+    executed (`vt52_control` passes it to `ansi_parser_inner_empty`; `ESC BEL` rings the bell).
+    The description says so too.
+  - **255.C11 (`PLAN_VERSION_130.md`):** the overview table marks Task 254 `Complete` and adds a
+    Task 255 row (`Complete`).
+- **255.C4 — `MASTER_PLAN.md` has no Task 255 rows.** Surface: review R5. Scope: Task Summary
+  and Completion Tracking rows, and the v0.13.4 task list. Status: fixed by the orchestrator at the
+  merge of `main` (rows added, 254 marked Complete).
+
+---
+
 ## Task 253 — Unscroll Drops an Image Straddling the Window Top (v0.13.4; activated 2026-12-24)
 
 **Goal.** The `multicell_ops` fuzz target passes on the input the advisory "Fuzz smoke" job
@@ -16000,12 +16161,13 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   descriptions and internal notes state the margin rule (`Buffer::vertical_target`). Verification:
   `cargo xtask vt check` on the merged tree. Scheduled: orchestrator, at the merge of whichever of
   Tasks 254 and 255 lands second (one commit on that branch after it takes the other).
+  Status: fixed on Task 255's branch after it took `main` with Task 254 (PR #729).
 - **254.C5 — Stale task and line references in entries Task 255 also edits.** Surface: 254.14.
   `c0-other` keeps "183.5 recon" and "Task 134.9" (255 replaced only its line numbers),
   `dec-mode-2` keeps `VTPrsTbl.c:9262-9263` and task numbers; `c1-decid`'s "cleanup 183.C1"
   history is removed here (255 does not touch it). Editing the first two here would conflict with
   255's edits. Fix: symbol names and no task numbers in both. Verification: `vt check`. Scheduled:
-  with 254.C4, at the second merge.
+  with 254.C4, at the second merge. Status: fixed in the same commit as 254.C4.
 - **254.C6 — Two named entries did not exist on this branch.** Surface: 254.14. `esc-vt52-other`
   and `esc-vt52-identify` are added by Task 255. Checked against its branch: `esc-vt52-other`'s
   claim that CAN and SUB cancel a VT52 escape matches `vt52_control`, and `esc-vt52-identify`'s

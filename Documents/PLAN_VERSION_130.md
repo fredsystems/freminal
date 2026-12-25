@@ -140,7 +140,8 @@ re-decomposed at activation.
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback    | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
 | 253 | Unscroll Drops a Straddling Image           | v0.13.4   | S     | Complete    | 142; fixes 250                     |
-| 254 | Escape-Sequence Audit: Code Fixes           | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
+| 254 | Escape-Sequence Audit: Code Fixes           | v0.13.4   | M     | Complete    | None; R254.1–R254.4 ruled          |
+| 255 | Escape-Sequence Audit: Reference Data Fixes | v0.13.4   | M     | Complete    | None; R254.1 ruled                 |
 | 256 | Presentation and Terminal State Reports     | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the

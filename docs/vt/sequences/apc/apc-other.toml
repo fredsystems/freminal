@@ -2,7 +2,7 @@ family = "apc"
 name = "Other APC Sub-command"
 syntax = "APC Pt ST"
 status = "stub"
-summary = "Logs and ignores any APC command other than kitty graphics."
+summary = "Logs and ignores any APC command other than kitty graphics; freminal deliberately implements no other."
 concepts = ["dcs-apc-limits"]
 description = """
 A non-kitty-graphics APC is consumed through its terminator and produces no output. A sequence
@@ -19,6 +19,8 @@ See freminal-terminal-emulator/src/ansi_components/apc.rs (`MAX_APC_BYTES` = 1 M
 freminal-terminal-emulator/src/terminal_handler/osc.rs (`handle_application_program_command`: the
 `Err(KittyParseError::NotKittyGraphics)` arm warn-logs "APC received (not Kitty graphics,
 ignored)" with the byte length only).
+
+Not planned: APC is private-use (ECMA-48 8.3.2), and no other APC protocol exists to implement.
 """
 
 [[reference]]
@@ -26,4 +28,4 @@ source = "xterm-ctlseqs"
 anchor = "h3-Application-Program-Command-functions"
 
 [gap]
-importance = "low"
+importance = "not-planned"

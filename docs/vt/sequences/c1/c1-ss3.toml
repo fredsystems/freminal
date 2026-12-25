@@ -9,7 +9,7 @@ unmapped. The 8-bit form (`0x8F`) acts only when S8C1T is active, in ANSI
 mode, and at a UTF-8 character boundary. Freminal also generates this
 introducer itself for legacy application-keypad key reports."""
 internal_notes = """`TerminalOutput::SingleShift(CharsetSlot::G3)`; 7-bit
-dispatch `standard.rs:294`, 8-bit dispatch `ansi.rs:593`. Task 147.20;
+dispatch `standard.rs` (`standard_parser_inner`), 8-bit dispatch `ansi.rs` (`ansi_parser_inner_empty`). Task 147.20;
 generated-form framing Task 147.3/147.4."""
 
 [[reference]]

@@ -1,0 +1,26 @@
+family = "osc"
+name = "Unassigned OSC Numbers"
+syntax = "OSC Ps ; Pt ST"
+status = "stub"
+summary = "An OSC string whose number freminal does not know is consumed to its terminator and ignored."
+concepts = ["osc-parsing"]
+description = """An OSC sequence with a number freminal has no meaning for (for example 3, 5, 6, 50,
+105, 106 or 633) is read up to its terminator like any other OSC sequence, then dropped. It changes
+nothing on screen and nothing is written back to the application. The size limits described in the
+OSC parsing page still apply while the string is read."""
+internal_notes = """`OscTarget::Unknown` (`freminal-common/src/buffer_states/osc.rs`) is what
+every unmapped number becomes; `ansi_components/osc.rs` routes it to `warn_unknown_osc`, which
+pushes no output and returns `ParserOutcome::Finished`. The warn log carries only the OSC number
+(and only when the text before the first `;` is all ASCII digits; otherwise it says "non-numeric
+OSC number"); a debug log carries the body length. The body text is never logged. The numbers
+freminal does map have their own entries. Not planned (maintainer ruling, 2026-12-24): a number
+freminal needs gets its own entry when it is implemented; this catch-all is not a work item. Some
+unmapped numbers are defined in xterm's control sequences (OSC 5 sets a special colour, OSC 105
+resets it, and OSC 6 and OSC 106 enable or disable a special-colour mode)."""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Operating-System-Commands"
+
+[gap]
+importance = "not-planned"
