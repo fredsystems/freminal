@@ -16112,7 +16112,7 @@ against the base build (`c0db8bac`) before the next one starts.
 | 257.1 | Group line below the tab frames, continuous per group (R257.1)        | Done        |
 | 257.2 | Collapsed chip count in an inverted pill (R257.2)                     | Done        |
 | 257.3 | `docs/tabs.md`, `DESIGN_DECISIONS.md`, changelog fragment, site data  | Done        |
-| 257.4 | Hands-on build, gates, spec and adversarial reviews                   | Planned     |
+| 257.4 | Hands-on build, gates, spec and adversarial reviews                   | Done        |
 
 - **257.0 — Baseline.** Done (2026-12-24). The `tab_bar_bench` and `render_loop_bench` binaries
   built at `c0db8bac` are kept for the gates. Callgrind instructions per call (`--toggle-collect`
@@ -16206,6 +16206,11 @@ against the base build (`c0db8bac`) before the next one starts.
     section reference.
 - **257.4 — Close-out.** Hands-on build for the maintainer, the full gate list, a spec review
   and an adversarial review, with every finding fixed or recorded as a 257.C entry.
+  - **Done (2026-12-24).** The maintainer confirmed the hands-on build at `46cf97a7`. Both reviews
+    of `561168ba` are fixed in `2c23688d`, except 257.C1, which waits on a ruling. Every gate is
+    green on `2c23688d`: suite (20474 passed, 2 skipped), clippy, machete, fmt, `check-docs`,
+    `check-windows`, `check-macos`, `check-gl-pixel`, `lint-markdown`, `changelog check`,
+    `site-data` and `typos`.
 
 ### 257 — Cleanup entries
 
