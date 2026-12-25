@@ -16886,6 +16886,36 @@ are fixed in the CodeRabbit review commit.
   - *Verification:* with the finish replaced by a bare `swap.store(None)`, the test failed 20 of
     20 runs on the footer check.
 
+PR #732 second review (CodeRabbit, 2026-12-25), on the 234.C13 fix: both findings were verified
+against the code and are fixed in the second CodeRabbit review commit.
+
+- **234.C16 — The failure wake reached only the last-rendered window (CodeRabbit 5056957921).**
+  - *Verified:* the recording registered `NotifyWake::waker()`, which repaints one window,
+    `select_wake_target`'s preferred one (the last to render). A minimized window stays
+    registered and preferred, so it got a withheld pass that noticed the failure, but no visible
+    terminal window repainted, and the queued toast waited for an unrelated repaint.
+  - *Fix:* `NotifyWake::broadcast_waker()` repaints every live terminal window: a hidden one gets
+    a withheld pass, a visible one renders and announces. Both recording registrations use it;
+    the notification service keeps the single-target `waker()`. A failure is a one-off event,
+    so the cost is one repaint request per window, once.
+  - *Verification:* `WakeTargets::all()` is tested (every live window in registration order,
+    the non-preferred included, unregistered ones excluded). The repaint request itself needs a
+    live event loop, like the existing `wake()`, so it has no unit test.
+- **234.C17 — The Settings window consumed the pending notice without drawing toasts
+  (CodeRabbit 5056957927).**
+  - *Verified:* `poll_recording_health` ran at the top of every `update()`, before the Settings
+    early return, and that branch never draws the toast stack. With Settings visible and every
+    terminal window minimized, the toast was pushed and could expire unseen.
+  - *Fix:* `poll_recording_health(window_id)` always notices the failure (swap cleared, toggle
+    off) but announces only for a window in `self.windows`, which is exactly the set whose frame
+    draws the stack: the Settings window and a window without terminal state are not in it. Two
+    later early returns (a closing window, a window with no active pane) pass that test but skip
+    the draw; both mark toast displays for a wake, so another window draws the toast on the next
+    frame, and the only cost is a lifetime that starts one frame early.
+  - *Verification:* a Settings-window poll turns the toggle off and leaves the notice pending;
+    the next terminal-window poll raises exactly one error toast, and a further poll none. The
+    test fails with the window check forced true.
+
 ---
 
 ## Task 228 — Lib-Only Cross-Platform Check (stub, v0.13.4)

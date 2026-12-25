@@ -825,7 +825,7 @@ impl FreminalGui {
 
         let notify_wake = notify_wake::NotifyWake::default();
         if let Some(recording) = recording_swap.load_full() {
-            recording.wake_on_failure(notify_wake.waker());
+            recording.wake_on_failure(notify_wake.broadcast_waker());
         }
 
         let app = Self {

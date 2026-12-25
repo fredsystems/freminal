@@ -228,7 +228,7 @@ impl super::FreminalGui {
             Ok((handle, join)) => {
                 tracing::info!("Started recording to {}", path.display());
                 let handle = Arc::new(handle);
-                handle.wake_on_failure(self.notify_wake.waker());
+                handle.wake_on_failure(self.notify_wake.broadcast_waker());
                 self.recording_swap.store(Some(handle));
                 self.recording_join = Some(join);
                 self.route_freminal_toast(
@@ -271,12 +271,18 @@ impl super::FreminalGui {
     /// Notice a recording whose writer has failed, turn the toggle off, and
     /// raise the failure toast.
     ///
-    /// Called once at the start of every `update()`, a frame that is shown, so
-    /// the toast's lifetime starts when a window can display it. A failure that
-    /// [`Self::notice_recording_failure`] found earlier, while no frame was
-    /// shown, is announced here.
-    pub(super) fn poll_recording_health(&mut self) {
+    /// Called once at the start of every `update()`. The failure is always
+    /// noticed, but it is announced only when `window_id` is a terminal window,
+    /// whose frame draws the toast stack, so the toast's lifetime starts when a
+    /// window can display it. The Settings window has no terminal state and
+    /// never draws the stack, so it leaves the notice pending for the next
+    /// terminal window. A failure that [`Self::notice_recording_failure`] found
+    /// earlier, while no frame was shown, is announced here too.
+    pub(super) fn poll_recording_health(&mut self, window_id: super::WindowId) {
         self.notice_recording_failure();
+        if !self.windows.contains_key(&window_id) {
+            return;
+        }
         if let Some(notice) = self.recording_failure_notice.take() {
             self.raise_recording_failure_toast(notice.path.as_deref());
         }
@@ -476,7 +482,7 @@ mod tests {
         let mut gui = gui_with_failed_recording(&Config::default());
         assert!(gui.is_recording());
 
-        gui.poll_recording_health();
+        gui.poll_recording_health(WindowId::for_test(1));
 
         assert!(!gui.is_recording());
         assert!(gui.recording_path.is_none());
@@ -513,7 +519,7 @@ mod tests {
             "no frame is shown, so the toast would expire unseen"
         );
 
-        gui.poll_recording_health();
+        gui.poll_recording_health(WindowId::for_test(1));
 
         assert_eq!(gui.toasts.borrow().len(), 1);
         assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
@@ -522,7 +528,7 @@ mod tests {
             Some(ToastPlacement::WINDOW_CENTERED)
         );
 
-        gui.poll_recording_health();
+        gui.poll_recording_health(WindowId::for_test(1));
         assert_eq!(gui.toasts.borrow().len(), 1, "announced once");
     }
 
@@ -543,6 +549,37 @@ mod tests {
 
         assert!(!gui.is_recording());
         assert_eq!(gui.toasts.borrow().len(), 0);
+        assert!(
+            gui.recording_failure_notice.is_some(),
+            "the notice stays pending for a terminal window"
+        );
+    }
+
+    #[test]
+    fn the_settings_window_poll_leaves_the_notice_for_a_terminal_window() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_failed_recording(&Config::default());
+        let settings = WindowId::for_test(99);
+        gui.settings_window_id = Some(settings);
+
+        gui.poll_recording_health(settings);
+
+        assert!(!gui.is_recording());
+        assert_eq!(
+            gui.toasts.borrow().len(),
+            0,
+            "the Settings window draws no toasts"
+        );
+        assert!(gui.recording_failure_notice.is_some());
+
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+        assert!(gui.recording_failure_notice.is_none());
+
+        gui.poll_recording_health(WindowId::for_test(1));
+        assert_eq!(gui.toasts.borrow().len(), 1, "announced once");
     }
 
     #[test]
@@ -608,7 +645,7 @@ mod tests {
         let _lock = recording_test_lock();
         let mut gui = gui_with_block_failed_recording();
 
-        gui.poll_recording_health();
+        gui.poll_recording_health(WindowId::for_test(1));
 
         assert!(!gui.is_recording());
         assert!(gui.recording_join.is_none());
@@ -634,8 +671,8 @@ mod tests {
     fn a_second_poll_after_a_failure_pushes_nothing() {
         let _lock = recording_test_lock();
         let mut gui = gui_with_failed_recording(&Config::default());
-        gui.poll_recording_health();
-        gui.poll_recording_health();
+        gui.poll_recording_health(WindowId::for_test(1));
+        gui.poll_recording_health(WindowId::for_test(1));
 
         assert_eq!(gui.toasts.borrow().len(), 1);
     }
@@ -647,7 +684,7 @@ mod tests {
         config.notifications.routing_recording = FreminalToastRouting::Disabled;
         let mut gui = gui_with_failed_recording(&config);
 
-        gui.poll_recording_health();
+        gui.poll_recording_health(WindowId::for_test(1));
 
         assert!(!gui.is_recording());
         assert!(gui.recording_path.is_none());
@@ -676,7 +713,7 @@ mod tests {
         let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
         start_healthy(&mut gui, dir.path());
 
-        gui.poll_recording_health();
+        gui.poll_recording_health(WindowId::for_test(1));
 
         assert!(gui.is_recording());
         assert!(gui.recording_path.is_some());
