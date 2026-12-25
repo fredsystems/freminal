@@ -5,10 +5,20 @@
 
 //! Helpers shared by the tests that start a real bash, zsh or fish: which
 //! shell, how to quote for it, how to set its `PATH`, and a stand-in for the
-//! system startup file the shell reads before anything a test hands it.
+//! system startup file the shell reads before anything a test hands it.  It also
+//! holds the pseudo-terminal harness the interactive tests share: a shell
+//! running in a pty, synchronised on the scripts' own OSC 133 markers.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+use super::sync_to_disk;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TestShell {
@@ -219,6 +229,343 @@ pub(super) const fn path_reset_snippet(shell: TestShell) -> &'static str {
     match shell {
         TestShell::Bash | TestShell::Zsh => "PATH=@HOST_ETC@/empty-bin\nexport PATH\n",
         TestShell::Fish => "set -gx PATH @HOST_ETC@/empty-bin\n",
+    }
+}
+
+/// The longest any one wait for the shell may take.
+pub(super) const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The first `name` on `PATH` for which `usable` holds, as a full path.
+pub(super) fn first_on_path(name: &str, usable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file() && usable(candidate))
+}
+
+/// A bash whose readline works: the dev shell's own bash is built without it,
+/// and a bash without readline cannot bind keys.
+pub(super) fn readline_bash() -> Option<PathBuf> {
+    first_on_path("bash", |candidate| {
+        let mut command = Command::new(candidate);
+        isolate_shell_env(&mut command);
+        command
+            .args(["-c", "bind -V"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+/// The locales tried, in order, for one that makes a shell read UTF-8.
+pub(super) const LOCALE_CANDIDATES: [&str; 3] = ["C.UTF-8", "en_US.UTF-8", "UTF-8"];
+
+/// Whether `bash` run with `locale` counts `\u{e9}` as one character.
+fn counts_one_character(bash: &Path, locale: &str) -> bool {
+    let mut command = Command::new(bash);
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
+        command.env("LOCALE_ARCHIVE", archive);
+    }
+    command
+        .env("LANG", locale)
+        .args(["-c", "x=\u{e9}; echo ${#x}"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout == b"1\n")
+}
+
+/// The first of [`LOCALE_CANDIDATES`] a bash on `PATH` reads as UTF-8, found
+/// once. `None` when there is no bash or no candidate works.
+pub(super) fn utf8_locale() -> Option<&'static str> {
+    static LOCALE: OnceLock<Option<&'static str>> = OnceLock::new();
+    *LOCALE.get_or_init(|| {
+        let bash = readline_bash().or_else(|| first_on_path("bash", |_| true))?;
+        LOCALE_CANDIDATES
+            .into_iter()
+            .find(|locale| counts_one_character(&bash, locale))
+    })
+}
+
+/// The first zsh or fish on `PATH`.
+pub(super) fn shell_on_path(shell: TestShell) -> Option<PathBuf> {
+    first_on_path(shell.program(), |_| true)
+}
+
+/// `output` without terminal control sequences: CSI, OSC (up to BEL or ST) and
+/// `ESC` followed by an optional intermediate byte and a final byte.  Carriage
+/// returns are dropped, so a redrawn line is one logical line.
+pub(super) fn strip_terminal_sequences(output: &[u8]) -> String {
+    let mut text = Vec::with_capacity(output.len());
+    let mut index = 0;
+    while let Some(&byte) = output.get(index) {
+        index += 1;
+        match byte {
+            0x1b => match output.get(index) {
+                Some(b'[') => {
+                    index += 1;
+                    while let Some(&next) = output.get(index) {
+                        index += 1;
+                        if (0x40..=0x7e).contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(b']') => {
+                    index += 1;
+                    while let Some(&next) = output.get(index) {
+                        index += 1;
+                        if next == 0x07 {
+                            break;
+                        }
+                        if next == 0x1b && output.get(index) == Some(&b'\\') {
+                            index += 1;
+                            break;
+                        }
+                    }
+                }
+                Some(b'(' | b')' | b'#' | b'%') => index += 2,
+                Some(_) => index += 1,
+                None => {}
+            },
+            b'\r' => {}
+            other => text.push(other),
+        }
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// The offset of the first occurrence of `needle` in `haystack` at or after
+/// `from`.
+pub(super) fn find_from(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    let tail = haystack.get(from..)?;
+    tail.windows(needle.len())
+        .position(|window| window == needle)
+        .map(|offset| from + offset)
+}
+
+/// How many times `needle` occurs in `haystack`.
+pub(super) fn count_of(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
+}
+
+/// A shell running in a pty.
+pub(super) struct PtyShell {
+    child: Box<dyn Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+    // Kept alive so the pty stays open.
+    _master: Box<dyn MasterPty + Send>,
+    chunks: Receiver<Vec<u8>>,
+    /// Everything the shell has written so far.
+    pub(super) output: Vec<u8>,
+    /// Device-attributes, cursor-position and keyboard-flag queries already
+    /// answered.
+    answered_da1: usize,
+    answered_cpr: usize,
+    answered_keyboard: usize,
+}
+
+impl PtyShell {
+    pub(super) fn spawn(command: CommandBuilder) -> Self {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 100,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("open a pty");
+        let child = pair.slave.spawn_command(command).expect("spawn the shell");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("pty reader");
+        let writer = pair.master.take_writer().expect("pty writer");
+        let (sender, chunks) = channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0_u8; 4096];
+            while let Ok(read) = reader.read(&mut buffer) {
+                let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else {
+                    break;
+                };
+                if sender.send(chunk.to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            writer,
+            _master: pair.master,
+            chunks,
+            output: Vec::new(),
+            answered_da1: 0,
+            answered_cpr: 0,
+            answered_keyboard: 0,
+        }
+    }
+
+    pub(super) fn send(&mut self, bytes: &[u8]) {
+        self.writer.write_all(bytes).expect("write to the pty");
+        self.writer.flush().expect("flush the pty");
+    }
+
+    /// Answers the terminal queries seen so far that have not been answered:
+    /// primary device attributes (`CSI c`), cursor position (`CSI 6 n`) and the
+    /// kitty keyboard flags (`CSI ? u`, answered `CSI ? 0 u` as freminal does,
+    /// so fish then pushes its keyboard flags as it would under freminal).
+    fn answer_queries(&mut self) {
+        let da1 = count_of(&self.output, b"\x1b[c") + count_of(&self.output, b"\x1b[0c");
+        while self.answered_da1 < da1 {
+            self.answered_da1 += 1;
+            self.send(b"\x1b[?62;22c");
+        }
+        let cpr = count_of(&self.output, b"\x1b[6n");
+        while self.answered_cpr < cpr {
+            self.answered_cpr += 1;
+            self.send(b"\x1b[1;1R");
+        }
+        let keyboard = count_of(&self.output, b"\x1b[?u");
+        while self.answered_keyboard < keyboard {
+            self.answered_keyboard += 1;
+            self.send(b"\x1b[?0u");
+        }
+    }
+
+    /// Reads until `done` holds for everything written so far; panics with the
+    /// screen when the shell exits or [`STEP_TIMEOUT`] passes first.
+    pub(super) fn wait_until(&mut self, what: &str, done: impl Fn(&[u8]) -> bool) {
+        let deadline = Instant::now() + STEP_TIMEOUT;
+        loop {
+            if done(&self.output) {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting for {what}; screen: {:?}",
+                strip_terminal_sequences(&self.output)
+            );
+            match self.chunks.recv_timeout(remaining) {
+                Ok(chunk) => {
+                    self.output.extend_from_slice(&chunk);
+                    self.answer_queries();
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    assert!(
+                        done(&self.output),
+                        "the shell exited while waiting for {what}; screen: {:?}",
+                        strip_terminal_sequences(&self.output)
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Waits for the first prompt: the script's `B` marker.
+    pub(super) fn wait_for_first_prompt(&mut self) {
+        self.wait_until("the first prompt", |out| {
+            find_from(out, b"\x1b]133;B;", 0).is_some()
+        });
+    }
+
+    /// Types `parts` in order, presses Enter, and waits until the command has
+    /// finished and the next prompt is drawn: a `D` marker, then a `B` marker
+    /// after it.
+    pub(super) fn run_line(&mut self, parts: &[&[u8]]) {
+        let start = self.output.len();
+        self.type_parts(parts);
+        self.submit(start);
+    }
+
+    /// Types `parts` in order without pressing Enter.
+    pub(super) fn type_parts(&mut self, parts: &[&[u8]]) {
+        for part in parts {
+            self.send(part);
+        }
+    }
+
+    /// Presses Enter and waits for the command to finish and the next prompt to
+    /// be drawn; `start` is where the output of the line began.
+    pub(super) fn submit(&mut self, start: usize) {
+        self.send(b"\r");
+        self.wait_until("the command to finish", |out| {
+            find_from(out, b"\x1b]133;D;", start)
+                .and_then(|d| find_from(out, b"\x1b]133;B;", d))
+                .is_some()
+        });
+    }
+
+    /// What the terminal shows, without control sequences.
+    pub(super) fn screen(&self) -> String {
+        strip_terminal_sequences(&self.output)
+    }
+}
+
+impl Drop for PtyShell {
+    fn drop(&mut self) {
+        // The shell may already be gone; a failed kill changes nothing here.
+        let _ = self.child.kill();
+    }
+}
+
+/// The synced scripts, the fake home and the other files a session needs.
+pub(super) struct Session {
+    pub(super) tmp: freminal_common::test_temp::TempDir,
+}
+
+impl Session {
+    pub(super) fn new() -> Self {
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+        assert!(!sync_to_disk(&tmp.path().join("resources")).has_errors());
+        std::fs::create_dir_all(tmp.path().join("home")).expect("mkdir home");
+        Self { tmp }
+    }
+
+    /// The `--init-command` text for a fish started with `--no-config` (which
+    /// reads no configuration file, so not the host's system one either): it
+    /// sources the synced freminal script, silences the greeting, then runs
+    /// `extra`.
+    pub(super) fn fish_init(&self, extra: &str) -> std::ffi::OsString {
+        let script = self.resources().join(TestShell::Fish.script());
+        let script = quote_for(TestShell::Fish, &script.display().to_string());
+        format!("source {script}; function fish_greeting; end; {extra}").into()
+    }
+
+    pub(super) fn resources(&self) -> PathBuf {
+        self.tmp.path().join("resources")
+    }
+
+    pub(super) fn home(&self) -> PathBuf {
+        self.tmp.path().join("home")
+    }
+
+    /// A command that starts `program` with a clean environment: only what an
+    /// integrated freminal shell needs, and the tests' own `PATH`.
+    pub(super) fn command(&self, program: &Path) -> CommandBuilder {
+        let mut command = CommandBuilder::new(program);
+        command.env_clear();
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        command.env("HOME", self.home());
+        command.env("TERM", "xterm-256color");
+        command.env("LANG", utf8_locale().unwrap_or("C"));
+        if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
+            command.env("LOCALE_ARCHIVE", archive);
+        }
+        command.env("TERM_PROGRAM", "freminal");
+        command.cwd(self.home());
+        command
     }
 }
 

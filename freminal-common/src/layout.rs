@@ -55,13 +55,14 @@
 //!   directory = "~/projects"
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::ParseDetail;
+use crate::tab_group::{GroupCollapse, TabGroupColor};
 
 // ---------------------------------------------------------------------------
 //  Error types
@@ -238,10 +239,44 @@ pub struct LayoutTab {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub active: bool,
 
+    /// The `id` of the [`LayoutTabGroup`] this tab belongs to, if any.
+    ///
+    /// Backward compatible: layouts written before tab groups existed load
+    /// with `group = None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+
     /// Pane tree for this tab.  Entries form a flat node list with
     /// parent-references.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panes: Vec<LayoutPane>,
+}
+
+// ---------------------------------------------------------------------------
+//  Tab group
+// ---------------------------------------------------------------------------
+
+/// A tab group in a `[[windows.tab_groups]]` or `[[tab_groups]]` list.
+///
+/// A group is a named, coloured run of contiguous tabs. Tabs join it by
+/// naming its `id` in their `group` key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayoutTabGroup {
+    /// Identifier, unique within the window. Only tabs' `group` keys refer to
+    /// it; it is not kept when the layout is loaded.
+    pub id: String,
+
+    /// The name shown on the group's chip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    /// The group's colour. Defaults to grey.
+    #[serde(default)]
+    pub color: TabGroupColor,
+
+    /// When `true`, the group's tabs are hidden behind its chip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +307,10 @@ pub struct LayoutWindow {
     /// Wayland, where the compositor places windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<u32>,
+
+    /// Tab groups within this window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_groups: Vec<LayoutTabGroup>,
 
     /// Tabs within this window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -315,6 +354,13 @@ pub struct Layout {
     /// Multi-window format: each `[[windows]]` entry is one OS window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<LayoutWindow>,
+
+    /// Single-window shorthand: top-level `[[tab_groups]]` entries, the groups
+    /// of the `[[tabs]]` below.
+    ///
+    /// Ignored whenever `windows` takes precedence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_groups: Vec<LayoutTabGroup>,
 
     /// Single-window shorthand: top-level `[[tabs]]` entries.
     ///
@@ -387,6 +433,7 @@ impl Layout {
                 size: None,
                 position: None,
                 monitor: None,
+                tab_groups: self.tab_groups.clone(),
                 tabs: self.tabs.clone(),
             }];
         }
@@ -415,6 +462,12 @@ impl Layout {
     /// not rejected: a split node spawns nothing, so [`Layout::resolve`]
     /// ignores them.
     ///
+    /// Checks, for each window's tab groups:
+    /// - Group `id`s are unique within the window.
+    /// - Every tab's `group` names a group of the window.
+    /// - Every group has at least one tab.
+    /// - Each group's tabs are contiguous.
+    ///
     /// # Errors
     ///
     /// Returns `LayoutError::Validation` describing the first violation found.
@@ -424,6 +477,7 @@ impl Layout {
             for (ti, tab) in window.tabs.iter().enumerate() {
                 validate_pane_list(wi, ti, &tab.panes)?;
             }
+            validate_tab_groups(wi, &window.tab_groups, &window.tabs)?;
         }
         Ok(())
     }
@@ -477,6 +531,7 @@ impl Layout {
                 // substitution is applied.
                 custom_name: t.custom_name.clone(),
                 active: t.active,
+                group: t.group.clone(),
                 panes: t.panes.iter().map(&map_pane).collect(),
             }
         };
@@ -486,6 +541,9 @@ impl Layout {
                 size: w.size,
                 position: w.position,
                 monitor: w.monitor,
+                // Group names are literal user text, like `custom_name`: no
+                // variable substitution is applied.
+                tab_groups: w.tab_groups.clone(),
                 tabs: w.tabs.iter().map(&map_tab).collect(),
             }
         };
@@ -493,6 +551,7 @@ impl Layout {
         Self {
             layout: self.layout.clone(),
             windows: self.windows.iter().map(&map_window).collect(),
+            tab_groups: self.tab_groups.clone(),
             tabs: self.tabs.iter().map(&map_tab).collect(),
         }
     }
@@ -662,6 +721,58 @@ fn validate_pane_list(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+//  Tab group validation
+// ---------------------------------------------------------------------------
+
+/// Check one window's groups against its tabs. See [`Layout::validate`].
+fn validate_tab_groups(
+    window_idx: usize,
+    groups: &[LayoutTabGroup],
+    tabs: &[LayoutTab],
+) -> Result<(), LayoutError> {
+    let loc = |msg: &str| LayoutError::Validation(format!("window[{window_idx}]: {msg}"));
+
+    let mut declared: HashSet<&str> = HashSet::new();
+    for group in groups {
+        if !declared.insert(group.id.as_str()) {
+            return Err(loc(&format!("duplicate tab group id '{}'", group.id)));
+        }
+    }
+
+    // `finished` holds the groups whose run of tabs has ended: seeing one of
+    // them again means its tabs are not contiguous.
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut finished: HashSet<&str> = HashSet::new();
+    let mut current: Option<&str> = None;
+    for (ti, tab) in tabs.iter().enumerate() {
+        let member = tab.group.as_deref();
+        if let Some(id) = member
+            && !declared.contains(id)
+        {
+            return Err(loc(&format!("tab[{ti}] names unknown tab group '{id}'")));
+        }
+        if member == current {
+            continue;
+        }
+        if let Some(previous) = current {
+            finished.insert(previous);
+        }
+        if let Some(id) = member {
+            if finished.contains(id) {
+                return Err(loc(&format!("tabs of tab group '{id}' are not contiguous")));
+            }
+            used.insert(id);
+        }
+        current = member;
+    }
+
+    if let Some(group) = groups.iter().find(|g| !used.contains(g.id.as_str())) {
+        return Err(loc(&format!("tab group '{}' has no tabs", group.id)));
+    }
+    Ok(())
+}
+
 fn detect_cycle(panes: &[LayoutPane]) -> Result<(), String> {
     // Build child → parent map (pane id → parent id).
     let parent_of: HashMap<&str, &str> = panes
@@ -735,8 +846,24 @@ pub struct ResolvedTab {
     pub custom_name: Option<String>,
     /// Whether this tab should be active.
     pub active: bool,
+    /// The `id` of the tab's group in [`ResolvedWindow::tab_groups`], if any.
+    pub group: Option<String>,
     /// Root of the pane tree, or `None` for an empty tab.
     pub root: Option<ResolvedNode>,
+}
+
+/// A resolved tab group.
+#[derive(Debug, Clone)]
+pub struct ResolvedTabGroup {
+    /// Identifier tabs name in [`ResolvedTab::group`], unique in the window.
+    pub id: String,
+    /// The group's name, if it has one.
+    pub name: Option<String>,
+    /// The group's colour.
+    pub color: TabGroupColor,
+    /// Whether the group was saved collapsed. Applying it never hides the
+    /// active tab: the group stays expanded then.
+    pub collapse: GroupCollapse,
 }
 
 /// A resolved window specification.
@@ -749,6 +876,8 @@ pub struct ResolvedWindow {
     pub position: Option<[i32; 2]>,
     /// Preferred monitor index; see [`LayoutWindow::monitor`].
     pub monitor: Option<u32>,
+    /// Tab groups within this window.
+    pub tab_groups: Vec<ResolvedTabGroup>,
     /// Tabs within this window.
     pub tabs: Vec<ResolvedTab>,
 }
@@ -825,6 +954,20 @@ impl Layout {
                     size: window.size,
                     position: window.position,
                     monitor: window.monitor,
+                    tab_groups: window
+                        .tab_groups
+                        .iter()
+                        .map(|g| ResolvedTabGroup {
+                            id: g.id.clone(),
+                            name: g.name.clone(),
+                            color: g.color,
+                            collapse: if g.collapsed {
+                                GroupCollapse::Collapsed
+                            } else {
+                                GroupCollapse::Expanded
+                            },
+                        })
+                        .collect(),
                     tabs,
                 })
             })
@@ -848,6 +991,7 @@ fn resolve_tab(wi: usize, ti: usize, tab: &LayoutTab) -> Result<ResolvedTab, Lay
         title: tab.title.clone(),
         custom_name: tab.custom_name.clone(),
         active: tab.active,
+        group: tab.group.clone(),
         root,
     })
 }
@@ -1560,10 +1704,12 @@ name = "Resolve"
                 size: None,
                 position: None,
                 monitor: None,
+                tab_groups: Vec::new(),
                 tabs: vec![LayoutTab {
                     title: None,
                     custom_name: Some("pinned-rename".to_owned()),
                     active: true,
+                    group: None,
                     panes: vec![LayoutPane {
                         id: "p1".to_owned(),
                         parent: None,
@@ -1579,6 +1725,7 @@ name = "Resolve"
                     }],
                 }],
             }],
+            tab_groups: Vec::new(),
             tabs: Vec::new(),
         };
 
@@ -1942,10 +2089,12 @@ title = "Work"
                 ..LayoutMeta::default()
             },
             windows: Vec::new(),
+            tab_groups: Vec::new(),
             tabs: vec![LayoutTab {
                 title: Some("T".to_owned()),
                 custom_name: None,
                 active: true,
+                group: None,
                 panes: vec![
                     LayoutPane {
                         id: "root".to_owned(),
@@ -2128,5 +2277,395 @@ id = \"r\"\n";
             first.lines().any(|line| line.starts_with("[not a table]")),
             "the bracket line should be written inside the string: {first}"
         );
+    }
+
+    // ---- tab groups ----
+
+    const GROUPED_WINDOW_LAYOUT: &str = r#"
+[layout]
+name = "Grouped"
+
+[[windows]]
+
+  [[windows.tab_groups]]
+  id = "work"
+  name = "Work"
+  color = "blue"
+  collapsed = true
+
+  [[windows.tab_groups]]
+  id = "scratch"
+
+  [[windows.tabs]]
+  group = "work"
+
+  [[windows.tabs]]
+
+  [[windows.tabs]]
+  group = "scratch"
+
+  [[windows.tabs]]
+  group = "scratch"
+"#;
+
+    fn parse(text: &str) -> Layout {
+        Layout::from_str_content(Path::new("groups.toml"), text).expect("parse")
+    }
+
+    fn validation_message(text: &str) -> String {
+        match parse(text).validate() {
+            Err(LayoutError::Validation(message)) => message,
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_window_with_tab_groups_parses() {
+        let layout = parse(GROUPED_WINDOW_LAYOUT);
+        layout.validate().expect("valid");
+        let window = &layout.windows[0];
+        assert_eq!(window.tab_groups.len(), 2);
+        assert_eq!(window.tab_groups[0].id, "work");
+        assert_eq!(window.tab_groups[0].name.as_deref(), Some("Work"));
+        assert_eq!(window.tab_groups[0].color, TabGroupColor::Blue);
+        assert!(window.tab_groups[0].collapsed);
+        let groups: Vec<_> = window.tabs.iter().map(|t| t.group.as_deref()).collect();
+        assert_eq!(
+            groups,
+            [Some("work"), None, Some("scratch"), Some("scratch")]
+        );
+    }
+
+    #[test]
+    fn a_group_with_only_an_id_defaults_to_grey_expanded_and_unnamed() {
+        let layout = parse(GROUPED_WINDOW_LAYOUT);
+        let group = &layout.windows[0].tab_groups[1];
+        assert_eq!(group.name, None);
+        assert_eq!(group.color, TabGroupColor::Grey);
+        assert!(!group.collapsed);
+    }
+
+    #[test]
+    fn the_single_window_shorthand_takes_top_level_tab_groups() {
+        let layout = parse(
+            r#"
+[[tab_groups]]
+id = "a"
+color = "red"
+
+[[tabs]]
+group = "a"
+
+[[tabs]]
+"#,
+        );
+        layout.validate().expect("valid");
+        let windows = layout.effective_windows();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].tab_groups.len(), 1);
+        assert_eq!(windows[0].tab_groups[0].color, TabGroupColor::Red);
+        assert_eq!(windows[0].tabs[0].group.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn an_unknown_colour_is_a_parse_error() {
+        let err = Layout::from_str_content(
+            Path::new("colour.toml"),
+            "[[tab_groups]]\nid = \"a\"\ncolor = \"purple\"\n",
+        )
+        .expect_err("purple is not a group colour");
+        assert!(matches!(err, LayoutError::Parse { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_duplicate_group_id_in_a_window_is_rejected() {
+        let message = validation_message(
+            "[[tab_groups]]\nid = \"a\"\n[[tab_groups]]\nid = \"a\"\n[[tabs]]\ngroup = \"a\"\n",
+        );
+        assert!(message.contains("duplicate tab group id 'a'"), "{message}");
+        assert!(message.contains("window[0]"), "{message}");
+    }
+
+    #[test]
+    fn the_same_group_id_in_two_windows_is_accepted() {
+        let layout = parse(
+            r#"
+[[windows]]
+[[windows.tab_groups]]
+id = "a"
+[[windows.tabs]]
+group = "a"
+
+[[windows]]
+[[windows.tab_groups]]
+id = "a"
+[[windows.tabs]]
+group = "a"
+"#,
+        );
+        layout.validate().expect("ids are per window");
+    }
+
+    #[test]
+    fn a_tab_naming_an_unknown_group_is_rejected() {
+        let message = validation_message("[[tab_groups]]\nid = \"a\"\n[[tabs]]\ngroup = \"b\"\n");
+        assert!(
+            message.contains("tab[0] names unknown tab group 'b'"),
+            "{message}"
+        );
+        // Another window's group does not count.
+        let message = validation_message(
+            "[[windows]]\n[[windows.tab_groups]]\nid = \"a\"\n[[windows.tabs]]\ngroup = \"a\"\n\
+             [[windows]]\n[[windows.tabs]]\ngroup = \"a\"\n",
+        );
+        assert!(message.contains("window[1]"), "{message}");
+    }
+
+    #[test]
+    fn a_group_whose_tabs_are_not_contiguous_is_rejected() {
+        let message = validation_message(
+            "[[tab_groups]]\nid = \"a\"\n[[tabs]]\ngroup = \"a\"\n[[tabs]]\n[[tabs]]\ngroup = \"a\"\n",
+        );
+        assert!(
+            message.contains("tabs of tab group 'a' are not contiguous"),
+            "{message}"
+        );
+        // Interleaved with another group.
+        let message = validation_message(
+            "[[tab_groups]]\nid = \"a\"\n[[tab_groups]]\nid = \"b\"\n\
+             [[tabs]]\ngroup = \"a\"\n[[tabs]]\ngroup = \"b\"\n[[tabs]]\ngroup = \"a\"\n",
+        );
+        assert!(message.contains("not contiguous"), "{message}");
+    }
+
+    #[test]
+    fn a_group_with_no_tabs_is_rejected() {
+        let message = validation_message("[[tab_groups]]\nid = \"a\"\n[[tabs]]\n");
+        assert!(message.contains("tab group 'a' has no tabs"), "{message}");
+    }
+
+    #[test]
+    fn a_layout_without_groups_loads_unchanged() {
+        let layout = parse(SPLIT_LAYOUT);
+        layout.validate().expect("valid");
+        assert!(layout.windows[0].tab_groups.is_empty());
+        assert!(layout.windows[0].tabs[0].group.is_none());
+        let resolved = layout.resolve().expect("resolves");
+        assert!(resolved.windows[0].tab_groups.is_empty());
+        assert!(resolved.windows[0].tabs[0].group.is_none());
+    }
+
+    /// A layout without groups: two windows, tabs with names and panes with
+    /// directories, commands, a shell and environment.
+    const PLAIN_WINDOWS_LAYOUT: &str = r#"[layout]
+name = "Work"
+description = "Two windows"
+
+[layout.variables]
+project = "/home/user/project"
+
+[[windows]]
+size = [1600, 900]
+position = [10, 20]
+monitor = 1
+
+[[windows.tabs]]
+title = "editor"
+custom_name = "Edit"
+active = true
+
+[[windows.tabs.panes]]
+id = "root"
+split = "vertical"
+ratio = 0.6
+
+[[windows.tabs.panes]]
+id = "left"
+parent = "root"
+position = "first"
+directory = "/home/user/project"
+command = "nvim"
+title = "nvim"
+active = true
+
+[[windows.tabs.panes]]
+id = "right"
+parent = "root"
+position = "second"
+directory = "/home/user/project/src"
+shell = "/bin/zsh"
+
+[windows.tabs.panes.env]
+FOO = "bar"
+
+[[windows.tabs]]
+title = "logs"
+
+[[windows.tabs.panes]]
+id = "only"
+directory = "/var/log"
+command = "tail -f syslog"
+
+[[windows]]
+
+[[windows.tabs]]
+custom_name = "Second"
+active = true
+
+[[windows.tabs.panes]]
+id = "p"
+directory = "/tmp"
+"#;
+
+    /// [`PLAIN_WINDOWS_LAYOUT`] as the serializer wrote it before tab groups
+    /// existed.
+    const PLAIN_WINDOWS_LAYOUT_AS_WRITTEN_BEFORE_GROUPS: &str = r#"[layout]
+name = "Work"
+description = "Two windows"
+
+[layout.variables]
+project = "/home/user/project"
+
+[[windows]]
+size = [
+    1600,
+    900,
+]
+position = [
+    10,
+    20,
+]
+monitor = 1
+
+[[windows.tabs]]
+title = "editor"
+custom_name = "Edit"
+active = true
+
+[[windows.tabs.panes]]
+id = "root"
+split = "vertical"
+ratio = 0.6
+
+[[windows.tabs.panes]]
+id = "left"
+parent = "root"
+position = "first"
+directory = "/home/user/project"
+command = "nvim"
+title = "nvim"
+active = true
+
+[[windows.tabs.panes]]
+id = "right"
+parent = "root"
+position = "second"
+directory = "/home/user/project/src"
+shell = "/bin/zsh"
+
+[windows.tabs.panes.env]
+FOO = "bar"
+
+[[windows.tabs]]
+title = "logs"
+
+[[windows.tabs.panes]]
+id = "only"
+directory = "/var/log"
+command = "tail -f syslog"
+
+[[windows]]
+
+[[windows.tabs]]
+custom_name = "Second"
+active = true
+
+[[windows.tabs.panes]]
+id = "p"
+directory = "/tmp"
+"#;
+
+    /// Fails if a layout without groups is ever written differently from
+    /// older versions.
+    #[test]
+    fn a_layout_without_groups_serializes_exactly_as_before_groups_existed() {
+        let layout = parse(PLAIN_WINDOWS_LAYOUT);
+        layout.validate().expect("valid");
+        assert_eq!(
+            layout.to_toml_string().expect("serialize"),
+            PLAIN_WINDOWS_LAYOUT_AS_WRITTEN_BEFORE_GROUPS
+        );
+    }
+
+    #[test]
+    fn groups_serialize_with_color_always_and_name_and_collapsed_only_when_set() {
+        let layout = parse(GROUPED_WINDOW_LAYOUT);
+        let text = layout.to_toml_string().expect("serialize");
+        let expected_groups = "[[windows.tab_groups]]\n\
+id = \"work\"\n\
+name = \"Work\"\n\
+color = \"blue\"\n\
+collapsed = true\n\
+\n\
+[[windows.tab_groups]]\n\
+id = \"scratch\"\n\
+color = \"grey\"\n";
+        assert!(text.contains(expected_groups), "{text}");
+        assert_eq!(text.matches("collapsed").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn groups_round_trip_byte_identically() {
+        let first = parse(GROUPED_WINDOW_LAYOUT)
+            .to_toml_string()
+            .expect("serialize");
+        let reparsed = Layout::from_str_content(Path::new("again.toml"), &first).expect("reparse");
+        reparsed.validate().expect("still valid");
+        assert_eq!(reparsed.to_toml_string().expect("serialize"), first);
+        assert_eq!(reparsed.windows[0].tab_groups.len(), 2);
+    }
+
+    #[test]
+    fn resolving_carries_groups_and_membership() {
+        let mut layout = parse(GROUPED_WINDOW_LAYOUT);
+        for tab in &mut layout.windows[0].tabs {
+            tab.panes.push(LayoutPane {
+                id: "p".to_owned(),
+                parent: None,
+                position: None,
+                split: None,
+                ratio: 0.5,
+                directory: None,
+                command: None,
+                shell: None,
+                env: BTreeMap::new(),
+                title: None,
+                active: false,
+            });
+        }
+        let resolved = layout.resolve().expect("resolves");
+        let window = &resolved.windows[0];
+        assert_eq!(window.tab_groups.len(), 2);
+        assert_eq!(window.tab_groups[0].id, "work");
+        assert_eq!(window.tab_groups[0].name.as_deref(), Some("Work"));
+        assert_eq!(window.tab_groups[0].color, TabGroupColor::Blue);
+        assert_eq!(window.tab_groups[0].collapse, GroupCollapse::Collapsed);
+        assert_eq!(window.tab_groups[1].collapse, GroupCollapse::Expanded);
+        let groups: Vec<_> = window.tabs.iter().map(|t| t.group.as_deref()).collect();
+        assert_eq!(
+            groups,
+            [Some("work"), None, Some("scratch"), Some("scratch")]
+        );
+    }
+
+    #[test]
+    fn variable_substitution_leaves_groups_alone() {
+        let layout = parse(
+            "[layout.variables]\nx = \"v\"\n[[tab_groups]]\nid = \"a\"\nname = \"${x}\"\n\
+             [[tabs]]\ngroup = \"a\"\n",
+        );
+        let applied = layout.apply_variables(&[], &HashMap::new());
+        assert_eq!(applied.tab_groups[0].name.as_deref(), Some("${x}"));
+        assert_eq!(applied.tabs[0].group.as_deref(), Some("a"));
     }
 }

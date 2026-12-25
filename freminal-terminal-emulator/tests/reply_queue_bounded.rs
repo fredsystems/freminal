@@ -151,8 +151,9 @@ fn deccolm_toggle_flood_is_coalesced_to_the_latest_size() {
 /// A clipboard reply whose framed length is about `payload_len` bytes.
 fn clipboard_reply(payload_len: usize) -> GuiReply {
     GuiReply::Clipboard {
-        selection: "c".to_owned(),
+        selection: "c".into(),
         base64_payload: "A".repeat(payload_len),
+        terminator: freminal_common::buffer_states::osc_terminator::OscTerminator::St,
     }
 }
 

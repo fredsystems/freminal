@@ -48,6 +48,7 @@
 
 use freminal_common::buffer_states::osc::{AnsiOscType, OscNotifySource};
 use freminal_common::buffer_states::osc_notify_99::parse_osc_99;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::progress::ProgressUpdate;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -233,18 +234,18 @@ fn parse_conemu_progress_report(payload: &[u8]) -> Option<ProgressUpdate> {
     }
 }
 
-/// Handle OSC 777 (urxvt notification).
+/// Handle OSC 777 (urxvt extension command; only `notify` is a notification).
 ///
-/// Canonical form is `777;notify;TITLE;BODY`. The `notify;` prefix is
-/// consumed when present. The remainder is split on the first `;` into
-/// title and body:
+/// Canonical form is `777;notify;TITLE;BODY`. The remainder after `notify;`
+/// is split on the first `;` into title and body:
 ///
 /// - `notify;TITLE;BODY` → title = `TITLE`, body = `BODY`.
 /// - `notify;TITLE`      → title = `TITLE`, body = `""` (empty).
-/// - payload without the `notify;` prefix → the entire payload (after the
-///   leading `777;`) is the body, with no title.
+/// - a payload without the `notify;` prefix names some other rxvt-unicode
+///   extension, which freminal does not run: it is dropped, and only its
+///   length is logged.
 ///
-/// An entirely empty payload is silently consumed.
+/// An entirely empty notification is silently consumed.
 pub(super) fn handle_osc_notify_777(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
     // raw_params looks like: b"777;notify;Title;Body"
     let Some(first_semi) = raw_params.iter().position(|&b| b == b';') else {
@@ -260,10 +261,16 @@ pub(super) fn handle_osc_notify_777(raw_params: &[u8], output: &mut Vec<Terminal
         return;
     };
 
-    let (title, body) = parse_777_payload(&rest);
+    let Osc777Command::Notify { title, body } = parse_777_payload(&rest) else {
+        tracing::debug!(
+            "OSC 777: not a notify request, dropped; sequence length {} bytes",
+            raw_params.len()
+        );
+        return;
+    };
 
     // Nothing to show if both fields are empty.
-    if title.as_deref().is_none_or(str::is_empty) && body.is_empty() {
+    if title.is_empty() && body.is_empty() {
         tracing::debug!(
             "OSC 777: empty notification; sequence length {} bytes",
             raw_params.len()
@@ -273,7 +280,7 @@ pub(super) fn handle_osc_notify_777(raw_params: &[u8], output: &mut Vec<Terminal
 
     output.push(TerminalOutput::OscResponse(AnsiOscType::Notify {
         source: OscNotifySource::Osc777,
-        title,
+        title: Some(title),
         body,
     }));
 }
@@ -311,7 +318,13 @@ pub(super) fn handle_osc_notify_777(raw_params: &[u8], output: &mut Vec<Terminal
 /// application metadata, so the raw sequence must never be copied into logs
 /// (even at `debug`). Diagnostics below describe the failure without echoing
 /// the payload.
-pub(super) fn handle_osc_notify_99(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+///
+/// `terminator` is how the chunk ended; a `p=?` query's reply ends with it.
+pub(super) fn handle_osc_notify_99(
+    raw_params: &[u8],
+    terminator: OscTerminator,
+    output: &mut Vec<TerminalOutput>,
+) {
     // Step 1: find the first `;`, separating "99" from the rest.
     let Some(first_semi) = raw_params.iter().position(|&b| b == b';') else {
         tracing::debug!("OSC 99: missing first `;` (malformed sequence)");
@@ -333,7 +346,9 @@ pub(super) fn handle_osc_notify_99(raw_params: &[u8], output: &mut Vec<TerminalO
 
     match parse_osc_99(metadata, payload) {
         Ok(cmd) => {
-            output.push(TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd)));
+            output.push(TerminalOutput::OscResponse(AnsiOscType::Notify99(
+                cmd, terminator,
+            )));
         }
         Err(e) => {
             // `Osc99ParseError` is only ever a size-guard failure; its Display
@@ -346,24 +361,28 @@ pub(super) fn handle_osc_notify_99(raw_params: &[u8], output: &mut Vec<TerminalO
     }
 }
 
-/// Split an OSC 777 payload (already stripped of the leading `777;`) into an
-/// optional title and a body.
-fn parse_777_payload(payload: &str) -> (Option<String>, String) {
-    // Strip the urxvt `notify;` sub-command prefix when present.
-    payload.strip_prefix("notify;").map_or_else(
-        || {
-            // No `notify;` prefix: treat the whole payload as the body.
-            (None, payload.to_owned())
-        },
-        |after| {
-            // `after` is `TITLE` or `TITLE;BODY`.  Split on the first `;`
-            // only, so a body containing further semicolons is preserved.
-            after.split_once(';').map_or_else(
-                || (Some(after.to_owned()), String::new()),
-                |(title, body)| (Some(title.to_owned()), body.to_owned()),
-            )
-        },
-    )
+/// What an OSC 777 payload asks for.
+#[derive(Debug, Eq, PartialEq)]
+enum Osc777Command {
+    /// `notify;TITLE[;BODY]`, the one rxvt-unicode extension that is a
+    /// desktop notification.
+    Notify { title: String, body: String },
+    /// Any other extension name: not run by freminal.
+    OtherExtension,
+}
+
+/// Classify an OSC 777 payload (already stripped of the leading `777;`).
+fn parse_777_payload(payload: &str) -> Osc777Command {
+    let Some(after) = payload.strip_prefix("notify;") else {
+        return Osc777Command::OtherExtension;
+    };
+    // `after` is `TITLE` or `TITLE;BODY`.  Split on the first `;` only, so a
+    // body containing further semicolons is preserved.
+    let (title, body) = after.split_once(';').unwrap_or((after, ""));
+    Osc777Command::Notify {
+        title: title.to_owned(),
+        body: body.to_owned(),
+    }
 }
 
 /// Decode notification payload bytes as UTF-8, logging and bailing on
@@ -391,6 +410,7 @@ mod tests {
         MAX_OSC99_METADATA_ITEMS, MAX_OSC99_SEQUENCE_BYTES, Osc99ChunkState, Osc99Command,
         Osc99PayloadEncoding, Osc99PayloadType, Osc99RejectedChunk,
     };
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::progress::ProgressUpdate;
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -816,13 +836,28 @@ mod tests {
     }
 
     #[test]
-    fn osc777_without_notify_prefix_is_all_body() {
-        // No `notify;` prefix → entire payload is the body, no title.
-        let output = feed_osc(b"777;raw message\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc777);
-        assert_eq!(*title, None);
-        assert_eq!(body, "raw message");
+    fn osc777_without_notify_prefix_is_dropped_with_only_its_length_logged() {
+        // Another rxvt-unicode extension name: not a notification.
+        let events = crate::log_capture::capture(|| {
+            for payload in [
+                &b"777;raw message\x07"[..],
+                b"777;notify\x07",
+                b"777;osc-title;secret text\x07",
+            ] {
+                assert_eq!(feed_osc(payload), [], "{payload:?}");
+            }
+        });
+        let dropped = events
+            .iter()
+            .filter(|(_, m)| m.contains("not a notify request"))
+            .count();
+        assert_eq!(dropped, 3, "{events:?}");
+        for (_, text) in &events {
+            assert!(
+                !text.contains("secret") && !text.contains("raw message"),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -885,16 +920,25 @@ mod tests {
     fn parse_777_payload_variants() {
         assert_eq!(
             super::parse_777_payload("notify;T;B"),
-            (Some("T".to_owned()), "B".to_owned())
+            super::Osc777Command::Notify {
+                title: "T".to_owned(),
+                body: "B".to_owned()
+            }
         );
         assert_eq!(
             super::parse_777_payload("notify;T"),
-            (Some("T".to_owned()), String::new())
+            super::Osc777Command::Notify {
+                title: "T".to_owned(),
+                body: String::new()
+            }
         );
-        assert_eq!(
-            super::parse_777_payload("raw body"),
-            (None, "raw body".to_owned())
-        );
+        for other in ["raw body", "notify", "notifyT;B", ""] {
+            assert_eq!(
+                super::parse_777_payload(other),
+                super::Osc777Command::OtherExtension,
+                "{other:?}"
+            );
+        }
     }
 
     // ── OSC 99 ───────────────────────────────────────────────────────────
@@ -903,7 +947,7 @@ mod tests {
     fn expect_notify99(output: &[TerminalOutput]) -> &Osc99Command {
         assert_eq!(output.len(), 1, "expected one output, got: {output:?}");
         match &output[0] {
-            TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd)) => cmd,
+            TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd, _)) => cmd,
             other => panic!("expected Notify99, got: {other:?}"),
         }
     }
@@ -994,7 +1038,7 @@ mod tests {
     fn osc99_direct_call_multi_byte_key_is_ignored() {
         // Direct-call test: a multi-char key is skipped, the rest still applies.
         let mut output = Vec::new();
-        super::handle_osc_notify_99(b"99;foo=bar:i=x;body", &mut output);
+        super::handle_osc_notify_99(b"99;foo=bar:i=x;body", OscTerminator::St, &mut output);
         let cmd = expect_notify99(&output);
         assert_eq!(cmd.id, Some("x".to_owned()));
         assert_eq!(cmd.payload, b"body");
@@ -1045,7 +1089,7 @@ mod tests {
         let mut raw = b"99;i=1:d=0:p=title;".to_vec();
         raw.extend(std::iter::repeat_n(b'x', MAX_OSC99_SEQUENCE_BYTES));
         let mut output = Vec::new();
-        super::handle_osc_notify_99(&raw, &mut output);
+        super::handle_osc_notify_99(&raw, OscTerminator::St, &mut output);
         let rejected = expect_notify99_rejected(&output);
         assert_eq!(rejected.id, Some("1".to_owned()));
         assert_eq!(rejected.chunk_state, Osc99ChunkState::More);

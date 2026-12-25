@@ -6,6 +6,8 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::layout::{LayoutTabGroup, ResolvedTabGroup};
+use freminal_common::tab_group::GroupCollapse;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, error};
@@ -14,7 +16,7 @@ use super::effective_theme::EffectiveTheme;
 use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
-use super::{FreminalGui, panes, renderer, rendering, tabs};
+use super::{FreminalGui, panes, renderer, rendering, tab_groups, tabs};
 
 /// Pre-allocated `(repaint_handle, window_post)` pair passed to
 /// `build_window_from_pending_layout` for the first window.  The first
@@ -96,6 +98,84 @@ pub(super) fn extract_root_leaf(
         split @ ResolvedNode::Split { first, .. } => {
             let (leaf, _) = extract_root_leaf(first);
             (leaf, Some(split))
+        }
+    }
+}
+
+/// The tab groups of a window as a layout writes them, and the group each tab
+/// names, in tab order.
+///
+/// Groups get the ids `g1`, `g2`, ... in the order their first tab appears, so
+/// a window's saved ids do not depend on how many groups it once had. A window
+/// without groups gives no groups and no tab membership, which writes nothing.
+fn saved_tab_groups(manager: &tabs::TabManager) -> (Vec<LayoutTabGroup>, Vec<Option<String>>) {
+    let mut order: Vec<tab_groups::TabGroupId> = Vec::new();
+    let mut membership: Vec<Option<String>> = Vec::with_capacity(manager.tab_count());
+    for tab in manager {
+        membership.push(tab.group().map(|id| {
+            let position = order
+                .iter()
+                .position(|seen| *seen == id)
+                .unwrap_or_else(|| {
+                    order.push(id);
+                    order.len() - 1
+                });
+            format!("g{}", position + 1)
+        }));
+    }
+
+    let groups = order
+        .iter()
+        .enumerate()
+        .filter_map(|(position, id)| {
+            let group = manager.group(*id)?;
+            Some(LayoutTabGroup {
+                id: format!("g{}", position + 1),
+                name: group.name.clone(),
+                color: group.color,
+                collapsed: group.collapse == GroupCollapse::Collapsed,
+            })
+        })
+        .collect();
+    (groups, membership)
+}
+
+/// Rebuild a layout window's tab groups over the tabs that were built.
+///
+/// `membership` names the group of every tab in `manager`, in tab order. A
+/// group none of whose tabs were built is dropped, and a group whose built
+/// tabs are not one run is skipped, so the manager's groups stay contiguous
+/// whatever the layout held. A group saved collapsed stays expanded if it
+/// holds the active tab.
+fn restore_tab_groups(
+    manager: &mut tabs::TabManager,
+    groups: &[ResolvedTabGroup],
+    membership: &[Option<&str>],
+) {
+    for group in groups {
+        let indices: Vec<usize> = membership
+            .iter()
+            .enumerate()
+            .filter(|(_, member)| **member == Some(group.id.as_str()))
+            .map(|(index, _)| index)
+            .collect();
+        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
+            continue;
+        };
+        if last - first + 1 != indices.len() {
+            debug!(
+                "layout: tab group '{}' is not one run of tabs; skipped",
+                group.id
+            );
+            continue;
+        }
+        if let Err(e) = manager.restore_group(tab_groups::RestoredGroup {
+            tabs: first..last + 1,
+            name: group.name.clone(),
+            color: group.color,
+            collapse: group.collapse,
+        }) {
+            debug!("layout: could not restore tab group '{}': {e}", group.id);
         }
     }
 }
@@ -484,7 +564,8 @@ impl FreminalGui {
         let build_window = |win: &PerWindowState, win_extra: Option<&PerWindowState>| {
             let active_tab_idx = win.tabs.active_index();
             let mut tabs: Vec<LayoutTab> = Vec::new();
-            for (tab_idx, tab) in win.tabs.iter().enumerate() {
+            let (tab_groups, memberships) = saved_tab_groups(&win.tabs);
+            for ((tab_idx, tab), group) in win.tabs.iter().enumerate().zip(memberships) {
                 let active_pane_id = if tab_idx == active_tab_idx {
                     Some(tab.active_pane)
                 } else {
@@ -501,6 +582,7 @@ impl FreminalGui {
                     // save/load and session restore.
                     custom_name: tab.custom_name.clone(),
                     active: tab_idx == active_tab_idx,
+                    group,
                     panes,
                 });
             }
@@ -508,6 +590,7 @@ impl FreminalGui {
                 size: win.last_known_size,
                 position: win.last_known_position,
                 monitor: None,
+                tab_groups,
                 tabs,
             }
         };
@@ -535,6 +618,7 @@ impl FreminalGui {
                 variables: std::collections::BTreeMap::new(),
             },
             windows,
+            tab_groups: Vec::new(),
             tabs: Vec::new(),
         }
     }
@@ -721,6 +805,9 @@ impl FreminalGui {
         }
 
         let mut built_tabs: Vec<tabs::Tab> = Vec::new();
+        // The layout group of each built tab; a tab that failed to build has
+        // no entry, so the two lists stay in step.
+        let mut built_groups: Vec<Option<&str>> = Vec::new();
         let mut active_tab_idx: Option<usize> = None;
 
         for (i, resolved_tab) in resolved_window.tabs.iter().enumerate() {
@@ -751,6 +838,7 @@ impl FreminalGui {
                     tab.active_pane = id;
                 }
                 built_tabs.push(tab);
+                built_groups.push(resolved_tab.group.as_deref());
             }
         }
 
@@ -768,6 +856,9 @@ impl FreminalGui {
         {
             debug!("layout: could not switch to active tab {idx}: {e}");
         }
+        // Groups go on after the active tab is chosen, so a collapsed group
+        // that holds it stays expanded.
+        restore_tab_groups(&mut tab_mgr, &resolved_window.tab_groups, &built_groups);
 
         (Some(tab_mgr), commands)
     }
@@ -959,6 +1050,33 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(InputEvent::Key(b)) if b == b"ls\n"));
     }
 
+    /// Saved group ids are `g1`, `g2`, ... in tab order, whatever the
+    /// manager's own ids were, and a window without groups saves none.
+    #[test]
+    fn saved_groups_are_numbered_in_tab_order() {
+        use crate::gui::tab_groups::test_support::manager_with;
+
+        let manager = manager_with(&[Some(5), None, Some(2), Some(2)]);
+        let (groups, membership) = super::saved_tab_groups(&manager);
+        assert_eq!(
+            groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+            ["g1", "g2"]
+        );
+        assert_eq!(
+            membership,
+            [
+                Some("g1".to_owned()),
+                None,
+                Some("g2".to_owned()),
+                Some("g2".to_owned())
+            ]
+        );
+
+        let (groups, membership) = super::saved_tab_groups(&manager_with(&[None, None]));
+        assert!(groups.is_empty());
+        assert_eq!(membership, [None, None]);
+    }
+
     /// A library entry for the file at `path`, named `name`.
     fn summary(path: std::path::PathBuf, name: &str) -> freminal_common::layout::LayoutSummary {
         freminal_common::layout::LayoutSummary {
@@ -1133,6 +1251,7 @@ mod spawn_site_tests {
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
     use crate::gui::published_frame_state::PanePointerReportInputs;
     use crate::gui::renderer::WindowPostRenderer;
+    use crate::gui::tab_groups::test_support::{assert_invariants, dummy_tab, members};
     use crate::gui::tab_spawning::spawn_size_for_grid;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
@@ -1140,8 +1259,11 @@ mod spawn_site_tests {
     use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{Config, GutterPosition, ThemeConfig, ThemeMode};
     use freminal_common::layout::{
-        LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedWindow,
+        LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedTabGroup,
+        ResolvedWindow,
     };
+    use freminal_common::tab_group::GroupCollapse;
+    use freminal_common::tab_group::TabGroupColor;
     use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
     use freminal_common::themes::{CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA};
     use freminal_windowing::WindowId;
@@ -1179,6 +1301,7 @@ mod spawn_site_tests {
             title: None,
             custom_name: None,
             active: false,
+            group: None,
             root: Some(ResolvedNode::Split {
                 direction: LayoutSplitDirection::Vertical,
                 ratio: 0.5,
@@ -1208,6 +1331,7 @@ mod spawn_site_tests {
             title: None,
             custom_name: None,
             active: false,
+            group: None,
             root: Some(ResolvedNode::Leaf(leaf(id))),
         }
     }
@@ -1217,8 +1341,240 @@ mod spawn_site_tests {
             size: None,
             position: None,
             monitor: None,
+            tab_groups: Vec::new(),
             tabs,
         }
+    }
+
+    /// A tab of one leaf, in the layout group `group` if given.
+    fn tab_in(group: Option<&str>) -> ResolvedTab {
+        ResolvedTab {
+            group: group.map(str::to_owned),
+            ..single_tab("t")
+        }
+    }
+
+    /// [`tab_in`], and the active tab of its window.
+    fn active_tab_in(group: Option<&str>) -> ResolvedTab {
+        ResolvedTab {
+            active: true,
+            ..tab_in(group)
+        }
+    }
+
+    /// A layout group with the given id, name, colour and collapse state.
+    fn group_named(
+        id: &str,
+        name: Option<&str>,
+        color: TabGroupColor,
+        collapse: GroupCollapse,
+    ) -> ResolvedTabGroup {
+        ResolvedTabGroup {
+            id: id.to_owned(),
+            name: name.map(str::to_owned),
+            color,
+            collapse,
+        }
+    }
+
+    /// Build `window`'s tabs the way a layout load does.
+    fn build_tabs(gui: &FreminalGui, window: &ResolvedWindow) -> crate::gui::tabs::TabManager {
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let (tabs, _commands) = gui.build_tabs_for_window(
+            window,
+            test_spawn(
+                &repaint_handle,
+                &window_post,
+                &spawn_size_for_grid(80, 24, 8, 16),
+            ),
+            PaneSpawnSite::LayoutPane,
+        );
+        tabs.expect("the tabs were built")
+    }
+
+    /// A layout window of four tabs: one ungrouped, two in a collapsed group
+    /// `a`, and one in an expanded group `b`.
+    fn grouped_window(active: usize) -> ResolvedWindow {
+        let tabs: Vec<ResolvedTab> = [None, Some("a"), Some("a"), Some("b")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, group)| {
+                if i == active {
+                    active_tab_in(group)
+                } else {
+                    tab_in(group)
+                }
+            })
+            .collect();
+        ResolvedWindow {
+            tab_groups: vec![
+                group_named(
+                    "a",
+                    Some("Work"),
+                    TabGroupColor::Blue,
+                    GroupCollapse::Collapsed,
+                ),
+                group_named("b", None, TabGroupColor::Orange, GroupCollapse::Expanded),
+            ],
+            ..window_of(tabs)
+        }
+    }
+
+    /// Groups of a layout window come back as groups of the built tabs, with
+    /// their name, colour, collapse state and membership.
+    #[test]
+    fn a_layout_window_builds_its_tab_groups() {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let tabs = build_tabs(&gui, &grouped_window(0));
+
+        assert_eq!(tabs.tab_count(), 4);
+        assert_eq!(tabs.groups().len(), 2);
+        let (a, b) = (&tabs.groups()[0], &tabs.groups()[1]);
+        assert_eq!(
+            members(&tabs),
+            [None, Some(a.id.raw()), Some(a.id.raw()), Some(b.id.raw())]
+        );
+        assert_eq!(a.name.as_deref(), Some("Work"));
+        assert_eq!(a.color, TabGroupColor::Blue);
+        assert_eq!(a.collapse, GroupCollapse::Collapsed);
+        assert_eq!(b.name, None);
+        assert_eq!(b.color, TabGroupColor::Orange);
+        assert_eq!(b.collapse, GroupCollapse::Expanded);
+        assert_invariants(&tabs);
+    }
+
+    /// A group saved collapsed that holds the layout's active tab is expanded:
+    /// the active tab is never hidden.
+    #[test]
+    fn a_collapsed_group_holding_the_active_tab_loads_expanded() {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let tabs = build_tabs(&gui, &grouped_window(2));
+
+        assert_eq!(tabs.active_index(), 2);
+        assert_eq!(tabs.groups()[0].collapse, GroupCollapse::Expanded);
+        assert_invariants(&tabs);
+    }
+
+    /// A tab with no panes is not built, and its group keeps the tabs that
+    /// were; a group left with no built tab is dropped.
+    #[test]
+    fn groups_follow_the_tabs_that_were_built() {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let rootless = |group: &str| ResolvedTab {
+            root: None,
+            ..tab_in(Some(group))
+        };
+        let window = ResolvedWindow {
+            tab_groups: vec![
+                group_named("a", None, TabGroupColor::Red, GroupCollapse::Expanded),
+                group_named("gone", None, TabGroupColor::Green, GroupCollapse::Expanded),
+            ],
+            ..window_of(vec![
+                tab_in(Some("a")),
+                rootless("a"),
+                tab_in(Some("a")),
+                rootless("gone"),
+                tab_in(None),
+            ])
+        };
+        let tabs = build_tabs(&gui, &window);
+
+        assert_eq!(tabs.tab_count(), 3);
+        assert_eq!(tabs.groups().len(), 1);
+        let a = tabs.groups()[0].id.raw();
+        assert_eq!(members(&tabs), [Some(a), Some(a), None]);
+        assert_invariants(&tabs);
+    }
+
+    /// A window with no groups builds no groups.
+    #[test]
+    fn a_layout_window_without_groups_builds_none() {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let tabs = build_tabs(&gui, &window_of(vec![single_tab("x"), single_tab("y")]));
+
+        assert_eq!(tabs.groups(), []);
+        assert_eq!(members(&tabs), [None, None]);
+    }
+
+    /// Saving a session with groups and loading the file back gives the same
+    /// groups: names, colours, collapse state and membership (ids are
+    /// renamed). A session without groups saves no group keys.
+    #[test]
+    fn saved_groups_load_back_as_the_same_groups() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let plain = gui
+            .build_layout("plain", None)
+            .to_toml_string()
+            .expect("the layout serializes");
+        assert!(!plain.contains("group"), "{plain}");
+        assert!(!plain.contains("collapsed"), "{plain}");
+
+        let win = gui
+            .windows
+            .get_mut(&WindowId::for_test(1))
+            .expect("the window exists");
+        for i in 1..4 {
+            win.tabs.add_tab(dummy_tab(i));
+        }
+        let a = win.tabs.create_group_from_tab(1).expect("group a");
+        win.tabs.add_tab_to_group(2, a).expect("tab 2 joins a");
+        win.tabs
+            .set_group_name(a, Some("Work".to_owned()))
+            .expect("named");
+        win.tabs
+            .set_group_color(a, TabGroupColor::Magenta)
+            .expect("coloured");
+        let b = win.tabs.create_group_from_tab(3).expect("group b");
+        win.tabs.switch_to(0).expect("tab 0 is active");
+        win.tabs
+            .set_group_collapse(a, GroupCollapse::Collapsed)
+            .expect("a collapses");
+        assert_invariants(&win.tabs);
+
+        let saved = gui.build_layout("saved", None);
+        let text = saved.to_toml_string().expect("the layout serializes");
+        assert!(text.contains("id = \"g1\""), "{text}");
+        assert!(text.contains("id = \"g2\""), "{text}");
+        assert_eq!(text.matches("collapsed = true").count(), 1, "{text}");
+
+        let loaded = freminal_common::layout::Layout::from_str_content(
+            std::path::Path::new("saved.toml"),
+            &text,
+        )
+        .expect("the layout parses")
+        .resolve()
+        .expect("the layout resolves");
+        let window = loaded.windows.first().expect("one window");
+        let tabs = build_tabs(&gui, window);
+
+        assert_eq!(tabs.tab_count(), 4);
+        let [first, second] = tabs.groups() else {
+            panic!("expected two groups, got {:?}", tabs.groups());
+        };
+        assert_eq!(
+            members(&tabs),
+            [
+                None,
+                Some(first.id.raw()),
+                Some(first.id.raw()),
+                Some(second.id.raw())
+            ]
+        );
+        assert_eq!(first.name.as_deref(), Some("Work"));
+        assert_eq!(first.color, TabGroupColor::Magenta);
+        assert_eq!(first.collapse, GroupCollapse::Collapsed);
+        assert_eq!(second.name, None);
+        assert_eq!(
+            second.color,
+            gui.windows[&WindowId::for_test(1)]
+                .tabs
+                .group(b)
+                .expect("group b")
+                .color
+        );
+        assert_eq!(second.collapse, GroupCollapse::Expanded);
+        assert_invariants(&tabs);
     }
 
     /// The spawn of a shell pane that is held when its child exits.

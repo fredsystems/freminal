@@ -1,4 +1,4 @@
-# freminal-shell-integration v8
+# freminal-shell-integration v9
 # shellcheck shell=bash
 #
 # Freminal bash integration — loaded automatically when Freminal spawns bash.

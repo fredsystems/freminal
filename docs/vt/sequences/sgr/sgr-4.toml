@@ -16,7 +16,7 @@ SGR.md note: "`4:N` selects a style as in kitty: 0 none, 1 single, 2
 double, 3 curly, 4 dotted, 5 dashed; N above 5 is dashed; an empty `4:`
 is a single underline. Plain `4` is single. Extensions exist for Kitty,
 VTE, mintty, iTerm2 and Konsole." `freminal-common/src/buffer_states/fonts.rs`
-defines `UnderlineStyle`; `freminal-common/src/sgr.rs:83` parses plain
+defines `UnderlineStyle`; `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` parses plain
 `4` to `Self::Underline`, with the colon-subparam path producing
 `UnderlineWithStyle`; the `Underline` and `UnderlineWithStyle` arm of `apply_sgr` (`terminal_handler/sgr.rs`) applies both.
 '''

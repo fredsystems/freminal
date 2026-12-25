@@ -6,7 +6,7 @@ summary = "Renders following text in bold or increased intensity."
 codes = "1"
 internal_notes = '''
 SGR.md note: "As with faint, the color change is a PC (SCO / CGA)
-invention." `freminal-common/src/sgr.rs:80` (`1 => Self::Bold`);
+invention." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`1 => Self::Bold`);
 the `Bold` arm of `apply_sgr` (`terminal_handler/sgr.rs`) sets the bold font decoration.
 '''
 

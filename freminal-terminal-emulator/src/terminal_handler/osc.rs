@@ -21,6 +21,7 @@ use freminal_common::buffer_states::{
     },
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
+    osc_terminator::OscTerminator,
     url::Url,
     window_manipulation::{NotificationKind, Osc52Selection, WindowManipulation},
 };
@@ -206,9 +207,9 @@ impl TerminalHandler {
 
             // Colour control: OSC 4 / 104 (palette) and OSC 10-19 / 110-119
             // (dynamic colours) set, query and reset.
-            AnsiOscType::PaletteColors(_)
+            AnsiOscType::PaletteColors(..)
             | AnsiOscType::ResetPaletteColors(_)
-            | AnsiOscType::DynamicColors(_)
+            | AnsiOscType::DynamicColors(..)
             | AnsiOscType::ResetDynamicColor(_) => {
                 self.handle_osc_colors(osc);
             }
@@ -255,10 +256,14 @@ impl TerminalHandler {
                 self.window_commands
                     .push(WindowManipulation::SetClipboard(*sel, content.clone()));
             }
-            AnsiOscType::QueryClipboard(sel) => self.handle_osc_clipboard_query(*sel),
+            AnsiOscType::QueryClipboard(sel, terminator) => {
+                self.handle_osc_clipboard_query(*sel, *terminator);
+            }
 
             // OSC 22 — kitty pointer shapes: set, push, pop and query.
-            AnsiOscType::PointerShape(op) => self.handle_osc_pointer_shape(op),
+            AnsiOscType::PointerShape(op, terminator) => {
+                self.handle_osc_pointer_shape(op, *terminator);
+            }
 
             // OSC 9;4 — ConEmu-style progress-state update.
             //
@@ -291,14 +296,16 @@ impl TerminalHandler {
             // unsupported every chunk is dropped before anything else; while
             // supported, control payloads (`p=?`, `p=close`, `p=alive`) act at
             // once and content payloads are reassembled.
-            AnsiOscType::Notify99(cmd) => self.handle_osc99(cmd),
+            AnsiOscType::Notify99(cmd, terminator) => self.handle_osc99(cmd, *terminator),
             // A chunk the parser refused: abandons the transfer it names,
             // behind the same support gate as every other OSC 99 chunk.
             AnsiOscType::Notify99Rejected(rejected) => self.handle_osc99_rejected(rejected),
 
             // OSC 7501 — Program Status: apply a validated report, or answer
             // the query with the bare `?`.
-            AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
+            AnsiOscType::ProgramStatus(command, terminator) => {
+                self.handle_program_status(command, *terminator);
+            }
             // OSC 5113 — a kitty file-transfer command: see `file_transfer`.
             AnsiOscType::KittyFileTransfer(command) => self.handle_file_transfer(command),
             // A command the parser refused. Which file it was for is unknown
@@ -345,7 +352,9 @@ impl TerminalHandler {
             AnsiOscType::TextSizing(sizing, text) => self.handle_text_sizing(*sizing, text),
 
             // OSC 21 — kitty colour control.
-            AnsiOscType::ColorControl(items) => self.handle_osc_color_control(items),
+            AnsiOscType::ColorControl(items, terminator) => {
+                self.handle_osc_color_control(items, *terminator);
+            }
 
             // OSC 30001 / OSC 30101 — kitty's push and pop of the colour stack,
             // the same stack `CSI # P` and `CSI # Q` use.
@@ -369,11 +378,14 @@ impl TerminalHandler {
     /// same function as a GUI-originated clipboard reply, so the framing
     /// (S8C1T) cannot differ between them. The GUI is still told, only so it
     /// can show the "read blocked" toast.
-    fn handle_osc_clipboard_query(&mut self, selection: Osc52Selection) {
+    ///
+    /// Every reply ends with the terminator the query ended with, whether it
+    /// is written here or by the GUI.
+    fn handle_osc_clipboard_query(&mut self, selection: Osc52Selection, terminator: OscTerminator) {
         match self.host_capabilities.clipboard_read {
             ClipboardRead::Allowed => {
                 self.window_commands
-                    .push(WindowManipulation::QueryClipboard(selection));
+                    .push(WindowManipulation::QueryClipboard(selection, terminator));
             }
             ClipboardRead::Denied => {
                 tracing::debug!(
@@ -382,8 +394,9 @@ impl TerminalHandler {
                 );
                 for location in selection.locations() {
                     self.write_gui_reply(&GuiReply::Clipboard {
-                        selection: location.reply_selection().to_owned(),
+                        selection: location.reply_selection().into(),
                         base64_payload: String::new(),
+                        terminator,
                     });
                 }
                 self.window_commands
@@ -409,8 +422,13 @@ impl TerminalHandler {
 
     /// Handle an OSC 133 (FTCS) shell integration marker.
     ///
-    /// Every parsed marker reaches this function, whoever emitted it.  `P`,
-    /// `L` and `k` are informational and never act.
+    /// Every parsed marker reaches this function, whoever emitted it.  `P`
+    /// and `k` are informational and never act.  `L` is the semantic-prompts
+    /// proposal's fresh-line request: it acts from any emitter, on either
+    /// screen, and moves the cursor to the start of the next line unless the
+    /// cursor is already at the start of one (see
+    /// [`Self::handle_fresh_line`]).  `A`, `N` and the other markers move no
+    /// cursor.
     ///
     /// Markers from any emitter drive command blocks until freminal's own
     /// shell integration emits one in this pane
@@ -439,6 +457,12 @@ impl TerminalHandler {
         // The marker's identifier is program-supplied text, so only the
         // marker letter is logged.
         tracing::debug!("OSC 133 FTCS marker: {}", ftcs_marker_letter(marker));
+        if matches!(marker, FtcsMarker::FreshLine) {
+            // `L` carries no identifier, so the shell-integration latch does
+            // not apply: it acts whichever emitter sent it.
+            self.handle_fresh_line();
+            return;
+        }
         let Some(key) = marker_key(marker) else {
             return;
         };
@@ -529,7 +553,8 @@ impl TerminalHandler {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;
                 self.finish_prompt_block(key, *status);
             }
-            // Never reached: these carry no key, so `marker_key` is `None`.
+            // Never reached: these carry no key, so `marker_key` is `None`
+            // (and `L` returned above).
             FtcsMarker::PromptProperty(_) | FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark => {
             }
         }
@@ -643,6 +668,7 @@ mod tests {
         Osc99Action, Osc99ActionEdit, Osc99ChunkState, Osc99Command, Osc99PayloadEncoding,
         Osc99PayloadType,
     };
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99ControlKind, Osc99Expiry,
@@ -1099,7 +1125,10 @@ mod tests {
             payload: b"Hello".to_vec(),
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
 
         assert_eq!(handler.window_commands.len(), 1);
         match &handler.window_commands[0] {
@@ -1124,8 +1153,8 @@ mod tests {
         let first = parse_osc_99(b"i=s:d=0:e=1", b"SGV").unwrap();
         let second = parse_osc_99(b"i=s:e=1", b"sbG8=").unwrap();
         handler.process_outputs(&[
-            TerminalOutput::OscResponse(AnsiOscType::Notify99(first)),
-            TerminalOutput::OscResponse(AnsiOscType::Notify99(second)),
+            TerminalOutput::OscResponse(AnsiOscType::Notify99(first, OscTerminator::St)),
+            TerminalOutput::OscResponse(AnsiOscType::Notify99(second, OscTerminator::St)),
         ]);
 
         assert_eq!(handler.window_commands.len(), 1);
@@ -1144,12 +1173,18 @@ mod tests {
 
         let mut handler = osc99_supported_handler();
         let cmd = parse_osc_99(b"e=1", b"@@@@").unwrap();
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
         assert_eq!(handler.window_commands, []);
 
         // Control: a valid base64 title through the same handler DOES push.
         let ok = parse_osc_99(b"e=1", b"SGVsbG8=").unwrap();
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(ok))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            ok,
+            OscTerminator::St,
+        ))]);
         assert_eq!(handler.window_commands.len(), 1);
     }
 
@@ -1173,7 +1208,10 @@ mod tests {
             payload_type: Osc99PayloadType::Body,
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
 
         assert_eq!(handler.window_commands.len(), 1);
         match &handler.window_commands[0] {
@@ -1208,7 +1246,10 @@ mod tests {
             payload: b"partial".to_vec(),
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
 
         assert!(
             handler.window_commands.is_empty(),
@@ -1223,7 +1264,10 @@ mod tests {
             payload: b"-rest".to_vec(),
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(last))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            last,
+            OscTerminator::St,
+        ))]);
         assert_eq!(handler.window_commands.len(), 1);
         match &handler.window_commands[0] {
             WindowManipulation::Notification99(data) => {
@@ -1247,7 +1291,10 @@ mod tests {
             payload_type: Osc99PayloadType::Close,
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
 
         assert_eq!(handler.window_commands.len(), 1);
         match &handler.window_commands[0] {
@@ -1269,7 +1316,10 @@ mod tests {
             payload_type: Osc99PayloadType::Alive,
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
 
         assert_eq!(handler.window_commands.len(), 1);
         match &handler.window_commands[0] {
@@ -1308,7 +1358,10 @@ mod tests {
             payload_type: Osc99PayloadType::Query,
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
 
         assert_eq!(handler.window_commands.len(), 0);
         let PtyWrite::Write(bytes) = rx.try_recv().unwrap() else {
@@ -1328,7 +1381,10 @@ mod tests {
             payload: b"Hello".to_vec(),
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            cmd,
+            OscTerminator::St,
+        ))]);
 
         assert_eq!(handler.window_commands.len(), 1);
         match &handler.window_commands[0] {
@@ -1817,7 +1873,10 @@ mod tests {
             payload: b"head ".to_vec(),
             ..default_osc99()
         };
-        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(first))]);
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Notify99(
+            first,
+            OscTerminator::St,
+        ))]);
         // What `handle_osc_notify_99` forwards for a sequence over 1 MiB.
         let oversized = freminal_common::buffer_states::osc_notify_99::parse_osc_99(
             b"i=big:d=0",
@@ -1901,6 +1960,133 @@ mod tests {
             notes[0].icon_data, None,
             "the GUI resolves it from its cache"
         );
+    }
+
+    // ── Fresh-line (OSC 133 ; L) ─────────────────────────────────────────────
+
+    /// Feed `bytes` through the whole parser + handler pipeline and return the
+    /// cursor as `(column, row)` along with the state.
+    fn feed_cursor(state: &mut TerminalState, bytes: &[u8]) -> (usize, usize) {
+        state.handle_incoming_data(bytes);
+        let pos = state.handler.cursor_pos();
+        (pos.x, pos.y)
+    }
+
+    /// The text of screen row `screen_row`, without trailing blanks.
+    fn row_text(state: &TerminalState, screen_row: usize) -> String {
+        let buffer = state.handler.buffer();
+        let Some(index) = buffer.screen_row_index(screen_row) else {
+            return String::new();
+        };
+        let text: String = buffer.rows()[index]
+            .cells()
+            .iter()
+            .filter(|cell| !cell.is_continuation())
+            .map(|cell| cell.into_utf8(buffer.clusters()))
+            .collect();
+        text.trim_end().to_string()
+    }
+
+    #[test]
+    fn fresh_line_after_text_moves_to_column_zero_of_the_next_row() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+        let mut st = TerminalState::default();
+        assert_eq!(feed_cursor(&mut st, b"foo\x1b]133;L\x1b\\"), (0, 1));
+        assert_eq!(row_text(&st, 0), "foo");
+    }
+
+    #[test]
+    fn fresh_line_at_column_zero_moves_nothing() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\r\x1b]133;L\x07"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"\n\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_from_a_pending_wrap_goes_to_the_next_row_without_skipping_one() {
+        let mut state = TerminalState::default();
+        let (width, _) = state.handler.win_size();
+        let mut bytes = vec![b'x'; width];
+        bytes.extend_from_slice(b"\x1b]133;L\x07");
+        assert_eq!(feed_cursor(&mut state, &bytes), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_on_the_bottom_row_scrolls_like_cr_lf() {
+        let mut state = TerminalState::default();
+        let (_, height) = state.handler.win_size();
+        let mut bytes = b"\x1b[999;1H".to_vec();
+        bytes.extend_from_slice(b"foo\x1b]133;L\x07");
+        assert_eq!(feed_cursor(&mut state, &bytes), (0, height - 1));
+        assert_eq!(
+            row_text(&state, height - 2),
+            "foo",
+            "the row with the text scrolled up by one"
+        );
+    }
+
+    #[test]
+    fn fresh_line_under_origin_mode_and_margins_targets_the_left_margin() {
+        // DECLRMM on, margins at columns 5..=20, origin mode on.
+        let mut state = TerminalState::default();
+        let setup = b"\x1b[?69h\x1b[5;20s\x1b[?6h";
+        assert_eq!(feed_cursor(&mut state, setup), (4, 0));
+        // At the left margin: nothing moves.
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (4, 0));
+        // Right of it: CR LF to the left margin of the next row.
+        assert_eq!(feed_cursor(&mut state, b"ab\x1b]133;L\x07"), (4, 1));
+    }
+
+    #[test]
+    fn fresh_line_works_on_the_alternate_screen() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b[?1049h"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_with_autowrap_off_at_the_last_column_moves_to_the_next_row() {
+        let mut state = TerminalState::default();
+        let (width, _) = state.handler.win_size();
+        // With autowrap off the cursor stays on the last column, so the line
+        // feed is the only thing that can move it down.
+        let mut bytes = b"\x1b[?7l".to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', width + 3));
+        assert_eq!(feed_cursor(&mut state, &bytes), (width - 1, 0));
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_with_linefeed_newline_mode_moves_one_row_not_two() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b[20h"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+    }
+
+    #[test]
+    fn fresh_line_acts_from_a_foreign_emitter_after_freminal_latched() {
+        let mut state = TerminalState::default();
+        state.handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
+            key: MarkerKey::freminal("freminal-1"),
+            kind: PromptKind::Initial,
+            click: None,
+        }));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn prompt_start_and_new_command_after_text_move_no_cursor() {
+        for marker in [&b"\x1b]133;A\x07"[..], b"\x1b]133;N\x07"] {
+            let mut state = TerminalState::default();
+            assert_eq!(feed_cursor(&mut state, b"foo"), (3, 0));
+            assert_eq!(feed_cursor(&mut state, marker), (3, 0), "{marker:?}");
+        }
     }
 
     // ── Payload-free warn logging ────────────────────────────────────────────

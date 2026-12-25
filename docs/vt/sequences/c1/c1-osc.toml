@@ -7,8 +7,8 @@ summary = "Introduces an operating-system command string."
 description = """Delegated to the OSC parser. The 8-bit form (`0x9D`) acts
 only when S8C1T is active, in ANSI mode, and at a UTF-8 character
 boundary."""
-internal_notes = """7-bit dispatch `ansi.rs:630-632`, 8-bit dispatch
-`ansi.rs:582-585`. Per-command behaviour is in the `osc` family entries."""
+internal_notes = """7-bit dispatch `ansi.rs` (`ansiparser_inner_escape`), 8-bit dispatch
+`ansi.rs` (`ansi_parser_inner_empty`). Per-command behaviour is in the `osc` family entries."""
 
 [[reference]]
 source = "ecma-48"

@@ -1530,6 +1530,18 @@ pub struct ViewState {
     /// render-cache state and must not gain out-of-frame readers.
     pub immediate_mouse_report: ImmediateMouseReportState,
 
+    /// The latest drag motion the out-of-frame hook dropped only because the
+    /// frame had not yet recorded whether this pane reported the held press.
+    ///
+    /// The frame that reports the press delivers it once the press is
+    /// `Reported` (`terminal::pty_mouse_report::replay_pending_drag_motion`),
+    /// so a pointer that stops right after the first motion still has that
+    /// drag position reported. Dropped, undelivered, when the press turns out
+    /// unreported, the gesture ends, or the pane's press records are cleared.
+    /// Not in [`ImmediateMouseReportState`]: that type is `Eq` and an event
+    /// carries `f32` coordinates.
+    pub pending_drag_motion: Option<freminal_windowing::PointerMotionEvent>,
+
     /// The presses the Shift override took while mouse reporting was on, until
     /// their buttons are released.
     ///
@@ -1537,6 +1549,15 @@ pub struct ViewState {
     /// terminal's own and nothing is reported to the application, including the
     /// out-of-frame motion reports. See `terminal::shift_override`.
     pub override_presses: crate::gui::terminal::shift_override::OverridePresses,
+
+    /// The button presses this pane reported to its child and has not yet seen
+    /// released. A release is reported only for a press recorded here.
+    ///
+    /// Per pane because each pane's child has its own report stream: a press
+    /// reported to one pane's child says nothing about another's, and a release
+    /// that lands in a different pane than its press must not reach it. See
+    /// `terminal::reported_presses`.
+    pub(in crate::gui) reported_presses: crate::gui::terminal::reported_presses::ReportedPresses,
 
     /// Current text selection state (anchor, end, `is_selecting`).
     ///
@@ -1831,7 +1852,9 @@ impl Default for ViewState {
             previous_scroll_amount: 0.0,
             zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
+            pending_drag_motion: None,
             override_presses: crate::gui::terminal::shift_override::OverridePresses::default(),
+            reported_presses: crate::gui::terminal::reported_presses::ReportedPresses::default(),
             selection: SelectionState::default(),
             pending_pastes: PendingPastes::default(),
             folded_blocks: HashSet::new(),
@@ -1913,6 +1936,23 @@ impl ViewState {
     pub const fn forget_sent_size(&mut self) {
         self.last_sent_size = (0, 0);
         self.last_sent_cell_px = (0, 0);
+    }
+
+    /// Forget every press this pane reported, and the drag motion held for
+    /// the press the frame had not yet recorded: for a gesture whose release
+    /// can no longer be paired (a suppressed frame, focus loss, a pane that is
+    /// not shown). A held motion belongs to a press that is no longer
+    /// recorded, so it goes with the records.
+    ///
+    /// Returns the releases the program is still owed for those presses; the
+    /// caller sends them (`pty_mouse_report::release_forgotten_presses`),
+    /// since the real releases will no longer be paired.
+    #[must_use]
+    pub(in crate::gui) const fn forget_reported_presses(
+        &mut self,
+    ) -> crate::gui::terminal::reported_presses::OwedReleases {
+        self.pending_drag_motion = None;
+        self.reported_presses.take_owed()
     }
 
     // ── Command-block folding (OSC 133) ───────────────────────────────

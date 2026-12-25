@@ -81,7 +81,7 @@ use super::{
         main_cursor_color,
     },
     input::{
-        InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
+        InputCarryState, PaneFocus, ResetRefusal, WriteInputParams, scroll_overlay_passthrough,
         write_input_to_terminal,
     },
     key_identity::KeyIdentityTable,
@@ -3487,6 +3487,32 @@ fn terminal_rect_origin(
     freminal_common::geometry::point(pane_rect.min.x + gutter_inset, pane_rect.min.y)
 }
 
+/// What one pane's [`FreminalTerminalWidget::show`] hands back to the window's
+/// pane loop.
+#[derive(Debug)]
+pub struct PaneShowOutcome {
+    /// A primary press landed inside this pane's terminal rect, so an inactive
+    /// pane is focused by it.
+    ///
+    /// The same signal as `WriteInputResult::left_mouse_button_pressed`, kept
+    /// a named `bool` for the reason given there: it is an independent
+    /// simultaneous signal, not a state of a larger concept.
+    pub left_clicked: bool,
+    /// Whether a middle press the terminal kept asks for the PRIMARY selection
+    /// to be pasted into this pane.
+    pub middle_click_paste: MiddleClickPasteRequest,
+    /// Whether a link was copied to the system clipboard from the context menu
+    /// this frame. Selection copies are completed by the window's per-frame
+    /// poll, not here.
+    pub copy_notice: CopyNotice,
+    /// Actions the frame's input queued for the window to apply once the pane
+    /// loop is done.
+    pub deferred_actions: Vec<freminal_common::keybindings::KeyAction>,
+    /// Whether a Reset Terminal key was pressed after the pane's program had
+    /// exited, so nothing was sent.
+    pub reset_refused: ResetRefusal,
+}
+
 impl FreminalTerminalWidget {
     /// Create a new `FreminalTerminalWidget`, loading fonts and initialising
     /// shared rendering resources from the provided config.
@@ -3704,8 +3730,9 @@ impl FreminalTerminalWidget {
     ///   text, dropped files) goes through its `gate_input`, so a held pane
     ///   (child ended) is marked to close instead of being sent anything.
     ///
-    /// Returns `(left_mouse_button_pressed, middle_click_paste, copy_notice,
-    /// deferred_actions)`. `middle_click_paste` is
+    /// Returns a `PaneShowOutcome`. Its `reset_refused` is
+    /// `ResetRefusal::PaneHeld` iff a Reset Terminal key was pressed in this
+    /// pane after its program had exited (nothing was sent). `middle_click_paste` is
     /// `MiddleClickPasteRequest::Requested` iff a middle press inside this
     /// pane's terminal rect asked for the PRIMARY selection to be pasted (the
     /// caller focuses the pane if needed and starts the read). `copy_notice`
@@ -3751,12 +3778,7 @@ impl FreminalTerminalWidget {
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
         pane_life: &mut crate::gui::panes::PaneLife,
-    ) -> (
-        bool,
-        MiddleClickPasteRequest,
-        CopyNotice,
-        Vec<freminal_common::keybindings::KeyAction>,
-    ) {
+    ) -> PaneShowOutcome {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
         // up-to-date.  We just read `ppp` for logical-pixel conversions.
@@ -4022,6 +4044,8 @@ impl FreminalTerminalWidget {
         // A middle press the terminal kept this frame (it asks the caller to
         // paste PRIMARY into this pane).
         let mut middle_click_paste = MiddleClickPasteRequest::NotRequested;
+        // A Reset Terminal key this pane refused because its program exited.
+        let mut reset_refused = ResetRefusal::NotRefused;
         // Set to `true` iff a link is copied to the system clipboard from the
         // context menu this frame (selection copies complete elsewhere).
         let mut copied_to_clipboard = false;
@@ -4100,6 +4124,12 @@ impl FreminalTerminalWidget {
             // will not reach this path either, and a record that outlived its
             // gesture would swallow the next click of that button.
             view_state.override_presses.clear();
+            // And a release the pane reported a press for will not arrive, so
+            // the child is sent that release now rather than being left with
+            // a button held down.
+            super::pty_mouse_report::release_forgotten_presses(
+                view_state, snap, input_tx, *pane_life,
+            );
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
                 // pane's `terminal_rect`; the same press+drag would
@@ -4168,6 +4198,7 @@ impl FreminalTerminalWidget {
             cache.previous_scroll_amount = result.carry.scroll_amount;
             self.bound_keys = result.carry.bound_keys;
             deferred_actions = result.deferred_actions;
+            reset_refused = result.reset_refused;
         }
 
         // Blink state must be computed here — cannot call `ui.input` inside
@@ -6412,12 +6443,13 @@ impl FreminalTerminalWidget {
             CopyNotice::None
         };
 
-        (
-            left_mouse_button_pressed,
+        PaneShowOutcome {
+            left_clicked: left_mouse_button_pressed,
             middle_click_paste,
             copy_notice,
             deferred_actions,
-        )
+            reset_refused,
+        }
     }
 
     /// Apply config changes that can be hot-reloaded at runtime.
@@ -12682,6 +12714,68 @@ mod show_frame_tests {
         harness.cache.previous_live_suppression = InputSuppression::Suppressed;
         harness.show_frame(&snap, Vec::new());
         assert!(!harness.view_state.override_presses.is_active());
+    }
+
+    /// The pointer reports the pane has sent to the PTY since the last call.
+    fn pointer_reports_sent(harness: &ShowHarness) -> Vec<Vec<u8>> {
+        harness
+            .input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::PointerInput(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A press the pane reported has no release that can reach a suppressed
+    /// pane either, so the frame that suppresses it sends the program the
+    /// release now, at the last position it was told, and stops owing it.
+    #[test]
+    fn a_suppressed_frame_releases_the_presses_the_pane_reported() {
+        use crate::gui::mouse::FreminalMousePosition;
+        use crate::gui::terminal::reported_presses::{PressReport, ReportedPresses};
+
+        let mut harness = ShowHarness::new();
+        let mut bytes = b"\x1b[?1002h\x1b[?1006h".to_vec();
+        bytes.extend(thirty_lines());
+        let snap = harness.feed(&bytes);
+        harness.show_frame(&snap, Vec::new());
+        harness
+            .view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::Reported);
+        harness
+            .view_state
+            .immediate_mouse_report
+            .note_sent(FreminalMousePosition::new(2, 4));
+        // The pointer left the pane while the press was held: presence loss
+        // clears the hover baseline but not where the program last saw it.
+        harness.view_state.immediate_mouse_report.reset();
+        let _ = pointer_reports_sent(&harness);
+
+        // An unsuppressed frame leaves it alone.
+        harness.show_frame(&snap, Vec::new());
+        assert_ne!(
+            harness.view_state.reported_presses,
+            ReportedPresses::default()
+        );
+        assert_eq!(pointer_reports_sent(&harness), Vec::<Vec<u8>>::new());
+
+        harness.cache.previous_live_suppression = InputSuppression::Suppressed;
+        harness.show_frame(&snap, Vec::new());
+        assert_eq!(
+            harness.view_state.reported_presses,
+            ReportedPresses::default()
+        );
+        assert_eq!(
+            pointer_reports_sent(&harness),
+            vec![b"\x1b[<0;3;5m".to_vec()]
+        );
+
+        // Suppressed again: the record is gone, so nothing is sent twice.
+        harness.show_frame(&snap, Vec::new());
+        assert_eq!(pointer_reports_sent(&harness), Vec::<Vec<u8>>::new());
     }
 
     /// A drag that never moved collapses when interrupted: nothing to publish.

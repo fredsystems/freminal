@@ -192,6 +192,7 @@ let
           routing_paste_blocked
           routing_config_reload
           routing_kitty_file_images
+          routing_held_pane_reset
           routing_program_blocked
           routing_program_done
           routing_program_error
@@ -1371,6 +1372,22 @@ in
           '';
         };
 
+        routing_held_pane_reset = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the toast shown when Reset Terminal is used in a pane
+            whose program has exited: "toast" (in-app only) or "disabled"
+            (suppress).
+            Null uses the default ("toast").
+          '';
+        };
+
         routing_program_blocked = mkOption {
           type = types.nullOr (
             types.enum [
@@ -1620,10 +1637,14 @@ in
 
           Available actions: new_tab, close_tab, next_tab, prev_tab,
           switch_to_tab_1 through switch_to_tab_9, move_tab_left,
-          move_tab_right, rename_tab, copy, paste, select_all, open_search,
+          move_tab_right, rename_tab, add_tab_to_new_group,
+          remove_tab_from_group, toggle_tab_group_collapsed, copy, paste, select_all, open_search,
           zoom_in, zoom_out, zoom_reset, toggle_menu_bar, open_settings,
           scroll_page_up, scroll_page_down, scroll_to_top, scroll_to_bottom,
           scroll_line_up, scroll_line_down.
+
+          toggle_tab_group_collapsed collapses the active tab's group; a
+          collapsed group is expanded by clicking its chip in the tab bar.
         '';
       };
     };

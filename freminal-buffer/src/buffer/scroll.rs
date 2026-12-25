@@ -106,24 +106,28 @@ impl Buffer {
         self.set_cursor_pos(Some(0), Some(0));
     }
 
-    /// Set DECSTBM scroll region (1-based inclusive).
-    /// If invalid, resets to full screen.
+    /// Set the DECSTBM scroll region (1-based inclusive) and home the cursor.
+    ///
+    /// Defaults follow xterm's `CASE_DECSTBM` and the VT510 manual: a zero
+    /// `top1` is line 1, and a zero or too-large `bottom1` (including
+    /// `usize::MAX`, the parser's "no bottom given") is the last line. After
+    /// the defaults, a region whose bottom is not below its top is ignored:
+    /// neither the margins nor the cursor change.
     pub fn set_scroll_region(&mut self, top1: usize, bottom1: usize) {
-        // 0 or missing → ignore and reset
-        if top1 == 0 || bottom1 == 0 {
-            self.reset_scroll_region_to_full();
+        let top1 = top1.max(1);
+        let bottom1 = if bottom1 == 0 || bottom1 > self.height {
+            self.height
+        } else {
+            bottom1
+        };
+
+        if bottom1 <= top1 {
             return;
         }
 
         // Convert to 0-based
-        let top = top1.saturating_sub(1);
-        let bottom = bottom1.saturating_sub(1);
-
-        // Validate
-        if top >= bottom || bottom >= self.height {
-            self.reset_scroll_region_to_full();
-            return;
-        }
+        let top = top1 - 1;
+        let bottom = bottom1 - 1;
 
         self.scroll_region_top = top;
         self.scroll_region_bottom = bottom;
@@ -1558,5 +1562,96 @@ mod blank_row_join_tests {
         // The first half of the wrapped line moved into the bottom slot with
         // its flag, ahead of `tail`.
         assert_eq!(buf.rows()[3].join, RowJoin::ContinueLogicalLine);
+    }
+}
+
+#[cfg(test)]
+mod decstbm_default_tests {
+    //! `set_scroll_region` defaults: a missing, zero or too-large bottom is the
+    //! last line, a zero top is line 1, and a region whose bottom is not below
+    //! its top is ignored (xterm `CASE_DECSTBM`).
+
+    use crate::buffer::Buffer;
+
+    const HEIGHT: usize = 24;
+
+    fn buffer_with_cursor_at(row: usize) -> Buffer {
+        let mut buf = Buffer::new(80, HEIGHT);
+        buf.set_cursor_pos(Some(7), Some(row));
+        buf
+    }
+
+    #[test]
+    fn a_top_with_no_bottom_runs_to_the_last_line_and_homes() {
+        let mut buf = buffer_with_cursor_at(10);
+        buf.set_scroll_region(5, usize::MAX);
+        assert_eq!(buf.scroll_region(), (4, HEIGHT - 1));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (0, 0));
+    }
+
+    #[test]
+    fn a_zero_bottom_is_the_last_line() {
+        let mut buf = buffer_with_cursor_at(10);
+        buf.set_scroll_region(5, 0);
+        assert_eq!(buf.scroll_region(), (4, HEIGHT - 1));
+    }
+
+    #[test]
+    fn a_bottom_past_the_screen_is_the_last_line() {
+        let mut buf = buffer_with_cursor_at(10);
+        buf.set_scroll_region(5, 999);
+        assert_eq!(buf.scroll_region(), (4, HEIGHT - 1));
+    }
+
+    #[test]
+    fn a_zero_top_is_line_one() {
+        let mut buf = buffer_with_cursor_at(10);
+        buf.set_scroll_region(0, 10);
+        assert_eq!(buf.scroll_region(), (0, 9));
+    }
+
+    #[test]
+    fn no_parameters_reset_to_the_full_screen_and_home() {
+        let mut buf = buffer_with_cursor_at(10);
+        buf.set_scroll_region(5, 10);
+        buf.set_cursor_pos(Some(7), Some(6));
+        buf.set_scroll_region(1, usize::MAX);
+        assert_eq!(buf.scroll_region(), (0, HEIGHT - 1));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (0, 0));
+    }
+
+    #[test]
+    fn an_inverted_region_changes_neither_the_margins_nor_the_cursor() {
+        let mut buf = buffer_with_cursor_at(2);
+        buf.set_scroll_region(3, 8);
+        buf.set_cursor_pos(Some(7), Some(4));
+        let cursor = (buf.cursor().pos.x, buf.cursor().pos.y);
+
+        buf.set_scroll_region(10, 5);
+
+        assert_eq!(buf.scroll_region(), (2, 7));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), cursor);
+    }
+
+    #[test]
+    fn a_top_below_the_last_line_is_ignored_not_reset() {
+        let mut buf = buffer_with_cursor_at(2);
+        buf.set_scroll_region(3, 8);
+        buf.set_cursor_pos(Some(7), Some(4));
+        let cursor = (buf.cursor().pos.x, buf.cursor().pos.y);
+
+        // Bottom defaults to line 24, which is not below line 30.
+        buf.set_scroll_region(30, usize::MAX);
+
+        assert_eq!(buf.scroll_region(), (2, 7));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), cursor);
+    }
+
+    #[test]
+    fn a_bottom_equal_to_the_top_is_ignored() {
+        let mut buf = buffer_with_cursor_at(2);
+        buf.set_scroll_region(5, 5);
+        assert_eq!(buf.scroll_region(), (0, HEIGHT - 1));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (7, 2));
     }
 }

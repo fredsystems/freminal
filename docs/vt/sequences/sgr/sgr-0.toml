@@ -4,11 +4,17 @@ syntax = "CSI 0 m"
 status = "done"
 summary = "Clears every SGR attribute back to the default rendition."
 codes = "0"
+description = '''
+`CSI m` with no parameter is the same. Colours, weight, decorations, blink, reverse video and
+concealment all return to the default. An open OSC 8 hyperlink is not part of the rendition, so
+SGR 0 does not end it: a link ends only at `OSC 8 ; ;` (or at a soft or full reset).
+'''
 internal_notes = '''
-SGR.md: "All attributes become turned off". `CSI m` with no parameters is
-treated the same (`Ps` default value 0). `freminal-common/src/sgr.rs:79`
-(`0 => Self::Reset`); the `Reset` arm of `apply_sgr` (`terminal_handler/sgr.rs`)
-resets the format tag to its default.
+SGR.md: "All attributes become turned off". `0 => Self::Reset` in `SelectGraphicRendition::from_usize`
+(`freminal-common/src/sgr.rs`); the `Reset` arm of `apply_sgr` (`terminal_handler/sgr.rs`) resets
+the `FormatTag` to its default but keeps its `url` and its `start` and `end` span, and DECCARA uses
+the same arm. DECSTR and RIS reset `current_format` wholesale (`terminal_handler/reset.rs`), which
+ends the link.
 '''
 
 [[reference]]

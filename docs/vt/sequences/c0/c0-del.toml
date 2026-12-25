@@ -5,7 +5,7 @@ syntax = "DEL (0x7F)"
 status = "done"
 summary = "Is silently ignored."
 concepts = ["c0-in-sequences"]
-internal_notes = """`ansi.rs:546-552` groups DEL with NUL and the unassigned
+internal_notes = """`ansi.rs`, `ansi_parser_inner_empty` groups DEL with NUL and the unassigned
 C0 bytes. ECMA-48's 5th edition removed DEL from the body of the standard as
 "not being a control function in the strict sense" (Annex F.8.1); no
 reference terminal gives it a ground-state effect either."""

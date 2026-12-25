@@ -1638,7 +1638,7 @@ const fn classify_window_command(cmd: WindowManipulation) -> WindowCommand {
         | WindowManipulation::ReportRootWindowSizeInPixels
         | WindowManipulation::ReportIconLabel
         | WindowManipulation::ReportTitle
-        | WindowManipulation::QueryClipboard(_)
+        | WindowManipulation::QueryClipboard(..)
         // OSC 99 display and control requests drive reverse replies
         // back to the originating pane's input_tx, so they are classified as Report like
         // the other PTY-response-producing variants above. Icon
@@ -3862,8 +3862,9 @@ mod tests {
             GuiReply::IconLabel("icon".to_owned()),
             GuiReply::WindowTitle("title".to_owned()),
             GuiReply::Clipboard {
-                selection: "c".to_owned(),
+                selection: "c".into(),
                 base64_payload: String::new(),
+                terminator: freminal_common::buffer_states::osc_terminator::OscTerminator::St,
             },
             GuiReply::Osc99Activation {
                 id: None,

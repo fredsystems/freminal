@@ -15,8 +15,10 @@ Freminal accepts `A` (prompt start), `N` (new command), `B` and `I` (prompt
 end), `C` (output start), `D` (command finished) and `P` (prompt property),
 with the `aid=<id>` option naming a command (at most 128 bytes; a marker with
 a longer or non-UTF-8 `aid` is dropped whole) and, on `D`, an exit code or an
-`err=` option. `L` (fresh line) and kitty's `k` prompt mark are accepted and
-do nothing.
+`err=` option. `L` (fresh line) moves to the start of the next line unless the
+cursor is already at the start of one, from any program. `A` and `N` do not do
+a fresh-line first, unlike the proposal, so a prompt is shown as the shell drew
+it. Kitty's `k` prompt mark is accepted and does nothing.
 
 Only an `A` or `N` with no `k` option or `k=i` is a primary prompt. A `k=s`,
 `k=c` or `k=r` prompt (continuation or right-hand) never starts a command

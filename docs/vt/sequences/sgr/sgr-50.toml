@@ -6,7 +6,7 @@ summary = "Cancels proportional spacing (SGR 26); freminal recognises this but n
 codes = "50"
 internal_notes = '''
 SGR.md note: "T.61 and T.416." Completion "not planned".
-`freminal-common/src/sgr.rs:139` (`50 => Self::DisableProportionalSpacing`);
+`freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`50 => Self::DisableProportionalSpacing`);
 `apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm.
 '''
 

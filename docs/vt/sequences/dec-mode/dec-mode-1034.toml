@@ -6,7 +6,7 @@ status = "stub"
 summary = "Recognised and ignored; freminal does not set the eighth bit for Meta-prefixed characters."
 internal_notes = """
 Recognised and not implemented: `Mode::MetaSendsEighthBit` is matched explicitly in
-`terminal_handler/mod.rs` (~2016-2033); set and reset log at `debug!`, and DECRQM answers `Ps = 0`.
+`terminal_handler/mod.rs` (the mode arms of `process_output_in_batch`); set and reset log at `debug!`, and DECRQM answers `Ps = 0`.
 Ghostty, WezTerm and kitty do not implement it, and it conflicts with UTF-8 input. (The
 ESC-prefix behaviour this row's earlier description gave belongs to `?1036`.) (Task 147.21)
 """

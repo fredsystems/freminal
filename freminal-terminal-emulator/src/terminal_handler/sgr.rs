@@ -10,8 +10,6 @@
 //!
 //! - [`apply_sgr`] — pure function: maps a single [`SelectGraphicRendition`]
 //!   variant onto a [`FormatTag`] in-place.
-//! - [`apply_deccara_sgr`] — the same mapping for DECCARA, where SGR 0 keeps
-//!   the cell's hyperlink.
 //! - [`TerminalHandler::handle_sgr`] — applies the SGR via [`apply_sgr`] and
 //!   propagates the format to the buffer (palette indices are kept, not
 //!   resolved).
@@ -24,8 +22,8 @@ use freminal_common::{
     buffer_states::{
         cursor::ReverseVideo,
         fonts::{
-            BlinkState, FontDecorations, FontWeight, Framing, IdeogramOverline, IdeogramStress,
-            IdeogramUnderline, Overline, Subscript, Superscript, UnderlineStyle,
+            BlinkState, Concealment, FontDecorations, FontWeight, Framing, IdeogramOverline,
+            IdeogramStress, IdeogramUnderline, Overline, Subscript, Superscript, UnderlineStyle,
         },
         format_tag::FormatTag,
     },
@@ -88,6 +86,11 @@ impl TerminalHandler {
         // Reverse video
         if fmt.colors.reverse_video == ReverseVideo::On {
             parts.push("7".to_string());
+        }
+
+        // Conceal follows reverse video, as in xterm's DECRQSS reply.
+        if fmt.attributes.concealment() == Concealment::Concealed {
+            parts.push("8".to_string());
         }
 
         // SGR 51–75 attributes, ascending: 51/52, 53, 60/61, 62/63, 64, 73, 74.
@@ -196,26 +199,6 @@ impl TerminalHandler {
     }
 }
 
-/// Apply one SGR value to a cell's tag for DECCARA.
-///
-/// The same as [`apply_sgr`] except for `Reset`: that resets every
-/// SGR-controlled field to its default but keeps the tag's OSC 8 hyperlink and
-/// its `start` / `end` span. A hyperlink is not part of the rendition SGR 0
-/// controls, so xterm and kitty both leave it on the cells; `CSI m` never has
-/// to care because it acts on the tag of text not yet written.
-pub(super) fn apply_deccara_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
-    if matches!(sgr, SelectGraphicRendition::Reset) {
-        *tag = FormatTag {
-            start: tag.start,
-            end: tag.end,
-            url: tag.url.take(),
-            ..FormatTag::default()
-        };
-    } else {
-        apply_sgr(tag, sgr);
-    }
-}
-
 /// Apply a single `SelectGraphicRendition` value to a `FormatTag`, mutating it in-place.
 ///
 /// This is the central mapping between the parser's SGR enum and the buffer's format
@@ -225,9 +208,17 @@ pub(super) fn apply_deccara_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRenditio
 #[allow(clippy::too_many_lines)]
 pub(super) fn apply_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
     match sgr {
-        // Reset: restore every field to its default value
+        // Reset: restore every SGR-controlled field to its default value. An
+        // OSC 8 hyperlink is not part of the rendition SGR 0 controls: it ends
+        // only at `OSC 8 ; ;`, so the tag keeps its `url` (and, for DECCARA,
+        // its `start` / `end` span).
         SelectGraphicRendition::Reset => {
-            *tag = FormatTag::default();
+            *tag = FormatTag {
+                start: tag.start,
+                end: tag.end,
+                url: tag.url.take(),
+                ..FormatTag::default()
+            };
         }
 
         // Font weight
@@ -318,11 +309,17 @@ pub(super) fn apply_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
             tag.attributes.set_blink(BlinkState::None);
         }
 
+        // Conceal
+        SelectGraphicRendition::Conceal => {
+            tag.attributes.set_concealment(Concealment::Concealed);
+        }
+        SelectGraphicRendition::Revealed => {
+            tag.attributes.set_concealment(Concealment::Visible);
+        }
+
         // Intentionally ignored attributes and unknown codes — these have no FormatTag
         // equivalent.  Silently ignore for forward compatibility.
         SelectGraphicRendition::NoOp
-        | SelectGraphicRendition::Conceal
-        | SelectGraphicRendition::Revealed
         | SelectGraphicRendition::PrimaryFont
         | SelectGraphicRendition::AlternativeFont1
         | SelectGraphicRendition::AlternativeFont2
@@ -425,13 +422,17 @@ mod tests {
 
     use super::*;
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp};
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {
-        AnsiOscType::PaletteColors(vec![PaletteColorOp {
-            index,
-            request: ColorRequest::Set((r, g, b)),
-        }])
+        AnsiOscType::PaletteColors(
+            vec![PaletteColorOp {
+                index,
+                request: ColorRequest::Set((r, g, b)),
+            }],
+            OscTerminator::St,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -466,11 +467,11 @@ mod tests {
     }
 
     #[test]
-    fn deccara_sgr_reset_clears_the_rendition_and_keeps_the_hyperlink_and_span() {
+    fn sgr_reset_clears_the_rendition_and_keeps_the_hyperlink_and_span() {
         let mut tag = linked_tag();
         let url = tag.url.clone();
 
-        apply_deccara_sgr(&mut tag, &SelectGraphicRendition::Reset);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Reset);
 
         assert_eq!(
             tag,
@@ -481,34 +482,6 @@ mod tests {
                 ..FormatTag::default()
             }
         );
-    }
-
-    #[test]
-    fn deccara_sgr_matches_apply_sgr_for_everything_but_reset() {
-        for sgr in [
-            SelectGraphicRendition::Bold,
-            SelectGraphicRendition::NormalIntensity,
-            SelectGraphicRendition::Underline,
-            SelectGraphicRendition::NotBlinking,
-            SelectGraphicRendition::Foreground(TerminalColor::Custom(1, 2, 3)),
-            SelectGraphicRendition::UnderlineColor(TerminalColor::PaletteIndex(9)),
-            SelectGraphicRendition::Conceal,
-            SelectGraphicRendition::Framed,
-            SelectGraphicRendition::Encircled,
-            SelectGraphicRendition::Overlined,
-            SelectGraphicRendition::IdeogramDoubleOverline,
-            SelectGraphicRendition::IdeogramStress,
-            SelectGraphicRendition::IdeogramAttributes,
-            SelectGraphicRendition::Superscript,
-            SelectGraphicRendition::Subscript,
-            SelectGraphicRendition::NeitherSuperscriptNorSubscript,
-        ] {
-            let mut expected = linked_tag();
-            let mut actual = linked_tag();
-            apply_sgr(&mut expected, &sgr);
-            apply_deccara_sgr(&mut actual, &sgr);
-            assert_eq!(actual, expected, "{sgr:?}");
-        }
     }
 
     #[test]
@@ -800,6 +773,32 @@ mod tests {
         assert_eq!(tag.attributes.blink(), BlinkState::Fast);
         apply_sgr(&mut tag, &SelectGraphicRendition::Reset);
         assert_eq!(tag.attributes.blink(), BlinkState::None);
+    }
+
+    #[test]
+    fn sgr_8_conceals_and_28_reveals() {
+        let mut tag = FormatTag::default();
+        assert_eq!(tag.attributes.concealment(), Concealment::Visible);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Conceal);
+        assert_eq!(tag.attributes.concealment(), Concealment::Concealed);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Revealed);
+        assert_eq!(tag.attributes.concealment(), Concealment::Visible);
+    }
+
+    #[test]
+    fn sgr_0_clears_conceal_and_the_other_attributes_survive_it() {
+        let mut tag = FormatTag::default();
+        apply_sgr(&mut tag, &SelectGraphicRendition::Conceal);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Reset);
+        assert_eq!(tag, FormatTag::default());
+
+        // 7;8 keeps both, and 28 does not undo the reverse video.
+        apply_sgr(&mut tag, &SelectGraphicRendition::ReverseVideo);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Conceal);
+        assert_eq!(tag.colors.reverse_video, ReverseVideo::On);
+        assert_eq!(tag.attributes.concealment(), Concealment::Concealed);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Revealed);
+        assert_eq!(tag.colors.reverse_video, ReverseVideo::On);
     }
 
     #[test]
@@ -1548,6 +1547,17 @@ mod tests {
         assert_eq!(response_after(&[53, 55]), "0");
         assert_eq!(response_after(&[60, 61, 62, 63, 64, 65]), "0");
         assert_eq!(response_after(&[73, 74, 75]), "0");
+    }
+
+    #[test]
+    fn build_sgr_response_reports_conceal_after_reverse_video() {
+        assert_eq!(response_after(&[8]), "0;8");
+        assert_eq!(response_after(&[8, 28]), "0");
+        assert_eq!(response_after(&[8, 0]), "0");
+        assert_eq!(response_after(&[8, 7]), "0;7;8");
+        assert_eq!(response_after(&[8, 7, 9, 5, 1, 31]), "0;1;5;9;7;8;31");
+        // 28 reveals; it is not what the report names.
+        assert_eq!(response_after(&[7, 8, 28]), "0;7");
     }
 
     #[test]

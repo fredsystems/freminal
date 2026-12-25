@@ -62,6 +62,9 @@ mod layout;
 mod test_support;
 
 use self::hit::{PointerOver, ToastClickPart, ToastTarget};
+// The layout types `ToastStack::layout_positioned` takes and returns, for the
+// layout benchmark's fixture in `gui`.
+pub(super) use self::input::ToastLayoutInput;
 
 // ---------------------------------------------------------------------------
 //  Animation constants
@@ -152,7 +155,7 @@ impl ToastKind {
     /// notification, which the bell glyph reads as clearly at toast size.
     /// Adding a dedicated glyph per kind is out of scope — `ChromeIcon`
     /// variants are not extended here.
-    const fn icon(self) -> ChromeIcon {
+    pub(super) const fn icon(self) -> ChromeIcon {
         match self {
             Self::Error | Self::Warning => ChromeIcon::Warning,
             Self::Info => ChromeIcon::Bell,
@@ -388,6 +391,11 @@ impl Toast {
     /// This toast's anchor placement (see [`ToastPosition`]).
     pub(super) const fn position(&self) -> ToastPosition {
         self.placement.position
+    }
+
+    /// Which windows draw this toast (see [`ToastReach`]).
+    pub(super) const fn reach(&self) -> ToastReach {
+        self.placement.reach
     }
 
     /// This toast's origin `(WindowId, PaneId)`, if any (see the field docs).
@@ -626,6 +634,20 @@ pub(super) enum ToastPosition {
     PaneCentered,
 }
 
+/// Which windows draw a toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ToastReach {
+    /// Every window draws the toast. A toast anchored to a pane of another
+    /// window falls back to window-centered there.
+    #[default]
+    EveryWindow,
+    /// Only the toast's origin window draws it; every other window leaves it
+    /// out. For a toast that only means something next to its own pane, where
+    /// a window-centered copy elsewhere would say nothing about which pane it
+    /// is about.
+    OriginWindow,
+}
+
 /// Where a toast is anchored plus, for a pane-centered toast, which
 /// window+pane it originates from.
 ///
@@ -633,14 +655,16 @@ pub(super) enum ToastPosition {
 /// the `too_many_arguments` limit (mirroring [`ToastMeasureSizes`] /
 /// [`ToastLayoutMetrics`](input::ToastLayoutMetrics)). `origin` is consulted only when `position` is
 /// [`ToastPosition::PaneCentered`]; it is resolved to a pane rect at render
-/// time in the toast's origin window and falls back to window-centered in
-/// any other window (or when `None`).
+/// time in the toast's origin window and, per `reach`, either falls back to
+/// window-centered in any other window (or when `None`) or is left out there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct ToastPlacement {
     /// The anchor placement (top-right stack, window-centered, pane-centered).
     pub position: ToastPosition,
     /// The originating `(WindowId, PaneId)`, if any. See the struct docs.
     pub origin: Option<(WindowId, PaneId)>,
+    /// Which windows draw the toast. See [`ToastReach`].
+    pub reach: ToastReach,
 }
 
 impl ToastPlacement {
@@ -650,6 +674,7 @@ impl ToastPlacement {
     pub(super) const TOP_RIGHT: Self = Self {
         position: ToastPosition::TopRightStack,
         origin: None,
+        reach: ToastReach::EveryWindow,
     };
 
     /// A window-centered placement with no pane origin — used by
@@ -659,6 +684,7 @@ impl ToastPlacement {
     pub(super) const WINDOW_CENTERED: Self = Self {
         position: ToastPosition::WindowCentered,
         origin: None,
+        reach: ToastReach::EveryWindow,
     };
 
     /// A pane-centered placement originating from `(window_id, pane_id)` —
@@ -668,6 +694,21 @@ impl ToastPlacement {
         Self {
             position: ToastPosition::PaneCentered,
             origin: Some((window_id, pane_id)),
+            reach: ToastReach::EveryWindow,
+        }
+    }
+
+    /// A pane-centered placement that only `window_id` draws — for a toast
+    /// about one pane that would be ambiguous in any other window. If the pane
+    /// has since closed, `window_id` still draws it, window-centered.
+    pub(super) const fn pane_centered_in_origin_window(
+        window_id: WindowId,
+        pane_id: PaneId,
+    ) -> Self {
+        Self {
+            position: ToastPosition::PaneCentered,
+            origin: Some((window_id, pane_id)),
+            reach: ToastReach::OriginWindow,
         }
     }
 }
@@ -683,14 +724,14 @@ impl ToastPlacement {
 /// are not recorded: each window's own `show` delay already schedules those.
 ///
 /// A change wakes every displaying window whatever the toast's placement,
-/// because every placement is drawn by every window. A top-right stack and a
-/// window-centered toast are window-agnostic. A pane-centered toast is
+/// because almost every placement is drawn by every window. A top-right stack
+/// and a window-centered toast are window-agnostic. A pane-centered toast is
 /// centered in its origin pane in the origin window, but any other window lays
 /// it out window-centered instead of leaving it out (see
 /// `layout::resolve_anchor`), so a toast anchored to one window's pane still
-/// appears in all of them. No placement is displayed by a single window, so
-/// there is no narrower set to wake without hiding a toast somewhere it is
-/// drawn.
+/// appears in all of them. The exception is a [`ToastReach::OriginWindow`]
+/// toast, which only its origin window draws; waking the others is a spare
+/// frame, never a missed one, and keeps this rule independent of placement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ToastChange {
     /// No producer has changed the stack since it was last taken.
@@ -858,11 +899,28 @@ impl ToastStack {
         self.entries.last().map(|t| t.kind)
     }
 
+    /// The title and detail of the last (most-recently pushed) toast, if any.
+    /// Test-only accessor, for asserting what a toast says.
+    #[cfg(test)]
+    pub(super) fn last_text(&self) -> Option<(&str, Option<&str>)> {
+        self.entries
+            .last()
+            .map(|t| (t.title.as_str(), t.detail.as_deref()))
+    }
+
     /// The placement of the last (most-recently pushed) toast, if any.
     /// Test-only accessor, for asserting where a toast was anchored.
     #[cfg(test)]
     pub(super) fn last_placement(&self) -> Option<ToastPlacement> {
         self.entries.last().map(|t| t.placement)
+    }
+
+    /// Whether a toast titled `title` is on the stack at `placement` and not
+    /// fading out, so a producer can avoid stacking a repeat of it.
+    pub(super) fn has_toast_at(&self, placement: ToastPlacement, title: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|t| t.closing.is_none() && t.placement == placement && t.title == title)
     }
 
     /// Whether the stack currently has no toasts. Used by the frame-damage
@@ -2033,6 +2091,29 @@ mod tests {
         assert_eq!(s.take_events(), vec![closed(1)]);
         s.sweep_expired(t0 + ANIM_OUT * 2);
         assert_eq!(s.take_events(), NO_EVENTS, "Closed is emitted once");
+    }
+
+    #[test]
+    fn has_toast_at_matches_placement_and_title_and_ignores_a_fading_toast() {
+        let mut s = ToastStack::default();
+        let here = ToastPlacement::pane_centered(WindowId::for_test(1), PaneId::first());
+        let elsewhere = ToastPlacement::pane_centered(WindowId::for_test(2), PaneId::first());
+        assert!(!s.has_toast_at(here, "gone"), "an empty stack has none");
+
+        s.push_positioned(ToastKind::Info, "gone", None, here);
+        assert!(s.has_toast_at(here, "gone"));
+        assert!(!s.has_toast_at(elsewhere, "gone"), "another placement");
+        assert!(!s.has_toast_at(here, "other"), "another title");
+
+        s.push_keyed(
+            ToastKey(7),
+            info_content("fading"),
+            ToastLifetime::UntilDismissed,
+            here,
+        );
+        assert!(s.has_toast_at(here, "fading"));
+        s.close_keyed(ToastKey(7));
+        assert!(!s.has_toast_at(here, "fading"), "a closing toast is gone");
     }
 
     /// A settled keyed toast (past its entry), for the exit-fade tests.

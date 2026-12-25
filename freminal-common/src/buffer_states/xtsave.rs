@@ -172,6 +172,7 @@ impl SavedModeKey {
             | Mode::Decanm(_)
             | Mode::Decarm(_)
             | Mode::Decsclm(_)
+            | Mode::UrxvtMouse(_)
             | Mode::LineFeedMode(_)
             | Mode::Irm(_)
             | Mode::SynchronizedUpdates(_)

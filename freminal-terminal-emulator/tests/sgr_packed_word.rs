@@ -47,7 +47,7 @@ fn every_step() -> Vec<Step> {
 }
 
 /// Codes that, together, set every field of the packed word.
-const SATURATING: [usize; 14] = [1, 2, 3, 4, 6, 9, 51, 53, 60, 62, 64, 73, 74, 7];
+const SATURATING: [usize; 15] = [1, 2, 3, 4, 6, 9, 51, 53, 60, 62, 64, 73, 74, 7, 8];
 
 /// A handler with the report probe attached.
 fn probed() -> (TerminalHandler, ReportProbe) {
@@ -212,4 +212,32 @@ fn the_decrqss_report_reproduces_the_state_after_every_ordered_pair() {
             );
         }
     }
+}
+
+/// Text written after `CSI 8 m` carries the concealed attribute into the
+/// flattened window the renderer reads, `CSI 28 m` and `CSI 0 m` stop it, and
+/// `CSI 7 ; 8 m` keeps both.
+#[test]
+fn written_cells_carry_conceal_into_the_flattened_window() {
+    use freminal_common::buffer_states::{cursor::ReverseVideo, fonts::Concealment};
+
+    let mut handler = TerminalHandler::new(20, 4);
+    let mut parser = FreminalAnsiParser::default();
+    let outputs = parser.push(b"a\x1b[8mb\x1b[28mc\x1b[8md\x1b[0me\x1b[7;8mf");
+    handler.process_outputs(&outputs);
+    let (chars, tags, _, _) = handler.buffer_mut().visible_as_tchars_and_tags(0);
+    let tag_of = |index: usize| {
+        tags.iter()
+            .find(|tag| tag.start <= index && index < tag.end)
+            .unwrap_or_else(|| panic!("no tag covers char {index}"))
+    };
+    assert_eq!(&chars[..6], &(*b"abcdef").map(TChar::Ascii));
+    let concealment = |index: usize| tag_of(index).attributes.concealment();
+    assert_eq!(concealment(0), Concealment::Visible);
+    assert_eq!(concealment(1), Concealment::Concealed);
+    assert_eq!(concealment(2), Concealment::Visible);
+    assert_eq!(concealment(3), Concealment::Concealed);
+    assert_eq!(concealment(4), Concealment::Visible);
+    assert_eq!(concealment(5), Concealment::Concealed);
+    assert_eq!(tag_of(5).colors.reverse_video, ReverseVideo::On);
 }

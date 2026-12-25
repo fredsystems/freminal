@@ -117,7 +117,7 @@ impl FreminalGui {
                 SettingsTeardown::NotNeeded
             }
             ConsentOutcome::Confirmed(ConsentRequest::Close(prompt)) => {
-                self.perform_confirmed_close(prompt.scope, win, ui, window_id)
+                self.perform_confirmed_close(&prompt.scope, win, ui, window_id)
             }
         }
     }
@@ -125,7 +125,7 @@ impl FreminalGui {
     /// Carry out the close the user confirmed, with the guard bypassed.
     fn perform_confirmed_close(
         &mut self,
-        scope: CloseScope,
+        scope: &CloseScope,
         win: &mut PerWindowState,
         ui: &egui::Ui,
         window_id: freminal_windowing::WindowId,
@@ -138,7 +138,11 @@ impl FreminalGui {
                 win.follow_up.request();
             }
             CloseScope::Tab(index) => {
-                win.close_tab(index);
+                win.close_tab(*index);
+                win.follow_up.request();
+            }
+            CloseScope::Group { tabs, .. } => {
+                win.close_tabs_by_id(tabs);
                 win.follow_up.request();
             }
             CloseScope::Window => {
@@ -349,7 +353,8 @@ mod tests {
             CloseScope::Window,
             CloseScope::WindowUnsavedSettings,
         ] {
-            let outcome = ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(scope)));
+            let outcome =
+                ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(scope.clone())));
             let (teardown, commands) = apply(&mut gui, &mut win, &outcome);
             assert_eq!(teardown, SettingsTeardown::NotNeeded, "{scope:?}");
             assert!(

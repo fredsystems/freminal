@@ -9,7 +9,8 @@ With `?1005` set, mouse reports keep the `CSI M Cb Cx Cy` framing of the default
 button byte and both coordinates are each written as a UTF-8 encoded character. Positions below 95
 are identical to the default encoding. A position at or past 2015 is reported as a single zero
 byte, as xterm does. Setting `?1006` or `?1016` afterwards selects that encoding instead, and
-setting `?1005` after them selects UTF-8 again.
+setting `?1005` after them selects UTF-8 again. Resetting `?1005` selects the default encoding,
+whichever encoding was active.
 """
 internal_notes = """
 Mode stored in `TerminalModes.mouse_encoding` (one value; the last encoding set wins). Encoder:

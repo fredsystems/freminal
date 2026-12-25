@@ -43,9 +43,16 @@ const MAX_SIXEL_GEOMETRY: usize = {
 };
 
 impl TerminalHandler {
-    /// Handle DA2 — Secondary Device Attributes.
-    /// Responds with `ESC [ > 65 ; 0 ; 0 c` (VT525, firmware 0, ROM 0).
-    pub fn handle_secondary_device_attributes(&mut self) {
+    /// Handle DA2 — Secondary Device Attributes (`CSI > Ps c`).
+    ///
+    /// Responds with `ESC [ > 65 ; 0 ; 0 c` (VT525, firmware 0, ROM 0) to
+    /// `Ps` 0 (an omitted `Ps` is 0). Any other `Ps` gets no reply, as in
+    /// xterm's `CASE_DA2`, which answers only `GetParam(0) <= 0`.
+    pub fn handle_secondary_device_attributes(&mut self, param: usize) {
+        if param != 0 {
+            tracing::debug!("DA2 query with a non-zero parameter ignored");
+            return;
+        }
         tracing::debug!("DA2 query received");
         self.write_csi_response(">65;0;0c");
     }
@@ -212,14 +219,18 @@ impl TerminalHandler {
     }
 
     /// Handle DA1 — Primary Device Attributes.
-    /// Responds with the capability string used by the old buffer (iTerm2 DA set).
+    ///
+    /// Answers `?65;1;4;17;18;22c`: VT500-level (65) with 132 columns (1),
+    /// sixel graphics (4), terminal state interrogation (17), windowing
+    /// capability (18) and ANSI color (22). Printer port (2) and selective
+    /// erase (6) are not claimed, as freminal implements neither.
     pub fn handle_request_device_attributes(&mut self) {
         tracing::debug!("DA1 query received");
         if self.vt52_mode == Decanm::Vt52 {
             // VT52 identify response: ESC / Z — not affected by S8C1T
             self.write_to_pty("\x1b/Z");
         } else {
-            self.write_csi_response("?65;1;2;4;6;17;18;22c");
+            self.write_csi_response("?65;1;4;17;18;22c");
         }
     }
 }

@@ -164,6 +164,10 @@ name = "render_loop_bench"
 harness = false
 name = "tab_bar_bench"
 
+[[bench]]
+harness = false
+name = "toast_layout_bench"
+
 [dependencies]
 anyhow.workspace = true
 arc-swap.workspace = true

@@ -10,4 +10,4 @@ Clears a color previously set by OSC 11, restoring the theme's background.
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-1-1-1.1074"
