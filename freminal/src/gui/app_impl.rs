@@ -9801,6 +9801,7 @@ mod frameless_pass_tests {
             WindowManipulation::ReportWindowState,
             WindowManipulation::QueryClipboard(
                 freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+                freminal_common::buffer_states::osc_terminator::OscTerminator::St,
             ),
         ] {
             feed.send(WindowCommand::Report(command));
@@ -9819,8 +9820,9 @@ mod frameless_pass_tests {
                 },
                 GuiReply::WindowState(WindowStateReport::Normal),
                 GuiReply::Clipboard {
-                    selection: "c".to_owned(),
+                    selection: "c".into(),
                     base64_payload: String::new(),
+                    terminator: freminal_common::buffer_states::osc_terminator::OscTerminator::St,
                 },
             ],
             "the clipboard read policy is off, so the payload is empty"

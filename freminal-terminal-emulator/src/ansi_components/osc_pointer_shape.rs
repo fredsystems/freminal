@@ -27,6 +27,7 @@
 //! an empty list, which the handler treats as a no-op.
 
 use freminal_common::buffer_states::osc::AnsiOscType;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::pointer_shape::{
     MAX_OSC22_NAMES, PointerShape, PointerShapeEntry, PointerShapeOp, PointerShapeQuery,
 };
@@ -40,7 +41,13 @@ const DEFAULT_NAME: &[u8] = b"__default__";
 const GRABBED_NAME: &[u8] = b"__grabbed__";
 
 /// Parse an OSC 22 body and emit its operation.
-pub(super) fn handle_osc_pointer_shape(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+///
+/// `terminator` is how the sequence ended; a query's reply ends with it.
+pub(super) fn handle_osc_pointer_shape(
+    raw_params: &[u8],
+    terminator: OscTerminator,
+    output: &mut Vec<TerminalOutput>,
+) {
     let body = raw_params
         .iter()
         .position(|b| *b == b';')
@@ -48,6 +55,7 @@ pub(super) fn handle_osc_pointer_shape(raw_params: &[u8], output: &mut Vec<Termi
         .unwrap_or_default();
     output.push(TerminalOutput::OscResponse(AnsiOscType::PointerShape(
         parse_body(body),
+        terminator,
     )));
 }
 
@@ -151,10 +159,10 @@ mod tests {
 
     fn parse(raw: &[u8]) -> PointerShapeOp {
         let mut output = Vec::new();
-        handle_osc_pointer_shape(raw, &mut output);
+        handle_osc_pointer_shape(raw, OscTerminator::Bel, &mut output);
         assert_eq!(output.len(), 1, "exactly one output: {output:?}");
         match output.pop() {
-            Some(TerminalOutput::OscResponse(AnsiOscType::PointerShape(op))) => op,
+            Some(TerminalOutput::OscResponse(AnsiOscType::PointerShape(op, _))) => op,
             other => panic!("unexpected output: {other:?}"),
         }
     }

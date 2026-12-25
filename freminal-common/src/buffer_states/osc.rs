@@ -13,6 +13,7 @@ use crate::buffer_states::{
     kitty_clipboard::KittyClipboardParse,
     osc_color::{DynamicColorOp, PaletteColorOp, PaletteReset},
     osc_color_control::ColorControlItem,
+    osc_terminator::OscTerminator,
     pointer_shape::PointerShapeOp,
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
@@ -314,19 +315,24 @@ pub enum AnsiOscType {
     /// OSC 52 clipboard set: the locations named + the decoded bytes, which
     /// are not necessarily text. Empty bytes clear the locations.
     SetClipboard(Osc52Selection, Osc52Payload),
-    /// OSC 52 clipboard query: the locations asked about.
-    QueryClipboard(Osc52Selection),
-    /// OSC 4 — the set / query operations of one sequence, in wire order.
-    PaletteColors(Vec<PaletteColorOp>),
+    /// OSC 52 clipboard query: the locations asked about, and the terminator
+    /// the query ended with (the reply ends with it too).
+    QueryClipboard(Osc52Selection, OscTerminator),
+    /// OSC 4 — the set / query operations of one sequence, in wire order, and
+    /// the terminator the sequence ended with (a query's reply ends with it).
+    PaletteColors(Vec<PaletteColorOp>, OscTerminator),
     /// OSC 104 — reset the whole palette, or the listed entries.
     ResetPaletteColors(PaletteReset),
     /// OSC 10-19 — the set / query operations of one sequence that apply to a
-    /// supported dynamic colour slot, in wire order.
-    DynamicColors(Vec<DynamicColorOp>),
+    /// supported dynamic colour slot, in wire order, and the terminator the
+    /// sequence ended with (a query's reply ends with it).
+    DynamicColors(Vec<DynamicColorOp>, OscTerminator),
     /// OSC 110 / 111 / 112 / 117 / 119 — reset one dynamic colour slot.
     ResetDynamicColor(DynamicColorSlot),
-    /// OSC 22 — one kitty pointer-shape operation (set, push, pop or query).
-    PointerShape(PointerShapeOp),
+    /// OSC 22 — one kitty pointer-shape operation (set, push, pop or query),
+    /// and the terminator the sequence ended with (a query's reply ends with
+    /// it).
+    PointerShape(PointerShapeOp, OscTerminator),
     /// OSC 1338 `HISTFILE=<path>` — freminal-private shell-information
     /// sub-command reporting the live shell's history-file path.
     ///
@@ -354,7 +360,13 @@ pub enum AnsiOscType {
     /// OSC 99 — kitty stateful desktop notification, carrying the
     /// fully-parsed [`crate::buffer_states::osc_notify_99::Osc99Command`].
     /// Chunk reassembly / transport / GUI are handled downstream.
-    Notify99(crate::buffer_states::osc_notify_99::Osc99Command),
+    ///
+    /// The terminator the chunk ended with is carried because a `p=?` query's
+    /// reply ends with it.
+    Notify99(
+        crate::buffer_states::osc_notify_99::Osc99Command,
+        OscTerminator,
+    ),
     /// OSC 99 chunk the parser refused (an oversized sequence or too many
     /// metadata items).  Carries only the best-effort `i=` and `d=` it held,
     /// so the handler can abandon the transfer the chunk belonged to instead
@@ -375,8 +387,9 @@ pub enum AnsiOscType {
     /// terminal handler validates it before trusting it, as it does for OSC 7).
     ConEmuWorkingDirectory(String),
     /// OSC 7501 — a validated Program Status Protocol report or query. A
-    /// sequence the parser rejects produces nothing.
-    ProgramStatus(ProgramStatusCommand),
+    /// sequence the parser rejects produces nothing. The terminator the
+    /// sequence ended with is carried because a query's reply ends with it.
+    ProgramStatus(ProgramStatusCommand, OscTerminator),
     /// An `OSC 133 ; A` was seen, from any emitter, tagged or not.
     ///
     /// Untrusted and carrying nothing: the shell-integration gate still drops
@@ -410,8 +423,9 @@ pub enum AnsiOscType {
     /// for the same reason as [`AnsiOscType::KittyClipboardOversize`].
     KittyClipboardCancelled,
     /// OSC 21 — the items of one kitty colour-control sequence, in wire order.
-    /// See <https://sw.kovidgoyal.net/kitty/color-stack/>.
-    ColorControl(Vec<ColorControlItem>),
+    /// See <https://sw.kovidgoyal.net/kitty/color-stack/>. The terminator the
+    /// sequence ended with is carried because a query's reply ends with it.
+    ColorControl(Vec<ColorControlItem>, OscTerminator),
     /// OSC 30001 — push the current colours onto the kitty colour stack. See
     /// <https://sw.kovidgoyal.net/kitty/color-stack/>.
     PushColors,
@@ -465,12 +479,12 @@ impl std::fmt::Display for AnsiOscType {
             Self::SetClipboard(sel, content) => {
                 write!(f, "SetClipboard({sel:?}, {}B)", content.len())
             }
-            Self::QueryClipboard(sel) => write!(f, "QueryClipboard({sel:?})"),
-            Self::PaletteColors(ops) => write!(f, "PaletteColors({ops:?})"),
+            Self::QueryClipboard(sel, _) => write!(f, "QueryClipboard({sel:?})"),
+            Self::PaletteColors(ops, _) => write!(f, "PaletteColors({ops:?})"),
             Self::ResetPaletteColors(reset) => write!(f, "ResetPaletteColors({reset:?})"),
-            Self::DynamicColors(ops) => write!(f, "DynamicColors({ops:?})"),
+            Self::DynamicColors(ops, _) => write!(f, "DynamicColors({ops:?})"),
             Self::ResetDynamicColor(slot) => write!(f, "ResetDynamicColor({slot:?})"),
-            Self::PointerShape(op) => write!(f, "PointerShape({op:?})"),
+            Self::PointerShape(op, _) => write!(f, "PointerShape({op:?})"),
             Self::ShellInfoHistFile(path) => write!(f, "ShellInfoHistFile({})", path.display()),
             Self::Notify {
                 source,
@@ -480,7 +494,7 @@ impl std::fmt::Display for AnsiOscType {
                 f,
                 "Notify(source={source:?}, title={title:?}, body={body:?})"
             ),
-            Self::Notify99(cmd) => write!(f, "Notify99(id={:?})", cmd.id),
+            Self::Notify99(cmd, _) => write!(f, "Notify99(id={:?})", cmd.id),
             Self::Notify99Rejected(rejected) => write!(
                 f,
                 "Notify99Rejected(id={:?}, chunk_state={:?})",
@@ -488,7 +502,7 @@ impl std::fmt::Display for AnsiOscType {
             ),
             Self::Progress(update) => write!(f, "Progress({update:?})"),
             Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
-            Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
+            Self::ProgramStatus(command, _) => write!(f, "ProgramStatus({command})"),
             Self::PromptStartSeen => write!(f, "PromptStartSeen"),
             Self::TextSizing(sizing, text) => write!(f, "TextSizing({sizing:?}, {}B)", text.len()),
             Self::KittyFileTransfer(command) => {
@@ -502,7 +516,7 @@ impl std::fmt::Display for AnsiOscType {
             Self::KittyFileTransferCancelled => write!(f, "KittyFileTransferCancelled"),
             Self::KittyClipboardCancelled => write!(f, "KittyClipboardCancelled"),
             // Unknown keys hold raw stream bytes, so only the item count shows.
-            Self::ColorControl(items) => write!(f, "ColorControl({} items)", items.len()),
+            Self::ColorControl(items, _) => write!(f, "ColorControl({} items)", items.len()),
             Self::PushColors => write!(f, "PushColors"),
             Self::PopColors => write!(f, "PopColors"),
         }
@@ -827,15 +841,16 @@ mod tests {
     fn display_ansi_osc_pointer_shape() {
         use crate::buffer_states::pointer_shape::{PointerShape, PointerShapeEntry};
 
-        let s = AnsiOscType::PointerShape(PointerShapeOp::Set(vec![PointerShapeEntry::Shape(
-            PointerShape::Text,
-        )]))
+        let s = AnsiOscType::PointerShape(
+            PointerShapeOp::Set(vec![PointerShapeEntry::Shape(PointerShape::Text)]),
+            OscTerminator::St,
+        )
         .to_string();
         assert!(s.contains("PointerShape"), "got: {s}");
         assert!(s.contains("Set"), "got: {s}");
         assert!(s.contains("Text"), "got: {s}");
         assert_eq!(
-            AnsiOscType::PointerShape(PointerShapeOp::Pop).to_string(),
+            AnsiOscType::PointerShape(PointerShapeOp::Pop, OscTerminator::St).to_string(),
             "PointerShape(Pop)"
         );
     }
@@ -869,7 +884,8 @@ mod tests {
 
     #[test]
     fn display_ansi_osc_query_clipboard() {
-        let s = AnsiOscType::QueryClipboard(Osc52Selection::Clipboard).to_string();
+        let s =
+            AnsiOscType::QueryClipboard(Osc52Selection::Clipboard, OscTerminator::St).to_string();
         assert!(s.contains("QueryClipboard"), "got: {s}");
     }
 
@@ -1026,10 +1042,13 @@ mod tests {
 
     #[test]
     fn display_ansi_osc_palette_colors() {
-        let s = AnsiOscType::PaletteColors(vec![PaletteColorOp {
-            index: 7,
-            request: ColorRequest::Set((255, 128, 0)),
-        }])
+        let s = AnsiOscType::PaletteColors(
+            vec![PaletteColorOp {
+                index: 7,
+                request: ColorRequest::Set((255, 128, 0)),
+            }],
+            OscTerminator::St,
+        )
         .to_string();
         assert!(s.contains("PaletteColors"), "got: {s}");
         assert!(s.contains("255"), "got: {s}");
@@ -1045,10 +1064,13 @@ mod tests {
 
     #[test]
     fn display_ansi_osc_dynamic_colors() {
-        let s = AnsiOscType::DynamicColors(vec![DynamicColorOp {
-            slot: DynamicColorSlot::Background,
-            request: ColorRequest::Query,
-        }])
+        let s = AnsiOscType::DynamicColors(
+            vec![DynamicColorOp {
+                slot: DynamicColorSlot::Background,
+                request: ColorRequest::Query,
+            }],
+            OscTerminator::St,
+        )
         .to_string();
         assert!(s.contains("DynamicColors"), "got: {s}");
         assert!(s.contains("Background"), "got: {s}");
@@ -1205,7 +1227,7 @@ mod tests {
             urgency: None,
             expiry: None,
         };
-        let s = AnsiOscType::Notify99(cmd).to_string();
+        let s = AnsiOscType::Notify99(cmd, OscTerminator::St).to_string();
         assert!(s.contains("Notify99"), "got: {s}");
         assert!(s.contains("abc"), "got: {s}");
     }
@@ -1277,19 +1299,21 @@ mod tests {
         use crate::buffer_states::program_status::{
             ProgramStatusCommand, ProgramStatusReport, ReportedState,
         };
-        let s =
-            AnsiOscType::ProgramStatus(ProgramStatusCommand::Report(ProgramStatusReport::Set {
+        let s = AnsiOscType::ProgramStatus(
+            ProgramStatusCommand::Report(ProgramStatusReport::Set {
                 id: None,
                 state: ReportedState::Idle,
                 app: None,
                 title: None,
                 msg: Some("hidden words".to_owned()),
-            }))
-            .to_string();
+            }),
+            OscTerminator::St,
+        )
+        .to_string();
         assert!(s.starts_with("ProgramStatus(Set("), "got: {s}");
         assert!(!s.contains("hidden"), "got: {s}");
         assert_eq!(
-            AnsiOscType::ProgramStatus(ProgramStatusCommand::Query).to_string(),
+            AnsiOscType::ProgramStatus(ProgramStatusCommand::Query, OscTerminator::St).to_string(),
             "ProgramStatus(Query)"
         );
     }
@@ -1451,13 +1475,16 @@ mod tests {
         use crate::buffer_states::osc_color_control::{
             ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
         };
-        let osc = AnsiOscType::ColorControl(vec![
-            ColorControlItem::Known {
-                key: ColorControlKey::Palette(PaletteKey::plain(1)),
-                op: ColorControlOp::Query,
-            },
-            ColorControlItem::Unknown(Box::from(&b"SECRETKEY"[..])),
-        ]);
+        let osc = AnsiOscType::ColorControl(
+            vec![
+                ColorControlItem::Known {
+                    key: ColorControlKey::Palette(PaletteKey::plain(1)),
+                    op: ColorControlOp::Query,
+                },
+                ColorControlItem::Unknown(Box::from(&b"SECRETKEY"[..])),
+            ],
+            OscTerminator::St,
+        );
         assert_eq!(osc.to_string(), "ColorControl(2 items)");
         assert_eq!(AnsiOscType::PushColors.to_string(), "PushColors");
         assert_eq!(AnsiOscType::PopColors.to_string(), "PopColors");

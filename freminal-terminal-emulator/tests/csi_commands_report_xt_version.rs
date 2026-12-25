@@ -87,9 +87,9 @@ fn report_xtversion_and_device_attributes() {
 #[test]
 fn report_xtversion_malformed_and_recovery() {
     let bad = [
-        "\x1b[>x",    // bad param
-        "\x1b[>1;2c", // unsupported multi-param
-        "\x1b[>",     // truncated
+        "\x1b[>x",      // bad param
+        "\x1b[>1:2;3c", // non-numeric first parameter
+        "\x1b[>",       // truncated
     ];
 
     for s in bad {

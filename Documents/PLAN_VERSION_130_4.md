@@ -164,10 +164,12 @@ Why each lane is ordered as it is:
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | Complete    | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
-| 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | In progress | 142; Lane A after 246              |
+| 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Complete    | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
-| 253 | Unscroll Drops a Straddling Image         | v0.13.4   | S     | In progress | 142; fixes 250                     |
+| 253 | Unscroll Drops a Straddling Image         | v0.13.4   | S     | Complete    | 142; fixes 250                     |
+| 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
+| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
 
 ---
 
@@ -15793,6 +15795,326 @@ failure found earlier on the `task-246` branch (253.4).
   task's root cause, reached by a line feed rather than SU. Committed as
   `fuzz/regressions/multicell_ops/placement_straddling_window_top_by_line_feed_region_1_2` and
   `…_region_1_3`, with their golden lines. Done; Task 250 is fixed by this task.
+
+---
+
+## Task 254 — Escape-Sequence Audit: Code Fixes (v0.13.4; activated 2026-12-24)
+
+**Goal.** Fix the behaviour the 2026-12-24 read-only audit of `docs/vt/` found wrong in the
+code, and the replies that claim more than freminal does. Each fix gets a regression test, and
+its `docs/vt/` entry is updated in the same commit. Reference-data-only corrections are Task 255,
+which runs in parallel and does not touch the entries this task changes. Worktree
+`/home/fred/GitHub/freminal-254`, branch `task-254/vt-audit-fixes`, from `main` `1fd15d4b`.
+
+**Rulings (maintainer, 2026-12-24).**
+
+- **R254.1:** code fixes and untruthful replies are this task; reference-data-only fixes are
+  Task 255. This task updates the `docs/vt/` entry of every sequence whose behaviour it changes.
+  OSC 133 fresh-line belongs to Task 237.
+- **R254.2:** an OSC query reply ends with the query's terminator, as xterm does: BEL is answered
+  with BEL and ST with ST. This covers OSC 4, 10–19 and 52 and every other OSC that replies.
+- **R254.3:** the DA1 reply drops printer (2) and selective erase (6).
+- **R254.4:** implement SGR 8/28 (conceal/reveal), with terminfo `invis`, in a spare
+  `TextAttributes` bit. Any growth of `Cell` or `Row` is a hard stop.
+
+**Task-lead decisions (2026-12-24; accepted by the maintainer the same day).**
+
+- **R254.5 (`?1007`):** xterm's `alternateScroll` and Ghostty's `mouse-alternate-scroll` exist so
+  that wheel-to-arrows on the alternate screen can be switched off. freminal translates
+  unconditionally, so the mode's reset was a no-op and DECRQM reported a state the terminal did
+  not have. Fix: the mode defaults to set (Ghostty's default), which keeps today's behaviour for
+  every program that never sends `?1007`, and the GUI honours a reset.
+- **R254.6 (conceal rendering):** a concealed cell draws its background (including reverse
+  video) and no glyph or text decoration, the "concealed characters" of ECMA-48 8.3.117. The
+  cursor, the selection highlight and the URL hover are unaffected.
+- **R254.7 (conceal and copy):** selecting concealed text copies it, as xterm does; only drawing
+  changes.
+- **R254.8 (paced streams):** OSC 5113 and OSC 5522 replies are paced streams that answer many
+  packets, and both kitty specifications write them with ST, so they keep ST. Unsolicited OSC 99
+  activation, close and alive reports are not query replies and keep ST.
+- **R254.9 (DECSTBM, invalid region):** after the defaults are applied, a region whose bottom is
+  not below its top is ignored (no margin change, no cursor move), as xterm's `CASE_DECSTBM`
+  does, instead of resetting to the full screen.
+
+**Spec findings for the two unconfirmed audit items (254.0).**
+
+- **DECSCUSR Ps above 6:** xterm's `CASE_DECSCUSR` (`charproc.c`) has arms for the default,
+  0 and 1–6 only, so any other Ps leaves the shape and blink unchanged. freminal maps it to a
+  blinking block. Code fix in 254.6.
+- **SGR 0 and an open OSC 8 hyperlink:** the OSC 8 specification (egmontkob's gist) says an OSC 8
+  sequence "just changes the hyperlink" and compares the link to a cell attribute, but never
+  mentions SGR 0. VTE, the reference implementation by the specification's author, keeps the
+  link (`VteCellAttr::reset_sgr_attributes` leaves `hyperlink_idx` alone), as do freminal's own
+  DECCARA and VT52 paths. The specification is silent, so this is a question for the
+  orchestrator: 254.C1.
+
+**CAN and SUB against the cited model.** xterm routes CAN and SUB to `CASE_CAN` / `CASE_SUB` in
+every parse table, including the CSI tables, and both end with `ResetState` (the sequence is
+cancelled). DEC STD 070 (cited in xterm's comment) says the control sequence in progress is
+cancelled. So freminal's CSI state is wrong and its entries are right. xterm also draws an error
+character for SUB (and for CAN in VT100 emulation); freminal draws nothing (254.C2).
+
+### Subtasks (Task 254)
+
+Strictly sequential, one implementer at a time. Each subtask is committed with the suite green,
+its entries updated and `cargo xtask vt render` run, before the next starts.
+
+- **254.1 — SOS and PM consumed to ST.** A discard-string parser state entered by `ESC X`,
+  `ESC ^` and (under S8C1T, like the other 8-bit introducers) `0x98` and `0x9E`. It stores
+  nothing, so it needs no cap; it ends at `ESC \`, at C1 ST under S8C1T, at a bare ESC (which
+  restarts an escape, as APC does) and at CAN or SUB (cancel). BEL is not a terminator, as for
+  APC. Entries `c1-sos`, `c1-pm` become `stub` / `not-planned` ("consumed and ignored"). Fuzz:
+  add `\x98` and `ESC X` to `ansi.dict`; seeds for 7-bit and 8-bit SOS and PM. **Done**
+  (`24b49c13`): `ansi_components/discard_string.rs` (`DiscardStringParser`, one byte of state);
+  unit tests in it and `ansi.rs`, end-to-end tests in `tests/sos_pm_discard.rs` (7-bit, 8-bit
+  under S8C1T, no S8C1T, bare ESC, CAN/SUB, BEL, a 4 MiB body); the trace redacts the body as
+  `SOS/PM`; three seeds each for `ansi_parser` and `terminal_state`.
+- **254.2 — CAN and SUB cancel a CSI.** In the CSI state CAN and SUB end the sequence with
+  nothing dispatched. The concept page and `c0-can` / `c0-sub` are updated; a seed for CAN and
+  SUB inside a CSI. **Done** (`8267ac22`): the CSI, bare-ESC and ESC-intermediate states cancel
+  silently; tests in `ansi.rs` and `tests/csi_cancel.rs` (cursor, DECRQM of `?25`, a BS that still
+  executes); `c0-sub` records the deliberate difference from xterm (254.C2).
+- **254.3 — Clamped cursor counts.** CUU, CUD, CUF, CNL, CPL and the siblings with the same
+  overflow (CUB, CUP/HVP, CHA/HPA, VPA) saturate a parameter at 65535 (xterm's `MAX_I_PARAM`)
+  instead of dropping the sequence. **Done** (`331da63b`): `parse_saturating_param` in
+  `csi_commands/util.rs` (a `u16` fold); REP included; HPR and VPR are not routed; `dsr.rs` keeps
+  its own two-field parser; end-to-end tests in `tests/csi_oversized_counts.rs`.
+- **254.4 — DECSTBM defaults.** A missing, zero or too-large bottom is the last line, a zero top
+  is line 1, and R254.9. Buffer-level tests for `CSI 5 r`, `CSI 5;0 r`, `CSI 5;999 r` and an
+  inverted region. **Done** (`a10e6af6`): `Buffer::set_scroll_region` applies the defaults and
+  ignores an inverted region; buffer tests in `decstbm_default_tests`, end-to-end tests in
+  `tests/decstbm_defaults.rs`; no vttest golden output changed.
+- **254.5 — DA1 and DA2.** DA1 answers `?65;1;4;17;18;22c` (R254.3); DA2 answers only
+  `CSI > c` and `CSI > 0 c`, per xterm's `CASE_DA2`. **Done** (`52cd1883`, with 254.6): attribute
+  18 stays, as DEC's windowing extension (the DECSLRM family; see 254.C7); the `csi-da1` entry
+  lists each one.
+- **254.6 — DECSCUSR and ignored-mode logging.** DECSCUSR Ps above 6 changes nothing; DECSCLM
+  set/reset and the ANSI conformance levels log at debug, as deliberately ignored. **Done**
+  (`52cd1883`): `CursorVisualStyle::from_decscusr` returns `None` above 6 (the infallible
+  `From<usize>` is gone); a `log_capture` test asserts no warning.
+- **254.7 — OSC 777 ignores unknown extensions.** A payload without the `notify;` prefix is
+  dropped with a debug log carrying its length only. Changelog fragment. **Done** (`03fe8254`,
+  with 254.12): `Osc777Command`; `osc-777` is now `done`.
+- **254.8 — OSC replies echo the query's terminator (R254.2).** The OSC parser records the
+  terminator; every synchronous OSC reply (4, 10–19, 21, 22, 52 denied, 99 `p=?`, 7501) and the
+  asynchronous OSC 52 read reply end with it. R254.8 lists what keeps ST. Changelog fragment.
+  **Done** (`eb2a2e94`): `OscTerminator` in `freminal-common`, carried on the reply-capable
+  `AnsiOscType` variants, `WindowManipulation::QueryClipboard` and `GuiReply::Clipboard`
+  (whose `selection` became `Box<str>` to keep `InputEvent` within its 56-byte cap); tests in
+  `tests/osc_reply_terminator.rs` and `tests/osc52_query_policy.rs`. Fuzz oracle: 254.C3.
+- **254.9 — `?1007` honoured (R254.5).** Changelog fragment. **Done** (with 254.C3):
+  `AlternateScroll` defaults to `Enabled` (RIS restores it); `handle_scroll_fallback` sends
+  nothing on the alternate screen when it is reset; DECSTR and the input-reporting reset never
+  touched the mode and still do not.
+- **254.10 — SGR 8/28 conceal and reveal (R254.4, R254.6, R254.7).** Attribute bit, SGR, DECRQSS,
+  DECCARA, renderer, terminfo `invis` and the `sgr` capability, XTGETTCAP. Changelog fragment.
+  **Done** (`0b71bb69`): `Concealment` in `TextAttributes` bit 19; the compact row stores it in the
+  blink byte (visible rows serialise unchanged); `Cell` 64 and `Row` 128 unchanged; a conceal change
+  splits a shaping run; glyph and decoration skips in `vertex.rs`, `block_glyphs.rs` and
+  `decorations.rs`; DECRQSS reports 8 after 7; DECCARA applies 8 and 28, as xterm's
+  `ScrnMarkRectangle` does; XTGETTCAP does not answer `invis`, like `bold` and `blink`.
+- **254.12 — Explicit ignore arms (from 255.C2).** DECLL (`CSI Ps q`), DECSMBV (`CSI Ps SP u`) and
+  `?1015` (urxvt mouse encoding, which warn-logs today) get debug-level "intentionally ignored"
+  arms, and their entries become `stub` / `not-planned`. **Done** (`03fe8254`): DECLL and DECSMBV
+  emit `Skipped`; `?1015` is `Mode::UrxvtMouse`, and DECRQM answers 4 (permanently reset), as for
+  DECSCLM; new entry `dec-mode-1015`.
+- **254.13 — CUU and CUD stop at the scroll margins.** xterm's `CursorUp` / `CursorDown`
+  (`cursor.c`) stop at the top or bottom margin when the cursor is inside the region and at the
+  screen edge otherwise; VT510 CUU/CUD say the same. freminal's `move_cursor_relative` clamps
+  to the screen only (reported by Task 255; verify, then fix with tests; CNL and CPL share the
+  path). **Done** (with 254.C1): `Buffer::vertical_target` applies xterm's formulas; CNL, CPL and
+  VT52 `ESC A` / `ESC B` (xterm's VT52 table routes them to `CASE_CUU` / `CASE_CUD`) follow; tests
+  in `tests/cursor_vertical_margins.rs`; no vttest golden output changed.
+- **254.14 — Reference data for this task's entries (handed over by Task 255).** Per-number
+  xterm anchors on the replying OSC entries (4, 10–12, 17, 19, 52), following 255's `f25e8b64`;
+  `osc-99` internal notes no longer point at the generated file; `osc-22`'s `?` reply
+  description and its 64-name cap, checked against the code; symbol names instead of line
+  numbers in `c0-can`, `c1-sos`, `c1-pm`, `csi-decll`, `csi-decsmbv`,
+  `esc-ansi-conformance-1/2/3`, `sgr-0`, `sgr-8` and `sgr-28`; CAN/SUB wording in
+  `c0-in-sequences.md`, the reply-terminator and CAN/SUB parts of `osc-parsing.md` (outside its
+  "Size limits" section, which 255 edited) and `esc-vt52-other` (verified); `esc-s8c1t` no
+  longer lists SOS and PM as ignored; `esc-vt52-identify` re-checked after 254.5. **Done**: anchors
+  verified in ctlseqs; `osc-22` states its reply items, `MAX_OSC22_NAMES` (64) and the terminator;
+  only `esc-ansi-conformance-1/2/3` and `esc-s8c1t` still had line numbers; `esc-s8c1t` never
+  listed SOS and PM as ignored, and now says they start a discarded string; `c0-in-sequences.md`
+  covers every string state and VT52; the VT52 entries are on Task 255's branch (254.C4–C6).
+- **254.11 — Fuzz-coverage decision and benchmarks.** Record which targets reach 254.1, 254.2 and
+  254.8, the run, and the callgrind Ir deltas against `1fd15d4b`. **Done** (`23732d93` and the
+  following commit). Fuzz: `ansi_parser` and `terminal_state` reach 254.1–254.4, 254.6, 254.7,
+  254.12 and 254.13 through the parser with no policy gate (dictionary `c1_sos`, `esc_sos`,
+  `c0_can`, `c0_sub`, `c1_pm`, `esc_pm`; seeds for SOS/PM and CAN/SUB inside a CSI);
+  `sgr_attributes` already listed SGR 8 and 28 and now exercises conceal through compaction; 254.8
+  is checked by the oracle of 254.C3 in `terminal_state` and `gui_reply`, and OSC 5522's ST by
+  `kitty_clipboard_session`. No new target or nightly minutes: every change is parser-reachable and
+  stateless beyond the existing targets. Run on the final code: `terminal_state` 300 s (79,018
+  runs), `ansi_parser` 180 s (90,521), `gui_reply` 120 s (664,058), no finding; `fuzz-replay`
+  passes. Callgrind (whole bench function, Ir) against `1fd15d4b`: the first measurement found
+  +2.0–2.9% on plain text, SGR, kitty APC and OSC heavy, all in `push_to_limit`'s own code (the
+  SOS/PM arm and the CSI CAN/SUB test in the hot match); moving the arm into a cold
+  `discard_string_step` and the CAN/SUB test under the C0 branch removed it. Final: plain_text
+  +0.08%, sgr_heavy +0.01%, sgr_indexed +0.20%, kitty_apc +0.06%, osc_heavy +0.72% (allocation in
+  the OSC parser), osc_bulk +0.16%, bursty +0.71%, handle_incoming_data +0.23%, build_snapshot
+  +0.77%, cursor_back −5.73%, cup_writes −1.87%, flood −1.63%; nothing above +1%.
+
+### Cleanup entries (Task 254)
+
+- **254.C1 — SGR 0 and an open OSC 8 hyperlink.** Surface: the 254.0 spec check. `CSI 0 m`
+  clears `current_format.url`, so text after it is no longer linked; VTE, freminal's DECCARA and
+  VT52 paths keep the link. The OSC 8 specification does not mention SGR 0. **Ruled
+  (maintainer, 2026-12-24):** SGR 0 keeps an open link; a link ends only at `OSC 8 ;;`. Fix: the
+  `Reset` arm of `apply_sgr` keeps `url`, a test, and the `sgr-0` and `osc-8` entries.
+  Scheduled: in this task, after 254.10. **Done** (with 254.13): the `Reset` arm of `apply_sgr`
+  keeps the link and its span; `apply_deccara_sgr` became redundant and was removed; DECSTR and RIS
+  still end a link; tests in `tests/sgr_hyperlink.rs`.
+- **254.C2 — SUB draws no error character.** Surface: the CAN/SUB model check. xterm draws
+  U+2426 (VT220 and later) for SUB, as the VT220 manual describes; freminal draws nothing.
+  **Ruled (maintainer, 2026-12-24):** SUB draws nothing and still cancels; the `c0-sub` entry
+  records this as a deliberate difference from xterm. Done in 254.2.
+- **254.C3 — The fuzz reply oracle does not tie a reply's terminator to its query's.**
+  Surface: orchestrator review of 254.8 (`eb2a2e94`). `reply_body` in `fuzz/src/lib.rs` is a
+  stateless framing check: before 254.8 it already accepted a 7-bit OSC reply ending in BEL
+  whatever the query, and 254.8 widened that to 8-bit. It cannot see the query. Impact: a
+  regression that answered an ST query with BEL, or put BEL on a kept-ST report, would pass the
+  `terminal_state` and `gui_reply` oracles (the `kitty_clipboard_session` packet check already
+  requires ST on OSC 5522). Fix: `gui_reply` asserts that a `Clipboard` reply ends with the
+  reply's own terminator and that title, icon and OSC 99 reports end with ST; `terminal_state`
+  asserts that no OSC reply written while handling a chunk with no BEL byte ends in BEL (a
+  query's replies are written when its terminator is parsed, so a BEL reply needs a BEL in the
+  same chunk; one OSC 4 query can produce several replies, so a count would be wrong; window
+  commands, and so the
+  asynchronous OSC 52 reply, are dropped in that target). The exact query-to-reply pairing stays
+  covered by `tests/osc_reply_terminator.rs`. Verification: oracle unit tests that fail on a
+  hand-made violation, and a deliberate breakage (every OSC reply written with BEL, then with
+  the terminators swapped) that `fuzz-replay` catches. Scheduled: folded into the 254.9 commit.
+  **Done:** `check_osc_reply_terminator` and `check_unrequested_bel` in `fuzz/src/lib.rs`, a
+  packet test in `kitty_clipboard_session`; both breakages failed `fuzz-replay` (`gui_reply` on
+  `icon_label_hostile` and `clipboard_denied_empty_payload`, `terminal_state` on
+  `color_queries_and_palette`) and the revert passes. A BEL query answered with ST is caught by
+  `gui_reply` and the integration tests, not by `terminal_state`.
+- **254.C4 — Task 255's VT52 cursor entries contradict 254.13.** Surface: 254.14, reading
+  `task-255/vt-reference-audit`. Task 255 adds `esc-vt52-cursor-up` and `esc-vt52-cursor-down`,
+  which say the cursor ignores the scrolling region; after 254.13 (`1261e0d4`) VT52 `ESC A` and
+  `ESC B` stop at the margins like CUU and CUD, as xterm's VT52 table routes them to `CASE_CUU` and
+  `CASE_CUD`. The files do not exist on this branch, so editing them here would be an add/add
+  conflict. Impact: two wrong reference entries once both branches are on `main`. Fix: their
+  descriptions and internal notes state the margin rule (`Buffer::vertical_target`). Verification:
+  `cargo xtask vt check` on the merged tree. Scheduled: orchestrator, at the merge of whichever of
+  Tasks 254 and 255 lands second (one commit on that branch after it takes the other).
+- **254.C5 — Stale task and line references in entries Task 255 also edits.** Surface: 254.14.
+  `c0-other` keeps "183.5 recon" and "Task 134.9" (255 replaced only its line numbers),
+  `dec-mode-2` keeps `VTPrsTbl.c:9262-9263` and task numbers; `c1-decid`'s "cleanup 183.C1"
+  history is removed here (255 does not touch it). Editing the first two here would conflict with
+  255's edits. Fix: symbol names and no task numbers in both. Verification: `vt check`. Scheduled:
+  with 254.C4, at the second merge.
+- **254.C6 — Two named entries did not exist on this branch.** Surface: 254.14. `esc-vt52-other`
+  and `esc-vt52-identify` are added by Task 255. Checked against its branch: `esc-vt52-other`'s
+  claim that CAN and SUB cancel a VT52 escape matches `vt52_control`, and `esc-vt52-identify`'s
+  `ESC / Z` matches `handle_request_device_attributes` after 254.5. No change needed; recorded so
+  the item is closed. Status: closed, no fix.
+- **254.C7 — DA1 attribute 17 may overclaim (spec review R1).** xterm sends 17 ("terminal state
+  interrogation") at a level where it also implements DECRQPSR (`CSI Ps $ w`: DECCIR, DECTABSR); DEC
+  STD 070 groups DECRQPSR and DECRQTSR under that extension. freminal has DECRQSS and DECRQM but
+  neither DECRQPSR nor DECRQTSR. R254.3 ruled the DA1 body, so dropping 17 needs a ruling. In this
+  task: the `csi-da1` notes name the functions behind 17 and the two that are missing, and the plan
+  and entry stop glossing 18 as XTWINOPS (xterm sends 18 by display level; DEC's windowing extension
+  is the DECSLRM family, which freminal has). **Ruled R254.10** (maintainer, 2026-12-24): 17 stays;
+  DECRQPSR and DECRQTSR are Task 256. The reference data has no entry for either, so no gap entry
+  changes here.
+- **254.C8 — Reference-data gaps from the spec review (R2, R3, R5).** `csi-deccara`'s "differences
+  from xterm" claims xterm's DECCARA 0 clears conceal; xterm's `SGR_MASK` omits `INVISIBLE`, so it
+  keeps it, and freminal's now clears it: say so. `c1-sos` / `c1-pm`: a BEL inside the string is
+  discarded, where xterm rings the bell (`sos_table` maps BEL to `CASE_BELL`). `csi-da1` notes name
+  `handle_request_device_attributes`. Scheduled: this task, now.
+- **254.C9 — No VT52 test for the margin rule (R4).** A `?2l` + `ESC A` / `ESC B` case in
+  `tests/cursor_vertical_margins.rs`. Scheduled: this task, now.
+- **254.C10 — DA2 with extra parameters is not answered (R6, pre-existing).** `CSI > 0 ; 1 c` is
+  rejected in `da.rs`; xterm's `CASE_DA2` tests only the first parameter. Fix: answer when the first
+  parameter is 0 or omitted, whatever follows. Scheduled: this task, now (254.5 owns DA2).
+- **254.C11 — DECSTBM drops oversized or extra parameters (R7, pre-existing).** A bottom too long
+  for `usize` drops the sequence and more than two parameters are rejected (`decstbm.rs`); xterm
+  saturates at `MAX_I_PARAM` (then treats it as the last line) and reads only the first two. Fix:
+  `parse_saturating_param` for both, extras ignored. Scheduled: this task, now (254.4 owns DECSTBM).
+- **254.C12 — The `terminal_state` BEL check false-positives on a split tmux wrapper (adversarial
+  review R1, R5).** `check_unrequested_bel` assumes a query is answered in the chunk holding its
+  terminator; inside `DCS tmux;` the BEL is body and the wrapped query is answered when the DCS
+  ends, possibly in a later chunk (`ESC P tmux; ESC ESC ] 11 ; ? BEL` then `ESC \`), and input held
+  back by a partly applied file-transfer packet is parsed later too. The 254.8 rewrite also left no
+  test of a tmux-wrapped BEL query. Fix: the check allows a BEL reply when a BEL was fed in this chunk
+  or in an earlier one not yet followed by a chunk boundary with the parser back in ground state (or
+  the cheapest sound variant); a regression input for the split; an integration test that a wrapped
+  BEL query gets an unwrapped BEL reply. Scheduled: this task, now.
+- **254.C13 — Doc accuracy from the adversarial review (R3, R7, R8, R9).** `sgr-8` names a
+  nonexistent `encode_concealment` (the compactor shares the blink byte); the `TextAttributes`
+  `PartialEq` doc omits concealment; `current_trace_str`'s doc omits an open SOS/PM; the
+  oversized-count changelog and `csi-cuu`/`csi-cud` say "screen edge" where it is now the edge or
+  the margin. Scheduled: this task, now.
+- **254.C14 — `gui_reply`'s `expected_terminator` has a catch-all (R10).** A new OSC-bearing
+  `GuiReply` variant would skip the check silently; list every variant. Scheduled: this task, now.
+- **254.C15 — An SOS/PM body costs one out-of-line call per byte (R11).** Skip a run of body bytes
+  in one step up to the next ESC, CAN, SUB, or 0x9C under S8C1T, as `take_osc_run` does for OSC.
+  Scheduled: this task, now. (R2, R6: already done in `0b7697a9`; R4: `MASTER_PLAN.md` rows are
+  the orchestrator's at merge.)
+- **Done (254.C7–C15, one commit):** C7 `csi-da1` names DECRQSS and DECRQM behind 17 and DECRQPSR
+  and DECRQTSR as planned; C8 entries corrected; C9 VT52 margin tests; C10 `da.rs` reads only the
+  first `CSI >` parameter (`tests/da2_extra_parameters.rs`); C11 DECSTBM saturates and ignores extra
+  parameters (`param_or` lost its last caller and was removed); C12 `check_unrequested_bel` takes a
+  `BelFed` that any BEL fed so far sets (no false positive is possible: with no BEL ever fed, no
+  reply can echo one; it goes quiet once any BEL was fed, the parser state not being observable from
+  the target), regression input `tmux-wrapped-bel-query-split-before-st`, three tmux-wrapper tests;
+  C13 docs; C14 `expected_terminator` lists every variant; C15 `take_discard_run` skips a body run
+  up to ESC, CAN, SUB or (under S8C1T) any byte from 0x80. Ir after C15: plain_text +0.77%,
+  sgr_indexed +0.6%, osc_heavy +0.98% (about 0.7 of it the earlier OSC allocation) against
+  `1fd15d4b`.
+- **254.C16 — `build_snapshot` clean-path Ir after the `main` merge (orchestrator callgrind).**
+  A one-iteration `--test` run against `80574fb0` showed +23.5% on one of the two clean-path IDs.
+  Measured alone with `--exact` it is `build_snapshot_80x24_clean`, 2,386 → 3,073 Ir,
+  deterministic; `clean_pending_reflow` is flat (2,392 → 2,376). The two IDs share one
+  monomorphised closure, which is how the attribution moved between them. Cause: the whole delta is
+  glibc's slow paths on that single call (`_int_malloc` +501, `_int_free_merge_chunk` +102,
+  `_int_free_create_chunk` +86) with the same allocations, which points to a different heap layout
+  left by setup; `build_snapshot`'s own code is +17 Ir. Steady state over about 660,000 calls each
+  (`--profile-time 3`, Ir per `build_snapshot`): clean 1,834.0 → 1,818.0 (−0.9%), pending
+  1,842.0 → 1,823.6 (−1.0%). Status: closed, no change; nothing on the snapshot path regressed.
+- **254.C17 — `csi-cub`'s oversized-count sentence ignores reverse wrap (CodeRabbit 5051250612).**
+  With `?45`/`?1045` and DECAWM, CUB cycles through the region, so a saturated count lands where
+  65535 modulo the ring says (`cub_with_a_huge_count_completes_and_lands_where_the_ring_says`), not
+  at the margin. Fix: the count saturates at 65535 and then follows the usual rules; check CUF,
+  CHA, CUP and VPA for the same overclaim (DECLRMM margins, DECOM). Scheduled: this task, now.
+- **254.C18 — A concealed framed neighbour still joins frame edges (CodeRabbit 5051250622).**
+  `push_run_framing`'s `is_framed` checks only `Framing::Framed`, so in `CSI 51 m A CSI 8 m B
+  CSI 28 m C` the undrawn `B` takes `A`'s right edge and `C`'s left. Fix: a neighbour joins only
+  when it is visible; regression test; check every other neighbour-joined decoration. Encircled
+  draws one ellipse per character and joins nothing. Scheduled: this task, now.
+- **254.C19 — The `?1007` GUI tests do not assert the primary-screen scroll (CodeRabbit
+  5051250632).** They drop every non-arrow event, so a wheel that did nothing would pass. Fix: a
+  snapshot with scrollback, `InputEvent::ScrollView` asserted on the primary screen in both modes,
+  the no-arrow assertion kept; shown to fail with the disabled-mode guard moved ahead of the screen
+  check. Scheduled: this task, now.
+- **254.C20 — A test name fails `lint-typos` (CI on the PR).**
+  A test in `tests/osc_reply_terminator.rs` misspelled the plural of "query" in its name; it is
+  renamed `each_reply_in_a_read_ends_with_the_terminator_of_its_own_query`; `cargo xtask
+  lint-typos` was not in this task's gate list and now is. Scheduled: this task, now.
+
+---
+
+## Task 256 — Presentation and Terminal State Reports (DECRQPSR, DECRQTSR) (stub, v0.13.4)
+
+**Goal.** freminal answers DECRQPSR (`CSI Ps $ w`: Ps 1 the cursor information report DECCIR,
+Ps 2 the tab stop report DECTABSR) and DECRQTSR (`CSI Ps $ u`, the terminal state report), so that
+attribute 17 ("terminal state interrogation") in the DA1 reply is true.
+
+**Why (R254.10, maintainer, 2026-12-24).** Task 254's spec review (254.C7) found that DA1's 17
+claims an extension freminal only half implements: DECRQSS and DECRQM exist, DECRQPSR and DECRQTSR
+do not. The ruling keeps 17 and schedules the two reports here. DA1 17 depends on this task; until
+it lands the `csi-da1` entry says which functions are missing.
+
+**Sources to read at activation.** xterm ctlseqs (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECRSPS,
+DECRSTS) and `charproc.c` (`CASE_DECRQPSR`, `CASE_DECRQTSR`, and how xterm builds each report);
+the VT510 manual (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECTSR); DEC STD 070 (the terminal state
+interrogation extension). Decide at activation whether the restore halves (DECRSPS, DECRSTS) are
+in scope, and how replies are framed (`freminal-reply-path`).
+
+**Dependencies.** Task 254 (DA1 body, reply framing). Not decomposed.
 
 ---
 

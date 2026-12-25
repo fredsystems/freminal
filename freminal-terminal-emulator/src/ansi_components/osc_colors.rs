@@ -30,6 +30,7 @@ use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::osc_color::{
     ColorRequest, DynamicColorOp, PaletteColorOp, PaletteReset,
 };
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::colors::{ColorSpecError, DynamicColorSlot, parse_color_spec};
 
@@ -102,7 +103,13 @@ fn parse_color_request(field: &[u8]) -> Result<ColorRequest, SkipReason> {
 /// or any colour spec [`parse_color_spec`] accepts. An odd number of fields
 /// after the `4` drops the whole sequence; an invalid index or spec skips just
 /// that pair. Nothing is emitted when no pair is valid.
-pub(super) fn handle_osc_palette_color(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+///
+/// `terminator` is how the sequence ended; a query's reply ends with it.
+pub(super) fn handle_osc_palette_color(
+    raw_params: &[u8],
+    terminator: OscTerminator,
+    output: &mut Vec<TerminalOutput>,
+) {
     // The fields are streamed, never collected: one pass counts them, a
     // second walks the pairs.
     let field_count = fields_after_number(raw_params).count();
@@ -131,7 +138,9 @@ pub(super) fn handle_osc_palette_color(raw_params: &[u8], output: &mut Vec<Termi
     skipped.log("OSC 4", "value(s)", raw_params);
 
     if !ops.is_empty() {
-        output.push(TerminalOutput::OscResponse(AnsiOscType::PaletteColors(ops)));
+        output.push(TerminalOutput::OscResponse(AnsiOscType::PaletteColors(
+            ops, terminator,
+        )));
     }
 }
 
@@ -175,9 +184,12 @@ pub(super) fn handle_osc_reset_palette(raw_params: &[u8], output: &mut Vec<Termi
 /// (pointer colours, Tektronix colours) consume their value and are ignored.
 /// An empty value or an invalid spec skips just that code. Nothing is emitted
 /// when no value targets a supported slot.
+///
+/// `terminator` is how the sequence ended; a query's reply ends with it.
 pub(super) fn handle_osc_dynamic_colors(
     start_code: u16,
     raw_params: &[u8],
+    terminator: OscTerminator,
     output: &mut Vec<TerminalOutput>,
 ) {
     let mut ops = Vec::new();
@@ -199,7 +211,9 @@ pub(super) fn handle_osc_dynamic_colors(
     skipped.log("OSC 10-19", "value(s)", raw_params);
 
     if !ops.is_empty() {
-        output.push(TerminalOutput::OscResponse(AnsiOscType::DynamicColors(ops)));
+        output.push(TerminalOutput::OscResponse(AnsiOscType::DynamicColors(
+            ops, terminator,
+        )));
     }
 }
 
@@ -226,6 +240,7 @@ mod tests {
     use freminal_common::buffer_states::osc_color::{
         ColorRequest, DynamicColorOp, PaletteColorOp, PaletteReset,
     };
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
     use freminal_common::colors::DynamicColorSlot;
 
@@ -243,6 +258,7 @@ mod tests {
             ops.iter()
                 .map(|&(index, request)| PaletteColorOp { index, request })
                 .collect(),
+            OscTerminator::Bel,
         ))]
     }
 
@@ -251,6 +267,7 @@ mod tests {
             ops.iter()
                 .map(|&(slot, request)| DynamicColorOp { slot, request })
                 .collect(),
+            OscTerminator::Bel,
         ))]
     }
 
@@ -287,7 +304,13 @@ mod tests {
     fn osc4_set_palette_color_hash_format() {
         assert_eq!(
             feed_osc(b"4;42;#aabbcc\x1b\\"),
-            palette(&[(42, Set((0xaa, 0xbb, 0xcc)))])
+            vec![TerminalOutput::OscResponse(AnsiOscType::PaletteColors(
+                vec![PaletteColorOp {
+                    index: 42,
+                    request: Set((0xaa, 0xbb, 0xcc)),
+                }],
+                OscTerminator::St,
+            ))]
         );
     }
 
@@ -297,7 +320,7 @@ mod tests {
         // repeated for every palette index.  Each entry must still parse
         // (to the same gamut-mapped colour) rather than being dropped.
         let single = feed_osc(b"4;0;oklch(0.5 1e308 30)\x07");
-        let [TerminalOutput::OscResponse(AnsiOscType::PaletteColors(ops))] = single.as_slice()
+        let [TerminalOutput::OscResponse(AnsiOscType::PaletteColors(ops, _))] = single.as_slice()
         else {
             panic!("expected one PaletteColors response, got {single:?}");
         };

@@ -116,8 +116,8 @@ fn decscusr_valid_range_and_default_and_invalid() {
         );
     }
 
-    // Bare `CSI q` has no SP intermediate, so it is not DECSCUSR: it is a
-    // recognised-but-unhandled sequence and must produce no cursor-style output.
+    // Bare `CSI q` has no SP intermediate, so it is not DECSCUSR: it is
+    // DECLL, recognised and ignored, and must produce no cursor-style output.
     let outs = push_seq("\x1b[q");
     assert!(
         !outs.iter().any(|o| matches!(
@@ -126,8 +126,9 @@ fn decscusr_valid_range_and_default_and_invalid() {
         )),
         "bare CSI q must not produce a cursor style, got {outs:?}"
     );
-    assert!(
-        outs.is_empty(),
-        "bare CSI q must produce no output, got {outs:?}"
+    assert_eq!(
+        outs,
+        [TerminalOutput::Skipped],
+        "bare CSI q is DECLL: recognised and ignored"
     );
 }

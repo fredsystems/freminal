@@ -136,10 +136,12 @@ re-decomposed at activation.
 | 247 | Seeded Random Source for Clipboard Fuzz     | v0.13.4   | S     | Complete    | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters                | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 246 | Torn Text-Sizing Block's Scrollback Rows    | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
-| 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | In progress | 142; Lane A after 246              |
+| 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | Complete    | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback    | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
-| 253 | Unscroll Drops a Straddling Image           | v0.13.4   | S     | In progress | 142; fixes 250                     |
+| 253 | Unscroll Drops a Straddling Image           | v0.13.4   | S     | Complete    | 142; fixes 250                     |
+| 254 | Escape-Sequence Audit: Code Fixes           | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
+| 256 | Presentation and Terminal State Reports     | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

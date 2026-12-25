@@ -1,0 +1,7 @@
+kind = "added"
+area = "terminal"
+summary = "Concealed text (SGR 8) is now hidden, and SGR 28 shows it again."
+details = """
+Concealed text keeps its background but draws no characters and no underline or strikethrough, and
+selecting it still copies the text. The terminfo entry now declares `invis`, and `sgr` sets conceal.
+"""

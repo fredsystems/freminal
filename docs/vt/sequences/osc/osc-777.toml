@@ -1,8 +1,8 @@
 family = "osc"
 name = "rxvt-unicode Extension Command (Desktop Notification)"
 syntax = "OSC 777 ; notify ; title ; body ST"
-status = "partial"
-summary = "Shows a desktop notification with a title and a body; other rxvt-unicode extension prefixes are shown as plain notifications instead of being ignored."
+status = "done"
+summary = "Shows a desktop notification with a title and a body; any other rxvt-unicode extension name is ignored."
 concepts = ["osc-parsing"]
 description = '''
 OSC 777 is rxvt-unicode's way of passing a command to one of its Perl
@@ -12,11 +12,10 @@ ST` shows a notification with the given title and body. The body is everything
 after the second semicolon, so it may itself contain semicolons; with no body
 the notification has only a title. A sequence with no text at all is ignored.
 
-Freminal does not run rxvt-unicode extensions, so any other prefix is not
-treated as a command for an extension: the whole text after `OSC 777 ;`,
-prefix included, is shown as the body of a notification with no title, where a
-terminal without that extension would ignore it. The text must be valid
-UTF-8, or the sequence is ignored.
+Freminal does not run rxvt-unicode extensions, so a sequence whose first
+parameter is anything other than `notify` is ignored, as in a terminal
+without that extension. The text must be valid UTF-8, or the sequence is
+ignored.
 
 Notifications are opt-in. They are shown only when `[notifications] enabled`
 and `osc_777` are on (both are needed; `osc_777` defaults to on and `enabled`
@@ -27,14 +26,10 @@ Parsed in `freminal-terminal-emulator/src/ansi_components/osc_notify.rs`
 (`handle_osc_notify_777`, `parse_777_payload`) into
 `AnsiOscType::Notify { source: OscNotifySource::Osc777, .. }`, which
 `freminal/src/gui/notifications.rs` routes through the same router as OSC 9,
-honouring the `osc_777` toggle. The no-`notify;` fallback (whole payload as an
-untitled body) is deliberate in the parser and covered by
-`parse_777_payload_variants`.
+honouring the `osc_777` toggle. A payload without the `notify;` prefix is `Osc777Command::OtherExtension`:
+dropped with a debug line that carries only the sequence length.
 '''
 
 [[reference]]
 source = "urxvtperl"
 anchor = "on_osc_seq_perl"
-
-[gap]
-importance = "low"

@@ -15,8 +15,8 @@ use crossbeam_channel::Receiver;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
-const DA1_7BIT: &[u8] = b"\x1b[?65;1;2;4;6;17;18;22c";
-const DA1_8BIT: &[u8] = b"\x9b?65;1;2;4;6;17;18;22c";
+const DA1_7BIT: &[u8] = b"\x1b[?65;1;4;17;18;22c";
+const DA1_8BIT: &[u8] = b"\x9b?65;1;4;17;18;22c";
 
 fn make_state() -> (TerminalState, Receiver<PtyWrite>) {
     let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
@@ -98,4 +98,28 @@ fn decid_reply_precedes_a_following_da1_in_the_same_read() {
     let mut want = DA1_7BIT.to_vec();
     want.extend_from_slice(DA1_7BIT);
     assert_eq!(reply_to(&mut state, &rx, b"\x1bZ\x1b[c"), want);
+}
+
+// ── DA2 answers only Ps 0 ───────────────────────────────────────────────────
+
+const DA2: &[u8] = b"\x1b[>65;0;0c";
+
+#[test]
+fn da2_without_a_parameter_and_with_zero_are_answered() {
+    let (mut state, rx) = make_state();
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[>c"), DA2);
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[>0c"), DA2);
+}
+
+#[test]
+fn da2_with_a_non_zero_parameter_is_not_answered() {
+    let (mut state, rx) = make_state();
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[>1c"), b"");
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[>5c"), b"");
+}
+
+#[test]
+fn an_ignored_da2_leaves_the_following_da1_as_the_only_reply() {
+    let (mut state, rx) = make_state();
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[>1c\x1b[c"), DA1_7BIT);
 }

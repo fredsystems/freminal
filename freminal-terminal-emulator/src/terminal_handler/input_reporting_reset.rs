@@ -166,7 +166,7 @@ mod tests {
             backarrow_key_mode: Decbkm::BackarrowSendsBs,
             meta_sends_escape: MetaSendsEscape::Reset,
             alt_sends_escape: AltSendsEscape::Set,
-            alternate_scroll: AlternateScroll::Enabled,
+            alternate_scroll: AlternateScroll::Disabled,
             color_scheme_reporting: ColorSchemeReporting::Enabled,
             color_scheme: ColorScheme::Light,
         }

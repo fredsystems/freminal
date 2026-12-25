@@ -28,6 +28,7 @@ use freminal_common::{
             s8c1t::S8c1t,
             sync_updates::SynchronizedUpdates,
             theme::{ColorScheme, ColorSchemeReporting},
+            urxvt_mouse::UrxvtMouse,
             xtextscrn::SaveCursor1048,
             xtmsewin::XtMseWin,
         },
@@ -584,7 +585,8 @@ impl TerminalState {
             | Mode::XtRevWrap2(_)
             | Mode::LineFeedMode(Lnm::Query)
             | Mode::Decanm(Decanm::Query)
-            | Mode::Decsclm(Decsclm::Query) => {}
+            | Mode::Decsclm(Decsclm::Query)
+            | Mode::UrxvtMouse(UrxvtMouse::Query) => {}
             // DECANM: the handler owns the authoritative `vt52_mode` flag and
             // the parser applied its own copy when it emitted the output. Only
             // the LNM copy here changes: VT52 mode has no line feed mode, and
@@ -605,7 +607,7 @@ impl TerminalState {
             // ── ?2031 colour-scheme reporting Set/Reset ─────────
             Mode::ColorSchemeReporting(v) => self.modes.color_scheme_reporting = *v,
             // ── Modes parsed but not yet acted on ─────────────
-            Mode::NoOp | Mode::Decsclm(_) | Mode::Unknown(_) => {
+            Mode::NoOp | Mode::Decsclm(_) | Mode::UrxvtMouse(_) | Mode::Unknown(_) => {
                 debug!("Mode not acted on by either layer: {mode}");
             }
         }

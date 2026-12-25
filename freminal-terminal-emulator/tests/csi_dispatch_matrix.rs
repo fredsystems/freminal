@@ -255,6 +255,8 @@ fn mode_and_report_routes() -> Vec<Route> {
             vec![TerminalOutput::SaveCursorOrSetLeftAndRightMargins],
         ),
         route(None, b"", b'u', b"", vec![TerminalOutput::RestoreCursor]),
+        // DECLL: recognised and ignored.
+        route(None, b"", b'q', b"1", vec![TerminalOutput::Skipped]),
         route(
             None,
             b"",
@@ -338,6 +340,8 @@ fn intermediate_routes() -> Vec<Route> {
                 CursorVisualStyle::VerticalLineCursorBlink,
             )],
         ),
+        // DECSMBV: recognised and ignored.
+        route(None, b" ", b'u', b"3", vec![TerminalOutput::Skipped]),
     ]
 }
 
@@ -583,10 +587,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 34 plain + 9 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 62 keys.
-    assert_eq!(routes.len(), 62, "routed table size drifted");
+    // 35 plain + 10 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 64 keys.
+    assert_eq!(routes.len(), 64, "routed table size drifted");
     assert_eq!(
-        routed_seen, 62,
+        routed_seen, 64,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");
@@ -812,7 +816,7 @@ fn csi_decll_q_is_not_cursor_style() {
         )),
         "DECLL must not set a cursor style: {output:?}"
     );
-    assert_eq!(output, []);
+    assert_eq!(output, [TerminalOutput::Skipped]);
     assert_eq!(outcome, ParserOutcome::Finished);
 }
 
@@ -823,7 +827,7 @@ fn csi_decsmbv_space_u_is_not_restore_cursor() {
         !output.contains(&TerminalOutput::RestoreCursor),
         "DECSMBV must not restore the cursor: {output:?}"
     );
-    assert_eq!(output, []);
+    assert_eq!(output, [TerminalOutput::Skipped]);
     assert_eq!(outcome, ParserOutcome::Finished);
 }
 
