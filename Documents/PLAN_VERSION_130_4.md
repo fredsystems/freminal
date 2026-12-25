@@ -16432,8 +16432,8 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   that button. A press with no release is xterm behaviour too, and programs already cope with
   it. The pane-switch case has no xterm counterpart. Recommended: no change.
   Reporting a synthetic release at a clamped position would invent bytes xterm never sends.
-  Status: **awaiting the orchestrator's ruling before merge**. If ruled for a change, it
-  becomes a subtask of this task.
+  Status: **ruled by R243.3 (maintainer, 2026-12-25): change.** A pane that forgets a press it
+  reported sends the paired release then, at the last reported position. Fixed as 243.C17.
 - **243.C2 — `freminal-toast-options` lists six freminal toast categories.** Found in the 243.5
   recon. The code had seven before this task (`KittyFileImages`) and has eight after it
   (`HeldPaneReset`). Impact: a reader of the skill may miss categories when adding one. Scope:
@@ -16551,6 +16551,33 @@ Entries 243.C3–243.C12 come from the branch reviews (spec and adversarial, 202
   (2026-12-24): `ViewState::pending_drag_motion` and `replay_pending_drag_motion`, run after
   each pane's frame; cleared with the press records (`ViewState::forget_reported_presses`) and on
   any out-of-frame release. The replay is tested directly; the call site in the frame is not.
+- **243.C17 — A reported press lost its release when the pane forgot it (CodeRabbit, PR #730;
+  243.C1).** Every forget path dropped the record of a press the program had received: a
+  suppressed frame (an overlay), a pane not shown (hidden tab, zoomed out), window focus loss, a
+  release outside the pane, and a release in a pane no longer active. The release that ended the
+  gesture was then not reported, and the program kept the button down. Before this task such a
+  release was forwarded when it landed inside the pane. **R243.3 (maintainer, 2026-12-25):** the
+  pane sends the paired release when it forgets a press it reported, at the last position
+  reported to the program, with the encoding and modifier rules of a normal release, and not if
+  the tracking mode was turned off (or the pane's program has exited) since. The record is gone
+  afterwards, so the real release later sends nothing. Verification: a test per forget path that
+  fails without the fix, and a test that the later real release sends no second release.
+  Scheduled: fixed in this task. **Done** (2026-12-25): `ReportedPresses::take_owed`, and
+  `release_forgotten_presses` / `release_forgotten_press` in `pty_mouse_report.rs`, which encode
+  through `handle_pointer_button` and send through `send_mouse_report`. The release carries no
+  modifiers (the pane keeps none for its last report). `forget_release` is removed. With the send
+  disabled, 12 tests fail across every forget path.
+- **243.C18 — Toast layout cloned each drawn input (CodeRabbit, PR #730).** C14's
+  `layout_positioned` built a filtered copy of the layout inputs (strings and button vectors) on
+  every call, a cost every toast paid in every window. Fix: the anchors carry an `Option` per
+  input (absent for a toast another window owns) and `group_and_layout` skips absent ones,
+  borrowing `inputs` as at the merge base, so the render path does no more work than before C14.
+  Verification: the layout tests; the reason for no benchmark is recorded in the Done note.
+  Scheduled: fixed in this task. **Done** (2026-12-25): `group_and_layout` takes
+  `&[Option<(ToastPosition, ToastGeometry)>]` and borrows `inputs`. No benchmark: against the
+  merge base `8c2f0507` the path adds one reach comparison per toast and nothing else (the
+  anchors vector holds `Copy` data of the same length as before; the per-group clone inside
+  `group_and_layout` predates the branch), over a stack capped at five toasts.
 
 ---
 

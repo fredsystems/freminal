@@ -32,7 +32,10 @@ use freminal_windowing::PointerMotionEvent;
 use freminal_common::buffer_states::modes::mouse::MouseTrack;
 use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
 
-use crate::gui::mouse::{FreminalMousePosition, PreviousMouseState, handle_pointer_moved};
+use crate::gui::mouse::{
+    FreminalMousePosition, PreviousMouseState, handle_pointer_button, handle_pointer_moved,
+};
+use crate::gui::panes::PaneLife;
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::view_state::ViewState;
 
@@ -278,6 +281,74 @@ pub(in crate::gui) fn replay_pending_drag_motion(
         held_press,
         motion,
     );
+}
+
+/// Send the child the release of `button`, at the last position reported to
+/// it, for a press the pane reported and is now forgetting.
+///
+/// Built through the ordinary release encoder, so the encoding, S8C1T framing
+/// and the tracking levels that send no release (X10) behave as for a real
+/// release. The modifiers are none: the pane keeps no modifiers for its last
+/// report, and a release with none is a valid report. Nothing is sent when the
+/// pane's program has ended, tracking has since been turned off, or no
+/// position was ever reported.
+fn send_forgotten_release(
+    view_state: &ViewState,
+    snap: &TerminalSnapshot,
+    input_tx: &Sender<InputEvent>,
+    pane_life: PaneLife,
+    button: egui::PointerButton,
+) {
+    if !pane_life.accepts_reports() {
+        return;
+    }
+    let Some(position) = view_state.immediate_mouse_report.position else {
+        return;
+    };
+    let released = PreviousMouseState::new(button, false, position, egui::Modifiers::NONE);
+    if let Some(bytes) = handle_pointer_button(
+        button,
+        &released,
+        &snap.mouse_tracking,
+        &snap.mouse_encoding,
+        snap.s8c1t,
+    ) {
+        send_mouse_report(bytes, input_tx);
+    }
+}
+
+/// Forget every press the pane reported (and the drag motion held for a press
+/// not yet recorded), and send the child the paired release of each, one per
+/// button in a fixed order, at the last position reported to it.
+///
+/// For a gesture whose real release can no longer be paired: a suppressed
+/// frame, window focus loss, a pane that is not shown. A press that was not
+/// reported owes nothing.
+pub(in crate::gui) fn release_forgotten_presses(
+    view_state: &mut ViewState,
+    snap: &TerminalSnapshot,
+    input_tx: &Sender<InputEvent>,
+    pane_life: PaneLife,
+) {
+    for button in view_state.forget_reported_presses() {
+        send_forgotten_release(view_state, snap, input_tx, pane_life, button);
+    }
+}
+
+/// End `button`'s record for a release that will not be reported (it landed
+/// outside the pane, or in a pane that is no longer active), and send the
+/// child the release it is owed at the last position reported to it. The
+/// release that arrives is then unpaired and sends nothing.
+pub(in crate::gui) fn release_forgotten_press(
+    view_state: &mut ViewState,
+    snap: &TerminalSnapshot,
+    input_tx: &Sender<InputEvent>,
+    pane_life: PaneLife,
+    button: egui::PointerButton,
+) {
+    if view_state.reported_presses.take_release(button) == PressReport::Reported {
+        send_forgotten_release(view_state, snap, input_tx, pane_life, button);
+    }
 }
 
 #[cfg(test)]
@@ -1392,7 +1463,143 @@ mod tests {
     #[test]
     fn forgetting_the_presses_drops_a_held_drag() {
         let mut f = drag_ahead_of_the_press_frame();
-        f.view_state.forget_reported_presses();
+        release_forgotten_presses(&mut f.view_state, &f.snap, &f.input_tx, PaneLife::Running);
         assert_eq!(f.view_state.pending_drag_motion, None);
+    }
+
+    // ── The release owed for a forgotten press ───────────────────────
+
+    /// A pane that reported a press at [`PRESS_POS`] (cell (1, 0)).
+    fn pane_holding(buttons: &[egui::PointerButton], f: &mut Fixture) {
+        for button in buttons {
+            f.view_state
+                .reported_presses
+                .note_press(*button, PressReport::Reported);
+        }
+        f.view_state.immediate_mouse_report.position =
+            pointer_position_in_pane(&clean_report_inputs(), PRESS_POS);
+    }
+
+    fn forget_all(f: &mut Fixture) {
+        release_forgotten_presses(&mut f.view_state, &f.snap, &f.input_tx, PaneLife::Running);
+    }
+
+    fn drain(f: &Fixture) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| sent_bytes(&f.input_rx)).collect()
+    }
+
+    #[test]
+    fn a_forgotten_press_is_released_at_the_last_reported_position_in_sgr() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        pane_holding(&[egui::PointerButton::Primary], &mut f);
+        forget_all(&mut f);
+        assert_eq!(drain(&f), vec![b"\x1b[<0;2;1m".to_vec()]);
+        assert!(f.view_state.reported_presses.is_empty());
+    }
+
+    #[test]
+    fn a_forgotten_press_is_released_in_the_legacy_encoding() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::X11);
+        pane_holding(&[egui::PointerButton::Primary], &mut f);
+        forget_all(&mut f);
+        // Legacy release is button 3 (32 + 3 = '#'); cell (1, 0) is
+        // column 32 + 2 = '"' and row 32 + 1 = '!'.
+        assert_eq!(drain(&f), vec![b"\x1b[M#\"!".to_vec()]);
+    }
+
+    #[test]
+    fn each_forgotten_button_gets_its_own_release_in_a_fixed_order() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        pane_holding(
+            &[
+                egui::PointerButton::Middle,
+                egui::PointerButton::Primary,
+                egui::PointerButton::Secondary,
+            ],
+            &mut f,
+        );
+        f.view_state
+            .reported_presses
+            .note_release_pending(egui::PointerButton::Secondary);
+        forget_all(&mut f);
+        assert_eq!(
+            drain(&f),
+            vec![
+                b"\x1b[<0;2;1m".to_vec(),
+                b"\x1b[<2;2;1m".to_vec(),
+                b"\x1b[<1;2;1m".to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_press_that_was_not_reported_is_not_released() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        pane_holding(&[], &mut f);
+        f.view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::NotReported);
+        forget_all(&mut f);
+        assert_eq!(drain(&f), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn nothing_is_sent_when_tracking_was_turned_off_meanwhile() {
+        let mut f = fixture(MouseTrack::NoTracking, MouseEncoding::Sgr);
+        pane_holding(&[egui::PointerButton::Primary], &mut f);
+        forget_all(&mut f);
+        assert_eq!(drain(&f), Vec::<Vec<u8>>::new());
+        assert!(f.view_state.reported_presses.is_empty(), "still forgotten");
+    }
+
+    #[test]
+    fn x10_sends_no_release() {
+        let mut f = fixture(MouseTrack::XtMsex10, MouseEncoding::X11);
+        pane_holding(&[egui::PointerButton::Primary], &mut f);
+        forget_all(&mut f);
+        assert_eq!(drain(&f), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn nothing_is_sent_to_a_program_that_has_exited_or_when_no_position_was_reported() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        pane_holding(&[egui::PointerButton::Primary], &mut f);
+        release_forgotten_presses(&mut f.view_state, &f.snap, &f.input_tx, PaneLife::Held);
+        assert_eq!(drain(&f), Vec::<Vec<u8>>::new());
+        assert!(f.view_state.reported_presses.is_empty());
+
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        f.view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::Reported);
+        forget_all(&mut f);
+        assert_eq!(drain(&f), Vec::<Vec<u8>>::new());
+        assert!(f.view_state.reported_presses.is_empty());
+    }
+
+    #[test]
+    fn a_single_forgotten_release_sends_only_that_buttons_release_once() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        pane_holding(
+            &[egui::PointerButton::Primary, egui::PointerButton::Middle],
+            &mut f,
+        );
+        for _ in 0..2 {
+            release_forgotten_press(
+                &mut f.view_state,
+                &f.snap,
+                &f.input_tx,
+                PaneLife::Running,
+                egui::PointerButton::Primary,
+            );
+        }
+        assert_eq!(drain(&f), vec![b"\x1b[<0;2;1m".to_vec()]);
+        assert_eq!(
+            f.view_state
+                .reported_presses
+                .press_of(egui::PointerButton::Middle),
+            PressReport::Reported,
+            "another button is untouched"
+        );
     }
 }

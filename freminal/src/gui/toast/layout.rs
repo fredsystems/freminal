@@ -879,7 +879,8 @@ const fn canonical_anchor(
 }
 
 /// Group `inputs` by the effective anchor each was resolved to (`anchors[i]`
-/// for `inputs[i]`, same length, same order — see [`resolve_anchor`]), run
+/// for `inputs[i]`, same length, same order — see [`resolve_anchor`]; `None`
+/// for a toast this window does not draw, which is skipped), run
 /// [`layout_toasts`] once per group of toasts sharing an anchor (so they
 /// still stack against each other), then scatter every group's outputs back
 /// into one `Vec<ToastLayoutOutput>` in the SAME order as `inputs`.
@@ -910,7 +911,7 @@ const fn canonical_anchor(
 /// scan stays cheap.
 fn group_and_layout(
     inputs: &[ToastLayoutInput],
-    anchors: &[(ToastPosition, ToastGeometry)],
+    anchors: &[Option<(ToastPosition, ToastGeometry)>],
     visuals: &egui::Visuals,
     ppp: f32,
 ) -> Vec<ToastLayoutOutput> {
@@ -920,9 +921,13 @@ fn group_and_layout(
     // sharing the same layout key, preserving first-seen group order. The
     // key collapses coincident centered anchors (see `layout_key`); the
     // per-group `content_rect` is retained so `canonical_anchor` can rebuild
-    // the top-right stack's geometry when the key is `None`.
+    // the top-right stack's geometry when the key is `None`. An input with no
+    // anchor is not drawn in this window and joins no group.
     let mut groups: Vec<(Option<egui::Rect>, egui::Rect, Vec<usize>)> = Vec::new();
-    for (idx, &(position, geom)) in anchors.iter().enumerate() {
+    for (idx, anchor) in anchors.iter().enumerate() {
+        let Some((position, geom)) = *anchor else {
+            continue;
+        };
         let key = layout_key(position, geom);
         if let Some(group) = groups.iter_mut().find(|(gk, _, _)| *gk == key) {
             group.2.push(idx);
@@ -976,31 +981,33 @@ impl ToastStack {
     ) -> Vec<ToastLayoutOutput> {
         debug_assert_eq!(inputs.len(), self.entries.len());
 
-        let mut drawn_inputs: Vec<ToastLayoutInput> = Vec::with_capacity(inputs.len());
-        let mut anchors: Vec<(ToastPosition, ToastGeometry)> = Vec::with_capacity(inputs.len());
-        for (toast, input) in self.entries.iter().zip(inputs) {
-            let (origin_window, origin_pane) = match toast.origin() {
-                Some((window, pane)) if window == this_window_id => {
-                    (ToastOriginWindow::This, Some(pane))
+        let anchors: Vec<Option<(ToastPosition, ToastGeometry)>> = self
+            .entries
+            .iter()
+            .map(|toast| {
+                let (origin_window, origin_pane) = match toast.origin() {
+                    Some((window, pane)) if window == this_window_id => {
+                        (ToastOriginWindow::This, Some(pane))
+                    }
+                    Some((_, pane)) => (ToastOriginWindow::Other, Some(pane)),
+                    None => (ToastOriginWindow::Other, None),
+                };
+                if toast.reach() == ToastReach::OriginWindow
+                    && origin_window != ToastOriginWindow::This
+                {
+                    return None;
                 }
-                Some((_, pane)) => (ToastOriginWindow::Other, Some(pane)),
-                None => (ToastOriginWindow::Other, None),
-            };
-            if toast.reach() == ToastReach::OriginWindow && origin_window != ToastOriginWindow::This
-            {
-                continue;
-            }
-            drawn_inputs.push(input.clone());
-            anchors.push(resolve_anchor(
-                toast.position(),
-                origin_window,
-                origin_pane,
-                content_rect,
-                resolve_pane_rect,
-            ));
-        }
+                Some(resolve_anchor(
+                    toast.position(),
+                    origin_window,
+                    origin_pane,
+                    content_rect,
+                    resolve_pane_rect,
+                ))
+            })
+            .collect();
 
-        group_and_layout(&drawn_inputs, &anchors, visuals, ppp)
+        group_and_layout(inputs, &anchors, visuals, ppp)
     }
 
     /// Measure and shape every active toast's text, returning the
@@ -1901,9 +1908,9 @@ mod tests {
             test_input(3, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::TopRightStack, top_right_geom),
-            (ToastPosition::WindowCentered, window_centered_geom),
-            (ToastPosition::TopRightStack, top_right_geom),
+            Some((ToastPosition::TopRightStack, top_right_geom)),
+            Some((ToastPosition::WindowCentered, window_centered_geom)),
+            Some((ToastPosition::TopRightStack, top_right_geom)),
         ];
         let visuals = egui::Visuals::dark();
         let outputs = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -1914,6 +1921,46 @@ mod tests {
         assert_eq!(
             outputs.iter().map(|o| o.id).collect::<Vec<_>>(),
             vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn group_and_layout_skips_an_input_with_no_anchor_and_keeps_the_rest_in_order() {
+        let geom = ToastGeometry {
+            content_rect: test_window_rect(),
+            active_pane_rect: None,
+        };
+        let inputs = [
+            test_input(1, 100.0, DetailLine::Absent, SETTLED_ANIM),
+            test_input(2, 100.0, DetailLine::Absent, SETTLED_ANIM),
+            test_input(3, 100.0, DetailLine::Absent, SETTLED_ANIM),
+        ];
+        let anchors = [
+            Some((ToastPosition::TopRightStack, geom)),
+            None,
+            Some((ToastPosition::TopRightStack, geom)),
+        ];
+        let outputs = group_and_layout(&inputs, &anchors, &egui::Visuals::dark(), 1.0);
+        let without = [inputs[0].clone(), inputs[2].clone()];
+        let direct = layout_toasts(
+            &without,
+            ToastPosition::TopRightStack,
+            geom,
+            &egui::Visuals::dark(),
+            1.0,
+        );
+
+        assert_eq!(ids(&outputs), vec![1, 3], "the unanchored toast is absent");
+        assert_eq!(
+            outputs
+                .iter()
+                .map(|o| o.hit_rect_logical)
+                .collect::<Vec<_>>(),
+            direct
+                .iter()
+                .map(|o| o.hit_rect_logical)
+                .collect::<Vec<_>>(),
+            "the others stack as if it were not there"
         );
     }
 
@@ -1933,8 +1980,8 @@ mod tests {
             test_input(11, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::TopRightStack, geom),
-            (ToastPosition::TopRightStack, geom),
+            Some((ToastPosition::TopRightStack, geom)),
+            Some((ToastPosition::TopRightStack, geom)),
         ];
         let visuals = egui::Visuals::dark();
         let grouped = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -1972,8 +2019,8 @@ mod tests {
             test_input(2, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::PaneCentered, geom_left),
-            (ToastPosition::PaneCentered, geom_right),
+            Some((ToastPosition::PaneCentered, geom_left)),
+            Some((ToastPosition::PaneCentered, geom_right)),
         ];
         let visuals = egui::Visuals::dark();
         let outputs = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -2011,8 +2058,8 @@ mod tests {
             test_input(2, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::PaneCentered, pane_geom),
-            (ToastPosition::WindowCentered, window_geom),
+            Some((ToastPosition::PaneCentered, pane_geom)),
+            Some((ToastPosition::WindowCentered, window_geom)),
         ];
         let visuals = egui::Visuals::dark();
         let outputs = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -2364,8 +2411,8 @@ mod tests {
         );
         let mut inputs: Vec<_> = (1..=5).map(tall_input).collect();
         inputs.push(test_input(6, 100.0, DetailLine::Absent, SETTLED_ANIM));
-        let mut anchors = vec![top_right; 5];
-        anchors.push(centered);
+        let mut anchors = vec![Some(top_right); 5];
+        anchors.push(Some(centered));
 
         let out = group_and_layout(&inputs, &anchors, &egui::Visuals::dark(), 1.0);
 

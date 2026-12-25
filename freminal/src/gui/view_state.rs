@@ -1943,9 +1943,16 @@ impl ViewState {
     /// can no longer be paired (a suppressed frame, focus loss, a pane that is
     /// not shown). A held motion belongs to a press that is no longer
     /// recorded, so it goes with the records.
-    pub const fn forget_reported_presses(&mut self) {
-        self.reported_presses.clear();
+    ///
+    /// Returns the releases the program is still owed for those presses; the
+    /// caller sends them (`pty_mouse_report::release_forgotten_presses`),
+    /// since the real releases will no longer be paired.
+    #[must_use]
+    pub(in crate::gui) const fn forget_reported_presses(
+        &mut self,
+    ) -> crate::gui::terminal::reported_presses::OwedReleases {
         self.pending_drag_motion = None;
+        self.reported_presses.take_owed()
     }
 
     // ── Command-block folding (OSC 133) ───────────────────────────────

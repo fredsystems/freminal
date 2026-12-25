@@ -12,6 +12,11 @@
 //! suppressed frame, in another pane, while scrolled back, before reporting was
 //! turned on, or as the Shift+right-click escape hatch (only its press is
 //! withheld).
+//!
+//! The record also says which releases the child is owed when the pane has to
+//! forget a press it reported: the paired release is sent at that moment (see
+//! `pty_mouse_report::release_forgotten_presses`), so the program never sees a
+//! button left down.
 
 use egui::PointerButton;
 
@@ -100,12 +105,6 @@ impl ReportedPresses {
         }
     }
 
-    /// Drop the record of `button` for a release that is not reported, so the
-    /// release is not owed later either.
-    pub(in crate::gui) const fn forget_release(&mut self, button: PointerButton) {
-        *self.slot(button) = PressReport::NotReported;
-    }
-
     /// Forget every record, for a gesture whose release can no longer be
     /// paired: the pane was suppressed for a frame, or the window lost focus.
     pub(in crate::gui) const fn clear(&mut self) {
@@ -116,6 +115,45 @@ impl ReportedPresses {
             extra1: PressReport::NotReported,
             extra2: PressReport::NotReported,
         };
+    }
+
+    /// Forget every record and return the buttons whose release the child was
+    /// still owed (a pending release counts), in the fixed order primary,
+    /// secondary, middle, extra 1, extra 2. The caller owes the child each
+    /// release now, because the real one can no longer be paired.
+    #[must_use]
+    pub(in crate::gui) const fn take_owed(&mut self) -> OwedReleases {
+        let owed = [
+            owes_release(self.primary, PointerButton::Primary),
+            owes_release(self.secondary, PointerButton::Secondary),
+            owes_release(self.middle, PointerButton::Middle),
+            owes_release(self.extra1, PointerButton::Extra1),
+            owes_release(self.extra2, PointerButton::Extra2),
+        ];
+        self.clear();
+        OwedReleases(owed)
+    }
+}
+
+/// `button` when `report` leaves its release owed to the child.
+const fn owes_release(report: PressReport, button: PointerButton) -> Option<PointerButton> {
+    match report {
+        PressReport::Reported | PressReport::ReleasePending => Some(button),
+        PressReport::NotReported => None,
+    }
+}
+
+/// The buttons whose release a pane that forgot its records still owes the
+/// child, in a fixed order. See [`ReportedPresses::take_owed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) struct OwedReleases([Option<PointerButton>; 5]);
+
+impl IntoIterator for OwedReleases {
+    type Item = PointerButton;
+    type IntoIter = std::iter::Flatten<std::array::IntoIter<Option<PointerButton>, 5>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter().flatten()
     }
 }
 
@@ -199,19 +237,24 @@ mod tests {
     }
 
     #[test]
-    fn forget_release_drops_only_that_buttons_record() {
+    fn take_owed_returns_reported_and_pending_buttons_in_a_fixed_order_and_clears() {
         let mut held = ReportedPresses::default();
-        held.note_press(PointerButton::Primary, PressReport::Reported);
+        held.note_press(PointerButton::Extra2, PressReport::Reported);
         held.note_press(PointerButton::Middle, PressReport::Reported);
-        held.forget_release(PointerButton::Primary);
+        held.note_release_pending(PointerButton::Middle);
+        held.note_press(PointerButton::Primary, PressReport::Reported);
+        held.note_press(PointerButton::Secondary, PressReport::NotReported);
+        let owed: Vec<PointerButton> = held.take_owed().into_iter().collect();
         assert_eq!(
-            held.take_release(PointerButton::Primary),
-            PressReport::NotReported
+            owed,
+            vec![
+                PointerButton::Primary,
+                PointerButton::Middle,
+                PointerButton::Extra2
+            ]
         );
-        assert_eq!(
-            held.take_release(PointerButton::Middle),
-            PressReport::Reported
-        );
+        assert!(held.is_empty());
+        assert_eq!(held.take_owed().into_iter().count(), 0);
     }
 
     #[test]
@@ -271,13 +314,11 @@ mod tests {
     }
 
     #[test]
-    fn forget_release_clear_and_is_empty_cover_a_pending_release() {
+    fn clear_and_is_empty_cover_a_pending_release() {
         let mut held = ReportedPresses::default();
         held.note_press(PointerButton::Primary, PressReport::Reported);
         held.note_release_pending(PointerButton::Primary);
         assert!(!held.is_empty());
-        held.forget_release(PointerButton::Primary);
-        assert!(held.is_empty());
 
         held.note_press(PointerButton::Primary, PressReport::Reported);
         held.note_release_pending(PointerButton::Primary);

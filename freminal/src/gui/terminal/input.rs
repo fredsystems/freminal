@@ -56,6 +56,7 @@ use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
 use super::middle_click::{MiddleClickPasteRequest, MiddleClickPolicy};
 use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use super::prompt_click::{PromptClickPolicy, PromptClickRelease};
+use super::pty_mouse_report::{release_forgotten_press, release_forgotten_presses};
 use super::reported_presses::PressReport;
 use super::shift_override::{ButtonPhase, ButtonRoute, route_pointer_button};
 use super::widget::hit_test_placeholder;
@@ -1820,10 +1821,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             // A release that lands while the window is unfocused may not be
             // delivered, so an inactive pane forgets its presses too, as the
             // active pane does: a press reported before the pane stopped being
-            // active would otherwise owe a release that may never come.
+            // active would otherwise owe a release that may never come, so the
+            // program is sent that release now.
             if matches!(event, Event::WindowFocused(false)) {
                 view_state.override_presses.clear();
-                view_state.forget_reported_presses();
+                release_forgotten_presses(view_state, snap, input_tx, *keys.pane_life);
             }
             if let Event::PointerButton {
                 button,
@@ -1835,12 +1837,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 if !*pressed {
                     // The release of a press the terminal holds (taken by the
                     // override, or a focus click), in this frame or an earlier
-                    // one, ends it. An inactive pane reports nothing, so only
-                    // the records need to go. A release that lands here ends a
-                    // press this pane reported before it stopped being active,
-                    // so it must not be owed to the child later.
+                    // one, ends it. An inactive pane reports nothing for the
+                    // real release, but a release that lands here ends a press
+                    // this pane reported before it stopped being active, so
+                    // the child is sent that release now, at the last position
+                    // it was told, and nothing is owed later.
                     view_state.override_presses.release(*button);
-                    view_state.reported_presses.forget_release(*button);
+                    release_forgotten_press(view_state, snap, input_tx, *keys.pane_life, *button);
                 } else if terminal_rect.contains(*pos) {
                     if *button == PointerButton::Primary {
                         left_mouse_button_pressed = true;
@@ -1954,11 +1957,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // forgotten with the rest of the gesture.
                     view_state.override_presses.clear();
                     // The same for the presses reported to the child: their
-                    // releases are not owed once they may not be delivered.
-                    // `PointerGone` does not clear them: a held button's
-                    // release is delivered after the pointer leaves and
-                    // returns.
-                    view_state.forget_reported_presses();
+                    // releases may not be delivered, so the child is sent each
+                    // release now. `PointerGone` does not forget them: a held
+                    // button's release is delivered after the pointer leaves
+                    // and returns.
+                    release_forgotten_presses(view_state, snap, input_tx, *keys.pane_life);
                 }
                 // The held-key tracking (physical Super) is cleared on
                 // focus-loss by the window's key-identity table, which sees
@@ -2172,9 +2175,17 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // the gesture.
                     if !*pressed {
                         view_state.override_presses.release(*button);
-                        // Nothing is reported for a release outside the pane,
-                        // so a release owed for its press is dropped with it.
-                        view_state.reported_presses.forget_release(*button);
+                        // The release's own position is outside the pane and
+                        // is never reported, so a release owed for its press
+                        // is sent now at the last position the child was
+                        // told.
+                        release_forgotten_press(
+                            view_state,
+                            snap,
+                            input_tx,
+                            *keys.pane_life,
+                            *button,
+                        );
                     }
                     if *button == PointerButton::Primary
                         && !*pressed
@@ -12895,7 +12906,7 @@ mod reported_press_input_tests {
     }
 
     #[test]
-    fn a_release_in_another_pane_is_not_reported_and_the_origin_pane_forgets_it() {
+    fn a_release_in_another_pane_is_not_reported_and_the_origin_pane_releases_its_press() {
         let snap = sgr();
         let mut pane_a = ViewState::new();
         let mut pane_b = ViewState::new();
@@ -12911,8 +12922,10 @@ mod reported_press_input_tests {
             Vec::<Vec<u8>>::new()
         );
 
-        // A sees the same release while inactive: it reports nothing and stops
-        // owing it, so a later lone release in A is not reported either.
+        // A sees the same release while inactive: the real release is not
+        // reported, but A sends the program the release it is owed, at the
+        // position it last reported, and stops owing it, so a later lone
+        // release in A is not reported either.
         assert_eq!(
             drive(
                 &snap,
@@ -12920,7 +12933,7 @@ mod reported_press_input_tests {
                 PaneFocus::Inactive,
                 vec![release(PointerButton::Primary)]
             ),
-            Vec::<Vec<u8>>::new()
+            vec![b"\x1b[<0;3;5m".to_vec()]
         );
         assert_eq!(
             active(&snap, &mut pane_a, vec![release(PointerButton::Primary)]),
@@ -12929,7 +12942,25 @@ mod reported_press_input_tests {
     }
 
     #[test]
-    fn a_release_outside_the_pane_ends_the_owed_release() {
+    fn an_inactive_pane_releases_at_the_last_reported_position_not_where_the_release_landed() {
+        let snap = x11();
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        let elsewhere = Event::PointerButton {
+            pos: egui::pos2(60.0, 120.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            drive(&snap, &mut vs, PaneFocus::Inactive, vec![elsewhere]),
+            vec![b"\x1b[M##%".to_vec()],
+            "the legacy release of the press, at cell (2, 4)"
+        );
+    }
+
+    #[test]
+    fn a_release_outside_the_pane_sends_the_owed_release_at_the_last_reported_position() {
         let snap = sgr();
         let mut vs = ViewState::new();
         let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
@@ -12939,9 +12970,70 @@ mod reported_press_input_tests {
             pressed: false,
             modifiers: Modifiers::NONE,
         };
-        assert_eq!(active(&snap, &mut vs, vec![outside]), Vec::<Vec<u8>>::new());
+        assert_eq!(
+            active(&snap, &mut vs, vec![outside]),
+            vec![b"\x1b[<0;3;5m".to_vec()],
+            "the press position, not the position outside the pane"
+        );
         assert_eq!(
             active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
+            Vec::<Vec<u8>>::new(),
+            "the real release arriving later is unpaired"
+        );
+    }
+
+    #[test]
+    fn a_release_outside_the_pane_in_the_legacy_encoding_sends_the_owed_release() {
+        let snap = x11();
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        let outside = Event::PointerButton {
+            pos: egui::pos2(900.0, 72.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            active(&snap, &mut vs, vec![outside]),
+            vec![b"\x1b[M##%".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_release_outside_the_pane_after_tracking_ended_or_in_x10_sends_nothing() {
+        for later in [
+            snapshot(MouseTrack::NoTracking, MouseEncoding::Sgr),
+            snapshot(MouseTrack::XtMsex10, MouseEncoding::X11),
+        ] {
+            let mut vs = ViewState::new();
+            let _ = active(&sgr(), &mut vs, vec![press(PointerButton::Primary)]);
+            let outside = Event::PointerButton {
+                pos: egui::pos2(900.0, 72.0),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            };
+            assert_eq!(
+                active(&later, &mut vs, vec![outside]),
+                Vec::<Vec<u8>>::new(),
+                "{:?}",
+                later.mouse_tracking
+            );
+            assert!(vs.reported_presses.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_release_outside_the_pane_for_an_unreported_press_sends_nothing() {
+        let mut vs = ViewState::new();
+        let outside = Event::PointerButton {
+            pos: egui::pos2(900.0, 72.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            active(&sgr(), &mut vs, vec![outside]),
             Vec::<Vec<u8>>::new()
         );
     }
@@ -13031,14 +13123,18 @@ mod reported_press_input_tests {
     }
 
     #[test]
-    fn losing_window_focus_between_press_and_release_drops_the_release() {
+    fn losing_window_focus_between_press_and_release_sends_the_release_then() {
         let snap = sgr();
         let mut vs = ViewState::new();
         assert_eq!(
             active(&snap, &mut vs, vec![press(PointerButton::Primary)]),
             vec![b"\x1b[<0;3;5M".to_vec()]
         );
-        let _ = active(&snap, &mut vs, vec![Event::WindowFocused(false)]);
+        assert_eq!(
+            active(&snap, &mut vs, vec![Event::WindowFocused(false)]),
+            vec![b"\x1b[<0;3;5m".to_vec()],
+            "the release the child is owed, at the last reported position"
+        );
         assert_eq!(
             active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
             Vec::<Vec<u8>>::new()
@@ -13054,6 +13150,29 @@ mod reported_press_input_tests {
         assert_eq!(
             active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
             vec![b"\x1b[<0;3;5m".to_vec()]
+        );
+    }
+
+    #[test]
+    fn x10_focus_loss_sends_no_release_for_its_press() {
+        let snap = snapshot(MouseTrack::XtMsex10, MouseEncoding::X11);
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        assert_eq!(
+            active(&snap, &mut vs, vec![Event::WindowFocused(false)]),
+            Vec::<Vec<u8>>::new()
+        );
+        assert!(vs.reported_presses.is_empty());
+    }
+
+    #[test]
+    fn a_press_that_was_not_reported_sends_nothing_at_focus_loss() {
+        let off = snapshot(MouseTrack::NoTracking, MouseEncoding::Sgr);
+        let mut vs = ViewState::new();
+        let _ = active(&off, &mut vs, vec![press(PointerButton::Primary)]);
+        assert_eq!(
+            active(&sgr(), &mut vs, vec![Event::WindowFocused(false)]),
+            Vec::<Vec<u8>>::new()
         );
     }
 
@@ -13089,11 +13208,15 @@ mod reported_press_input_tests {
         vs.override_presses.record(PointerButton::Middle);
         // A pane-focus key made another pane active; the window then loses
         // focus while this pane is inactive.
-        let _ = drive(
-            &snap,
-            &mut vs,
-            PaneFocus::Inactive,
-            vec![Event::WindowFocused(false)],
+        assert_eq!(
+            drive(
+                &snap,
+                &mut vs,
+                PaneFocus::Inactive,
+                vec![Event::WindowFocused(false)],
+            ),
+            vec![b"\x1b[<0;3;5m".to_vec()],
+            "the inactive pane releases the press it reported"
         );
         assert!(vs.reported_presses.is_empty());
         assert!(!vs.override_presses.is_active());

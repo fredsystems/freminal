@@ -1,10 +1,13 @@
 kind = "fixed"
 area = "mouse"
-summary = "Programs with mouse reporting on receive a button release only after the press it belongs to."
+summary = "Programs with mouse reporting on receive exactly one button release for each press they were sent."
 details = """
 A press on a toast or the menu bar, in another pane, while scrolled back, or as the Shift+right-click
 that opens the context menu, no longer sends the program a release with no press when the button is
-let go over the terminal. A drag that began in one pane is no longer reported to another pane that
-became active while the button was held, and a drag that stops moving right after the press is
-still reported at the position it stopped at.
+let go over the terminal. When a press the program received cannot end normally (the button is let
+go outside the pane or in another pane, the window loses focus, a dialog opens over the pane, or the
+pane's tab is switched away), the program is sent the release straight away at the last position it
+was told about, so it never keeps a button held down. A drag that began in one pane is no longer
+reported to another pane that became active while the button was held, and a drag that stops moving
+right after the press is still reported at the position it stopped at.
 """

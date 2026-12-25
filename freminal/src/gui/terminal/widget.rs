@@ -4125,8 +4125,11 @@ impl FreminalTerminalWidget {
             // gesture would swallow the next click of that button.
             view_state.override_presses.clear();
             // And a release the pane reported a press for will not arrive, so
-            // the record would owe the child a release after the next gesture.
-            view_state.forget_reported_presses();
+            // the child is sent that release now rather than being left with
+            // a button held down.
+            super::pty_mouse_report::release_forgotten_presses(
+                view_state, snap, input_tx, *pane_life,
+            );
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
                 // pane's `terminal_rect`; the same press+drag would
@@ -12713,19 +12716,37 @@ mod show_frame_tests {
         assert!(!harness.view_state.override_presses.is_active());
     }
 
+    /// The pointer reports the pane has sent to the PTY since the last call.
+    fn pointer_reports_sent(harness: &ShowHarness) -> Vec<Vec<u8>> {
+        harness
+            .input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::PointerInput(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A press the pane reported has no release that can reach a suppressed
-    /// pane either, so the frame that suppresses it stops owing that release.
+    /// pane either, so the frame that suppresses it sends the program the
+    /// release now, at the last position it was told, and stops owing it.
     #[test]
-    fn a_suppressed_frame_forgets_the_presses_the_pane_reported() {
+    fn a_suppressed_frame_releases_the_presses_the_pane_reported() {
+        use crate::gui::mouse::FreminalMousePosition;
         use crate::gui::terminal::reported_presses::{PressReport, ReportedPresses};
 
         let mut harness = ShowHarness::new();
-        let snap = harness.feed(&thirty_lines());
+        let mut bytes = b"\x1b[?1002h\x1b[?1006h".to_vec();
+        bytes.extend(thirty_lines());
+        let snap = harness.feed(&bytes);
         harness.show_frame(&snap, Vec::new());
         harness
             .view_state
             .reported_presses
             .note_press(egui::PointerButton::Primary, PressReport::Reported);
+        harness.view_state.immediate_mouse_report.position = Some(FreminalMousePosition::new(2, 4));
+        let _ = pointer_reports_sent(&harness);
 
         // An unsuppressed frame leaves it alone.
         harness.show_frame(&snap, Vec::new());
@@ -12733,6 +12754,7 @@ mod show_frame_tests {
             harness.view_state.reported_presses,
             ReportedPresses::default()
         );
+        assert_eq!(pointer_reports_sent(&harness), Vec::<Vec<u8>>::new());
 
         harness.cache.previous_live_suppression = InputSuppression::Suppressed;
         harness.show_frame(&snap, Vec::new());
@@ -12740,6 +12762,14 @@ mod show_frame_tests {
             harness.view_state.reported_presses,
             ReportedPresses::default()
         );
+        assert_eq!(
+            pointer_reports_sent(&harness),
+            vec![b"\x1b[<0;3;5m".to_vec()]
+        );
+
+        // Suppressed again: the record is gone, so nothing is sent twice.
+        harness.show_frame(&snap, Vec::new());
+        assert_eq!(pointer_reports_sent(&harness), Vec::<Vec<u8>>::new());
     }
 
     /// A drag that never moved collapses when interrupted: nothing to publish.

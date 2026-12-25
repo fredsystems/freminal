@@ -78,7 +78,9 @@ pub mod window_bench;
 /// input sees that release. A pane on a tab that is not shown, or one a zoom
 /// hides, handles none, so a release delivered elsewhere would leave its
 /// record owing a report, and a later lone release in that pane would reach its
-/// program. A pane whose records are already empty is left as it is.
+/// program. The program is sent the release of each press it was told of, at
+/// the last position it was told, so it is not left with a button held down.
+/// A pane whose records are already empty is left as it is.
 fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneId, egui::Rect)]) {
     for tab in tabs.iter_mut() {
         let walked = tab.pane_tree.try_for_each_pane_mut(|pane| {
@@ -86,7 +88,13 @@ fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneI
                 || pane.view_state.override_presses.is_active()
                 || pane.view_state.pending_drag_motion.is_some();
             if holds_presses && !shown.iter().any(|(id, _)| *id == pane.id) {
-                pane.view_state.forget_reported_presses();
+                let snap = pane.arc_swap.load();
+                crate::gui::terminal::pty_mouse_report::release_forgotten_presses(
+                    &mut pane.view_state,
+                    &snap,
+                    &pane.input_tx,
+                    pane.life,
+                );
                 pane.view_state.override_presses.clear();
             }
             std::ops::ControlFlow::<()>::Continue(())
@@ -9989,11 +9997,14 @@ mod unshown_pane_press_tests {
 
     use super::forget_presses_of_unshown_panes;
     use super::window_bench::detached_pane;
+    use crate::gui::mouse::FreminalMousePosition;
     use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
     use crate::gui::tabs::Tab;
     use crate::gui::terminal::reported_presses::PressReport;
     use crate::gui::test_support::{gui_with_windows, pane_mut};
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
     use freminal_common::config::Config;
+    use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
     use freminal_windowing::WindowId;
 
     const SHOWN_RECT: egui::Rect =
@@ -10044,6 +10055,47 @@ mod unshown_pane_press_tests {
             "a lone release in the pane owes the program nothing"
         );
         assert!(!view_state.override_presses.is_active());
+    }
+
+    /// The pointer reports a pane has sent to its program.
+    fn pointer_reports(rx: &crossbeam_channel::Receiver<InputEvent>) -> Vec<Vec<u8>> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::PointerInput(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pane_that_is_not_shown_sends_its_program_the_release_it_is_owed() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (on_tab_one, rx) = panes[0][0].clone();
+        {
+            let pane = pane_mut(&mut gui, window_id, on_tab_one);
+            let mut snap = TerminalSnapshot::empty();
+            snap.mouse_tracking = MouseTrack::XtMseAny;
+            snap.mouse_encoding = MouseEncoding::Sgr;
+            pane.arc_swap.store(std::sync::Arc::new(snap));
+            pane.view_state.immediate_mouse_report.position =
+                Some(FreminalMousePosition::new(2, 4));
+        }
+        hold_presses(&mut gui, window_id, on_tab_one);
+        let _ = pointer_reports(&rx);
+
+        let on_tab_two = PaneIdGenerator::new(100).next_id();
+        let (pane, _rx_two) = detached_pane(on_tab_two);
+        let win = gui.windows.get_mut(&window_id).expect("window exists");
+        let tab_id = win.tabs.next_tab_id();
+        win.tabs.add_tab(Tab::new(tab_id, pane));
+        forget_presses_of_unshown_panes(&mut win.tabs, &[(on_tab_two, SHOWN_RECT)]);
+
+        assert_eq!(pointer_reports(&rx), vec![b"\x1b[<0;3;5m".to_vec()]);
+
+        // The real release arriving later in the pane is unpaired.
+        forget_presses_of_unshown_panes(&mut win.tabs, &[(on_tab_two, SHOWN_RECT)]);
+        assert_eq!(pointer_reports(&rx), Vec::<Vec<u8>>::new());
     }
 
     #[test]
