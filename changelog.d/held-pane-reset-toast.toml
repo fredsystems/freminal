@@ -1,0 +1,7 @@
+kind = "added"
+area = "notifications"
+summary = "Reset Terminal in a pane whose program has exited shows a toast over that pane saying so, instead of silently doing nothing."
+details = """
+The toast can be turned off with `routing_held_pane_reset = "disabled"` in the `[notifications]`
+section of `config.toml`, or in Settings. The default is `"toast"`.
+"""

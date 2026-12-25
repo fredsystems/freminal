@@ -2523,6 +2523,11 @@ impl SettingsModal {
             "Blocked image files",
             &mut self.draft.notifications.routing_kitty_file_images,
         );
+        Self::freminal_toast_routing_row(
+            ui,
+            "Exited pane reset",
+            &mut self.draft.notifications.routing_held_pane_reset,
+        );
         ui.add_space(4.0);
         ui.checkbox(
             &mut self.draft.notifications.show_resize_overlay,

@@ -5,7 +5,7 @@
 
 use egui;
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
-use freminal_common::config::KittyClipboardReadPolicy;
+use freminal_common::config::{FreminalToastCategory, KittyClipboardReadPolicy};
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
@@ -16,10 +16,15 @@ use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tab_groups::TabGroupId;
 use super::tab_spawning::TabPlacement;
 use super::tabs::{Tab, TabId, TabManager};
-use super::terminal::input::request_terminal_reset;
+use super::terminal::input::{TerminalResetRequest, request_terminal_reset};
 use super::terminal::primary_selection::publish_settled_selection;
+use super::toast::{ToastKind, ToastPlacement};
 use super::view_state::{PasteAudience, PasteGuardMode};
 use super::window::PerWindowState;
+
+/// The headline of the toast that says Reset Terminal did nothing because the
+/// pane's program has exited.
+const HELD_PANE_RESET_TITLE: &str = "Program has exited";
 
 /// What [`focus_pane_in_tabs`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -787,7 +792,16 @@ impl super::FreminalGui {
                     warn!("Menu ResetTerminal: active tab has no active pane");
                     return;
                 };
-                request_terminal_reset(&pane.input_tx);
+                // A pane whose program has exited was sent nothing: record
+                // which pane it was so the frame step that raises the toast
+                // (which this associated function cannot do) anchors it
+                // there, whatever is active by then.
+                let pane_id = pane.id;
+                if request_terminal_reset(&pane.input_tx, pane.life)
+                    == TerminalResetRequest::PaneHeld
+                {
+                    win.refused_resets.push(pane_id);
+                }
             }
             // Everything else (OpenSearch, SaveLayout, etc.) needs full GUI
             // state — route through the existing deferred-action pipeline.
@@ -862,6 +876,69 @@ impl super::FreminalGui {
         }
     }
 
+    /// Raise the "Program has exited" toast for each pane where Reset
+    /// Terminal was refused since the last frame (see
+    /// [`PerWindowState::refused_resets`]).
+    ///
+    /// A pane that has since closed, is running again, or is about to close
+    /// (the next frame's death poll closes a `CloseRequested` pane) gets none,
+    /// and a pane gets at most one: repeats within the frame are collapsed, and
+    /// so is a refusal while that pane's earlier toast is still on screen, so
+    /// holding the key does not stack toasts. A follow-up frame is requested
+    /// only when a toast was pushed. It only ever raises toasts and never sends
+    /// a reset.
+    pub(super) fn raise_held_pane_reset_toasts(
+        &self,
+        win: &mut PerWindowState,
+        window_id: super::WindowId,
+    ) {
+        let refused = std::mem::take(&mut win.refused_resets);
+        let mut handled: Vec<PaneId> = Vec::with_capacity(refused.len());
+        for pane_id in refused {
+            if handled.contains(&pane_id) {
+                continue;
+            }
+            handled.push(pane_id);
+            let still_ended = win
+                .tabs
+                .iter()
+                .find_map(|tab| tab.pane_tree.find(pane_id))
+                .is_some_and(|pane| pane.life == PaneLife::Held);
+            if !still_ended {
+                continue;
+            }
+            if !self
+                .config
+                .notifications
+                .routing_for_category(FreminalToastCategory::HeldPaneReset)
+                .wants_toast()
+            {
+                continue;
+            }
+            // Reset Terminal acts on the active pane of the window it came
+            // from, so no other window can say which pane the toast is about.
+            let placement = ToastPlacement::pane_centered_in_origin_window(window_id, pane_id);
+            // A failed `try_borrow` reads as "not shown", which cannot stack
+            // toasts: `route_freminal_toast`'s own `try_borrow_mut` fails
+            // under the same conflict and drops the push.
+            let already_shown = self
+                .toasts
+                .try_borrow()
+                .is_ok_and(|stack| stack.has_toast_at(placement, HELD_PANE_RESET_TITLE));
+            if already_shown {
+                continue;
+            }
+            self.route_freminal_toast(
+                FreminalToastCategory::HeldPaneReset,
+                ToastKind::Info,
+                HELD_PANE_RESET_TITLE,
+                Some("Reset Terminal does nothing in a pane whose program has exited.".to_owned()),
+                placement,
+            );
+            win.follow_up.request();
+        }
+    }
+
     /// Apply a deferred key action to `win`, requesting a follow-up frame
     /// when it changed anything.
     ///
@@ -910,10 +987,13 @@ impl super::FreminalGui {
             }
             // `ClearScrollback`, `ResetTerminal` and the fold actions are fully
             // handled synchronously in `dispatch_binding_action` (the first
-            // two send `InputEvent::ClearScrollback` / `InputEvent::ResetTerminal`,
-            // the former after resetting the view scroll offset; the folds
-            // mutate `ViewState::folded_blocks` directly) so they need no
-            // deferred-action work.
+            // sends `InputEvent::ClearScrollback` after resetting the view
+            // scroll offset; the second sends the reset, or reports the pane
+            // it refused it in through `PerWindowState::refused_resets`; the
+            // folds mutate `ViewState::folded_blocks` directly) so they need
+            // no deferred-action work. In particular nothing here may send a
+            // reset: the active pane at this point need not be the one the
+            // key was pressed in.
             KeyAction::ClearScrollback
             | KeyAction::ResetTerminal
             | KeyAction::FoldPreviousCommand
@@ -2311,16 +2391,17 @@ mod tests {
 /// its `take()` contract in `follow_up_frame`.
 #[cfg(test)]
 mod follow_up_tests {
-    use freminal_common::config::Config;
+    use freminal_common::config::{Config, FreminalToastRouting};
     use freminal_common::keybindings::KeyAction;
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
 
-    use super::{PaneFocusOutcome, PendingClosePane, focus_pane_in_tabs};
+    use super::{PaneFocusOutcome, PaneLife, PendingClosePane, focus_pane_in_tabs};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::tabs::{Tab, TabManager};
     use crate::gui::test_support::gui_with_windows;
+    use crate::gui::toast::{ToastKind, ToastPlacement};
     use crate::gui::view_state::PendingPaste;
     use crate::gui::window::PerWindowState;
     use crate::gui::{FreminalGui, TabBarAction};
@@ -2485,6 +2566,246 @@ mod follow_up_tests {
             "a pane that is not active is not reset"
         );
         assert!(deferred.is_empty(), "the reset is applied directly");
+    }
+
+    /// A window whose only pane is held, with that pane's input receiver.
+    fn app_with_held_pane() -> (
+        FreminalGui,
+        PerWindowState,
+        PaneId,
+        crossbeam_channel::Receiver<InputEvent>,
+    ) {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let rx = panes[0][0].1.clone();
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("the active tab has an active pane");
+        pane.life = PaneLife::Held;
+        let id = pane.id;
+        (gui, win, id, rx)
+    }
+
+    #[test]
+    fn menu_reset_terminal_on_a_held_pane_sends_nothing_and_records_the_pane() {
+        let (_gui, mut win, id, rx) = app_with_held_pane();
+
+        let mut deferred = Vec::new();
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::ResetTerminal, &mut deferred);
+
+        assert!(
+            rx.try_recv().is_err(),
+            "the ended child is sent no reset request"
+        );
+        assert!(
+            deferred.is_empty(),
+            "nothing is deferred to a later frame step"
+        );
+        assert_eq!(win.refused_resets, vec![id], "the refusal names the pane");
+    }
+
+    #[test]
+    fn a_refused_reset_raises_one_pane_centered_info_toast() {
+        let (gui, mut win, id, rx) = app_with_held_pane();
+        win.refused_resets.push(id);
+
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+        assert_eq!(
+            win.follow_up.take(),
+            FollowUpFrame::Needed,
+            "the toast needs a frame to appear"
+        );
+        assert_eq!(
+            win.refused_resets,
+            Vec::<PaneId>::new(),
+            "the list is drained"
+        );
+
+        let stack = gui.toasts.borrow();
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.last_kind(), Some(ToastKind::Info));
+        assert_eq!(
+            stack.last_text(),
+            Some((
+                "Program has exited",
+                Some("Reset Terminal does nothing in a pane whose program has exited.")
+            ))
+        );
+        assert_eq!(
+            stack.last_placement(),
+            Some(ToastPlacement::pane_centered_in_origin_window(
+                window_id(),
+                id
+            )),
+            "anchored to the held pane and drawn only in its window"
+        );
+        assert!(rx.try_recv().is_err(), "nothing reaches the ended child");
+    }
+
+    #[test]
+    fn a_refused_reset_raises_no_toast_when_routing_is_disabled() {
+        let mut config = Config::default();
+        config.notifications.routing_held_pane_reset = FreminalToastRouting::Disabled;
+        let (mut gui, _panes) = gui_with_windows(&config, &[1]);
+        let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("the active tab has an active pane");
+        pane.life = PaneLife::Held;
+        let id = pane.id;
+        win.refused_resets.push(id);
+
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+
+        assert_eq!(gui.toasts.borrow().len(), 0);
+        assert_eq!(
+            win.follow_up.take(),
+            FollowUpFrame::NotNeeded,
+            "no toast appears, so no frame is owed"
+        );
+    }
+
+    #[test]
+    fn a_pane_about_to_close_gets_no_toast() {
+        let (gui, mut win, id, _rx) = app_with_held_pane();
+        win.tabs
+            .iter_mut()
+            .find_map(|tab| tab.pane_tree.find_mut(id))
+            .expect("the held pane exists")
+            .life = PaneLife::CloseRequested;
+        win.refused_resets.push(id);
+
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+
+        assert_eq!(gui.toasts.borrow().len(), 0);
+        assert_eq!(win.follow_up.take(), FollowUpFrame::NotNeeded);
+    }
+
+    /// Two tabs, one pane each; the first tab's pane is held and active.
+    /// Returns the held pane, the running pane and the running pane's receiver.
+    fn two_tabs_first_held() -> (
+        FreminalGui,
+        PerWindowState,
+        PaneId,
+        PaneId,
+        crossbeam_channel::Receiver<InputEvent>,
+    ) {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[2]);
+        let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let held = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("the active tab has an active pane");
+        held.life = PaneLife::Held;
+        let held_id = held.id;
+        let (running_id, running_rx) = panes[0]
+            .iter()
+            .find(|(id, _)| *id != held_id)
+            .map(|(id, rx)| (*id, rx.clone()))
+            .expect("the second tab's pane has a receiver");
+        (gui, win, held_id, running_id, running_rx)
+    }
+
+    #[test]
+    fn a_deferred_reset_sends_nothing_whichever_pane_is_active() {
+        let (mut gui, mut win, held_id, _running_id, running_rx) = two_tabs_first_held();
+        win.refused_resets.push(held_id);
+
+        // The frame's deferred actions switch to the running pane's tab and
+        // then see the reset the key bound.
+        gui.apply_deferred_action(KeyAction::NextTab, &mut win, window_id());
+        gui.apply_deferred_action(KeyAction::ResetTerminal, &mut win, window_id());
+        assert!(
+            running_rx.try_recv().is_err(),
+            "the pane the user never targeted is not reset"
+        );
+        assert_eq!(
+            gui.toasts.borrow().len(),
+            0,
+            "the deferred action toasts nothing"
+        );
+
+        // The refusal still names the held pane, not the active one.
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+        let stack = gui.toasts.borrow();
+        assert_eq!(stack.len(), 1);
+        assert_eq!(
+            stack.last_placement(),
+            Some(ToastPlacement::pane_centered_in_origin_window(
+                window_id(),
+                held_id
+            )),
+            "the toast is anchored to the held pane"
+        );
+        assert!(running_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_pane_closed_before_the_drain_gets_no_toast() {
+        let (gui, mut win, held_id, _running_id, _rx) = two_tabs_first_held();
+        win.refused_resets.push(held_id);
+        win.tabs
+            .close_active_tab()
+            .expect("the held pane's tab is active and a second tab remains");
+        assert!(
+            win.tabs
+                .iter()
+                .all(|tab| tab.pane_tree.find(held_id).is_none()),
+            "setup: the held pane is gone"
+        );
+
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+
+        assert_eq!(gui.toasts.borrow().len(), 0);
+        assert_eq!(win.refused_resets, Vec::<PaneId>::new());
+    }
+
+    #[test]
+    fn a_refusal_for_a_running_pane_gets_no_toast() {
+        let (gui, mut win, _held_id, running_id, _rx) = two_tabs_first_held();
+        win.refused_resets.push(running_id);
+
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+
+        assert_eq!(gui.toasts.borrow().len(), 0);
+    }
+
+    #[test]
+    fn repeated_refusals_for_one_pane_raise_one_toast() {
+        let (gui, mut win, id, _rx) = app_with_held_pane();
+
+        // The same frame: three key repeats.
+        win.refused_resets.extend([id, id, id]);
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+        assert_eq!(gui.toasts.borrow().len(), 1, "one toast for one frame");
+
+        // The next frames, while the first toast is still showing.
+        for _ in 0..2 {
+            win.refused_resets.push(id);
+            gui.raise_held_pane_reset_toasts(&mut win, window_id());
+        }
+        assert_eq!(gui.toasts.borrow().len(), 1, "still the one toast");
+    }
+
+    #[test]
+    fn refusals_for_two_panes_each_get_their_own_toast() {
+        let (gui, mut win, held_id, running_id, _rx) = two_tabs_first_held();
+        let second = win
+            .tabs
+            .iter_mut()
+            .find_map(|tab| tab.pane_tree.find_mut(running_id))
+            .expect("the second pane exists");
+        second.life = PaneLife::Held;
+        win.refused_resets.extend([held_id, running_id]);
+
+        gui.raise_held_pane_reset_toasts(&mut win, window_id());
+
+        assert_eq!(gui.toasts.borrow().len(), 2);
     }
 
     #[test]

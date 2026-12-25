@@ -198,6 +198,8 @@ With shell integration, either freminal's own or another prompt that sends OSC 1
 
 Without shell integration, the screen is left blank and the prompt comes back when you press Enter. While a command is running, the screen is left blank too, and the prompt comes back when the command finishes.
 
+In a pane that is held open after its program exited, Reset Terminal does nothing. Once freminal has noticed the program exited, a toast says so (one at a time per pane); `routing_held_pane_reset` in the `[notifications]` section turns that toast off. A reset in the instant before freminal notices is ignored without a toast.
+
 The prompt is also left out when it has scrolled off the screen, when the screen's width changed, on the alternate screen (a full-screen program such as an editor), when a scroll region or left and right margins are set, when the cursor is above the prompt, or when output is being held back, for example during a file transfer.
 
 The modes the shell had set stay reset until its next prompt. For example, a paste is not bracketed until the shell draws its next prompt.

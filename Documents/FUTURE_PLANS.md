@@ -636,19 +636,9 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.37 — Mouse Reporting Edge Cases
 
-**Severity: Low** | **Reference: Tasks 97, 170**
-
-- A press on chrome that opens no overlay (a toast, an empty part of the menu bar), released inside
-  the terminal, sends the application a release with no press. Candidate fix: track per pane which
-  presses were reported and report a release only for those. Needs a maintainer ruling on whether
-  that is wanted.
-- Under all-motion tracking with SGR encoding, motion with no button held is sent as
-  `CSI < 32 ; x ; y m`; xterm is believed to send `CSI < 35 ; x ; y M` (button 3 plus the motion
-  bit). Check xterm's ctlseqs and source first, then a failing test and the fix if it differs.
-- A held pane (child exited) that ignores Reset Terminal gives only a debug log. Needs a
-  maintainer ruling on whether a toast (`freminal-toast-options`) is wanted.
-
-**Trigger:** the next mouse-protocol or input task. **Scope:** Small per item.
+**Status: promoted to Task 243** (`PLAN_VERSION_130_4.md`, maintainer, 2026-12-23). Unpaired
+releases, the encoding of motion with no button held, and the held-pane Reset Terminal toast are
+tracked there, with rulings R243.1 and R243.2.
 
 ---
 
@@ -1126,6 +1116,23 @@ disjoint). Decide at activation. The oracle in
 cannot be numbered; that excuse goes when this lands. **Trigger:** a report of an image vanishing
 or showing the wrong part early in a session, or other work on placement anchoring. **Scope:**
 Medium (the placement model, its three users, renderer and damage, tests for each site).
+
+---
+
+### B.77 — Chorded Drags Report the Lowest Held Button
+
+**Severity: Low** | **Reference: Task 243 (cleanup entry 243.C7)**
+
+The window keeps one held press (`PerWindowState::held_pointer_button`, a single `HeldPress`):
+the last button pressed wins, and releasing it while an earlier button is still down sets the
+state to "nothing held". Motion is then reported as a hover (`CSI < 35`) although a button is
+down. xterm keeps a mask of held buttons and reports a drag of the lowest one
+(`EditorButton`, `FirstBitN(screen->mouse_button)` in `button.c`), so a left+right chord whose
+right button comes up first still drags as button 1 (`CSI < 32`). **Approach:** make the held
+state a per-button set, each with its own press origin and Shift state, and report the lowest
+held button whose press the pane reported. **Trigger:** a report of a chorded drag in a mouse
+program, or the next change to the held-button state. **Scope:** Small to medium (the held
+state, its two readers, `next_held_pointer_button` tests).
 
 ---
 
