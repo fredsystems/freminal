@@ -432,6 +432,19 @@ struct ChipFacts<'a> {
     geometry: TabGeometry,
 }
 
+/// Where the dragged tab lands if it is dropped now, and what to resolve that
+/// against.
+struct DragLanding<'a> {
+    /// The live drag.
+    drag: &'a TabDrag,
+    /// The slot of the run the drag's gap is in.
+    gap: usize,
+    /// The window's tabs.
+    tabs: &'a TabManager,
+    /// The strip's entries, which hold every group's colours.
+    entries: &'a StripEntries,
+}
+
 /// How wide a chip is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ChipFit {
@@ -1537,8 +1550,14 @@ impl super::FreminalGui {
                     );
                     outcome.absorb(index, rect, interaction);
                     if entries.has_groups() {
+                        let landing = DragLanding {
+                            drag,
+                            gap,
+                            tabs: &win.tabs,
+                            entries,
+                        };
                         outcome.line.push(LineEntry {
-                            member: Self::line_member(tab, ink),
+                            member: Self::dragged_line_member(&landing, (index, tab, ink)),
                             frame: rect,
                             float: Self::line_float(drag, entry),
                         });
@@ -2748,6 +2767,32 @@ impl super::FreminalGui {
             group: tab.group()?,
             fill: ink?.fill,
         })
+    }
+
+    /// The group line a frame carries while a drag is live. The dragged tab
+    /// takes the colour of the group it will land in, from the rule the drop
+    /// applies, and no line when it will land outside every group; every other
+    /// frame, and a dragged block, keeps its own group.
+    fn dragged_line_member(
+        landing: &DragLanding<'_>,
+        (index, tab, ink): (usize, &Tab, Option<GroupInk>),
+    ) -> Option<LineMember> {
+        let own = Self::line_member(tab, ink);
+        if !landing.drag.carries_tab(index) {
+            return own;
+        }
+        let Some(DragDrop::Tab { to }) = landing.drag.drop_of(landing.gap) else {
+            return own;
+        };
+        let target = landing.tabs.group_after_move(index, to);
+        if target == tab.group() {
+            return own;
+        }
+        let group = target?;
+        // The strip knows every group's colours, whether or not the group is
+        // in the run that is shown.
+        let fill = landing.entries.ink_of(group)?.fill;
+        Some(LineMember { group, fill })
     }
 
     /// The group line entry of the chip `chip`, drawn in `frame`: an expanded
@@ -8022,9 +8067,10 @@ mod tests {
         let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
         let fill = group_fill(&gui, &win, id);
         let chip = chip_frames(&natural, fill)[0];
-        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 2);
-        // Out past the last tab, so the floating tab is clear of the others.
-        let far = egui::pos2(natural.tab_frames[5].center().x, press.y);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
+        // To the last tab of the group, so that it lands inside its group and
+        // keeps its line, clear of the tabs that stayed.
+        let far = egui::pos2(natural.tab_frames[3].center().x, press.y);
         drag_to(&ctx, &gui, &mut win, 1400.0, far);
         let frame = settle_drag(&ctx, &gui, &mut win, 1400.0);
         assert_eq!(frame.drag, TabBarDragState::Dragging, "setup: mid-drag");
@@ -8068,6 +8114,96 @@ mod tests {
             !same_x(floating_chip.left(), chip.left()),
             "setup: the block moved with the pointer"
         );
+    }
+
+    /// Drag tab `from` of `win` and hold it over `over`, a tab and the
+    /// fraction of the way across that tab, as the natural layout drew it, at
+    /// which the tab's grab point is held: 0.0 its left edge, 1.0 its right.
+    /// Returns the context, the settled mid-drag frame, and the pointer's
+    /// position.
+    fn hold_drag_over(
+        (gui, win): (&FreminalGui, &mut PerWindowState),
+        from: usize,
+        over: (usize, f32),
+    ) -> (egui::Context, BarFrame, egui::Pos2) {
+        let (ctx, natural) = first_frame(gui, win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, gui, win, 1400.0, from);
+        let target = natural.tab_frames[over.0];
+        let at = egui::pos2(
+            target.width().mul_add(over.1, target.left())
+                - (tab_rect(&natural, win, from).center().x - press.x),
+            press.y,
+        );
+        drag_to(&ctx, gui, win, 1400.0, at);
+        let frame = settle_drag(&ctx, gui, win, 1400.0);
+        assert_eq!(frame.drag, TabBarDragState::Dragging, "setup: mid-drag");
+        (ctx, frame, at)
+    }
+
+    /// The fill of the group line under the floating (last drawn) tab of
+    /// `frame`, among `fills`, or `None` for no line.
+    fn floating_line_fill(frame: &BarFrame, fills: &[egui::Color32]) -> Option<egui::Color32> {
+        let floating = *frame.tab_frames.last().expect("the floating tab is last");
+        fills.iter().copied().find(|fill| {
+            line_segments(frame, *fill).iter().any(|line| {
+                same_x(line.left(), floating.left()) && same_x(line.right(), floating.right())
+            })
+        })
+    }
+
+    /// Release the drag held at `at` and apply what it asks for, returning
+    /// the group of tab `from` afterwards.
+    fn release_group(
+        (ctx, gui, win): (&egui::Context, &FreminalGui, &mut PerWindowState),
+        from: usize,
+        at: egui::Pos2,
+    ) -> Option<TabGroupId> {
+        let action = bar_frame(ctx, gui, win, 1400.0, vec![pointer_button(at, false)]).action;
+        let moved = match action {
+            TabBarAction::Reorder { from, to } => {
+                win.tabs.move_tab(from, to).expect("the move applies");
+                to
+            }
+            _ => from,
+        };
+        win.tabs.iter().nth(moved).expect("the tab").group()
+    }
+
+    #[test]
+    fn a_dragged_tab_over_the_middle_of_another_group_takes_that_groups_line() {
+        let (gui, mut win, _ctx, [a, b]) = two_group_bar(StyleProfile::Modern, 0);
+        let fills = [group_fill(&gui, &win, a), group_fill(&gui, &win, b)];
+        // Tab 1 of "a", onto the boundary of tabs 3 and 4 of "b".
+        let (ctx, frame, at) = hold_drag_over((&gui, &mut win), 1, (3, 0.75));
+        assert_eq!(floating_line_fill(&frame, &fills), Some(fills[1]));
+        assert_eq!(release_group((&ctx, &gui, &mut win), 1, at), Some(b));
+    }
+
+    #[test]
+    fn an_ungrouped_dragged_tab_over_the_middle_of_a_group_takes_its_line() {
+        let (gui, mut win, _ctx, [a, b]) = two_group_bar(StyleProfile::Modern, 1);
+        let fills = [group_fill(&gui, &win, a), group_fill(&gui, &win, b)];
+        let (ctx, frame, at) = hold_drag_over((&gui, &mut win), 0, (3, 0.75));
+        assert_eq!(floating_line_fill(&frame, &fills), Some(fills[1]));
+        assert_eq!(release_group((&ctx, &gui, &mut win), 0, at), Some(b));
+    }
+
+    #[test]
+    fn a_grouped_tab_moved_within_its_group_keeps_its_line() {
+        let (gui, mut win, _ctx, [a, b]) = two_group_bar(StyleProfile::Modern, 0);
+        let fills = [group_fill(&gui, &win, a), group_fill(&gui, &win, b)];
+        let (ctx, frame, at) = hold_drag_over((&gui, &mut win), 1, (2, 0.6));
+        assert_eq!(floating_line_fill(&frame, &fills), Some(fills[0]));
+        assert_eq!(release_group((&ctx, &gui, &mut win), 1, at), Some(a));
+    }
+
+    #[test]
+    fn a_grouped_tab_dragged_between_ungrouped_tabs_has_no_line_and_leaves_its_group() {
+        let (gui, mut win, id) = grouped_window(6, 1..3, Some("work"));
+        let fills = [group_fill(&gui, &win, id)];
+        let (ctx, frame, at) = hold_drag_over((&gui, &mut win), 1, (4, 0.6));
+        assert_eq!(floating_line_fill(&frame, &fills), None);
+        assert_eq!(release_group((&ctx, &gui, &mut win), 1, at), None);
     }
 
     #[test]

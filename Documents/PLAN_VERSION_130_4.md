@@ -16054,6 +16054,10 @@ PR #725).
 - **R257.4 — maintainer, 2026-12-24: a 2 pt gap** between the frames and the line.
 - **R257.5 — maintainer, 2026-12-24: no line under a collapsed chip.**
 - **Hands-on check — maintainer, 2026-12-24:** the build at `46cf97a7` looks good.
+- **R257.6 — maintainer, 2026-12-24 (257.C1, as recommended).** While a tab is dragged, its line
+  takes the colour of the group it will land in, decided by the same rule the drop applies, so the
+  two cannot disagree. When it will land outside every group, it draws no line. A dragged chip is
+  unchanged.
 - **Changelog.** The maintainer accepted correcting the unreleased `changelog.d/tab-groups.toml`
   in place rather than adding a fragment.
 
@@ -16082,9 +16086,11 @@ and the collapsed chip were accepted as R257.3–R257.5.
 - **Collapsed chip: no line.** The chip is already filled with the group colour, and the line
   marks which tabs belong to a group; a collapsed group shows none.
 - **Hovered tab: unchanged.** The line is outside every frame, so the hover fill never meets it.
-- **Dragged tab.** The floating tab carries its own segment in its group's colour, under it,
-  never joined to the neighbours'. The tabs that stay join as above at their animated places. A
-  dragged chip block carries one segment across the chip and its tabs.
+- **Dragged tab.** The floating tab carries its own segment under it, never joined to the
+  neighbours'. The tabs that stay join as above at their animated places. A dragged chip block
+  carries one segment across the chip and its tabs. Under R257.6 the floating segment is in the
+  colour of the group the drop would give the tab, and absent when it would be ungrouped (first
+  recorded as its current group; changed by 257.C1).
 - **Overflow menu: unchanged.** Its group header rows already carry a swatch.
 - **Bell underline.** It stays inside the frame at the bottom edge. The `lift` that raised it
   above the inner group line is no longer needed and goes.
@@ -16230,8 +16236,26 @@ against the base build (`c0db8bac`) before the next one starts.
     tab lands. The alternative is to keep the current behaviour and accept it.
   - **Verification:** drag tests for each case: into another group, between ungrouped tabs, and
     staying at its own group's edge.
-  - **Status:** waiting on a maintainer ruling (sent to the orchestrator). Current behaviour kept
-    until then.
+  - **Ruling:** R257.6, as recommended.
+  - **Status: fixed.** `membership_after_move` (`tab_groups.rs`) is the one rule: the tab's new
+    neighbours in the list without it, decided by `drop_membership`. `TabManager::group_after_move`
+    wraps it, and both `move_tab` and the strip's `dragged_line_member` call it; the preview reads
+    the drag's current gap through `drop_of`, as the drop does. When `drop_of` sends nothing, the
+    tab keeps its own line, as the drop keeps its group. The target's colour comes from
+    `StripEntries::ink_of`, which has every group's chip, shown or not.
+    - Tests: A between ungrouped tabs (no line), A into the middle of B (B's line), an ungrouped
+      tab over B (B's line), A within A (A's line); each releases there and checks the tab's group
+      matches the line. An exhaustive test compares `membership_after_move` with the old
+      remove-insert-read computation for every layout of up to six tabs over two groups.
+    - One existing drag test now drags its tab to its own group's edge: the old destination leaves
+      the group, which under R257.6 has no line.
+    - Focused adversarial review: no blockers. Its four findings (the exhaustive test and a
+      leftward join, a helper's doc, a wider margin in two boundary tests, `ink_of` in place of a
+      walk) are fixed.
+    - Gate (callgrind Ir per call, 3-second runs against base `c0db8bac`): `few_tabs/4` −0.20%,
+      `overflow/40` −0.03%, `groups/12` +0.13%, `overflow_groups/40` −1.81%, `long_titles/8`
+      +0.05%, `mid_drag/8` −0.02%; `stage_chrome_steady_frame` 515 → 518. All other gates green,
+      `typos` included (suite: 20481 passed, 2 skipped).
 
 ### 257 — Review findings and dispositions
 

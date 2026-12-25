@@ -19,7 +19,8 @@ use freminal_common::config::TabTitlePolicy;
 
 use super::panes::{Pane, PaneId, PaneTree};
 use super::tab_groups::{
-    KeyboardStep, StepDirection, TabGroup, TabGroupId, TabMove, drop_membership, keyboard_step,
+    KeyboardStep, StepDirection, TabGroup, TabGroupId, TabMove, keyboard_step,
+    membership_after_move,
 };
 
 /// A unique, monotonically increasing identifier for each tab.
@@ -560,20 +561,22 @@ impl TabManager {
             return Err(TabError::MoveToSelf { index: from });
         }
 
+        // The moved tab takes its group from where it lands.
+        let group = self.group_after_move(from, to);
         self.relocate(from, to);
-
-        // The moved tab takes its group from where it landed.
-        let left = to
-            .checked_sub(1)
-            .and_then(|i| self.tabs.get(i))
-            .and_then(|t| t.group);
-        let right = self.tabs.get(to + 1).and_then(|t| t.group);
-        let own = self.tabs[to].group;
-        self.tabs[to].group = drop_membership(left, right, own);
+        self.tabs[to].group = group;
         self.prune_empty_groups();
         self.reveal_active();
 
         Ok(())
+    }
+
+    /// The group the tab at `from` is in after [`Self::move_tab`] moves it to
+    /// `to`. A drag asks this to show where a tab will land, so the preview
+    /// and the move share one rule.
+    #[must_use]
+    pub(super) fn group_after_move(&self, from: usize, to: usize) -> Option<TabGroupId> {
+        membership_after_move(|i| self.tabs.get(i).and_then(|t| t.group), from, to)
     }
 
     /// Move the tab at `from` to position `to`, with no change to groups.

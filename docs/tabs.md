@@ -147,6 +147,9 @@ Drag a tab along the strip, and where you drop it decides its group:
 - The gap right after another group's chip is not offered to a tab that is not in that group: the
   tab goes before the chip, outside the group, or further in, between the group's tabs.
 
+While you drag, the coloured line under the tab shows the group it will be in if you drop it
+there, and it has no line when it will be outside every group.
+
 Drag a group's chip to move the whole group, with all of its tabs, as one block. It never lands
 inside another group, and a drop that would split one goes to the nearer end of that group. An
 expanded group can be picked up only while all of its tabs are shown in the strip; a collapsed one

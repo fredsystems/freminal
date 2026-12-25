@@ -5688,9 +5688,12 @@ depends on the tab's fill, so hover and active states never change it.
   group reads as one line. Ungrouped tabs have none.
 - **A collapsed chip has no line.** The chip is already filled with the group colour, and the line
   marks which tabs belong to a group.
-- **A dragged tab** carries its own segment under it in its group's colour, never joined to its
-  neighbours', which stay joined at their animated places. A dragged chip block carries one
-  segment across the chip and its tabs.
+- **A dragged tab** carries its own segment under it, never joined to its neighbours', which stay
+  joined at their animated places. The segment is in the colour of the group the tab will land in,
+  and absent when it will land outside every group, so it previews the drop. Preview and drop ask
+  the same function (`TabManager::group_after_move`, over `membership_after_move`), so they cannot
+  disagree. Showing the tab's current group was the first design; it showed a group the drop then
+  took the tab out of. A dragged chip block carries one segment across the chip and its tabs.
 - **Contrast.** A test holds the line's colour against the bar background at 3:1 for every bundled
   theme, group colour and profile. A failing combination is reported, not met by weakening the
   threshold. No combination failed.

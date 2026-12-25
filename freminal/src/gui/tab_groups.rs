@@ -202,6 +202,25 @@ pub fn drop_membership(
     }
 }
 
+/// The group the tab at `from` belongs to after it is moved to index `to`,
+/// given `group_at`, the group of the tab at each index before the move.
+///
+/// This is the one rule a move applies and a drag previews: the tab's new
+/// neighbours are the tabs at `to - 1` and `to` of the list without it, and
+/// [`drop_membership`] decides from them. An index with no tab counts as
+/// ungrouped.
+#[must_use]
+pub fn membership_after_move(
+    group_at: impl Fn(usize) -> Option<TabGroupId>,
+    from: usize,
+    to: usize,
+) -> Option<TabGroupId> {
+    // Index `i` of the list with the moved tab taken out.
+    let without = |i: usize| group_at(if i < from { i } else { i + 1 });
+    let left = to.checked_sub(1).and_then(without);
+    drop_membership(left, without(to), group_at(from))
+}
+
 /// Where a block of tabs lands when it is put at position `at` of `others`,
 /// the groups of the tabs that are not in the block, in order.
 ///
@@ -859,6 +878,61 @@ mod tests {
         assert!(!is_contiguous(&[a, None, a]));
         assert!(!is_contiguous(&[a, b, a]));
         assert!(!is_contiguous(&[a, a, b, None, b]));
+    }
+
+    #[test]
+    fn membership_after_move_applies_the_drop_rule_to_the_neighbours_left_behind() {
+        let (a, b) = (Some(g(0)), Some(g(1)));
+        // Tabs 0 to 5: none, a, a, b, b, none.
+        let groups = [None, a, a, b, b, None];
+        let after =
+            |from, to| membership_after_move(|i| groups.get(i).copied().flatten(), from, to);
+
+        // Within its own group, and onto its edge, a tab keeps it.
+        assert_eq!(after(1, 2), a);
+        assert_eq!(after(2, 1), a);
+        // Into the middle of another group, it joins that group.
+        assert_eq!(after(1, 3), b);
+        assert_eq!(after(0, 3), b);
+        assert_eq!(after(5, 4), b);
+        // Past the other group's end, beside an ungrouped tab, it leaves.
+        assert_eq!(after(1, 4), None);
+        assert_eq!(after(3, 5), None);
+        // At the ends of the list there is one neighbour.
+        assert_eq!(after(2, 0), None);
+        assert_eq!(after(1, 5), None);
+    }
+
+    #[test]
+    fn membership_after_move_matches_moving_the_list_and_reading_the_neighbours() {
+        let options = [None, Some(g(0)), Some(g(1))];
+        for len in 2..=6_u32 {
+            for code in 0..3_usize.pow(len) {
+                let layout: Vec<Option<TabGroupId>> = (0..len)
+                    .map(|i| options[(code / 3_usize.pow(i)) % 3])
+                    .collect();
+                let len = layout.len();
+                for from in 0..len {
+                    for to in (0..len).filter(|to| *to != from) {
+                        // The computation a move used to make on the moved list.
+                        let mut moved = layout.clone();
+                        let tab = moved.remove(from);
+                        moved.insert(to, tab);
+                        let left = to
+                            .checked_sub(1)
+                            .and_then(|i| moved.get(i))
+                            .copied()
+                            .flatten();
+                        let right = moved.get(to + 1).copied().flatten();
+                        let want = drop_membership(left, right, moved[to]);
+
+                        let got =
+                            membership_after_move(|i| layout.get(i).copied().flatten(), from, to);
+                        assert_eq!(got, want, "{layout:?}: {from} -> {to}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
