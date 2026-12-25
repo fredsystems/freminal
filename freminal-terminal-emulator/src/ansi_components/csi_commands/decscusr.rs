@@ -6,6 +6,7 @@
 use crate::ansi::{ParserOutcome, parse_param_as};
 use crate::error::ParserFailures;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
+use freminal_common::cursor::CursorVisualStyle;
 
 /// DECSCUSR — Set Cursor Style (`CSI Ps SP q`)
 ///
@@ -17,6 +18,7 @@ use freminal_common::buffer_states::terminal_output::TerminalOutput;
 /// - Ps = 4 → Steady underline
 /// - Ps = 5 → Blinking bar
 /// - Ps = 6 → Steady bar
+/// - Ps > 6 → ignored: the style is left as it was, as in xterm
 pub fn ansi_parser_inner_csi_finished_decscusr(
     params: &[u8],
     output: &mut Vec<TerminalOutput>,
@@ -27,12 +29,20 @@ pub fn ansi_parser_inner_csi_finished_decscusr(
         ));
     };
 
-    output.push(match param.unwrap_or_default() {
+    match param.unwrap_or_default() {
         // `0` restores the configured style (kitty, Ghostty and WezTerm); it is
         // not an alias for `1`, which is an explicit blinking block.
-        0 => TerminalOutput::CursorVisualStyleDefault,
-        other => TerminalOutput::CursorVisualStyle(other.into()),
-    });
+        0 => output.push(TerminalOutput::CursorVisualStyleDefault),
+        ps => {
+            if let Some(style) = CursorVisualStyle::from_decscusr(ps) {
+                output.push(TerminalOutput::CursorVisualStyle(style));
+            } else {
+                // xterm's `CASE_DECSCUSR` has no arm for these, so shape and
+                // blink stay as they were.
+                debug!("DECSCUSR parameter above 6 ignored");
+            }
+        }
+    }
 
     ParserOutcome::Finished
 }
@@ -40,7 +50,6 @@ pub fn ansi_parser_inner_csi_finished_decscusr(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freminal_common::cursor::CursorVisualStyle;
 
     fn parse(params: &[u8]) -> Vec<TerminalOutput> {
         let mut output = Vec::new();
@@ -77,6 +86,13 @@ mod tests {
             (b"6", CursorVisualStyle::VerticalLineCursorSteady),
         ] {
             assert_eq!(parse(ps), [TerminalOutput::CursorVisualStyle(style)]);
+        }
+    }
+
+    #[test]
+    fn a_parameter_above_six_emits_nothing() {
+        for ps in [&b"7"[..], b"8", b"255", b"99999999999"] {
+            assert_eq!(parse(ps), [], "{ps:?}");
         }
     }
 

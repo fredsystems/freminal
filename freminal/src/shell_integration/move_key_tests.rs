@@ -31,17 +31,13 @@
 //! work) is skipped with a visible `SKIP:` message, as is a fish too old for
 //! the variant under test.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::{Duration, Instant};
 
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-
-use super::sync_to_disk;
-use super::test_shells::{BASH_STATE_RESET, TestShell, isolate_shell_env};
+use super::test_shells::{
+    BASH_STATE_RESET, LOCALE_CANDIDATES, PtyShell, Session, TestShell, find_from, quote,
+    readline_bash, shell_on_path, strip_terminal_sequences, utf8_locale,
+};
 
 /// The private left key: `CSI 64976 u`.
 const PRIVATE_LEFT: &[u8] = b"\x1b[64976u";
@@ -53,67 +49,6 @@ const PLAIN_LEFT: &[u8] = b"\x1b[D";
 const PLAIN_RIGHT: &[u8] = b"\x1b[C";
 /// Ctrl-A: move to the start of the line in all three shells.
 const LINE_START: &[u8] = b"\x01";
-
-/// The longest any one wait for the shell may take.
-const STEP_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The first `name` on `PATH` for which `usable` holds, as a full path.
-fn first_on_path(name: &str, usable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file() && usable(candidate))
-}
-
-/// A bash whose readline works: the dev shell's own bash is built without it,
-/// and a bash without readline cannot bind keys.
-fn readline_bash() -> Option<PathBuf> {
-    first_on_path("bash", |candidate| {
-        let mut command = Command::new(candidate);
-        isolate_shell_env(&mut command);
-        command
-            .args(["-c", "bind -V"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
-}
-
-/// The locales tried, in order, for one that makes a shell read UTF-8.
-const LOCALE_CANDIDATES: [&str; 3] = ["C.UTF-8", "en_US.UTF-8", "UTF-8"];
-
-/// Whether `bash` run with `locale` counts `\u{e9}` as one character.
-fn counts_one_character(bash: &Path, locale: &str) -> bool {
-    let mut command = Command::new(bash);
-    command.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
-        command.env("LOCALE_ARCHIVE", archive);
-    }
-    command
-        .env("LANG", locale)
-        .args(["-c", "x=\u{e9}; echo ${#x}"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|output| output.status.success() && output.stdout == b"1\n")
-}
-
-/// The first of [`LOCALE_CANDIDATES`] a bash on `PATH` reads as UTF-8, found
-/// once. `None` when there is no bash or no candidate works.
-fn utf8_locale() -> Option<&'static str> {
-    static LOCALE: OnceLock<Option<&'static str>> = OnceLock::new();
-    *LOCALE.get_or_init(|| {
-        let bash = readline_bash().or_else(|| first_on_path("bash", |_| true))?;
-        LOCALE_CANDIDATES
-            .into_iter()
-            .find(|locale| counts_one_character(&bash, locale))
-    })
-}
 
 /// `(major, minor)` of the version `fish --version` printed (`fish, version
 /// 4.0.8`, or `fish, version 4.1.0-123-gabcdef`), or `None` when `text` names
@@ -137,231 +72,6 @@ fn fish_version(fish: &Path) -> Option<(u32, u32)> {
         .output()
         .ok()?;
     parse_fish_version(&String::from_utf8_lossy(&output.stdout))
-}
-
-/// The first zsh or fish on `PATH`.
-fn shell_on_path(shell: TestShell) -> Option<PathBuf> {
-    first_on_path(shell.program(), |_| true)
-}
-
-/// `output` without terminal control sequences: CSI, OSC (up to BEL or ST) and
-/// `ESC` followed by an optional intermediate byte and a final byte.  Carriage
-/// returns are dropped, so a redrawn line is one logical line.
-fn strip_terminal_sequences(output: &[u8]) -> String {
-    let mut text = Vec::with_capacity(output.len());
-    let mut index = 0;
-    while let Some(&byte) = output.get(index) {
-        index += 1;
-        match byte {
-            0x1b => match output.get(index) {
-                Some(b'[') => {
-                    index += 1;
-                    while let Some(&next) = output.get(index) {
-                        index += 1;
-                        if (0x40..=0x7e).contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(b']') => {
-                    index += 1;
-                    while let Some(&next) = output.get(index) {
-                        index += 1;
-                        if next == 0x07 {
-                            break;
-                        }
-                        if next == 0x1b && output.get(index) == Some(&b'\\') {
-                            index += 1;
-                            break;
-                        }
-                    }
-                }
-                Some(b'(' | b')' | b'#' | b'%') => index += 2,
-                Some(_) => index += 1,
-                None => {}
-            },
-            b'\r' => {}
-            other => text.push(other),
-        }
-    }
-    String::from_utf8_lossy(&text).into_owned()
-}
-
-/// The offset of the first occurrence of `needle` in `haystack` at or after
-/// `from`.
-fn find_from(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    let tail = haystack.get(from..)?;
-    tail.windows(needle.len())
-        .position(|window| window == needle)
-        .map(|offset| from + offset)
-}
-
-/// How many times `needle` occurs in `haystack`.
-fn count_of(haystack: &[u8], needle: &[u8]) -> usize {
-    haystack
-        .windows(needle.len())
-        .filter(|window| *window == needle)
-        .count()
-}
-
-/// A shell running in a pty.
-struct PtyShell {
-    child: Box<dyn Child + Send + Sync>,
-    writer: Box<dyn Write + Send>,
-    // Kept alive so the pty stays open.
-    _master: Box<dyn MasterPty + Send>,
-    chunks: Receiver<Vec<u8>>,
-    /// Everything the shell has written so far.
-    output: Vec<u8>,
-    /// Device-attributes, cursor-position and keyboard-flag queries already
-    /// answered.
-    answered_da1: usize,
-    answered_cpr: usize,
-    answered_keyboard: usize,
-}
-
-impl PtyShell {
-    fn spawn(command: CommandBuilder) -> Self {
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 100,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .expect("open a pty");
-        let child = pair.slave.spawn_command(command).expect("spawn the shell");
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().expect("pty reader");
-        let writer = pair.master.take_writer().expect("pty writer");
-        let (sender, chunks) = channel();
-        std::thread::spawn(move || {
-            let mut buffer = [0_u8; 4096];
-            while let Ok(read) = reader.read(&mut buffer) {
-                let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else {
-                    break;
-                };
-                if sender.send(chunk.to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            child,
-            writer,
-            _master: pair.master,
-            chunks,
-            output: Vec::new(),
-            answered_da1: 0,
-            answered_cpr: 0,
-            answered_keyboard: 0,
-        }
-    }
-
-    fn send(&mut self, bytes: &[u8]) {
-        self.writer.write_all(bytes).expect("write to the pty");
-        self.writer.flush().expect("flush the pty");
-    }
-
-    /// Answers the terminal queries seen so far that have not been answered:
-    /// primary device attributes (`CSI c`), cursor position (`CSI 6 n`) and the
-    /// kitty keyboard flags (`CSI ? u`, answered `CSI ? 0 u` as freminal does,
-    /// so fish then pushes its keyboard flags as it would under freminal).
-    fn answer_queries(&mut self) {
-        let da1 = count_of(&self.output, b"\x1b[c") + count_of(&self.output, b"\x1b[0c");
-        while self.answered_da1 < da1 {
-            self.answered_da1 += 1;
-            self.send(b"\x1b[?62;22c");
-        }
-        let cpr = count_of(&self.output, b"\x1b[6n");
-        while self.answered_cpr < cpr {
-            self.answered_cpr += 1;
-            self.send(b"\x1b[1;1R");
-        }
-        let keyboard = count_of(&self.output, b"\x1b[?u");
-        while self.answered_keyboard < keyboard {
-            self.answered_keyboard += 1;
-            self.send(b"\x1b[?0u");
-        }
-    }
-
-    /// Reads until `done` holds for everything written so far; panics with the
-    /// screen when the shell exits or [`STEP_TIMEOUT`] passes first.
-    fn wait_until(&mut self, what: &str, done: impl Fn(&[u8]) -> bool) {
-        let deadline = Instant::now() + STEP_TIMEOUT;
-        loop {
-            if done(&self.output) {
-                return;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "timed out waiting for {what}; screen: {:?}",
-                strip_terminal_sequences(&self.output)
-            );
-            match self.chunks.recv_timeout(remaining) {
-                Ok(chunk) => {
-                    self.output.extend_from_slice(&chunk);
-                    self.answer_queries();
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    assert!(
-                        done(&self.output),
-                        "the shell exited while waiting for {what}; screen: {:?}",
-                        strip_terminal_sequences(&self.output)
-                    );
-                    return;
-                }
-            }
-        }
-    }
-
-    /// Waits for the first prompt: the script's `B` marker.
-    fn wait_for_first_prompt(&mut self) {
-        self.wait_until("the first prompt", |out| {
-            find_from(out, b"\x1b]133;B;", 0).is_some()
-        });
-    }
-
-    /// Types `parts` in order, presses Enter, and waits until the command has
-    /// finished and the next prompt is drawn: a `D` marker, then a `B` marker
-    /// after it.
-    fn run_line(&mut self, parts: &[&[u8]]) {
-        let start = self.output.len();
-        self.type_parts(parts);
-        self.submit(start);
-    }
-
-    /// Types `parts` in order without pressing Enter.
-    fn type_parts(&mut self, parts: &[&[u8]]) {
-        for part in parts {
-            self.send(part);
-        }
-    }
-
-    /// Presses Enter and waits for the command to finish and the next prompt to
-    /// be drawn; `start` is where the output of the line began.
-    fn submit(&mut self, start: usize) {
-        self.send(b"\r");
-        self.wait_until("the command to finish", |out| {
-            find_from(out, b"\x1b]133;D;", start)
-                .and_then(|d| find_from(out, b"\x1b]133;B;", d))
-                .is_some()
-        });
-    }
-
-    /// What the terminal shows, without control sequences.
-    fn screen(&self) -> String {
-        strip_terminal_sequences(&self.output)
-    }
-}
-
-impl Drop for PtyShell {
-    fn drop(&mut self) {
-        // The shell may already be gone; a failed kill changes nothing here.
-        let _ = self.child.kill();
-    }
 }
 
 /// The lines of `screen` that are command output of the form `R<digit>:...`.
@@ -414,6 +124,15 @@ enum FishSteps {
     Absent,
     /// They run after the shared steps.
     Check,
+}
+
+/// Whether the combining-mark steps can run: the shells need a UTF-8 locale.
+fn combining() -> Combining {
+    if utf8_locale().is_some() {
+        Combining::Check
+    } else {
+        Combining::NoLocale
+    }
 }
 
 /// What the steps of one run cover.
@@ -478,7 +197,7 @@ fn drive_move_keys(shell: &mut PtyShell, steps: Steps<'_>) {
             expected.push("R7:e\u{301}Zx");
         }
         Combining::ZshDefaultOptions => eprintln!(
-            "SKIP: zsh without COMBINING_CHARS moves by code point and draws combining marks as markup: the combining-mark steps (R6, R7) run in the COMBINING_CHARS variant"
+            "NOTE: the combining-mark steps (R6, R7) run in the zsh COMBINING_CHARS variant, not here: zsh without that option moves by code point and draws combining marks as markup"
         ),
         Combining::NoLocale => eprintln!(
             "SKIP: no UTF-8 locale among {LOCALE_CANDIDATES:?}: the combining-mark steps (R6, R7) did not run"
@@ -524,56 +243,6 @@ fn drive_move_keys(shell: &mut PtyShell, steps: Steps<'_>) {
     assert_eq!(result_lines(&screen), expected, "screen: {screen:?}");
 }
 
-/// The synced scripts, the fake home and the other files a session needs.
-struct Session {
-    tmp: freminal_common::test_temp::TempDir,
-}
-
-impl Session {
-    fn new() -> Self {
-        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
-        assert!(!sync_to_disk(&tmp.path().join("resources")).has_errors());
-        std::fs::create_dir_all(tmp.path().join("home")).expect("mkdir home");
-        Self { tmp }
-    }
-
-    /// Whether the combining-mark steps can run: the shells need a UTF-8 locale.
-    fn combining() -> Combining {
-        if utf8_locale().is_some() {
-            Combining::Check
-        } else {
-            Combining::NoLocale
-        }
-    }
-
-    fn resources(&self) -> PathBuf {
-        self.tmp.path().join("resources")
-    }
-
-    fn home(&self) -> PathBuf {
-        self.tmp.path().join("home")
-    }
-
-    /// A command that starts `program` with a clean environment: only what an
-    /// integrated freminal shell needs, and the tests' own `PATH`.
-    fn command(&self, program: &Path) -> CommandBuilder {
-        let mut command = CommandBuilder::new(program);
-        command.env_clear();
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path);
-        }
-        command.env("HOME", self.home());
-        command.env("TERM", "xterm-256color");
-        command.env("LANG", utf8_locale().unwrap_or("C"));
-        if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
-            command.env("LOCALE_ARCHIVE", archive);
-        }
-        command.env("TERM_PROGRAM", "freminal");
-        command.cwd(self.home());
-        command
-    }
-}
-
 /// bash with plain Right bound to insert `Q`, real script sourced from a
 /// generated rcfile (as the other bash tests do, so the host's system bashrc
 /// cannot leave state behind).
@@ -591,8 +260,8 @@ fn bash_private_move_keys_move_without_running_the_users_right_binding() {
     std::fs::write(
         &rcfile,
         format!(
-            "{BASH_STATE_RESET}PS1='P> '\n. '{}'\nbind '\"\\e[C\": \"Q\"'\n",
-            script.display()
+            "{BASH_STATE_RESET}PS1='P> '\n. {}\nbind '\"\\e[C\": \"Q\"'\n",
+            quote(&script.display().to_string())
         ),
     )
     .expect("write rcfile");
@@ -611,7 +280,7 @@ fn bash_private_move_keys_move_without_running_the_users_right_binding() {
         &mut PtyShell::spawn(command),
         Steps {
             suggestion: Suggestion::Absent,
-            combining: Session::combining(),
+            combining: combining(),
             fish: FishSteps::Absent,
         },
     );
@@ -629,6 +298,10 @@ fn drive_zsh(extra_rc: &str, combining: Combining) {
     let user_dir = session.tmp.path().join("zdotdir");
     std::fs::create_dir_all(&user_dir).expect("mkdir zdotdir");
     // The user's first startup file: keep the host's global rc files out.
+    // zsh always reads the global zshenv first and no option skips it;
+    // `no_global_rcs` only keeps the later global files out.  A host global
+    // zshenv that exports ZDOTDIR would therefore defeat this test, a known
+    // limitation of running against the host's own /etc.
     std::fs::write(user_dir.join(".zshenv"), "setopt no_global_rcs\n").expect("write .zshenv");
     std::fs::write(
         user_dir.join(".zshrc"),
@@ -677,7 +350,7 @@ fn zsh_private_move_keys_move_without_running_the_users_right_binding() {
 /// cluster, as the private keys must.
 #[test]
 fn zsh_private_move_keys_move_by_cluster_with_combining_chars() {
-    drive_zsh("setopt COMBINING_CHARS", Session::combining());
+    drive_zsh("setopt COMBINING_CHARS", combining());
 }
 
 /// fish with the real script loaded the way freminal loads it (`vendor_conf.d`
@@ -687,19 +360,7 @@ fn zsh_private_move_keys_move_by_cluster_with_combining_chars() {
 fn drive_fish_variant(fish: &Path, variant: &str) {
     let session = Session::new();
     let config_home = session.home().join(".config");
-    std::fs::create_dir_all(config_home.join("fish")).expect("mkdir fish config");
-    std::fs::write(
-        config_home.join("fish").join("config.fish"),
-        format!(
-            "\
-function fish_prompt; echo -n 'P> '; end
-function fish_greeting; end
-bind \\e\\[C 'commandline -i Q'
-__freminal_bind_move_keys {variant}
-"
-        ),
-    )
-    .expect("write config.fish");
+    std::fs::create_dir_all(&config_home).expect("mkdir fish config home");
     // A history entry that continues the fourth test line, so fish shows an
     // autosuggestion there; `forward-char` would accept it.
     let data_home = session.home().join(".local/share");
@@ -713,14 +374,27 @@ __freminal_bind_move_keys {variant}
     let mut command = session.command(fish);
     command.env("XDG_CONFIG_HOME", &config_home);
     command.env("XDG_DATA_HOME", &data_home);
-    command.env("XDG_DATA_DIRS", session.resources());
-    command.arg("-i").expect("fish arguments");
+    // `--no-config` keeps the host's system configuration out; the script, the
+    // prompt and the bindings are set up by the init command instead.  It also
+    // leaves `fish_history` empty (no history), so the init names the session
+    // whose file holds the entry written above.
+    let init = session.fish_init(&format!(
+        "set -g fish_history fish; function fish_prompt; echo -n 'P> '; end; bind \\e\\[C 'commandline -i Q'; __freminal_bind_move_keys {variant}"
+    ));
+    command
+        .args([
+            std::ffi::OsStr::new("--no-config"),
+            std::ffi::OsStr::new("-C"),
+            init.as_os_str(),
+            std::ffi::OsStr::new("-i"),
+        ])
+        .expect("fish arguments");
     let mut shell = PtyShell::spawn(command);
     drive_move_keys(
         &mut shell,
         Steps {
             suggestion: Suggestion::Shown(b"SUGGESTED"),
-            combining: Session::combining(),
+            combining: combining(),
             fish: FishSteps::Check,
         },
     );

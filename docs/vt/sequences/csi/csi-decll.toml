@@ -2,18 +2,15 @@ family = "csi"
 mnemonic = "DECLL"
 name = "Load LEDs"
 syntax = "CSI Ps q"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence, so the keyboard LEDs it would address are never touched."
+status = "stub"
+summary = "Recognised and intentionally ignored; freminal has no keyboard LEDs to load."
+description = """
+`CSI Ps q` is accepted and does nothing. It is not DECSCUSR, which needs a space before the `q`.
+"""
 internal_notes = """
-Status corrected per the 183.10 audit (R183.10: unrouted CSI is `missing`,
-not `stub`). `plain()` has no `q` arm (csi_dispatch.rs:109-139) and falls
-through to `plain_modes_and_reports`, which also has no `q` arm and returns
-`None` (csi_dispatch.rs:180); `warn_unhandled` then logs and drops it
-(csi_dispatch.rs:102-105). There is no arm specific to this final byte, so
-`stub` does not apply; a modern keyboard has no terminal-addressable LEDs
-regardless. Before the dispatch table existed, this final byte was misrouted
-to DECSCUSR and changed the cursor style instead. Distinct from
-`CSI Ps SP q` (DECSCUSR, done) and `CSI Ps " q` (DECSCA, see its own entry).
+The `q` arm of `plain_modes_and_reports` (`csi_dispatch.rs`) logs at debug and emits
+`TerminalOutput::Skipped`. Distinct from `CSI Ps SP q` (DECSCUSR, done), `CSI > q` (XTVERSION) and
+`CSI Ps " q` (DECSCA, see its own entry).
 """
 
 [[reference]]
@@ -21,4 +18,4 @@ source = "vt510"
 page = "DECLL.html"
 
 [gap]
-importance = "low"
+importance = "not-planned"

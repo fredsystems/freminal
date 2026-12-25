@@ -18,7 +18,7 @@ is active, in ANSI mode, and at a UTF-8 character boundary.
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first."""
 internal_notes = """`TerminalOutput::NextLine`; 7-bit dispatch
-`standard.rs:302`, 8-bit dispatch `ansi.rs:569`. Below-margin rule:
+`standard.rs` (`standard_parser_inner`), 8-bit dispatch `ansi.rs` (`ansi_parser_inner_empty`). Below-margin rule:
 Task 148.C3.
 
 A scroll at the margin is confined only while `declrmm_margins_are_partial()`

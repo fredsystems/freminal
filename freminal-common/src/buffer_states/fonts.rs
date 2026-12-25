@@ -634,6 +634,20 @@ pub enum BlinkState {
     Fast,
 }
 
+/// Whether text is hidden, set by SGR 8 and cleared by SGR 28.
+///
+/// Concealed text keeps its cell and its background: the renderer draws
+/// neither a glyph nor a decoration for it. The text stays in the buffer, so
+/// selecting and copying it yields the characters.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum Concealment {
+    /// SGR 28 (default): the text is drawn.
+    #[default]
+    Visible,
+    /// SGR 8: the text is not drawn.
+    Concealed,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

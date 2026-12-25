@@ -25,6 +25,7 @@ use freminal_common::buffer_states::osc_notify_99::{
     MAX_OSC99_SEQUENCE_BYTES, Osc99ActionEdit, Osc99ChunkState, Osc99Command, Osc99PayloadEncoding,
     Osc99PayloadType, Osc99RejectedChunk, resolve_osc99_actions,
 };
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::osc99_notification::{
     Notification99Data, NotificationOccasion, NotificationUrgency, Osc99CloseReporting,
     Osc99ControlKind, Osc99Expiry, Osc99Sound,
@@ -1163,14 +1164,19 @@ impl TerminalHandler {
     /// never read or change the pending store:
     ///
     /// - `p=?` is answered here from the host capabilities and
-    ///   never reaches the GUI; an id-less query is answered with `i=0`.
+    ///   never reaches the GUI; an id-less query is answered with `i=0`. The
+    ///   reply ends with `terminator`, the terminator the query ended with.
     /// - `p=close` and `p=alive` with an id are forwarded as `Osc99Control`;
     ///   without an id they are no-ops.
     ///
     /// Everything else is content and goes through
     /// [`reassemble_osc99`](Self::reassemble_osc99); a finalised notification
     /// is pushed as `Notification99` (an icon-only one as `Osc99CacheIcon`).
-    pub(in crate::terminal_handler) fn handle_osc99(&mut self, cmd: &Osc99Command) {
+    pub(in crate::terminal_handler) fn handle_osc99(
+        &mut self,
+        cmd: &Osc99Command,
+        terminator: OscTerminator,
+    ) {
         let Osc99Support::Supported(features) = self.host_capabilities().osc99 else {
             tracing::debug!("OSC 99 request dropped: OSC 99 is unsupported");
             return;
@@ -1180,7 +1186,7 @@ impl TerminalHandler {
             Osc99PayloadType::Query => {
                 let id = osc99_reply_id(cmd.id.as_deref());
                 let caps = osc99_query_reply_body(features);
-                self.write_osc_response(&format!("99;i={id}:p=?;{caps}"));
+                self.write_osc_response(&format!("99;i={id}:p=?;{caps}"), terminator);
             }
             Osc99PayloadType::Close => self.forward_osc99_control(cmd, Osc99ControlKind::Close),
             Osc99PayloadType::Alive => self.forward_osc99_control(cmd, Osc99ControlKind::Alive),

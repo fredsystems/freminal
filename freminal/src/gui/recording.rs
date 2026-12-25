@@ -31,8 +31,8 @@ use freminal_common::config::ShellConfig;
 use freminal_common::term_name::{TermName, TermPlatform};
 
 use freminal_terminal_emulator::recording::{
-    PaneNodeSnapshot, RecordingMetadata, TabSnapshot, TopologySnapshot, WindowSnapshot,
-    start_recording,
+    PaneNodeSnapshot, RecordingHandle, RecordingHealth, RecordingMetadata, TabSnapshot,
+    TopologySnapshot, WindowSnapshot, start_recording,
 };
 
 /// The `term` a recording's header records: the `TERM` panes get from `[shell] term`.
@@ -43,6 +43,38 @@ use freminal_terminal_emulator::recording::{
 #[must_use]
 pub fn recording_term(shell: &ShellConfig) -> TermName {
     TermName::resolve(shell, TermPlatform::current(), None)
+}
+
+/// Title of the toast raised when a recording's writer fails.
+const RECORDING_FAILED_TITLE: &str = "Recording failed";
+
+/// Detail line of the failure toast; the recording's file is named when known.
+///
+/// A `--recording-path` recording has no known path here, so it gets the shorter text.
+fn recording_failure_detail(path: Option<&std::path::Path>) -> String {
+    path.map_or_else(
+        || "The file is incomplete.".to_owned(),
+        |path| {
+            format!(
+                "Could not write {}; the file is incomplete.",
+                path.display()
+            )
+        },
+    )
+}
+
+/// A recording failure that has been noticed and not yet announced.
+///
+/// A failure noticed while no frame is shown waits here so that its toast's
+/// lifetime starts when a window can show it: a toast's lifetime runs from the
+/// moment it is pushed, so one pushed while every window's frames are withheld
+/// could expire unseen. A second failure while one is pending replaces it; a
+/// failure clears the recording first, so only one recording can fail at a time
+/// and the newer notice is the one worth announcing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecordingFailureNotice {
+    /// The failed recording's file, when it is known.
+    pub(super) path: Option<std::path::PathBuf>,
 }
 
 impl super::FreminalGui {
@@ -195,7 +227,9 @@ impl super::FreminalGui {
         match start_recording(&path, metadata, 4096) {
             Ok((handle, join)) => {
                 tracing::info!("Started recording to {}", path.display());
-                self.recording_swap.store(Some(Arc::new(handle)));
+                let handle = Arc::new(handle);
+                handle.wake_on_failure(self.notify_wake.broadcast_waker());
+                self.recording_swap.store(Some(handle));
                 self.recording_join = Some(join);
                 self.route_freminal_toast(
                     freminal_common::config::FreminalToastCategory::Recording,
@@ -216,19 +250,128 @@ impl super::FreminalGui {
         }
     }
 
+    /// Notice a recording whose writer has failed and turn the toggle off,
+    /// without telling the user.
+    ///
+    /// This needs no frame, so a window whose frames are withheld calls it
+    /// too. The announcement waits in `recording_failure_notice` for
+    /// [`Self::poll_recording_health`]. When no recording is active and
+    /// nothing is pending it is a single swap load. Several windows may call
+    /// it in one pass: the first clears the swap, so later calls find nothing
+    /// to do.
+    pub(super) fn notice_recording_failure(&mut self) {
+        let Some(handle) = self.recording_swap.load_full() else {
+            return;
+        };
+        if handle.health() == RecordingHealth::Failed {
+            self.handle_recording_failure(handle);
+        }
+    }
+
+    /// Notice a recording whose writer has failed, turn the toggle off, and
+    /// raise the failure toast.
+    ///
+    /// Called once at the start of every `update()`. The failure is always
+    /// noticed, but it is announced only when `window_id` is a terminal window,
+    /// whose frame draws the toast stack, so the toast's lifetime starts when a
+    /// window can display it. The Settings window has no terminal state and
+    /// never draws the stack, so it leaves the notice pending for the next
+    /// terminal window. A failure that [`Self::notice_recording_failure`] found
+    /// earlier, while no frame was shown, is announced here too.
+    pub(super) fn poll_recording_health(&mut self, window_id: super::WindowId) {
+        self.notice_recording_failure();
+        if !self.windows.contains_key(&window_id) {
+            return;
+        }
+        if let Some(notice) = self.recording_failure_notice.take() {
+            self.raise_recording_failure_toast(notice.path.as_deref());
+        }
+    }
+
+    /// Raise the "Recording failed" toast; `path` is the recording's file when known.
+    fn raise_recording_failure_toast(&self, path: Option<&std::path::Path>) {
+        self.route_freminal_toast(
+            freminal_common::config::FreminalToastCategory::Recording,
+            crate::gui::toast::ToastKind::Error,
+            RECORDING_FAILED_TITLE,
+            Some(recording_failure_detail(path)),
+            crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+        );
+    }
+
+    /// Turn recording off after `failed`'s writer failed, and leave a
+    /// [`RecordingFailureNotice`] for [`Self::poll_recording_health`] to announce.
+    ///
+    /// The swap is cleared only if it still holds `failed`; if a newer
+    /// recording has replaced it, that recording's join handle and path are
+    /// left alone.
+    fn handle_recording_failure(&mut self, failed: Arc<RecordingHandle>) {
+        let current = Some(Arc::clone(&failed));
+        let previous = self
+            .recording_swap
+            .compare_and_swap(&current, None::<Arc<RecordingHandle>>);
+        let cleared = previous
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, &failed));
+        // Release every clone of the handle held here.
+        drop(previous);
+        drop(current);
+        drop(failed);
+        if !cleared {
+            return;
+        }
+
+        // Detach the writer instead of joining it. A failed writer does no more
+        // I/O and stays registered, so the quit finish waits for it; joining here
+        // could block the GUI on any sender that is still alive.
+        drop(self.recording_join.take());
+
+        let path = self.recording_path.take();
+        tracing::error!("Recording failed; the file is incomplete");
+        self.recording_failure_notice = Some(RecordingFailureNotice { path });
+    }
+
+    /// Report a recording that failed during a stop, which is a user action on
+    /// a real frame: the toast is raised at once.
+    fn report_failed_stop(&mut self) {
+        let path = self.recording_path.take();
+        tracing::error!("Recording failed; the file is incomplete");
+        self.raise_recording_failure_toast(path.as_deref());
+    }
+
     fn stop_recording(&mut self) {
-        // Clear the swap first so PTY threads immediately stop emitting
+        // Take the handle out first so PTY threads immediately stop emitting
         // events. Dropping the handle(s) they may have cloned inside
         // `RecordingSwap` closes the sender side of the channel, which
         // causes the writer thread to exit its loop and finalize.
-        self.recording_swap.store(None);
+        let old = self.recording_swap.swap(None);
+        let failed = old
+            .as_ref()
+            .is_some_and(|handle| handle.health() == RecordingHealth::Failed);
+        drop(old);
+
+        if failed {
+            // Same reasoning as `handle_recording_failure`: no join.
+            drop(self.recording_join.take());
+            self.report_failed_stop();
+            return;
+        }
 
         if let Some(mut join) = self.recording_join.take() {
             // Block until the writer has flushed and finalized the file.
             // The writer is I/O-bound but the file size is bounded by the
             // session length, so this returns quickly in practice.
             join.join();
+            // The queued events, the last block and the footer are written
+            // after the check above, so a failure there only shows now.
+            if join.health() == RecordingHealth::Failed {
+                self.report_failed_stop();
+                return;
+            }
         }
+        // A `--recording-path` recording has no join handle here: it cannot be
+        // waited for, so a failure in its final write is not seen and the stop
+        // is reported as a plain stop.
 
         if let Some(path) = self.recording_path.take() {
             tracing::info!("Stopped recording; file saved to {}", path.display());
@@ -254,14 +397,26 @@ impl super::FreminalGui {
 
 #[cfg(test)]
 mod tests {
-    use super::recording_term;
-    use freminal_common::config::ShellConfig;
+    use std::sync::Arc;
+
+    use super::{recording_failure_detail, recording_term};
+    use crate::gui::test_support::{RecordingSink, gui_with_windows};
+    use crate::gui::toast::{ToastKind, ToastPlacement};
+    use crate::recording_exit::recording_test_lock;
+    use freminal_common::config::{Config, FreminalToastRouting, ShellConfig};
     use freminal_common::term_name::TermPlatform;
+    use freminal_notify::PlainSink;
     use freminal_terminal_emulator::recording::{
-        RecordingMetadata, TopologySnapshot, parse_recording, start_recording,
+        EventPayload, RecordingMetadata, TopologySnapshot, flush_active_recordings,
+        parse_recording, start_failing_recording, start_recording,
+        start_recording_failing_after_header, start_recording_failing_at_footer,
     };
+    use freminal_windowing::WindowId;
+
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     fn recorded_term(shell: &ShellConfig) -> String {
+        let _lock = recording_test_lock();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("term.frec");
         let metadata = RecordingMetadata {
@@ -292,5 +447,298 @@ mod tests {
             ..ShellConfig::default()
         };
         assert_eq!(recorded_term(&shell), "xterm-256color");
+    }
+
+    fn metadata() -> RecordingMetadata {
+        RecordingMetadata {
+            freminal_version: "test".to_string(),
+            created_at: 0,
+            term: "xterm-256color".to_string(),
+            initial_topology: TopologySnapshot { windows: vec![] },
+            scrollback_limit: 10_000,
+        }
+    }
+
+    /// A GUI holding a failed recording (join handle and path included), once
+    /// the writer has reported the failure.
+    fn gui_with_failed_recording(config: &Config) -> super::super::FreminalGui {
+        let (mut gui, _) = gui_with_windows(config, &[1]);
+        let (handle, join) = start_failing_recording(metadata(), 16).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle.wake_on_failure(Box::new(move || {
+            let _ = tx.send(());
+        }));
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the writer reports its failure");
+        gui.recording_swap.store(Some(Arc::new(handle)));
+        gui.recording_join = Some(join);
+        gui.recording_path = Some(std::path::PathBuf::from("/tmp/failed.frec"));
+        gui
+    }
+
+    #[test]
+    fn a_failed_recording_turns_the_toggle_off_and_raises_one_error_toast() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_failed_recording(&Config::default());
+        assert!(gui.is_recording());
+
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_path.is_none());
+        assert!(gui.recording_join.is_none());
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+        assert_eq!(
+            gui.toasts.borrow().last_placement(),
+            Some(ToastPlacement::WINDOW_CENTERED)
+        );
+    }
+
+    #[test]
+    fn a_failure_noticed_by_a_withheld_frame_is_announced_by_the_next_real_frame() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_failed_recording(&Config::default());
+        let host = RecordingSink::default();
+        assert!(gui.is_recording());
+
+        gui.withheld_frame_pass(
+            WindowId::for_test(1),
+            None,
+            &host,
+            std::time::Instant::now(),
+            |_| PlainSink::nowhere(),
+        );
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_path.is_none());
+        assert!(gui.recording_join.is_none());
+        assert_eq!(
+            gui.toasts.borrow().len(),
+            0,
+            "no frame is shown, so the toast would expire unseen"
+        );
+
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+        assert_eq!(
+            gui.toasts.borrow().last_placement(),
+            Some(ToastPlacement::WINDOW_CENTERED)
+        );
+
+        gui.poll_recording_health(WindowId::for_test(1));
+        assert_eq!(gui.toasts.borrow().len(), 1, "announced once");
+    }
+
+    #[test]
+    fn the_settings_window_notices_a_failed_recording_on_a_withheld_frame() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_failed_recording(&Config::default());
+        gui.settings_window_id = Some(WindowId::for_test(1));
+        let host = RecordingSink::default();
+
+        gui.withheld_frame_pass(
+            WindowId::for_test(1),
+            None,
+            &host,
+            std::time::Instant::now(),
+            |_| PlainSink::nowhere(),
+        );
+
+        assert!(!gui.is_recording());
+        assert_eq!(gui.toasts.borrow().len(), 0);
+        assert!(
+            gui.recording_failure_notice.is_some(),
+            "the notice stays pending for a terminal window"
+        );
+    }
+
+    #[test]
+    fn the_settings_window_poll_leaves_the_notice_for_a_terminal_window() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_failed_recording(&Config::default());
+        let settings = WindowId::for_test(99);
+        gui.settings_window_id = Some(settings);
+
+        gui.poll_recording_health(settings);
+
+        assert!(!gui.is_recording());
+        assert_eq!(
+            gui.toasts.borrow().len(),
+            0,
+            "the Settings window draws no toasts"
+        );
+        assert!(gui.recording_failure_notice.is_some());
+
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+        assert!(gui.recording_failure_notice.is_none());
+
+        gui.poll_recording_health(WindowId::for_test(1));
+        assert_eq!(gui.toasts.borrow().len(), 1, "announced once");
+    }
+
+    #[test]
+    fn stopping_a_recording_whose_footer_write_fails_raises_the_failure_toast() {
+        let _lock = recording_test_lock();
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let (handle, join) = start_recording_failing_at_footer(metadata(), 16).unwrap();
+        handle.emit(EventPayload::WindowClose { window_id: 0 });
+        gui.recording_swap.store(Some(Arc::new(handle)));
+        gui.recording_join = Some(join);
+        gui.recording_path = Some(std::path::PathBuf::from("/tmp/footer-failed.frec"));
+        assert!(gui.is_recording());
+
+        gui.toggle_recording();
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_join.is_none());
+        assert!(gui.recording_path.is_none());
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(
+            gui.toasts.borrow().last_kind(),
+            Some(ToastKind::Error),
+            "not the Info \"Recording stopped\""
+        );
+    }
+
+    #[test]
+    fn the_failure_detail_names_the_file_when_it_is_known() {
+        assert_eq!(
+            recording_failure_detail(Some(std::path::Path::new("/tmp/a.frec"))),
+            "Could not write /tmp/a.frec; the file is incomplete."
+        );
+    }
+
+    #[test]
+    fn the_failure_detail_without_a_path_is_the_short_text() {
+        assert_eq!(recording_failure_detail(None), "The file is incomplete.");
+    }
+
+    /// A GUI holding a recording whose writer took the header and then failed its
+    /// first block write, with the writer still running. The handle is in the swap
+    /// and its join handle and a path are on the GUI.
+    fn gui_with_block_failed_recording() -> super::super::FreminalGui {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let (handle, join) = start_recording_failing_after_header(metadata(), 16).unwrap();
+        handle.emit(EventPayload::WindowClose { window_id: 0 });
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle.wake_on_failure(Box::new(move || {
+            let _ = tx.send(());
+        }));
+        gui.recording_swap.store(Some(Arc::new(handle)));
+        gui.recording_join = Some(join);
+        gui.recording_path = Some(std::path::PathBuf::from("/tmp/block-failed.frec"));
+        // The flush closes the open block, which the sink refuses.
+        flush_active_recordings(LIMIT);
+        rx.recv_timeout(LIMIT)
+            .expect("the writer reports its block failure");
+        gui
+    }
+
+    #[test]
+    fn a_block_failure_with_the_writer_still_running_does_not_hang_the_poll() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_block_failed_recording();
+
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_join.is_none());
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+    }
+
+    #[test]
+    fn stopping_a_recording_whose_block_write_failed_raises_the_failure_toast() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_block_failed_recording();
+
+        gui.toggle_recording();
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_join.is_none());
+        assert!(gui.recording_path.is_none());
+        assert_eq!(gui.toasts.borrow().len(), 1);
+        assert_eq!(gui.toasts.borrow().last_kind(), Some(ToastKind::Error));
+    }
+
+    #[test]
+    fn a_second_poll_after_a_failure_pushes_nothing() {
+        let _lock = recording_test_lock();
+        let mut gui = gui_with_failed_recording(&Config::default());
+        gui.poll_recording_health(WindowId::for_test(1));
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert_eq!(gui.toasts.borrow().len(), 1);
+    }
+
+    #[test]
+    fn disabled_recording_routing_still_turns_the_toggle_off_without_a_toast() {
+        let mut config = Config::default();
+        let _lock = recording_test_lock();
+        config.notifications.routing_recording = FreminalToastRouting::Disabled;
+        let mut gui = gui_with_failed_recording(&config);
+
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert!(!gui.is_recording());
+        assert!(gui.recording_path.is_none());
+        assert_eq!(gui.toasts.borrow().len(), 0);
+    }
+
+    fn start_healthy(gui: &mut super::super::FreminalGui, dir: &std::path::Path) {
+        let path = dir.join("healthy.frec");
+        let (handle, join) = start_recording(&path, metadata(), 64).unwrap();
+        gui.recording_swap.store(Some(Arc::new(handle)));
+        gui.recording_join = Some(join);
+        gui.recording_path = Some(path);
+    }
+
+    fn finish_healthy(gui: &mut super::super::FreminalGui) {
+        gui.recording_swap.store(None);
+        if let Some(mut join) = gui.recording_join.take() {
+            join.join();
+        }
+    }
+
+    #[test]
+    fn a_healthy_recording_is_left_running() {
+        let _lock = recording_test_lock();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        start_healthy(&mut gui, dir.path());
+
+        gui.poll_recording_health(WindowId::for_test(1));
+
+        assert!(gui.is_recording());
+        assert!(gui.recording_path.is_some());
+        assert!(gui.recording_join.is_some());
+        assert_eq!(gui.toasts.borrow().len(), 0);
+        finish_healthy(&mut gui);
+    }
+
+    #[test]
+    fn a_failure_does_not_clear_a_newer_recording() {
+        let _lock = recording_test_lock();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let (failed, mut failed_join) = start_failing_recording(metadata(), 16).unwrap();
+        let failed = Arc::new(failed);
+        start_healthy(&mut gui, dir.path());
+
+        gui.handle_recording_failure(Arc::clone(&failed));
+
+        assert!(gui.is_recording(), "the newer recording stays");
+        assert!(gui.recording_path.is_some());
+        assert!(gui.recording_join.is_some());
+        assert_eq!(gui.toasts.borrow().len(), 0);
+        finish_healthy(&mut gui);
+        drop(failed);
+        failed_join.join();
     }
 }

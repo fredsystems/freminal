@@ -1329,7 +1329,7 @@ fn da1_sends_response() {
     };
     let response = String::from_utf8(bytes).expect("response must be valid UTF-8");
     assert_eq!(
-        response, "\x1b[?65;1;2;4;6;17;18;22c",
+        response, "\x1b[?65;1;4;17;18;22c",
         "DA1 response must match the expected capability string"
     );
 }

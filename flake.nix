@@ -549,7 +549,6 @@
                 # moves with code alignment and perf cannot attribute counts to
                 # a single benchmark on every CPU.
                 pkgs.valgrind
-                pkgs.fish
                 pkgs.wtype
                 # Windows cross-check toolchain (see `windowsCheck`). Linux-only,
                 # `default`-shell-only — the `ci` shell never gets these.
@@ -687,13 +686,22 @@
                 extensions = [ "llvm-tools-preview" ];
               };
 
+              # The shell-integration tests run the real shells. stdenv's bash
+              # has no readline, so without `bashInteractive`, zsh and fish
+              # those tests print SKIP instead of testing anything.
+              shellTestTools = [
+                pkgs.bashInteractive
+                pkgs.zsh
+                pkgs.fish
+              ];
+
               # Shared shell builder.  `extraTools` and `extraEnv` are the only
               # axes on which the `default` and `ci` shells differ.
               mkFreminalShell =
                 extraTools: extraEnv:
                 pkgs.mkShell (
                   {
-                    buildInputs = [ rustToolchain ] ++ corePkgs ++ ciRustTools ++ extraTools;
+                    buildInputs = [ rustToolchain ] ++ corePkgs ++ ciRustTools ++ shellTestTools ++ extraTools;
 
                     LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath libPkgs;
 

@@ -181,6 +181,7 @@ pub(super) fn build_shaped_run_from_template(
         colors: run.colors,
         url: run.url.clone(),
         blink: run.blink,
+        concealment: run.concealment,
         block: None,
     }
 }

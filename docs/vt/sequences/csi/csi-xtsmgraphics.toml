@@ -3,21 +3,27 @@ mnemonic = "XTSMGRAPHICS"
 name = "Set or Request Graphics Attribute"
 syntax = "CSI ? Pi ; Pa ; Pv S"
 status = "done"
-summary = "Reports or sets a sixel or colour-register graphics attribute."
+summary = "Reports a sixel or colour-register graphics attribute. Every request to set one fails."
 description = """
 Follows xterm's behaviour when built without ReGIS support. The reply is
 `CSI ? Pi ; Ps [; Pv…] S`, with value fields present only on success.
-Colour-register queries (`Pi = 1`) answer a fixed count of 256; sixel
-geometry queries (`Pi = 2`) answer the text area's pixel size, clamped to
-4096, once the cell size is known. ReGIS (`Pi = 3`) and any other `Pi` answer
-failure. A parameter count other than three, or a non-numeric `Pi` or `Pa`,
-gets no reply.
+Colour-register queries (`Pi = 1`) answer a fixed count of 256, for read,
+reset and read-maximum; a set answers failure (status 3). Sixel geometry
+queries (`Pi = 2`) answer the text area's pixel size, clamped to 4096, once
+the cell size is known (before that, a read answers failure); a
+read-maximum answers 4096 by 4096, and a reset or set answers failure.
+ReGIS (`Pi = 3`) and any other `Pi` answer status 1 (error in `Pi`). For `Pi` 1 or 2, an
+unknown `Pa` answers status 2 (error in `Pa`). A parameter count other than three, or a
+non-numeric `Pi` or `Pa`, gets no reply.
 """
 internal_notes = """
 See freminal-terminal-emulator/src/ansi_components/csi_commands/xtsmgraphics.rs.
-Pa=1 (read): Pa 1/2/4 answer status 0 with 256 colour registers or the
-geometry; Pa=3 (set) always answers status 3 since the count is fixed; other
-Pa answer status 2 (error in Pa).
+Reply built in `terminal_handler/reports.rs` (`handle_graphics_attribute_request`).
+Pi=1: Pa 1/2/4 (read, reset, read-maximum) answer status 0 with 256 colour registers
+(`MAX_PALETTE`); Pa=3 (set) answers status 3 since the count is fixed. Pi=2: Pa=1 answers the grid pixel size
+(status 3 while the cell size is unknown), Pa=4 answers `MAX_SIXEL_GEOMETRY`, Pa 2 (reset) and 3
+(set) answer status 3. Pi=3 and unknown Pi answer status 1 (`XTSMGRAPHICS_BAD_ITEM`); unknown Pa
+answers status 2 for Pi 1 and 2 only.
 """
 
 [[reference]]

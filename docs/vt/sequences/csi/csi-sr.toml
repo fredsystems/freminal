@@ -1,0 +1,22 @@
+family = "csi"
+mnemonic = "SR"
+name = "Scroll Right"
+syntax = "CSI Ps SP A"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence, so the screen content is never shifted right."
+internal_notes = """
+Companion of `csi-sl`. `space()` in `csi_dispatch.rs` routes only final byte `q` (DECSCUSR); final
+byte `A` returns `None`, and `dispatch_csi` calls `warn_unhandled`, which logs and drops it. No arm
+is specific to this final byte, so `stub` does not apply.
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.135"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-SP-A.1D51"
+
+[gap]
+importance = "low"

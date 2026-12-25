@@ -2,15 +2,17 @@ family = "osc"
 mnemonic = "FTCS_FRESH_LINE"
 name = "Fresh Line"
 syntax = "OSC 133 ; L ST"
-status = "stub"
+status = "done"
 summary = "Asks the terminal to start a new line unless the cursor is already at the start of one."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
-Freminal accepts the marker and does nothing with it.
+Moves to the start of the next line, as CR LF would, unless the cursor is
+already where a CR would put it (column 1, or the left margin when left and
+right margins and origin mode are on) with no wrap pending. The marker carries
+no `aid` and is not subject to the rule that ignores other tools' markers once
+freminal's own have been seen, so any program can send it. Freminal's own shell
+integration does not send it.
 '''
-
-[gap]
-importance = "low"
 
 [[reference]]
 source = "semantic-prompts"

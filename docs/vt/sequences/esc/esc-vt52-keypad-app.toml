@@ -1,0 +1,26 @@
+family = "esc"
+name = "VT52: Enter Alternate Keypad Mode"
+syntax = "ESC = (VT52 mode)"
+status = "done"
+summary = "Switches the numeric keypad to application mode. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. The keypad's operator keys and Enter then send
+`ESC ? x`: `*` sends `ESC ? j`, `+` `ESC ? k`, `,` `ESC ? l`, `-` `ESC ? m`, `/` `ESC ? o`, `=`
+`ESC ? X` and Enter `ESC ? M`. The digit keys and the decimal point are unchanged and send their
+character, as in numeric keypad mode.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `ApplicationKeypadMode` (`ansi.rs`); key encoding in VT52 mode follows
+xterm's VT52 function-key table, in `input/key_event/functional/vt52.rs` (`application_final`).
+xterm's `p`-`y` and `n` finals for the digits and decimal point are never sent: NumLock-on keys
+send their character in both keypad modes.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-=.50B"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

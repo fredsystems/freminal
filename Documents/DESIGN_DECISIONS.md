@@ -1088,8 +1088,13 @@ maintainer on 2026-12-21:
   `FailedWithoutCode` when there is no number. Without `err=`, the number after
   `D` decides: `0` is success, another number a failure, and a missing or
   non-numeric one gives no code and an unknown status.
-- `N` and `I` are recognised. Fresh-line behaviour (`L`, and `A` starting on a
-  fresh line) is not implemented; it is in `FUTURE_PLANS.md` B.39.
+- `N` and `I` are recognised. `L` does the proposal's fresh-line from any
+  emitter (CR then LF, unless the cursor is already where a CR would put it
+  and no wrap is pending). `A` and `N` deliberately do not, though the proposal
+  says they should: kitty, foot, Konsole and Contour do none either, and a line
+  break the shell did not print would change what it drew (zsh and fish already
+  print their own omitted-newline mark). A shell that wants one sends `L` first;
+  freminal's own scripts do not. Maintainer ruling, 2026-12-24 (Task 237).
 - Program status (OSC 7501) counts a primary `A` or `N` as a prompt start.
 - **Click options on `A` and `N`.** `cl=<value>` (the proposal) asks for cursor
   keys, `click_events=1|2` (kitty) asks for an SGR click press, and
@@ -1345,9 +1350,16 @@ structures required by each shell's standard startup-file discovery:
   not have `$ZDOTDIR` set at all".
 - **fish** auto-loads files matching `<XDG_DATA_DIR>/fish/vendor_conf.d/*.fish`
   on startup. We prepend our resources dir to `$XDG_DATA_DIRS`, and fish
-  finds `freminal.fish` via standard discovery. No `$ZDOTDIR`-style
-  backup-restore needed because fish's `XDG_DATA_DIRS` discovery
-  composes naturally with the user's existing paths.
+  finds `freminal.fish` via standard discovery. Because `XDG_DATA_DIRS` is
+  an ordinary variable that every child of fish would inherit, the script
+  puts the user's value back (or erases the variable when there was none),
+  using the sentinels `__FREMINAL_FISH_DATA_DIR` and
+  `__FREMINAL_FISH_XDG_DATA_DIRS`; if an earlier snippet changed the
+  variable, only freminal's entry is removed. A nested fish therefore loads
+  no integration, as nested bash and zsh do not. For both zsh and fish a
+  `ZDOTDIR` or `XDG_DATA_DIRS` in a pane's `env` is the user's value.
+  zsh cannot honour a `ZDOTDIR` set by the global zshenv: zsh reads that
+  file first, while `ZDOTDIR` is still ours, and has no other hook.
 
 ### Search order for the resources dir
 
@@ -5437,7 +5449,7 @@ The drag behaves like a browser's:
 - The picked-up tab floats with the pointer, held inside the strip, and the slot it left
   stays empty.
 - The floating tab is fully opaque. A background tab keeps its hovered look for the whole
-  drag, with no bell tint, and the active tab keeps its active look.
+  drag, with no bell underline, and the active tab keeps its active look.
 - When the floating tab's centre crosses the midpoint between two slots, the neighbour
   slides into the gap. The floating tab's position decides this, not the raw pointer, so a
   tab never moves while the pointer is still over it.
@@ -5496,6 +5508,171 @@ The tab bar runs one to three hidden sizing passes a frame. Measured on the real
 18 → 24 µs, 8 long-titled tabs 24 → 43–63 µs, 40 overflowing tabs 105 → 46–68 µs (only shown tabs
 are drawn). The worst case, about 60 µs per drawn chrome frame, is under 1% of a 144 Hz frame; the
 maintainer accepted the rise over the 5% gate.
+
+---
+
+## Tab Groups and the Pill Tab Bar (Task 180)
+
+Tabs in a window can be collected into named, coloured groups that collapse to a single chip, in
+the manner of Chromium's tab groups. In the same change the `Modern` profile's tab bar became
+pill-shaped and shorter. The user page is `docs/tabs.md`; the layout keys are in
+`LAYOUT_FORMAT.md`.
+
+### The model and its invariants
+
+The group model is a pure module, `freminal/src/gui/tab_groups.rs`: `TabGroupId` (a `NonZeroU64`,
+so `Option<TabGroupId>` costs a tab 8 bytes), `TabGroup` and every operation, which `TabManager`
+calls. `TabGroupColor` and `GroupCollapse` live in `freminal-common/src/tab_group.rs`, because the
+layout format carries them across the crate boundary. Collapse is an enum, never a `bool`, except
+for the layout file's own `collapsed = true` key.
+
+`TabManager` keeps three invariants after every operation, and a property test over random
+operation sequences checks them:
+
+- **A group's tabs are contiguous.** No operation can put another tab between them.
+- **Empty groups do not exist.** A group losing its last tab is deleted.
+- **The active tab is never inside a collapsed group.** Collapsing the active tab's group first
+  switches to the nearest tab outside it, right before left. A group holding every tab cannot be
+  collapsed. Switching to a tab in a collapsed group expands it. The one exception is the
+  temporary switch the frame drain makes to deliver work to a hidden tab
+  (`switch_to_without_reveal`), which must not change what the user sees.
+
+Groups are per window. Moving tabs or groups between windows is `FUTURE_PLANS.md` B.63.
+
+### Colours follow the theme
+
+A group stores one of eight colour **names**, not an RGB value, so it follows a theme change.
+Red, green, yellow, blue, magenta, cyan and grey are the theme's ANSI slots 1–6 and 8. Orange is
+the OKLab midpoint of red and yellow, because ANSI has no orange slot. The fill is the normal slot
+if it reaches 3:1 against the tab bar's surface, else the bright slot if that does. Otherwise it is
+the better of the two, pushed away from the surface until it reaches 3:1. That last step makes the
+floor a guarantee rather than a property of the shipped themes, and the ladder is one rule for the
+whole class, not tuning per theme. Chip text is the theme's background or foreground, whichever
+contrasts more, pushed the same way if it falls short of 4.5:1.
+Authored per-theme group colours were rejected because they would invent colours for every theme,
+and fixed sRGB colours because they clash with every theme. Users cannot pick an arbitrary colour.
+Tests check the 3:1 floor, chip text at 4.5:1, and inactive tab text on the bar at 4.5:1 for every
+bundled theme.
+
+### Dragging and membership
+
+A dropped tab takes its group from its new neighbours (`drop_membership`):
+
+- between two tabs of one group, it joins that group;
+- at the edge of its own group, it stays in it;
+- at the edge of another group, or between ungrouped tabs, it leaves its group.
+
+A drop next to a collapsed chip never joins it. The keyboard moves first join or leave a group
+without moving, and a tab alone in its group jumps a neighbouring group's whole run.
+
+The drag freezes the run's entries at pickup. A window without groups keeps the uniform slot
+geometry and allocates nothing, so plain windows pay nothing for groups. A grouped window freezes
+chips and tabs with their widths, and any change to them cancels the drag. Dragging a chip lifts
+the whole group as one block (`move_group`), whose gaps are only group boundaries. A target inside
+another group snaps to its nearer end, so a chip drop never fails. An expanded group lifts only
+when all of its tabs are in the shown run, which keeps the rule that a drag stays within the shown
+run.
+
+### Close Group and the menus
+
+Close Group goes through the close guard and asks only when a pane in the group is running a
+command, as closing a window does. It is unavailable when the group holds every tab, so it can
+never close the window. The group editor is a foreground `egui::Area` under the chip. It registers
+as a tab-bar popup and as a modal, as `freminal-modal-input-suppression` requires for a text field.
+The three key actions have no default chord, as in Chromium. The collapse action is labelled
+"Collapse Tab's Group", because the active tab is never in a collapsed group, so it can only
+collapse.
+
+### Collapsed chips
+
+A collapsed chip shows the strongest program-status badge among its hidden tabs, in the order
+error, blocked, done, working, and the bell only when no hidden tab has a badge. That differs from
+the per-tab badge order (error, blocked, working, done) on purpose: behind a collapsed group a
+finished job is news, while one still running is not. The chip has its own ranking, so the per-tab
+order is unchanged.
+
+### Chrome damage
+
+The tab-bar sample stores the groups themselves and compares them on every drawn frame. It is
+empty when a window has no groups, so the check costs a count comparison there. A group-change
+counter bumped by every operation was rejected: a missed bump leaves a stale bar that no test
+fails. The comparison costs about 32 instructions on a steady chrome frame, about 2% of
+`damage_decision/stage_chrome_steady_frame`, and was accepted.
+
+When the pointer leaves the window from chrome, the close button's hover must be drawn away. The
+window tracks this as `PointerChrome` (`Away`, `Over`, `Gone`, `Settling`): a `Settling` frame
+presents once more and requests a repaint, so the bar does not keep a stale hover.
+
+### Hover reach
+
+egui counts a widget as hovered while the pointer is within `style.interaction.interact_radius` of
+it (5 pt by default). A hit test on the bare chrome rects therefore disagrees with what egui
+draws: a slow move off the tab bar leaves the tab drawn hovered while the pointer already counts
+as over the terminal, and the next event is suppressed, so the hover stays until an unrelated
+repaint. The hover hit test grows every chrome rect (menu and tab bars, pane-divider sensors,
+toasts) by that radius. It is one function, `PublishedFrameState::pointer_over_chrome`, read by
+both the pointer-motion gate and the frame's damage decision, so the two cannot disagree. The
+radius is published with the head rects every frame, for the gate, which runs outside a frame.
+Setting the radius to 0 instead was rejected, because it changes hit testing for all chrome,
+touch included.
+
+The cost is a 5 pt band around the chrome, and around pane dividers and toasts, where pointer
+motion now counts as chrome and forces a full present. Beyond the band, motion over the terminal
+schedules nothing. A slow exit crosses the band, and the event that leaves it is the one that
+presents the cleared bar.
+
+### The bell on a tab
+
+A background tab with an unseen bell keeps the fill and the text colour of its state. Its mark is
+the bell icon, drawn in the text colour, and a thin underline in the warning colour along the
+bottom edge of the tab, inside its rect, so the bar does not reflow. Under pills the underline is
+inset by the corner radius; a tab in a group has it lifted above the group's colour line. The
+underline is painted beneath the tab's content, so the close button's round fill stays on top.
+
+An earlier design tinted the fill toward the warning colour and drew the text in it. That failed
+the 3:1 component floor in most bundled themes, and no tint weak enough to pass left a visible
+signal (the warning-coloured icon fails 3:1 on the untinted fill in several light themes). The
+text, the close button and the icon are therefore held to 3:1 on the real fill in every theme. The
+underline is deliberately not held to 3:1: it is a supplementary colour cue, and the icon in the
+text colour carries the meaning.
+
+### Layout files
+
+Each window gets `[[tab_groups]]` (`id`, `name`, `color`, `collapsed`) and each tab
+`group = "<id>"`. Nested groups containing their tabs were rejected because they cannot express
+interleaved grouped and ungrouped tabs. Repeating the group's fields on every tab was rejected
+because the copies can disagree. A broken file is rejected by `validate()` rather than guessed at:
+a duplicate id, a tab naming an unknown group, a split group or an empty group. Every new field
+defaults and is skipped when empty, so old layouts load unchanged and a session without groups is
+written byte for byte as before. A test pins that against the output of the build before groups
+existed. Loading never puts the active tab inside a collapsed group.
+
+### The pill tab bar (`Modern` only)
+
+`Modern` draws pills (`freminal/src/gui/tab_geometry.rs`):
+
+- tabs sit 4 pt apart with no dividers;
+- an idle tab has no fill and a transparent 1 pt stroke, so no state change reflows the bar;
+- a hovered tab gets the hover fill, and the active tab is a filled pill with 8 pt corners;
+- the frame and panel margins are trimmed, which makes the bar 27 pt instead of 35.
+
+`Retro` keeps square tabs, dividers and its 37 pt bar. Making pills a separate option, or the look
+for both profiles, was rejected: the profile already is the style switch.
+
+Under `Modern` the close button shows only on the active tab, the tab under the pointer and a
+dragged tab. The button is a 22 pt slot with a 22 x 24 pt hit rectangle, and its cross is two
+stroked segments about the slot's centre, snapped to whole physical pixels. At rest the cross is a
+muted glyph; under the pointer the colours invert: a circle in the tab's text colour with the cross
+in the fill that was under it. That ruling came after the first hands-on
+build, where the button on every pill looked out of place. An idle tab reserves the button's
+space, so nothing moves when it appears. A press on that reserved space acts on the tab, because
+a touch tap arrives and presses in one frame, before any hover. The button counts as a close
+button only once it has been drawn in an earlier frame with no button down, so a press that began
+before it appeared belongs to the tab.
+
+Not building close buttons on idle tabs made the tab bar cheaper: the `tab_bar` benches fell
+30–35% against the commit before groups. `tab_bar/groups/12` and `tab_bar/overflow_groups/40`
+measure grouped windows.
 
 ---
 

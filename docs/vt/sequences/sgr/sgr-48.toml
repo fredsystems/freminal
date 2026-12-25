@@ -13,7 +13,7 @@ longer resets the color (use SGR 49).
 '''
 internal_notes = '''
 COVERAGE's shared "CSI 38 / 48 ; … m" row (Task 132.7).
-`freminal-common/src/sgr.rs:132-137` is unreachable in practice for the
+The `48 =>` arm of `from_usize` in `freminal-common/src/sgr.rs` is unreachable in practice for the
 same reason as the SGR 38 bare-code arm: the shared extractor consumes
 the colour components first.
 '''

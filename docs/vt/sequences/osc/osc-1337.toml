@@ -10,14 +10,19 @@ Supports both the single-sequence `File=` form and the multipart
 the arguments are `key=value` pairs separated by semicolons, a colon ends
 them, and the base64-encoded file contents follow the colon:
 `OSC 1337 ; File=inline=1;width=auto : base64 ST`. A `File=` sequence with no
-colon is ignored. Arguments (name, size, width, height, aspect ratio, inline,
-cursor) use the shared bounded key-value tokenizer.
+colon is ignored. Only images with `inline=1` are displayed; without it (the default, which is
+iTerm2's download form) the sequence is ignored. The recognised arguments are name, size, width,
+height, aspect ratio, inline and cursor; at most 64 arguments are read, and any after that are
+ignored.
 '''
 internal_notes = '''
-`freminal-common/src/buffer_states/osc.rs` (`ITerm2InlineImageData`,
-`ImageDimension`); 64 MiB cap per sequence (129.9); multipart
+`handle_iterm2_inline_image` returns early when `inline` is false; `inline` defaults to false in
+`ansi_components/osc_iterm2.rs`. `freminal-common/src/buffer_states/osc.rs`
+(`ITerm2InlineImageData`, `ImageDimension`); 64 MiB cap per sequence (129.9); multipart
 accumulation capped at 64 MiB total, never pre-allocated from `size=`
-(129.11).
+(129.11). Arguments are split with the shared bounded key-value tokenizer
+(`freminal_common::key_value::tokenize`, `MAX_ITERM2_FILE_ARGS` = 64); bare items without `=` are
+skipped.
 '''
 
 [[reference]]

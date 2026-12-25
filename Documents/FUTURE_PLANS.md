@@ -636,19 +636,9 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.37 — Mouse Reporting Edge Cases
 
-**Severity: Low** | **Reference: Tasks 97, 170**
-
-- A press on chrome that opens no overlay (a toast, an empty part of the menu bar), released inside
-  the terminal, sends the application a release with no press. Candidate fix: track per pane which
-  presses were reported and report a release only for those. Needs a maintainer ruling on whether
-  that is wanted.
-- Under all-motion tracking with SGR encoding, motion with no button held is sent as
-  `CSI < 32 ; x ; y m`; xterm is believed to send `CSI < 35 ; x ; y M` (button 3 plus the motion
-  bit). Check xterm's ctlseqs and source first, then a failing test and the fix if it differs.
-- A held pane (child exited) that ignores Reset Terminal gives only a debug log. Needs a
-  maintainer ruling on whether a toast (`freminal-toast-options`) is wanted.
-
-**Trigger:** the next mouse-protocol or input task. **Scope:** Small per item.
+**Status: promoted to Task 243** (`PLAN_VERSION_130_4.md`, maintainer, 2026-12-23). Unpaired
+releases, the encoding of motion with no button held, and the held-pane Reset Terminal toast are
+tracked there, with rulings R243.1 and R243.2.
 
 ---
 
@@ -670,16 +660,9 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.39 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
 
-**Severity: Low** | **Reference: Task 145.C4 (R145.8)**
-
-The semantic-prompts proposal says `OSC 133 ; L` does a fresh-line (a `\r\n` unless the cursor is
-already in the first column), and that `A` and `N` do one before starting the prompt. freminal
-consumes `L` and does not add the fresh-line to `A` or `N`, so a prompt after output with no final
-newline starts mid-line, as it always has. Adding it moves the cursor at every prompt from every
-shell integration (freminal's own included, for example after zsh's `PROMPT_SP` mark), so it was
-kept out of Task 145. **Trigger:** a user report of a prompt starting mid-line, or the next
-shell-integration task. **Scope:** Small (handler arms, stream tests, the `osc-133-a`/`-l`
-entries), plus a manual check in all three shells.
+**Status: done in Task 237 (2026-12-24).** `OSC 133 ; L` does the fresh-line; `A` and `N`
+deliberately do not, as kitty, foot and Konsole do not. See `DESIGN_DECISIONS.md`, "The OSC 133
+marker convention", for the decision and its reason.
 
 ---
 
@@ -1047,6 +1030,124 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
+### B.75 — Length Caps for Tab Custom Names and Group Names
+
+**Severity: Low** | **Reference: Task 180 (cleanup entry 180.C3, final review R19)**
+
+Two names a user types are not capped:
+
+- a tab's custom name, entered in the rename field and saved as `custom_name` in layouts;
+- a tab group's name, entered in the group editor and saved as `name` in `[[tab_groups]]`.
+
+Neither text field sets a `char_limit`, and layout loading accepts either name at any length.
+
+**Impact:**
+
+- **UI.** The tab bar and the overflow menu cut a name at the tab's width, so a long name looks
+  the same as a medium one. But the whole string is laid out and measured on every drawn
+  frame, so a very long name costs frame time. The same applies to a group chip and the
+  overflow menu's group header.
+- **Layout files.** A layout can carry an arbitrarily long name, which is kept and saved back
+  unchanged.
+- **Trust boundary.** None new. Both names come only from the user: the UI fields, or layout
+  files the user writes or saves. A title set by a program through OSC 0/1/2 is already capped
+  at `MAX_TITLE_BYTES` (4096 bytes, cut at a UTF-8 boundary) in
+  `freminal-terminal-emulator/src/ansi_components/osc.rs`, so the shell-set title shown in a tab,
+  and saved as a layout `title`, is bounded today.
+
+**Approach:** one shared cap for both names, so they behave alike.
+
+- **Suggested value:** 256 characters. That is well above what a tab (about 32 average
+  characters at `TAB_MAX_WIDTH`) or the overflow menu (about 64) can show, and it bounds the
+  per-frame layout cost.
+- **Fields:** the rename and group-editor fields stop accepting input at the cap
+  (`char_limit`).
+- **Layout files:** decide whether a longer name is a validation error, like other broken
+  layout files, or is truncated on load at a character boundary. Truncation is kinder to a
+  hand-edited file; rejection matches `validate()`'s "reject rather than guess". The choice
+  needs a ruling.
+
+**Trigger:** a report of a slow tab bar with a long name, or the next change to either rename
+field. **Scope:** Small (one constant, the two fields, the layout load path, and tests at the
+cap for both fields and both layout keys).
+
+---
+
+### B.76 — Image Placements Whose Origin Lies Before Row 0
+
+**Severity: Low** | **Reference: Task 253 (ruling R253.1, 2026-12-24)**
+
+A placement's origin is a `RowNumber`. The primary screen's numbers start at 0 and the alternate
+screen's at `RowNumber::ALTERNATE_BASE`, and `RowNumber::checked_offset` refuses to go below
+either. kitty's image rows can be negative, so it keeps an image whose top lies above the first
+line the terminal ever had. freminal cannot, and three places handle that case differently, each
+documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference from kitty. Unscroll exists only on
+the primary screen; reflow and placement hit the limit on both screens:
+
+- **Unscroll** (`Buffer::remap_placements_by_screen` in `freminal-buffer/src/buffer/images.rs`):
+  an image straddling the window's top (or wholly below the region) keeps its screen rows by
+  moving its origin up by the rows the unscroll restored. When that origin would be before row 0
+  the image is removed, although part of it was on screen. Found by the `multicell_ops` fuzz
+  target (`fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`).
+- **Reflow** (`Buffer::remap_placements`, same file): a placement whose origin, moved back up
+  from the first row it still shows, would be before row 0 is removed.
+- **Placement** (`Buffer::make_room_for_inline_image`, same file): an image taller than the room
+  in a scroll region is aligned to the bottom margin, but when its top row would be before row 0
+  it is placed at the region's top row instead and cut at the bottom, so its top part shows
+  rather than its bottom part.
+
+**Approach (design open):** make such an origin representable, so all three keep the image where
+kitty does. Two candidates: a source-row offset on the placement (the origin stays at row 0 and
+the first rows of the image are skipped when drawn; it interacts with the row clip, the pixel
+conversion of the clip on a cell-size change, deletes by geometry and damage; it covers both
+screens at once), or namespaces that do not start at their first row (a large base for the
+primary screen and headroom above `ALTERNATE_BASE` for the alternate one, so an origin can go
+below the first row ever numbered on either; it touches every place that assumes the primary
+screen starts at `RowNumber::ZERO` or the alternate at `ALTERNATE_BASE`, and the two must stay
+disjoint). Decide at activation. The oracle in
+`fuzz/src/multicell_ops/row_holders.rs` excuses the unscroll removal only when the moved origin
+cannot be numbered; that excuse goes when this lands. **Trigger:** a report of an image vanishing
+or showing the wrong part early in a session, or other work on placement anchoring. **Scope:**
+Medium (the placement model, its three users, renderer and damage, tests for each site).
+
+---
+
+### B.77 — Chorded Drags Report the Lowest Held Button
+
+**Severity: Low** | **Reference: Task 243 (cleanup entry 243.C7)**
+
+The window keeps one held press (`PerWindowState::held_pointer_button`, a single `HeldPress`):
+the last button pressed wins, and releasing it while an earlier button is still down sets the
+state to "nothing held". Motion is then reported as a hover (`CSI < 35`) although a button is
+down. xterm keeps a mask of held buttons and reports a drag of the lowest one
+(`EditorButton`, `FirstBitN(screen->mouse_button)` in `button.c`), so a left+right chord whose
+right button comes up first still drags as button 1 (`CSI < 32`). **Approach:** make the held
+state a per-button set, each with its own press origin and Shift state, and report the lowest
+held button whose press the pane reported. **Trigger:** a report of a chorded drag in a mouse
+program, or the next change to the held-button state. **Scope:** Small to medium (the held
+state, its two readers, `next_held_pointer_button` tests).
+
+---
+
+### B.78 — Fish on Windows: the XDG_DATA_DIRS Separator
+
+**Severity: Low** | **Reference: Task 237 (cleanup entry 237.C13)**
+
+freminal's fish injection joins its resources directory to `XDG_DATA_DIRS` with `:` on every
+platform. On Windows the directory starts with a drive letter (`C:\...`), so a fish that splits the
+variable on `:` would see `C` and `\...` instead of one path. This predates Task 237 and was not
+introduced by it.
+
+**Open question:** which separator a Windows fish (MSYS2, Cygwin, native builds) expects in
+`XDG_DATA_DIRS`, and whether it converts paths.
+
+**Approach:** check on a real Windows fish, then pick the separator per platform in the injection
+and in the fish restore's fallback branch, with tests. **Why deferred:** no user report, and the
+semantics need a Windows fish to check. **Trigger:** a report of fish integration not loading on
+Windows. **Scope:** Small (the separator in the injection and the restore script, plus tests).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
@@ -1130,6 +1231,25 @@ changed while the offset did not (the pinned case), in the same place the GUI re
 fold action. **Trigger:** a report of blank rows below a fold while output streams into a full
 scrollback, or the next change to fold rendering. **Scope:** Small (one resend condition and a
 test with a fold, a full scrollback and a pinned view).
+
+---
+
+### B.63 — Move Tabs and Tab Groups Between Windows
+
+**Severity: Low** | **Reference: Task 180 (ruling R180.10)**
+
+Tabs and tab groups belong to one window. Freminal has no way to move a tab, or a whole group,
+to another window or out into a new one; browsers offer both, from a tab's or group's menu and by
+dragging out of the strip. Task 180 ruled groups per window and left this out.
+
+**Approach:** a "Move Tab to Window" / "Move Group to Window" menu entry (and a "New Window"
+target) that hands the `Tab` values `TabManager::close_tab` already returns to the target
+window's manager, with the group recreated there under the same name and colour. The panes'
+PTY threads and snapshot handles move with their `Tab`; hidden-tab sizing and the window's chrome
+samples must pick them up on the target's next frame. Dragging a tab out of the strip is a second
+step: it needs a cross-window drag the windowing layer does not offer today. **Trigger:** a user
+request, or multi-window work that already touches tab ownership. **Scope:** Medium (the menu
+path); Large with drag-out.
 
 ---
 

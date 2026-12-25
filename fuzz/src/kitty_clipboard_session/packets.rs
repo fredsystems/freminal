@@ -468,6 +468,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_packet_ends_with_a_string_terminator_and_a_bel_ending_is_rejected() {
+        // The stream's replies end with ST whatever ended the request, so the
+        // generic OSC framing check's tolerance of BEL must not reach here.
+        for ok in [
+            &b"\x1b]5522;type=read:status=DONE\x1b\\"[..],
+            b"\x9d5522;type=read:status=DONE\x9c",
+        ] {
+            assert!(parse_packet(ok).is_ok(), "{ok:?}");
+        }
+        for bel in [
+            &b"\x1b]5522;type=read:status=DONE\x07"[..],
+            b"\x9d5522;type=read:status=DONE\x07",
+        ] {
+            assert_eq!(
+                parse_packet(bel).err(),
+                Some(FramingFault::Terminator),
+                "{bel:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_read_example_of_the_specification_is_built_byte_for_byte() {
         let names = [b"text/plain".to_vec(), b"image/png".to_vec()];
         assert_eq!(

@@ -5,7 +5,7 @@ status = "stub"
 summary = "Selects the primary font; freminal recognises this but has no alternate font to switch away from."
 codes = "10"
 internal_notes = '''
-SGR.md completion: "not planned". `freminal-common/src/sgr.rs:89`
+SGR.md completion: "not planned". `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`
 (`10 => Self::PrimaryFont`); `apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm `PrimaryFont`.
 '''
 

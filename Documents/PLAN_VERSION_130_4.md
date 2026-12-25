@@ -123,7 +123,7 @@ Why each lane is ordered as it is:
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Complete    | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Complete    | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
-| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
+| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Complete    | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Complete    | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
@@ -155,18 +155,24 @@ Why each lane is ordered as it is:
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
-| 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
-| 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | In progress | 201 (201.C25, 201.C26)             |
+| 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Complete    | 210                                |
+| 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Complete    | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
 | 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
-| 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
+| 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | Complete    | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
-| 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | In progress | 142; Lane A after 220              |
-| 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
+| 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
+| 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Complete    | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
+| 253 | Unscroll Drops a Straddling Image         | v0.13.4   | S     | Complete    | 142; fixes 250                     |
+| 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | Complete    | None; R254.1–R254.4 ruled          |
+| 255 | Escape-Sequence Audit: Reference Data     | v0.13.4   | M     | Complete    | None; 255.C3 ruled                 |
+| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
+| 243 | Mouse Reporting Edge Cases                | v0.13.4   | S     | Complete    | 97, 170; R243.1, R243.2 ruled      |
+| 237 | zsh and fish Integration Parity           | v0.13.4   | M     | Complete    | 219; Q237.1–Q237.2 ruled           |
 
 ---
 
@@ -3077,7 +3083,7 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
 - **Lane D (Tasks 201, 202) and Lane C:** no shared files found. Task 203 and 211 share
   `input.rs`, as recorded above; 145.4 touches only test constructors there.
 
-## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.4)
+## Task 180 — Tab groups and tab bar visual revamp (activated 2026-12-22, v0.13.4)
 
 **Goal.** Chromium-style tab groups, and a complete visual revamp of the tab bar. Added on
 2026-12-13 (maintainer request) while testing Task 97. It builds on Task 97's bounded
@@ -3129,6 +3135,1409 @@ branch: it is activated in its own session, against the code as it then exists.
   window (if tab moving between windows exists by then).
 - Keyboard bindings for group actions (`BindingMap` ritual).
 - The new tab bar height and pill geometry, in chrome points (R97.1).
+
+### 180 — Activation (2026-12-22)
+
+Activated on branch `task-180/tab-groups`, cut from Task 215's branch (215 → 214 → 201 → 202,
+none merged yet). Status: **all rulings recorded (R180.n).** The maintainer ruled R180.1, R180.14
+and R180.15 on 2026-12-23.
+
+#### 180 — Survey: the code as it is
+
+- **Tab bar.** `show_tab_bar` (`freminal/src/gui/menu.rs`) draws the strip in a top or bottom
+  panel (`[tabs] position`). Each tab is `show_single_tab`. `tab_frame` sets fill and stroke
+  from `TabLook` (active, hovered, idle, plus a bell blend). Inside the tab are the status icons
+  (broadcast, echo-off lock, bell, Task 201's program-status badge), a truncating label button
+  and a close button. The strip ends with the overflow chevron and a plain-text `+` button
+  (`ChromeIcon::Plus` exists but is unused there).
+- **Height.** Height has no constant. It comes out of the tab frame's `Margin::symmetric(8, 4)`,
+  the stroke, and the content row forced to `interact_size.y`. Rounding is
+  `menu_corner_radius`: 4 on Modern, 0 on Retro. The margins are the same on both profiles.
+- **Context menu and rename.** A tab's right-click menu has two entries: "Rename Tab…" and
+  "Clear Custom Name". Rename is an in-strip `TextEdit` that counts as an overlay.
+- **Layout.** `layout_tab_strip` (`tab_strip_layout.rs`) is pure and assumes every item is one
+  equal-width tab, between `TAB_MIN_WIDTH` 125 and `TAB_MAX_WIDTH` 245. It finds one sticky
+  contiguous run that always holds the active tab, and the overflow dropdown lists every tab.
+  Live-egui guard tests re-measure the tab reserve under both profiles, so changing the frame
+  margins trips them by design.
+- **Drag.** `tab_drag.rs` freezes slot geometry at pickup and works only within the shown run.
+  A drop is one `TabBarAction::Reorder { from, to }`.
+- **Tab state.** `Tab` (`tabs.rs`) has `id`, `pane_tree`, `active_pane`, `zoomed_pane`,
+  `custom_name`, `has_pending_event` and `broadcast_input`. `TabManager` is per window.
+  `add_tab` appends and activates. Moving a tab to another window does not exist anywhere.
+- **Damage.** `TabBarSample` (`chrome_damage.rs`) samples tab ids, the active id, titles and
+  `TabBadges`. Group membership, group name, colour and collapse state must be added or their
+  changes will not repaint. Drag, popup and tooltip already travel as `ChromeSignals`. Bar
+  geometry is covered by `ChromeLayoutSample`'s head rects.
+- **Style.** `[chrome] profile` already selects a `StyleProfile` (`Modern`, the default, is
+  rounded and roomy; `Retro` is square and dense). The profile is already a `VisualPreview`
+  field.
+- **Keys.** The tab `KeyAction`s are `NewTab`, `CloseTab`, `NextTab`, `PrevTab`,
+  `SwitchToTab1`–`9`, `MoveTabLeft`, `MoveTabRight` and `RenameTab`.
+- **Layouts.** `LayoutTab` has `title`, `custom_name`, `active` and `panes`, and `LayoutWindow`
+  holds `tabs`. There is no `deny_unknown_fields` and no format version. Old layouts therefore
+  load unchanged if every new field defaults, and an older freminal reading a new layout drops
+  groups silently. `build_layout` / `apply_layout_to_window` (`layout_ops.rs`) are the save and
+  apply paths. The auto-save fingerprint hashes the serialised TOML, so group changes reach
+  `last_session.toml` with no extra wiring.
+- **Fuzz.** `layout_toml` parses, validates, resolves, then checks a byte-exact
+  serialise → parse → serialise round trip. It has 9 seeds, a dictionary, and 2 nightly
+  minutes.
+- **Benches.** `freminal/benches/tab_bar_bench.rs`, group `tab_bar`, drives the real
+  `show_tab_bar`. Its IDs are `few_tabs/4`, `overflow/40`, `long_titles/8` and `mid_drag/8`.
+  `chrome_gallery` and `chrome_cost_bench` use synthetic `selectable_label` tabs, not the real
+  bar.
+- **Docs.** `docs/layouts.md` documents layout files. There is no user page about tabs.
+
+#### 180 — Survey: Chromium and Brave behaviour
+
+These come from Google's Chrome help pages ("Manage tabs in Chrome", "Use tab groups with your
+keyboard") and the `chrome.tabGroups` extension API reference. Brave has the same behaviour.
+This describes what the browsers do; no code or assets were looked at or copied.
+
+- **Creating and editing a group.**
+  - The tab menu has "Add tab to group" → "New group" or an existing group, and "Remove from
+    group".
+  - Creating a group opens a small editor: a name field (Enter confirms) and colour swatches.
+  - Right-clicking the group's header (its name, or a coloured circle when unnamed) gives:
+    name, colour, "New tab in group", "Ungroup", "Close group", and "Move group to new window".
+- **Colours.** There is a fixed set of nine: grey, blue, red, yellow, green, pink, purple, cyan
+  and orange. Users cannot pick an arbitrary colour.
+- **Collapse.**
+  - Clicking the header toggles collapse, and a collapsed group shows only its header.
+  - From the keyboard, collapse is toggled with Space or Enter on the focused header. The tabs
+    of a collapsed group cannot be selected.
+- **Lifetime and order.** A group disappears when its last tab leaves or closes. A group's tabs
+  are always contiguous.
+- **Moving.**
+  - Dragging a tab into a group joins it, and dragging it out leaves.
+  - Dragging the header moves the whole group.
+  - From the keyboard, Ctrl+Left and Ctrl+Right move a focused tab or group.
+- **Shortcuts.** There are no default shortcuts for group actions.
+- **Between windows.** Groups and tabs can move between windows ("Move tab to another window",
+  `tabGroups.move` with a `windowId`).
+- **Out of scope here.** Closed groups are saved and reopenable (sync and bookmarks), multiple
+  tabs can be selected for bulk actions, and tabs can be pinned. None of this is in Task 180's
+  scope.
+
+#### 180 — Questions for the maintainer
+
+Each question below gives the options, a recommendation, and the reason for it.
+
+- **Q180.1 — Is the "modern" pill look a selectable style or a replacement?**
+
+  | Option | What it means                                                                      |
+  | ------ | ---------------------------------------------------------------------------------- |
+  | (a)    | The pill look is the `Modern` profile's tab bar. `Retro` keeps square, dense tabs  |
+  | (b)    | A new `[tabs] style` option (`"pills"` or `"classic"`), independent of the profile |
+  | (c)    | Pills replace the current tabs under both profiles                                 |
+
+  **Recommendation: (a).** `StyleProfile` already exists for exactly this split ("Modern:
+  rounded, roomy; Retro: square, dense"). It is already wired through config, Settings, Nix and
+  `VisualPreview`. So (a) needs **no new config option**.
+
+  (a) **changes the default look**, because `Modern` is the default. The user-visible change is
+  pill tabs and a shorter bar for everyone who has not chosen `retro`, and needs a changelog
+  fragment.
+
+  (b) costs the whole config ritual plus a `VisualPreview` field, and adds a second axis to
+  combine with the profile. (c) removes the dense look some users chose `retro` for.
+
+- **Q180.2 — The pill geometry and bar height (R97.1 says it must be in chrome points).**
+  Recommendation for `Modern`:
+
+  - **Pill.** Inactive tabs have no fill and no border, and get a hover fill. The active tab is
+    a filled pill (`chrome_surface_active`) with an 8 pt corner radius.
+  - **Spacing.** Pills are separated by a 4 pt gap in place of today's `3 × item_spacing.x`
+    (24 pt on Modern).
+  - **Height.** The tab frame's vertical margin goes from 4 pt to 2 pt per side. The panel's own
+    vertical margin is trimmed so the bar is 6–8 pt shorter than today. 180.0 measures today's
+    height exactly, so this ruling can be stated as "shorter by N pt" against that number.
+  - **Widths.** `TAB_MIN_WIDTH` and `TAB_MAX_WIDTH` stay. The guard tests re-measure them.
+
+  For `Retro`: today's square tabs keep their geometry and get the group chip and colour line in
+  square form.
+
+  The alternative is to keep inactive tabs outlined (today's look, rounded). Pills without fills
+  are what the request names ("floating pill tabs").
+
+- **Q180.3 — How group colours map to the theme.**
+
+  | Option | What it means                                                                   |
+  | ------ | ------------------------------------------------------------------------------- |
+  | (a)    | A fixed named set resolved from the theme's ANSI colours, with a contrast floor |
+  | (b)    | An authored list of group colours per theme                                     |
+  | (c)    | Fixed sRGB colours that ignore the theme                                        |
+
+  **Recommendation: (a).** Under (a), a group stores a **name**, so it follows a theme change.
+  The eight names map as follows:
+
+  | Name    | ANSI slot |
+  | ------- | --------- |
+  | red     | `ansi[1]` |
+  | green   | `ansi[2]` |
+  | yellow  | `ansi[3]` |
+  | blue    | `ansi[4]` |
+  | magenta | `ansi[5]` |
+  | cyan    | `ansi[6]` |
+  | grey    | `ansi[8]` |
+  | orange  | derived   |
+
+  Orange is the midpoint of red and yellow in OKLab, because ANSI has no orange slot. Chip text
+  is the darker or lighter of `background` and `foreground`, whichever has more contrast with
+  the chip colour.
+
+  `DESIGN_DECISIONS.md` warns against borrowing ANSI slots for **chrome surfaces**, because
+  `ansi[0]` can be nearly the background. The chromatic slots 1–6 are authored to stand out
+  against the background, though. So the rule is a resolver floor applied to the whole class,
+  not tuning per theme: when a slot's contrast against `chrome_surface` is below 3:1, use the
+  bright slot (`ansi[9..14]`, or 7 for grey) instead.
+
+  (b) would mean inventing colours for 27 themes, which breaks the "transcribed, never
+  invented" rule. (c) clashes with every theme.
+
+- **Q180.4 — May users pick a custom colour?** **Recommendation: no.** Only the eight names are
+  offered, as Chromium offers nine. A custom RGB value would not follow the theme, and it would
+  need a colour picker and a free-form layout value. If wanted later, it can be added as a
+  ninth `custom` value in a later version.
+
+- **Q180.5 — Collapse, and what happens to the active tab.**
+  - **Recommendation for collapse.** Clicking the chip toggles collapse, as Chromium does. A
+    collapsed group draws only its chip, showing the name and the number of tabs.
+  - **The active tab inside a collapsing group.** Collapsing a group that holds the active tab
+    activates the nearest tab outside it: to the right, or else to the left.
+  - **When there is no tab outside the group,** collapse is unavailable: the chip click does
+    nothing and the menu entry is disabled. Chromium opens a new tab in this case. For a
+    terminal that means spawning a shell nobody asked for.
+  - **Activating a tab inside a collapsed group expands the group.** This covers the overflow
+    menu, `SwitchToTabN`, and a bell or notification activation.
+
+- **Q180.6 — Keyboard navigation over collapsed groups.** **Recommendation:**
+  - `NextTab` and `PrevTab` skip the tabs of collapsed groups.
+  - `SwitchToTab1`–`9` keep counting every tab in strip order, and expand the group if needed.
+    Their numbers then never shift when a group collapses.
+  - The alternative is that the numbers count only visible tabs.
+
+- **Q180.7 — Attention inside a collapsed group.** **Recommendation:** the chip of a collapsed
+  group shows the strongest attention among its tabs, so a hidden tab's event is not missed.
+  That means the bell, and the program-status badge, highest first:
+
+  1. Error
+  2. Blocked
+  3. Done
+  4. Working
+
+  Chromium does not do this, but a terminal's background tabs carry events that a browser's
+  don't.
+
+- **Q180.8 — Collapsed groups and the overflow dropdown (Task 97).** **Recommendation:**
+  - **Strip items.** The layout's items become **chips and tabs**. A chip has its own measured
+    width (its name, held between a small minimum and `TAB_MIN_WIDTH`). Tabs share what is left,
+    as today.
+  - **The shown run** is still one contiguous, sticky run of items that holds the active tab.
+    A collapsed group is one chip-sized item.
+  - **Overflow.** The dropdown lists every group as a non-clickable header, with its tabs
+    indented below, followed by the ungrouped tabs in order. Tabs of collapsed groups are
+    listed too, and choosing one expands its group (Q180.5).
+  - **Why.** Collapse is the main way to save room, so it must take effect before overflow.
+
+- **Q180.9 — Dragging.**
+  - **Recommendation for dragging a tab:**
+    - A tab dropped strictly inside a group's run joins that group.
+    - A tab dropped on the boundary of its own group stays in it.
+    - A tab dropped on the boundary of another group, or between ungrouped tabs, leaves its
+      group.
+  - **Dragging a chip** carries the chip and all of the group's tabs as one block. A chip drag
+    is allowed only when the whole group is inside the shown run, or the group is collapsed.
+    This keeps Task 97's "drag only within the shown run" rule.
+  - **Invariant.** Groups stay contiguous after every drop, by construction, and this is
+    property-tested.
+  - **Keyboard moves.** With `MoveTabLeft` and `MoveTabRight`, a step across a group boundary
+    first joins or leaves the group without moving, as in Chromium.
+
+- **Q180.10 — Tabs and groups between windows.** Moving a tab between windows does not exist in
+  freminal today. **Recommendation:** groups are per window, and moving across windows is out
+  of scope for Task 180. Its natural home is a later "move tabs and groups between windows"
+  entry.
+
+  **May I record that as FUTURE_PLANS B.63?** Saved and reopenable closed groups would be a
+  second candidate (B.64 if you want it; I'll ask for the number).
+
+- **Q180.11 — Keybindings (`BindingMap` ritual).** **Recommendation:** add three `KeyAction`s
+  with **no default binding**, as Chromium has none. This also keeps freminal from taking more
+  Ctrl+Shift chords from programs in the terminal. The three are:
+  - `AddTabToNewGroup`, which groups the active tab and opens the group editor;
+  - `RemoveTabFromGroup`;
+  - `ToggleTabGroupCollapsed`, which acts on the active tab's group.
+
+  Each gets a menu entry and a `config_example.toml` entry.
+
+  The alternative is default chords. A free Ctrl+Shift chord would have to be found and
+  checked against every existing binding.
+
+- **Q180.12 — Context menus, the group editor, and closing a group.**
+  - **Tab menu.** Add "Add Tab to New Group", "Add Tab to Group", with a submenu listing each group, and "Remove
+    from Group" next to Rename and Clear Custom Name.
+  - **Chip menu.** A left click toggles collapse. A right click opens the **group editor**
+    popup: a name field, eight colour swatches, "New Tab in Group", "Ungroup" and "Close
+    Group".
+  - **Opening the editor.** Creating a group opens the editor with the name field focused.
+    New groups get the colour used least in the window, in the order of Q180.3's table.
+  - **Overlay.** The editor is an overlay with a text field (`freminal-modal-input-suppression`).
+  - **Closing a group** closes every tab in it through the existing close guard. That is one
+    confirmation covering all running commands, the same way closing a window is guarded.
+
+  **Sub-question: is "Close Group" in scope?** Recommendation: yes, with that one guarded
+  confirmation.
+
+  "Move group to new window" is left out (Q180.10).
+
+- **Q180.13 — Where a new tab goes.** **Recommendation:** leave `NewTab` (`+` and the shortcut)
+  unchanged: it appends an ungrouped tab, as Chromium's new tab does. "New Tab in Group" in the
+  chip menu adds a tab at the end of that group. A split never changes groups.
+
+- **Q180.14 — Layout format.**
+
+  | Option | What it means                                                                       |
+  | ------ | ----------------------------------------------------------------------------------- |
+  | (a)    | A `[[tab_groups]]` table array per window, plus `group = "<id>"` on each member tab |
+  | (b)    | Nested `[[groups]]` that contain their tabs                                         |
+  | (c)    | Group name and colour repeated on every member tab                                  |
+
+  **Recommendation: (a).** Under (a), the top level shorthand gets `[[tab_groups]]` and each
+  `[[windows]]` entry gets `[[windows.tab_groups]]`. Each group carries:
+
+  | Key         | Value                                  |
+  | ----------- | -------------------------------------- |
+  | `id`        | a string, unique in its window         |
+  | `name`      | optional                               |
+  | `color`     | one of the eight names; default `grey` |
+  | `collapsed` | default `false`                        |
+
+  **Validation** follows the existing structural errors, so a broken file is rejected with a
+  message rather than guessed at. A duplicate group id, a tab naming an unknown group, or a
+  group whose tabs are not contiguous fails `validate()`.
+
+  An unknown colour name is a parse error, as with other enums. The alternative is to fall
+  back to grey with a warning.
+
+  **Compatibility.** Every new field defaults, so layouts written before groups existed load
+  unchanged. Saving a session writes groups only when there are any, so a session without
+  groups writes exactly the same file as today.
+
+  (b) breaks the tab order whenever groups and ungrouped tabs interleave. (c) can disagree with
+  itself.
+
+#### 180 — Decisions made here (no maintainer input needed)
+
+- **Model placement.**
+  - The group model is a pure module, `freminal/src/gui/tab_groups.rs`, holding `TabGroupId`,
+    `TabGroup` and the contiguity-preserving operations. `TabManager` calls into it.
+  - `TabGroupColor` goes in `freminal-common` (new `tab_group.rs`), because the layout format
+    uses it.
+  - Collapse state is a named enum, `GroupCollapse { Expanded, Collapsed }`. It is written as
+    `collapsed = true` in the layout file, as `active` is.
+- **Fuzzing.** Groups come only from the user's own actions and layout files, so no new trust
+  boundary is added and **no new fuzz target**. `layout_toml` gets seeds and dictionary entries
+  for the new keys, and its round-trip oracle covers them. The contiguity invariant gets a
+  property test over random operation sequences.
+- **Colour line.** On a bottom bar the group's colour line is still drawn below the tabs.
+
+- **Q180.15 — Where the user docs go.**
+  - **Recommendation:** a new user page `docs/tabs.md` covering tabs, groups, collapse,
+    dragging and the tab keybindings. No user page covers tabs today.
+  - **Alternative:** a "Tab groups" section in `docs/configuration.md`, which is mostly about
+    the config file.
+  - **Ruling needed:** a new markdown file needs your approval (`no-summary-documents`).
+
+#### 180 — Rulings (orchestrator, 2026-12-22)
+
+- **R180.1 (Q180.1) — maintainer, 2026-12-23: yes, as recommended.** Pills become the `Modern`
+  profile's tab bar: inactive tabs are unfilled with a hover fill, the active tab is a filled pill
+  with 8 pt corners, tabs sit 4 pt apart, and the bar is shorter. `Retro` keeps square tabs. No
+  new option (180.13).
+- **R180.2 (Q180.2) — as recommended.** 180.0 measures the exact height reduction, and it is
+  reported to the orchestrator before 180.13 lands.
+- **R180.3 (Q180.3) — as recommended,** plus a test that checks the 3:1 floor against every
+  bundled theme.
+- **R180.4 (Q180.4) — as recommended:** no custom colour.
+- **R180.5 – R180.9 (Q180.5 – Q180.9) — as recommended.**
+- **R180.10 (Q180.10).** Groups are per window. Moving tabs and groups between windows is
+  `FUTURE_PLANS.md` B.63. "Reopen closed groups" is not recorded.
+- **R180.11 (Q180.11) — as recommended:** three unbound `KeyAction`s. Under the accepted
+  invariant that the active tab is never inside a collapsed group, `ToggleTabGroupCollapsed`
+  can only collapse the active tab's group, so its label reads "Collapse Tab's Group". Expanding
+  stays with the chip click. This clarifies the ruling; the code implements it as written.
+- **R180.12 (Q180.12) — as recommended, including Close Group.** Close Group asks for one
+  confirmation through the existing close guard. The group-name field follows
+  `freminal-modal-input-suppression`.
+- **R180.13 (Q180.13) — as recommended.**
+- **R180.14 (Q180.14) — maintainer, 2026-12-23: yes, as recommended.** Each window gains
+  `[[tab_groups]]` (`id`, `name`, `color`, `collapsed`) and each tab `group = "<id>"`, with the
+  validation as proposed. A session without groups saves exactly as today, old layouts load
+  unchanged, and `LAYOUT_FORMAT.md` is updated (180.14, 180.15).
+- **R180.15 (Q180.15) — maintainer, 2026-12-23: yes.** A new `docs/tabs.md` following
+  `freminal-user-docs` (180.15).
+- **R180.16.** The task-lead decisions above are accepted: the module and type placement, the
+  `GroupCollapse` enum, and no new fuzz target.
+- **R180.17 — maintainer, 2026-12-24, after the hands-on build at `b41d6a89`.** The groups look
+  good, but the tab close button looks out of place. Under `Modern` only:
+  - the close button shows only on the active tab and on the tab under the pointer; idle tabs
+    show none;
+  - it is a small glyph in the tab's muted text colour, with a round hover fill while the
+    pointer is over the button itself;
+  - `Retro` is unchanged.
+
+  Subtask 180.13b. The orchestrator relayed it as "R180.16"; it is recorded as R180.17 because
+  R180.16 was already taken. A window's only tab shows no close button. That is `main`'s existing behaviour
+  (`count > 1`), unchanged under both profiles; R180.17 narrows which tabs show the button and
+  adds none.
+- **R180.18 — maintainer, 2026-12-24, after the hands-on build at `34412391` ("trending
+  right").** Subtask 180.13c:
+  - **A bigger target.** The close button's click and hover area grows to a hit square of about
+    20–24 pt within the reserved slot, or a larger slot, still with no reflow. The glyph need not
+    grow.
+  - **Inverted hover.** While the pointer is on the button, the circle is filled with the tab's
+    own text colour at full strength, and the glyph is drawn in the colour actually under the
+    button (the active pill fill, or the inactive hover fill). This one rule replaces the 0.12
+    fill and 0.85 glyph constants. The resting glyph is unchanged.
+  - **Stuck hover (bug).** After resting on a close button, long enough for a tooltip, and then
+    moving straight out of the tab into the terminal, the hover look stays.
+- **R180.19 — maintainer, 2026-12-24, after the hands-on build at `7cb4d818` ("almost
+  there").** Subtask 180.13d:
+  - **The × does not look centred,** most visibly on the active tab. Find why: glyph bearing or
+    baseline, centring against the row instead of the hit rect, or pixel snapping. Consider
+    drawing it as two stroked segments about a computed centre. Check it at scale factors 1.0,
+    1.25, 1.5 and 2.0.
+  - **The hover clear lands a frame late.** The leave frame itself must present the cleared bar,
+    or request an immediate repaint if that is impossible in the same frame.
+- **R180.20 — maintainer, 2026-12-24, after the hands-on build at `6ddb3020` ("so, so
+  close").** The hover still clears late on the way into the terminal, most easily seen by
+  moving slowly from the × straight down into the buffer. The bar stays hovered until an
+  unrelated redraw. The event that crosses the bar boundary must itself request the frame that
+  presents the cleared bar, without continuous frames over the terminal. Subtask 180.13e.
+
+**Execution order (orchestrator).** Everything that does not depend on R180.1, R180.14 or
+R180.15 runs first, and group chips and colours are drawn with today's tab shapes. Pill geometry
+(180.13), layout persistence (180.14) and the docs page (180.15) are separate later subtasks, so
+the answers slot in without rework.
+
+#### 180 — Task-lead decisions made while decomposing
+
+- **The active tab is never inside a collapsed group.** This is a `TabManager` invariant. Every
+  operation that changes the active tab or a collapse state restores it, by expanding the group
+  or moving the active tab, and the property test checks it.
+- **An empty group is deleted** in the same operation that empties it.
+- **When the group holds every tab in the window,** Close Group is disabled, as collapse is
+  (R180.5). Closing every tab would otherwise mean closing the window from a group menu.
+- **Adding a tab to a collapsed group expands the group.**
+- **Removing a tab from its group.** A tab at either edge of its group's run stays where it is.
+  A tab from the middle moves to just after the run (as Chromium does), so the group stays
+  contiguous.
+- **"Add Tab to New Group" on a grouped tab** first removes the tab from its group, by that same
+  rule.
+- **New groups are expanded.** A new group takes the colour used least by the window's groups;
+  ties go to the earliest colour in `TabGroupColor::ALL`, which lists red, green, yellow, blue,
+  magenta, cyan, grey, orange.
+- **The group editor.** The name is committed on Enter or when the editor closes. Escape restores
+  the name the editor opened with. A colour swatch applies at once.
+- **Chips.**
+  - An unnamed group's chip is a coloured dot.
+  - A collapsed chip adds the tab count and the strongest attention badge (R180.7).
+  - A chip is between `CHIP_MIN_WIDTH` (24 pt) and `TAB_MIN_WIDTH` wide.
+  - The 2 pt colour line runs below the chip and the group's tabs, on a top or a bottom bar
+    alike.
+
+#### 180 — Cleanup entries
+
+- **180.C1 — The collapsed chip ranks badges in `main`'s order, not R180.7's.**
+  - **Where found:** the orchestrator's check of the plan/code disagreements listed in 180.15.
+  - **Impact:** Q180.7, accepted under R180.5–R180.9, ranks a collapsed chip's attention error,
+    blocked, done, working. `CollapsedSummary::of` (`tab_strip_entries.rs`) uses
+    `ProgramStatusBadge::outranks`, which is `main`'s Task 201 urgency (error, blocked,
+    working, done). A group holding one finished tab and one working tab therefore shows the
+    working mark, where the ruling says done. `docs/tabs.md` describes the code. Class (b): the
+    code deviates from an accepted ruling.
+  - **Scope:**
+    - `CollapsedSummary::of` and its tests;
+    - the chip-ranking sentence in `docs/tabs.md` and the `DESIGN_DECISIONS.md` entry, if it
+      states the order.
+
+    `ProgramStatusBadge::urgency` is not changed: it orders the per-tab badge and other Task
+    201 paths outside this task.
+  - **Approach:** a chip-specific ranking (error, blocked, done, working) in
+    `tab_strip_entries.rs`, named and documented as the collapsed chip's order.
+  - **Verification:** unit tests covering every pair of badges in a collapsed group, plus the
+    suite.
+  - **Ruling (maintainer, 2026-12-24): follow Q180.7 as written.** The chip ranks error >
+    blocked > done > working. `ProgramStatusBadge::urgency` stays.
+  - **Status: fixed.** `chip_rank` in `tab_strip_entries.rs` gives the chip's order and is used
+    by `CollapsedSummary::of`; `urgency` and `outranks` are unchanged.
+    - Every ordered badge pair is tested in both tab orders.
+    - An end-to-end test publishes real records in a real collapsed group: done and working
+      show done. It fails with the per-tab order; the task lead checked by swapping the ranks.
+    - `docs/tabs.md` and the `DESIGN_DECISIONS.md` entry give the chip's order and why.
+- **180.C2 — The bell versus badges on a collapsed chip (undecided).**
+  - **Where found:** as 180.C1.
+  - **Impact:** Q180.7 says the chip shows "the bell, and the program-status badge, highest
+    first", but ranks only the badges and never places the bell. The implementer chose: any
+    badge wins, and the bell shows only when no tab has one. Class (c): the plan was silent.
+  - **Recommendation:** keep the build's choice, any badge before the bell.
+    - A badge names what happened, while the bell only says something did.
+    - A per-tab bell is acknowledged by visiting the tab, which expands the group anyway.
+    - It keeps the chip to one mark.
+  - **Ruling (maintainer, 2026-12-24): keep "any badge wins".** The bell shows only when no
+    hidden tab has a badge.
+  - **Status: fixed** with 180.C1. `ChipAttention::of` encodes the rule. Tests pin it with
+    pure inputs (any badge, even `Working`, beats the bell; a bell alone shows; neither shows
+    nothing) and end to end: a belled tab and a working tab show the working badge.
+
+- **180.C3 — No length cap on group names (final review R19).**
+  - **Where found:** final review of `3a5d906e`.
+  - **Impact:** neither the group editor's field nor the layout file limits a group name, and a
+    very long name is laid out every frame. Tab custom names (`custom_name`) have the same gap,
+    so this is not new with groups. Layout files are the user's own, so it is not a trust
+    boundary.
+  - **Scope:** one cap for tab custom names and group names: the rename and group-editor
+    fields (`char_limit`), and either layout validation or truncation on load.
+  - **Approach:** decide the cap and whether a long name in a layout is rejected or truncated.
+    Both names should behave the same.
+  - **Verification:** a field test at the cap, and a layout-load test.
+  - **Status: scheduled to `FUTURE_PLANS.md` B.75** (orchestrator, 2026-12-24): one entry for
+    both names, because fixing groups alone would make the two names disagree.
+
+- **180.C4 — A belled tab's text on its bell tint is below contrast (pre-existing).**
+  - **Where found:** fixing final-review R7 (the close-button contrast test now uses the real
+    fills).
+  - **Impact:**
+    - A belled background tab draws its label in `warn_fg_color` on a fill blended halfway
+      toward that same colour. That is `main`'s behaviour (`menu.rs` on `0a2edba3`, the
+      `has_bell` label colour), not new in this task.
+    - Under R180.18 the close button's hovered circle takes the tab's text colour, so it
+      inherits the problem. Measured on a belled hovered tab, every bundled theme is below
+      3:1, from 1.12:1 (catppuccin-latte) to about 2.46:1 (dracula).
+    - The close-button test leaves the belled state out until this is ruled.
+  - **Scope:** the bell state's text colour, which feeds both the label and the close ink
+    (`tab_text_color`), or the bell tint (`tab_frame`). Plus tests for the label and the
+    close button on a belled tab over every theme.
+  - **Approach (recommended):** on a belled tab, draw the label and the close ink in the
+    normal inactive text colour. The warm tint and the bell icon remain the attention
+    signal, and both pairs then meet the floor on the tint, which a test checks. The
+    alternative, a lighter tint, keeps the warm text but weakens the signal.
+  - **Ruling (maintainer, 2026-12-24): normal text, keep the warm tint.** On a belled tab, the
+    label and the close button use the normal inactive text colour; the tinted fill and the
+    bell icon still mark the tab.
+    - A test over every bundled theme checks the text on the tinted fill and the inverted
+      close-button pair, resting and hovered, at 3:1.
+    - The bell state goes back into the close-button contrast test.
+    - The changelog fragment and `docs/tabs.md` cover the change if a user can see it.
+  - **Finding on the first ruling:** with normal text on the 50% tint, belled tabs fall below
+    3:1 in up to 24 of 27 themes (worst about 1.5:1, one-dark). The bell icon in
+    `warn_fg_color` on the tint is below 3:1 in nearly every theme (`main`'s look too).
+  - **Re-ruling (maintainer, 2026-12-24): weaken the tint.** Normal inactive text stays. The
+    bell blend changes from 50% to the largest share of `warn_fg_color` for which the text, the
+    close-button pair and the bell icon all clear 3:1 on every bundled theme, in both profiles,
+    resting and hovered. The share is computed and reported first. If it is under about 15%, or
+    no share works for the bell icon on some theme, the maintainer picks between a border or
+    underline mark and a lower floor.
+  - **Sweep result (s = 0.00 to 0.50, every theme, both profiles, resting and hovered):**
+    - The bell icon in `warn_fg_color` fails 3:1 at s = 0 in 8 themes (ayu-light,
+      catppuccin-latte, everforest-light, gruvbox-dark, gruvbox-light, one-light,
+      rose-pine-dawn, solarized-light). The worst is 1.37:1 (gruvbox-light, hovered), so no
+      share works for the icon.
+    - The label and the hovered close pair pass up to s = 0.13 (binding: one-dark, Modern,
+      hovered). The resting close glyph passes up to s = 0.04 (same binding).
+    - Both stop conditions of the re-ruling fired, so it went back to the maintainer.
+  - **Final ruling (maintainer, 2026-12-24): underline plus a text-colour icon.** Under both
+    profiles, a belled background tab keeps the normal tab fill with no tint. Its label, close
+    button and bell icon use the normal inactive text colour, so the icon carries the meaning
+    and is tested at 3:1 on every theme. A `warn_fg_color` underline is a supplementary colour
+    cue and is not tested to 3:1, because the icon already signals the bell.
+    - Geometry: under a `Modern` pill, an inset bar at the pill's bottom edge, clear of the
+      rounded corners; under `Retro`, the tab's bottom edge. No reflow, no collision with the
+      active-tab indicator, resting and hovered.
+    - The 1.5:1 belled floor is removed: the test holds text, close pair and icon to 3:1.
+  - **Status:** fixed in this task (the 180.C4 commit).
+    - `tab_frame` has no bell input, so a belled tab's fill is the normal fill. The label,
+      close ink and bell icon (on the tab and in the overflow list) use the text colour. The
+      collapsed chip's bell already used the chip's own ink, so it is unchanged and 180.C2
+      stands.
+    - `TabGeometry::bell_underline`: 2 pt (`BELL_UNDERLINE_THICKNESS`, whole physical pixels,
+      at least 1 px), at the bottom edge inside the frame stroke, inset by the corner radius
+      under `Modern`. It is lifted above a group's colour line. It is not drawn on the active
+      tab (marked by its fill, with no bottom indicator under either profile) or on a dragged
+      tab. It is painted over the fill, so the layout is unchanged.
+    - The contrast test holds text, close pair and icon to 3:1 on every theme under both
+      profiles; it documents why the underline is not held to 3:1. The sweep test and the
+      1.5:1 floor are gone.
+    - Tests: the underline's geometry (scale factors 1.0–2.0) and presence, the group-line
+      lift, no layout or fill change from a bell, and the live icon colour. The existing
+      bell-dot damage tests cover the repaint.
+    - Gate (callgrind against `0a2edba3`): `tab_bar` −26.73% to −32.94%;
+      `stage_chrome_steady_frame` +2.14%; the rest 0.00%.
+    - **Maintainer check (2026-12-24):** the hands-on build at `3b6cd82c` confirmed the bell
+      look ("bell test is good"). The focused review's N1 (the lifted underline crossing a
+      hovered close circle on a grouped tab) is still fixed.
+
+- **180.C5–C11 — CodeRabbit review of PR #725 (2026-12-24).** Each finding was checked
+  against the code first.
+  - **180.C5 (thread 5050148121, `docs/tabs.md` has no H1): declined.** `freminal-user-docs`
+    forbids a `#` heading on `docs/` pages: the site renders the front matter `title` as the
+    page's `h1`, and markdownlint counts it as the first heading. Every page in `docs/` starts
+    with prose.
+  - **180.C6 (5050148126, "taken as written" versus the trimming in `restore_group`): fixed.**
+    `LAYOUT_FORMAT.md` and `docs/layouts.md` state that names are trimmed and that an empty or
+    whitespace-only name loads unnamed. Two existing `restore_group` tests already pin it.
+  - **180.C7 (5050148131, byte-for-byte round-trip overstated): fixed.** `LAYOUT_FORMAT.md`
+    states what is guaranteed: saving a session twice gives the same bytes, and a layout already
+    in saved form is written back unchanged. A hand-written layout is normalised the first time
+    (ids renumbered, names trimmed, a collapsed group holding the active tab expanded).
+  - **180.C8 (5050148136, a colour swatch commits the typed group name): fixed.** It was real:
+    after a swatch click, Escape kept the new name, and retyping the original then Enter left
+    the wrong name. The name is now committed with an action only when that action closes the
+    editor. Four live-editor tests cover it; the Escape and retype cases fail without the fix.
+  - **180.C9 (5050148143, gallery belled tab without its bell icon): fixed.** `gallery_tab`
+    draws the icon in the label colour for `Belled` only, and a test checks every state under
+    both profiles.
+  - **180.C10 (5050148150, the gap after a foreign chip chose by the skipped gap's centre):
+    fixed.** It was real: with the allowed centres at 180 and 360, a floating centre of 251
+    joined the group. `item_gap` now picks the nearer allowed gap, and the assertions are
+    corrected (251 and 269 → outside, 271 → inside).
+  - **180.C11 (5050148156, `drop` of a `Copy` `TabMove` fails clippy): declined.** rustc's
+    `dropping_copy_types` does not fire for a `drop(..)` that is a whole match arm, which is
+    this case. Clippy with `-D warnings` is clean on rustc 1.100.1 and 1.101.0. `drop(..)` is
+    kept because the same idiom discards every other result in that property test.
+  - **Review of the fixes (adversarial reviewer):** no blockers. Its two doc nits are fixed in the
+    same commit: the round-trip guarantee covers the groups only, and the user page names the
+    empty string as well as whitespace-only names.
+
+#### 180 — Decomposition
+
+Every subtask that touches the bar runs the `tab_bar` bench gate (5%, `freminal-bench-table`)
+before the next one starts. The verification suite for every code subtask is:
+
+- `cargo xtask test`
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+- `cargo machete`
+
+Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …`.
+
+| #       | Subtask                                                                         | Status      |
+|---------|---------------------------------------------------------------------------------|-------------|
+| 180.0   | Bench baseline and bar-height measurement under both profiles                   | Done        |
+| 180.1   | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Done        |
+| 180.2   | Group operations on `TabManager`, pure helpers, property tests                  | Done        |
+| 180.3   | Colour resolver and the every-theme contrast test                               | Done        |
+| 180.4   | `TabBarSample` samples membership and groups                                    | Done        |
+| 180.5   | `layout_tab_strip` over chips and tabs                                          | Done        |
+| 180.6   | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Done        |
+| 180.7   | `TabBarAction` group variants, dispatch, Close Group through the guard          | Done        |
+| 180.8   | Tab context-menu entries and the group editor popup                             | Done        |
+| 180.9   | Three unbound `KeyAction`s                                                      | Done        |
+| 180.10  | Drag: a tab joins and leaves groups across chips                                | Done        |
+| 180.11  | Drag: a chip carries its whole group                                            | Done        |
+| 180.12  | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Done        |
+| 180.13  | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
+| 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Done        |
+| 180.13c | Close button: bigger target, inverted hover, stuck-hover fix (R180.18)          | Done        |
+| 180.13d | Close button: centred ×, hover cleared on the leave frame (R180.19)             | Done        |
+| 180.13e | Hover cleared on a slow move into the terminal (R180.20)                        | Done        |
+| 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
+| 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Done        |
+| 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Done        |
+
+- **180.0 — Baseline and measurement.**
+  - Capture these bench IDs before any change, with the machine quiet:
+    - `tab_bar/{few_tabs/4, overflow/40, long_titles/8, mid_drag/8}`;
+    - `damage_decision/stage_chrome_steady_frame`;
+    - `build_visuals`;
+    - `chrome/{construct_4tabs_3borders, tessellate}`.
+  - Measure the tab-bar panel height and a tab's height under `Modern` and `Retro`, with a
+    temporary live-egui test that is not committed. Record the numbers here, and report them for
+    R180.2.
+  - Nothing else is committed.
+  - **Done (2026-12-22).** The binaries are frozen copies of this branch's base build, so later
+    gates can run the old and new builds alternately. Baseline `before_180`, captured on a quiet
+    machine (PSI below 1, idle at least 91%):
+
+    | ID                                          | Mean      |
+    | ------------------------------------------- | --------- |
+    | `tab_bar/few_tabs/4`                        | 24.71 µs  |
+    | `tab_bar/overflow/40`                       | 46.74 µs  |
+    | `tab_bar/long_titles/8`                     | 44.25 µs  |
+    | `tab_bar/mid_drag/8`                        | 43.08 µs  |
+    | `build_visuals/normal_display/modern`       | 772.5 ns  |
+    | `build_visuals/normal_display/retro`        | 766.1 ns  |
+    | `damage_decision/stage_chrome_steady_frame` | 118.6 ns  |
+    | `chrome/construct_4tabs_3borders`           | 11.31 µs  |
+    | `chrome/tessellate`                         | 8.03 µs   |
+
+    Bar height, measured on the real `show_tab_bar` in a default top panel with the profile's
+    visuals and spacing:
+
+    - `Modern`: 35 pt. That is the tab (a 20 pt content row from `interact_size.y`, 4 pt frame
+      margin top and bottom, a 1 pt stroke top and bottom = 30 pt), plus the panel's 2 pt top and
+      bottom margin, plus 1 pt.
+    - `Retro`: 37 pt (stroke 1.5).
+    - The 13 pt label is 15 pt tall, so 15 pt of the bar is text and 20 pt is space.
+    - Q180.2's change (frame margin 4 → 2, panel vertical margin 2 → 0) gives a 27 pt `Modern`
+      bar, 8 pt shorter. Reported for R180.2.
+- **180.1 — Types.**
+  - Scope: new `freminal-common/src/tab_group.rs`, `freminal-common/src/lib.rs`, new
+    `freminal/src/gui/tab_groups.rs`, `freminal/src/gui/mod.rs`, `freminal/src/gui/tabs.rs`.
+  - `TabGroupColor` has the variants `Red`, `Green`, `Yellow`, `Blue`, `Magenta`, `Cyan`, `Grey`
+    and `Orange`. It derives `Debug, Clone, Copy, PartialEq, Eq, Hash, Default` (`Grey`), has
+    serde lowercase, and carries `ALL: [Self; 8]` in that order. Every variant has a doc
+    comment.
+  - In `tab_groups.rs`:
+    - `TabGroupId(u64)`, shaped like `TabId`;
+    - `GroupCollapse { Expanded, Collapsed }`, with `Default` `Expanded`;
+    - `TabGroup { id, name: Option<String>, color: TabGroupColor, collapse: GroupCollapse }`.
+  - `Tab` gains `pub group: Option<TabGroupId>`, which defaults to `None` in `Tab::new` and is
+    shown in `Debug`.
+  - Unit tests for defaults and the serde round trip of every colour.
+- **180.2 — Group operations.**
+  - Scope: `tabs.rs`, `tab_groups.rs`, and the dispatch sites in `freminal/src/gui/actions.rs`
+    that call `next_tab`, `prev_tab`, `move_active_left`, `move_active_right` and `switch_to`.
+    Those sites change only to call `settle_tab_switch` when an operation changes the active tab.
+  - `TabManager` gains `groups: Vec<TabGroup>` and `next_group_id`, plus:
+    - `groups()` and `group(id)`;
+    - `create_group_from_tab(index) -> Result<TabGroupId, TabError>`;
+    - `add_tab_to_group(index, id)` and `remove_tab_from_group(index)`;
+    - `ungroup(id)`, `set_group_name(id, Option<String>)` and `set_group_color(id, color)`;
+    - `set_group_collapse(id, GroupCollapse) -> Result<(), TabError>`, which fails with a new
+      `TabError::NoTabOutsideGroup` when collapsing would leave no visible tab;
+    - `toggle_group_collapse(id)`;
+    - `add_tab_to_group_end(tab, id)`, the "New Tab in Group" path, which appends at the end of
+      the group's run and activates the tab;
+    - `group_tab_indices(id) -> Range<usize>`.
+  - Existing methods take on the rulings:
+    - `switch_to` expands the target's group;
+    - `next_tab` and `prev_tab` skip tabs of collapsed groups (R180.6);
+    - `close_tab` deletes a group it empties and keeps the invariant;
+    - `move_tab` applies R180.9's drop membership rule:
+      - both new neighbours are in group G → join G;
+      - otherwise the tab keeps its own group if a neighbour is in it;
+      - otherwise the tab is ungrouped.
+    - `move_active_left` and `move_active_right` apply R180.9's keyboard rule. At its group's
+      edge a tab first leaves the group. An ungrouped tab next to a group first joins it. A tab
+      alone in its group jumps over a neighbouring group's whole run.
+  - The decision logic lives in `tab_groups.rs` as pure functions over `&[Option<TabGroupId>]`
+    (`is_contiguous`, `drop_membership`, `keyboard_step`).
+  - Tests:
+    - unit tests for every operation and error;
+    - a property test that runs random operation sequences and checks, after every step:
+      - every group's members are contiguous;
+      - no group is empty;
+      - the active tab is not in a collapsed group;
+      - ids are unique.
+    - The property test uses a seeded deterministic generator, as other repo property tests
+      do; no new dependency.
+- **180.1 and 180.2 — done (2026-12-22),** committed together. 180.1 alone left `TabGroupId::from_raw`
+  unused, so clippy failed; 180.2 is its first caller.
+  - The group operations are an `impl TabManager` block in `tab_groups.rs`, and `TabManager`'s
+    fields became `pub(super)`.
+  - `ungroup`, `set_group_name` and `set_group_color` return `UnknownGroup` like the rest.
+  - `add_tab_to_group_end` returns a `RejectedTab` that carries the tab back, so a spawned shell
+    is never dropped on an error.
+  - `switch_to_without_reveal` serves the dead-pane loop's temporary switches.
+  - The property test uses the existing `proptest` dev-dependency: 500 cases of 40 steps with a
+    fixed seed.
+  - The review sent back one change: the `MoveTabLeft` and `MoveTabRight` arms no longer settle
+    a tab switch, because a keyboard move keeps the same active tab and settling would
+    acknowledge its program status.
+  - No bench gate: nothing on the tab bar's draw path changed.
+- **180.3 — Colour resolver.**
+  - **Placement corrected at review time.** The resolver is `ThemePalette::tab_group_colors` in
+    `freminal-common/src/themes.rs`, next to `gutter_color_for` and `chrome_role`, so it reuses
+    that file's private contrast helpers rather than copying them. Orange's OKLab helpers come
+    from `colors/wide_gamut.rs` (made `pub(crate)`). This replaces the `tab_group_colors.rs` file
+    named below.
+  - A third rung guarantees the floor: when neither slot reaches 3:1, the resolver pushes the
+    better slot away from the surface until it does, as `chrome_role` does. That makes the
+    every-theme test a strict assertion.
+  - Scope: new `freminal/src/gui/tab_group_colors.rs`, `freminal/src/gui/mod.rs`.
+  - `resolve_group_color(color, palette) -> GroupColors { fill: Color32, on_fill: Color32 }`
+    applies R180.3:
+    - the ANSI slot mapping;
+    - orange as the OKLab midpoint of the resolved red and yellow;
+    - the bright slot when contrast against the resolved `chrome_surface` is below 3:1;
+    - `on_fill` is whichever of `background` and `foreground` has more contrast.
+  - Tests:
+    - the mapping;
+    - the bright fallback;
+    - **every theme in `ALL_THEMES` × every colour**: `fill` against `chrome_surface` ≥ 3:1, or
+      no slot reaches it and the higher-contrast slot was chosen. That case is a failure the
+      test names, so a theme added later cannot slip by.
+    - `on_fill` against `fill` ≥ 4.5:1 for every theme and colour, or the best available is
+      chosen and the test records the theme.
+  - **Done (2026-12-23).** `ThemePalette::tab_group_colors` returns `TabGroupColors { fill, on_fill }`.
+    `oklab_midpoint` lives in `colors/wide_gamut.rs` and is re-exported `pub(crate)`.
+  - The every-theme test is strict and passes for 27 themes × 8 colours: fill against surface is
+    at least 3:1, and text against fill at least 4.5:1.
+  - **The bright slot won** for Grey on 13 dark themes, whose `ansi[8]` sits too close to their
+    base. It also won for gruvbox-dark Red, gruvbox-light Green/Yellow/Cyan, solarized-light
+    Green/Yellow and xterm Blue.
+  - **The third rung (pushed toward black)** was needed only on light themes, where yellow,
+    green and cyan cannot reach 3:1 against a near-white surface:
+    - ayu-light: Green, Yellow, Blue, Cyan;
+    - catppuccin-latte: Green, Yellow, Magenta;
+    - everforest-light: Green, Yellow, Magenta, Cyan, Grey, Orange;
+    - rose-pine-dawn: Yellow, Cyan, Orange;
+    - solarized-light: Cyan.
+- **180.4 — Damage sampling.**
+  - Scope: `freminal/src/gui/chrome_damage.rs`, and its `refill` callers in `window.rs`.
+  - `TabBarSample` gains:
+    - `tab_groups: Vec<Option<TabGroupId>>`, parallel to `tab_ids`;
+    - `groups: Vec<TabGroupSample { id, name, color, collapse }>`.
+  - `refill` and `still_shows` cover them.
+  - Damage tests: changing membership, a name, a colour or the collapse state each changes the
+    sample; an unchanged frame does not.
+  - Classification: the same as the existing tab-bar sample (chrome `Changed`, presented in
+    full).
+  - **Done (2026-12-24).** As built, the sample stores `TabGroup` itself (no separate sample
+    type) and refills it without allocating on a steady frame.
+    - `tab_groups` is empty when the window has no groups, because `TabManager` never lets a
+      tab name a missing group. Otherwise it holds one entry per tab.
+    - `still_shows` checks the group count, then the groups (`groups_still_shown`, only when
+      there are any), then main's unchanged tab walk in `tabs_still_shown`.
+    - `diff_tab_snapshots` folds group changes into `tab_title_changed`.
+    - `TabGroupId` wraps a `NonZeroU64`, so `Option<TabGroupId>` takes 8 bytes.
+  - **Gate (callgrind instructions per frame, timed `Bencher::iter` only), accepted at +2.1% by
+    the orchestrator:**
+    - `damage_decision/stage_chrome_steady_frame`: main `0a2edba3` 1492, the branch before
+      180.4 1492, 180.4 1524 (+32 Ir, +2.1%).
+    - `tab_bar/few_tabs/4`: 366,954 to 367,346 (+0.1%).
+    - The +32 Ir is all in `TabBarSample::still_shows`: one group-count comparison, and the
+      per-tab walk compiling slightly differently around it.
+  - **How the cost came down.**
+    - The first design, group membership in `TabBadges`, was +13.3%. The per-tab walk stopped
+      being inlined: about 186 Ir, plus 19 for the group-slice comparison.
+    - Splitting the tab check into `tabs_still_shown` brought it to +2.1%.
+  - **Variants tried and rejected:**
+    - groups checked after the tabs: 1542;
+    - `#[inline(never)]` on `groups_still_shown`: 1534;
+    - `#[cold]` on it: 1547.
+  - **Group-change counter rejected.** A counter on `TabManager` bumped by every group
+    operation would make the check one comparison. A single missed bump, though, would leave a
+    stale tab bar with no test failing.
+- **180.5 — Strip layout over items.**
+  - Scope: `freminal/src/gui/tab_strip_layout.rs`.
+  - `StripItem { Chip { width: f32 }, Tab }` and
+    `layout_strip_items(available, items, active_item, start_hint, min, max) -> TabStripLayout`.
+    `visible` is a range of items. The tab width is the equal share of the room left after the
+    shown chips, held between the bounds.
+  - When everything fits at the minimum, everything shows. Otherwise there is one contiguous
+    run that holds the active item:
+    - it is filled rightward from the sticky hint;
+    - if the active item falls outside the run, the run moves by the least amount that brings it
+      in;
+    - when the run reaches the end, it slides left while items fit;
+    - it always shows at least one item and never all of them.
+  - `layout_tab_strip` stays as the all-tabs case, and every existing test still passes
+    unchanged.
+  - Tests: pure property loops over mixed chip widths, as the existing ones do.
+  - **Done (2026-12-24),** committed with 180.6, its first caller. Without a caller, clippy
+    failed on dead code.
+    - `layout_tab_strip` and `layout_strip_items` share one private `layout_by`, so the all-tabs
+      case still allocates nothing.
+    - A test keeps the earlier all-tabs algorithm as an oracle and checks, bit for bit, that
+      `layout_tab_strip` matches it: tab counts 0–40, every active index and hint, and edge
+      widths.
+- **180.6 — Rendering with today's shapes.**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/mod.rs`, `freminal/src/gui/window.rs`
+    if state is needed, and `freminal/src/gui/tab_bar_bench.rs` only if a signature changes.
+  - The strip draws items:
+    - a chip is a `tab_frame`-shaped frame filled with `GroupColors::fill`, showing its name or
+      a dot;
+    - a collapsed chip adds the count and the strongest attention badge (R180.7);
+    - grouped tabs get the 2 pt colour line.
+  - The chip's width is measured from its text and fed to `layout_strip_items`.
+  - Collapsed tabs are not drawn.
+  - Left-clicking a chip returns `TabBarAction::ToggleGroupCollapsed(id)`. Its dispatch arm
+    calls `toggle_group_collapse`, then `settle_tab_switch` when the active tab moved, and does
+    nothing on `NoTabOutsideGroup`.
+  - The chip gets the hand cursor through the single cursor writer
+    (`freminal-cursor-affordances`).
+  - Tests: live-egui tests with a grouped window, covering:
+    - a chip drawn before its tabs;
+    - a collapsed group drawing only its chip;
+    - a click toggling collapse.
+  - Bench gate.
+  - **Done (2026-12-24).**
+    - `tab_strip_entries.rs` (new) holds `StripEntries`:
+      - `Plain { count }` is a zero-allocation identity for a window with no groups, and still
+        uses `layout_tab_strip`.
+      - `Grouped` lists chips and shown tabs in `PerWindowState::tab_strip_buffers`, which are
+        reused every frame.
+    - Each chip is measured by a sizing pass of the same painter that draws it.
+    - The strip's visible range, the rename cancel, the stale-drag cancel and the overflow menu
+      now ask whether a tab is drawn.
+    - The overflow menu skips tabs hidden in a collapsed group. As before, it still lists the
+      drawn tabs too; its grouped layout comes in 180.12.
+  - **Review sent back:**
+    - the buffers moved from egui temp data into `PerWindowState`;
+    - tuple parameters became `TabPosition` and `ShownRun`.
+  - **Until 180.10,** a window with groups does not start a tab drag (`TODO(180.10)` in
+    `show_tab_bar`).
+  - **Gate (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs +0.06% to +0.33%;
+    - `build_visuals` and `chrome/*` ±0.02%;
+    - `stage_chrome_steady_frame` +2.14%, which is 180.4's accepted cost, unchanged.
+- **180.7 — Actions and dispatch.**
+  - Scope: `freminal/src/gui/mod.rs` (`TabBarAction`), `freminal/src/gui/actions.rs`,
+    `freminal/src/gui/close_guard.rs`, and `freminal/src/gui/consent/close.rs` if the prompt
+    text needs the new scope.
+  - Variants:
+    - `AddToNewGroup(usize)`, `AddToGroup(usize, TabGroupId)` and `RemoveFromGroup(usize)`;
+    - `NewTabInGroup(TabGroupId)`;
+    - `RenameGroup(TabGroupId, String)` and `SetGroupColor(TabGroupId, TabGroupColor)`;
+    - `Ungroup(TabGroupId)`;
+    - `CloseGroup(TabGroupId)`.
+  - Close Group goes through a new `CloseScope::Group(TabGroupId)`. It is one confirmation
+    summarising the running commands of every pane in the group's tabs; on confirm each tab is
+    closed. It does nothing when the group holds every tab.
+  - Every dispatch that changes the active tab calls `settle_tab_switch`.
+  - Tests: unit tests for each dispatch arm, and the guard's scope summary.
+  - **Done (2026-12-24),** committed with 180.8: the new variants have no producer before its
+    menus, so clippy fails on dead code.
+    - `CloseScope::Group { id, tab_count }` carries the count for the prompt text only. The
+      tabs are resolved by group id at confirm time and closed by `TabId`, the active tab last.
+    - `consent/outcome.rs` gained one arm, outside the listed scope, because its match on the
+      scope is exhaustive.
+    - Close Group asks only when a pane is running a command, as a window close does (Q180.12).
+    - `NewTabInGroup` spawns through `spawn_tab_placed(TabPlacement::EndOfGroup)`; a group
+      that vanished leaves a plain new tab.
+    - Every arm settles a tab switch only when the active tab id changed, not its index.
+- **180.8 — Menus and the group editor.**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/window.rs` (editor state),
+    `freminal/src/gui/app_impl.rs` (overlay registration only).
+  - Tab menu entries (R180.12): "Add Tab to New Group", "Add Tab to Group" with a submenu of the
+    window's groups, and "Remove from Group".
+  - A right-click on a chip opens the group editor. Creating a group opens it at once, with the
+    name focused. The editor state is
+    `PerWindowState::group_editor: Option<GroupEditor { group, name, original_name }>`, and the
+    editor contains:
+    - a name field;
+    - eight swatches;
+    - "New Tab in Group", "Ungroup" and "Close Group" (disabled when the group holds every tab).
+  - It follows `freminal-modal-input-suppression`: it is registered in `ui_overlay_open` and
+    reported as `TabBarPopup::Open`, with `lock_focus(true)` and focus requested every frame.
+  - Tests: live-egui tests that check:
+    - typing reaches the field;
+    - Enter commits;
+    - Escape restores;
+    - a swatch applies;
+    - the overlay is reported.
+  - **Done (2026-12-24).** `group_editor.rs` (new) holds the editor.
+    - It is a foreground `egui::Area` anchored under the chip. It closes when its group or its
+      chip is gone.
+    - "Add Tab to New Group" opens it from the dispatch arm, which knows the new id.
+    - A right-click on a chip opens it directly.
+    - It reports `TabBarPopup::Open`, which feeds `ui_overlay_open` and the popup sample, and it
+      registers in `modal_other_than_layout_picker_open`.
+    - Enter or a click outside commits a changed name, and Escape restores. When the same frame
+      also returns another action, the name goes to the model directly, because the bar returns
+      a single action.
+  - **Review sent back:** swatches are labelled (`TabGroupColor::label`, shown as a tooltip),
+    and an unnamed group reads "Unnamed blue group" in the submenu.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs +0.20% to +0.29%; `build_visuals` and `chrome/*` 0.00%.
+    - `stage_chrome_steady_frame` first measured +2.74%: the unchanged
+      `PopupPresence::still_open` had started being called out of line.
+    - Marking it `#[inline]` brought the frame to 1425 Ir against main's 1492 (−4.49%). That
+      also more than recovers 180.4's +32.
+- **180.9 — Keybindings.**
+  - Scope: `freminal-common/src/keybindings.rs`, `freminal/src/gui/actions.rs`, the menu-bar
+    entries in `freminal/src/gui/menu.rs`, `config_example.toml`.
+  - `AddTabToNewGroup`, `RemoveTabFromGroup` and `ToggleTabGroupCollapsed` go through the whole
+    `BindingMap` ritual (name, label and parse tables), with no default binding.
+  - Tests: the parse and name round trip, and dispatch.
+  - **Done (2026-12-24).** The three actions have no default binding, a Tab menu entry each, and
+    entries in `config_example.toml` and the home-manager description. That description is
+    outside the listed scope; it lists every action, so it needed the three.
+    - The keys act on the active tab and reuse the tab-bar action helpers.
+    - On an ungrouped tab they do nothing, with no warning and no frame.
+  - **Review sent back:** the active tab is never inside a collapsed group, so the toggle key can
+    only collapse. Its label and menu entry therefore read "Collapse Tab's Group", while the
+    action keeps its ruled name.
+  - **Fixed by the task lead:** the example chords for two of the keys clashed with the
+    defaults Ctrl+Shift+U (unfold all) and Ctrl+Shift+K (focus pane up). They now suggest
+    free ones.
+- **180.10 — Tab drag across chips.**
+  - Scope: `freminal/src/gui/tab_drag.rs`, `freminal/src/gui/menu.rs`.
+  - Slots become item geometry, with variable chip widths frozen at pickup. A dragged tab moves
+    among the tab gaps around the chips. The drop maps its gap to a tab index and sends
+    `Reorder`, whose `move_tab` applies the membership rule.
+  - A change to the group set inside the run cancels the drag, as a change to the run's tabs
+    does.
+  - Tests:
+    - a drop inside a group joins it;
+    - a drop at the group's boundary keeps the tab's own group or leaves it;
+    - a drop next to a collapsed chip never joins.
+  - Bench gate (`mid_drag/8`).
+  - **Done (2026-12-24).** `TabDrag::geometry` is `DragGeometry::Tabs` for a window without
+    groups (today's uniform slots, nothing allocated) or `Items` (frozen chips and tabs with
+    chip widths).
+    - The gap passes an entry at the midpoint of the floating tab's centres either side of it.
+      With tabs alone that equals `gap_slot`, and a sweep test checks it.
+    - `drop_index_among` maps the gap to `move_tab`'s final index: before a chip means before
+      its group's first tab, and the end of the run means after a collapsed chip's hidden tabs.
+      `move_tab` decides the group.
+    - `follows` cancels the drag on any change to the frozen entries.
+    - The `TODO(180.10)` guard is removed.
+  - **Gate (callgrind against `0a2edba3`):** `tab_bar/mid_drag/8` +0.23%; the other IDs as
+    after 180.8.
+  - **Verification on a quiet tree,** together with `bed1e891`: suite and clippy green.
+- **180.11 — Chip drag.**
+  - Scope: the same two files, and `tabs.rs` for `move_group(id, to_index)`.
+  - Dragging a chip lifts the chip and its shown tabs as one block. It is allowed only when the
+    whole group is in the run, or the group is collapsed. The drop calls `move_group`, which
+    never lands inside another group's run.
+  - Tests: a block move, the not-whole-group refusal, and the property test extended with
+    `move_group`.
+  - **Done (2026-12-24).** `move_group(id, to)` lives in `tab_groups.rs`. `to` is the final index
+    of the group's first tab, counted among the tabs outside the group.
+    - A target inside another group snaps to that run's nearer end (a tie goes to the start),
+      so a drop never fails. A move that changes nothing is `Ok`.
+    - The property test gained `move_group` (`tabs.rs`, outside the listed scope, which the
+      contract asked for).
+    - A chip pickup freezes `DragGeometry::Block`: the chip and its shown tabs float as one.
+      The gaps are only group boundaries and positions between ungrouped entries.
+    - The drop sends `TabBarAction::MoveGroup`.
+    - An expanded group lifts only when all of its tabs are in the shown run; a collapsed
+      group always lifts. A refused chip still toggles on a click, and only the primary
+      button drags, so a right-click still opens the editor.
+  - **Gate (callgrind against `0a2edba3`):** `tab_bar` IDs +0.09% to +0.24%;
+    `stage_chrome_steady_frame` −4.42%; the rest +0.00%.
+- **180.12 — Grouped overflow, and new bench IDs.**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/benches/tab_bar_bench.rs`,
+    `freminal/src/gui/tab_bar_bench.rs`.
+  - The dropdown lists groups as headers (not clickable), each with its tabs indented below,
+    then the ungrouped tabs. Choosing a collapsed group's tab expands its group.
+  - New bench IDs: `tab_bar/groups/12` (three groups, one of them collapsed) and
+    `tab_bar/overflow_groups/40`. Their baseline is this commit.
+  - The bench-table catalogue entry is updated by the orchestrator, because skills are not
+    edited here.
+  - **Done (2026-12-24).**
+    - A grouped window's overflow menu lists every tab, including those hidden in collapsed
+      groups. Each group gets a header row (swatch, name or "Unnamed red group", and a
+      " (collapsed)" suffix) with no click sense, then its tabs indented. The ungrouped tabs
+      come last.
+    - Choosing a hidden tab expands its group through `switch_to`.
+    - A window without groups keeps the flat list.
+    - The fixture `TabBarFixture::with_groups` builds groups with the real operations.
+  - **Review sent back:** the tuple parameters became `OverflowStyle` and `OverflowLook`.
+  - **New bench baselines (callgrind Ir per iteration at this commit):**
+    - `tab_bar/groups/12`: 756,321 (12 tabs, groups at 1–3, 5–7 collapsed, and 9–10).
+    - `tab_bar/overflow_groups/40`: 754,937 (40 tabs, groups at 1–9, 12–24, and 30–37
+      collapsed; the menu closed, as in `overflow/40`).
+  - **Gate (against `0a2edba3`):**
+    - `tab_bar` IDs +0.25% to +0.34%; `build_visuals` and `chrome/*` 0.00%.
+    - `stage_chrome_steady_frame` +2.35% (1527 Ir). The −4.4% after 180.8 was a code-layout
+      effect that did not last: the popup comparison is again compiled as on `main`. What is
+      left is 180.4's accepted cost in `still_shows` (+31 Ir), plus 4 Ir of `memcmp`.
+- **180.13 — Pill geometry (R180.1; lands after the 180.0 height report).** Q180.2 geometry on
+  the `Modern` profile only (`Retro` unchanged), live-egui guard tests re-measured, and `chrome_gallery` drawing the real tab
+  frame and a chip.
+  - **Done (2026-12-24).** `tab_geometry.rs` (new) holds `TabGeometry::of(StyleProfile)` with
+    `TabShape::{Pill, Square}` and the named constants.
+    - **Pills (`Modern`):** 4 pt gap, 8 pt corners, frame margin 2 pt, panel margin 0, no
+      dividers. Idle tabs are unfilled with a transparent 1 pt stroke, so no state reflows.
+      Hovered tabs fill with `widgets.hovered.bg_fill`; the active pill keeps `selection.bg_fill`
+      (no `chrome_surface_active` role exists).
+    - **Bar:** 27 pt under `Modern`, 37 pt under `Retro`. The "+" and overflow buttons'
+      vertical padding is trimmed to 4 pt under pills; at the default 6 pt they made the bar
+      28 pt.
+    - A belled idle pill blends the bar's fill toward the warning colour. Chips use the tab
+      frame, so they match its height and corners. The colour line keeps 8 pt clear of round
+      corners.
+    - `Retro` keeps square tabs, dividers, margins and the `3 × item_spacing.x` gap.
+    - `chrome_gallery` draws the real tab frame in four states and a chip, through the hidden
+      `chrome_preview` seam.
+    - A `themes.rs` test (outside the listed scope) checks inactive tab text at 4.5:1 and chip
+      fills at 3:1 on the bar background for every bundled theme. Every theme passes.
+  - **Review sent back:** the gallery wrappers moved out of the bench seam into
+    `chrome_preview.rs`.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `few_tabs/4` −13.33%, `overflow/40` −7.49%, `long_titles/8` −14.27%, `mid_drag/8`
+      −13.21%: pills tessellate no dividers and no idle fills.
+    - `stage_chrome_steady_frame` +1.26%; `build_visuals` and `chrome/*` 0.00%.
+    - Against their 180.12 baselines, `groups/12` is +2.73% (756,321 → 776,952) and
+      `overflow_groups/40` +1.23% (754,937 → 764,238). By function, the tessellation saving
+      (`stroke_and_fill_path`, `add_line_loop`, `fill_closed_path`) is outweighed by more
+      widgets (`Ui::new_child`, `Context::create_widget`, `ContainerAtom::measure`, and
+      `memcpy`): with a 4 pt gap more of the tabs fit and are drawn. The workload grew, not the
+      cost per tab.
+- **180.13b — Close button under `Modern` (R180.17; runs after 180.14).**
+  - Scope: `freminal/src/gui/menu.rs` (the tab element and its tests),
+    `freminal/src/gui/tab_geometry.rs`, `freminal/src/gui/chrome_preview.rs`,
+    `freminal/examples/chrome_gallery.rs`.
+  - Under `Modern`, the close button is drawn only on the active tab and the hovered tab. It is a
+    small glyph in the tab's muted text colour, with a round hover fill under the pointer.
+    `Retro` is unchanged.
+  - Kept:
+    - the tab's width and label position do not change when the button appears; its space is
+      reserved;
+    - the button is clickable on a truncated tab, vertically centred, and stable during a drag;
+    - the close guard, middle-click close and the tab-menu entry are unchanged;
+    - the hover tooltip stays.
+  - Gates: the contrast floor (glyph on the active pill and on the hover fill), and callgrind on
+    `tab_bar/*` against `0a2edba3`.
+  - `chrome_gallery` shows the button on the active and hovered tabs and none on the idle tab.
+  - **Done (2026-12-24).** `CloseButton::{Shown, Reserved}` lives in `tab_geometry.rs`.
+    - **Visibility:** under `Modern`, a tab draws its button when it is active or floating,
+      or when the pointer is over where the tab's frame will be. Hover is read from the
+      coming frame rect, so the button and the hover fill appear in the same frame. An idle
+      tab allocates the same 16 pt slot with no button, so the label and tab rects never move.
+    - **Look:** the same glyph at 10 pt, in the tab's text colour at 0.85 strength. Under the
+      pointer it is drawn at full strength over a round fill of the text colour at 0.12. With
+      the implementer's first strengths (0.75 and 0.2), `ayu-light` (2.73) and
+      `everforest-dark` (2.94) fell under the 3:1 floor. These are our own constants, not
+      theme colours, and with the adjusted ones every bundled theme passes; a test checks it.
+    - `Retro` is unchanged, and every `Retro` tab still shows its button.
+    - **Press on the slot:** a press on an idle tab's reserved slot acts as a press on the tab:
+      it selects, starts a drag, or opens the context menu. That covers a touch tap, where the
+      pointer arrives and presses in one frame.
+    - **A button that appears mid-press:** it counts as a close button only once it has been
+      drawn in an earlier frame with no button down (a `CloseDrawn` marker), so a press that
+      began before it belongs to the tab.
+    - **Hand cursor:** the shown button sets `interact_cursor` itself, because outside egui's
+      `Button` it had lost the hand.
+    - **Middle-click close:** the contract lists it to keep, but the tab bar never had it, so
+      there was nothing to keep or test.
+  - **Review sent back:**
+    - the dead slot on a same-frame press;
+    - tuple parameters became `TabLabelFacts`. The task lead removed the last tuple in its
+      constructor.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `few_tabs/4` −31.70%, `overflow/40` −29.50%, `long_titles/8` −34.85%, `mid_drag/8`
+      −34.36%: idle tabs build no close-button widget.
+    - `groups/12` 639,040 and `overflow_groups/40` 611,947, both lower than their 180.12
+      baselines.
+    - `stage_chrome_steady_frame` +2.14% (1524 Ir): 180.4's accepted `still_shows` cost,
+      unchanged by this subtask.
+    - `build_visuals` and `chrome/*` 0.00%.
+- **180.13c — Close button follow-up (R180.18; after 180.15).**
+  - Scope: `freminal/src/gui/menu.rs` (the close button and its tests),
+    `freminal/src/gui/tab_geometry.rs`, `freminal/src/gui/chrome_preview.rs`, and wherever the
+    stuck-hover root cause lives (named in the Done note).
+  - **Hit area:** about 20–24 pt, inside the reserved slot or a larger one. Kept: no reflow, the
+    button centred, clickable on a truncated tab, stable during a drag, and the touch-tap
+    behaviour.
+  - **Inverted hover:** the circle in the tab's resolved text colour, the glyph in the resolved
+    fill under the button. A contrast test covers every bundled theme in both states: the circle
+    against the surface it sits on, and the glyph against the circle. A theme under 3:1 is
+    reported, not tuned.
+  - **Stuck hover:** root-caused and fixed, with regression tests for leaving into the terminal
+    area with and without a tooltip having opened. The same leave path is checked for the tab
+    hover fill and the chip hover.
+  - Gates: callgrind on `tab_bar/*` and `stage_chrome_steady_frame` against `0a2edba3`.
+  - **Done (2026-12-24).**
+    - **Hit area:** a 22 pt slot on every tab, so truncation moves by the same 6 pt in every
+      state. The hit rect is 22 × 24 pt and reaches 3 pt above and below the 18 pt row, into
+      the 2 pt frame margin and the 1 pt transparent stroke, so the bar stays 27 pt.
+      - The tab content's clip is widened for that one `interact`.
+      - A test pins the overhang at no more than the margin plus the stroke.
+      - The glyph stays 10 pt.
+    - **Hover prediction fixed on the way:** before layout, the hover prediction used the
+      cursor's height before the row is centred, which put it 10 pt too low. It now uses the
+      tab's span and the bar's vertical range.
+    - **Inverted hover:** an 18 pt circle in the tab's resolved text colour, with the glyph in
+      the fill under it (the active fill, or the hover fill including the bell tint).
+      - The 0.12 constant is gone.
+      - The resting glyph's 0.85 stays as `CLOSE_RESTING_GLYPH_STRENGTH`.
+      - The contrast test checks the pair at 3:1 on every bundled theme in both states. No
+        theme falls under it.
+    - **Stuck hover, root cause:** the bar's widgets cleared their hover on the next frame, as a
+      live test shows. The fault was the damage decision.
+      - `pointer_forces_full_present` forced a full present only while the pointer is over
+        chrome.
+      - The frame that takes the pointer off the bar has it outside the chrome rects, so only
+        the terminal was presented and the cleared bar never reached the screen. A
+        `PointerGone` was missed the same way.
+      - The close button has no tooltip, so the tooltip was not involved.
+    - **Fix:** `PointerChrome::{Away, Over}` (`chrome_damage.rs`) is kept per window
+      (`window.rs`). A frame that goes from `Over` to `Away` presents in full, the same
+      classification as the arrival.
+      - Pointer motion over the terminal still presents nothing, and a test pins it.
+      - The chip has no hover look; the same leave path covers it.
+    - **Regression tests:** leaving for the terminal, or the window, each with and without a
+      tooltip. With the leave term disabled, three of the four fail. The fourth (leaving the
+      window with a tooltip) is already presented because the popup presence changes, and is
+      kept as a guard.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `few_tabs/4` −30.61%, `overflow/40` −28.37%, `long_titles/8` −34.16%, `mid_drag/8`
+      −32.87%.
+    - `groups/12` 646,395 and `overflow_groups/40` 619,284, both below their 180.12 baselines.
+    - `stage_chrome_steady_frame` +2.41% (1528): 180.4's accepted +31 Ir in `still_shows`
+      and 4 Ir of `memcmp`. The new leave check is not on this bench's path.
+- **180.13d — Close button follow-up (R180.19).**
+  - Scope: `freminal/src/gui/menu.rs` (the close button and its tests),
+    `freminal/src/gui/tab_geometry.rs`, `freminal/src/gui/chrome_damage.rs`,
+    `freminal/src/gui/app_impl.rs` (damage staging, repaint request), and `freminal-windowing`
+    only if the repaint request needs it (named in the Done note).
+  - **Centring:** the cause is found and fixed. A test asserts that the ink centre and the
+    circle centre agree within half a physical pixel in both states, at scale factors 1.0,
+    1.25, 1.5 and 2.0, and that the circle is centred on the visible pill. Screenshots stay in
+    `/tmp/opencode`.
+  - **Leave lag:** root-caused. The leave frame presents the cleared bar, or an immediate repaint
+    is requested. Regression tests assert the cleared bar is presented on the leave frame, with
+    no later input or wakeup.
+  - Gates: callgrind on `tab_bar/*` and `stage_chrome_steady_frame` against `0a2edba3`.
+  - **Done (2026-12-24).**
+    - **Centring cause, measured:** the circle and the slot already agreed on the pill's
+      centre. The × glyph's ink sat low in its 12 pt galley: about 1.0 pt at scale 1.0, 0.8 pt
+      at 1.25 and 2.0, and centred only by chance at 1.5. That is the glyph's bearing and
+      baseline plus text-position rounding; the hit rect was not the cause.
+    - **Fix:** under `Modern` the × is two stroked diagonals (`CloseMark` in
+      `tab_geometry.rs`), with arms of 3.5 pt per axis and a 1.5 pt stroke.
+      - The stroke is rounded to whole physical pixels. The centre is the slot's centre
+        snapped to the pixel grid (even stroke) or a pixel middle (odd stroke).
+      - The circle and both segments share that centre.
+      - `Retro` keeps its text glyph; its ink was not measured.
+      - A test at scale factors 1.0, 1.25, 1.5 and 2.0, active and inactive, resting and
+        hovered, holds the cross and circle centres within half a physical pixel of each
+        other and of the pill's vertical centre. It fails with a 1 pt offset. No screenshots:
+        there is no cheap software rasteriser.
+    - **Leave lag, cause frame by frame:**
+      - **Pointer to the terminal:** the leave frame already draws the bar cleared. The
+        windowing layer's pointer-motion gate repaints the transition frame (its
+        `previous_needed || current_needed` edge-detect), and 180.13c presents it.
+      - **Pointer out of the window:** after `PointerGone`, egui still reports the hover on the
+        leave frame, which draws it. The next frame draws it cleared, but nothing asked for that
+        frame, so it waited for an unrelated wakeup.
+    - **Fix:** `PointerChrome` gains `Gone` and `Settling`. Leaving the window from over the
+      bar enters `Settling`: that frame presents and asks for a repaint, and the next frame
+      presents the cleared bar.
+      - One extra present per leave out of the window; nothing on frames where the chrome did
+        not change.
+      - `freminal-windowing` is untouched.
+      - The regression test (with and without a tooltip) fails without `Settling`.
+  - **Gate (callgrind against `0a2edba3`):** `tab_bar` IDs −28.19% to −33.75%;
+    `groups/12` 648,699 and `overflow_groups/40` 621,444, both below their 180.12 baselines;
+    `stage_chrome_steady_frame` +2.08% (180.4's accepted cost); `build_visuals` and
+    `chrome/*` 0.00%.
+- **180.13e — Slow exit into the terminal (R180.20).**
+  - **Cause found by inspection (task lead), to be confirmed by a test first:**
+    - egui 0.38's hit test counts a widget as hovered while the pointer is within
+      `style.interaction.interact_radius` of it. That radius is 5 pt by default, and freminal
+      does not change it.
+    - `point_in_chrome_rects` uses the bare chrome rects. It answers both the windowing
+      layer's pointer-motion gate (`pointer_motion_needs_repaint`) and the damage
+      (`PointerChrome`, `pointer_over_chrome`).
+    - So a slow exit has three steps:
+      1. An event 1–5 pt below the bar is "not chrome". It still gets a frame through the
+         gate's edge-detect, but egui still hovers the tab and the close button in that frame,
+         so the bar draws hovered and is presented that way.
+      2. The next event, further down, has both the previous and the current answer "not
+         needed", so the gate suppresses it.
+      3. No frame runs until an unrelated wakeup.
+    - A fast exit jumps the 5 pt band in one event, which is why it hid.
+  - **Approach:** the chrome hit test for hover purposes (the gate and `PointerChrome`) uses
+    the chrome rects grown by egui's `interact_radius`, so "over chrome" covers exactly where
+    egui can still report a hover. That gives one frame per crossing of the grown boundary and
+    none while moving over the terminal beyond it.
+  - Scope: `freminal/src/gui/chrome_damage.rs`, `freminal/src/gui/app_impl.rs`,
+    `freminal/src/gui/published_frame_state.rs` (if the radius is published for the gate,
+    which runs outside a frame), and their tests.
+  - **Tests:**
+    - a live egui test pinning the premise: the pointer a few points below a tab still hovers
+      it;
+    - the event → redraw decision through `pointer_motion_needs_repaint` and
+      `should_schedule_cursor_moved`, over a slow `CursorMoved` sequence from the × into the
+      terminal. A frame is scheduled at each step until the pointer is beyond the hover reach,
+      and the frame drawn there presents an unhovered bar;
+    - motion deeper in the terminal schedules nothing.
+  - Gates: callgrind on `tab_bar/*` and `stage_chrome_steady_frame` against `0a2edba3`.
+  - **Done (2026-12-24).**
+    - **Premise confirmed by a live test:** the real bar still draws a tab's hover fill with
+      the pointer 1–4 pt below the bar, and stops at 5 pt.
+    - **Fix:** `point_in_chrome_rects` grows every head, border and toast rect by a `reach`,
+      egui's live `interact_radius`. `update()` publishes it beside the chrome rects each
+      frame, so the out-of-frame gate can use it.
+      - `PublishedFrameState::pointer_over_chrome` is the one hit test behind the gate,
+        `pointer_over_chrome` in damage staging, and `PointerChrome::of`, so the gate and the
+        damage decision cannot disagree.
+      - `interact_radius` is unchanged.
+      - Only the chrome term widens; the selection, URL, gutter and scrollbar terms are
+        untouched. Motion within 5 pt of chrome now counts as chrome.
+    - **Windowing:** `should_schedule_cursor_moved` became `pub` (`#[must_use]`, re-exported)
+      so the test calls the real scheduling decision; there is no other windowing change.
+      `app_impl/window_bench.rs` (outside the listed scope) follows the new signature.
+    - **Tests:**
+      - the premise;
+      - a slow sequence from the × to 40 pt below the bar, through the real
+        `pointer_motion_needs_repaint` and `should_schedule_cursor_moved` with the carried
+        `previous_needed`:
+        - every step to 7 pt schedules a frame;
+        - the 7 pt frame draws no hover and presents (`Over` → `Away`);
+        - 20 pt and 40 pt schedule nothing;
+      - the border and toast reach;
+      - unit tests for the growth.
+
+      With a reach of 0, the sequence fails at 3 pt and the border/toast test fails.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs −27.20% to −32.71%;
+    - `stage_chrome_steady_frame` +2.14%;
+    - `pointer_gate_move_within_content` 2160 and `pointer_gate_move_into_fold_placeholder`
+      2208, both 0.00%.
+    - `check-windows` and `check-docs` are clean.
+  - **Maintainer check (2026-12-24):** the hands-on build at `8a47425e` confirmed the fix;
+    the slow exit into the terminal now clears the hover.
+- **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
+  documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
+  - **Done (2026-12-24).**
+    - **Format:** `LayoutTabGroup { id, name, color, collapsed }` in `[[windows.tab_groups]]`, or
+      top-level `[[tab_groups]]` for the single-window shorthand, plus `LayoutTab::group`.
+      - `color` is always written.
+      - `name`, `collapsed` (when true), `group` and the group arrays are left out when empty.
+        So a session without groups is written byte for byte as before.
+      - **Checked against the old build:** two group-free fixtures went through
+        `to_toml_string` on `0a2edba3` and on the branch.
+        - The first has two windows, tabs with names, and panes with directories, commands, a
+          shell and environment. The second is the single-window shorthand.
+        - The outputs are byte-identical.
+        - The old build's output, parsed and written again by the branch, is unchanged.
+        - The pinned test now uses the first fixture, with its expected text taken from the old
+          build's output.
+      - Saved ids are `g1`, `g2`, … in tab order.
+    - **Validation** (`LayoutError::Validation`, as the other structural errors):
+      - a duplicate id in a window;
+      - a tab naming an unknown group;
+      - a group whose tabs are not contiguous;
+      - a group with no tabs.
+
+      An unknown colour is a parse error.
+    - **Apply:** `TabManager::restore_group` rebuilds groups over the restored tabs, after the
+      active tab is switched to. A collapsed group holding the active tab loads expanded.
+      - A tab that fails to build drops out of its group. A group left with none is dropped,
+        and one left split is skipped.
+      - Applying a layout always replaces the window's tabs, so there is no merge case.
+    - **Fuzz:**
+      - three new `layout_toml` seeds;
+      - dictionary entries for the new keys and colours;
+      - the target's oracle also checks that a resolved layout has only declared, non-empty,
+        contiguous groups (an oracle extension, not a new target).
+  - **Review sent back:** `ResolvedTabGroup` carried collapse as a bool across the crate
+    boundary. `GroupCollapse` moved to `freminal-common/src/tab_group.rs`, and the TOML key
+    `collapsed` stays a bool.
+  - Verification: suite (20104 passed), clippy, machete, and `fuzz-replay` all green. No bench
+    path changed.
+- **180.15 — Docs (R180.15).** A new `docs/tabs.md`,
+  `docs/layouts.md`, `LAYOUT_FORMAT.md`, a changelog fragment, and `cargo xtask site-data`.
+  - **Done (2026-12-24).**
+    - `docs/tabs.md` (new, `order: 25`) covers tabs, the tab keys, every group topic, and the
+      `modern` and `retro` looks.
+    - `docs/layouts.md` gains "Tab groups in a layout".
+    - `LAYOUT_FORMAT.md` gains the `group` tab key and a "Tab Groups" section: keys, colours,
+      validation, compatibility, saved ids and load behaviour.
+    - Changelog fragments: `tab-groups.toml` (added; it names the three unbound actions) and
+      `modern-tab-bar-pills.toml` (changed).
+    - `site-data` picks the new page up by itself, with no registration.
+    - **Where the docs followed the code over the plan** (classified afterwards at the
+      orchestrator's request):
+      - the chip's badge order: the code deviates from R180.7 (180.C1);
+      - the bell only when no tab has a badge: undecided (180.C2);
+      - the collapse key only collapses: plan text clarified at R180.11;
+      - a window's last tab has no close button: `main`'s behaviour, noted at R180.17.
+    - Verification: `lint-markdown`, `changelog check`, `site-data`, `check-docs` and the suite
+      are all green.
+  - **Final review of `3a5d906e`: findings and dispositions.** Fixed in the review-fix commit
+    unless noted.
+    - **R1:** the menu bar's Next/Previous Tab go through `next_tab()`/`prev_tab()`, so they
+      skip collapsed groups.
+    - **R2:** "Collapse Tab's Group" is disabled when no other tab would stay shown
+      (`tab_to_show_instead_of_group`).
+    - **R3:** the published description of `toggle_tab_group_collapsed` says it collapses.
+    - **R4:** the gap right after an expanded chip is offered only to members of that group.
+    - **R5:** a replaced or orphaned group editor commits its name, and reopening the open
+      editor keeps the typed text.
+    - **R6:** `CloseScope::Group` carries the asked-about `TabId`s. Confirm closes those that
+      still exist, wherever they are, and never every tab in the window.
+    - **R7:** the contrast test uses each fill's own alpha. The belled state is below 3:1 in
+      every theme because of a pre-existing colour pair (180.C4).
+    - **R8:** `docs/tabs.md` names the right-clicked tab for the context menu.
+    - **R9:** the plan heading and the 180.16 status are fixed. The `MASTER_PLAN.md` row is
+      added by the orchestrator at merge.
+    - **R10, R11:** the cursor goes through `clickable()`, and redundant calls are gone.
+    - **R12:** the test helpers take no bool parameter.
+    - **R13:** the fuzz target's invariant doc covers the group oracle.
+    - **R14:** the property-test seed is neutral.
+    - **R15:** settling on an active-id change is an arrival everywhere, including
+      `ToggleGroupCollapsed`.
+    - **R16:** close markers are one table pruned on each draw, so nothing leaks.
+    - **R17:** `DESIGN_DECISIONS.md` describes the current close button and the leave-present.
+    - **R18:** `close_editors_of_hidden_tab_bar`.
+    - **R19:** 180.C3, scheduled to B.75.
+    - **R20:** `Tab::group` is private, with `group()` and `set_group_unchecked`.
+    - **R21:** the property test covers `restore_group` and `switch_to_without_reveal`.
+    - **R22:** the skill updates (the `docs/tabs.md` row, the two bench IDs) are handed to the
+      maintainer; nothing changes on the branch.
+  - **Gate after the fixes (callgrind against `0a2edba3`):** `tab_bar` IDs −27.06% to
+    −32.84%; `stage_chrome_steady_frame` +2.14%; the rest 0.00%.
+  - **Focused review of `3a5d906e..3b6cd82c` (180.13d, the review fixes, 180.13e, 180.C4):** no
+    blockers. Every finding is fixed in the focused-review commit.
+    - **N1:** the bell underline is painted beneath the tab's content, so a hovered close circle
+      on a grouped belled tab sits on top of it (paint-order test, grouped and ungrouped).
+    - **N2:** `should_schedule_cursor_moved` is re-exported only under `test-utils`, like
+      `DamageHistory`; it is not production API.
+    - **N3:** a leftover debug print is removed from a test.
+    - **N4:** `DESIGN_DECISIONS.md` records the hover reach (including the 5 pt band at pane
+      dividers and toasts) and the bell look, and drops the stale "no bell tint".
+    - **N5:** `CloseDrawn::was_drawn` applies the freshness test its doc states.
+    - **N6:** the `PointerChrome` docs say that no published rects count as `Over`.
+    - **N7:** the slow-exit test takes the presented damage from the real `stage_frame_damage`.
+    - **N8:** the `Settling` repaint goes through `request_settle_frame`, and the test matches
+      that call.
+    - **N9, N10:** two assertions that could not fail now can. A right-click on the open
+      editor's chip is a click outside the editor, so it closes and commits the typed name
+      (R5's requirement that the text is not lost).
+    - **N11:** the pointer-gate bench fixture publishes egui's hover reach.
+    - **N12:** a refused collapse is logged at `debug!`.
+    - **N13:** the underline's own pixel rounding is dropped (egui snaps rect edges).
+  - **Gate after the focused-review fixes (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs −26.29% to −32.15%.
+    - `stage_chrome_steady_frame` 1492 → 1528 Ir (+2.41%):
+      - `TabBarSample::still_shows` +31, 180.4's accepted cost;
+      - `stage_chrome_frame` +1;
+      - `memcmp` −4;
+      - the rest is spread below the annotation threshold.
+    - `pointer_gate_move_within_content` 2160 and `pointer_gate_move_into_fold_placeholder`
+      2208, both 0.00% with the reach published. Neither position is near chrome, so the
+      grown test costs only one `expand` per rect.
+    - `build_visuals` −0.02%; `chrome/*` 0.00%.
+- **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0
+  baseline, and the final reviewer pass over the branch.
+  - **Done (2026-12-24).**
+    - **`DESIGN_DECISIONS.md`:** the Task 180 entry (`da7fa20f`), updated by the review fixes for
+      the close button, the leave-present, the hover reach and the bell look.
+    - **Reviews:** the final review of `3a5d906e` (R1–R22) and the focused review of
+      `3a5d906e..3b6cd82c` (N1–N13). Both dispositions are listed above; everything is fixed
+      except R19 (scheduled as B.75) and R22 (handed to the maintainer).
+    - **Maintainer checks:** the close button and hover fix (`8a47425e`) and the bell look
+      (`3b6cd82c`) were confirmed on hands-on builds.
+    - **Final gate at `c0ac6df2` against `0a2edba3`:**
+      - Callgrind:
+        - `tab_bar` −26.29% to −32.15%;
+        - `stage_chrome_steady_frame` +2.41%, broken down by function under 180.15;
+        - `pointer_gate_*` 0.00%; `build_visuals` −0.02%; `chrome/*` 0.00%.
+      - Timed: interleaved `main`/branch, keeping only readings with CPU PSI avg10 under 2
+        at both start and end:
+
+        | Benchmark                   | `main`    | Branch    | Change |
+        | --------------------------- | --------- | --------- | ------ |
+        | `few_tabs/4`                | 24.95 µs  | 19.41 µs  | −22%   |
+        | `overflow/40`               | 48.27 µs  | 38.80 µs  | −20%   |
+        | `long_titles/8`             | 45.19 µs  | 34.21 µs  | −24%   |
+        | `mid_drag/8`                | 41.52 µs  | 31.95 µs  | −23%   |
+        | `stage_chrome_steady_frame` | 59.95 ns  | 60.95 ns  | +1.7%  |
+
+      - `Cell` and `Row` are untouched.
+    - **Verification at `c0ac6df2`:**
+      - `cargo xtask test`: 20163 passed, 2 skipped;
+      - clippy, machete, fmt, `lint-markdown`, `changelog check`, `site-data`, `cargo deny`,
+        `check-windows`, `check-macos`, `check-docs` and `fuzz-replay`: clean.
 
 ---
 
@@ -9432,8 +10841,10 @@ worktree.
     the event-loop exit, or call a shared finish or flush helper before `exit`.
   - *Verification:* a test on that helper, plus a manual run of the fatal-error window with
     recording on.
-  - *Status:* scheduled to Task 234 (v0.13.4). `FREC_FORMAT.md` documents the current behaviour
-    until then.
+  - *Status:* fixed in Task 234 (234.3, `df2da06d`; R234.1), with the helper tests in
+    `recording_exit.rs`. `FREC_FORMAT.md` describes the new behaviour. The manual run of the
+    fatal-error window opens a window on the maintainer's desktop, so it is left to the
+    maintainer before merge.
 
 PR #704 review (CodeRabbit, 2026-12-23): each finding was verified against the code. 210.C4 to
 210.C12 are those findings; 210.C13 and 210.C14 were found while fixing and reviewing the
@@ -9514,7 +10925,8 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
     - The quit-time `WriterFailed` is a log line too.
     - Showing a notice needs GUI files outside this task's scope, so it is added to Task 234,
       which already covers how recordings end in the GUI.
-  - *Status:* the counter fix is in the 210.C15 commit; the UI notice is scheduled to Task 234.
+  - *Status:* the counter fix is in the 210.C15 commit; the UI notice is fixed in Task 234
+    (234.2 `1b04eac1`, 234.4 `c16d402c`, review fixes 234.C1 and 234.C2 `31f0e62a`).
   - **Amendment (CodeRabbit follow-up): ordering.**
     - *The race:* the exit guard deregistered before it incremented the count, so a
       `finish_recordings` could snapshot the registry and read the count between those two
@@ -14289,41 +15701,1225 @@ production code changes.
 
 ---
 
-## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
+## Task 255 — Escape-Sequence Audit: Reference Data Fixes (v0.13.4; activated 2026-12-24)
+
+**Goal.** The escape-sequence reference under `docs/vt/` says what the code does. A read-only
+audit of every entry on `main` at `dd62db30` (three reports: CSI / DEC-mode / SGR, the other
+families, and the non-`done` entries) found wrong text, missing entries, stale internal notes
+and source problems that `cargo xtask vt check` cannot see. Added and activated by the
+orchestrator on 2026-12-24.
+
+**Ruling R254.1 (maintainer, 2026-12-24).** Reference-data-only fixes are this task. Fixes that
+need a code change are Task 254, which runs in parallel and updates the entries whose behaviour
+it changes. This task therefore leaves alone: SOS, PM, CAN, SUB and the 8-bit SOS/PM forms (and
+the CAN/SUB text in the `c0-in-sequences` concept page); `csi-decstbm`; `dec-mode-1007`;
+`osc-777`; every OSC entry that writes a reply (OSC 4, 10–12, 17, 19, 22, 52, 99 and the other
+replying OSC numbers), because Task 254 changes the reply terminator; DA1 and DA2; CUU, CUD,
+CUF, CNL, CPL, CUB and CUP; DECSCLM; the ANSI conformance levels (`ESC SP L/M/N`); `sgr-0`,
+`sgr-8`, `sgr-28`, OSC 8 and DECSCUSR; and DECLL and DECSMBV, which need an explicit ignore arm
+before they can be `stub` / `not-planned`.
+
+**Changelog.** None. The data under `docs/vt/` is not a product path for the "Changelog
+fragment" check, and no behaviour changes; the PR takes the `no-changelog` label. The corrected
+text reaches users through the generated references and the `site-data` bundle.
+
+**Gates (every commit).** `cargo xtask vt render` (the regenerated
+`ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md` committed with the data),
+`cargo xtask vt check`, `cargo xtask site-data --out <tmp>`, `cargo xtask lint-markdown`, and
+the `xtask` tests. Before the final report: `cargo xtask test`, clippy and `check-docs`.
+
+### Subtasks (Task 255)
+
+Every claim an edit makes is checked against the code and the cited source. A claim that
+cannot be checked is left out and listed in the subtask's note.
+
+- **255.1 — Wrong text in existing entries.** `csi-ed` (ED 3 erases saved lines only, and
+  drops every image placement, including those on screen); `ansi-mode-20` (LNM also makes Enter
+  send CR LF); `c1-apc` (the `@kitty-` kitten transport is a DCS; a non-graphics APC is logged
+  with its length); `esc-s8c1t` (it gates recognition of every received 8-bit C1 control);
+  `dec-mode-80` (DECSDM set draws at the top-left of the screen; reset leaves the cursor in
+  column 1 below the image); `dec-mode-2048` internal notes (drop the XTMODKEYS clause);
+  `osc-1337` (only `inline=1` is displayed; the default download form is ignored);
+  `dec-mode-1006` internal notes (`mouse_encoding`); `csi-xtsmgraphics` (sets fail; the status
+  codes); `csi-xtmodkeys` (`CSI > m` with no resource); the `?1006` / `?1016` reset behaviour;
+  `osc-9-4` (a soft reset clears it too); `dcs-decrqss` (DECSACE in the summary);
+  `dcs-xtgettcap` (hex-encoded name and value). **Done** (2026-12-24, `12152858`): every claim
+  checked against its symbol; ED 2 and ED 22 also clear the multiple-cursor extras, so the
+  `csi-ed` text says so. The `?1005` entry got the same reset sentence. Unverified xterm
+  comparisons (S8C1T reception, `CSI > m`) were left out. The `esc-s8c1t` list of ignored
+  8-bit bytes still includes PM and SOS; Task 254 updates it when it consumes those strings.
+- **255.2 — The `osc-parsing` concept page.** List every per-number cap (OSC 21, 52, 66,
+  1337, 5113, 5522, 7501) and correct "nothing is written back" for an over-cap OSC 5113
+  packet. **Done** (2026-12-24): a table of the seven caps, each traced to its constant in
+  `ansi_components/osc.rs` (OSC 66 in `osc_text_sizing.rs`), with how the 52, 66 and 7501 values
+  are built. An over-cap OSC 5113 packet fails every open file (`EINVAL:Packet too large`), and
+  an over-cap OSC 5522 packet answers a write in flight once with `EINVAL`. Reply terminators are
+  not described (Task 254). Whether the 5522 status is paced through the status queue was not
+  traced, so the page says only that it is answered.
+- **255.3 — Demotions and gap text.** OSC 13–16, 18 and 113–116, 118 and `apc-other` to
+  `not-planned`; the `csi-da2-sp-intermediate` routing text; the `csi-decsca` note on the
+  B.54 conflict and the spare attribute bits. **Done** (2026-12-24): eleven entries
+  demoted, each with its reason in `internal_notes`; the DA2-SP routing text names
+  `greater_space()` and `warn_unhandled`; the DECSCA note records bits 19–23 of
+  `TextAttributes` as spare. Whether `csi-da2-sp-intermediate` belongs in the gaps list at all
+  (it names no feature) is left to the maintainer and listed in the final report.
+- **255.4 — Stale internal notes.** Line references and function names that no longer match
+  the code, in the entries this task may edit; symbol names in place of line numbers where
+  possible. **Done** (2026-12-24): 114 references in 85 entries now name their symbol;
+  `ansi-mode-4` names `insert_clusters_irm_aware`, `c1-st` names `AnsiOscParser`, and
+  `csi-decrara` says `dollar()` also routes DECCARA. Stale references left in hands-off entries
+  (`c0-can`, `c1-sos`, `c1-pm`, `csi-decll`, `csi-decsmbv`, the ANSI conformance levels,
+  `sgr-0`, `sgr-8`, `sgr-28`, and the circular note in `osc-99`) are handed to Task 254. Four
+  in-scope entries it missed are fixed in 255.C1.
+- **255.5 — Sources.** The `conemu` id that names Ghostty's page; `osc-9-4` cites the ConEmu
+  page; per-number xterm anchors for the OSC entries this task may edit; the three sources no
+  entry cites (`dec-std-070`, `vt220`, `xterm-source`), cited where verified or removed.
+  **Done** for the first three (2026-12-24): `conemu` is now `ghostty-conemu-osc`; `osc-9-4`
+  cites ConEmu's `ConEmu_specific_OSC` section first; 17 OSC entries carry their per-number
+  ctlseqs anchor, each confirmed in the page's HTML. The generic anchor stays on the replying
+  entries (OSC 4, 10–12, 17, 19, 52), handed to Task 254. The unused sources are settled after
+  255.7, whose new entries may cite them.
+- **255.6 — VT52 escape sequences.** One `esc` entry per VT52-mode escape the parser handles.
+  **Done** (2026-12-24): fifteen `esc-vt52-*` entries (`done`) and `esc-vt52-other`
+  (`stub`, `not-planned`), each citing its per-sequence ctlseqs anchor and VT220 section 4.20
+  (`chapter4.html#S4.20`), so the `vt220` source is now cited. Cursor, reverse-index and
+  cursor-address text was checked against `move_cursor_relative`, `cursor_forward_target`,
+  `cursor_back`, `handle_ri` and `handle_cursor_pos`. `esc-vt52-other` says CAN and SUB cancel
+  inside a VT52 escape; Task 254 owns CAN/SUB and checks that sentence if it changes them.
+- **255.7 — Other missing entries.** Unknown OSC numbers, unassigned 8-bit C1 bytes, OSC 1337
+  sub-commands other than file transfer, SR, DECSED and DECSEL, DECCRA, DECERA, DECFRA and
+  DECSERA, and `?1015` as `not-planned`, each with the status the code supports.
+  **Done** (2026-12-24): twelve entries. `osc-other` and `osc-1337-other` are `stub` / `low`;
+  `c1-other` is `stub` / `not-planned`, following `c0-other`'s precedent; SR, DECSED, DECSEL,
+  DECCRA, DECERA, DECFRA and DECSERA are `missing` / `low`, with the rectangle and protection
+  entries pointing at B.54; `dec-mode-1015` is `missing` / `not-planned` (it answers DECRQM with
+  0). ECMA-48 5.3 and 8.3.135, the six VT510 pages and every ctlseqs anchor were confirmed.
+  This also settles 255.5's unused sources: `xterm-source` (its URL is the xterm home page, not
+  the source) and `dec-std-070` (the PDF could not be fetched or read) were removed, because no
+  entry cites them. Re-adding `dec-std-070` later needs its URL confirmed first; prose in
+  `csi-decstr` and `dec-mode-3` still mentions DEC STD 070 by name.
+
+### Cleanup entries (Task 255)
+
+- **255.C1 — Final review findings in the new and corrected entries.** Surface: the
+  whole-branch review after 255.7 (R1, R2, R6–R15). Impact: `esc-vt52-cursor-left` overstated
+  `?45`, which wraps only onto a soft-wrapped row above (only `?1045` wraps onto any row). Four
+  entries kept `~2016-2033` line references that 255.4 missed (`dec-mode-1001`,
+  `dec-mode-1034`, `ansi-mode-2`, `ansi-mode-12`). There were also smaller inaccuracies: the
+  margin stops in the VT52 cursor entries, the VT52 ignore state, which keypad keys change in
+  VT52 application mode, S8C1T only applying in ANSI mode, the `?1015` log text, the
+  XTSMGRAPHICS `Pa` status, the DECSDM placement note, the ECMA-48 table reference in
+  `c1-other`, and over-long lines. Scope: those entries only. Verification: each claim checked
+  against its symbol; the gate list. Scheduled: fixed in this task. **Done** (2026-12-24): all
+  twelve items. `c1-other` and `esc-vt52-other` set to `low` (255.C3). `osc-other` names OSC 5,
+  6, 105 and 106, which ctlseqs defines.
+- **255.C2 — `?1015` has no ignore arm.** Surface: review R4. Impact: `dec-mode-1015` is
+  `missing` + `not-planned` as the contract asked (precedent: `csi-decsca`, `csi-decrara`).
+  But the skill's rule for a deliberately ignored sequence is `stub` + `not-planned`, and the
+  mode falls to `Mode::Unknown`, which logs at warn level, so any program can trigger the
+  warning. Scope: an explicit debug-level ignore arm for `?1015` (DECRQM still answers 0), then
+  the entry becomes `stub`. This is the same treatment R254.1 gives DECLL and DECSMBV.
+  Scheduled: handed to Task 254 (a code change, so not this task under R254.1).
+- **255.C3 — Gap importances without a maintainer ruling.** Surface: review R3, R14 and the
+  255.3 note. `c1-other` and `esc-vt52-other` were written as `not-planned` following
+  `c0-other`; they are set to `low` until ruled, because `not-planned` is a maintainer
+  decision. `osc-other` is `low`, and some unmapped OSC numbers could be implemented later.
+  `csi-da2-sp-intermediate` is `missing` / `low` but names no feature. Scope: one ruling per
+  entry; data-only. Scheduled: the orchestrator puts them to the maintainer before Task 255
+  merges, and any change lands on this branch. **Resolved** (maintainer ruling, 2026-12-24,
+  every recommendation accepted): `c1-other`, `esc-vt52-other` and `osc-other` are
+  `not-planned`; the `csi-da2-sp-intermediate` entry is removed (the combination has no meaning
+  in any source, so it is not a gap). The parser's handling of `CSI > SP c` is unchanged. Its
+  only remaining mention is a pointer in `csi-da2`'s `internal_notes`, which is on the
+  hands-off list, so Task 254 drops that pointer when it edits DA2.
+- **255.C5–255.C11 — CodeRabbit review on PR #729.** Each finding was checked against the
+  code at `861ec5dc` (after the Task 254 merge) and the cited source; all seven held, and all
+  are fixed in this task.
+  - **255.C5 (`csi-decsca`):** bit 19 of `TextAttributes` is now concealment, so the spare bits
+    are 20–23 (mask `0b1111_0000`); the field list names bit 19.
+  - **255.C6 (`dec-mode-2`):** only the implemented VT52 commands have their own entries; the
+    printer controls and the rest share `esc-vt52-other`.
+  - **255.C7 (VT52 cursor entries):** `save_and_clear_modes_for_vt52` clears DECAWM, `?45`,
+    `?1045` and DECLRMM on entry. Nothing in VT52 mode can set them again: the VT52 table
+    ignores `ESC [`, and 8-bit C1 is recognised only in ANSI mode. So `esc-vt52-cursor-left`
+    stops at column 0, and `esc-vt52-cursor-right` stops at the last column (halved on a
+    double-width row). The DECLRMM case in `esc-vt52-reverse-lf`'s notes is marked
+    unreachable. Top and bottom margins are not cleared on entry, so the margin text in the
+    up, down and reverse-index entries stands. No other `esc-vt52-*` entry claims a cleared mode.
+  - **255.C8 (`osc-1337`):** the tokenizer moved to `internal_notes`; the description gives the
+    64-argument limit (`MAX_ITERM2_FILE_ARGS`).
+  - **255.C9 (`osc-other`):** per ctlseqs, OSC 5 sets a special colour, OSC 105 resets it, and
+    OSC 6 / OSC 106 enable or disable a special-colour mode.
+  - **255.C10 (`esc-vt52-other`):** the summary says a C0 control inside the escape is still
+    executed (`vt52_control` passes it to `ansi_parser_inner_empty`; `ESC BEL` rings the bell).
+    The description says so too.
+  - **255.C11 (`PLAN_VERSION_130.md`):** the overview table marks Task 254 `Complete` and adds a
+    Task 255 row (`Complete`).
+- **255.C4 — `MASTER_PLAN.md` has no Task 255 rows.** Surface: review R5. Scope: Task Summary
+  and Completion Tracking rows, and the v0.13.4 task list. Status: fixed by the orchestrator at the
+  merge of `main` (rows added, 254 marked Complete).
+
+---
+
+## Task 253 — Unscroll Drops an Image Straddling the Window Top (v0.13.4; activated 2026-12-24)
+
+**Goal.** The `multicell_ops` fuzz target passes on the input the advisory "Fuzz smoke" job
+crashed on (PR #723, `fuzz_targets/multicell_ops.rs:36`, `RunFailure { op_index: 45, failure:
+PlacementDroppedWhileVisible }`), and the buffer and the oracle agree on what an unscroll does
+to an image whose screen position cannot be numbered. Added and activated by the orchestrator
+on 2026-12-24; reproduces on `main` (`dd62db30`). It also closes Task 250 (246.C2), the same
+failure found earlier on the `task-246` branch (253.4).
+
+### 253 — Findings (2026-12-24, against `dd62db30`)
+
+- **Minimised input.** `cargo fuzz tmin` takes the 116-byte crash to 13 bytes. Decoded (screen
+  10×5, scrollback 4): `PlaceImage { columns: 2, rows: 2 }` at row 0, `ScrollUp(1)` (the image
+  now shows row 0 in the scrollback and row 1 on the screen's top line, so it straddles the
+  window's top), `ScrollRegion { top: 1, bottom: 4 }` (one row below the region),
+  `Unscroll(1)`. After the unscroll the image is gone.
+- **Cause.** `Buffer::remap_placements_by_screen` (`freminal-buffer/src/buffer/images.rs`)
+  keeps a straddler on its screen rows by moving its origin by the splice's shift (−1 here).
+  The origin is row 0, so the new origin would be row −1; `RowNumber::checked_offset` returns
+  `None` and `stays_on_screen` turns that into `PlacementMove::Remove`. The image's second row
+  was on screen before and its screen row still exists after, so a visible image disappears.
+  It is not a reflow, eviction, ED 3, RIS, alternate-screen or compaction path, and the text
+  sizing blocks in the original input play no part.
+- **Reach.** Only an origin closer to row 0 than the unscroll's count: an image within the
+  first rows a session has ever numbered (the primary namespace starts at 0 and is never
+  reset), or a tall image whose origin is that early. A splice that puts rows in shifts
+  origins down and cannot hit it.
+- **Documented behaviour disagrees.** `KITTY_PROTOCOL_REFERENCE.md`, "How freminal handles
+  unscroll", says an image straddling the region's edge "(or the top of the screen) stays on
+  its screen rows", and lists no exception. Two neighbouring paths already document the same
+  limit as a choice: a reflow removes a placement "whose origin would be before row 0"
+  ("Reflow" bullet), and a put whose top row cannot be numbered falls back to the region's top
+  row ("kitty has no such case (its rows can be negative)").
+- **Oracle.** `row_holders.rs` classifies the image as `Fate::Straddles` and requires it kept,
+  at `first.offset(shift)`, which saturates at row 0 and so names no real position either. The
+  oracle is right against the documented behaviour; whether the documented behaviour or the
+  buffer moves is R253.1.
+
+### 253 — Rulings
+
+- **R253.1 — An unscroll straddler whose origin cannot be numbered.** Ruled by the maintainer
+  on 2026-12-24: **(c), represented properly later**, written up as `FUTURE_PLANS.md` B.76;
+  until then **(a)** now. Options as put:
+  - **(a)** Keep the removal and document it as a difference from kitty, as the reflow rule
+    does. The oracle excuses a screen-rows move whose new origin is before row 0
+    (`checked_offset` is `None`); a buffer test pins the removal; the unscroll section of
+    `KITTY_PROTOCOL_REFERENCE.md` and the doc comment of `remap_placements_by_screen` say so.
+  - **(b)** Keep it visible with a fallback, as the put does: origin row 0 and the rows that
+    no longer fit cut from the bottom, so the right screen rows show but the image's top part
+    shows instead of its lower part.
+  - **(c)** Make the position representable (a placement source-row offset, or a primary
+    namespace that does not start at 0). A data-model change; a `FUTURE_PLANS.md` entry rather
+    than this task.
+
+  Recommendation was (a): it matches the existing reflow rule, needs no data-model change, and
+  the case only arises in a session's first screenful or so. The maintainer wants the image
+  kept the way kitty keeps it, at all three sites that share the limit (unscroll, reflow,
+  placement fallback), so B.76 records that with the design left open.
+
+### 253 — Subtasks
+
+- **253.1 — Fix per R253.1, with the reproducer.** The minimised input goes into
+  `fuzz/regressions/multicell_ops/` (with its line in `decoded_corpus.golden`) in the same
+  commit as the fix, with a regression test in the owning crate. Done, per R253.1 (a): no
+  buffer logic changes. The removal is documented in `remap_placements_by_screen`'s doc
+  comment and as a difference from kitty in `KITTY_PROTOCOL_REFERENCE.md` (unscroll). The
+  oracle records each placement's origin and excuses a missing straddler or below-region
+  placement only when that origin moved by the window's shift cannot be numbered
+  (`checked_offset` is `None`). Tests: two buffer tests in `unscroll_tests.rs` (the origin-0
+  straddler is removed and its image freed; one whose shifted origin is exactly row 0 keeps its
+  screen rows) and two oracle tests (the excuse applies; a numberable origin is still reported).
+  The oracle test and the regression replay fail without the excuse. Reproducer:
+  `fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`. It is
+  the `tmin` output with the extended selector byte `0xff` rewritten to `0x07`, the value it
+  decodes to, because committed inputs must not use an out-of-range selector. No changelog
+  fragment: unscroll has not shipped in a tag, and its unreleased fragment says nothing about
+  images. Keeping the image the way kitty does is `FUTURE_PLANS.md` B.76.
+- **253.2 — Sibling search.** `cargo xtask fuzz multicell_ops --time 600` after 253.1; record
+  time, exec/s, `cov`, `ft` and findings. Done: 600 s on the fix commit, 235,023 runs, 391
+  exec/s at the end (585 early), `cov` 14505, `ft` 77583, corpus 6442 inputs; no findings.
+- **253.3 — Final review findings.** The reviewer reported nothing blocking. Dispositions:
+  - R1: B.76 now covers the alternate screen's limit at `ALTERNATE_BASE` (reflow and
+    placement) and requires either design to cover both screens. Fixed.
+  - R2: one phrase for the cut-off (the origin, clipped or not, before the first row ever
+    numbered). Fixed.
+  - R3: a buffer test pins the below-region case (top clipped, origin before row 0 after the
+    unscroll). Fixed.
+  - R4: a buffer test checks that a placement relative to the removed straddler goes with it
+    and both images are freed. Fixed.
+  - R5: the claim now says where the image was placed (an origin on the first rows the
+    session numbered), not when. Fixed.
+  - R6: the branch touches `freminal-buffer/src/` (a doc comment), so the PR needs the
+    `no-changelog` label. No fragment is correct: unscroll is unreleased. For the PR.
+  - R7: the oracle's `covered` helper is one function again. Fixed.
+- **253.4 — Also closes Task 250 (246.C2).** Task 250 was allocated earlier on the unmerged
+  `task-246` branch for the same oracle failure, from two inputs:
+  `crash-307b3cb0b901b73aef7d4433ad55126419ad172b` (op 60, `Unscroll(1)`) and
+  `crash-750b09ea95ad23edf6a277733302372b9c53414e` (op 59). On this branch at `f7e40041`
+  both pass. With the oracle's excuse reverted, both fail with `PlacementDroppedWhileVisible`
+  at those same ops. Minimised with the excuse reverted, both reduce to the same 15-byte shape:
+  a 2×2 image at row 0, a line feed at the bottom that leaves it straddling the window's top
+  (scrollback limit 1), a region from row 1 to row 2 or 3, then `Unscroll(1)`. That is this
+  task's root cause, reached by a line feed rather than SU. Committed as
+  `fuzz/regressions/multicell_ops/placement_straddling_window_top_by_line_feed_region_1_2` and
+  `…_region_1_3`, with their golden lines. Done; Task 250 is fixed by this task.
+
+---
+
+## Task 254 — Escape-Sequence Audit: Code Fixes (v0.13.4; activated 2026-12-24)
+
+**Goal.** Fix the behaviour the 2026-12-24 read-only audit of `docs/vt/` found wrong in the
+code, and the replies that claim more than freminal does. Each fix gets a regression test, and
+its `docs/vt/` entry is updated in the same commit. Reference-data-only corrections are Task 255,
+which runs in parallel and does not touch the entries this task changes. Worktree
+`/home/fred/GitHub/freminal-254`, branch `task-254/vt-audit-fixes`, from `main` `1fd15d4b`.
+
+**Rulings (maintainer, 2026-12-24).**
+
+- **R254.1:** code fixes and untruthful replies are this task; reference-data-only fixes are
+  Task 255. This task updates the `docs/vt/` entry of every sequence whose behaviour it changes.
+  OSC 133 fresh-line belongs to Task 237.
+- **R254.2:** an OSC query reply ends with the query's terminator, as xterm does: BEL is answered
+  with BEL and ST with ST. This covers OSC 4, 10–19 and 52 and every other OSC that replies.
+- **R254.3:** the DA1 reply drops printer (2) and selective erase (6).
+- **R254.4:** implement SGR 8/28 (conceal/reveal), with terminfo `invis`, in a spare
+  `TextAttributes` bit. Any growth of `Cell` or `Row` is a hard stop.
+
+**Task-lead decisions (2026-12-24; accepted by the maintainer the same day).**
+
+- **R254.5 (`?1007`):** xterm's `alternateScroll` and Ghostty's `mouse-alternate-scroll` exist so
+  that wheel-to-arrows on the alternate screen can be switched off. freminal translates
+  unconditionally, so the mode's reset was a no-op and DECRQM reported a state the terminal did
+  not have. Fix: the mode defaults to set (Ghostty's default), which keeps today's behaviour for
+  every program that never sends `?1007`, and the GUI honours a reset.
+- **R254.6 (conceal rendering):** a concealed cell draws its background (including reverse
+  video) and no glyph or text decoration, the "concealed characters" of ECMA-48 8.3.117. The
+  cursor, the selection highlight and the URL hover are unaffected.
+- **R254.7 (conceal and copy):** selecting concealed text copies it, as xterm does; only drawing
+  changes.
+- **R254.8 (paced streams):** OSC 5113 and OSC 5522 replies are paced streams that answer many
+  packets, and both kitty specifications write them with ST, so they keep ST. Unsolicited OSC 99
+  activation, close and alive reports are not query replies and keep ST.
+- **R254.9 (DECSTBM, invalid region):** after the defaults are applied, a region whose bottom is
+  not below its top is ignored (no margin change, no cursor move), as xterm's `CASE_DECSTBM`
+  does, instead of resetting to the full screen.
+
+**Spec findings for the two unconfirmed audit items (254.0).**
+
+- **DECSCUSR Ps above 6:** xterm's `CASE_DECSCUSR` (`charproc.c`) has arms for the default,
+  0 and 1–6 only, so any other Ps leaves the shape and blink unchanged. freminal maps it to a
+  blinking block. Code fix in 254.6.
+- **SGR 0 and an open OSC 8 hyperlink:** the OSC 8 specification (egmontkob's gist) says an OSC 8
+  sequence "just changes the hyperlink" and compares the link to a cell attribute, but never
+  mentions SGR 0. VTE, the reference implementation by the specification's author, keeps the
+  link (`VteCellAttr::reset_sgr_attributes` leaves `hyperlink_idx` alone), as do freminal's own
+  DECCARA and VT52 paths. The specification is silent, so this is a question for the
+  orchestrator: 254.C1.
+
+**CAN and SUB against the cited model.** xterm routes CAN and SUB to `CASE_CAN` / `CASE_SUB` in
+every parse table, including the CSI tables, and both end with `ResetState` (the sequence is
+cancelled). DEC STD 070 (cited in xterm's comment) says the control sequence in progress is
+cancelled. So freminal's CSI state is wrong and its entries are right. xterm also draws an error
+character for SUB (and for CAN in VT100 emulation); freminal draws nothing (254.C2).
+
+### Subtasks (Task 254)
+
+Strictly sequential, one implementer at a time. Each subtask is committed with the suite green,
+its entries updated and `cargo xtask vt render` run, before the next starts.
+
+- **254.1 — SOS and PM consumed to ST.** A discard-string parser state entered by `ESC X`,
+  `ESC ^` and (under S8C1T, like the other 8-bit introducers) `0x98` and `0x9E`. It stores
+  nothing, so it needs no cap; it ends at `ESC \`, at C1 ST under S8C1T, at a bare ESC (which
+  restarts an escape, as APC does) and at CAN or SUB (cancel). BEL is not a terminator, as for
+  APC. Entries `c1-sos`, `c1-pm` become `stub` / `not-planned` ("consumed and ignored"). Fuzz:
+  add `\x98` and `ESC X` to `ansi.dict`; seeds for 7-bit and 8-bit SOS and PM. **Done**
+  (`24b49c13`): `ansi_components/discard_string.rs` (`DiscardStringParser`, one byte of state);
+  unit tests in it and `ansi.rs`, end-to-end tests in `tests/sos_pm_discard.rs` (7-bit, 8-bit
+  under S8C1T, no S8C1T, bare ESC, CAN/SUB, BEL, a 4 MiB body); the trace redacts the body as
+  `SOS/PM`; three seeds each for `ansi_parser` and `terminal_state`.
+- **254.2 — CAN and SUB cancel a CSI.** In the CSI state CAN and SUB end the sequence with
+  nothing dispatched. The concept page and `c0-can` / `c0-sub` are updated; a seed for CAN and
+  SUB inside a CSI. **Done** (`8267ac22`): the CSI, bare-ESC and ESC-intermediate states cancel
+  silently; tests in `ansi.rs` and `tests/csi_cancel.rs` (cursor, DECRQM of `?25`, a BS that still
+  executes); `c0-sub` records the deliberate difference from xterm (254.C2).
+- **254.3 — Clamped cursor counts.** CUU, CUD, CUF, CNL, CPL and the siblings with the same
+  overflow (CUB, CUP/HVP, CHA/HPA, VPA) saturate a parameter at 65535 (xterm's `MAX_I_PARAM`)
+  instead of dropping the sequence. **Done** (`331da63b`): `parse_saturating_param` in
+  `csi_commands/util.rs` (a `u16` fold); REP included; HPR and VPR are not routed; `dsr.rs` keeps
+  its own two-field parser; end-to-end tests in `tests/csi_oversized_counts.rs`.
+- **254.4 — DECSTBM defaults.** A missing, zero or too-large bottom is the last line, a zero top
+  is line 1, and R254.9. Buffer-level tests for `CSI 5 r`, `CSI 5;0 r`, `CSI 5;999 r` and an
+  inverted region. **Done** (`a10e6af6`): `Buffer::set_scroll_region` applies the defaults and
+  ignores an inverted region; buffer tests in `decstbm_default_tests`, end-to-end tests in
+  `tests/decstbm_defaults.rs`; no vttest golden output changed.
+- **254.5 — DA1 and DA2.** DA1 answers `?65;1;4;17;18;22c` (R254.3); DA2 answers only
+  `CSI > c` and `CSI > 0 c`, per xterm's `CASE_DA2`. **Done** (`52cd1883`, with 254.6): attribute
+  18 stays, as DEC's windowing extension (the DECSLRM family; see 254.C7); the `csi-da1` entry
+  lists each one.
+- **254.6 — DECSCUSR and ignored-mode logging.** DECSCUSR Ps above 6 changes nothing; DECSCLM
+  set/reset and the ANSI conformance levels log at debug, as deliberately ignored. **Done**
+  (`52cd1883`): `CursorVisualStyle::from_decscusr` returns `None` above 6 (the infallible
+  `From<usize>` is gone); a `log_capture` test asserts no warning.
+- **254.7 — OSC 777 ignores unknown extensions.** A payload without the `notify;` prefix is
+  dropped with a debug log carrying its length only. Changelog fragment. **Done** (`03fe8254`,
+  with 254.12): `Osc777Command`; `osc-777` is now `done`.
+- **254.8 — OSC replies echo the query's terminator (R254.2).** The OSC parser records the
+  terminator; every synchronous OSC reply (4, 10–19, 21, 22, 52 denied, 99 `p=?`, 7501) and the
+  asynchronous OSC 52 read reply end with it. R254.8 lists what keeps ST. Changelog fragment.
+  **Done** (`eb2a2e94`): `OscTerminator` in `freminal-common`, carried on the reply-capable
+  `AnsiOscType` variants, `WindowManipulation::QueryClipboard` and `GuiReply::Clipboard`
+  (whose `selection` became `Box<str>` to keep `InputEvent` within its 56-byte cap); tests in
+  `tests/osc_reply_terminator.rs` and `tests/osc52_query_policy.rs`. Fuzz oracle: 254.C3.
+- **254.9 — `?1007` honoured (R254.5).** Changelog fragment. **Done** (with 254.C3):
+  `AlternateScroll` defaults to `Enabled` (RIS restores it); `handle_scroll_fallback` sends
+  nothing on the alternate screen when it is reset; DECSTR and the input-reporting reset never
+  touched the mode and still do not.
+- **254.10 — SGR 8/28 conceal and reveal (R254.4, R254.6, R254.7).** Attribute bit, SGR, DECRQSS,
+  DECCARA, renderer, terminfo `invis` and the `sgr` capability, XTGETTCAP. Changelog fragment.
+  **Done** (`0b71bb69`): `Concealment` in `TextAttributes` bit 19; the compact row stores it in the
+  blink byte (visible rows serialise unchanged); `Cell` 64 and `Row` 128 unchanged; a conceal change
+  splits a shaping run; glyph and decoration skips in `vertex.rs`, `block_glyphs.rs` and
+  `decorations.rs`; DECRQSS reports 8 after 7; DECCARA applies 8 and 28, as xterm's
+  `ScrnMarkRectangle` does; XTGETTCAP does not answer `invis`, like `bold` and `blink`.
+- **254.12 — Explicit ignore arms (from 255.C2).** DECLL (`CSI Ps q`), DECSMBV (`CSI Ps SP u`) and
+  `?1015` (urxvt mouse encoding, which warn-logs today) get debug-level "intentionally ignored"
+  arms, and their entries become `stub` / `not-planned`. **Done** (`03fe8254`): DECLL and DECSMBV
+  emit `Skipped`; `?1015` is `Mode::UrxvtMouse`, and DECRQM answers 4 (permanently reset), as for
+  DECSCLM; new entry `dec-mode-1015`.
+- **254.13 — CUU and CUD stop at the scroll margins.** xterm's `CursorUp` / `CursorDown`
+  (`cursor.c`) stop at the top or bottom margin when the cursor is inside the region and at the
+  screen edge otherwise; VT510 CUU/CUD say the same. freminal's `move_cursor_relative` clamps
+  to the screen only (reported by Task 255; verify, then fix with tests; CNL and CPL share the
+  path). **Done** (with 254.C1): `Buffer::vertical_target` applies xterm's formulas; CNL, CPL and
+  VT52 `ESC A` / `ESC B` (xterm's VT52 table routes them to `CASE_CUU` / `CASE_CUD`) follow; tests
+  in `tests/cursor_vertical_margins.rs`; no vttest golden output changed.
+- **254.14 — Reference data for this task's entries (handed over by Task 255).** Per-number
+  xterm anchors on the replying OSC entries (4, 10–12, 17, 19, 52), following 255's `f25e8b64`;
+  `osc-99` internal notes no longer point at the generated file; `osc-22`'s `?` reply
+  description and its 64-name cap, checked against the code; symbol names instead of line
+  numbers in `c0-can`, `c1-sos`, `c1-pm`, `csi-decll`, `csi-decsmbv`,
+  `esc-ansi-conformance-1/2/3`, `sgr-0`, `sgr-8` and `sgr-28`; CAN/SUB wording in
+  `c0-in-sequences.md`, the reply-terminator and CAN/SUB parts of `osc-parsing.md` (outside its
+  "Size limits" section, which 255 edited) and `esc-vt52-other` (verified); `esc-s8c1t` no
+  longer lists SOS and PM as ignored; `esc-vt52-identify` re-checked after 254.5. **Done**: anchors
+  verified in ctlseqs; `osc-22` states its reply items, `MAX_OSC22_NAMES` (64) and the terminator;
+  only `esc-ansi-conformance-1/2/3` and `esc-s8c1t` still had line numbers; `esc-s8c1t` never
+  listed SOS and PM as ignored, and now says they start a discarded string; `c0-in-sequences.md`
+  covers every string state and VT52; the VT52 entries are on Task 255's branch (254.C4–C6).
+- **254.11 — Fuzz-coverage decision and benchmarks.** Record which targets reach 254.1, 254.2 and
+  254.8, the run, and the callgrind Ir deltas against `1fd15d4b`. **Done** (`23732d93` and the
+  following commit). Fuzz: `ansi_parser` and `terminal_state` reach 254.1–254.4, 254.6, 254.7,
+  254.12 and 254.13 through the parser with no policy gate (dictionary `c1_sos`, `esc_sos`,
+  `c0_can`, `c0_sub`, `c1_pm`, `esc_pm`; seeds for SOS/PM and CAN/SUB inside a CSI);
+  `sgr_attributes` already listed SGR 8 and 28 and now exercises conceal through compaction; 254.8
+  is checked by the oracle of 254.C3 in `terminal_state` and `gui_reply`, and OSC 5522's ST by
+  `kitty_clipboard_session`. No new target or nightly minutes: every change is parser-reachable and
+  stateless beyond the existing targets. Run on the final code: `terminal_state` 300 s (79,018
+  runs), `ansi_parser` 180 s (90,521), `gui_reply` 120 s (664,058), no finding; `fuzz-replay`
+  passes. Callgrind (whole bench function, Ir) against `1fd15d4b`: the first measurement found
+  +2.0–2.9% on plain text, SGR, kitty APC and OSC heavy, all in `push_to_limit`'s own code (the
+  SOS/PM arm and the CSI CAN/SUB test in the hot match); moving the arm into a cold
+  `discard_string_step` and the CAN/SUB test under the C0 branch removed it. Final: plain_text
+  +0.08%, sgr_heavy +0.01%, sgr_indexed +0.20%, kitty_apc +0.06%, osc_heavy +0.72% (allocation in
+  the OSC parser), osc_bulk +0.16%, bursty +0.71%, handle_incoming_data +0.23%, build_snapshot
+  +0.77%, cursor_back −5.73%, cup_writes −1.87%, flood −1.63%; nothing above +1%.
+
+### Cleanup entries (Task 254)
+
+- **254.C1 — SGR 0 and an open OSC 8 hyperlink.** Surface: the 254.0 spec check. `CSI 0 m`
+  clears `current_format.url`, so text after it is no longer linked; VTE, freminal's DECCARA and
+  VT52 paths keep the link. The OSC 8 specification does not mention SGR 0. **Ruled
+  (maintainer, 2026-12-24):** SGR 0 keeps an open link; a link ends only at `OSC 8 ;;`. Fix: the
+  `Reset` arm of `apply_sgr` keeps `url`, a test, and the `sgr-0` and `osc-8` entries.
+  Scheduled: in this task, after 254.10. **Done** (with 254.13): the `Reset` arm of `apply_sgr`
+  keeps the link and its span; `apply_deccara_sgr` became redundant and was removed; DECSTR and RIS
+  still end a link; tests in `tests/sgr_hyperlink.rs`.
+- **254.C2 — SUB draws no error character.** Surface: the CAN/SUB model check. xterm draws
+  U+2426 (VT220 and later) for SUB, as the VT220 manual describes; freminal draws nothing.
+  **Ruled (maintainer, 2026-12-24):** SUB draws nothing and still cancels; the `c0-sub` entry
+  records this as a deliberate difference from xterm. Done in 254.2.
+- **254.C3 — The fuzz reply oracle does not tie a reply's terminator to its query's.**
+  Surface: orchestrator review of 254.8 (`eb2a2e94`). `reply_body` in `fuzz/src/lib.rs` is a
+  stateless framing check: before 254.8 it already accepted a 7-bit OSC reply ending in BEL
+  whatever the query, and 254.8 widened that to 8-bit. It cannot see the query. Impact: a
+  regression that answered an ST query with BEL, or put BEL on a kept-ST report, would pass the
+  `terminal_state` and `gui_reply` oracles (the `kitty_clipboard_session` packet check already
+  requires ST on OSC 5522). Fix: `gui_reply` asserts that a `Clipboard` reply ends with the
+  reply's own terminator and that title, icon and OSC 99 reports end with ST; `terminal_state`
+  asserts that no OSC reply written while handling a chunk with no BEL byte ends in BEL (a
+  query's replies are written when its terminator is parsed, so a BEL reply needs a BEL in the
+  same chunk; one OSC 4 query can produce several replies, so a count would be wrong; window
+  commands, and so the
+  asynchronous OSC 52 reply, are dropped in that target). The exact query-to-reply pairing stays
+  covered by `tests/osc_reply_terminator.rs`. Verification: oracle unit tests that fail on a
+  hand-made violation, and a deliberate breakage (every OSC reply written with BEL, then with
+  the terminators swapped) that `fuzz-replay` catches. Scheduled: folded into the 254.9 commit.
+  **Done:** `check_osc_reply_terminator` and `check_unrequested_bel` in `fuzz/src/lib.rs`, a
+  packet test in `kitty_clipboard_session`; both breakages failed `fuzz-replay` (`gui_reply` on
+  `icon_label_hostile` and `clipboard_denied_empty_payload`, `terminal_state` on
+  `color_queries_and_palette`) and the revert passes. A BEL query answered with ST is caught by
+  `gui_reply` and the integration tests, not by `terminal_state`.
+- **254.C4 — Task 255's VT52 cursor entries contradict 254.13.** Surface: 254.14, reading
+  `task-255/vt-reference-audit`. Task 255 adds `esc-vt52-cursor-up` and `esc-vt52-cursor-down`,
+  which say the cursor ignores the scrolling region; after 254.13 (`1261e0d4`) VT52 `ESC A` and
+  `ESC B` stop at the margins like CUU and CUD, as xterm's VT52 table routes them to `CASE_CUU` and
+  `CASE_CUD`. The files do not exist on this branch, so editing them here would be an add/add
+  conflict. Impact: two wrong reference entries once both branches are on `main`. Fix: their
+  descriptions and internal notes state the margin rule (`Buffer::vertical_target`). Verification:
+  `cargo xtask vt check` on the merged tree. Scheduled: orchestrator, at the merge of whichever of
+  Tasks 254 and 255 lands second (one commit on that branch after it takes the other).
+  Status: fixed on Task 255's branch after it took `main` with Task 254 (PR #729).
+- **254.C5 — Stale task and line references in entries Task 255 also edits.** Surface: 254.14.
+  `c0-other` keeps "183.5 recon" and "Task 134.9" (255 replaced only its line numbers),
+  `dec-mode-2` keeps `VTPrsTbl.c:9262-9263` and task numbers; `c1-decid`'s "cleanup 183.C1"
+  history is removed here (255 does not touch it). Editing the first two here would conflict with
+  255's edits. Fix: symbol names and no task numbers in both. Verification: `vt check`. Scheduled:
+  with 254.C4, at the second merge. Status: fixed in the same commit as 254.C4.
+- **254.C6 — Two named entries did not exist on this branch.** Surface: 254.14. `esc-vt52-other`
+  and `esc-vt52-identify` are added by Task 255. Checked against its branch: `esc-vt52-other`'s
+  claim that CAN and SUB cancel a VT52 escape matches `vt52_control`, and `esc-vt52-identify`'s
+  `ESC / Z` matches `handle_request_device_attributes` after 254.5. No change needed; recorded so
+  the item is closed. Status: closed, no fix.
+- **254.C7 — DA1 attribute 17 may overclaim (spec review R1).** xterm sends 17 ("terminal state
+  interrogation") at a level where it also implements DECRQPSR (`CSI Ps $ w`: DECCIR, DECTABSR); DEC
+  STD 070 groups DECRQPSR and DECRQTSR under that extension. freminal has DECRQSS and DECRQM but
+  neither DECRQPSR nor DECRQTSR. R254.3 ruled the DA1 body, so dropping 17 needs a ruling. In this
+  task: the `csi-da1` notes name the functions behind 17 and the two that are missing, and the plan
+  and entry stop glossing 18 as XTWINOPS (xterm sends 18 by display level; DEC's windowing extension
+  is the DECSLRM family, which freminal has). **Ruled R254.10** (maintainer, 2026-12-24): 17 stays;
+  DECRQPSR and DECRQTSR are Task 256. The reference data has no entry for either, so no gap entry
+  changes here.
+- **254.C8 — Reference-data gaps from the spec review (R2, R3, R5).** `csi-deccara`'s "differences
+  from xterm" claims xterm's DECCARA 0 clears conceal; xterm's `SGR_MASK` omits `INVISIBLE`, so it
+  keeps it, and freminal's now clears it: say so. `c1-sos` / `c1-pm`: a BEL inside the string is
+  discarded, where xterm rings the bell (`sos_table` maps BEL to `CASE_BELL`). `csi-da1` notes name
+  `handle_request_device_attributes`. Scheduled: this task, now.
+- **254.C9 — No VT52 test for the margin rule (R4).** A `?2l` + `ESC A` / `ESC B` case in
+  `tests/cursor_vertical_margins.rs`. Scheduled: this task, now.
+- **254.C10 — DA2 with extra parameters is not answered (R6, pre-existing).** `CSI > 0 ; 1 c` is
+  rejected in `da.rs`; xterm's `CASE_DA2` tests only the first parameter. Fix: answer when the first
+  parameter is 0 or omitted, whatever follows. Scheduled: this task, now (254.5 owns DA2).
+- **254.C11 — DECSTBM drops oversized or extra parameters (R7, pre-existing).** A bottom too long
+  for `usize` drops the sequence and more than two parameters are rejected (`decstbm.rs`); xterm
+  saturates at `MAX_I_PARAM` (then treats it as the last line) and reads only the first two. Fix:
+  `parse_saturating_param` for both, extras ignored. Scheduled: this task, now (254.4 owns DECSTBM).
+- **254.C12 — The `terminal_state` BEL check false-positives on a split tmux wrapper (adversarial
+  review R1, R5).** `check_unrequested_bel` assumes a query is answered in the chunk holding its
+  terminator; inside `DCS tmux;` the BEL is body and the wrapped query is answered when the DCS
+  ends, possibly in a later chunk (`ESC P tmux; ESC ESC ] 11 ; ? BEL` then `ESC \`), and input held
+  back by a partly applied file-transfer packet is parsed later too. The 254.8 rewrite also left no
+  test of a tmux-wrapped BEL query. Fix: the check allows a BEL reply when a BEL was fed in this chunk
+  or in an earlier one not yet followed by a chunk boundary with the parser back in ground state (or
+  the cheapest sound variant); a regression input for the split; an integration test that a wrapped
+  BEL query gets an unwrapped BEL reply. Scheduled: this task, now.
+- **254.C13 — Doc accuracy from the adversarial review (R3, R7, R8, R9).** `sgr-8` names a
+  nonexistent `encode_concealment` (the compactor shares the blink byte); the `TextAttributes`
+  `PartialEq` doc omits concealment; `current_trace_str`'s doc omits an open SOS/PM; the
+  oversized-count changelog and `csi-cuu`/`csi-cud` say "screen edge" where it is now the edge or
+  the margin. Scheduled: this task, now.
+- **254.C14 — `gui_reply`'s `expected_terminator` has a catch-all (R10).** A new OSC-bearing
+  `GuiReply` variant would skip the check silently; list every variant. Scheduled: this task, now.
+- **254.C15 — An SOS/PM body costs one out-of-line call per byte (R11).** Skip a run of body bytes
+  in one step up to the next ESC, CAN, SUB, or 0x9C under S8C1T, as `take_osc_run` does for OSC.
+  Scheduled: this task, now. (R2, R6: already done in `0b7697a9`; R4: `MASTER_PLAN.md` rows are
+  the orchestrator's at merge.)
+- **Done (254.C7–C15, one commit):** C7 `csi-da1` names DECRQSS and DECRQM behind 17 and DECRQPSR
+  and DECRQTSR as planned; C8 entries corrected; C9 VT52 margin tests; C10 `da.rs` reads only the
+  first `CSI >` parameter (`tests/da2_extra_parameters.rs`); C11 DECSTBM saturates and ignores extra
+  parameters (`param_or` lost its last caller and was removed); C12 `check_unrequested_bel` takes a
+  `BelFed` that any BEL fed so far sets (no false positive is possible: with no BEL ever fed, no
+  reply can echo one; it goes quiet once any BEL was fed, the parser state not being observable from
+  the target), regression input `tmux-wrapped-bel-query-split-before-st`, three tmux-wrapper tests;
+  C13 docs; C14 `expected_terminator` lists every variant; C15 `take_discard_run` skips a body run
+  up to ESC, CAN, SUB or (under S8C1T) any byte from 0x80. Ir after C15: plain_text +0.77%,
+  sgr_indexed +0.6%, osc_heavy +0.98% (about 0.7 of it the earlier OSC allocation) against
+  `1fd15d4b`.
+- **254.C16 — `build_snapshot` clean-path Ir after the `main` merge (orchestrator callgrind).**
+  A one-iteration `--test` run against `80574fb0` showed +23.5% on one of the two clean-path IDs.
+  Measured alone with `--exact` it is `build_snapshot_80x24_clean`, 2,386 → 3,073 Ir,
+  deterministic; `clean_pending_reflow` is flat (2,392 → 2,376). The two IDs share one
+  monomorphised closure, which is how the attribution moved between them. Cause: the whole delta is
+  glibc's slow paths on that single call (`_int_malloc` +501, `_int_free_merge_chunk` +102,
+  `_int_free_create_chunk` +86) with the same allocations, which points to a different heap layout
+  left by setup; `build_snapshot`'s own code is +17 Ir. Steady state over about 660,000 calls each
+  (`--profile-time 3`, Ir per `build_snapshot`): clean 1,834.0 → 1,818.0 (−0.9%), pending
+  1,842.0 → 1,823.6 (−1.0%). Status: closed, no change; nothing on the snapshot path regressed.
+- **254.C17 — `csi-cub`'s oversized-count sentence ignores reverse wrap (CodeRabbit 5051250612).**
+  With `?45`/`?1045` and DECAWM, CUB cycles through the region, so a saturated count lands where
+  65535 modulo the ring says (`cub_with_a_huge_count_completes_and_lands_where_the_ring_says`), not
+  at the margin. Fix: the count saturates at 65535 and then follows the usual rules; check CUF,
+  CHA, CUP and VPA for the same overclaim (DECLRMM margins, DECOM). Scheduled: this task, now.
+- **254.C18 — A concealed framed neighbour still joins frame edges (CodeRabbit 5051250622).**
+  `push_run_framing`'s `is_framed` checks only `Framing::Framed`, so in `CSI 51 m A CSI 8 m B
+  CSI 28 m C` the undrawn `B` takes `A`'s right edge and `C`'s left. Fix: a neighbour joins only
+  when it is visible; regression test; check every other neighbour-joined decoration. Encircled
+  draws one ellipse per character and joins nothing. Scheduled: this task, now.
+- **254.C19 — The `?1007` GUI tests do not assert the primary-screen scroll (CodeRabbit
+  5051250632).** They drop every non-arrow event, so a wheel that did nothing would pass. Fix: a
+  snapshot with scrollback, `InputEvent::ScrollView` asserted on the primary screen in both modes,
+  the no-arrow assertion kept; shown to fail with the disabled-mode guard moved ahead of the screen
+  check. Scheduled: this task, now.
+- **254.C20 — A test name fails `lint-typos` (CI on the PR).**
+  A test in `tests/osc_reply_terminator.rs` misspelled the plural of "query" in its name; it is
+  renamed `each_reply_in_a_read_ends_with_the_terminator_of_its_own_query`; `cargo xtask
+  lint-typos` was not in this task's gate list and now is. Scheduled: this task, now.
+
+---
+
+## Task 256 — Presentation and Terminal State Reports (DECRQPSR, DECRQTSR) (stub, v0.13.4)
+
+**Goal.** freminal answers DECRQPSR (`CSI Ps $ w`: Ps 1 the cursor information report DECCIR,
+Ps 2 the tab stop report DECTABSR) and DECRQTSR (`CSI Ps $ u`, the terminal state report), so that
+attribute 17 ("terminal state interrogation") in the DA1 reply is true.
+
+**Why (R254.10, maintainer, 2026-12-24).** Task 254's spec review (254.C7) found that DA1's 17
+claims an extension freminal only half implements: DECRQSS and DECRQM exist, DECRQPSR and DECRQTSR
+do not. The ruling keeps 17 and schedules the two reports here. DA1 17 depends on this task; until
+it lands the `csi-da1` entry says which functions are missing.
+
+**Sources to read at activation.** xterm ctlseqs (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECRSPS,
+DECRSTS) and `charproc.c` (`CASE_DECRQPSR`, `CASE_DECRQTSR`, and how xterm builds each report);
+the VT510 manual (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECTSR); DEC STD 070 (the terminal state
+interrogation extension). Decide at activation whether the restore halves (DECRSPS, DECRSTS) are
+in scope, and how replies are framed (`freminal-reply-path`).
+
+**Dependencies.** Task 254 (DA1 body, reply framing). Not decomposed.
+
+---
+
+## Task 243 — Mouse Reporting Edge Cases (v0.13.4; activated 2026-12-24)
+
+**Goal.** Close the three mouse-reporting gaps `FUTURE_PLANS.md` B.37 collected: a release the
+application never saw pressed, the encoding of `?1003` motion with no button held, and a held
+pane that ignores Reset Terminal without telling the user. Promoted from B.37 to Task 243 by
+the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
+
+### Rulings (maintainer, 2026-12-24)
+
+- **R243.1 — Pair releases with presses.** A press on chrome that opens nothing (a toast, an
+  empty part of the menu bar), released inside the terminal, must not send the application a
+  release. Track per pane which presses were reported, and report a release only for those.
+  Cover the per-button case, the pane switching mid-press, and drag motion.
+- **R243.2 — Toast for a held pane.** Reset Terminal on a held pane (its program has exited)
+  shows a freminal UI toast saying so, routed Toast/Disabled through its own
+  `FreminalToastCategory` and config option (`freminal-toast-options`,
+  `freminal-config-options`).
+
+### Activation findings (2026-12-24, against `7f8e9432`)
+
+- **Release reporting.** The only press/release emit site is the `Event::PointerButton` arm of
+  `write_input_to_terminal` (`freminal/src/gui/terminal/input.rs`). Every pane receives the
+  same egui events; the arm drops a release outside the pane's `terminal_rect` but reports any
+  release inside it, whatever happened to the press. Unpaired releases reach the child when the
+  press began on chrome over the terminal (a toast), on the menu bar or tab bar, during a
+  suppressed frame (a modal or the context menu), in another pane (the pane switched
+  mid-press), while the pane was scrolled back, before tracking was turned on, or as a
+  Shift+right-click (the context-menu escape hatch suppresses the press only).
+  `ViewState::override_presses` (`terminal/shift_override.rs`) is the model: a per-pane,
+  per-button record cleared on the release, on focus loss and on a suppressed frame.
+- **Drag motion.** Out-of-frame motion (`terminal/pty_mouse_report.rs`) already drops a drag
+  whose press began on chrome (toasts included, `PressOrigin::Chrome`) or that the Shift
+  override owns. The remaining gap is the pane switching mid-press: the window-owned
+  `HeldPress` does not say which pane the press began in, so a drag that began in pane A is
+  reported to pane B once B is active.
+- **No-button motion (verified).** xterm `button.c` (`$XTermId: button.c,v 1.686`),
+  `EditorButton`: a `MotionNotify` emits `EMIT_BUTTON(FirstBitN(screen->mouse_button))`, which
+  is `-1` with no button held; `BtnCode` adds 3 for a negative button and 32 for a motion
+  event, and the final byte stays `M` (only a `ButtonRelease` sets `m`). `EmitButtonCode`
+  subtracts the 32 padding for SGR and SGR-pixel. So xterm sends `CSI < 35 ; x ; y M` (plus
+  modifier bits) under `?1006`/`?1016`, and `CSI M` with `Cb` = 67 (`C`) under the default
+  encoding and `?1005` (one byte, below 128). ctlseqs ("Any-event tracking") only says motion
+  is reported with no button down; the source settles the bytes. freminal sent
+  `CSI < 32 ; x ; y m` (the last button's identity, released) under SGR and SGR-pixel; its
+  `CSI M` encodings were already right. urxvt `?1015` is ignored, so it has no such case.
+- **Held pane.** `PaneLife::Held` (`panes/pane_life.rs`) is the GUI's record; the PTY consumer
+  (`freminal/src/gui/pty.rs`, `reset_terminal`) ignores the request with a debug log. The
+  bound key (`dispatch_binding_action`) and the Edit menu (`dispatch_menu_action`) both call
+  `request_terminal_reset`; neither can raise a toast (no `FreminalGui`, no window id), but
+  `apply_deferred_action` can. Pattern to mirror: `routing_kitty_file_images`
+  (`KittyFileImages`, pane-centered).
+
+### Subtasks (Task 243)
+
+- **243.1 — Verify the no-button motion encoding.** Audit, findings above. **Done**
+  (2026-12-24).
+- **243.2 — No-button motion encoded as xterm encodes it.** `freminal/src/gui/mouse.rs`:
+  motion with no button held carries button code 3 in every encoding and final byte `M` in the
+  SGR encodings; button-held motion, press and release encodings are unchanged. Tests: exact
+  bytes for SGR, SGR-pixel, default and `?1005`, after each previous button, with modifiers and
+  in 8-bit mode; the tests fail on the old code. Changelog fragment (`fixed`, `mouse`).
+  **Done** (2026-12-24): a private `ButtonReport { Press, Release, DragMotion, HoverMotion }`
+  replaces the encoder's two bool parameters; `HoverMotion` has no button identity and is code 3
+  with `M`. Four new tests; nine tests failed with the old encoding restored. Ten existing
+  assertions of the old `<32;…m` bytes (in `mouse.rs`, `pty_mouse_report.rs` and
+  `app_impl.rs`'s `press_origin_tests`) now expect `<35;…M`. The `dec-mode-1003` entry change
+  (243.6) landed in the same commit.
+- **243.3 — Report a release only for a press the pane reported (R243.1).** A per-pane,
+  per-button record of reported presses on `ViewState`, set when the `PointerButton` arm sends
+  a press report and cleared by that button's release wherever it lands (inside, outside, or
+  while the pane is inactive), on focus loss, on a suppressed frame and on pointer loss. A
+  release is encoded and sent only when its button is recorded. Tests through
+  `write_input_to_terminal`: chrome press then release over the terminal sends nothing; each
+  button pairs independently; a press in pane A and release in pane B sends nothing to B; the
+  Shift+right-click release, a scrolled-back press and a press before tracking was enabled send
+  no release; ordinary press/release still pair. Changelog fragment. **Done** (2026-12-24):
+  `terminal/reported_presses.rs` (`ReportedPresses`, `PressReport`) and
+  `ViewState::reported_presses`. An unpaired release sends no report and falls through to the
+  terminal's own handling, which acts only when the terminal holds a gesture (a selection
+  begun while tracking was off is finished, not left stuck); review moved it there from an
+  early `continue`. 13 input tests (`reported_press_input_tests`), 5 unit tests and a
+  suppressed-frame test in `widget.rs`; 8 of the input tests failed with the pairing check
+  bypassed. One existing test sent a lone release and now sends the press first. Deviation from
+  the contract: the record is **not** cleared on pointer loss (`PointerGone`), because winit
+  delivers a held button's release after the pointer leaves and comes back; window focus loss
+  does clear it. A test pins this.
+- **243.4 — Drag motion only in the pane the press began in (R243.1).** `HeldPress` records
+  the pane under the pointer at the press; out-of-frame drag motion is reported only to that
+  pane. Tests in `pty_mouse_report.rs` and the `next_held_pointer_button` tests. **Done**
+  (2026-12-24): `PressOrigin::Terminal(Option<PaneId>)` (the pane under the pointer at the press,
+  from the published pane layout) and `PressOrigin::belongs_to_another_pane`;
+  `maybe_send_immediate_motion_report` takes the reported pane's id and the
+  `PointerMotionEvent` (folded to stay within clippy's argument limit). Unit tests, gate tests
+  under `?1002`/`?1003`, and three two-pane end-to-end tests in `app_impl.rs`'s
+  `mouse_leave_tests`; the gate tests fail without the gate. Covered by 243.3's fragment.
+  **Superseded by 243.C8**: the drag gate now reads the pane's own `reported_presses`, which
+  covers the pane switch, and the press-pane payload was removed.
+- **243.5 — Toast when Reset Terminal meets a held pane (R243.2).** `request_terminal_reset`
+  returns whether it sent the request; for a held pane it does not, and both callers defer
+  `KeyAction::ResetTerminal`, whose `apply_deferred_action` arm raises a pane-centered toast
+  through a new `FreminalToastCategory::HeldPaneReset` and `routing_held_pane_reset`, wired per
+  `freminal-config-options` (Default, `config_example.toml`, Nix module, Settings row,
+  `config_reference.rs`, round-trip test, fuzz dictionary). The PTY-side guard stays. Changelog
+  fragment. **Done** (2026-12-24): `TerminalResetRequest { Sent, PaneHeld }`;
+  `dispatch_binding_action` takes the pane's `PaneLife`; the deferred arm raises an Info toast
+  ("Program has exited"), pane-centered. Full config wiring, a sentence in
+  `docs/shell-integration.md`'s Reset Terminal section, and a test-only `ToastStack::last_text`.
+  Review moved wheel zoom off `dispatch_binding_action` (it pushes the zoom actions onto the
+  deferred list directly, which is what the catch-all did), so no caller passes a stand-in pane
+  life. Tests: the request per `PaneLife`, the key and menu paths on held and running panes, and
+  the toast's text, kind, placement and its absence when routing is `Disabled`.
+- **243.6 — Escape-sequence reference.** Note the no-button motion encoding on the
+  `dec-mode-1003` entry (and `-1006`/`-1016` where they describe the report), then `vt render`
+  and `vt check`. **Done** (2026-12-24, with 243.2): a `description` on `dec-mode-1003` giving
+  the bytes per encoding, and an `xterm-source` reference (`button.c`). `-1006` and `-1016`
+  describe only the coordinate format, so they are unchanged.
+- **243.7 — Fuzz and benchmark decisions.** Recorded below and in the PR description.
+
+  **Fuzzing decision (2026-12-24).** No fuzz target changes. The changed paths act on the
+  user's own pointer and keyboard events on the GUI thread (`write_input_to_terminal`, the
+  out-of-frame motion hook, the menu and deferred-action dispatch); no byte from the program or
+  a remote host reaches them. The program only chooses the tracking mode and encoding, through
+  the snapshot, and the encoder is a total function of (event, mode, encoding, position) with
+  exact-byte unit tests for every combination touched. No fuzz target drives GUI input. The new
+  config key `routing_held_pane_reset` is in `fuzz/dict/config_toml.dict`, so the
+  `config_toml` target can reach it. **Done** (2026-12-24).
+
+  **Benchmark decision (2026-12-24).** `freminal-bench-table` names no benchmark for pointer
+  button or motion reports, and none of the changed code is on the render, PTY, buffer, parser
+  or `build_snapshot` paths. Per event the change adds one slot write or read-and-clear of
+  `ReportedPresses`, one `PressOrigin` comparison on motion, one `published.pane_at` lookup per
+  button press (the same lookup pointer hover already does per move), and a different `match`
+  in the encoder. No before/after run; the orchestrator's callgrind pass covers the branch. C8 adds a per-frame walk over the window's
+  panes that clears press records of panes not shown; it reads two small fields per pane and
+  does no work for a pane without a record.
+  **Done** (2026-12-24).
+
+### Cleanup entries (Task 243)
+
+- **243.C1 — The origin pane's child never gets the release when the gesture ends elsewhere.**
+  Found during 243.3. Surface: a press reported to pane A whose release lands outside A's
+  `terminal_rect`, arrives while A is inactive (a pane-focus key while the button is held), or
+  follows a window focus loss or a suppressed frame. A's record is dropped and A's child sees a
+  press with no release. Pre-existing; 243.3 only made the record follow it. xterm does the
+  same for a release outside its text area: `SendMousePosition` checks `ValidMouseEvent` and
+  `EditorButton` its wrapper `ValidButtonEvent`, which reject a button event whose position lies
+  outside the text area (`button.c` v1.686). `EditorButton` returns before it clears the
+  button from `screen->mouse_button`, so xterm even goes on reporting later motion as a drag of
+  that button. A press with no release is xterm behaviour too, and programs already cope with
+  it. The pane-switch case has no xterm counterpart. Recommended: no change.
+  Reporting a synthetic release at a clamped position would invent bytes xterm never sends.
+  Status: **ruled by R243.3 (maintainer, 2026-12-25): change.** A pane that forgets a press it
+  reported sends the paired release then, at the last reported position. Fixed as 243.C17.
+- **243.C2 — `freminal-toast-options` lists six freminal toast categories.** Found in the 243.5
+  recon. The code had seven before this task (`KittyFileImages`) and has eight after it
+  (`HeldPaneReset`). Impact: a reader of the skill may miss categories when adding one. Scope:
+  the category list in `.opencode/skills/freminal-toast-options/SKILL.md`. Skills are outside
+  a task lead's scope, so this is scheduled to the orchestrator's skill pass at merge.
+  Verification: the skill names all eight variants.
+
+Entries 243.C3–243.C12 come from the branch reviews (spec and adversarial, 2026-12-24).
+
+- **243.C3 — A deferred Reset Terminal could reset a pane the user did not target (blocking).**
+  Surface: 243.5 deferred a bare `KeyAction::ResetTerminal`, and `apply_deferred_action`
+  re-resolved the *active* pane, toasting it if held and otherwise sending a reset. The active
+  pane can change between the deferral and the apply (`[NextTab, ResetTerminal]` in one frame,
+  a click-to-focus later in the pane loop, a split), so a running pane could be reset. Fix:
+  carry the refusing pane's id (key path through `WriteInputResult`, menu path directly) into
+  a per-window list that a frame step drains, toasting only a pane that still exists and is
+  still held. Nothing on that path sends a reset. Verification: tests for both sequences.
+  Scheduled: fixed in this task. **Done** (2026-12-24): `ResetRefusal` on `WriteInputResult`,
+  `PerWindowState::refused_resets`, and `FreminalGui::raise_held_pane_reset_toasts` after the
+  deferred actions. `ResetTerminal` is back on the already-handled list.
+- **243.C4 — Holding the reset key on a held pane stacked toasts.** Each auto-repeat raised one
+  toast. Fix: one such toast per pane on screen (dedupe the frame's refusals, skip while one is
+  showing). Verification: repeated refusals give one toast. Scheduled: fixed in this task.
+  **Done** (2026-12-24): `ToastStack::has_toast_at` (a fading toast does not count).
+- **243.C5 — `CloseRequested` panes were treated as running.** `CloseRequested` is reached only
+  from `Held`, so its program has exited too. Fix: refuse whenever the pane does not accept
+  reports. Scheduled: fixed in this task. **Done** (2026-12-24).
+- **243.C6 — A toast test could pass with no pane; the docs promised the toast
+  unconditionally.** The GUI notices an exit at its next frame, and a reset in that instant is
+  dropped by the PTY guard with no toast. Fix: `expect` in the test, and a docs sentence that
+  does not over-promise. Scheduled: fixed in this task. **Done** (2026-12-24).
+- **243.C7 — Chorded drags lose the held button.** Pre-existing (spec review N2): the window
+  keeps one held press, so releasing the last-pressed of two buttons makes later motion a
+  hover, where xterm reports a drag of the lowest held button. Impact: rare chorded drags.
+  Scope: the held-button state becomes a per-button set. Scheduled: `FUTURE_PLANS.md` B.77,
+  because it reshapes the window-owned held-button state and both of its readers, which is
+  outside R243.1's per-pane pairing.
+- **243.C8 — Drag motion could reach a child that never got the press, or reach it before the
+  press.** Spec review R2: the out-of-frame motion path did not consult `reported_presses`, so
+  a fold-placeholder press, a press made while scrolled back, or one made before `?1002` was
+  set still had its drag reported. Out-of-frame motion between a press and the frame that
+  reports it was sent *before* the press report (pre-existing ordering defect). Fix: report a
+  drag only when the held button's slot in the pane's `reported_presses` is `Reported`; before
+  the frame has settled the press, nothing is sent and the position baseline is left alone, so
+  the next motion reports the drag at the new cell. This makes 243.4's press-pane gate
+  redundant: a pane that did not report the press never has the slot set. The gate also
+  misfires on a press made in the instant after a layout change (adversarial R6). So the gate and
+  the `PressOrigin::Terminal` pane payload are removed. Verification: the 243.4 tests keep
+  passing through the new gate; new tests for the fold, scrolled-back and late-`?1002` cases and
+  for no motion before the frame. The suppression of hover while another pane's button is held
+  (adversarial R9) is documented and tested. Scheduled: fixed in this task. **Done** (2026-12-24): `ReportedPresses::press_of`; `PressOrigin::Terminal` is a unit
+  variant again. With the gate disabled, ten tests fail across `pty_mouse_report`, `input` and
+  `mouse_leave_tests`.
+- **243.C9 — A pane on a hidden tab kept its press record.** Adversarial R3: only the active
+  tab's panes run `write_input_to_terminal`, so a press reported before a tab switch stayed
+  `Reported` and a later unpaired release in that pane was sent. Fix: clear both press records
+  (`reported_presses`, `override_presses`) of every pane not run this frame. Scheduled: fixed
+  in this task. **Done** (2026-12-24): `forget_presses_of_unshown_panes` after the pane
+  loop (it skips panes with no record). Its tests call it directly for the tab-switch and zoom
+  cases, because no fixture runs a multi-tab frame; the release gate it feeds is covered in
+  `input.rs`.
+- **243.C10 — Inactive panes skipped the focus-loss clear.** Adversarial R4: the inactive
+  branch `continue`s before the `WindowFocused(false)` arm. Fix: clear there too. Scheduled:
+  fixed in this task. **Done** (2026-12-24).
+- **243.C11 — X10 (`?9`) press reports carried modifier bits.** Pre-existing (spec review N1):
+  xterm's `EmitButtonCode` writes `' ' + button` in X10 mode, without `KeyState`. Fix: X10
+  presses carry the button only, with exact-byte tests. Scheduled: fixed in this task. **Done** (2026-12-24): the X10 arm passes no modifiers; the
+  exact-byte test fails on the old code.
+- **243.C12 — Test and comment gaps from the reviews.** `?1005` rows in the modifier and
+  8-bit no-button tests (spec R3); a named method instead of `let _ = take_release(..)` (spec
+  N4); an end-to-end chrome-press, terminal-release test (spec N6); a comment that the in-frame
+  `report_wanted` is not "will be reported" (adversarial R8). Scheduled: fixed in this task. **Done**
+  (2026-12-24): all four, plus `FreminalTerminalWidget::show` returns a named
+  `PaneShowOutcome` instead of a five-element tuple. The chrome-press test is in `input.rs`; the
+  out-of-frame half is the existing `press_origin_tests` chrome tests.
+- **243.C13 — Confirmation-review findings on the fixes (2026-12-24).** (R1) A release and
+  re-press of one button before the next frame left the slot `Reported`, so a motion in that
+  gap still sent a drag ahead of the second press: a `ReleasePending` state, set by the
+  out-of-frame release and still owed to the frame, closes it. (R3) The press report now sets
+  the motion baseline to the press position, so no zero-movement drag is reported. (R2) The
+  hook's doc says a motion dropped before the frame settles the press is not replayed (the
+  release carries the final position). (R4–R6) The held-pane toast step requests a frame only
+  when it pushed a toast, explains why a failed borrow cannot stack toasts, and toasts only a
+  `Held` pane (a `CloseRequested` pane is about to close; its reset is still refused). (R7, R8)
+  A doc line on `PaneShowOutcome::left_clicked` pointing at the existing ruling that keeps it a
+  named bool, and a stale assert message. Also `cargo xtask check-docs` failed on a public doc
+  linking the private `PaneShowOutcome`. Scheduled: fixed in this task. **Done** (2026-12-24):
+  `PressReport::ReleasePending` with `note_release_pending` from `on_pointer_button`; the
+  intra-doc link became plain code. Tests for each item.
+- **243.C14 — The held-pane reset toast showed in every window (CodeRabbit, PR #730).** The
+  toast stack is shared and every window draws it; a pane-centred toast falls back to
+  window-centred in a window that does not hold its pane. Reset Terminal only acts on the active
+  pane of the window it came from, so in any other window the toast named nothing. CodeRabbit
+  proposed putting the pane's id in the text; freminal shows no pane ids to users, so instead the
+  toast is shown only in the window that holds the refused pane, centred on it. Other
+  pane-centred toasts keep their cross-window fallback. Verification: layout tests for both
+  reaches; the held-pane toast uses the origin-window reach. Scheduled: fixed in this task.
+  **Done** (2026-12-24): `ToastReach { EveryWindow, OriginWindow }` on `ToastPlacement` and
+  `ToastPlacement::pane_centered_in_origin_window`; `layout_positioned` leaves an origin-window
+  toast out of other windows.
+- **243.C15 — A reported release did not move the motion baseline (CodeRabbit, PR #730).** xterm
+  (`button.c` `EditorButton`) records the position after every report it sends, press, release
+  or motion, so a hover in the cell of a reported release is not reported, and a hover elsewhere
+  is. freminal set the baseline only for a reported press, so a hover back to the last drag cell
+  after a release elsewhere was suppressed. Fix: the baseline follows every button report sent;
+  unreported presses and releases and fold-placeholder presses leave it alone. Verification:
+  regression test that fails without the fix. Scheduled: fixed in this task. **Done**
+  (2026-12-24): press, release and wheel reports all set the baseline.
+- **243.C16 — A drag made before the press frame was lost if the pointer stopped (CodeRabbit,
+  PR #730; the confirmation review's R2, documented in C13).** Fix: the motion hook keeps the
+  latest motion it held back for an unsettled press; after the frame has reported the press, the
+  motion is replayed on the same channel, after the press report; it is dropped if the press was
+  not reported or the gesture ended. Verification: a test that stops moving before the press
+  frame and sees the drag after the press bytes. Scheduled: fixed in this task. **Done**
+  (2026-12-24): `ViewState::pending_drag_motion` and `replay_pending_drag_motion`, run after
+  each pane's frame; cleared with the press records (`ViewState::forget_reported_presses`) and on
+  any out-of-frame release. The replay is tested directly; the call site in the frame is not.
+- **243.C17 — A reported press lost its release when the pane forgot it (CodeRabbit, PR #730;
+  243.C1).** Every forget path dropped the record of a press the program had received: a
+  suppressed frame (an overlay), a pane not shown (hidden tab, zoomed out), window focus loss, a
+  release outside the pane, and a release in a pane no longer active. The release that ended the
+  gesture was then not reported, and the program kept the button down. Before this task such a
+  release was forwarded when it landed inside the pane. **R243.3 (maintainer, 2026-12-25):** the
+  pane sends the paired release when it forgets a press it reported, at the last position
+  reported to the program, with the encoding and modifier rules of a normal release, and not if
+  the tracking mode was turned off (or the pane's program has exited) since. The record is gone
+  afterwards, so the real release later sends nothing. Verification: a test per forget path that
+  fails without the fix, and a test that the later real release sends no second release.
+  Scheduled: fixed in this task. **Done** (2026-12-25): `ReportedPresses::take_owed`, and
+  `release_forgotten_presses` / `release_forgotten_press` in `pty_mouse_report.rs`, which encode
+  through `handle_pointer_button` and send through `send_mouse_report`. The release carries no
+  modifiers (the pane keeps none for its last report). `forget_release` is removed. With the send
+  disabled, 12 tests fail across every forget path.
+- **243.C18 — Toast layout cloned each drawn input (CodeRabbit, PR #730).** C14's
+  `layout_positioned` built a filtered copy of the layout inputs (strings and button vectors) on
+  every call, a cost every toast paid in every window. Fix: the anchors carry an `Option` per
+  input (absent for a toast another window owns) and `group_and_layout` skips absent ones,
+  borrowing `inputs` as at the merge base, so the render path does no more work than before C14.
+  Verification: the layout tests; the reason for no benchmark is recorded in the Done note.
+  Scheduled: fixed in this task. **Done** (2026-12-25): `group_and_layout` takes
+  `&[Option<(ToastPosition, ToastGeometry)>]` and borrows `inputs`. No benchmark: against the
+  merge base `8c2f0507` the path adds one reach comparison per toast and nothing else (the
+  anchors vector holds `Copy` data of the same length as before; the per-group clone inside
+  `group_and_layout` predates the branch), over a stack capped at five toasts.
+- **243.C19 — No benchmark covered toast layout (CodeRabbit, PR #730).** CodeRabbit asked for
+  before/after numbers for C14/C18's change to `ToastStack::layout_positioned`, and
+  `performance-benchmarks` says to add a benchmark first where none exists. Fix:
+  `freminal/benches/toast_layout_bench.rs` on a doc-hidden `gui::toast_layout_bench` fixture,
+  with a full stack of five `EveryWindow` toasts and a mixed stack where two are owned by
+  another window; measured with callgrind against the merge base `8c2f0507`. Scheduled: fixed
+  in this task. **Done** (2026-12-25). Callgrind (valgrind 3.27.1,
+  `--toggle-collect='*Bencher*iter*'`, `--profile-time 3`), inclusive Ir of the fixture's `run`
+  divided by its calls; the base is a `git archive` of `8c2f0507` with the same fixture, the
+  same visibility widenings, and the two foreign toasts as plain `pane_centered` (the base has
+  no reach, so it lays them out window-centred):
+
+  | Bench id                      | Base Ir/call | Branch Ir/call | Change |
+  | ----------------------------- | -----------: | -------------: | -----: |
+  | `toast_layout/every_window/5` |       11,697 |         11,959 |  +2.2% |
+  | `toast_layout/mixed/5`        |       11,026 |          7,147 | -35.2% |
+
+  The `every_window` +2.2% is not the branch's code. Per call, the anchor vector costs 86.5 Ir
+  on the base and 92.0 on the branch (the reach comparison and the `Option`), and
+  `group_and_layout` 1,038.5 against 1,030.5. The rest is code generation in functions whose
+  source is identical on both sides (`layout_one_toast`, `layout_toasts`, `buttons.rs`): the
+  branch build emits `layout_buttons`, a `ToastTextRun` extend and an `IntoIter` drop out of
+  line where the base inlined them into `layout_one_toast` (+325.5, +92.5, +33.0 against
+  -195.0). `mixed` lays out three toasts instead of five, because a window leaves out the two
+  another window owns. Under the 5% fix threshold; no change.
+- **243.C20 — A forgotten press lost its release after the pointer left the pane (CodeRabbit,
+  PR #730).** C17's release was sent at the hover baseline, which presence loss clears. A press
+  held while the pointer left the pane, followed by an overlay, a tab switch or focus loss
+  before the release, found no position, dropped the record and sent nothing, so the program
+  kept the button down (R243.3 broken). Fix: the last position reported to the program is kept
+  apart from the hover baseline, set only when a report is sent, and the forget paths read it;
+  fresh-hover detection after presence loss is unchanged. Verification: a test per forget path
+  after a leave, each failing without the fix, and a re-entry hover test. Scheduled: fixed in
+  this task. **Done** (2026-12-25): `ImmediateMouseReportState::last_reported`, set by
+  `note_sent` (press, release and wheel reports) and by the motion hook only when it sends;
+  `reset` leaves it. `send_forgotten_release` reads it, which covers all five forget paths.
+  With the old read, five tests fail.
+
+---
+
+## Task 234 — Finish Recordings on Fatal Exits (v0.13.4; activated 2026-12-24)
 
 **Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
 ending as a normal quit: its open block is written and, where the handles can be released, its
-footer too.
+footer too. And a recording whose writer fails while freminal runs is reported on screen, and
+the recording toggle turns off.
 
-**Evidence (cleanup entry 210.C3).** Task 210 finishes recordings after `gui::run` returns and
-flushes them from the panic hook. Several fatal paths call `std::process::exit(1)` directly and
-skip both:
+**Evidence (cleanup entries 210.C3 and 210.C15).** Task 210 finishes recordings after
+`gui::run` returns, from the event loop's exit notification, and flushes them from the panic
+hook. Several fatal paths call `std::process::exit(1)` directly and skip all three, so the file
+has no footer and loses up to about two seconds of events. A writer that fails after the file
+was created (a header, block or footer write error, or a panic) is only an `error!` line: the
+toggle still shows recording on and nothing appears on screen.
 
-- the fatal-error window's Exit button (`freminal/src/gui/app_impl.rs`), shown when the shell
-  fails to start, which is exactly when a user records a session for a bug report;
-- another `app_impl.rs` exit, and the font-manager fatal paths in
-  `freminal/src/gui/terminal/widget.rs`.
+**Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). A user-visible fix,
+so it needs changelog entries.
 
-On those paths the file has no footer and loses up to about two seconds of events.
+### Audit (234.1): every `process::exit` in the `freminal` crate
 
-**Approach (decide at activation).** Either route each path through the normal event-loop exit,
-so `normal_run`'s finish runs, or call one shared helper before `exit` that calls
-`finish_recordings` (it clears the swap itself), or at least `flush_active_recordings`,
-with a short bound. List every `process::exit` in the GUI first.
+Found with a search for `process::exit` under `freminal/src` at `7f8e9432`:
 
-**Also: tell the user when a recording fails (210.C15).** When a recording writer fails after
-the file was created (a header, block or footer write error), freminal only logs it. The
-recording toggle still shows recording on, and nothing appears on screen.
+| Site                                                | When                                     | Recording? |
+| --------------------------------------------------- | ---------------------------------------- | ---------- |
+| `main.rs` `main`, config load failure               | Before logging and before `normal_run`   | Never      |
+| `main.rs` `main`, stdout filter directive parse     | Before `normal_run`                      | Never      |
+| `main.rs` `main`, file filter directive parse       | Before `normal_run`                      | Never      |
+| `app_impl.rs` `new_terminal_widget_or_exit`         | Font manager fails for a new window      | Possible   |
+| `app_impl.rs` `render_fatal_error`, Exit button     | The shell failed to start                | Possible   |
+| `widget.rs` `sync_pixels_per_point`                 | Font metrics fail after a scale change   | Possible   |
+| `widget.rs` `apply_config_changes`                  | Font rebuild fails on Settings Apply     | Possible   |
+| `widget.rs` `apply_config_changes_no_ctx`           | Same, from the Settings window           | Possible   |
+| `widget.rs` `apply_font_zoom`                       | Font size change fails                   | Possible   |
+| `widget.rs` `apply_font_preview_rebuild`            | Font preview rebuild fails               | Possible   |
 
-- Surface the failure through the recording toast category (`freminal-toast-options`) and turn
-  the toggle off.
-- Decide at activation how the GUI learns of the failure: a GUI-side poll of the writer's
-  outcome, or a message from the writer.
+The three `main.rs` exits run before `normal_run` creates the recording swap, so no recording
+can exist there; they are left alone. The seven GUI exits all run while a recording may be
+active (started with `--recording-path` or from the toggle) and are in scope. One more exit is
+on a path the GUI reaches (added by 234.C8): `pick_best_config` in
+`freminal-windowing/src/gl_context.rs` exits when glutin returns no GL config, which glutin's
+contract rules out once a display was built; `freminal-windowing` cannot reach
+`recording_exit`, so it is left alone.
 
-**Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
-user-visible fix, so it needs a changelog fragment.
+The writer's failure points (`recording.rs`): `run_writer` returns `Failed` when the header
+write fails; `BlockWriter` enters `SinkState::Failed` when a block write fails, and the writer
+then keeps draining and discarding events until every sender is gone; `finalize` can fail; and
+a panic unwinds through `WriterRegistration::drop`, which reports `Failed`. Only the header
+failure and the panic end the thread early, so "the writer exited" is not a usable failure
+signal: a block failure must be published when it happens.
 
-Decomposed at activation.
+### Rulings
+
+- **R234.1 — Fatal exits call one shared helper (approach (b) of the stub).** Routing each exit
+  through the event loop would mean turning five widget methods and their callers into
+  fallible paths, which is a refactor of font handling rather than a recording fix.
+  Instead `recording_exit` gets a diverging `exit_fatally(code: i32) -> !` that finishes
+  recordings and then calls `std::process::exit(code)`. Every GUI exit in the audit calls it.
+  - It finishes through `finish_recordings_once`, so it shares the normal quit's `Once`
+    (a later `on_exiting` or the `main.rs` backstop does nothing) and its 2 s bound.
+  - The widget has no swap. `normal_run` registers the application's swap once, in a
+    process-wide `OnceLock<RecordingSwap>` inside `recording_exit`
+    (`register_exit_swap`), before `gui::run`. That is the same `Arc` the GUI and every PTY
+    thread hold, so clearing it releases the handles and the footer gets written.
+  - With no registered swap (a test, or a future caller that never registered),
+    `exit_fatally` falls back to `flush_active_recordings` with the same bound, so the open
+    block is still written.
+  - A process-wide slot is acceptable here: the writer registry it pairs with is already
+    process-wide, and an exit is a process-wide event.
+- **R234.2 — The writer publishes its health on the handle; the GUI polls it every frame and
+  is woken when it changes (both halves of the stub's choice).**
+  - `recording.rs` gets a public `RecordingHealth { Writing, Failed }` and
+    `RecordingHandle::health()`. The state lives in an `Arc` shared by every clone of the
+    handle and by the writer; it is per recording, unlike the process-wide `FAILED_WRITERS`
+    count, so a new recording after a failed one starts as `Writing`.
+  - The writer marks it `Failed` at every failure point in the audit: the header write, the
+    first block write that puts the sink in `SinkState::Failed`, a failed finalize, and a panic
+    (the registration guard). Marking is idempotent.
+  - A poll alone would leave an idle window unaware until the next input, so the handle also
+    takes a wake callback, `RecordingHandle::wake_on_failure(Box<dyn Fn() + Send>)`, called
+    once when the state first becomes `Failed`. Registering after the failure calls it at
+    once, so no failure is missed whichever side comes first.
+  - The GUI passes `NotifyWake::waker()`: a GUI-started recording right after it starts, a
+    `--recording-path` recording when `FreminalGui` is built. Before the first frame the waker
+    reaches nothing, and the first frame's poll covers that case.
+- **R234.3 — What the user sees on a failure.**
+  - The GUI checks the current handle once per `update()`. On `Failed` it clears the swap
+    (only if it still holds that handle), joins the writer, clears `recording_path`, and
+    routes a toast through `FreminalToastCategory::Recording` with
+    `ToastKind::Error`, `ToastPlacement::WINDOW_CENTERED`, title "Recording failed" and
+    detail "Could not write `<path>`; the file is incomplete." (just "The file is incomplete."
+    when the path is unknown, as for a `--recording-path` recording, whose path the GUI does
+    not hold).
+  - Routed through the recording category as the stub says, so `routing_recording =
+    "disabled"` silences it like the started and stopped toasts. The toggle turns off either
+    way, because the menu reads the swap.
+  - The error text from the writer is not shown: it stays in the log, which already has it.
+- **R234.4 — Merge on the automated tests (maintainer, 2026-12-25).** The end-to-end run (start
+  with `--recording-path`, reach a fatal-error window, decode the file) is not a merge gate; it
+  stays on the manual checklist.
+
+### Fuzz-coverage decision
+
+No fuzzing. No untrusted input reaches the changed paths: the writer's health and the exit
+helper are driven by local I/O failures and the GUI's own fatal conditions, and the recording
+data the writer serializes is already freminal's own. The FREC reader and its `frec_blocks`
+target are untouched.
+
+### Subtasks (Task 234)
+
+- **234.1 — Audit and rulings.** The audit table and R234.1–R234.3 above. **Done**
+  (2026-12-24).
+- **234.2 — Writer health on the recording handle.** Scope:
+  `freminal-terminal-emulator/src/recording.rs`. Add `RecordingHealth`, the shared health
+  state, `RecordingHandle::health` and `RecordingHandle::wake_on_failure` per R234.2, and
+  mark the state at the four failure points. Add, behind `#[cfg(any(test, feature =
+  "test-utils"))]`, a `start_failing_recording(metadata, channel_capacity)` that runs a real
+  writer over a sink whose first write fails, so the GUI crate can test against a real failed
+  writer on every platform. Tests: a recording that writes normally stays `Writing` through a
+  finish; a header failure, a block failure (writer still running), a finalize failure and a
+  panic each give `Failed`; a wake registered before the failure runs exactly once; one
+  registered after the failure runs at once and exactly once; a new recording after a failed
+  one is `Writing`. Verification: the gate list. **Done** (2026-12-24): the health state is
+  marked through `BlockWriter::enter_failed_state` (header, block, finalize) and the
+  registration guard (panic); ten tests, all on real writer threads without sleeps.
+- **234.3 — Finish recordings before a fatal exit.** Scope: `freminal/src/recording_exit.rs`,
+  `freminal/src/main.rs`, `freminal/src/gui/app_impl.rs`,
+  `freminal/src/gui/terminal/widget.rs`. Add `register_exit_swap` and `exit_fatally` per
+  R234.1, with the finishing step in a separate function taking the registered swap as an
+  `Option` and the `Once` as parameters so it is testable without the process statics.
+  `normal_run` registers its swap before `gui::run`. Replace all seven GUI exits with
+  `exit_fatally(1)`, keeping each `error!` line before it. Tests: with a registered swap, a
+  real recording gets its footer (`parse_recording` succeeds) and the swap is cleared; a
+  second call does nothing; with no swap, a real recording whose handle is held elsewhere has
+  its open block written (the file grows past the header). Verification: the gate list, and
+  a search showing no `process::exit` left in `freminal/src/gui`. **Done** (2026-12-24): all
+  seven GUI exits call `exit_fatally(1)`; the `None` test was made deterministic in review
+  (it now flushes once before reading the header-only length) and fails with the flush
+  removed.
+- **234.4 — Show a writer failure and turn the toggle off.** Scope:
+  `freminal/src/gui/recording.rs`, `freminal/src/gui/app_impl.rs` (one call in `update`),
+  `freminal/src/gui/mod.rs` (wake registration for a `--recording-path` handle in the
+  constructor). Per R234.3: `FreminalGui::poll_recording_health`, called once at the start of
+  each `update()`, and the wake registration in `start_recording`. Tests, using
+  `start_failing_recording`: a failed recording turns `is_recording()` off, clears the path
+  and pushes one error toast in the recording category; a second poll pushes nothing; with
+  `routing_recording = "disabled"` the toggle still turns off and no toast is pushed; a
+  healthy recording is left running; a swap that already holds a newer handle is not
+  cleared. Verification: the gate list. **Done** (2026-12-24): the poll runs right after the
+  frame-profiling start in `update()`; the failure handling is `handle_recording_failure`,
+  cleared by `compare_and_swap`; five tests, waiting on the writer's wake through a channel.
+- **234.5 — Documentation and changelog.** Scope: `Documents/FREC_FORMAT.md` (the
+  "Fatal-error exit" bullet now describes the finish), `docs/recording.md` (fatal exits
+  finish the file; a failure shows a toast and stops the recording), the `routing_recording`
+  doc comment in `freminal-common/src/config.rs` and its description in
+  `nix/home-manager-module.nix` (started, stopped or failed), and `changelog.d/`: extend the
+  unreleased `recording-finished-on-quit.toml` to cover the fatal exits, and add
+  `recording-failure-notice.toml` (`kind = "fixed"`, `area = "recording"`). Verification:
+  `cargo xtask changelog check`, `cargo xtask lint-markdown`, `cargo xtask site-data`.
+  **Done** (2026-12-24): `config_example.toml` only lists the key, so it is unchanged.
+- **234.6 — Branch reviews.** A spec review and an adversarial review of the whole branch;
+  every finding fixed or recorded as a 234.C entry. **Done** (2026-12-24): one blocking finding
+  (234.C1, raised by both reviews) and eleven more, recorded below as 234.C1–234.C12, all
+  fixed; the full gate list re-run on the final commit.
+
+### Cleanup entries (Task 234)
+
+Findings of the 234.6 spec review (S) and adversarial review (A), 2026-12-24. All are fixed in
+this task: C1, C2, C4–C9 in `31f0e62a` (C8's audit row with them); C3, C10 and C11 in
+`d4d9b2c6`; C12 in the `docs:` commit after it.
+
+- **234.C1 — The GUI froze when a block write failed (S R1, A R1; blocking).**
+  - *Found:* both reviews, in `handle_recording_failure` (234.4, `c16d402c`).
+  - *Impact:* after a block write fails the writer keeps draining until every sender is gone,
+    but the GUI joined it while still holding three clones of the handle (the polled `Arc`,
+    the compare-and-swap argument and the returned guard). A toggle-started recording on a full
+    disk hung `update()` forever. The tests missed it because `start_failing_recording` fails
+    at the header, which ends the writer on its own.
+  - *Fix:* drop every clone before touching the join handle, and do not join at all: the
+    failed writer does no more I/O, it is still registered, and the quit finish waits for it.
+    The join handle is dropped (detached). A test-utils helper whose sink takes the header and
+    refuses the first block (`start_recording_failing_after_header`) backs a GUI test that
+    sends an event, waits for the wake and polls; it hangs without the fix.
+  - *Verification:* that test, run with the old join restored, does not return.
+- **234.C2 — Stopping right after a failure said "Saved to" (A R2).**
+  - *Impact:* the poll runs once at the start of `update()`. A writer that failed after it,
+    followed by a stop in the same frame, gave "Recording stopped / Saved to `<path>`" for a
+    broken file, and no failure toast followed.
+  - *Fix:* `stop_recording` takes the handle out of the swap, and if its health is `Failed`
+    raises the failure toast instead; the handle is dropped before the join (the same pattern
+    as 234.C1).
+  - *Verification:* a test stopping a recording whose block write already failed gets the
+    error toast and returns.
+- **234.C3 — Docs and changelog promised a path for every failure (S R3, A R3).** A
+  `--recording-path` recording's toast has no path (R234.3). `docs/recording.md` and
+  `changelog.d/recording-failure-notice.toml` now say the path is shown for a recording
+  started from the menu or shortcut.
+- **234.C4 — Two health tests passed without their marks (A R4).** The header and finalize
+  tests read the state only after the registration guard, which marks it too. They now pause
+  the guard with the existing test hook and check the state before it runs.
+- **234.C5 — The wake ran inside the guard, before `done` (A R5, R6).** A panicking wake
+  during a writer panic would abort, and a slow one delays `finish_recordings`. The guard now
+  marks after sending `done`, `mark_failed` runs the wake under `catch_unwind`, and
+  `wake_on_failure` documents that the callback must neither block nor panic.
+- **234.C6 — `freminal` tests that start writers share the process registry (S R6, A R7).**
+  Under plain `cargo test` (threads, not nextest's processes) `finish_recordings` waited on
+  other tests' writers and `flush_active_recordings` could give up on a busy registry. The
+  `recording_exit` and `gui::recording` tests that start writers now hold one crate-wide test
+  lock.
+- **234.C7 — `start_failing_recording` covered only the header (A R8).** Its sink refuses
+  every write, not just the first, so only a header failure can be produced. Addressed by the
+  234.C1 helper; both helpers' docs say which failure they produce.
+- **234.C8 — The audit missed `freminal-windowing`'s exit (S R2).** `pick_best_config` in
+  `freminal-windowing/src/gl_context.rs` calls `process::exit(1)` when glutin returns no GL
+  config. glutin's contract makes that unreachable once a display was built, and
+  `freminal-windowing` cannot depend on the `freminal` crate's `recording_exit`. The audit
+  table gains the row and the sentence is corrected; no code change.
+- **234.C9 — The toast's title and detail were untested (S R4).** The title is a named
+  constant and the detail comes from one function, used by the poll and stop paths; tests pin
+  both detail branches and the placement.
+- **234.C10 — "Reads it up to the last part" is wrong for a header failure (S R5).**
+  `docs/recording.md` qualifies it: a recording that failed at its start may be empty.
+- **234.C11 — `FREC_FORMAT.md` overstated the fatal-exit footer (S R7).** It now says the
+  footer is written only when the handles are released within the bound; otherwise the file
+  behaves like a crash.
+- **234.C12 — 210.C3 and 210.C15 still said "scheduled" (S).** Both entries now point at this
+  task's commits.
+
+PR #732 review (CodeRabbit, 2026-12-25): each finding was verified against the code; all three
+are fixed in the CodeRabbit review commit.
+
+- **234.C13 — A withheld window never noticed a failed recording (CodeRabbit 5056695693).**
+  - *Verified:* the writer's wake goes to the window that rendered last. On a platform that
+    withholds frames from hidden windows, that window gets `on_frame_withheld`, whose
+    `withheld_frame_pass` never polled health, so the failed handle stayed in the swap and the
+    toggle stayed on until a real frame. Also verified: a toast's lifetime runs from the moment
+    it is pushed (`life_start` in `toast/mod.rs`), so a toast routed while every window is
+    withheld could expire unseen.
+  - *Fix:* the state change (`notice_recording_failure`) runs in `withheld_frame_pass` too,
+    before the Settings-window return, as `update()` polls for every window. The toast waits in
+    a `RecordingFailureNotice` on `FreminalGui` and is routed by the next real frame's
+    `poll_recording_health`, so its lifetime starts when it can be shown. The toast stack is
+    unchanged.
+  - *Verification:* a withheld pass turns the toggle off with no toast; the next poll raises
+    exactly one, centered, and a second poll none. The test fails with the withheld call
+    removed. A second test covers the Settings window.
+- **234.C14 — A failure in the final drain or footer was reported as a stop (CodeRabbit
+  5056695697).**
+  - *Verified:* `stop_recording` read health before dropping the handle and joining, so a
+    failure while the writer drained its queue or wrote the footer still gave "Recording
+    stopped / Saved to".
+  - *Fix:* `RecordingJoinHandle` shares the recording's health (it holds no sender, so it never
+    keeps the writer alive) and exposes `health()`. `stop_recording` reads it after the join
+    and, on `Failed`, raises the failure toast without "Saved to". A `--recording-path`
+    recording has no join handle and still reports a plain stop; that is commented.
+  - *Verification:* a test-utils writer whose sink refuses only the footer
+    (`start_recording_failing_at_footer`) is `Writing` until finalize and `Failed` after, on
+    the handle and on the join handle. Stopping it in the GUI gives exactly one error toast;
+    the test fails with the post-join check removed.
+- **234.C15 — The fatal-finish test joined before checking the footer (CodeRabbit
+  5056695700).**
+  - *Fix:* the swap and footer assertions run before `join()`, which stays for cleanup, since
+    the process exits as soon as the helper returns.
+  - *Verification:* with the finish replaced by a bare `swap.store(None)`, the test failed 20 of
+    20 runs on the footer check.
+
+PR #732 second review (CodeRabbit, 2026-12-25), on the 234.C13 fix: both findings were verified
+against the code and are fixed in the second CodeRabbit review commit.
+
+- **234.C16 — The failure wake reached only the last-rendered window (CodeRabbit 5056957921).**
+  - *Verified:* the recording registered `NotifyWake::waker()`, which repaints one window,
+    `select_wake_target`'s preferred one (the last to render). A minimized window stays
+    registered and preferred, so it got a withheld pass that noticed the failure, but no visible
+    terminal window repainted, and the queued toast waited for an unrelated repaint.
+  - *Fix:* `NotifyWake::broadcast_waker()` repaints every live terminal window: a hidden one gets
+    a withheld pass, a visible one renders and announces. Both recording registrations use it;
+    the notification service keeps the single-target `waker()`. A failure is a one-off event,
+    so the cost is one repaint request per window, once.
+  - *Verification:* `WakeTargets::all()` is tested (every live window in registration order,
+    the non-preferred included, unregistered ones excluded). The repaint request itself needs a
+    live event loop, like the existing `wake()`, so it has no unit test.
+- **234.C17 — The Settings window consumed the pending notice without drawing toasts
+  (CodeRabbit 5056957927).**
+  - *Verified:* `poll_recording_health` ran at the top of every `update()`, before the Settings
+    early return, and that branch never draws the toast stack. With Settings visible and every
+    terminal window minimized, the toast was pushed and could expire unseen.
+  - *Fix:* `poll_recording_health(window_id)` always notices the failure (swap cleared, toggle
+    off) but announces only for a window in `self.windows`, which is exactly the set whose frame
+    draws the stack: the Settings window and a window without terminal state are not in it. Two
+    later early returns (a closing window, a window with no active pane) pass that test but skip
+    the draw; both mark toast displays for a wake, so another window draws the toast on the next
+    frame, and the only cost is a lifetime that starts one frame early.
+  - *Verification:* a Settings-window poll turns the toggle off and leaves the notice pending;
+    the next terminal-window poll raises exactly one error toast, and a further poll none. The
+    test fails with the window check forced true.
 
 ---
 
@@ -14658,7 +17254,7 @@ All six are findings of the final branch review (2026-12-23).
 
 ---
 
-## Task 237 — zsh and fish Integration Parity (stub, v0.13.4)
+## Task 237 — zsh and fish Integration Parity (activated 2026-12-24, v0.13.4)
 
 **Goal.** With shell integration on, zsh and fish start the same kind of shell, reading the same
 files, as with it off: the principle Task 219 applied to bash. Added on 2026-12-22 by the
@@ -14695,7 +17291,314 @@ and the `default` shell's `bash` is built without readline and has no zsh. This 
 `flake.nix` (a maintainer `nix develop` step, `flake-dev-shell-discipline`), so the shell tests
 run in CI. Verification: the CI test job's shell tests report no `SKIP:`.
 
-Decomposed at activation.
+**Added: B.39 (maintainer ruling R254.1).** `FUTURE_PLANS.md` B.39, the semantic-prompts
+fresh-line: `OSC 133 ; L` does a fresh-line, and `A` and `N` do one before the prompt.
+
+### 237 — Activation (2026-12-24)
+
+Branch `task-237/zsh-fish-parity` from `main` at `7f8e9432` (Task 246 merged).
+
+#### 237 — What the code does today
+
+- **Injection** (`inject_shell_integration_env`, `freminal-terminal-emulator/src/io/pty.rs`).
+  zsh: `__FREMINAL_ZSH_ZDOTDIR` is set from `std::env::var("ZDOTDIR")` (freminal's own
+  environment; a non-UTF-8 value reads as unset) and `ZDOTDIR` becomes `<resources>/zsh`. When
+  the variable is unset an inherited `__FREMINAL_ZSH_ZDOTDIR` is left in place. fish:
+  `XDG_DATA_DIRS` becomes `<resources>:` plus `std::env::var("XDG_DATA_DIRS")`, or
+  `/usr/local/share:/usr/share` when that is unset (an empty value gives `<resources>:`). Only
+  bash returns an injection to re-apply: `run_terminal` applies the pane `env` after the
+  injection and re-asserts the bash state, so a pane `ZDOTDIR` or `XDG_DATA_DIRS` replaces the
+  zsh or fish one.
+- **zsh** (`shell-integration/zsh/.zshenv`): restores or unsets `ZDOTDIR` from the sentinel,
+  sources the user's `.zshenv`, then the integration. zsh reads the global zshenv first, with
+  `ZDOTDIR` still freminal's (zsh manual, "STARTUP/SHUTDOWN FILES").
+- **fish** (fish 4.9.3, `status get-file config.fish`): the vendor directories are computed once,
+  from `XDG_DATA_DIRS` when it is non-empty and from `/usr/local/share/fish` and
+  `/usr/share/fish` otherwise, before any `conf.d` file runs. `conf.d` files run in precedence
+  order, the user's `conf.d`, then the system `conf.d`, then the vendor directories, so a user
+  or system snippet runs before freminal's. `XDG_DATA_DIRS` is an ordinary variable (not a path
+  list) in fish. The script never touches it, so every child of fish inherits freminal's entry,
+  and a nested fish loads the integration again, unlike a nested bash or zsh
+  (`docs/shell-integration.md` already says a nested shell loads none).
+- **OSC 133 `L`** is dropped in the parser (`ansi_components/osc.rs`), and `A` and `N` move no
+  cursor (`terminal_handler/osc.rs`, `handle_osc_ftcs`).
+- **CI.** The `test` job (`.github/workflows/ci.yml`) runs `cargo xtask test` natively on the
+  runners (dtolnay toolchain), not in a Nix dev shell. The `ci` dev shell runs only the hooks
+  (with `xtask-check` skipped) and `nightly.yml`'s `cargo test --all`. `nix-build` runs the suite
+  in the package sandbox, whose inputs have no zsh or fish. The `default` shell has `pkgs.fish`
+  (Linux) and stdenv's non-interactive bash; neither shell has zsh. Adding packages to the dev
+  shells therefore does not change the `test` job (see Q237.2).
+
+#### 237 — The fresh-line: spec, kitty and others
+
+- **Spec** (semantic-prompts proposal, "Commands"): `L` does a fresh-line, "If the cursor is the
+  initial column (left, assuming left-to-right writing), do nothing. Otherwise, do the equivalent
+  of `"\r\n"`." `A` "First do a fresh-line", then starts the prompt; `N` is "Same as `A`" plus the
+  implicit close. `P` does none. The proposal's "Omitted-newline sequence" section notes that zsh
+  and fish print their own marker for output without a final newline, before the next `A`.
+- **kitty** (tie-breaker, read for behaviour only, `kitty/screen.c` `shell_prompt_marking`,
+  master 2026-12-24): handles `A`, `C` and `D` only. `A` records the prompt line and moves no
+  cursor; `L` and `N` are ignored.
+- **Others:** Contour's OSC 133 page says it does `L` but no fresh-line on `A`, and that kitty,
+  foot and Konsole do none on `A` either, because "a line break the shell did not print would
+  change what it drew". The task lead first read R254.1 as standing (the spec is
+  unambiguous); the maintainer ruled `L` only (R237.5).
+
+#### 237 — Rulings (task lead, technical)
+
+- **R237.1 — Saved values come from the builder, and the pane wins.** The user's `ZDOTDIR` and
+  `XDG_DATA_DIRS` are the pane `env` value when the pane sets one, otherwise the builder's value
+  before injection (`CommandBuilder::get_env`, an `OsStr`, so non-UTF-8 bytes survive). The zsh
+  and fish state is re-asserted after the pane `env`, as bash's is, and the sentinels are always
+  freminal's: set from the effective value, removed when there is none, whatever the parent or
+  the pane carried.
+- **R237.2 — fish restores the original `XDG_DATA_DIRS`.** freminal passes its entry in
+  `__FREMINAL_FISH_DATA_DIR` and the user's value in `__FREMINAL_FISH_XDG_DATA_DIRS` (only when
+  set, including empty, as zsh does). The fish script, before its `TERM_PROGRAM` guard, restores
+  the saved value (or erases the variable when there was none) if `XDG_DATA_DIRS` is still what
+  freminal set; otherwise a snippet that ran earlier changed it, and only the first item equal
+  to freminal's entry is removed (the variable is erased if nothing is left). Both sentinels
+  are erased either way. Restoring is exact parity (an unset variable stays unset, which
+  removing the entry would not give, since freminal adds fish's defaults); the fallback keeps
+  an earlier snippet's change. An empty user value is treated as fish treats it, as unset, so
+  freminal adds the defaults after its entry, and the empty value is what is restored.
+  Consequence: a nested fish no longer loads the integration, as nested bash and zsh already
+  do not.
+- **R237.3 — Fresh-line: where and when** (the `A`/`N` half superseded by R237.5). `L` acts
+  from any emitter (it carries no `aid`, so
+  the latch does not apply). `A` and `N` do the fresh-line only when the marker acts (it passes
+  the latch) and is a primary prompt (`k=i`, the default): freminal already reads the other
+  kinds as `P`, which does none. It is done first, before the redraw check and before anything
+  records a row, so the block and the click target start on the new line. "The initial column"
+  is the column a CR would move the cursor to (the left margin under DECLRMM with DECOM, as
+  `handle_cr` does), with no pending wrap; otherwise the handler does CR, then LF.
+- **R237.4 — Fuzzing.** No new target: the fresh-line is a CR and LF reached by the existing
+  `ansi_parser` and `terminal_state` stream targets through OSC 133, with no new cap, size or
+  effect; the env injection is not reachable from terminal output. Seeds: one stream seed with
+  text, then `A`, `L` and `N` markers.
+
+#### 237 — Maintainer rulings (2026-12-24)
+
+- **R237.5 — Fresh-line on `L` only, like Contour (supersedes R237.3's `A`/`N` half and the
+  `A`/`N` part of R254.1).** `OSC 133 ; L` does the fresh-line from any emitter. `A` and `N` do
+  not, matching kitty, foot and Konsole, so a prompt renders exactly as the shell drew it. The
+  `osc-133-a`, `-n` and `-l` entries document the difference from the proposal and the reason.
+  freminal's own scripts emit no `L` and none is added.
+- **R237.6 — Q237.1 → (a).** Document both global-zshenv patterns, the silent-off case and the
+  workarounds (the login environment, the pane `env`, `~/.zshenv`). No re-sourcing of guessed
+  paths.
+- **R237.7 — Q237.2 → (a).** `ci.yml`'s `test` job installs zsh and fish (apt on the Linux legs,
+  `brew install fish` on macOS; skipped on Windows), and the dev-shell additions stay for local
+  and nightly runs. `ci.yml` is in scope; `ci-workflow-setup` applies (pinned actions with exact
+  tag comments, no new required check). Verification: the `test` job's shell tests report no
+  `SKIP:`, and each skip message names the missing shell.
+
+#### 237 — Open (orchestrator, answered by R237.6 and R237.7)
+
+- **Q237.1 — zsh and a global `ZDOTDIR` (product).** No injection can honour it. zsh reads only
+  `$ZDOTDIR/.zshenv`, and the global zshenv runs first with `ZDOTDIR` set to freminal's
+  directory, so a conditional default (`: ${ZDOTDIR:=…}`) is skipped and an unconditional export
+  sends zsh away from freminal's `.zshenv` (integration silently off). zsh has no other startup
+  hook (`ZDOTDIR` and `HOME` are the only inputs), so "the injection stops using `ZDOTDIR`" is
+  not possible. Re-reading the global file means guessing its compile-time path (`/etc/zshenv`
+  or `/etc/zsh/zshenv`) and running it a second time; NixOS's and nix-darwin's files guard
+  themselves against that and would do nothing. Options: (a) document both patterns, the
+  silent-off case and the workarounds (set `ZDOTDIR` in the login environment, the pane `env`,
+  which this task makes work, or `~/.zshenv`); (b) re-source a guessed global zshenv in a
+  subshell to read its `ZDOTDIR`. Recommendation: (a).
+- **Q237.2 — Which CI job runs the shell tests.** 211.C3's premise does not hold: the `test`
+  job does not use a dev shell. Options: (a) the `test` job installs the shells on Linux
+  (`apt-get install zsh fish`) and macOS (`brew install fish`; zsh is there) before
+  `cargo xtask test`, plus the dev-shell additions for local runs and `nightly.yml`; (b) also
+  `nativeCheckInputs` on the package, so `nix-build` runs them in the sandbox (adds the shells
+  to every source build). Recommendation: (a); it meets the stated check (no `SKIP:` in the
+  `test` job) and touches `.github/workflows/ci.yml`, which is outside the stub's scope.
+
+#### 237 — Subtasks
+
+Each: action class IMPLEMENTATION, scope the files named, verification `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo machete`, stop
+after verification, no commit.
+
+- **237.1 — zsh and fish injection over the pane env (R237.1, R237.2 spawn side).** *Scope:*
+  `freminal-terminal-emulator/src/io/pty.rs`. The injection returns the state to re-apply for
+  all three shells; `run_terminal` re-applies it after the pane `env`. zsh:
+  `__FREMINAL_ZSH_ZDOTDIR` from the effective `ZDOTDIR` (removed when none), `ZDOTDIR` =
+  `<resources>/zsh`. fish: `__FREMINAL_FISH_DATA_DIR` = `<resources>`,
+  `__FREMINAL_FISH_XDG_DATA_DIRS` from the effective value (removed when none),
+  `XDG_DATA_DIRS` = `<resources>:` plus the effective value when non-empty, else
+  `/usr/local/share:/usr/share`. Built as `OsString`. *Tests:* builder value, pane value, a
+  non-UTF-8 value (Unix), unset with a stale inherited sentinel, a pane `env` naming a sentinel,
+  an empty value.
+  *Done:* `ShellInjection` (`Bash`, `Zsh`, `Fish`), re-applied once after the pane `env`; eight
+  tests. Review: a joined-path assertion that failed on Windows, fixed.
+- **237.2 — fish restores `XDG_DATA_DIRS` (R237.2 script side); version v8 to v9.** *Scope:* the
+  fish script; the version marker in the other scripts, `shell-integration/README.md` and
+  `freminal/src/shell_integration.rs`; `freminal/src/shell_integration/startup_tests.rs`. *Tests*
+  (fish under `--no-config`, sourcing the script with the environment freminal builds): unset
+  original erased; set and empty originals restored; a value changed before the script keeps the
+  change minus freminal's entry; both sentinels gone; the restore runs when `TERM_PROGRAM` is
+  not `freminal`.
+  *Done:* restore block before the guard; v9; five fish tests, which run here (no skip).
+- **237.3 — Fresh-line on `L` (R237.3, R237.5).** *Scope:* `ansi_components/osc.rs` (pass `L`
+  on), `terminal_handler/osc.rs` and its tests, a fuzz seed. *Tests:* text then `L` moves to
+  column 0 of the next row; at the CR column nothing moves; a pending wrap moves; `L` acts from
+  a foreign emitter after the latch; `A` and `N` after text move nothing.
+  *Done:* `handle_fresh_line` (CR then LF through the handler); the CR column comes from a new
+  `Buffer::carriage_return_column`, shared with `handle_cr` (review: the rule had been copied);
+  seed `fuzz/seeds/terminal_state/osc133_fresh_line_after_text`. The origin-only case of the
+  column test cannot hold a non-zero left margin (turning DECLRMM off resets the margins), so it
+  only pins the result.
+- **237.4 — Real-shell checks: no prompt moves (R237.5).** *Scope:* a new test module under
+  `freminal/src/shell_integration/` driving bash, zsh (with `PROMPT_SP`, its default) and fish in
+  a pty, feeding the output to freminal's emulator. After `printf foo` (no newline) and after a
+  command ending in a newline, the prompt is where the shell drew it: bash on the row of `foo`,
+  zsh and fish on the next row after their own omitted-newline mark.
+  *Done:* `prompt_position_tests.rs`: each shell's output replayed with and without its OSC 133
+  markers gives the same screen and cursor, the stream holds `A` and no `L`, and the layout is
+  as drawn; the pty harness moved from `move_key_tests.rs` to `test_shells.rs`; 237.C1 fixed.
+- **237.5 — CI and dev shells (R237.7).** *Scope:* `flake.nix` (`pkgs.bashInteractive`,
+  `pkgs.zsh`, `pkgs.fish` in `default` and `ci`), `.github/workflows/ci.yml` (`test` job), and
+  the skip messages in `freminal/src/shell_integration/*_tests.rs` where one does not name the
+  missing shell.
+  *Done:* `shellTestTools` in `mkFreminalShell` (the duplicate `pkgs.fish` removed); the `test`
+  job installs zsh and fish (apt) on Linux and fish and bash (brew) on macOS, bash because
+  `/bin/bash` 3.2 lacks features several tests need; `.config/nextest.toml` prints passing
+  shell-integration tests' stderr so a skip shows in the CI log. Every skip already named its
+  shell; the zsh default-options line, which skips nothing (the `COMBINING_CHARS` variant runs
+  those steps), became a `NOTE:`. Local run: no `SKIP:` line. Unconfirmed until the PR's CI run.
+- **237.6 — Docs, data and changelog.** *Scope:* `docs/shell-integration.md` (fish restore,
+  pane `env`, R237.6), `shell-integration/README.md`, `docs/vt/sequences/osc/osc-133-{a,n,l}.toml`
+  and `docs/vt/concepts/osc-133-freminal.md`, `Documents/DESIGN_DECISIONS.md` (the B.39 line),
+  `Documents/FUTURE_PLANS.md` (B.39 becomes a pointer), a `changelog.d/` fragment.
+  *Done:* user page, README, `osc-133-l` done, `osc-133-n` done (its only gap was the
+  fresh-line), `osc-133-a` partial (click options), concept page, the "Shell Integration
+  Architecture" fish paragraph (it said no restore was needed), B.39 a pointer, three fragments.
+  Review: the concept page had merged kitty's `k` marker with the `k=` option; fixed.
+
+#### 237 — Cleanup entries
+
+- **237.C1 — Interactive fish tests read the host's fish configuration.** *Surface:* 237.4
+  review; the move-key fish driver (Task 211, `move_key_tests.rs`) has it too. `fish -i` with a
+  user `config.fish` also reads fish's compile-time system `config.fish` and `conf.d` (for
+  example `/etc/fish`), against the fixture-only rule. *Impact:* a host's fish configuration can
+  change or break the tests. *Fix:* start fish with `--no-config` and do the setup with
+  `--init-command` (and `set -g fish_history fish`, since `--no-config` turns history off,
+  which the move-key test's autosuggestion needs). *Verify:* the fish pty tests pass with no
+  `SKIP:`. *Status:* fixed in 237.4.
+
+Final reviews (2026-12-24): a spec review (S1–S8) and an adversarial review (A1–A8), both
+over `7f8e9432..d010bead`; nothing blocking. Each finding is an entry below or in this list.
+
+- **237.C2 — Windows: a pane `env` key in another letter case is lost (A1, S7).** *Surface:*
+  `effective_env_value` in `pty.rs` matches the pane key exactly, while `CommandBuilder` folds
+  key case on Windows, so a pane `zdotdir` is written, then overwritten, and not saved. *Fix:*
+  read the effective value back from the builder when the pane names the key (case-insensitive
+  on Windows, as `TermName::is_env_key`); the same for bash's `ENV`. *Verify:* a test for both
+  platforms. *Status:* fixed in `ec685447`.
+- **237.C3 — Inherited sentinels pass through a spawn without injection (A3).** *Surface:* a
+  zsh whose global zshenv exported `ZDOTDIR` never runs freminal's `.zshenv`, so
+  `__FREMINAL_ZSH_ZDOTDIR` stays exported into a freminal started from it, and on to its bash
+  panes and commands. *Fix:* remove every sentinel before planning, and again after the pane
+  `env` when nothing was injected. *Verify:* tests for a command, `Omit`, and a zsh pane's fish
+  sentinels. *Status:* fixed in `ec685447`.
+- **237.C4 — The injection tests copy `run_terminal`'s order (S6).** *Fix:* one function holds
+  the order; `run_terminal` and the tests call it. *Status:* fixed in `ec685447`.
+- **237.C5 — `L` untested on the alternate screen, with DECAWM off and with LNM (A5).** *Fix:*
+  three handler tests. *Status:* fixed in `ec685447`.
+- **237.C6 — Undocumented test and script limits (A4, A6).** The zsh pty tests read the host's
+  global zshenv (no option skips it); the fish fallback branch splits on `:`. *Fix:* comments.
+  *Status:* fixed in `ec685447`.
+- **237.C7 — The CI log misses the emulator crate's shell-test skips (S2).** *Fix:* the nextest
+  override also matches `shell_integration_injection_tests` in `freminal-terminal-emulator`.
+  *Status:* fixed in `ec685447`.
+- **237.C8 — `brew install` updates Homebrew first (A7).** *Fix:*
+  `HOMEBREW_NO_AUTO_UPDATE=1`. *Status:* fixed in `ec685447`.
+- **237.C9 — `osc-133-n` marked `done` with the click gap `A` has (S1).** *Fix:* back to
+  `partial` with its gap; the 237.6 note was wrong. *Status:* fixed in the docs review-fix commit.
+- **237.C10 — The non-UTF-8 sentence is on the pane `env`, which is always UTF-8 (S4, A2).**
+  The change keeps an inherited non-UTF-8 value. *Fix:* reword the user page, and a changelog
+  line of its own. *Status:* fixed in the docs review-fix commit.
+- **237.C11 — "never see freminal's directory" is too strong (S5).** A `conf.d` snippet that
+  runs before the vendor one can start a program that sees it. *Fix:* "after startup".
+  *Status:* fixed in the docs review-fix commit.
+- **237.C12 — No automated test that a real fish finds the script through `XDG_DATA_DIRS`,
+  restores it after computing its vendor directories, and that a nested fish loads none (S8,
+  A5).** fish cannot skip only its system configuration, so a real startup reads the host's
+  `/etc/fish`, against the fixture rule. *Status:* closed: verified by hand in the adversarial
+  review on fish 3.7.1 and 4.9.3 (fake home, real startup), and in the PR's manual checks 1–3.
+- **237.C13 — Windows fish: `XDG_DATA_DIRS` joined with `:` after a `C:\…` path (A8).**
+  Pre-existing (the injection always joined with `:`). How a Windows fish (MSYS2, Cygwin) reads
+  the list is not settled here. *Status:* scheduled as `FUTURE_PLANS.md` B.78 (a later version:
+  no user report, and the semantics need a Windows fish to check).
+- **S3 — `MASTER_PLAN.md` still says Stub.** Not changed on this branch: the orchestrator adds
+  the Task 237 rows at merge.
+
+PR #731 review (CodeRabbit, 2026-12-25): four findings, each checked against the code and the zsh
+and fish documentation; all four hold and are fixed.
+
+- **237.C14 — The zsh workarounds were offered for an unconditional global `ZDOTDIR` (5055599596).**
+  zsh reads the global zshenv first; an unconditional `export ZDOTDIR=...` there overrides the
+  login environment, the pane `env` and freminal's folder, so zsh reads neither freminal's script
+  nor `~/.zshenv`. *Fix:* the user page limits the workarounds to a conditional default and says
+  an unconditional assignment must become one or be removed; the troubleshooting line matches.
+  *Status:* fixed in the CodeRabbit commit.
+- **237.C15 — `osc-133-n` said a click on another line does nothing (5055599600).** In
+  `gui/terminal/prompt_click.rs`, `cl=` acts on the cursor's logical line, soft-wrapped rows
+  included, and `click_events=` reports any qualifying click on or below the prompt row. *Fix:*
+  each request kind states its behaviour in `osc-133-n`; `osc-133-a`'s `cl=` bullet says logical
+  line. *Status:* fixed in the CodeRabbit commit.
+- **237.C16 — The bash pty fixtures quoted the script path with literal quotes (5055599605).** A
+  `TMPDIR` holding an apostrophe would break the rcfile. *Fix:* `test_shells::quote()` in
+  `prompt_position_tests.rs` and `move_key_tests.rs`; the zsh fixtures load through `ZDOTDIR` and
+  the fish ones already use `quote_for`. *Status:* fixed in the CodeRabbit commit.
+- **237.C17 — The fish restore split a directory containing a newline (5055599610).** Command
+  substitution splits on newlines, at both the comparison and the fallback's split and join.
+  *Fix:* the block joins and splits with `printf` piped to `read -z` (no command substitution;
+  `read -z` and `--delimiter` exist in every fish the script loads in, where `string collect`
+  needs 3.1 and trims trailing newlines), verified on fish 3.7.1 and 4.9.3. The test report now
+  reads what a child program receives. Two regression tests (unchanged startup; an earlier
+  `/early` prepend), both with a value holding a newline, and a third pinning that an earlier
+  snippet's empty value stays empty and its erase stays erased (my review caught the first draft
+  erasing an empty value). No version bump: this PR already moved
+  v8 to v9. bash and zsh restore straight from the sentinel and need no change. *Status:* fixed
+  in the CodeRabbit commit.
+- **237.C18 — fish 3.0's `read` drops bytes that are not valid UTF-8 (CodeRabbit 5055878214).**
+  *Surface:* the 237.C17 restore joined and split `XDG_DATA_DIRS` with `printf ... | read -z`.
+  fish 3.0's `read` decodes piped input one character at a time in a UTF-8 locale and drops
+  invalid bytes. Hand check on a real fish 3.0.2 (en_US.UTF-8): an earlier snippet prepends
+  `/early/\xff/share` to `/res:/a:/b`, and with the 6c0f5d78 block a child receives
+  `/early//share:/a:/b`. *Fix:* no pipe, `read` or command substitution. A local path variable
+  (`set -l --path items $XDG_DATA_DIRS`) is split on `:` inside the `set` builtin, and `"$items"`
+  joins it with `:`. Checked in fish's source: in 3.0.0 `env_set` splits a path variable with
+  `split_string(str, ':')`, which keeps empty pieces (`""` gives one empty item), quoted
+  expansion uses the variable's delimiter, and export is `wcs2string(as_string())`, which keeps
+  the raw bytes; 4.10.0 has the same `colon_split`. Run on fish 3.0.2, 3.7.1 and 4.9.3: raw bytes,
+  embedded and trailing newlines, and an empty item are all kept. A set but element-less
+  variable is still one empty item, and an erased one stays erased. fish 4.10 (2026-12-21) makes
+  every `*_DIRS` variable a path variable, `__FREMINAL_FISH_XDG_DATA_DIRS` included, so the
+  sentinel is quoted to join it back with `:`. Plain `set` keeps `XDG_DATA_DIRS`'s path-variable
+  status, and it is exported joined with `:` either way. The 4.10 path is verified in
+  source only: no fish 4.10 was available here, and CI's macOS leg (Homebrew) has 4.9.3. *Verify:* a regression
+  test passes `/early/\xff/share` through the environment, runs in a UTF-8 locale and checks the
+  child's bytes. It cannot fail on 6c0f5d78 with the fish versions in CI or the dev shell
+  (3.7 and later keep the byte through `read`; only fish older than about 3.1 drops it), so the
+  failure is the 3.0.2 hand check above. The new block on 3.0.2 gives
+  `/early/\xff/share:/a:/b` and keeps a newline, an empty value (set) and an erase (unset);
+  unchanged startup restores `/a:/b`. The
+  newline and empty/erased tests stay. *Status:* fixed in the 237.C18 commit.
+- **237.C19 — The fish restore tests prepend with an unquoted `$XDG_DATA_DIRS` (CodeRabbit
+  5056167036).** *Surface:* three early snippets in `startup_tests.rs`
+  (`set -gx XDG_DATA_DIRS /early:$XDG_DATA_DIRS` and the non-UTF-8 variant). fish 4.10 makes
+  `XDG_DATA_DIRS` a path variable (a list; `variable_should_auto_pathvar` in 4.10.0 matches
+  `_DIRS`), so the unquoted concatenation is a cartesian product and prepends the directory to
+  every element. Checked on fish 4.9.3 with the variable made a path variable first: three
+  items. *Fix:* the whole concatenation is quoted, which prepends exactly one directory on 4.9.3
+  (path variable) and on 3.7.1 and 3.0.2 (plain). Each of the three tests also runs with 4.10's
+  typing emulated (`set -gx --path` on `XDG_DATA_DIRS` and the saved-value sentinel before the
+  snippet), which fails with the unquoted snippets and passes quoted. The other fish snippets
+  were checked: the `PATH` print in `test_shells.rs` prints one line per element on purpose.
+  *Status:* fixed in the 237.C19 commit.
 
 ---
 

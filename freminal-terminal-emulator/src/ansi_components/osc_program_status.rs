@@ -40,6 +40,7 @@
 use super::osc::MAX_OSC_PROGRAM_STATUS_BYTES;
 use freminal_common::base64;
 use freminal_common::buffer_states::osc::AnsiOscType;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::program_status::{
     BlockedKind, MAX_PROGRAM_STATUS_APP_BYTES, MAX_PROGRAM_STATUS_ID_BYTES,
     MAX_PROGRAM_STATUS_KEY_BYTES, MAX_PROGRAM_STATUS_MSG_DECODED_BYTES,
@@ -396,7 +397,13 @@ fn parse_with_item_cap(
 /// A valid report or query is pushed as [`AnsiOscType::ProgramStatus`]. A
 /// sequence that is rejected, or that has no body, pushes nothing and leaves a
 /// `debug!` line holding the reason and the body length, never the content.
-pub(super) fn handle_osc_program_status(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+///
+/// `terminator` is how the sequence ended; a query's reply ends with it.
+pub(super) fn handle_osc_program_status(
+    raw_params: &[u8],
+    terminator: OscTerminator,
+    output: &mut Vec<TerminalOutput>,
+) {
     // The OSC layer drops a 7501 body over this cap, measured on its true
     // length even when a zero-padded number was kept in compact form. This
     // check is defence in depth: it measures the body as received here.
@@ -421,7 +428,7 @@ pub(super) fn handle_osc_program_status(raw_params: &[u8], output: &mut Vec<Term
 
     match parse_program_status(body) {
         Ok(command) => output.push(TerminalOutput::OscResponse(AnsiOscType::ProgramStatus(
-            command,
+            command, terminator,
         ))),
         Err(reason) => {
             tracing::debug!(
@@ -1277,8 +1284,8 @@ mod tests {
         FreminalAnsiParser::new().push(bytes)
     }
 
-    fn status(command: ProgramStatusCommand) -> TerminalOutput {
-        TerminalOutput::OscResponse(AnsiOscType::ProgramStatus(command))
+    fn status(command: ProgramStatusCommand, terminator: OscTerminator) -> TerminalOutput {
+        TerminalOutput::OscResponse(AnsiOscType::ProgramStatus(command, terminator))
     }
 
     #[test]
@@ -1287,21 +1294,26 @@ mod tests {
             "7501;state=blocked:kind=permission:app=terraform:msg={}",
             b64("Apply?")
         );
-        let expected = status(ProgramStatusCommand::Report(ProgramStatusReport::Set {
-            id: None,
-            state: ReportedState::Blocked {
-                kind: Some(BlockedKind::Permission),
-                progress: Progress::Indeterminate,
-            },
-            app: ProgramStatusApp::parse(b"terraform"),
-            title: None,
-            msg: Some("Apply?".to_owned()),
-        }));
-        for terminator in [&b"\x1b\\"[..], &b"\x07"[..]] {
+        let report = || {
+            ProgramStatusCommand::Report(ProgramStatusReport::Set {
+                id: None,
+                state: ReportedState::Blocked {
+                    kind: Some(BlockedKind::Permission),
+                    progress: Progress::Indeterminate,
+                },
+                app: ProgramStatusApp::parse(b"terraform"),
+                title: None,
+                msg: Some("Apply?".to_owned()),
+            })
+        };
+        for (bytes_end, terminator) in [
+            (&b"\x1b\\"[..], OscTerminator::St),
+            (&b"\x07"[..], OscTerminator::Bel),
+        ] {
             let mut bytes = b"\x1b]".to_vec();
             bytes.extend_from_slice(body.as_bytes());
-            bytes.extend_from_slice(terminator);
-            assert_eq!(feed(&bytes), std::slice::from_ref(&expected));
+            bytes.extend_from_slice(bytes_end);
+            assert_eq!(feed(&bytes), [status(report(), terminator)]);
         }
     }
 
@@ -1330,11 +1342,11 @@ mod tests {
     fn query_through_the_parser() {
         assert_eq!(
             feed(b"\x1b]7501;?\x1b\\"),
-            [status(ProgramStatusCommand::Query)]
+            [status(ProgramStatusCommand::Query, OscTerminator::St)]
         );
         assert_eq!(
             feed(b"\x1b]7501;?\x07"),
-            [status(ProgramStatusCommand::Query)]
+            [status(ProgramStatusCommand::Query, OscTerminator::Bel)]
         );
     }
 

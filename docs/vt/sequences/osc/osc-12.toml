@@ -10,8 +10,10 @@ A set overrides the cursor color used by the renderer; `?` replies
 none is set. If OSC 21 has made the cursor color dynamic, the cursor takes
 the color of the text under it, and `?` reports that color. It can appear as the second or later value of an
 OSC 10 / 11 chain.
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-1-2.1017"

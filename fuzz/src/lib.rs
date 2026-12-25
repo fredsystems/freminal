@@ -18,6 +18,8 @@ pub mod string_caps;
 #[cfg(test)]
 mod string_caps_osc52;
 
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
+
 /// Reading the seed and regression directories in tests: an unreadable
 /// directory, entry or file fails the test with its path, rather than
 /// becoming an empty input that counts as seen.
@@ -105,6 +107,12 @@ pub enum ReplyViolation {
         /// byte, or the reply's length when the final byte is missing.
         offset: usize,
     },
+    /// An OSC reply ends with a different terminator than its query's: BEL
+    /// where the query ended with ST, ST where it ended with BEL, or BEL for a
+    /// report that is not a reply to a query. Only
+    /// [`check_osc_reply_terminator`] and [`check_unrequested_bel`] look for
+    /// this.
+    WrongTerminator,
 }
 
 /// What a reply's introducer opens.
@@ -144,7 +152,14 @@ fn reply_body(reply: &[u8]) -> Result<(usize, &[u8]), ReplyViolation> {
     let body = if introducer == Introducer::Csi {
         rest
     } else if eight_bit {
+        // An OSC reply ends with the terminator the query used, so an 8-bit
+        // OSC reply may end in BEL as well as 0x9C.
         rest.strip_suffix(&[0x9c])
+            .or_else(|| {
+                (introducer == Introducer::Osc)
+                    .then(|| rest.strip_suffix(&[0x07]))
+                    .flatten()
+            })
             .ok_or(ReplyViolation::Unterminated)?
     } else if let Some(body) = rest.strip_suffix(b"\x1b\\") {
         body
@@ -155,6 +170,84 @@ fn reply_body(reply: &[u8]) -> Result<(usize, &[u8]), ReplyViolation> {
         return Err(ReplyViolation::Unterminated);
     };
     Ok((start, body))
+}
+
+/// Check that the OSC reply `reply` ends with `expected`: BEL for
+/// [`OscTerminator::Bel`], and either string terminator (`ESC \` or the C1
+/// byte `0x9C`, never BEL) for [`OscTerminator::St`].
+///
+/// This is the query-aware half of the terminator rule: [`check_reply_bytes`]
+/// accepts either terminator on any OSC reply because it cannot know the
+/// query. Use this where the expected terminator is known: a reply the
+/// emulator was handed a terminator for, or a report that always ends with ST.
+///
+/// # Errors
+/// [`ReplyViolation::Unframed`] when `reply` is not an OSC sequence, the
+/// framing violation [`check_reply_bytes`] finds, or
+/// [`ReplyViolation::WrongTerminator`].
+pub fn check_osc_reply_terminator(
+    reply: &[u8],
+    expected: OscTerminator,
+) -> Result<(), ReplyViolation> {
+    if !(reply.starts_with(b"\x1b]") || reply.starts_with(&[0x9d])) {
+        return Err(ReplyViolation::Unframed);
+    }
+    check_reply_bytes(reply)?;
+    let ends_with_bel = reply.last() == Some(&0x07);
+    match (expected, ends_with_bel) {
+        (OscTerminator::Bel, true) | (OscTerminator::St, false) => Ok(()),
+        (OscTerminator::Bel, false) | (OscTerminator::St, true) => {
+            Err(ReplyViolation::WrongTerminator)
+        }
+    }
+}
+
+/// Whether a BEL byte has been fed to the emulator so far in a run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BelFed {
+    /// No BEL has been fed since the run began.
+    #[default]
+    Not,
+    /// A BEL was fed, in this chunk or an earlier one.
+    Yes,
+}
+
+impl BelFed {
+    /// The state after `chunk` is fed: [`BelFed::Yes`] once any chunk held a
+    /// BEL, and it stays so.
+    #[must_use]
+    pub fn after(self, chunk: &[u8]) -> Self {
+        if self == Self::Yes || chunk.contains(&0x07) {
+            Self::Yes
+        } else {
+            Self::Not
+        }
+    }
+}
+
+/// Check that an OSC reply does not end with BEL unless a BEL has been fed.
+///
+/// A reply to an OSC query ends with the query's terminator, so a BEL-ended
+/// reply needs a BEL somewhere in the input. The rule counts every chunk since
+/// the run began, not just the chunk that produced the reply, because the
+/// reply can be written well after its BEL arrived: inside `DCS tmux;` the BEL
+/// is body and the wrapped query is answered when the DCS ends, which may be a
+/// later chunk, and input held back behind a partly applied file-transfer
+/// packet is parsed later too. With no BEL fed at any point, a BEL-ended OSC
+/// reply cannot be a copy of a query's terminator, so the rule has no false
+/// positive; it only goes quiet once the input has held a BEL. This is
+/// deliberately not a count: one query (such as `OSC 4` with several indices)
+/// writes several replies. Replies that are not OSC are not looked at.
+///
+/// # Errors
+/// [`ReplyViolation::WrongTerminator`] when the reply ends with BEL and `bel`
+/// is [`BelFed::Not`].
+pub fn check_unrequested_bel(bel: BelFed, reply: &[u8]) -> Result<(), ReplyViolation> {
+    let is_osc = reply.starts_with(b"\x1b]") || reply.starts_with(&[0x9d]);
+    if is_osc && reply.last() == Some(&0x07) && bel == BelFed::Not {
+        return Err(ReplyViolation::WrongTerminator);
+    }
+    Ok(())
 }
 
 /// Check the bytes of one reply the emulator wrote back to the application.
@@ -304,7 +397,7 @@ mod tests {
     fn replies_of_every_framing_are_accepted() {
         let accepted: [&[u8]; 14] = [
             b"",
-            b"\x1b[?65;1;2;4;6;17;18;22c",
+            b"\x1b[?65;1;4;17;18;22c",
             b"\x1b[0n",
             b"\x1b]11;rgb:0000/0000/0000\x1b\\",
             b"\x1b]99;i=1:p=?;a=focus\x07",
@@ -325,6 +418,110 @@ mod tests {
             assert_eq!(check_reply_bytes(reply), Ok(()), "{reply:?}");
         }
         assert_eq!(check_reply_bytes(b"\x9dl\xe2\x81\x9c\x9c"), Ok(()));
+    }
+
+    #[test]
+    fn a_reply_must_end_with_the_terminator_it_is_expected_to() {
+        use super::check_osc_reply_terminator;
+        use freminal_common::buffer_states::osc_terminator::OscTerminator::{Bel, St};
+
+        for ok in [
+            (&b"\x1b]11;rgb:00/00/00\x07"[..], Bel),
+            (b"\x9d11;rgb:00/00/00\x07", Bel),
+            (b"\x1b]11;rgb:00/00/00\x1b\\", St),
+            (b"\x9d11;rgb:00/00/00\x9c", St),
+        ] {
+            assert_eq!(check_osc_reply_terminator(ok.0, ok.1), Ok(()), "{ok:?}");
+        }
+        // A BEL reply where ST was expected, as for a title report.
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b]lhello\x07", St),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        assert_eq!(
+            check_osc_reply_terminator(b"\x9dlhello\x07", St),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        // An ST reply where BEL was expected.
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b]52;c;\x1b\\", Bel),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        assert_eq!(
+            check_osc_reply_terminator(b"\x9d52;c;\x9c", Bel),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        // Not an OSC reply, and a framing violation, are reported as such.
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b[0n", St),
+            Err(ReplyViolation::Unframed)
+        );
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b]11;x", St),
+            Err(ReplyViolation::Unterminated)
+        );
+    }
+
+    #[test]
+    fn a_bel_osc_reply_needs_a_bel_to_have_been_fed() {
+        use super::{BelFed, check_unrequested_bel};
+
+        let bel_reply = b"\x1b]11;rgb:00/00/00\x07";
+        let st_reply = b"\x1b]11;rgb:00/00/00\x1b\\";
+        let st_only = BelFed::Not.after(b"\x1b]11;?\x1b\\");
+        // No BEL was fed, so a BEL-terminated OSC reply is invented.
+        assert_eq!(st_only, BelFed::Not);
+        assert_eq!(
+            check_unrequested_bel(st_only, bel_reply),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        assert_eq!(
+            check_unrequested_bel(st_only, b"\x9d11;rgb:00/00/00\x07"),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        // A BEL in the read allows it, and several replies are not counted.
+        let with_bel = BelFed::Not.after(b"\x1b]11;?\x07");
+        assert_eq!(check_unrequested_bel(with_bel, bel_reply), Ok(()));
+        assert_eq!(check_unrequested_bel(with_bel, bel_reply), Ok(()));
+        // ST replies and non-OSC replies are not looked at.
+        assert_eq!(check_unrequested_bel(st_only, st_reply), Ok(()));
+        assert_eq!(check_unrequested_bel(BelFed::Not, b"\x1b[0n"), Ok(()));
+    }
+
+    #[test]
+    fn a_bel_in_an_earlier_chunk_still_licenses_a_later_bel_reply() {
+        use super::{BelFed, check_unrequested_bel};
+
+        // `DCS tmux; ESC ESC ] 11 ; ? BEL` then `ESC \`: the reply is written
+        // while the second chunk is handled, which holds no BEL.
+        let first = BelFed::Not.after(b"\x1bPtmux;\x1b\x1b]11;?\x07");
+        let second = first.after(b"\x1b\\");
+        assert_eq!(second, BelFed::Yes, "the flag is not cleared by a chunk");
+        assert_eq!(
+            check_unrequested_bel(second, b"\x1b]11;rgb:00/00/00\x07"),
+            Ok(())
+        );
+        // A run that never held a BEL is still checked in every chunk.
+        let never = BelFed::Not.after(b"abc").after(b"\x1b\\");
+        assert_eq!(
+            check_unrequested_bel(never, b"\x1b]11;rgb:00/00/00\x07"),
+            Err(ReplyViolation::WrongTerminator)
+        );
+    }
+
+    #[test]
+    fn an_osc_reply_may_end_in_bel_in_either_framing_but_other_strings_may_not() {
+        // The reply to an OSC query ends with the query's terminator.
+        assert_eq!(check_reply_bytes(b"\x1b]11;rgb:00/00/00\x07"), Ok(()));
+        assert_eq!(check_reply_bytes(b"\x9d11;rgb:00/00/00\x07"), Ok(()));
+        assert_eq!(
+            check_reply_bytes(b"\x90>|XTerm\x07"),
+            Err(ReplyViolation::Unterminated)
+        );
+        assert_eq!(
+            check_reply_bytes(b"\x9fGi=1;OK\x07"),
+            Err(ReplyViolation::Unterminated)
+        );
     }
 
     #[test]

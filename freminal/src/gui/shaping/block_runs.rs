@@ -282,6 +282,7 @@ fn block_runs(
                 text: text[begin_byte..end_byte].to_owned(),
                 char_widths,
                 blink: tag.attributes.blink(),
+                concealment: tag.attributes.concealment(),
                 block: Some(BlockPlacement {
                     sizing: block.sizing,
                     columns: block.columns,

@@ -197,7 +197,8 @@ fn cub_with_a_huge_count_completes_and_lands_where_the_ring_says() {
 
     let ring = COLS * ROWS;
     let start = COLS + 3;
-    let n = 2_147_483_647_usize % ring;
+    // The count is capped at 65535, as xterm caps a parameter.
+    let n = 65_535_usize % ring;
     let landed = (start + ring - n) % ring;
     assert_eq!(cursor(&state), (landed % COLS, landed / COLS));
 }

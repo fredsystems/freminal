@@ -37,6 +37,7 @@ pub mod search;
 pub mod settings;
 pub mod shaping;
 pub mod shell_history;
+pub mod tab_groups;
 pub mod tabs;
 pub mod terminal;
 pub mod title_stack;
@@ -48,6 +49,8 @@ mod app_impl;
 #[doc(hidden)]
 pub use app_impl::window_bench;
 mod chrome_damage;
+#[doc(hidden)]
+pub mod chrome_preview;
 pub mod chrome_style;
 mod clipboard_reads;
 mod close_guard;
@@ -59,6 +62,7 @@ mod follow_up_frame;
 mod frame_damage;
 mod frame_drain;
 mod geometry_interop;
+mod group_editor;
 mod hidden_resize;
 mod hidden_sizing;
 mod host_capabilities;
@@ -92,11 +96,15 @@ mod spawn_error;
 #[doc(hidden)]
 pub mod tab_bar_bench;
 mod tab_drag;
+mod tab_geometry;
 mod tab_spawning;
+mod tab_strip_entries;
 mod tab_strip_layout;
 #[cfg(test)]
 mod test_support;
 mod toast;
+#[doc(hidden)]
+pub mod toast_layout_bench;
 mod viewport_effects;
 mod visual_preview;
 mod welcome;
@@ -117,6 +125,12 @@ enum TabBarAction {
     NewTab,
     /// User clicked a tab label — switch to tab at `index`.
     SwitchTo(usize),
+    /// User chose Next Tab from the menu — the next tab that is shown, as the
+    /// key does.
+    NextTab,
+    /// User chose Previous Tab from the menu — the previous tab that is
+    /// shown, as the key does.
+    PrevTab,
     /// User clicked the "x" close button — close tab at `index`.
     Close(usize),
     /// User double-clicked a tab label — begin inline rename on tab at `index`.
@@ -130,6 +144,38 @@ enum TabBarAction {
     ClearCustomName(usize),
     /// User finished dragging tab `from` over tab `to` — move it.
     Reorder { from: usize, to: usize },
+    /// User finished dragging a group's chip — move the group's tabs as a
+    /// block so that the first is at index `to`.
+    MoveGroup {
+        /// The group that was dragged.
+        group: tab_groups::TabGroupId,
+        /// Where the group's first tab ends up, as `move_group` takes it.
+        to: usize,
+    },
+    /// User clicked a group's chip — collapse the group, or expand it.
+    ToggleGroupCollapsed(tab_groups::TabGroupId),
+    /// User chose "Add to New Group" on the tab at `index` — put it in a new
+    /// group.
+    AddToNewGroup(usize),
+    /// User chose a group for the tab at `index` — move the tab to the end of
+    /// that group.
+    AddToGroup(usize, tab_groups::TabGroupId),
+    /// User chose "Remove from Group" on the tab at `index` — take it out of
+    /// its group.
+    RemoveFromGroup(usize),
+    /// User chose "New Tab in Group" — spawn a tab at the end of the group.
+    NewTabInGroup(tab_groups::TabGroupId),
+    /// User committed a new name for the group. A blank name clears it.
+    RenameGroup(tab_groups::TabGroupId, String),
+    /// User chose a colour for the group.
+    SetGroupColor(
+        tab_groups::TabGroupId,
+        freminal_common::tab_group::TabGroupColor,
+    ),
+    /// User chose "Ungroup" — dissolve the group and keep its tabs.
+    Ungroup(tab_groups::TabGroupId),
+    /// User chose "Close Group" — close every tab of the group.
+    CloseGroup(tab_groups::TabGroupId),
 }
 
 /// What the tab bar did this frame: the action the user took, whether a
@@ -382,6 +428,10 @@ struct FreminalGui {
     /// and by `toggle_recording` for logging. Mirrors `recording_swap`:
     /// `Some` when a recording is active, `None` otherwise.
     recording_path: Option<std::path::PathBuf>,
+
+    /// A recording failure noticed but not yet announced; see
+    /// [`recording::RecordingFailureNotice`].
+    recording_failure_notice: Option<recording::RecordingFailureNotice>,
 
     /// The config files startup loaded, in order (see
     /// [`freminal_common::config::ConfigFiles`]). "Reload Config" reads
@@ -774,6 +824,9 @@ impl FreminalGui {
         ));
 
         let notify_wake = notify_wake::NotifyWake::default();
+        if let Some(recording) = recording_swap.load_full() {
+            recording.wake_on_failure(notify_wake.broadcast_waker());
+        }
 
         let app = Self {
             windows: HashMap::new(),
@@ -809,6 +862,7 @@ impl FreminalGui {
             recording_swap,
             recording_join: None,
             recording_path: None,
+            recording_failure_notice: None,
             config_layers,
             recording_window_ids: HashMap::new(),
             next_recording_window_id: 0,

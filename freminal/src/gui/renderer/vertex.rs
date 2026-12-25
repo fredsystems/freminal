@@ -10,7 +10,9 @@
 //! GPU by the [`super::gpu`] module.
 
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
-use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontDecorations};
+use freminal_common::buffer_states::fonts::{
+    BlinkState, Concealment, FontDecorationFlags, FontDecorations,
+};
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::colors::{ResolvedColors, TransparentBackgroundColors};
 use freminal_common::cursor::CursorVisualStyle;
@@ -1509,13 +1511,15 @@ fn build_foreground_pass(
             // Track the current column as we iterate glyphs within the run.
             let mut col = run.col_start;
 
-            // Determine whether this run's glyphs should be visible based on
-            // the blink state.  `BlinkState::None` is always visible.
-            let run_visible = match run.blink {
-                BlinkState::None => true,
-                BlinkState::Slow => opts.text_blink_slow_visible,
-                BlinkState::Fast => opts.text_blink_fast_visible,
-            };
+            // Determine whether this run's glyphs should be visible: concealed
+            // text never is, and blinking text only half the time.
+            // `BlinkState::None` is always visible.
+            let run_visible = run.concealment == Concealment::Visible
+                && match run.blink {
+                    BlinkState::None => true,
+                    BlinkState::Slow => opts.text_blink_slow_visible,
+                    BlinkState::Fast => opts.text_blink_fast_visible,
+                };
 
             for glyph in &run.glyphs {
                 // A block extra covers the cell opaquely (decorations draw
@@ -2413,6 +2417,7 @@ mod tests {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             }],
             line_width: LineWidth::Normal,
@@ -3071,6 +3076,7 @@ mod tests {
                 colors: StateColors::default().with_background_color(run.background),
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             });
             col_start += run.cells;
@@ -3256,6 +3262,7 @@ mod tests {
                     colors,
                     url: None,
                     blink: BlinkState::None,
+                    concealment: Concealment::Visible,
                     block: None,
                 },
                 ShapedRun {
@@ -3276,6 +3283,7 @@ mod tests {
                     colors,
                     url: None,
                     blink: BlinkState::None,
+                    concealment: Concealment::Visible,
                     block: None,
                 },
             ],
@@ -3329,6 +3337,7 @@ mod tests {
                     colors: colors_red,
                     url: None,
                     blink: BlinkState::None,
+                    concealment: Concealment::Visible,
                     block: None,
                 },
                 ShapedRun {
@@ -3349,6 +3358,7 @@ mod tests {
                     colors: colors_blue,
                     url: None,
                     blink: BlinkState::None,
+                    concealment: Concealment::Visible,
                     block: None,
                 },
             ],
@@ -3454,6 +3464,88 @@ mod tests {
         );
     }
 
+    /// `line` with every run concealed.
+    fn concealed(line: &ShapedLine) -> Arc<ShapedLine> {
+        let mut line = line.clone();
+        for run in &mut line.runs {
+            run.concealment = Concealment::Concealed;
+        }
+        Arc::new(line)
+    }
+
+    fn underline_and_strike() -> FontDecorationFlags {
+        let mut flags = FontDecorationFlags::empty();
+        flags.insert(FontDecorations::Underline);
+        flags.insert(FontDecorations::Strikethrough);
+        flags
+    }
+
+    fn background_and_decorations(line: Arc<ShapedLine>) -> (Vec<f32>, Vec<f32>) {
+        bg_instances_test(
+            &[line],
+            8,
+            16,
+            false,
+            false,
+            CursorPos::default(),
+            &CursorVisualStyle::BlockCursorSteady,
+        )
+    }
+
+    #[test]
+    fn a_concealed_run_keeps_its_background_and_draws_no_decoration() {
+        let colors = StateColors::default().with_background_color(TerminalColor::Blue);
+        let visible = make_line(3, 8.0, colors, underline_and_strike());
+        let (visible_bg, visible_deco) = background_and_decorations(visible.clone());
+        assert_eq!(visible_bg.len(), 3 * BG_INSTANCE_FLOATS);
+        assert!(!visible_deco.is_empty(), "the visible run is decorated");
+
+        let (bg, deco) = background_and_decorations(concealed(&visible));
+        assert_eq!(bg, visible_bg, "the background is drawn unchanged");
+        assert!(deco.is_empty(), "no underline or strikethrough: {deco:?}");
+    }
+
+    #[test]
+    fn a_concealed_run_under_reverse_video_draws_the_swapped_background() {
+        let colors = StateColors::default()
+            .with_background_color(TerminalColor::Blue)
+            .with_reverse_video(ReverseVideo::On);
+        let visible = make_line(2, 8.0, colors, underline_and_strike());
+        let (visible_bg, _) = background_and_decorations(visible.clone());
+        assert_eq!(visible_bg.len(), 2 * BG_INSTANCE_FLOATS);
+
+        let (bg, deco) = background_and_decorations(concealed(&visible));
+        assert_eq!(bg, visible_bg, "the swapped colours' background is drawn");
+        assert_eq!(deco.len(), 0);
+    }
+
+    #[test]
+    fn a_decoration_next_to_a_concealed_run_is_kept() {
+        let colors = StateColors::default();
+        let hidden = make_line(2, 8.0, colors, underline_and_strike());
+        let shown = make_line(2, 8.0, colors, underline_and_strike());
+        let mut runs = vec![concealed(&hidden).runs[0].clone()];
+        let mut second = shown.runs[0].clone();
+        second.col_start = 2;
+        runs.push(second.clone());
+        let mixed = Arc::new(ShapedLine {
+            runs,
+            line_width: LineWidth::Normal,
+        });
+        let alone = Arc::new(ShapedLine {
+            runs: vec![second],
+            line_width: LineWidth::Normal,
+        });
+
+        let (_, deco) = background_and_decorations(mixed);
+        let (_, alone_deco) = background_and_decorations(alone);
+        assert_ne!(alone_deco.len(), 0);
+        assert_eq!(
+            deco, alone_deco,
+            "only the unconcealed run's decoration is drawn"
+        );
+    }
+
     #[test]
     fn a_block_split_over_runs_draws_its_underline_and_strikethrough_once() {
         use crate::gui::font_manager::FaceId;
@@ -3493,6 +3585,7 @@ mod tests {
                 colors: default_colors(),
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: Some(block),
             }
         };
@@ -6836,6 +6929,7 @@ mod tests {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             }],
             line_width: lw,

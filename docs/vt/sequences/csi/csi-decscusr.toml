@@ -6,7 +6,9 @@ status = "done"
 summary = "Sets the text cursor's shape and blink: block, underline or bar, steady or blinking."
 description = '''
 `Ps` 0 (or omitted) restores the configured cursor style, matching kitty,
-Ghostty and WezTerm; `Ps` 1 is a blinking block. The SP intermediate is
+Ghostty and WezTerm; `Ps` 1 is a blinking block; `Ps` 2 to 6 are the steady block, blinking
+underline, steady underline, blinking bar and steady bar. A `Ps` above 6 is ignored and leaves the
+style as it was, as in xterm. The SP intermediate is
 required: a bare `CSI Ps q` (DECLL) and `CSI Ps " q` (DECSCA) are
 recognised and ignored, not accepted as DECSCUSR. Extra cursors set with the
 kitty multiple-cursors shape 29 follow the style this sets.

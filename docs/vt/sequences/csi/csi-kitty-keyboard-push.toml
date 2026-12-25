@@ -24,7 +24,7 @@ and MEDIA_REVERSE (winit has no key for either), and IME commits (the
 terminal widget does not enable IME; Task 88 readies the encoder's pure-text
 path). See
 freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
-(`Some(b'>')` arm, `scorc.rs:44-48`) and terminal_handler/kitty_keyboard_stack.rs (the
+(`Some(b'>')` arm of `ansi_parser_inner_csi_finished_scorc`) and terminal_handler/kitty_keyboard_stack.rs (the
 per-screen bounded stack, `KittyKeyboardStack::push`, at most
 `KittyKeyboardFlags::MAX_STACK_DEPTH` = 256 entries, oldest evicted first).
 Differences from kitty's own implementation are catalogued in

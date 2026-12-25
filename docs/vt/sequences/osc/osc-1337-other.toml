@@ -1,0 +1,21 @@
+family = "osc"
+name = "iTerm2 Other Sub-Commands"
+syntax = "OSC 1337 ; command ST"
+status = "stub"
+summary = "iTerm2 proprietary sub-commands other than the file and image transfer ones are consumed and ignored."
+concepts = ["osc-parsing"]
+description = """Only `File=`, `MultipartFile=`, `FilePart=` and `FileEnd` are acted on (see the iTerm2
+Inline Image entry). Any other OSC 1337 sub-command, such as `SetMark`, `CurrentDir=` or
+`SetUserVar=`, is read to its terminator and ignored: it changes nothing and nothing is written
+back."""
+internal_notes = """The sub-command dispatch in `ansi_components/osc_iterm2.rs` falls through to
+`AnsiOscType::ITerm2Unknown`; the handler arm in `terminal_handler/osc.rs` only logs a warn line.
+Neither log carries any of the sequence's text: the parser logs the total sequence length at debug
+level and a fixed warn message, the handler a fixed message."""
+
+[[reference]]
+source = "iterm2-escape-codes"
+section = "Proprietary Escape Codes"
+
+[gap]
+importance = "low"

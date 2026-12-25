@@ -24,6 +24,7 @@ mod plain_overlay_paint;
 pub(crate) mod primary_selection;
 mod prompt_click;
 pub(crate) mod pty_mouse_report;
+pub(in crate::gui) mod reported_presses;
 pub(crate) mod search_damage;
 pub(crate) mod shift_override;
 pub(crate) mod widget;

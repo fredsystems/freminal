@@ -7,9 +7,9 @@ summary = "Not supported; freminal does not recognise this sequence."
 description = "In the specification, this toggles SGR attributes of every cell in a rectangular area."
 internal_notes = """
 Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`dollar()` routes only final byte `p` (DECRQM); final byte `t` falls to
-`_ => None` (csi_dispatch.rs:306), and `warn_unhandled` logs and drops it
-(csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+`dollar()` routes final bytes `p` (DECRQM) and `r` (DECCARA); final byte `t` falls to
+`_ => None` (in `dollar`, `csi_dispatch.rs`), and `warn_unhandled` logs and drops it
+(called from `dispatch_csi`). No arm is specific to this sequence, so `stub`
 does not apply. It used to be handled as a window operation, colliding with
 the `t` final byte of XTWINOPS. Its sibling DECCARA is implemented, and
 DECSACE's extent setting would apply to this too; DECRARA itself is not

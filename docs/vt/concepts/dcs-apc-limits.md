@@ -23,6 +23,13 @@ tmux;`), a doubled `ESC ESC` pair is treated as literal data rather than as a
 bare ESC, matching tmux's own escaping, and only an unpaired ESC followed by
 a byte other than `\` ends the wrapper.
 
+## SOS and PM strings
+
+Start of String (`ESC X`) and Privacy Message (`ESC ^`) strings end by the
+same rules as an APC string (`ESC \`, C1 ST under S8C1T, a bare ESC, CAN or
+SUB; BEL does not end them), but freminal keeps nothing of them. The body is
+dropped as it arrives, so they have no size cap.
+
 ## Size caps
 
 DCS and APC sequences have independent caps, because DCS routinely carries
