@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "recording"
+summary = "A recording that can no longer be written now stops and shows a failure toast instead of silently producing an incomplete file."
+details = """
+When freminal cannot write a running recording, for example because the disk is full, it turns the
+recording off, so the Session menu entry reads Start Recording again, and shows a "Recording
+failed" toast. For a recording started from the menu or shortcut, the toast shows the file path.
+The file is incomplete. Setting `routing_recording = "disabled"` under `[notifications]` hides the
+toast, but the recording still stops.
+"""

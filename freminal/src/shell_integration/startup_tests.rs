@@ -32,7 +32,9 @@
 //!
 //! A bash that is not installed is skipped with a visible message.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,7 +42,7 @@ use std::process::{Command, Stdio};
 use super::sync_to_disk;
 use super::test_shells::{
     BASH_NO_LINE_EDITING, BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws,
-    isolate_shell_env, osc133_payloads, quote, reported_pid,
+    isolate_shell_env, osc133_payloads, quote, quote_for, reported_pid, utf8_locale,
 };
 
 /// Temporary directory holding a fake home, the synced scripts, the fake system
@@ -1141,5 +1143,308 @@ fn zsh_errors_from_the_users_zshenv_are_visible() {
     assert!(
         stderr.contains("no_such_command_in_zshenv"),
         "the error from ~/.zshenv is missing from stderr {stderr:?}"
+    );
+}
+
+/// What a fish that sourced the script reports about `XDG_DATA_DIRS` and the
+/// two sentinels.
+struct FishXdgReport {
+    /// `None` when the variable is not set, else its raw bytes joined with `:`.
+    xdg_data_dirs: Option<Vec<u8>>,
+    data_dir_sentinel_set: bool,
+    xdg_sentinel_set: bool,
+    /// Whether the integration itself loaded (its prompt function exists).
+    integration_loaded: bool,
+}
+
+/// Starts `fish --no-config` with the environment freminal builds for it
+/// (`FishInjection`): the resources directory in `__FREMINAL_FISH_DATA_DIR`, the
+/// user's `XDG_DATA_DIRS` in `__FREMINAL_FISH_XDG_DATA_DIRS` when there is one,
+/// and `XDG_DATA_DIRS` led by the resources directory.  `early` is fish code run
+/// before the script is sourced, standing in for a conf.d snippet that ran
+/// first.
+fn fish_xdg_report(original: Option<&str>, early: &str, term_program: &str) -> FishXdgReport {
+    fish_xdg_report_with(original, early, term_program, FishExtraEnv::None)
+}
+
+/// An extra environment variable, and optionally a locale, for the fish a
+/// report starts.  The value is raw bytes so it can hold what is not UTF-8.
+enum FishExtraEnv {
+    None,
+    Bytes {
+        name: &'static str,
+        value: Vec<u8>,
+        locale: Option<&'static str>,
+    },
+}
+
+/// [`fish_xdg_report`] with an [`FishExtraEnv`] passed to fish.
+fn fish_xdg_report_with(
+    original: Option<&str>,
+    early: &str,
+    term_program: &str,
+    extra: FishExtraEnv,
+) -> FishXdgReport {
+    let fixture = Fixture::new();
+    let resources = fixture.tmp.path().join("resources");
+    let script = resources.join(TestShell::Fish.script());
+    let entry = resources.display().to_string();
+    let rest = match original {
+        Some(value) if !value.is_empty() => value,
+        _ => "/usr/local/share:/usr/share",
+    };
+    // What a child program receives, written by a child so no fish command
+    // substitution (which splits on newlines) touches the value.
+    let xdg_file = fixture.tmp.path().join("xdg-report");
+    let command = format!(
+        "{early}\nsource {}\n\
+         command sh -c 'if [ \"${{XDG_DATA_DIRS+x}}\" = x ]; then printf \"set:%s\" \"$XDG_DATA_DIRS\"; else printf unset; fi' > {}\n\
+         set -q __FREMINAL_FISH_DATA_DIR; and echo DATA_SENTINEL:set\n\
+         set -q __FREMINAL_FISH_XDG_DATA_DIRS; and echo XDG_SENTINEL:set\n\
+         functions -q __freminal_mark_prompt_start; and echo LOADED:yes\n",
+        quote_for(TestShell::Fish, &script.display().to_string()),
+        quote_for(TestShell::Fish, &xdg_file.display().to_string())
+    );
+    let mut cmd = Command::new(TestShell::Fish.program());
+    cmd.args(["--no-config", "-c", &command])
+        .env("HOME", &fixture.home)
+        .env("XDG_CONFIG_HOME", fixture.home.join(".config"))
+        .env("XDG_DATA_HOME", fixture.home.join(".local/share"))
+        .env("TERM_PROGRAM", term_program)
+        .env("__FREMINAL_FISH_DATA_DIR", &entry)
+        .env("XDG_DATA_DIRS", format!("{entry}:{rest}"))
+        .stdin(Stdio::null());
+    match original {
+        Some(value) => cmd.env("__FREMINAL_FISH_XDG_DATA_DIRS", value),
+        None => cmd.env_remove("__FREMINAL_FISH_XDG_DATA_DIRS"),
+    };
+    isolate_shell_env(&mut cmd);
+    if let FishExtraEnv::Bytes {
+        name,
+        value,
+        locale,
+    } = extra
+    {
+        cmd.env(name, OsString::from_vec(value));
+        if let Some(locale) = locale {
+            cmd.env("LANG", locale).env("LC_ALL", locale);
+            if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
+                cmd.env("LOCALE_ARCHIVE", archive);
+            }
+        }
+    }
+    let output = cmd.output().expect("run fish");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reported = std::fs::read(&xdg_file).unwrap_or_else(|e| {
+        panic!(
+            "no XDG report ({e}): stdout {stdout:?} stderr {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    let xdg_data_dirs = if reported == b"unset" {
+        None
+    } else {
+        reported.strip_prefix(b"set:").map(<[u8]>::to_vec)
+    };
+    FishXdgReport {
+        xdg_data_dirs,
+        data_dir_sentinel_set: stdout.contains("DATA_SENTINEL:set"),
+        xdg_sentinel_set: stdout.contains("XDG_SENTINEL:set"),
+        integration_loaded: stdout.contains("LOADED:yes"),
+    }
+}
+
+fn fish_installed() -> bool {
+    if TestShell::Fish.is_installed() {
+        true
+    } else {
+        eprintln!("SKIP: fish is not installed");
+        false
+    }
+}
+
+fn assert_sentinels_gone(report: &FishXdgReport) {
+    assert!(
+        !report.data_dir_sentinel_set,
+        "__FREMINAL_FISH_DATA_DIR stayed set"
+    );
+    assert!(
+        !report.xdg_sentinel_set,
+        "__FREMINAL_FISH_XDG_DATA_DIRS stayed set"
+    );
+}
+
+/// An `XDG_DATA_DIRS` the user never had is unset again.
+#[test]
+fn fish_unset_xdg_data_dirs_is_erased() {
+    if !fish_installed() {
+        return;
+    }
+    let report = fish_xdg_report(None, "", "freminal");
+    assert_eq!(report.xdg_data_dirs, None);
+    assert_sentinels_gone(&report);
+}
+
+/// The user's own value comes back exactly.
+#[test]
+fn fish_set_xdg_data_dirs_is_restored() {
+    if !fish_installed() {
+        return;
+    }
+    let report = fish_xdg_report(Some("/a:/b"), "", "freminal");
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some(b"/a:/b".as_slice()));
+    assert_sentinels_gone(&report);
+}
+
+/// An `XDG_DATA_DIRS` the user had set to the empty string is set and empty.
+#[test]
+fn fish_empty_xdg_data_dirs_is_restored_as_empty() {
+    if !fish_installed() {
+        return;
+    }
+    let report = fish_xdg_report(Some(""), "", "freminal");
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some(b"".as_slice()));
+    assert_sentinels_gone(&report);
+}
+
+/// Fish 4.10 imports every `*_DIRS` variable as a path variable; this
+/// reproduces that on older fish, ahead of the snippet under test.
+fn with_fish_path_typing(early: &str) -> String {
+    format!(
+        "set -gx --path XDG_DATA_DIRS $XDG_DATA_DIRS; \
+         set -q __FREMINAL_FISH_XDG_DATA_DIRS; \
+         and set -gx --path __FREMINAL_FISH_XDG_DATA_DIRS $__FREMINAL_FISH_XDG_DATA_DIRS\n{early}"
+    )
+}
+
+/// A change made before the script runs is kept; only freminal's entry goes.
+#[test]
+fn fish_change_before_the_script_keeps_the_change_minus_freminals_entry() {
+    if !fish_installed() {
+        return;
+    }
+    let plain = "set -gx XDG_DATA_DIRS \"/early:$XDG_DATA_DIRS\"";
+    let typed = with_fish_path_typing(plain);
+    for early in [plain, typed.as_str()] {
+        let report = fish_xdg_report(Some("/a:/b"), early, "freminal");
+        assert_eq!(
+            report.xdg_data_dirs.as_deref(),
+            Some(b"/early:/a:/b".as_slice()),
+            "{early}"
+        );
+        assert_sentinels_gone(&report);
+        let report = fish_xdg_report(None, early, "freminal");
+        assert_eq!(
+            report.xdg_data_dirs.as_deref(),
+            Some(b"/early:/usr/local/share:/usr/share".as_slice()),
+            "{early}"
+        );
+        assert_sentinels_gone(&report);
+    }
+}
+
+/// A directory containing a newline is restored byte for byte.
+#[test]
+fn fish_xdg_data_dirs_with_a_newline_is_restored_exactly() {
+    if !fish_installed() {
+        return;
+    }
+    let report = fish_xdg_report(Some("/a\nb:/c"), "", "freminal");
+    assert_eq!(
+        report.xdg_data_dirs.as_deref(),
+        Some(b"/a\nb:/c".as_slice())
+    );
+    assert_sentinels_gone(&report);
+}
+
+/// A change made before the script runs keeps a directory containing a newline.
+#[test]
+fn fish_change_before_the_script_keeps_a_directory_with_a_newline() {
+    if !fish_installed() {
+        return;
+    }
+    let plain = "set -gx XDG_DATA_DIRS \"/early:$XDG_DATA_DIRS\"";
+    let typed = with_fish_path_typing(plain);
+    for early in [plain, typed.as_str()] {
+        let report = fish_xdg_report(Some("/a\nb:/c"), early, "freminal");
+        assert_eq!(
+            report.xdg_data_dirs.as_deref(),
+            Some(b"/early:/a\nb:/c".as_slice()),
+            "{early}"
+        );
+        assert_sentinels_gone(&report);
+    }
+}
+
+/// A directory that is not valid UTF-8 survives byte for byte, in the default
+/// locale and in a UTF-8 one (an older fish's `read` drops such bytes there).
+#[test]
+fn fish_change_before_the_script_keeps_a_directory_that_is_not_utf8() {
+    if !fish_installed() {
+        return;
+    }
+    let plain = "set -gx XDG_DATA_DIRS \"$FREMINAL_TEST_EARLY_DIR:$XDG_DATA_DIRS\"";
+    let typed = with_fish_path_typing(plain);
+    let early_dir = b"/early/\xff/share".to_vec();
+    let expected = b"/early/\xff/share:/a:/b".as_slice();
+    let mut locales = vec![None];
+    locales.extend(utf8_locale().map(Some));
+    for early in [plain, typed.as_str()] {
+        for &locale in &locales {
+            let report = fish_xdg_report_with(
+                Some("/a:/b"),
+                early,
+                "freminal",
+                FishExtraEnv::Bytes {
+                    name: "FREMINAL_TEST_EARLY_DIR",
+                    value: early_dir.clone(),
+                    locale,
+                },
+            );
+            assert_eq!(
+                report.xdg_data_dirs.as_deref(),
+                Some(expected),
+                "locale {locale:?}, snippet {early}"
+            );
+            assert_sentinels_gone(&report);
+        }
+    }
+}
+
+/// An earlier snippet that set the variable to the empty string leaves it set
+/// and empty; one that erased it leaves it unset.
+#[test]
+fn fish_change_before_the_script_to_empty_or_unset_is_kept() {
+    if !fish_installed() {
+        return;
+    }
+    let report = fish_xdg_report(Some("/a:/b"), "set -gx XDG_DATA_DIRS ''", "freminal");
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some(b"".as_slice()));
+    assert_sentinels_gone(&report);
+    let report = fish_xdg_report(Some("/a:/b"), "set -e XDG_DATA_DIRS", "freminal");
+    assert_eq!(report.xdg_data_dirs, None);
+    assert_sentinels_gone(&report);
+}
+
+/// The restore does not depend on `TERM_PROGRAM`; the integration itself loads
+/// only under freminal.
+#[test]
+fn fish_restore_runs_whatever_term_program_says() {
+    if !fish_installed() {
+        return;
+    }
+    let other = fish_xdg_report(Some("/a:/b"), "", "other");
+    assert_eq!(other.xdg_data_dirs.as_deref(), Some(b"/a:/b".as_slice()));
+    assert_sentinels_gone(&other);
+    assert!(
+        !other.integration_loaded,
+        "the integration loaded under another terminal"
+    );
+    let ours = fish_xdg_report(Some("/a:/b"), "", "freminal");
+    assert_eq!(ours.xdg_data_dirs.as_deref(), Some(b"/a:/b".as_slice()));
+    assert_sentinels_gone(&ours);
+    assert!(
+        ours.integration_loaded,
+        "the integration did not load under freminal"
     );
 }

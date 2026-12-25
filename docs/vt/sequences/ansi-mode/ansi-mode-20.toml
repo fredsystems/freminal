@@ -5,11 +5,17 @@ name = "Line Feed/New Line Mode"
 syntax = "CSI 20 h"
 status = "done"
 summary = "Makes received line feeds also return the cursor to the left margin."
+description = """
+While set, a received line feed also returns the cursor to the left margin, and the Enter key sends
+CR LF instead of a bare CR.
+"""
 internal_notes = """
-Implemented; DECRQM answers `CSI 20 ; Ps $ y` (Task 130.C1); saved and cleared on VT52 entry, restored
-by `ESC <`. ECMA-48's own LINE FEED/NEW LINE MODE was deprecated in its 4th edition and removed in
-the 5th (Annex F.5.2): mode 20 there is reserved, "shall not be used" (clauses 8.3.106, 8.3.125). This entry
-therefore cites xterm, which still assigns `CSI 20 h` the historical DEC meaning, rather than ECMA-48.
+Enter encoding reads `line_feed_mode` from the snapshot (`TerminalSnapshot`). Implemented; DECRQM
+answers `CSI 20 ; Ps $ y` (Task 130.C1); saved and cleared on VT52 entry, restored by `ESC <`.
+ECMA-48's own LINE FEED/NEW LINE MODE was deprecated in its 4th edition and removed in the 5th
+(Annex F.5.2): mode 20 there is reserved, "shall not be used" (clauses 8.3.106, 8.3.125). This
+entry therefore cites xterm, which still assigns `CSI 20 h` the historical DEC meaning, rather
+than ECMA-48.
 """
 
 [[reference]]

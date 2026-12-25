@@ -9,12 +9,21 @@ internal_notes = """
 Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
 `dispatch_csi`'s group match has no
 `(CsiPrefix::None, CsiIntermediate::DoubleQuote)` arm, so it falls to the
-outer `_ => None` (csi_dispatch.rs:99), and `warn_unhandled` logs and drops
-it (csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+outer `_ => None` (in `dispatch_csi`, `csi_dispatch.rs`), and `warn_unhandled` logs and drops
+it (called from `dispatch_csi`). No arm is specific to this sequence, so `stub`
 does not apply. Before, it was misrouted to DECSCUSR and changed the cursor
 style. Not planned: the buffer's cell model has no per-cell
 protected-character bit, so DECSED (`CSI ? Ps J`) and DECSEL
 (`CSI ? Ps K`) selective erase are unimplemented as a consequence.
+
+Two things to know if this is ever revisited. First, Documents/FUTURE_PLANS.md B.54 says
+DECSERA "honours DECSCA", which conflicts with DECSCA being not-planned; one of the two
+must change if B.54 is activated. Second, the "no per-cell protected-character bit"
+rationale still holds, but `TextAttributes`
+(freminal-common/src/buffer_states/text_attributes.rs) has 4 spare bits: bits 20-23 of its
+24-bit word, the top four bits of the third byte (mask `0b1111_0000`), always zero. Bits
+0-15 are `FontDecorationFlags` (all 16 assigned), bit 16 is weight, bits 17-18 are blink, bit
+19 is concealment.
 """
 
 [[reference]]

@@ -17,13 +17,17 @@ use super::ReportMode;
 /// ignored (unless mouse tracking is active, in which case they are
 /// reported as mouse events).
 ///
+/// The mode is set by default, as in Ghostty, so a program that never sends
+/// `?1007` keeps the wheel-to-arrows behaviour. Resetting it is how a program
+/// turns that off.
+///
 /// Primary-screen scroll behaviour is unaffected by this mode.
 #[derive(Debug, Eq, PartialEq, Default, Clone, Copy)]
 pub enum AlternateScroll {
-    #[default]
-    /// Disabled — DECRST `?1007` (default)
+    /// Disabled — DECRST `?1007`
     Disabled,
-    /// Enabled — DECSET `?1007`
+    #[default]
+    /// Enabled — DECSET `?1007` (default)
     Enabled,
     /// DECRQM query
     Query,

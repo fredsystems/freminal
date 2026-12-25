@@ -26,11 +26,11 @@ The default keys are listed on the [keybindings reference](/docs/keybindings/). 
 
 When freminal starts your shell in a pane, it recognises bash, zsh and fish by the name of the program and sets up the environment so the scripts load first:
 
-| Shell | What freminal does                                                                          |
-| ----- | ------------------------------------------------------------------------------------------- |
-| bash  | Starts bash with `--posix --login` or `--rcfile` so the script loads first, as below        |
-| zsh   | Sets `ZDOTDIR` to the script's directory and restores your own `ZDOTDIR` afterwards         |
-| fish  | Puts the script's directory first in `XDG_DATA_DIRS` so fish loads its `vendor_conf.d` file |
+| Shell | What freminal does                                                                                                         |
+| ----- | -------------------------------------------------------------------------------------------------------------------------- |
+| bash  | Starts bash with `--posix --login` or `--rcfile` so the script loads first, as below                                       |
+| zsh   | Sets `ZDOTDIR` to the script's directory and restores your own `ZDOTDIR` afterwards                                        |
+| fish  | Puts the script's directory first in `XDG_DATA_DIRS` so fish loads its `vendor_conf.d` file, then puts your own value back |
 
 Bash starts the same kind of shell it would without shell integration:
 
@@ -44,6 +44,15 @@ if [ -f ~/.bashrc ]; then . ~/.bashrc; fi
 ```
 
 For zsh your usual files run after the script, `~/.zshenv` and the rest, and for fish its usual configuration. Your prompt theme, aliases and functions keep working. Prompt frameworks such as Starship are fine: the scripts re-attach their markers around whatever prompt you have.
+
+For fish, freminal's directory is in `XDG_DATA_DIRS` only long enough for fish to load the script. The script then puts your own value back, or leaves the variable unset if you had none, so programs you start from fish after startup do not see freminal's directory, and a fish you start from inside one loads no integration, as with bash and zsh. If something earlier in fish's startup changed `XDG_DATA_DIRS`, only freminal's entry is removed.
+
+A `ZDOTDIR` (zsh) or `XDG_DATA_DIRS` (fish) set in a [layout](layouts.md) pane's `env` counts as your own value: zsh reads your startup files from that `ZDOTDIR`, and fish gets that `XDG_DATA_DIRS` back. An inherited `ZDOTDIR` or `XDG_DATA_DIRS` (one in freminal's own environment) is kept the same way even when it is not valid UTF-8.
+
+zsh has one limit. zsh reads the global zshenv (`/etc/zshenv` or `/etc/zsh/zshenv`, depending on how your zsh was built) first, and `$ZDOTDIR/.zshenv` after it. If the global zshenv sets `ZDOTDIR`, that runs before freminal's script can restore yours, while `ZDOTDIR` still points at freminal's folder. What happens next depends on how it is set:
+
+- **A conditional default**, such as `: ${ZDOTDIR:=$HOME/.config/zsh}`. The default is not applied, because `ZDOTDIR` is already set, and zsh reads `~/.zshenv` and the rest from `$HOME`. To have your own `ZDOTDIR` used, set it in the login environment, so that freminal and your shell both inherit it, or in the pane's `env`, or in `~/.zshenv`.
+- **An unconditional assignment**, such as `export ZDOTDIR=...`. It overrides the login environment, the pane's `env` and freminal's folder, so zsh never reads freminal's script or your `~/.zshenv`, and the integration is off without a message. None of the workarounds above help. Change the assignment in the global zshenv to a conditional default (the form above), or remove it.
 
 The scripts are only loaded for a shell that freminal starts itself. They are not loaded when the pane runs a command instead of a shell (for example `freminal -- htop`), when the shell is anything other than bash, zsh or fish, or over `ssh` on a remote machine.
 
@@ -198,6 +207,8 @@ With shell integration, either freminal's own or another prompt that sends OSC 1
 
 Without shell integration, the screen is left blank and the prompt comes back when you press Enter. While a command is running, the screen is left blank too, and the prompt comes back when the command finishes.
 
+In a pane that is held open after its program exited, Reset Terminal does nothing. Once freminal has noticed the program exited, a toast says so (one at a time per pane); `routing_held_pane_reset` in the `[notifications]` section turns that toast off. A reset in the instant before freminal notices is ignored without a toast.
+
 The prompt is also left out when it has scrolled off the screen, when the screen's width changed, on the alternate screen (a full-screen program such as an editor), when a scroll region or left and right margins are set, when the cursor is above the prompt, or when output is being held back, for example during a file transfer.
 
 The modes the shell had set stay reset until its next prompt. For example, a paste is not bracketed until the shell draws its next prompt.
@@ -218,6 +229,7 @@ Other points:
 
 - **Two tools mark the same prompt.** Once a pane has seen freminal's own scripts, freminal ignores other tools' OSC 133 markers (Starship, fish's built-in ones, kitty's) in that pane, so they cannot create duplicate blocks. This holds even in a nested shell that does not run freminal's scripts, until the pane is fully reset (see above). In a pane that has never seen freminal's scripts, those tools' markers drive command blocks instead. Reporting your directory twice (OSC 7) is harmless.
 - **`~/.bashrc` is not read.** Your default shell is a login bash, which reads `~/.bash_profile` (or `~/.bash_login`, or `~/.profile`) and not `~/.bashrc`, just as it does without shell integration. Source `~/.bashrc` from `~/.bash_profile`, as shown in [How it is turned on](#how-it-is-turned-on).
+- **zsh has no integration, with no message.** Check whether `/etc/zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`; see [How it is turned on](#how-it-is-turned-on). A conditional default has workarounds there, and an unconditional assignment has to be changed or removed.
 - **`sudo` refuses to run.** Turn off `sudo_preserve_terminfo`, as above.
 - **Changes have no effect.** Settings that change how a pane is started apply to new panes only.
 

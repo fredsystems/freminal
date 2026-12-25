@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "terminal"
+summary = "SGR 0 no longer ends a hyperlink; only OSC 8 with an empty URI does, as in other terminals."

@@ -23,8 +23,10 @@ optional point, an optional exponent): `inf` and `nan` are rejected.
 Because cells keep the palette index rather than a resolved color, changing a
 palette entry recolors text already on screen, and the basic ANSI colors
 (0-15) follow a palette override too.
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-4;c;spec.123F"

@@ -268,7 +268,7 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 | `cargo bench --no-run --all`                                           | Compile benchmarks without running                                                     |
 | `cargo xtask coverage`                                                 | Generate coverage report (lcov)                                                        |
 | `cargo fmt --all -- --check`                                           | Check formatting                                                                       |
-| `cargo xtask check-windows`                                            | Clippy for windows-gnu (Windows cross-check; `default` shell)                          |
+| `cargo xtask check-windows`                                            | Clippy for windows-gnu: all targets, then lib/bin-only (`default` shell)               |
 | `cargo xtask check-macos`                                              | Clippy for aarch64-apple-darwin, minus `freminal`/`freminal-notify` (`default` shell)  |
 | `cargo xtask check-gl-pixel`                                           | Clippy on `freminal` with only the `gl-pixel` feature                                  |
 | `cargo xtask check-docs`                                               | Rustdoc for the workspace with `-D warnings`                                           |

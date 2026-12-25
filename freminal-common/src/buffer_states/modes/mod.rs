@@ -52,6 +52,7 @@ pub mod srm;
 pub mod sync_updates;
 pub mod theme;
 pub mod unknown;
+pub mod urxvt_mouse;
 pub mod xt_rev_wrap2;
 pub mod xtcblink;
 pub mod xtextscrn;

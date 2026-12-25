@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "notifications"
+summary = "An OSC 777 sequence that is not a `notify` request no longer shows a notification."
+details = """
+OSC 777 is rxvt-unicode's extension command. Only `OSC 777 ; notify ; title ; body` is a desktop
+notification; any other extension name is now ignored instead of being shown as the body of an
+untitled notification.
+"""

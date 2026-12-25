@@ -44,6 +44,7 @@ use std::sync::{Arc, Weak};
 use crossbeam_channel::Sender;
 use freminal_common::base64::encode;
 use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::window_manipulation::{
     Osc52Location, Osc52Payload, Osc52Selection,
 };
@@ -83,13 +84,20 @@ pub(super) struct Osc52Query {
     /// The location the query asked about; its `c` or `p` is echoed in the
     /// reply.
     pub(super) location: Osc52Location,
+    /// The terminator the query ended with; the reply ends with it too.
+    pub(super) terminator: OscTerminator,
 }
 
 impl Osc52Query {
-    pub(super) fn new(reply: &Arc<Sender<InputEvent>>, location: Osc52Location) -> Self {
+    pub(super) fn new(
+        reply: &Arc<Sender<InputEvent>>,
+        location: Osc52Location,
+        terminator: OscTerminator,
+    ) -> Self {
         Self {
             reply: Arc::downgrade(reply),
             location,
+            terminator,
         }
     }
 }
@@ -279,8 +287,9 @@ fn answer_osc52_query(query: &Osc52Query, outcome: &ReadOutcome) {
     send_gui_reply(
         &reply_tx,
         GuiReply::Clipboard {
-            selection: query.location.reply_selection().to_owned(),
+            selection: query.location.reply_selection().into(),
             base64_payload: reply_payload(outcome),
+            terminator: query.terminator,
         },
     );
 }
@@ -810,7 +819,7 @@ mod tests {
     ) -> (Arc<Sender<InputEvent>>, Receiver<InputEvent>, Osc52Query) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let tx = Arc::new(tx);
-        let query = Osc52Query::new(&tx, location);
+        let query = Osc52Query::new(&tx, location, OscTerminator::St);
         (tx, rx, query)
     }
 
@@ -1017,8 +1026,30 @@ mod tests {
         assert_eq!(
             only_reply(&rx),
             GuiReply::Clipboard {
-                selection: "c".to_owned(),
+                selection: "c".into(),
                 base64_payload: "aGVsbG8=".to_owned(),
+                terminator: OscTerminator::St,
+            }
+        );
+    }
+
+    #[test]
+    fn an_osc52_answer_ends_with_the_terminator_its_query_ended_with() {
+        let mut win = window();
+        let (tx, rx, _) = query_on_new_channel(Osc52Location::Clipboard);
+        let query = Osc52Query::new(&tx, Osc52Location::Clipboard, OscTerminator::Bel);
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        let mut next = tokens();
+        win.clipboard_reads.request_queued(&mut next);
+
+        complete(&mut win, ReadToken(100), text("hello"));
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::Clipboard {
+                selection: "c".into(),
+                base64_payload: "aGVsbG8=".to_owned(),
+                terminator: OscTerminator::Bel,
             }
         );
     }
@@ -1040,8 +1071,9 @@ mod tests {
         assert_eq!(
             only_reply(&rx),
             GuiReply::Clipboard {
-                selection: "c".to_owned(),
+                selection: "c".into(),
                 base64_payload: String::new(),
+                terminator: OscTerminator::St,
             },
             "the same reply a denied or failed read gets"
         );
@@ -1075,8 +1107,9 @@ mod tests {
         assert_eq!(
             only_reply(&rx),
             GuiReply::Clipboard {
-                selection: "p".to_owned(),
+                selection: "p".into(),
                 base64_payload: String::new(),
+                terminator: OscTerminator::St,
             }
         );
     }
@@ -1097,8 +1130,9 @@ mod tests {
         assert_eq!(
             only_reply(&rx),
             GuiReply::Clipboard {
-                selection: "c".to_owned(),
+                selection: "c".into(),
                 base64_payload: String::new(),
+                terminator: OscTerminator::St,
             }
         );
     }
@@ -1134,15 +1168,17 @@ mod tests {
         assert_eq!(
             only_reply(&rx_a),
             GuiReply::Clipboard {
-                selection: "c".to_owned(),
+                selection: "c".into(),
                 base64_payload: encode(b"for a"),
+                terminator: OscTerminator::St,
             }
         );
         assert_eq!(
             only_reply(&rx_b),
             GuiReply::Clipboard {
-                selection: "p".to_owned(),
+                selection: "p".into(),
                 base64_payload: encode(b"for b"),
+                terminator: OscTerminator::St,
             }
         );
     }
@@ -1183,8 +1219,9 @@ mod tests {
         assert_eq!(
             only_reply(&rx),
             GuiReply::Clipboard {
-                selection: "p".to_owned(),
+                selection: "p".into(),
                 base64_payload: encode(b"primary text"),
+                terminator: OscTerminator::St,
             }
         );
     }
@@ -1201,8 +1238,9 @@ mod tests {
         assert_eq!(
             only_reply(&rx),
             GuiReply::Clipboard {
-                selection: "p".to_owned(),
+                selection: "p".into(),
                 base64_payload: String::new(),
+                terminator: OscTerminator::St,
             }
         );
     }
@@ -1391,8 +1429,9 @@ mod tests {
         assert_eq!(
             only_reply(&rx_q),
             GuiReply::Clipboard {
-                selection: "c".to_owned(),
+                selection: "c".into(),
                 base64_payload: encode(b"clip"),
+                terminator: OscTerminator::St,
             }
         );
         assert!(rx.try_recv().is_err(), "the kitty read is still waiting");

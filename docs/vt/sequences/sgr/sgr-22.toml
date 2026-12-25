@@ -6,7 +6,7 @@ summary = "Clears both bold and faint, restoring normal intensity."
 codes = "22"
 internal_notes = '''
 SGR.md note: "Neither bold nor faint; clears both. For independent
-control see 221 and 222." `freminal-common/src/sgr.rs:101`
+control see 221 and 222." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`
 (`22 => Self::NormalIntensity`); the `NormalIntensity` arm of `apply_sgr` (`terminal_handler/sgr.rs`)
 clears both the bold and faint decorations.
 '''

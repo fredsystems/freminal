@@ -192,6 +192,7 @@ let
           routing_paste_blocked
           routing_config_reload
           routing_kitty_file_images
+          routing_held_pane_reset
           routing_program_blocked
           routing_program_done
           routing_program_error
@@ -1319,7 +1320,7 @@ in
           );
           default = null;
           description = ''
-            Routing for the recording started/stopped toast: "toast"
+            Routing for the recording started/stopped/failed toast: "toast"
             (in-app only) or "disabled" (suppress).
             Null uses the default ("toast").
           '';
@@ -1367,6 +1368,22 @@ in
             Routing for the toast shown when images a program sent as files
             or shared memory were blocked in a pane: "toast" (in-app only)
             or "disabled" (suppress).
+            Null uses the default ("toast").
+          '';
+        };
+
+        routing_held_pane_reset = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the toast shown when Reset Terminal is used in a pane
+            whose program has exited: "toast" (in-app only) or "disabled"
+            (suppress).
             Null uses the default ("toast").
           '';
         };

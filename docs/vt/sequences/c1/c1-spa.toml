@@ -6,7 +6,7 @@ status = "missing"
 summary = "Is not recognised."
 internal_notes = """No 7-bit `b'V'` arm in `ansi_components/standard.rs`'s
 intermediate-less match (falls to `_ => Invalid`), and the 8-bit form falls
-into `ansi.rs:596`'s `_ => {}` catch-all. COVERAGE's "ESC X / ESC V/W" row
+into the `_ => {}` catch-all of `ansi_parser_inner_empty` (`ansi.rs`). COVERAGE's "ESC X / ESC V/W" row
 wrongly merged this with SOS under "Start/End Guarded Area"; corrected per
 R183.1/R183.5 (one entry per sequence; the code decides between conflicting
 documents)."""

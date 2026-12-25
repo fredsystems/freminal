@@ -41,6 +41,8 @@ raise a notification, which obeys the `[notifications]` settings
 `enabled`), and can ask the window manager for the window's attention
 (`program_status_attention`). Each pane does this at most once every 10 seconds. The
 separate `OSC 9 ; 4` progress bar is unaffected.
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 internal_notes = '''
 Types and limits: `freminal-common/src/buffer_states/program_status.rs`.

@@ -9,6 +9,7 @@ pub mod csi_commands;
 pub(crate) mod csi_dispatch;
 pub(crate) mod csi_key;
 pub mod dcs;
+pub mod discard_string;
 pub mod osc;
 #[cfg(test)]
 mod osc_bulk_tests;

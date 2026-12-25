@@ -4,7 +4,7 @@ syntax = "ESC % @"
 status = "stub"
 summary = "Recognised and ignored; freminal never changes its active character set away from UTF-8."
 internal_notes = '''
-`standard.rs:233` dispatches to `TerminalOutput::CharsetDefault`;
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::CharsetDefault`;
 the `CharsetDefault | CharsetUTF8` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) debug-logs "Default/UTF-8 charset selection
 (ESC % @ / ESC % G) intentionally ignored". Not planned per COVERAGE and
 SUPPORTED_CONTROL_CODES.

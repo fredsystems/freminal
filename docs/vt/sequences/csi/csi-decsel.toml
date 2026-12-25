@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "DECSEL"
+name = "Selective Erase in Line"
+syntax = "CSI ? Ps K"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence, so it does nothing."
+internal_notes = """
+`question()` in `csi_dispatch.rs` has no `K` arm, so `CSI ? Ps K` returns `None` and
+`dispatch_csi` calls `warn_unhandled`, which logs and drops it. No arm is specific to this
+sequence, so `stub` does not apply. Plain `CSI Ps K` (EL) is unaffected. Selective erase spares
+cells marked protected by DECSCA (`csi-decsca`, not planned: the cell model has no
+protected-character bit), so implementing it is tied to that decision; see also
+`Documents/FUTURE_PLANS.md` B.54, whose DECSERA approach assumes protection exists.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECSEL.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Ps-K.1CF7"
+
+[gap]
+importance = "low"

@@ -13,4 +13,4 @@ resolved color, resetting an entry recolors text already on screen.
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-1-0-4;c.1114"

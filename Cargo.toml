@@ -27,7 +27,6 @@ assert_cmd = "2.2.2"
 # `NO_AUTO_START` calls. Its timer runs on async-io's own reactor thread, so
 # it works inside `zbus::block_on`.
 async-io = "2.7.0"
-bitflags = "2.13.2"
 cargo_metadata = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 clap-cargo = { version = "0.19.1", features = ["cargo_metadata"] }

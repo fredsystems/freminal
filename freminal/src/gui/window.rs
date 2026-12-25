@@ -241,9 +241,9 @@ pub(super) const fn egui_button_from_windowing(
 ///   never armed must not blank out an unrelated button that IS
 ///   genuinely held (e.g. the user is chording left+shift-right).
 ///
-/// `origin` is what was under the pointer at this event, classified by the
-/// caller (this function does not know where the pointer is). It is recorded
-/// on a press that arms the state and ignored on a release, so a press keeps
+/// `origin` is what was under the pointer at this event (chrome or the
+/// terminal), classified by the caller (this function does not know where the
+/// pointer is). It is recorded on a press that arms the state and ignored on a release, so a press keeps
 /// the origin it began with until its matching release (or a loss of pointer
 /// presence) ends it.
 ///
@@ -359,6 +359,10 @@ pub(super) struct PerWindowState {
     /// press began over window chrome: a press that begins on a tab label or
     /// the menu bar is the chrome's gesture, so its motion is not reported to
     /// the application even once the pointer crosses into the terminal.
+    ///
+    /// Which pane's program saw the press is not recorded here: each pane's
+    /// `ViewState::reported_presses` says whether it reported the press, and
+    /// the motion path reports a drag only to the pane that did.
     pub(super) held_pointer_button: Option<HeldPress>,
 
     /// The last pointer position `App::on_pointer_moved` observed, in egui
@@ -536,6 +540,16 @@ pub(super) struct PerWindowState {
     /// here.  Drained and dispatched at the top of the active pane's input
     /// processing each frame.
     pub(super) pending_menu_actions: Vec<freminal_common::keybindings::KeyAction>,
+
+    /// The panes where Reset Terminal was refused because their program had
+    /// exited, in the order the refusals happened.
+    ///
+    /// Recorded by the code that knows which pane it was (the pane loop for
+    /// the bound key, the menu dispatch for the Edit menu entry), so the
+    /// toast that says so is anchored to that pane whatever is active by the
+    /// time it is raised. Drained once per frame by
+    /// `FreminalGui::raise_held_pane_reset_toasts`, which never sends anything.
+    pub(super) refused_resets: Vec<super::panes::PaneId>,
 
     /// The layout picker for this window.
     ///

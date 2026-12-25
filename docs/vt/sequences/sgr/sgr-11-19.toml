@@ -6,7 +6,7 @@ summary = "Selects alternative font n − 10; freminal recognises these but has 
 codes = "11-19"
 internal_notes = '''
 SGR.md note: "Select alternative font n − 10." Completion "not
-planned". `freminal-common/src/sgr.rs:90-98` map each code to
+planned". `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` map each code to
 `AlternativeFont1`..`AlternativeFont9`; `apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm all nine.
 '''
 

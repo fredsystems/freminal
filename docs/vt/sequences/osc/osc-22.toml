@@ -6,15 +6,28 @@ summary = "Sets, pushes, pops or queries the mouse pointer shape shown over the 
 concepts = ["osc-parsing"]
 description = '''
 The first byte chooses the operation: `=` or no prefix sets (replacing the
-top of a 16-entry stack), `>` pushes, `<` pops, and `?` queries, always
-replying with the current shape, its support and the default/grabbed shapes.
-Names are the standard CSS cursor names plus kitty's legacy aliases; an
-unknown name is ignored.
+top of a 16-entry stack), `>` pushes, `<` pops, and `?` queries. Names are the standard CSS cursor names plus
+kitty's legacy aliases; an unknown name in a set or push is ignored, and at most 64 names
+(empty ones included) are read from one sequence, the rest being dropped.
+
+A query replies `OSC 22 ; item , item ... ST`, one item per name asked about, in order. A
+supported name answers `1` and an unsupported or unknown one `0`. `__current__` answers the
+CSS name of the shape on top of the screen's stack, or `0` when none is set, and `__default__`
+and `__grabbed__` answer `default`. A query with no names is one empty name, so it answers
+`22;0`. Names past the 64th are not answered, so a long query gets at most 64 items.
 
 The shape only applies over terminal content — the command-block gutter, a
 fold placeholder and URL hover take precedence — and each screen (main and
 alternate) keeps its own stack, which persists across screen switches and is
 cleared by a full reset.
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
+'''
+internal_notes = '''
+The parser is `handle_osc_pointer_shape` and `parse_body` in `ansi_components/osc_pointer_shape.rs`;
+`bounded_segments` applies `MAX_OSC22_NAMES` (`freminal-common`, `pointer_shape`). `classify_query`
+sorts each item into a `PointerShapeQuery`, and `query_item` in `terminal_handler/osc_pointer.rs`
+turns it into the reply item; `write_osc_response` ends the reply with the query's terminator.
 '''
 
 [[reference]]

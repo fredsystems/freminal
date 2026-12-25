@@ -8,7 +8,7 @@ description = """A non-ASCII character consumes the shift and prints
 unmapped. The 8-bit form (`0x8E`) acts only when S8C1T is active, in ANSI
 mode, and at a UTF-8 character boundary."""
 internal_notes = """`TerminalOutput::SingleShift(CharsetSlot::G2)`; 7-bit
-dispatch `standard.rs:293`, 8-bit dispatch `ansi.rs:591`. Task 147.20."""
+dispatch `standard.rs` (`standard_parser_inner`), 8-bit dispatch `ansi.rs` (`ansi_parser_inner_empty`). Task 147.20."""
 
 [[reference]]
 source = "ecma-48"

@@ -52,6 +52,7 @@ use freminal_common::{
         modes::reverse_wrap_around::ReverseWrapAround,
         modes::s8c1t::S8c1t,
         modes::srm::Srm,
+        modes::urxvt_mouse::UrxvtMouse,
         modes::xt_rev_wrap2::XtRevWrap2,
         modes::xtcblink::XtCBlink,
         modes::xtextscrn::{AltScreen47, AltScreen1047, SaveCursor1048, XtExtscrn},
@@ -2101,7 +2102,7 @@ impl TerminalHandler {
                 self.buffer
                     .change_attributes(*area, self.attribute_change_extent, &|tag| {
                         for sgr in attributes {
-                            sgr::apply_deccara_sgr(tag, sgr);
+                            sgr::apply_sgr(tag, sgr);
                         }
                     });
             }
@@ -2667,10 +2668,22 @@ impl TerminalHandler {
                     self.write_csi_response(&Decsclm::Query.report(None));
                 }
 
+                // ── urxvt mouse encoding (?1015) — recognised, never settable ──
+                Mode::UrxvtMouse(UrxvtMouse::Query) => {
+                    self.write_csi_response(&UrxvtMouse::Query.report(None));
+                }
+                Mode::UrxvtMouse(UrxvtMouse::Set | UrxvtMouse::Reset) => {
+                    tracing::debug!("urxvt mouse encoding set/reset intentionally ignored: {mode}");
+                }
+
+                // Set and reset change nothing: smooth scrolling is not
+                // implemented, and DECRQM reports the mode permanently reset.
+                Mode::Decsclm(Decsclm::SmoothScroll | Decsclm::FastScroll) => {
+                    tracing::debug!("DECSCLM set/reset intentionally ignored: {mode}");
+                }
+
                 // ── Modes parsed but not yet acted on ─────────────────
-                Mode::NoOp
-                | Mode::Decsclm(Decsclm::SmoothScroll | Decsclm::FastScroll)
-                | Mode::Unknown(_) => {
+                Mode::NoOp | Mode::Unknown(_) => {
                     tracing::warn!("Mode not acted on by TerminalHandler: {mode}");
                 }
             },
@@ -2711,13 +2724,13 @@ impl TerminalHandler {
                 tracing::debug!("SevenBitControl (S7C1T) — mode sync handled by TerminalState");
             }
             TerminalOutput::AnsiConformanceLevelOne => {
-                tracing::warn!("AnsiConformanceLevelOne not yet implemented (ignored)");
+                tracing::debug!("AnsiConformanceLevelOne intentionally ignored");
             }
             TerminalOutput::AnsiConformanceLevelTwo => {
-                tracing::warn!("AnsiConformanceLevelTwo not yet implemented (ignored)");
+                tracing::debug!("AnsiConformanceLevelTwo intentionally ignored");
             }
             TerminalOutput::AnsiConformanceLevelThree => {
-                tracing::warn!("AnsiConformanceLevelThree not yet implemented (ignored)");
+                tracing::debug!("AnsiConformanceLevelThree intentionally ignored");
             }
             TerminalOutput::DoubleLineHeightTop => {
                 self.set_line_size(freminal_buffer::row::LineWidth::DoubleHeightTop);
@@ -2783,8 +2796,8 @@ impl TerminalHandler {
             TerminalOutput::RequestDeviceNameAndVersion => {
                 self.handle_device_name_and_version();
             }
-            TerminalOutput::RequestSecondaryDeviceAttributes { param: _param } => {
-                self.handle_secondary_device_attributes();
+            TerminalOutput::RequestSecondaryDeviceAttributes { param } => {
+                self.handle_secondary_device_attributes(*param);
             }
             TerminalOutput::KittyKeyboardQuery => {
                 let flags = self.kitty_keyboard_flags();
@@ -2857,23 +2870,30 @@ mod tests {
     use super::*;
     use freminal_common::buffer_states::charset::{CharacterSet, CharsetSlot};
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp, PaletteReset};
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {
-        AnsiOscType::PaletteColors(vec![PaletteColorOp {
-            index,
-            request: ColorRequest::Set((r, g, b)),
-        }])
+        AnsiOscType::PaletteColors(
+            vec![PaletteColorOp {
+                index,
+                request: ColorRequest::Set((r, g, b)),
+            }],
+            OscTerminator::St,
+        )
     }
 
     /// OSC 4 query of one palette entry.
     fn query_palette_osc(index: u8) -> AnsiOscType {
-        AnsiOscType::PaletteColors(vec![PaletteColorOp {
-            index,
-            request: ColorRequest::Query,
-        }])
+        AnsiOscType::PaletteColors(
+            vec![PaletteColorOp {
+                index,
+                request: ColorRequest::Query,
+            }],
+            OscTerminator::St,
+        )
     }
 
     #[test]
@@ -3089,7 +3109,7 @@ mod tests {
         // CSI r with no params: parser sends (1, usize::MAX)
         handler.handle_set_scroll_region(1, usize::MAX);
 
-        // usize::MAX >= height → invalid → resets to full screen [0, 23]
+        // usize::MAX is "no bottom given": the last line, so the full screen [0, 23]
         let (top, bottom) = handler.buffer().scroll_region();
         assert_eq!(top, 0);
         assert_eq!(bottom, 23);
@@ -3099,32 +3119,34 @@ mod tests {
     fn test_handle_scroll_region_single_row() {
         let mut handler = TerminalHandler::new(80, 24);
 
-        // top == bottom (1-based) → 0-based top >= bottom → resets to full screen
+        // top == bottom (1-based) → ignored: the region stays as it was
+        handler.handle_set_scroll_region(3, 10);
         handler.handle_set_scroll_region(5, 5);
         let (top, bottom) = handler.buffer().scroll_region();
-        assert_eq!(top, 0);
-        assert_eq!(bottom, 23);
+        assert_eq!(top, 2);
+        assert_eq!(bottom, 9);
     }
 
     #[test]
     fn test_handle_scroll_region_inverted() {
         let mut handler = TerminalHandler::new(80, 24);
 
-        // Inverted range → invalid → resets to full screen
+        // Inverted range → ignored: the region stays as it was
+        handler.handle_set_scroll_region(3, 10);
         handler.handle_set_scroll_region(20, 5);
         let (top, bottom) = handler.buffer().scroll_region();
-        assert_eq!(top, 0);
-        assert_eq!(bottom, 23);
+        assert_eq!(top, 2);
+        assert_eq!(bottom, 9);
     }
 
     #[test]
     fn test_handle_scroll_region_bottom_beyond_screen() {
         let mut handler = TerminalHandler::new(80, 24);
 
-        // bottom (1-based 30) exceeds height (24) → 0-based 29 >= 24 → resets
-        handler.handle_set_scroll_region(1, 30);
+        // bottom (1-based 30) exceeds height (24) → clamped to the last line
+        handler.handle_set_scroll_region(5, 30);
         let (top, bottom) = handler.buffer().scroll_region();
-        assert_eq!(top, 0);
+        assert_eq!(top, 4);
         assert_eq!(bottom, 23);
     }
 
@@ -3434,12 +3456,16 @@ mod tests {
             clipboard_read: ClipboardRead::Allowed,
             ..HostCapabilities::default()
         });
-        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(
+            Osc52Selection::Clipboard,
+            OscTerminator::St,
+        ));
         let cmds = handler.take_window_commands();
         assert_eq!(
             cmds,
             vec![WindowManipulation::QueryClipboard(
-                Osc52Selection::Clipboard
+                Osc52Selection::Clipboard,
+                OscTerminator::St
             )]
         );
     }
@@ -3447,7 +3473,10 @@ mod tests {
     #[test]
     fn handle_osc_query_clipboard_is_denied_by_default_and_the_gui_is_only_notified() {
         let mut handler = TerminalHandler::new(80, 24);
-        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(
+            Osc52Selection::Clipboard,
+            OscTerminator::St,
+        ));
         assert_eq!(
             handler.take_window_commands(),
             vec![WindowManipulation::ClipboardReadDenied]
@@ -3475,7 +3504,10 @@ mod tests {
             Osc52Selection::Clipboard,
             Osc52Payload::new(b"first".to_vec()),
         ));
-        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(
+            Osc52Selection::Clipboard,
+            OscTerminator::St,
+        ));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 2);
 
@@ -3697,9 +3729,10 @@ mod tests {
     ) {
         use freminal_common::buffer_states::pointer_shape::{PointerShapeEntry, PointerShapeOp};
 
-        handler.handle_osc(&AnsiOscType::PointerShape(PointerShapeOp::Set(vec![
-            PointerShapeEntry::Shape(shape),
-        ])));
+        handler.handle_osc(&AnsiOscType::PointerShape(
+            PointerShapeOp::Set(vec![PointerShapeEntry::Shape(shape)]),
+            OscTerminator::St,
+        ));
     }
 
     #[test]
@@ -4510,10 +4543,7 @@ mod tests {
         let (mut handler, rx) = handler_with_pty();
         handler.process_outputs(&[TerminalOutput::RequestDeviceAttributes]);
         let resp = recv_pty_string(&rx);
-        assert!(
-            resp.contains("?65;"),
-            "DA1 ANSI response should contain '?65;'"
-        );
+        assert_eq!(resp, "\x1b[?65;1;4;17;18;22c");
     }
 
     #[test]
@@ -4528,12 +4558,19 @@ mod tests {
     #[test]
     fn da2_response() {
         let (mut handler, rx) = handler_with_pty();
-        handler.handle_secondary_device_attributes();
+        handler.handle_secondary_device_attributes(0);
         let resp = recv_pty_string(&rx);
-        assert!(
-            resp.contains(">65;0;0c"),
-            "DA2 should respond with >65;0;0c"
-        );
+        assert_eq!(resp, "\x1b[>65;0;0c");
+    }
+
+    #[test]
+    fn da2_with_a_non_zero_parameter_is_not_answered() {
+        let (mut handler, rx) = handler_with_pty();
+        handler.process_outputs(&[
+            TerminalOutput::RequestSecondaryDeviceAttributes { param: 1 },
+            TerminalOutput::RequestSecondaryDeviceAttributes { param: 5 },
+        ]);
+        assert!(rx.try_recv().is_err(), "no reply expected");
     }
 
     #[test]
@@ -5321,6 +5358,24 @@ mod tests {
         handler.process_outputs(&[TerminalOutput::AnsiConformanceLevelTwo]);
         handler.process_outputs(&[TerminalOutput::AnsiConformanceLevelThree]);
         // All are logged-only
+    }
+
+    #[test]
+    fn deliberately_ignored_requests_do_not_warn() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let events = crate::log_capture::capture(|| {
+            handler.process_outputs(&[
+                TerminalOutput::Mode(Mode::Decsclm(Decsclm::SmoothScroll)),
+                TerminalOutput::Mode(Mode::Decsclm(Decsclm::FastScroll)),
+                TerminalOutput::AnsiConformanceLevelOne,
+                TerminalOutput::AnsiConformanceLevelTwo,
+                TerminalOutput::AnsiConformanceLevelThree,
+            ]);
+        });
+        assert!(
+            crate::log_capture::warnings(&events).is_empty(),
+            "an intentionally ignored request is not a fault: {events:?}"
+        );
     }
 
     #[test]

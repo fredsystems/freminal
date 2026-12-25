@@ -29,7 +29,7 @@ use freminal_common::{
         cell_width::WidthSource,
         cursor::{ReverseVideo, StateColors},
         fonts::{
-            BlinkState, FontDecorationFlags, FontDecorations, FontWeight, Framing,
+            BlinkState, Concealment, FontDecorationFlags, FontDecorations, FontWeight, Framing,
             IdeogramOverline, IdeogramStress, IdeogramUnderline, Overline, Subscript, Superscript,
             UnderlineStyle,
         },
@@ -1154,6 +1154,29 @@ const fn decode_blink(byte: u8) -> Option<BlinkState> {
     }
 }
 
+/// Bit of the blink byte that holds concealment; bits 0 and 1 hold the blink
+/// state. A format run with visible text writes the byte it always did.
+const CONCEALED_BIT: u8 = 0b100;
+
+const fn encode_blink_and_concealment(blink: BlinkState, concealment: Concealment) -> u8 {
+    let concealed = match concealment {
+        Concealment::Visible => 0,
+        Concealment::Concealed => CONCEALED_BIT,
+    };
+    encode_blink(blink) | concealed
+}
+
+const fn decode_blink_and_concealment(byte: u8) -> Option<(BlinkState, Concealment)> {
+    let concealment = match byte & CONCEALED_BIT {
+        0 => Concealment::Visible,
+        _ => Concealment::Concealed,
+    };
+    match decode_blink(byte & !CONCEALED_BIT) {
+        Some(blink) => Some((blink, concealment)),
+        None => None,
+    }
+}
+
 // ===========================================================================
 // `Url` encoding
 // ===========================================================================
@@ -1222,7 +1245,10 @@ fn encode_format_tag(tag: &FormatTag, out: &mut Vec<u8>) {
     out.push(encode_font_weight(tag.attributes.font_weight()));
     out.extend_from_slice(&encode_font_decorations(tag.attributes.decorations()).to_le_bytes());
     encode_url(tag.url.as_deref(), out);
-    out.push(encode_blink(tag.attributes.blink()));
+    out.push(encode_blink_and_concealment(
+        tag.attributes.blink(),
+        tag.attributes.concealment(),
+    ));
 }
 
 /// Decode the `url: Option<Arc<Url>>` field written by [`encode_url`].
@@ -1262,7 +1288,9 @@ fn decode_format_tag(bytes: &[u8], pos: &mut usize) -> Option<FormatTag> {
         _ => return None,
     };
 
-    let blink = decode_blink(read_u8(bytes, pos)?)?;
+    let (blink, concealment) = decode_blink_and_concealment(read_u8(bytes, pos)?)?;
+    let mut attributes = TextAttributes::new(font_weight, font_decorations, blink);
+    attributes.set_concealment(concealment);
 
     Some(FormatTag {
         // Reconstructed with the default positional range — see the
@@ -1275,7 +1303,7 @@ fn decode_format_tag(bytes: &[u8], pos: &mut usize) -> Option<FormatTag> {
             underline_color,
             reverse_video,
         },
-        attributes: TextAttributes::new(font_weight, font_decorations, blink),
+        attributes,
         url,
     })
 }
@@ -2038,6 +2066,44 @@ mod tests {
             tag.attributes.set_blink(*state);
             row.insert_text(i, &[TChar::Ascii(b'b')], &tag);
         }
+        assert_byte_round_trip_exact(&row);
+    }
+
+    #[test]
+    fn concealment_shares_the_blink_byte_and_leaves_visible_text_unchanged() {
+        assert_eq!(
+            encode_blink_and_concealment(BlinkState::None, Concealment::Visible),
+            0
+        );
+        assert_eq!(
+            encode_blink_and_concealment(BlinkState::Fast, Concealment::Visible),
+            2
+        );
+        assert_eq!(
+            encode_blink_and_concealment(BlinkState::Slow, Concealment::Concealed),
+            0b101
+        );
+        for blink in [BlinkState::None, BlinkState::Slow, BlinkState::Fast] {
+            for concealment in [Concealment::Visible, Concealment::Concealed] {
+                let byte = encode_blink_and_concealment(blink, concealment);
+                assert_eq!(
+                    decode_blink_and_concealment(byte),
+                    Some((blink, concealment))
+                );
+            }
+        }
+        // Blink value 3 and any bit above the concealment bit are malformed.
+        assert_eq!(decode_blink_and_concealment(3), None);
+        assert_eq!(decode_blink_and_concealment(0b1000), None);
+    }
+
+    #[test]
+    fn byte_round_trip_concealed_text() {
+        let mut row = Row::new(2);
+        let mut tag = FormatTag::default();
+        tag.attributes.set_concealment(Concealment::Concealed);
+        row.insert_text(0, &[TChar::Ascii(b'c')], &tag);
+        row.insert_text(1, &[TChar::Ascii(b'v')], &FormatTag::default());
         assert_byte_round_trip_exact(&row);
     }
 

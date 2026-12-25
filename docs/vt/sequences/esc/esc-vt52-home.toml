@@ -1,0 +1,20 @@
+family = "esc"
+name = "VT52: Cursor Home"
+syntax = "ESC H (VT52 mode)"
+status = "done"
+summary = "Moves the cursor to the top-left corner of the screen. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Does not erase anything.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `SetCursorPos { x: 1, y: 1 }` (`ansi.rs`).
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-H.516"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

@@ -830,10 +830,9 @@ dependencies = [
 
 [[package]]
 name = "portable-pty"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
- "bitflags",
  "conv2",
  "downcast-rs",
  "filedescriptor",
