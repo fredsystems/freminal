@@ -2328,7 +2328,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // against it: one that has not left the cell reports
                     // nothing. A press or release that sends no report leaves
                     // the baseline alone.
-                    view_state.immediate_mouse_report.position = Some(mouse_pos);
+                    view_state.immediate_mouse_report.note_sent(mouse_pos);
                 }
 
                 if let Some(report) = response {
@@ -2658,8 +2658,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 send_mouse_report(response, input_tx);
                                 // The wheel report carries this position, so
                                 // the program has seen the pointer there.
-                                view_state.immediate_mouse_report.position =
-                                    Some(last_mouse_position.mouse_position);
+                                view_state
+                                    .immediate_mouse_report
+                                    .note_sent(last_mouse_position.mouse_position);
                             }
                         }
                         continue;
@@ -13139,6 +13140,56 @@ mod reported_press_input_tests {
             active(&snap, &mut vs, vec![release(PointerButton::Primary)]),
             Vec::<Vec<u8>>::new()
         );
+    }
+
+    #[test]
+    fn focus_loss_after_a_drag_and_presence_loss_releases_at_the_drag_cell() {
+        use crate::gui::published_frame_state::PanePointerReportInputs;
+        use crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report;
+        use crate::gui::terminal::shift_override::{HeldPress, PressOrigin};
+
+        let snap = snapshot(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        let mut vs = ViewState::new();
+        assert_eq!(
+            active(&snap, &mut vs, vec![press(PointerButton::Primary)]),
+            vec![b"\x1b[<0;3;5M".to_vec()]
+        );
+        // Drag to a second cell through the out-of-frame hook.
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        maybe_send_immediate_motion_report(
+            &mut vs,
+            &snap,
+            &input_tx,
+            Some(PanePointerReportInputs {
+                terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+                cell_size: egui::vec2(8.0, 16.0),
+                pixels_per_point: 1.0,
+                modal_or_drag: false,
+                context_menu: false,
+                search_overlay: false,
+                command_history: false,
+                scrollbar_drag: false,
+                scrollbar_hit_rect: None,
+            }),
+            Some(HeldPress::at_press(
+                PointerButton::Primary,
+                Modifiers::NONE,
+                PressOrigin::Terminal,
+            )),
+            freminal_windowing::PointerMotionEvent {
+                pos: egui::pos2(100.0, 136.0),
+                modifiers: Modifiers::NONE,
+            },
+        );
+        assert_eq!(input_rx.try_iter().count(), 1, "the drag is reported");
+        // The pointer leaves the pane: the hover baseline goes.
+        vs.immediate_mouse_report.reset();
+        assert_eq!(
+            active(&snap, &mut vs, vec![Event::WindowFocused(false)]),
+            vec![b"\x1b[<0;13;9m".to_vec()],
+            "released where the program last saw the pointer, the drag cell"
+        );
+        assert!(vs.reported_presses.is_empty());
     }
 
     #[test]

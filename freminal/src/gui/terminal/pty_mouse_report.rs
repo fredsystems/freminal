@@ -240,8 +240,11 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
         snap.s8c1t,
     ) {
         send_mouse_report(bytes, input_tx);
+        report.last_reported = Some(position);
     }
 
+    // The hover baseline moves whether or not a report went out; only a sent
+    // report moves `last_reported`.
     report.position = Some(position);
 }
 
@@ -291,7 +294,9 @@ pub(in crate::gui) fn replay_pending_drag_motion(
 /// release. The modifiers are none: the pane keeps no modifiers for its last
 /// report, and a release with none is a valid report. Nothing is sent when the
 /// pane's program has ended, tracking has since been turned off, or no
-/// position was ever reported.
+/// report was ever sent. The position is `last_reported`, not the hover
+/// baseline: presence loss clears the baseline but not where the program last
+/// saw the pointer.
 fn send_forgotten_release(
     view_state: &ViewState,
     snap: &TerminalSnapshot,
@@ -302,7 +307,7 @@ fn send_forgotten_release(
     if !pane_life.accepts_reports() {
         return;
     }
-    let Some(position) = view_state.immediate_mouse_report.position else {
+    let Some(position) = view_state.immediate_mouse_report.last_reported else {
         return;
     };
     let released = PreviousMouseState::new(button, false, position, egui::Modifiers::NONE);
@@ -1342,8 +1347,9 @@ mod tests {
         f.view_state
             .reported_presses
             .note_press(egui::PointerButton::Primary, PressReport::Reported);
-        f.view_state.immediate_mouse_report.position =
-            pointer_position_in_pane(&clean_report_inputs(), PRESS_POS);
+        if let Some(position) = pointer_position_in_pane(&clean_report_inputs(), PRESS_POS) {
+            f.view_state.immediate_mouse_report.note_sent(position);
+        }
     }
 
     fn replay(f: &mut Fixture, held_press: Option<HeldPress>) {
@@ -1476,8 +1482,9 @@ mod tests {
                 .reported_presses
                 .note_press(*button, PressReport::Reported);
         }
-        f.view_state.immediate_mouse_report.position =
-            pointer_position_in_pane(&clean_report_inputs(), PRESS_POS);
+        if let Some(position) = pointer_position_in_pane(&clean_report_inputs(), PRESS_POS) {
+            f.view_state.immediate_mouse_report.note_sent(position);
+        }
     }
 
     fn forget_all(f: &mut Fixture) {
@@ -1575,6 +1582,114 @@ mod tests {
         forget_all(&mut f);
         assert_eq!(drain(&f), Vec::<Vec<u8>>::new());
         assert!(f.view_state.reported_presses.is_empty());
+    }
+
+    /// A pane holding a reported press at cell (1, 0) that was then dragged to
+    /// cell (7, 0), the drag report drained.
+    fn pane_dragged_to_a_second_cell() -> Fixture {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        pane_holding(&[egui::PointerButton::Primary], &mut f);
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            Some(primary()),
+            motion_to(DRAG_POS),
+        );
+        assert_eq!(drain(&f), vec![b"\x1b[<32;8;1M".to_vec()]);
+        f
+    }
+
+    #[test]
+    fn a_forgotten_press_is_released_at_the_drag_cell_after_presence_loss() {
+        let mut f = pane_dragged_to_a_second_cell();
+        // The pointer leaves the pane: the hover baseline goes, the program's
+        // last-seen position does not.
+        f.view_state.immediate_mouse_report.reset();
+        forget_all(&mut f);
+        assert_eq!(drain(&f), vec![b"\x1b[<0;8;1m".to_vec()]);
+        assert!(f.view_state.reported_presses.is_empty());
+    }
+
+    #[test]
+    fn a_single_forgotten_release_is_at_the_drag_cell_after_presence_loss() {
+        let mut f = pane_dragged_to_a_second_cell();
+        f.view_state.immediate_mouse_report.reset();
+        release_forgotten_press(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            PaneLife::Running,
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(drain(&f), vec![b"\x1b[<0;8;1m".to_vec()]);
+    }
+
+    #[test]
+    fn the_first_hover_after_presence_loss_is_still_reported_at_the_same_cell() {
+        let mut f = pane_dragged_to_a_second_cell();
+        f.view_state.immediate_mouse_report.reset();
+        // The press is gone (released); hover resumes at the very cell the
+        // program last saw.
+        f.view_state.reported_presses.clear();
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            None,
+            motion_to(DRAG_POS),
+        );
+        assert_eq!(drain(&f), vec![b"\x1b[<35;8;1M".to_vec()]);
+    }
+
+    #[test]
+    fn only_a_sent_report_moves_the_last_reported_position() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        assert_eq!(f.view_state.immediate_mouse_report.last_reported, None);
+
+        // A motion that sends: both move.
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            None,
+            motion_to(PRESS_POS),
+        );
+        assert_eq!(drain(&f).len(), 1);
+        let first = pointer_position_in_pane(&clean_report_inputs(), PRESS_POS);
+        assert_eq!(f.view_state.immediate_mouse_report.last_reported, first);
+
+        // The same position again sends nothing; a no-send leaves it alone.
+        f.view_state.immediate_mouse_report.last_reported = None;
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            None,
+            motion_to(PRESS_POS),
+        );
+        assert_eq!(drain(&f), Vec::<Vec<u8>>::new());
+        assert_eq!(f.view_state.immediate_mouse_report.last_reported, None);
+        assert_eq!(f.view_state.immediate_mouse_report.position, first);
+
+        // A motion to a new cell sends and moves it.
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            None,
+            motion_to(DRAG_POS),
+        );
+        assert_eq!(drain(&f).len(), 1);
+        assert_eq!(
+            f.view_state.immediate_mouse_report.last_reported,
+            pointer_position_in_pane(&clean_report_inputs(), DRAG_POS)
+        );
     }
 
     #[test]

@@ -10078,8 +10078,12 @@ mod unshown_pane_press_tests {
             snap.mouse_tracking = MouseTrack::XtMseAny;
             snap.mouse_encoding = MouseEncoding::Sgr;
             pane.arc_swap.store(std::sync::Arc::new(snap));
-            pane.view_state.immediate_mouse_report.position =
-                Some(FreminalMousePosition::new(2, 4));
+            pane.view_state
+                .immediate_mouse_report
+                .note_sent(FreminalMousePosition::new(2, 4));
+            // The pointer left the pane while the press was held: the hover
+            // baseline is gone, the program's last-seen position is not.
+            pane.view_state.immediate_mouse_report.reset();
         }
         hold_presses(&mut gui, window_id, on_tab_one);
         let _ = pointer_reports(&rx);

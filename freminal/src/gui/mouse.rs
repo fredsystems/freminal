@@ -190,9 +190,27 @@ pub struct ImmediateMouseReportState {
     /// pane — deliberately not a synthetic `(0, 0)` default; see
     /// [`motion_position_changed`]'s doc for why that distinction matters.
     pub position: Option<FreminalMousePosition>,
+    /// The position carried by the last report actually SENT to the pane's
+    /// program (a press, release, motion or wheel report), and nothing else.
+    ///
+    /// Distinct from `position`: that is the hover baseline, which the motion
+    /// hook also advances when it sends nothing and which [`Self::reset`]
+    /// clears on presence loss. This one is where the program last saw the
+    /// pointer, so it is what the release owed for a forgotten press is sent
+    /// at, and it survives presence loss: a held press whose pointer then left
+    /// the pane is still released at the cell the program knows.
+    pub last_reported: Option<FreminalMousePosition>,
 }
 
 impl ImmediateMouseReportState {
+    /// Record that a report carrying `position` was sent to the program: the
+    /// hover baseline moves with it and the position becomes the one a
+    /// forgotten press is released at.
+    pub const fn note_sent(&mut self, position: FreminalMousePosition) {
+        self.position = Some(position);
+        self.last_reported = Some(position);
+    }
+
     /// Reset this pane's report baseline (pointer-presence-loss reset).
     ///
     /// Called when the app observes `App::on_pointer_presence_lost` (the
@@ -203,7 +221,9 @@ impl ImmediateMouseReportState {
     /// `position` back to `None`, rather than leaving it at its last real
     /// value, makes the next observed motion unambiguously "changed" per
     /// [`motion_position_changed`]'s `None`-previous semantics, even if it
-    /// lands at the exact same position the pane last reported.
+    /// lands at the exact same position the pane last reported. The separate
+    /// `last_reported` position is left alone: the program still saw the
+    /// pointer there.
     pub const fn reset(&mut self) {
         self.position = None;
     }
@@ -1221,11 +1241,23 @@ mod tests {
 
     #[test]
     fn immediate_mouse_report_state_reset_clears_a_real_position() {
-        let mut report = ImmediateMouseReportState {
-            position: Some(FreminalMousePosition::new(5, 3)),
-        };
+        let mut report = ImmediateMouseReportState::default();
+        report.note_sent(FreminalMousePosition::new(5, 3));
         report.reset();
         assert_eq!(report.position, None);
+        assert_eq!(
+            report.last_reported,
+            Some(FreminalMousePosition::new(5, 3)),
+            "presence loss must not erase where the program last saw the pointer"
+        );
+    }
+
+    #[test]
+    fn immediate_mouse_report_state_note_sent_moves_both_positions() {
+        let mut report = ImmediateMouseReportState::default();
+        report.note_sent(FreminalMousePosition::new(1, 2));
+        assert_eq!(report.position, Some(FreminalMousePosition::new(1, 2)));
+        assert_eq!(report.last_reported, Some(FreminalMousePosition::new(1, 2)));
     }
 
     #[test]

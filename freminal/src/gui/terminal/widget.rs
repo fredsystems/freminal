@@ -12745,7 +12745,13 @@ mod show_frame_tests {
             .view_state
             .reported_presses
             .note_press(egui::PointerButton::Primary, PressReport::Reported);
-        harness.view_state.immediate_mouse_report.position = Some(FreminalMousePosition::new(2, 4));
+        harness
+            .view_state
+            .immediate_mouse_report
+            .note_sent(FreminalMousePosition::new(2, 4));
+        // The pointer left the pane while the press was held: presence loss
+        // clears the hover baseline but not where the program last saw it.
+        harness.view_state.immediate_mouse_report.reset();
         let _ = pointer_reports_sent(&harness);
 
         // An unsuppressed frame leaves it alone.
