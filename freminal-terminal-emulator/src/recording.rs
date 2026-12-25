@@ -715,6 +715,96 @@ pub struct RecordingHandle {
     /// Events that could not be queued; shared with the writer, which reports the
     /// total in the footer.
     dropped: Arc<AtomicU64>,
+    /// Whether the writer can still produce a complete file; shared with the writer.
+    health: Arc<WriterHealth>,
+}
+
+/// Whether a recording's writer can still produce a complete file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingHealth {
+    /// No write has failed and the writer has not died: the file is being written.
+    Writing,
+    /// The header, a block or the footer could not be written, or the writer thread
+    /// panicked. The file is torn or has no footer, and this never reverts.
+    Failed,
+}
+
+/// A callback run when a recording first becomes [`RecordingHealth::Failed`].
+type FailureWake = Box<dyn Fn() + Send>;
+
+/// The health of one recording, shared by every clone of its [`RecordingHandle`] and
+/// by its writer.
+///
+/// The failed flag is only ever written while `wake` is locked, and the wake is only
+/// stored or taken under the same lock. A writer marking the failure and a caller
+/// registering a wake therefore cannot both miss each other: whichever takes the lock
+/// second sees the other's effect, and the wake is taken out of the slot, so it runs
+/// exactly once. The flag is atomic only so [`RecordingHandle::health`] can read it
+/// without the lock.
+struct WriterHealth {
+    failed: std::sync::atomic::AtomicBool,
+    wake: std::sync::Mutex<Option<FailureWake>>,
+}
+
+/// Run a failure wake, containing a panic in it.
+///
+/// A wake usually runs on the writer thread, which may already be unwinding or may be
+/// inside a `Drop`; a second panic there would abort the process. A panicking wake is
+/// the caller's bug, so its result is ignored rather than allowed to take the writer
+/// down.
+fn run_wake(wake: &FailureWake) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake));
+}
+
+impl WriterHealth {
+    fn new() -> Self {
+        Self {
+            failed: std::sync::atomic::AtomicBool::new(false),
+            wake: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn state(&self) -> RecordingHealth {
+        if self.failed.load(Ordering::Acquire) {
+            RecordingHealth::Failed
+        } else {
+            RecordingHealth::Writing
+        }
+    }
+
+    /// Record the failure and run the registered wake, if any. Marking again does
+    /// nothing, so every failure point may call it.
+    fn mark_failed(&self) {
+        let wake = {
+            let mut slot = self
+                .wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.failed.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            slot.take()
+        };
+        // Run outside the lock: the callback is foreign code.
+        if let Some(wake) = wake {
+            run_wake(&wake);
+        }
+    }
+
+    /// Store `wake` to run on the failure, or run it now if that already happened.
+    fn register_wake(&self, wake: FailureWake) {
+        let mut slot = self
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.failed.load(Ordering::Acquire) {
+            // Run outside the lock: the callback is foreign code.
+            drop(slot);
+            run_wake(&wake);
+        } else {
+            *slot = Some(wake);
+        }
+    }
 }
 
 /// Shared, hot-swappable recording handle.
@@ -765,6 +855,27 @@ impl RecordingHandle {
             timestamp_us: self.timestamp_us(),
             payload,
         });
+    }
+
+    /// Whether this recording's writer can still produce a complete file.
+    ///
+    /// Lock-free, so it is cheap enough to poll every frame. It is per recording: a
+    /// recording started after a failed one is [`RecordingHealth::Writing`].
+    #[must_use]
+    pub fn health(&self) -> RecordingHealth {
+        self.health.state()
+    }
+
+    /// Run `wake` once, on the writer's thread, when the recording first becomes
+    /// [`RecordingHealth::Failed`], so an idle UI can learn of the failure without
+    /// polling.
+    ///
+    /// If the recording has already failed, `wake` runs at once on the calling thread.
+    /// A second registration replaces a first that has not run yet. The callback must
+    /// neither block nor panic: it may run on the writer thread while that thread is
+    /// exiting. A panic is caught there and discarded.
+    pub fn wake_on_failure(&self, wake: Box<dyn Fn() + Send>) {
+        self.health.register_wake(wake);
     }
 }
 
@@ -848,6 +959,9 @@ struct BlockWriter<W: Write> {
     /// footer.
     dropped: Arc<AtomicU64>,
     state: SinkState,
+    /// Shared with the recording handle; marked at every point the file stops being
+    /// completable.
+    health: Arc<WriterHealth>,
 }
 
 impl<W: Write> BlockWriter<W> {
@@ -863,7 +977,14 @@ impl<W: Write> BlockWriter<W> {
             last_timestamp_us: 0,
             dropped,
             state: SinkState::Writable,
+            health: Arc::new(WriterHealth::new()),
         }
+    }
+
+    /// Stop writing for good and publish the failure on the recording handle.
+    fn enter_failed_state(&mut self) {
+        self.state = SinkState::Failed;
+        self.health.mark_failed();
     }
 
     /// Write `bytes` and advance the tracked offset.
@@ -879,7 +1000,7 @@ impl<W: Write> BlockWriter<W> {
     fn write_header(&mut self, metadata: &RecordingMetadata) -> Result<(), RecordingError> {
         let result = self.try_write_header(metadata);
         if result.is_err() {
-            self.state = SinkState::Failed;
+            self.enter_failed_state();
         }
         result
     }
@@ -1050,7 +1171,7 @@ impl<W: Write> BlockWriter<W> {
         if result.is_ok() {
             self.events_written += events;
         } else {
-            self.state = SinkState::Failed;
+            self.enter_failed_state();
             self.dropped.fetch_add(events, Ordering::Relaxed);
         }
 
@@ -1094,6 +1215,9 @@ impl<W: Write> BlockWriter<W> {
             return closed;
         }
         let tail = self.write_tail();
+        if tail.is_err() {
+            self.enter_failed_state();
+        }
         closed.and(tail)
     }
 
@@ -1455,9 +1579,21 @@ fn create_recording_file(path: &std::path::Path) -> std::io::Result<std::fs::Fil
 /// [`RecordingHandle`] clones have been dropped.
 pub struct RecordingJoinHandle {
     inner: Option<std::thread::JoinHandle<()>>,
+    /// The recording's health, shared with its writer.
+    health: Arc<WriterHealth>,
 }
 
 impl RecordingJoinHandle {
+    /// The recording's health.
+    ///
+    /// Read it after [`join`](Self::join) for the final state: a failure while
+    /// the writer drained its queue or wrote the footer is only visible then. It
+    /// holds no sender, so it never keeps the writer alive.
+    #[must_use]
+    pub fn health(&self) -> RecordingHealth {
+        self.health.state()
+    }
+
     /// Block until the writer thread has finalized the file and exited.
     ///
     /// This is a no-op if already joined.
@@ -1478,14 +1614,21 @@ struct WriterRegistration {
     id: u64,
     done: crossbeam_channel::Sender<WriterExit>,
     exit: WriterExit,
+    /// Marked failed on a failed exit, which is how a panic reaches the handle.
+    health: Arc<WriterHealth>,
 }
 
 impl WriterRegistration {
-    const fn new(id: u64, done: crossbeam_channel::Sender<WriterExit>) -> Self {
+    const fn new(
+        id: u64,
+        done: crossbeam_channel::Sender<WriterExit>,
+        health: Arc<WriterHealth>,
+    ) -> Self {
         Self {
             id,
             done,
             exit: WriterExit::Failed,
+            health,
         }
     }
 }
@@ -1535,6 +1678,12 @@ impl Drop for WriterRegistration {
         pause_guard_midway(self.id);
         deregister_writer(self.id);
         let _ = self.done.send(self.exit);
+        if self.exit == WriterExit::Failed {
+            // Already marked by every failure the writer noticed; this covers a
+            // panic, which no failure point sees. It comes last because it runs the
+            // caller's wake, which must not delay the exit report.
+            self.health.mark_failed();
+        }
     }
 }
 
@@ -1553,6 +1702,7 @@ fn spawn_writer_thread<W: Write + Send + 'static>(
     let id = NEXT_WRITER_ID.fetch_add(1, Ordering::Relaxed);
     let (control_tx, control_rx) = crossbeam_channel::unbounded();
     let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+    let health = Arc::clone(&writer.health);
     ACTIVE_WRITERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1565,7 +1715,7 @@ fn spawn_writer_thread<W: Write + Send + 'static>(
     let spawned = std::thread::Builder::new()
         .name(WRITER_THREAD_NAME.to_string())
         .spawn(move || {
-            let mut registration = WriterRegistration::new(id, done_tx);
+            let mut registration = WriterRegistration::new(id, done_tx, health);
             registration.exit = run_writer(writer, &rx, control_rx, &metadata, idle_close);
         });
     match spawned {
@@ -1584,10 +1734,11 @@ fn spawn_writer(
     rx: crossbeam_channel::Receiver<RecordingEvent>,
     dropped: Arc<AtomicU64>,
     idle_close: std::time::Duration,
-) -> Result<std::thread::JoinHandle<()>, RecordingError> {
+) -> Result<(std::thread::JoinHandle<()>, Arc<WriterHealth>), RecordingError> {
     let file = create_recording_file(path)?;
     let writer = BlockWriter::new(std::io::BufWriter::new(file), dropped);
-    spawn_writer_thread(writer, metadata, rx, idle_close).map(|(_, handle)| handle)
+    let health = Arc::clone(&writer.health);
+    spawn_writer_thread(writer, metadata, rx, idle_close).map(|(_, handle)| (handle, health))
 }
 
 /// Start a recording session.
@@ -1633,18 +1784,179 @@ fn start_recording_with_idle_close(
 ) -> Result<(RecordingHandle, RecordingJoinHandle), RecordingError> {
     let (tx, rx) = crossbeam_channel::bounded(channel_capacity);
     let dropped = Arc::new(AtomicU64::new(0));
-    let join_handle = spawn_writer(path, metadata, rx, Arc::clone(&dropped), idle_close)?;
+    let (join_handle, health) = spawn_writer(path, metadata, rx, Arc::clone(&dropped), idle_close)?;
 
     Ok((
         RecordingHandle {
             tx,
             start: std::time::Instant::now(),
             dropped,
+            health: Arc::clone(&health),
         },
         RecordingJoinHandle {
             inner: Some(join_handle),
+            health,
         },
     ))
+}
+
+/// A sink whose every write fails, standing in for a disk that cannot be written.
+#[cfg(any(test, feature = "test-utils"))]
+struct FailingSink;
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Write for FailingSink {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("recording sink refuses every write"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("recording sink refuses every write"))
+    }
+}
+
+/// A sink that accepts the file header (every write up to its first flush) and
+/// refuses everything after it, as a disk that fills up right after the header.
+#[cfg(any(test, feature = "test-utils"))]
+struct HeaderThenFailingSink {
+    header_flushed: bool,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Write for HeaderThenFailingSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.header_flushed {
+            Err(std::io::Error::other("recording sink is full"))
+        } else {
+            Ok(buf.len())
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.header_flushed {
+            Err(std::io::Error::other("recording sink is full"))
+        } else {
+            self.header_flushed = true;
+            Ok(())
+        }
+    }
+}
+
+/// Start a recording whose writer takes the header and then fails the first block
+/// write, for tests of code that reacts to a block failure.
+///
+/// The real writer thread runs over an in-memory sink. After the header, the first
+/// block write (when a block closes: an idle tick, `flush_active_recordings`, or the
+/// end of the recording) fails and the handle reports [`RecordingHealth::Failed`].
+/// The writer then keeps running, dropping events, until every sender is gone, so
+/// unlike [`start_failing_recording`] the thread outlives the failure. No file is
+/// created.
+///
+/// # Errors
+///
+/// Returns an error if the writer thread cannot be spawned.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn start_recording_failing_after_header(
+    metadata: RecordingMetadata,
+    channel_capacity: usize,
+) -> Result<(RecordingHandle, RecordingJoinHandle), RecordingError> {
+    start_on_sink(
+        HeaderThenFailingSink {
+            header_flushed: false,
+        },
+        metadata,
+        channel_capacity,
+    )
+}
+
+/// Start a recording whose writer cannot write anything, for tests of code that
+/// reacts to a failed recording.
+///
+/// It runs the real writer thread over a sink whose every write fails, so only a
+/// header failure can be produced: the writer goes through the same failure path as
+/// an unwritable disk, counts as a failed writer, deregisters and exits on its own,
+/// and its handle reports [`RecordingHealth::Failed`]. For a failure that leaves the
+/// writer running see [`start_recording_failing_after_header`]. No file is created.
+///
+/// # Errors
+///
+/// Returns an error if the writer thread cannot be spawned.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn start_failing_recording(
+    metadata: RecordingMetadata,
+    channel_capacity: usize,
+) -> Result<(RecordingHandle, RecordingJoinHandle), RecordingError> {
+    start_on_sink(FailingSink, metadata, channel_capacity)
+}
+
+/// Start a recording whose writer writes to `sink` instead of a file.
+#[cfg(any(test, feature = "test-utils"))]
+fn start_on_sink<W: Write + Send + 'static>(
+    sink: W,
+    metadata: RecordingMetadata,
+    channel_capacity: usize,
+) -> Result<(RecordingHandle, RecordingJoinHandle), RecordingError> {
+    let (tx, rx) = crossbeam_channel::bounded(channel_capacity);
+    let dropped = Arc::new(AtomicU64::new(0));
+    let writer = BlockWriter::new(sink, Arc::clone(&dropped));
+    let health = Arc::clone(&writer.health);
+    let (_, join_handle) = spawn_writer_thread(writer, metadata, rx, IDLE_CLOSE)?;
+
+    Ok((
+        RecordingHandle {
+            tx,
+            start: std::time::Instant::now(),
+            dropped,
+            health: Arc::clone(&health),
+        },
+        RecordingJoinHandle {
+            inner: Some(join_handle),
+            health,
+        },
+    ))
+}
+
+/// A sink that accepts the header and every block but refuses the write that carries
+/// the seek index and footer, so the recording is [`RecordingHealth::Writing`] until
+/// it is finalized and [`RecordingHealth::Failed`] after.
+///
+/// The tail is written in one `write_all`, which reaches an unbuffered sink as one
+/// `write` and ends with [`FREC_MAGIC`]. The header's magic is also written alone,
+/// so only a write longer than the magic that ends with it is refused.
+#[cfg(any(test, feature = "test-utils"))]
+struct FooterRefusingSink;
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Write for FooterRefusingSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > FREC_MAGIC.len() && buf.ends_with(FREC_MAGIC) {
+            Err(std::io::Error::other("recording sink refuses the footer"))
+        } else {
+            Ok(buf.len())
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Start a recording whose writer takes the header and every block but fails the
+/// footer, for tests of code that reacts to a failure in the final drain.
+///
+/// The real writer thread runs over an in-memory sink. The recording reports
+/// [`RecordingHealth::Writing`] until every sender is gone and the writer finalizes,
+/// and [`RecordingHealth::Failed`] once it has. No file is created.
+///
+/// # Errors
+///
+/// Returns an error if the writer thread cannot be spawned.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn start_recording_failing_at_footer(
+    metadata: RecordingMetadata,
+    channel_capacity: usize,
+) -> Result<(RecordingHandle, RecordingJoinHandle), RecordingError> {
+    start_on_sink(FooterRefusingSink, metadata, channel_capacity)
 }
 
 // ---------------------------------------------------------------------------
@@ -3368,14 +3680,18 @@ mod tests {
             tx,
             start: std::time::Instant::now(),
             dropped: Arc::clone(&dropped),
+            health: Arc::new(WriterHealth::new()),
         };
         for i in 0..5 {
             handle.send(output_event(i, 4));
         }
         assert_eq!(dropped.load(Ordering::Relaxed), 3);
 
+        let (writer_thread, health) =
+            spawn_writer(&path, test_metadata(), rx, dropped, IDLE_CLOSE).unwrap();
         let mut join = RecordingJoinHandle {
-            inner: Some(spawn_writer(&path, test_metadata(), rx, dropped, IDLE_CLOSE).unwrap()),
+            inner: Some(writer_thread),
+            health,
         };
         drop(handle);
         join.join();
@@ -4092,7 +4408,7 @@ mod tests {
         assert!(is_registered(id));
 
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _registration = WriterRegistration::new(id, done_tx);
+            let _registration = WriterRegistration::new(id, done_tx, Arc::new(WriterHealth::new()));
             std::panic::resume_unwind(Box::new("writer dies"));
         }));
 
@@ -4316,6 +4632,7 @@ mod tests {
             tx,
             start: std::time::Instant::now(),
             dropped,
+            health: Arc::new(WriterHealth::new()),
         };
         recording.send(short_event(1));
         let swap = empty_recording_swap();
@@ -4426,5 +4743,321 @@ mod tests {
         drop(tx);
         assert_ne!(outcome, FinishOutcome::AllFinished);
         assert_eq!(outcome, FinishOutcome::TimedOut);
+    }
+
+    // ── Writer health on the handle ─────────────────────────────────────────
+
+    /// Run a real writer thread on `sink` and return a handle to it, with the thread.
+    fn recording_on<W: Write + Send + 'static>(
+        sink: W,
+    ) -> (RecordingHandle, std::thread::JoinHandle<()>) {
+        let (_id, handle, join) = recording_with_id_on(sink);
+        (handle, join)
+    }
+
+    /// [`recording_on`], also returning the writer's registry id.
+    fn recording_with_id_on<W: Write + Send + 'static>(
+        sink: W,
+    ) -> (u64, RecordingHandle, std::thread::JoinHandle<()>) {
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(8);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let writer = BlockWriter::new(sink, Arc::clone(&dropped));
+        let health = Arc::clone(&writer.health);
+        let (id, join) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+        (
+            id,
+            RecordingHandle {
+                tx,
+                start: std::time::Instant::now(),
+                dropped,
+                health,
+            },
+            join,
+        )
+    }
+
+    /// Stop writer `id`'s registration guard before it deregisters. Returns the
+    /// receiver that fires when the guard is stopped and the sender that lets it go.
+    fn pause_guard_of(
+        id: u64,
+    ) -> (
+        crossbeam_channel::Receiver<()>,
+        crossbeam_channel::Sender<()>,
+    ) {
+        let (reached_tx, reached_rx) = crossbeam_channel::bounded(1);
+        let (release_tx, release_rx) = crossbeam_channel::bounded(1);
+        *GUARD_PAUSE.lock().unwrap() = Some(GuardPause {
+            writer: id,
+            reached: reached_tx,
+            release: release_rx,
+        });
+        (reached_rx, release_tx)
+    }
+
+    /// Let a guard stopped by [`pause_guard_of`] continue.
+    fn release_guard(release: &crossbeam_channel::Sender<()>) {
+        *GUARD_PAUSE.lock().unwrap() = None;
+        release.send(()).unwrap();
+    }
+
+    /// A wake that counts its runs.
+    fn counting_wake() -> (Arc<std::sync::atomic::AtomicUsize>, Box<dyn Fn() + Send>) {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&runs);
+        (
+            runs,
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+    }
+
+    /// Drop the handle so the writer finishes, and wait for it. Returns the final
+    /// health, read from the state the handle shared.
+    fn finish_and_read(
+        handle: RecordingHandle,
+        join: std::thread::JoinHandle<()>,
+    ) -> RecordingHealth {
+        let health = Arc::clone(&handle.health);
+        drop(handle);
+        let _ = join.join();
+        health.state()
+    }
+
+    #[test]
+    fn a_recording_that_writes_normally_stays_writing_through_a_finish() {
+        let _serial = serial();
+        let (handle, join) = recording_on(Vec::new());
+        handle.send(short_event(1));
+        assert_eq!(handle.health(), RecordingHealth::Writing);
+        assert_eq!(finish_and_read(handle, join), RecordingHealth::Writing);
+    }
+
+    #[test]
+    fn a_header_write_failure_makes_the_recording_failed() {
+        let _serial = serial();
+        let (gate_tx, gate_rx) = crossbeam_channel::bounded(1);
+        let (id, handle, join) = recording_with_id_on(GatedSink {
+            gate: gate_rx,
+            action: GateAction::Fail,
+        });
+        let (reached, release) = pause_guard_of(id);
+        gate_tx.send(()).unwrap();
+        reached.recv().unwrap();
+
+        // The registration guard has not run its own mark yet: only the header
+        // failure point can have made the recording failed.
+        assert_eq!(handle.health(), RecordingHealth::Failed);
+        release_guard(&release);
+        assert_eq!(finish_and_read(handle, join), RecordingHealth::Failed);
+    }
+
+    #[test]
+    fn a_block_write_failure_on_the_failing_after_header_helper_keeps_the_writer_running() {
+        let _serial = serial();
+        let (handle, mut join) = start_recording_failing_after_header(test_metadata(), 8).unwrap();
+        assert_eq!(handle.health(), RecordingHealth::Writing);
+        handle.send(short_event(1));
+        // The flush is acknowledged after the block write has failed.
+        flush_active_recordings(std::time::Duration::from_secs(10));
+
+        assert_eq!(handle.health(), RecordingHealth::Failed);
+        let health = Arc::clone(&handle.health);
+        let writer_exits = running_writers();
+        assert_eq!(writer_exits.len(), 1, "the writer is still registered");
+        assert!(
+            writer_exits[0].try_recv().is_err(),
+            "the writer has not exited while a sender is alive"
+        );
+        drop(handle);
+        join.join();
+        assert_eq!(health.state(), RecordingHealth::Failed);
+        assert!(running_writers().is_empty());
+    }
+
+    #[test]
+    fn a_block_write_failure_makes_the_recording_failed_while_the_writer_still_runs() {
+        let _serial = serial();
+        let (header, _) = header_and_first_block_len();
+        let (handle, join) = recording_on(LimitedSink {
+            written: Vec::new(),
+            limit: header,
+        });
+        handle.send(short_event(1));
+        // The flush is acknowledged after the block write has failed.
+        flush_active_recordings(std::time::Duration::from_secs(10));
+
+        assert_eq!(handle.health(), RecordingHealth::Failed);
+        assert!(
+            !join.is_finished(),
+            "the writer keeps running after a block failure"
+        );
+        assert_eq!(finish_and_read(handle, join), RecordingHealth::Failed);
+    }
+
+    #[test]
+    fn a_finalize_failure_makes_the_recording_failed() {
+        let _serial = serial();
+        let (header, first_block_end) = header_and_first_block_len();
+        assert!(header < first_block_end);
+        // Room for the header and the first block, but not the seek index and footer.
+        let (id, handle, join) = recording_with_id_on(LimitedSink {
+            written: Vec::new(),
+            limit: first_block_end,
+        });
+        for ts in 0..3 {
+            handle.send(output_event(ts, 4));
+        }
+        flush_active_recordings(std::time::Duration::from_secs(10));
+        assert_eq!(
+            handle.health(),
+            RecordingHealth::Writing,
+            "the block fit, so nothing has failed yet"
+        );
+
+        let (reached, release) = pause_guard_of(id);
+        let health = Arc::clone(&handle.health);
+        drop(handle);
+        reached.recv().unwrap();
+        // The footer write has failed, and the guard has not run its own mark yet.
+        assert_eq!(health.state(), RecordingHealth::Failed);
+        release_guard(&release);
+        let _ = join.join();
+    }
+
+    #[test]
+    fn a_writer_panic_makes_the_recording_failed() {
+        let _serial = serial();
+        let (handle, join) = recording_on(PanickingSink);
+        let health = Arc::clone(&handle.health);
+        drop(handle);
+        assert!(join.join().is_err(), "the writer thread must have panicked");
+        assert_eq!(health.state(), RecordingHealth::Failed);
+    }
+
+    #[test]
+    fn a_wake_registered_before_the_failure_runs_exactly_once() {
+        let _serial = serial();
+        let (gate_tx, gate_rx) = crossbeam_channel::bounded(1);
+        let (handle, join) = recording_on(GatedSink {
+            gate: gate_rx,
+            action: GateAction::Fail,
+        });
+        let (runs, wake) = counting_wake();
+        handle.wake_on_failure(wake);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+
+        gate_tx.send(()).unwrap();
+        // The header failure marks the recording, and the exiting guard marks it again.
+        let _ = join.join();
+        assert_eq!(handle.health(), RecordingHealth::Failed);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_wake_registered_after_the_failure_runs_at_once_and_exactly_once() {
+        let _serial = serial();
+        let (handle, join) = recording_on(LimitedSink {
+            written: Vec::new(),
+            limit: 0,
+        });
+        let health = Arc::clone(&handle.health);
+        let _ = join.join();
+        assert_eq!(health.state(), RecordingHealth::Failed);
+
+        let (runs, wake) = counting_wake();
+        handle.wake_on_failure(wake);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        // A later mark does not run it again.
+        health.mark_failed();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_wake_that_panics_does_not_take_the_writer_down_or_delay_its_exit_report() {
+        let _serial = serial();
+        let (gate_tx, gate_rx) = crossbeam_channel::bounded(1);
+        let (id, handle, join) = recording_with_id_on(GatedSink {
+            gate: gate_rx,
+            action: GateAction::Fail,
+        });
+        let exit = exit_receiver(id);
+        handle.wake_on_failure(Box::new(|| {
+            std::panic::resume_unwind(Box::new("the wake panics"));
+        }));
+
+        gate_tx.send(()).unwrap();
+        assert!(
+            join.join().is_ok(),
+            "a header failure ends the writer normally, even with a panicking wake"
+        );
+        assert_eq!(handle.health(), RecordingHealth::Failed);
+        assert!(!is_registered(id));
+        assert_eq!(exit.try_recv(), Ok(WriterExit::Failed));
+    }
+
+    #[test]
+    fn a_second_wake_replaces_one_that_has_not_run() {
+        let health = WriterHealth::new();
+        let (first_runs, first) = counting_wake();
+        let (second_runs, second) = counting_wake();
+        health.register_wake(first);
+        health.register_wake(second);
+        health.mark_failed();
+        health.mark_failed();
+        assert_eq!(first_runs.load(Ordering::SeqCst), 0);
+        assert_eq!(second_runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failing_recording_reports_failed_without_creating_a_file() {
+        let _serial = serial();
+        let (handle, mut join) = start_failing_recording(test_metadata(), 8).unwrap();
+        let health = Arc::clone(&handle.health);
+        drop(handle);
+        join.join();
+        assert_eq!(health.state(), RecordingHealth::Failed);
+        assert_eq!(FAILED_WRITERS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_footer_failure_is_visible_on_the_join_handle_only_after_the_join() {
+        let _serial = serial();
+        let (handle, mut join) = start_recording_failing_at_footer(test_metadata(), 8).unwrap();
+        handle.send(short_event(1));
+        flush_active_recordings(std::time::Duration::from_secs(10));
+        assert_eq!(
+            handle.health(),
+            RecordingHealth::Writing,
+            "the header and the block were written"
+        );
+        assert_eq!(join.health(), RecordingHealth::Writing);
+
+        let health = Arc::clone(&handle.health);
+        drop(handle);
+        join.join();
+
+        assert_eq!(health.state(), RecordingHealth::Failed);
+        assert_eq!(join.health(), RecordingHealth::Failed);
+    }
+
+    #[test]
+    fn a_new_recording_after_a_failed_one_is_writing() {
+        let _serial = serial();
+        let (failed, mut failed_join) = start_failing_recording(test_metadata(), 8).unwrap();
+        let failed_health = Arc::clone(&failed.health);
+        drop(failed);
+        failed_join.join();
+        assert_eq!(failed_health.state(), RecordingHealth::Failed);
+
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("after-failure.frec");
+        let (handle, mut join) = start_recording(&path, test_metadata(), 8).unwrap();
+        assert_eq!(handle.health(), RecordingHealth::Writing);
+        handle.send(short_event(1));
+        let health = Arc::clone(&handle.health);
+        drop(handle);
+        join.join();
+        assert_eq!(health.state(), RecordingHealth::Writing);
     }
 }

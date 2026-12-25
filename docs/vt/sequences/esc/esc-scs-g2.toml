@@ -9,7 +9,7 @@ description = '''
 unknown-final and multi-byte-designator handling as `ESC ( C`.
 '''
 internal_notes = '''
-`standard.rs:247-269` dispatches `ESC * C` through `designated_slot(b'*')`
+`standard.rs`, `standard_parser_inner` dispatches `ESC * C` through `designated_slot(b'*')`
 = `CharsetSlot::G2` (Task 147.20).
 '''
 

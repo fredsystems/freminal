@@ -487,6 +487,7 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("notifications.routing_paste_blocked", TOASTS, V0_12_0),
     row("notifications.routing_config_reload", TOASTS, V0_12_0),
     row("notifications.routing_kitty_file_images", TOASTS, V0_13_4),
+    row("notifications.routing_held_pane_reset", TOASTS, V0_13_4),
     row("notifications.command_finished_template", TEMPLATE, V0_9_0),
     row("notifications.osc99_filters", OSC99_FILTERS, V0_13_0),
     row("chrome.profile", UI, V0_10_0),

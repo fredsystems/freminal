@@ -5,7 +5,7 @@ syntax = "NUL (0x00)"
 status = "done"
 summary = "Is silently ignored."
 internal_notes = """Does not become a cell; consumed in ground state
-(`ansi.rs:551`). Carried over from `ESCAPE_SEQUENCE_COVERAGE.md` / Task 134.9."""
+(`ansi.rs`, `ansi_parser_inner_empty`). Carried over from `ESCAPE_SEQUENCE_COVERAGE.md` / Task 134.9."""
 
 [[reference]]
 source = "ecma-48"

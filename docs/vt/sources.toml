@@ -40,12 +40,6 @@ kind = "de-facto"
 url = "https://invisible-island.net/xterm/ctlseqs/ctlseqs.html"
 
 [[source]]
-id = "xterm-source"
-title = "XTerm — Terminal Emulator for the X Window System (source distribution)"
-kind = "de-facto"
-url = "https://invisible-island.net/xterm/xterm.html"
-
-[[source]]
 id = "kitty-keyboard"
 title = "Kitty: Comprehensive Keyboard Handling in Terminals (keyboard protocol)"
 kind = "de-facto"
@@ -184,7 +178,7 @@ kind = "de-facto"
 url = "https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda"
 
 [[source]]
-id = "conemu"
+id = "ghostty-conemu-osc"
 title = "Ghostty: ConEmu Extensions (OSC 9;n)"
 kind = "de-facto"
 url = "https://ghostty.org/docs/vt/osc/conemu"

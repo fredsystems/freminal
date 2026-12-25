@@ -10,9 +10,9 @@ decoded as UTF-8, and xterm in UTF-8 mode and Ghostty do not apply GR
 either.
 '''
 internal_notes = '''
-`standard.rs:299` dispatches to `TerminalOutput::InvokeGr(CharsetSlot::G2)`;
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::InvokeGr(CharsetSlot::G2)`;
 the `InvokeGr` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) records it via `CharsetState::invoke_gr`
-(`freminal-common/src/buffer_states/charset.rs:183`), but nothing reads the
+(`freminal-common/src/buffer_states/charset.rs`), but nothing reads the
 GR half (Task 147.20).
 '''
 

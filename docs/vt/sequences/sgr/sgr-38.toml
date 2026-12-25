@@ -17,7 +17,7 @@ rest of the SGR sequence; parameters before it still apply.
 internal_notes = '''
 COVERAGE's "CSI 38 / 48 ; … m" row (shared extractor, Task 132.7).
 Palette index 16 is `(0, 0, 0)` whatever the theme, as in xterm (it was
-the theme's ANSI black). `freminal-common/src/sgr.rs:117-122` is
+the theme's ANSI black). The `38 =>` arm of `from_usize` in `freminal-common/src/sgr.rs` is
 unreachable in practice: the colour components are consumed by the
 shared extractor before `from_usize` ever sees a bare 38, so that arm
 only fires (and logs an error) if the extractor is bypassed.

@@ -55,10 +55,11 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     ExtraCursorAppearances, cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
+use super::terminal::input::{BroadcastTarget, PaneFocus, ResetRefusal, broadcast_targets};
 use super::terminal::middle_click::MiddleClickPasteRequest;
 use super::terminal::primary_selection::PrimarySupport;
 use super::terminal::shift_override::PressOrigin;
+use super::terminal::widget::PaneShowOutcome;
 use super::terminal::{FreminalTerminalWidget, PaneRenderCache, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
@@ -68,6 +69,41 @@ use super::{FreminalGui, PaneBorderDrag};
 
 #[doc(hidden)]
 pub mod window_bench;
+
+/// Forget the press records of every pane of `tabs` that is not in `shown`,
+/// the panes whose input the frame handled.
+///
+/// A pane's records (`reported_presses`, `override_presses`) are kept so the
+/// release of a press pairs with it, and only a pane that handles the frame's
+/// input sees that release. A pane on a tab that is not shown, or one a zoom
+/// hides, handles none, so a release delivered elsewhere would leave its
+/// record owing a report, and a later lone release in that pane would reach its
+/// program. The program is sent the release of each press it was told of, at
+/// the last position it was told, so it is not left with a button held down.
+/// A pane whose records are already empty is left as it is.
+fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneId, egui::Rect)]) {
+    for tab in tabs.iter_mut() {
+        let walked = tab.pane_tree.try_for_each_pane_mut(|pane| {
+            let holds_presses = !pane.view_state.reported_presses.is_empty()
+                || pane.view_state.override_presses.is_active()
+                || pane.view_state.pending_drag_motion.is_some();
+            if holds_presses && !shown.iter().any(|(id, _)| *id == pane.id) {
+                let snap = pane.arc_swap.load();
+                crate::gui::terminal::pty_mouse_report::release_forgotten_presses(
+                    &mut pane.view_state,
+                    &snap,
+                    &pane.input_tx,
+                    pane.life,
+                );
+                pane.view_state.override_presses.clear();
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        if let Err(err) = walked {
+            debug!("a tab has no pane tree to forget presses in: {err}");
+        }
+    }
+}
 
 /// Close the window's dead panes, and when the window survives record which of
 /// its panes are in the shown tab.
@@ -1937,6 +1973,8 @@ impl freminal_windowing::App for FreminalGui {
         #[cfg(feature = "frame-profiling")]
         let update_start = std::time::Instant::now();
 
+        self.poll_recording_health(window_id);
+
         // Focus the panes activated OSC 99 notifications asked for, before any
         // window state is read this frame.
         self.drain_osc99_focus_requests(handle);
@@ -3518,11 +3556,11 @@ impl freminal_windowing::App for FreminalGui {
                 });
 
                 // Render this pane into a child UI scoped to its content rect.
-                // show() returns (left_clicked, copy_notice, deferred_key_actions).
-                // left_clicked is true when a primary left-click was pressed inside
-                // this pane's rect — used below for click-to-focus. copy_notice
-                // says whether a link was copied from the context menu this
-                // frame, used below to route the "Copied to clipboard" toast.
+                // show() returns a `PaneShowOutcome`. `left_clicked` is true when a
+                // primary left-click was pressed inside this pane's rect — used
+                // below for click-to-focus. `copy_notice` says whether a link was
+                // copied from the context menu this frame, used below to route the
+                // "Copied to clipboard" toast.
                 // Selection copies are completed by the per-window poll before
                 // the pane loop.
                 // Frame-profiling harness: time only this pane's
@@ -3564,9 +3602,17 @@ impl freminal_windowing::App for FreminalGui {
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
-                let (left_clicked, middle_click_paste, copy_notice, deferred_actions) =
-                    show_result.inner;
+                let PaneShowOutcome {
+                    left_clicked,
+                    middle_click_paste,
+                    copy_notice,
+                    deferred_actions,
+                    reset_refused,
+                } = show_result.inner;
                 all_deferred_actions.extend(deferred_actions);
+                if reset_refused == ResetRefusal::PaneHeld {
+                    win.refused_resets.push(pane_id);
+                }
 
                 // Drain this pane's in-frame repaint needs
                 // (bell flash, cursor trail, animated image, gutter hover,
@@ -3593,6 +3639,22 @@ impl freminal_windowing::App for FreminalGui {
                     pane_id,
                     pane.render_cache.pointer_report_inputs,
                 );
+                // A drag motion that arrived before this frame recorded
+                // whether the pane reported the held press was held back (see
+                // `maybe_send_immediate_motion_report`); the press report is
+                // queued on the pane's channel by now, so the drag goes after
+                // it. A held pane's child has ended and takes no reports.
+                if pane.life.accepts_reports() {
+                    crate::gui::terminal::pty_mouse_report::replay_pending_drag_motion(
+                        &mut pane.view_state,
+                        &pane_snap,
+                        &pane.input_tx,
+                        Some(pane.render_cache.pointer_report_inputs),
+                        win.held_pointer_button,
+                    );
+                } else {
+                    pane.view_state.pending_drag_motion = None;
+                }
                 // The hover-target description `show()` resolved the cursor
                 // icon against, lifted the same way for the pointer-motion
                 // gate.
@@ -3817,6 +3879,11 @@ impl freminal_windowing::App for FreminalGui {
                         Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
                 }
             }
+
+            // A pane the loop above did not run (a tab that is not shown, a pane
+            // a zoom hides) takes none of the frame's input, so the release of
+            // a press it recorded cannot reach it: forget the records.
+            forget_presses_of_unshown_panes(&mut win.tabs, &pane_layout);
 
             // Resize overlay: show a transient cols×rows HUD only
             // on a genuine OS-window resize, not the last_sent_size churn from
@@ -4378,6 +4445,11 @@ impl freminal_windowing::App for FreminalGui {
             for action in all_deferred_actions {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
             }
+
+            // Say so, in the pane where each Reset Terminal was refused,
+            // after every deferred action ran so a pane they closed gets
+            // no toast.
+            self.raise_held_pane_reset_toasts(&mut win, window_id);
 
             // Drain the active pane's pending pastes, oldest first: ones the
             // windowing layer injected as an `Event::Paste`, or ones a bound
@@ -5051,8 +5123,7 @@ impl freminal_windowing::App for FreminalGui {
             &pane.input_tx,
             report_inputs,
             held_button,
-            event.pos,
-            event.modifiers,
+            event,
         );
     }
 
@@ -5070,7 +5141,8 @@ impl freminal_windowing::App for FreminalGui {
     /// frame has seen the press, and the previous frame's published inputs
     /// know nothing of it. A press with no known position counts as a
     /// terminal press, which keeps the terminal's ordinary handling for a
-    /// press the window never saw a motion for.
+    /// press the window never saw a motion for. Which pane's program saw the
+    /// press is not decided here: the pane's own `reported_presses` records it.
     fn on_pointer_button(
         &mut self,
         window_id: WindowId,
@@ -5081,12 +5153,12 @@ impl freminal_windowing::App for FreminalGui {
             .get(&window_id)
             .and_then(|win| win.last_pointer_pos)
             .map(|pos| self.is_chrome_interactive_at(window_id, pos));
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return;
+        };
         let origin = match over_chrome {
             Some(true) => PressOrigin::Chrome,
             Some(false) | None => PressOrigin::Terminal,
-        };
-        let Some(win) = self.windows.get_mut(&window_id) else {
-            return;
         };
         win.held_pointer_button = super::window::next_held_pointer_button(
             win.held_pointer_button,
@@ -5095,6 +5167,30 @@ impl freminal_windowing::App for FreminalGui {
             event.modifiers,
             origin,
         );
+        // A release ends the drag at once, but the frame is what reports it.
+        // Until then a quick re-press leaves the slot `Reported`, which would
+        // let a motion in the gap pass the drag gate ahead of the new press's
+        // report. Only the shown tab's panes can hold `Reported`: every other
+        // pane's records are forgotten each frame.
+        if event.action == freminal_windowing::PointerButtonAction::Released {
+            let button = super::window::egui_button_from_windowing(event.button);
+            let walked = win
+                .tabs
+                .active_tab_mut()
+                .pane_tree
+                .try_for_each_pane_mut(|pane| {
+                    pane.view_state
+                        .reported_presses
+                        .note_release_pending(button);
+                    // The gesture is over: a drag motion held for it must not
+                    // be delivered for a quick re-press of the button.
+                    pane.view_state.pending_drag_motion = None;
+                    std::ops::ControlFlow::<()>::Continue(())
+                });
+            if let Err(err) = walked {
+                debug!("the active tab has no pane tree to note a release in: {err}");
+            }
+        }
     }
 
     /// Reset window-owned held-button
@@ -5152,7 +5248,8 @@ impl freminal_windowing::App for FreminalGui {
 impl FreminalGui {
     /// Build a terminal widget for a new window, sharing the app's font
     /// fallback index. A widget that cannot load its bundled fonts means the
-    /// build is broken, so this logs and exits instead of returning an error.
+    /// build is broken, so this logs and exits (finishing any recording first)
+    /// instead of returning an error.
     pub(super) fn new_terminal_widget_or_exit(
         &self,
         ctx: &egui::Context,
@@ -5160,7 +5257,7 @@ impl FreminalGui {
         FreminalTerminalWidget::new(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(
             |e| {
                 tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
-                std::process::exit(1);
+                crate::recording_exit::exit_fatally(1);
             },
         )
     }
@@ -5354,6 +5451,11 @@ impl FreminalGui {
         now: std::time::Instant,
         system_notifications: impl Fn(&Self) -> PlainSink,
     ) {
+        // `update()` polls for every window, the Settings window included, so
+        // a failed recording is noticed here before that window's early return.
+        // The toast waits for a real frame: its lifetime would run out unseen
+        // while every window's frames are withheld.
+        self.notice_recording_failure();
         if self.settings_window_id == Some(window_id) {
             return;
         }
@@ -5741,7 +5843,7 @@ impl FreminalGui {
                 ui.label(detail);
                 ui.add_space(24.0);
                 if ui.button("Exit").clicked() {
-                    std::process::exit(1);
+                    crate::recording_exit::exit_fatally(1);
                 }
             });
         });
@@ -5805,6 +5907,7 @@ impl FreminalGui {
             tab_strip_start: 0,
             tab_strip_buffers: super::tab_strip_entries::StripBuffers::default(),
             pending_menu_actions: Vec::new(),
+            refused_resets: Vec::new(),
             layout_picker: super::layout_picker::LayoutPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
@@ -9436,6 +9539,132 @@ mod mouse_leave_tests {
         assert_eq!(f.sent(), (vec![], vec![]));
     }
 
+    /// Both panes' programs asked for all-motion reports.
+    fn track_all_motion(f: &mut Fixture) {
+        let mut snap = snapshot(&MouseEncoding::Sgr);
+        snap.mouse_tracking = MouseTrack::XtMseAny;
+        for id in [f.a, f.b] {
+            pane_mut(&mut f.gui, f.window_id, id)
+                .arc_swap
+                .store(Arc::new(snap.clone()));
+        }
+    }
+
+    fn focus(f: &mut Fixture, pane_id: PaneId) {
+        f.gui
+            .windows
+            .get_mut(&f.window_id)
+            .expect("window exists")
+            .tabs
+            .active_tab_mut()
+            .active_pane = pane_id;
+    }
+
+    /// The frame that handles the press has run for `pane_id`: it reported the
+    /// press to that pane's program and recorded it.
+    fn frame_reports_press(f: &mut Fixture, pane_id: PaneId) {
+        pane_mut(&mut f.gui, f.window_id, pane_id)
+            .view_state
+            .reported_presses
+            .note_press(
+                egui::PointerButton::Primary,
+                crate::gui::terminal::reported_presses::PressReport::Reported,
+            );
+    }
+
+    #[test]
+    fn a_drag_that_began_in_pane_a_is_not_reported_to_pane_b_once_b_is_active() {
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        let a = f.a;
+        frame_reports_press(&mut f, a);
+        let _hover_before_the_focus_change = f.sent();
+        // A pane-focus key moves the active pane while the button is held.
+        let b = f.b;
+        focus(&mut f, b);
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_drag_that_began_in_pane_a_is_reported_to_pane_a_while_it_is_active() {
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        let a = f.a;
+        frame_reports_press(&mut f, a);
+        let _hover_before_the_drag = f.sent();
+        f.move_to(IN_A_AGAIN);
+        let (to_a, to_b) = f.sent();
+        assert!(
+            !to_a.is_empty(),
+            "the program that saw the press sees the drag"
+        );
+        assert_eq!(to_b, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_drag_before_the_frame_has_reported_the_press_is_held_back_then_sent() {
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        let _hover_before_the_press = f.sent();
+        // Motion between the press and the frame that reports it: a drag now
+        // would reach the program before its own press.
+        f.move_to(IN_A_AGAIN);
+        assert_eq!(f.sent(), (vec![], vec![]));
+        // The frame reports the press; the next motion is the drag, at its new
+        // cell.
+        let a = f.a;
+        frame_reports_press(&mut f, a);
+        f.move_to(IN_A_AGAIN);
+        let (to_a, to_b) = f.sent();
+        assert_eq!(to_a.len(), 1, "one drag report: {to_a:?}");
+        assert!(to_a[0].starts_with(b"\x1b[<32;"), "{to_a:?}");
+        assert_eq!(to_b, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn hover_in_the_active_pane_waits_for_a_press_it_did_not_report_to_end() {
+        // Pane A took the press; the active pane B did not see it. Under ?1003
+        // nothing is sent to B while the button is held, not even a hover.
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        let a = f.a;
+        frame_reports_press(&mut f, a);
+        let b = f.b;
+        focus(&mut f, b);
+        let _before = f.sent();
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![], vec![]));
+        f.button(PointerButtonAction::Released);
+        f.move_to(IN_B);
+        let (_, to_b) = f.sent();
+        assert!(!to_b.is_empty(), "hover resumes once the button is up");
+    }
+
+    #[test]
+    fn hover_in_pane_b_is_reported_after_the_press_is_released() {
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        f.button(PointerButtonAction::Released);
+        let _reports_while_a_was_active = f.sent();
+        let b = f.b;
+        focus(&mut f, b);
+        f.move_to(IN_B);
+        let (to_a, to_b) = f.sent();
+        assert_eq!(to_a, Vec::<Vec<u8>>::new());
+        assert!(!to_b.is_empty(), "no button held: hover is reported");
+    }
+
     #[test]
     fn a_held_button_sends_nothing_on_a_window_leave() {
         let mut f = fixture();
@@ -9586,6 +9815,53 @@ mod press_origin_tests {
         fn reports(&self) -> Vec<InputEvent> {
             self.input_rx.try_iter().collect()
         }
+
+        /// The frame that handles the press has run: it reported the press to
+        /// the pane's program and recorded it.
+        fn frame_reports_press(&mut self) {
+            let win = self
+                .gui
+                .windows
+                .get_mut(&self.window_id)
+                .expect("window exists");
+            let pane_id = win.tabs.active_tab().active_pane;
+            win.tabs
+                .active_tab_mut()
+                .pane_tree
+                .find_mut(pane_id)
+                .expect("the pane exists")
+                .view_state
+                .reported_presses
+                .note_press(
+                    egui::PointerButton::Primary,
+                    crate::gui::terminal::reported_presses::PressReport::Reported,
+                );
+        }
+
+        /// The frame that handles a release and a re-press has run: it took
+        /// the release owed for the first press, then reported the second.
+        fn frame_reports_release_and_press(&mut self) -> bool {
+            let win = self
+                .gui
+                .windows
+                .get_mut(&self.window_id)
+                .expect("window exists");
+            let pane_id = win.tabs.active_tab().active_pane;
+            let slots = &mut win
+                .tabs
+                .active_tab_mut()
+                .pane_tree
+                .find_mut(pane_id)
+                .expect("the pane exists")
+                .view_state
+                .reported_presses;
+            let owed = slots.take_release(egui::PointerButton::Primary);
+            slots.note_press(
+                egui::PointerButton::Primary,
+                crate::gui::terminal::reported_presses::PressReport::Reported,
+            );
+            owed == crate::gui::terminal::reported_presses::PressReport::Reported
+        }
     }
 
     /// The mouse reports among `sent`, as bytes. Anything else sent is a
@@ -9621,6 +9897,8 @@ mod press_origin_tests {
         let mut f = fixture();
         f.move_to(TERMINAL_POS);
         f.button(PointerButtonAction::Pressed);
+        f.frame_reports_press();
+        let _hover_before_the_drag = f.reports();
         f.move_to(OTHER_TERMINAL_POS);
         let sent = f.reports();
         let reports = mouse_reports(&sent);
@@ -9631,9 +9909,43 @@ mod press_origin_tests {
     }
 
     #[test]
+    fn a_motion_between_a_release_and_a_re_press_is_not_a_drag_ahead_of_the_press() {
+        let mut f = fixture();
+        f.move_to(TERMINAL_POS);
+        f.button(PointerButtonAction::Pressed);
+        f.frame_reports_press();
+        let _hover_and_first_press = f.reports();
+
+        // Out of frame: release, re-press, and a motion, all before the next
+        // frame reports either.
+        f.button(PointerButtonAction::Released);
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(OTHER_TERMINAL_POS);
+        let sent = f.reports();
+        assert!(sent.is_empty(), "no drag ahead of press 2: {sent:?}");
+
+        // The frame reports the release, then press 2; the next motion is the
+        // drag.
+        assert!(
+            f.frame_reports_release_and_press(),
+            "the release stays owed to the program"
+        );
+        // The motion above was dropped, so the baseline is still where the
+        // program last saw the pointer: moving away from it is the drag.
+        f.move_to(OTHER_TERMINAL_POS);
+        let sent = f.reports();
+        let reports = mouse_reports(&sent);
+        assert!(
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the drag is reported once press 2 is: {reports:?}"
+        );
+    }
+
+    #[test]
     fn a_press_with_no_known_position_counts_as_a_terminal_press() {
         let mut f = fixture();
         f.button(PointerButtonAction::Pressed);
+        f.frame_reports_press();
         f.move_to(TERMINAL_POS);
         let sent = f.reports();
         let reports = mouse_reports(&sent);
@@ -9654,13 +9966,12 @@ mod press_origin_tests {
         f.move_to(OTHER_TERMINAL_POS);
         let sent = f.reports();
         let reports = mouse_reports(&sent);
-        // What matters here is that a motion report is sent again; the exact
-        // button code of a hover with no button held is the encoder's own
-        // business and is not pinned by this test.
+        // A hover with no button held is xterm's "no button" code 3 plus the
+        // motion bit (35), and the final byte is `M`, never a release `m`.
         assert!(
             reports
                 .last()
-                .is_some_and(|r| r.starts_with(b"\x1b[<32;") && r.ends_with(b"m")),
+                .is_some_and(|r| r.starts_with(b"\x1b[<35;") && r.ends_with(b"M")),
             "hover is reported again as an SGR motion report: {reports:?}"
         );
     }
@@ -9675,6 +9986,7 @@ mod press_origin_tests {
         // Re-entering over the terminal and pressing with no motion seen since
         // the loss: the stale tab-bar position must not classify this press.
         f.button(PointerButtonAction::Pressed);
+        f.frame_reports_press();
         f.move_to(TERMINAL_POS);
         let sent = f.reports();
         let reports = mouse_reports(&sent);
@@ -9682,6 +9994,146 @@ mod press_origin_tests {
             reports.last().is_some_and(|r| is_primary_drag_report(r)),
             "the primary-held drag is reported as an SGR drag report: {reports:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod unshown_pane_press_tests {
+    //! A pane the frame did not run keeps no press records: its release cannot
+    //! reach it, so a record would owe the program a release that no press of
+    //! this gesture pairs with.
+
+    use super::forget_presses_of_unshown_panes;
+    use super::window_bench::detached_pane;
+    use crate::gui::mouse::FreminalMousePosition;
+    use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::tabs::Tab;
+    use crate::gui::terminal::reported_presses::PressReport;
+    use crate::gui::test_support::{gui_with_windows, pane_mut};
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
+    use freminal_windowing::WindowId;
+
+    const SHOWN_RECT: egui::Rect =
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+
+    /// Record a reported press and an override press in `pane_id`.
+    fn hold_presses(gui: &mut crate::gui::FreminalGui, window_id: WindowId, pane_id: PaneId) {
+        let view_state = &mut pane_mut(gui, window_id, pane_id).view_state;
+        view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::Reported);
+        view_state
+            .override_presses
+            .record(egui::PointerButton::Middle);
+    }
+
+    fn holds_presses(
+        gui: &mut crate::gui::FreminalGui,
+        window_id: WindowId,
+        pane_id: PaneId,
+    ) -> bool {
+        let view_state = &pane_mut(gui, window_id, pane_id).view_state;
+        !view_state.reported_presses.is_empty() || view_state.override_presses.is_active()
+    }
+
+    #[test]
+    fn a_pane_on_a_tab_that_is_not_shown_forgets_its_presses() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (on_tab_one, _rx) = panes[0][0].clone();
+        hold_presses(&mut gui, window_id, on_tab_one);
+
+        // Tab 2 becomes the shown tab, and the release lands there.
+        let on_tab_two = PaneIdGenerator::new(100).next_id();
+        let (pane, _rx_two) = detached_pane(on_tab_two);
+        let win = gui.windows.get_mut(&window_id).expect("window exists");
+        let tab_id = win.tabs.next_tab_id();
+        win.tabs.add_tab(Tab::new(tab_id, pane));
+        forget_presses_of_unshown_panes(&mut win.tabs, &[(on_tab_two, SHOWN_RECT)]);
+
+        win.tabs.switch_to(0).expect("tab 1 exists");
+        let view_state = &mut pane_mut(&mut gui, window_id, on_tab_one).view_state;
+        assert_eq!(
+            view_state
+                .reported_presses
+                .take_release(egui::PointerButton::Primary),
+            PressReport::NotReported,
+            "a lone release in the pane owes the program nothing"
+        );
+        assert!(!view_state.override_presses.is_active());
+    }
+
+    /// The pointer reports a pane has sent to its program.
+    fn pointer_reports(rx: &crossbeam_channel::Receiver<InputEvent>) -> Vec<Vec<u8>> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::PointerInput(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pane_that_is_not_shown_sends_its_program_the_release_it_is_owed() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (on_tab_one, rx) = panes[0][0].clone();
+        {
+            let pane = pane_mut(&mut gui, window_id, on_tab_one);
+            let mut snap = TerminalSnapshot::empty();
+            snap.mouse_tracking = MouseTrack::XtMseAny;
+            snap.mouse_encoding = MouseEncoding::Sgr;
+            pane.arc_swap.store(std::sync::Arc::new(snap));
+            pane.view_state
+                .immediate_mouse_report
+                .note_sent(FreminalMousePosition::new(2, 4));
+            // The pointer left the pane while the press was held: the hover
+            // baseline is gone, the program's last-seen position is not.
+            pane.view_state.immediate_mouse_report.reset();
+        }
+        hold_presses(&mut gui, window_id, on_tab_one);
+        let _ = pointer_reports(&rx);
+
+        let on_tab_two = PaneIdGenerator::new(100).next_id();
+        let (pane, _rx_two) = detached_pane(on_tab_two);
+        let win = gui.windows.get_mut(&window_id).expect("window exists");
+        let tab_id = win.tabs.next_tab_id();
+        win.tabs.add_tab(Tab::new(tab_id, pane));
+        forget_presses_of_unshown_panes(&mut win.tabs, &[(on_tab_two, SHOWN_RECT)]);
+
+        assert_eq!(pointer_reports(&rx), vec![b"\x1b[<0;3;5m".to_vec()]);
+
+        // The real release arriving later in the pane is unpaired.
+        forget_presses_of_unshown_panes(&mut win.tabs, &[(on_tab_two, SHOWN_RECT)]);
+        assert_eq!(pointer_reports(&rx), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_pane_a_zoom_hides_forgets_its_presses_and_the_shown_pane_keeps_its_own() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (shown, _rx) = panes[0][0].clone();
+        let hidden = PaneIdGenerator::new(100).next_id();
+        let (pane_b, _rx_b) = detached_pane(hidden);
+        let win = gui.windows.get_mut(&window_id).expect("window exists");
+        win.tabs
+            .active_tab_mut()
+            .pane_tree
+            .split_with_id(shown, SplitDirection::Horizontal, pane_b)
+            .expect("the split succeeds");
+        hold_presses(&mut gui, window_id, shown);
+        hold_presses(&mut gui, window_id, hidden);
+
+        let win = gui.windows.get_mut(&window_id).expect("window exists");
+        forget_presses_of_unshown_panes(&mut win.tabs, &[(shown, SHOWN_RECT)]);
+
+        assert!(
+            holds_presses(&mut gui, window_id, shown),
+            "a pane the frame ran keeps its records: its release is still coming"
+        );
+        assert!(!holds_presses(&mut gui, window_id, hidden));
     }
 }
 

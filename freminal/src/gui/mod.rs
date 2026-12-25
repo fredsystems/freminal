@@ -103,6 +103,8 @@ mod tab_strip_layout;
 #[cfg(test)]
 mod test_support;
 mod toast;
+#[doc(hidden)]
+pub mod toast_layout_bench;
 mod viewport_effects;
 mod visual_preview;
 mod welcome;
@@ -426,6 +428,10 @@ struct FreminalGui {
     /// and by `toggle_recording` for logging. Mirrors `recording_swap`:
     /// `Some` when a recording is active, `None` otherwise.
     recording_path: Option<std::path::PathBuf>,
+
+    /// A recording failure noticed but not yet announced; see
+    /// [`recording::RecordingFailureNotice`].
+    recording_failure_notice: Option<recording::RecordingFailureNotice>,
 
     /// The config files startup loaded, in order (see
     /// [`freminal_common::config::ConfigFiles`]). "Reload Config" reads
@@ -818,6 +824,9 @@ impl FreminalGui {
         ));
 
         let notify_wake = notify_wake::NotifyWake::default();
+        if let Some(recording) = recording_swap.load_full() {
+            recording.wake_on_failure(notify_wake.broadcast_waker());
+        }
 
         let app = Self {
             windows: HashMap::new(),
@@ -853,6 +862,7 @@ impl FreminalGui {
             recording_swap,
             recording_join: None,
             recording_path: None,
+            recording_failure_notice: None,
             config_layers,
             recording_window_ids: HashMap::new(),
             next_recording_window_id: 0,

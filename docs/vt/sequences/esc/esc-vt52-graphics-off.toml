@@ -1,0 +1,20 @@
+family = "esc"
+name = "VT52: Exit Graphics Mode"
+syntax = "ESC G (VT52 mode)"
+status = "done"
+summary = "Switches back to the ASCII character set. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Ends the graphics mode begun by `ESC F`.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `DesignateCharset { G0, Ascii }` (`ansi.rs`).
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-G.515"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

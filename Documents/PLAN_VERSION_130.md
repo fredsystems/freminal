@@ -126,10 +126,10 @@ re-decomposed at activation.
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
-| 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
-| 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
+| 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Complete    | 210                                |
+| 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Complete    | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
-| 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
+| 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Complete    | 219; Q237.1–Q237.2 ruled           |
 | 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
 | 252 | Kitty Clipboard Debug Test Counter Flake    | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
@@ -140,8 +140,10 @@ re-decomposed at activation.
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback    | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
 | 253 | Unscroll Drops a Straddling Image           | v0.13.4   | S     | Complete    | 142; fixes 250                     |
-| 254 | Escape-Sequence Audit: Code Fixes           | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
-| 256 | Presentation and Terminal State Reports     | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
+| 254 | Escape-Sequence Audit: Code Fixes           | v0.13.4   | M     | Complete    | None; R254.1–R254.4 ruled          |
+| 255 | Escape-Sequence Audit: Reference Data Fixes | v0.13.4   | M     | Complete    | None; R254.1 ruled                 |
+| 256 | Presentation and Terminal State Reports     | v0.13.4   | M     | Complete    | 254; R254.10, R256.1–R256.4 ruled  |
+| 243 | Mouse Reporting Edge Cases                  | v0.13.4   | S     | Complete    | 97, 170; R243.1, R243.2 ruled      |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

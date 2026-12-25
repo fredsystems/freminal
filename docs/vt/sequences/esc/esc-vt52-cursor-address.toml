@@ -1,0 +1,25 @@
+family = "esc"
+name = "VT52: Direct Cursor Address"
+syntax = "ESC Y Line Column (VT52 mode)"
+status = "done"
+summary = "Moves the cursor to the given row and column. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Each of the two bytes after `Y` is the 0-based
+row or column plus 32, so a space is 0 and `!` is 1. A coordinate beyond the screen is ignored on
+its own axis: the cursor keeps its current row or column rather than being clamped, so an oversized
+row moves only the column.
+'''
+internal_notes = '''
+`Vt52CursorAddress` collects the two bytes and emits `SetCursorPos` with `byte.saturating_sub(0x1F)`
+(`ansi.rs`); `handle_cursor_pos` (`cursor_ops.rs`) drops an axis beyond the screen size in VT52
+mode, which vttest's `vt52.c` relies on. Bytes below 0x20 saturate to row or column 1.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-Y-Ps-Ps.707"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

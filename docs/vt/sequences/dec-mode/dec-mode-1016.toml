@@ -4,6 +4,11 @@ name = "SGR-Pixels Mouse Mode"
 syntax = "CSI ? 1016 h"
 status = "done"
 summary = "Reports mouse events with SGR-encoded coordinates in physical pixels instead of cells."
+description = """
+Only one mouse encoding is active at a time: the last one set wins. Resetting `?1016` selects the
+default encoding, whichever encoding was active. So resetting `?1016` while `?1006` is active also
+turns `?1006` off.
+"""
 internal_notes = """
 Same SGR framing as `?1006`, but one-based physical pixel coordinates; motion/button/wheel
 reports all fixed (Task 124.3a).

@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "DECFRA"
+name = "Fill Rectangular Area"
+syntax = "CSI Pc ; Pt ; Pl ; Pb ; Pr $ x"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence, so it does nothing."
+internal_notes = """
+`dollar()` in `csi_dispatch.rs` routes only `p` (DECRQM) and `r` (DECCARA); final byte `x` returns
+`None` and `dispatch_csi` calls `warn_unhandled`, which logs and drops it. No arm is specific to
+this sequence, so `stub` does not apply. It belongs to the VT420 rectangle set, which
+`Documents/FUTURE_PLANS.md` B.54 holds for a maintainer decision (reuse DECCARA's rectangle
+resolution and extent walker, then advertise DA1 feature 28); freminal implements only DECCARA and
+DECSACE of that set.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECFRA.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pc;Pt;Pl;Pb;Pr-$-x.20D9"
+
+[gap]
+importance = "low"

@@ -7,7 +7,7 @@ codes = "59"
 internal_notes = '''
 SGR.md note: "Not in standard; implemented in Kitty, VTE, mintty, and
 iTerm2. The underline then follows the effective foreground colour."
-`freminal-common/src/sgr.rs:151`
+`freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`
 (`59 => Self::UnderlineColor(TerminalColor::DefaultUnderlineColor)`).
 '''
 

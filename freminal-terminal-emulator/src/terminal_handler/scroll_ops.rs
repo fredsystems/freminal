@@ -23,7 +23,7 @@ use freminal_common::{
     send_or_log,
 };
 
-use freminal_buffer::buffer::{Buffer, MappedCell};
+use freminal_buffer::buffer::{Buffer, MappedCell, WrapState};
 
 use super::TerminalHandler;
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
@@ -75,6 +75,24 @@ impl TerminalHandler {
     /// row, or to the left margin when origin mode is on.
     pub const fn handle_carriage_return(&mut self) {
         self.buffer.handle_cr();
+    }
+
+    /// Handle a fresh-line request (`OSC 133 ; L`, the semantic-prompts
+    /// proposal): make sure the cursor is at the start of a line.
+    ///
+    /// When the cursor is already on the column a CR would move it to (column
+    /// 0, or the left margin under DECLRMM with origin mode) and no wrap is
+    /// pending, nothing happens. Otherwise the cursor moves exactly as CR then
+    /// LF would move it, so scrolling and scroll regions behave as for a real
+    /// CR LF.
+    pub fn handle_fresh_line(&mut self) {
+        let at_line_start = self.cursor_pos().x == self.buffer.carriage_return_column()
+            && self.buffer.wrap_state() == WrapState::Settled;
+        if at_line_start {
+            return;
+        }
+        self.handle_carriage_return();
+        self.handle_newline();
     }
 
     /// Handle BS (Backspace) — move cursor one column to the left, respecting reverse-wrap modes.

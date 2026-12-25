@@ -11,12 +11,14 @@ to 0. Level 1 keeps the legacy key table. Level 2 reports any key held with
 Ctrl or Alt, and modified Enter, Tab, Backspace and Escape, as
 `CSI 27 ; modifier ; code ~`. The other resources (modifyCursorKeys,
 modifyFunctionKeys, modifyKeyboard) are accepted but skipped, and none of
-this applies while a kitty keyboard flag is active.
+this applies while a kitty keyboard flag is active. `CSI > m` with no
+resource is also skipped; it does not reset any resource.
 """
 internal_notes = """
 Covers resources other than modifyOtherKeys (modifyCursorKeys,
 modifyFunctionKeys, modifyKeyboard, modifyModifierKeys, modifySpecialKeys):
-Pp values accepted and the parameter string parsed, but the resources
+`CSI > m` with no resource parses to no resource and is skipped (it does not
+reset modifyOtherKeys). Pp values accepted and the parameter string parsed, but the resources
 themselves have no effect. See
 freminal-terminal-emulator/src/ansi_components/csi_commands/modify_other_keys.rs.
 The GAPS importance for the kitty keyboard work (which supersedes this on

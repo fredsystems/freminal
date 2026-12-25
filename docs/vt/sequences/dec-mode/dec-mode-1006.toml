@@ -4,8 +4,13 @@ name = "SGR Mouse Mode"
 syntax = "CSI ? 1006 h"
 status = "done"
 summary = "Reports mouse events with SGR-encoded coordinates that are not limited to 223."
+description = """
+Only one mouse encoding is active at a time: the last one set wins. Resetting `?1006` selects the
+default encoding, whichever encoding was active. So resetting `?1006` while `?1016` is active also
+turns `?1016` off.
+"""
 internal_notes = """
-Mode stored in `TerminalModes.mouse_tracking`.
+Mode stored in `TerminalModes.mouse_encoding`.
 """
 
 [[reference]]
