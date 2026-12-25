@@ -15805,8 +15805,12 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
   (eviction still leaves lower rows legitimately). Scope of fix: those two exemptions and their
   unit tests. Approach: remove them, turn their tests into tests that the structure oracle now
   fails on such a stub, and run 300 s of `multicell_ops`. Verification: fuzz crate tests,
-  `fuzz-replay`, the 300 s run with no finding. Status: scheduled in this task, after 249.4's
-  fuzz run.
+  `fuzz-replay`, the 300 s run with no finding. Status: fixed in this task (2026-12-24):
+  `StraddlesHistory` and the `LowerRows` switch are gone, so `check_block_rows` always requires
+  every row; `AlreadyPartial` is now fed only by `TopRowsEvicted`. The three stub tests now
+  assert `BlockCellMissing` on such a stub, wherever the screen starts and on a repeat check.
+  Every committed input passes; 300 s `multicell_ops` (CPU `avg10` 1.46): 101,872 runs at about
+  340 exec/s, `cov` 15377, `ft` 83195, no finding.
 
 ---
 

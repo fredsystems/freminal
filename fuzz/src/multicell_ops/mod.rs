@@ -26,19 +26,17 @@
 //!
 //! - **Blocks are whole.** Every cell of a block exists, inside the row, with
 //!   the block's fields and its own offset, and every row of the block holds
-//!   the same text; a text held in the cluster table resolves. Three cases
-//!   are not checked, each a place the buffer is documented to leave a partial block:
-//!   a block whose top rows have left the retained rows (scrollback eviction,
-//!   or the alternate screen dropping top rows), a block lying partly in the
-//!   scrollback and partly on the screen (no erase leaves such a block torn,
-//!   and the straddling-tear check below holds the ones it can follow to
-//!   whole-or-gone; this check does not read across the boundary), and a block
-//!   that was in that state earlier and has since scrolled wholly into
-//!   history. While any retained row is packed into a compressed block, the
-//!   partial blocks remembered from earlier checks are kept even when no cell
-//!   of them is seen: a block whose top row is packed is invisible to the
-//!   scan, and an unscroll can restore the top row on its own. The memory is
-//!   dropped again once no row is packed.
+//!   the same text; a text held in the cluster table resolves, and a block
+//!   that reaches into the scrollback is held to the same rule as any other.
+//!   One case is not checked, the place the buffer is documented to leave a
+//!   partial block: a block whose top rows have left the retained rows
+//!   (scrollback eviction, or the alternate screen dropping top rows), and the
+//!   lower rows that are left of it as they move. While any retained row is
+//!   packed into a compressed block, the partial blocks remembered from
+//!   earlier checks are kept even when no cell of them is seen: a block whose
+//!   top row is packed is invisible to the scan, and an unscroll can restore
+//!   the top row on its own. The memory is dropped again once no row is
+//!   packed.
 //! - **Row marks cover the cells**: a row's block mark is at least what its
 //!   cells need.
 //! - **Wide glyphs are whole**: every filler cell directly follows a head,

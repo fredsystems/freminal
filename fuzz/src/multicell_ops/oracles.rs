@@ -213,17 +213,11 @@ enum Exemption {
     /// drops the oldest rows, and the alternate screen drops top rows when it
     /// shrinks, so the rows that remain are the lower part of the block.
     TopRowsEvicted,
-    /// The block lies partly in the scrollback and partly on the screen. This
-    /// check does not read across that boundary; the straddling-tear oracle
-    /// holds every erase of such a block to leaving it whole or gone on every
-    /// row, history included.
-    StraddlesHistory,
-    /// A block of the same size and text was found in one of the two states
-    /// above earlier. Rows have no identity the oracle can read, and what is
-    /// left of such a block moves with the rows (a scroll down carries the
-    /// lower rows of a block whose top is gone away from the top of the
-    /// buffer, and scrolling carries a straddling block wholly into history),
-    /// so the block is followed by what it is.
+    /// A block of the same size and text was found with its top rows evicted
+    /// earlier. Rows have no identity the oracle can read, and what is left of
+    /// such a block moves with the rows (a scroll down carries the lower rows
+    /// of a block whose top is gone away from the top of the buffer), so the
+    /// block is followed by what it is.
     AlreadyPartial,
 }
 
@@ -350,63 +344,33 @@ struct WindowRender {
     epochs: Arc<[u64]>,
 }
 
-/// Whether the lower rows of a block must exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LowerRows {
-    /// Every row of the block must be whole.
-    Required,
-    /// The block's top is in the scrollback, so its lower rows may be missing.
-    /// Only the lower rows go, so once a row has gone every row below it must
-    /// have gone too.
-    MayBeLost,
-}
-
 /// The rows of the block whose top-left cell is at (`row`, `col`): each holds
-/// the block's cells with its own offsets and the block's text, as `lower`
-/// says.
+/// the block's cells with its own offsets and the block's text.
 pub(super) fn check_block_rows(
     (row, col): (usize, usize),
     geometry: MulticellGeometry,
     text: Option<TChar>,
     rows: &[Row],
-    lower: LowerRows,
 ) -> Result<(), OracleFailure> {
-    let may_lose_lower_rows = lower == LowerRows::MayBeLost;
-    let mut lost_from = None;
     for block_row in 0..geometry.rows() {
         let at = row + block_row;
         let cells = rows[at].cells();
-        let mut present = 0;
         for block_col in 0..geometry.columns() {
             let (Ok(offset_x), Ok(offset_y)) = (u8::try_from(block_col), u8::try_from(block_row))
             else {
                 continue;
             };
             let Some(cell) = cells.get(col + block_col) else {
-                if may_lose_lower_rows && block_row > 0 {
-                    continue;
-                }
                 return Err(OracleFailure::BlockCellMissing {
                     row: at,
                     col: col + block_col,
                 });
             };
-            if cell.multicell() == geometry.with_offset(offset_x, offset_y) {
-                present += 1;
-            } else if !(may_lose_lower_rows && block_row > 0) {
+            if cell.multicell() != geometry.with_offset(offset_x, offset_y) {
                 return Err(OracleFailure::BlockCellDiffers {
                     row: at,
                     col: col + block_col,
                 });
-            }
-        }
-        if may_lose_lower_rows && block_row > 0 {
-            if present == 0 {
-                lost_from.get_or_insert(at);
-                continue;
-            }
-            if lost_from.is_some() || present != geometry.columns() {
-                return Err(OracleFailure::BlockCellDiffers { row: at, col });
             }
         }
         if cells.get(col).map(|cell| *cell.tchar()) != text {
@@ -513,20 +477,17 @@ impl Oracles {
             return Err(OracleFailure::CursorPastWidth { x: cursor.x, width });
         }
         check_row_numbering(buffer)?;
-        let screen_start = rows.len().saturating_sub(buffer.terminal_height());
         self.screen = buffer.kind();
-        self.check_rows(rows, screen_start, buffer.clusters())
+        self.check_rows(rows, buffer.clusters())
     }
 
-    /// The block and row mark rules over `rows`, whose screen starts at index
-    /// `screen_start` (the rows before it are scrollback).
+    /// The block and row mark rules over `rows`.
     ///
     /// # Errors
     /// Returns the first rule the rows break.
     pub fn check_rows(
         &mut self,
         rows: &[Row],
-        screen_start: usize,
         clusters: &ClusterTable,
     ) -> Result<(), OracleFailure> {
         self.observed.clear();
@@ -546,7 +507,7 @@ impl Oracles {
             check_wide_glyphs(index, row)?;
             for (col, cell) in cells.iter().enumerate() {
                 if let Some(geometry) = cell.multicell() {
-                    self.check_block_cell(rows, screen_start, clusters, (index, col), geometry)?;
+                    self.check_block_cell(rows, clusters, (index, col), geometry)?;
                 }
             }
         }
@@ -587,7 +548,6 @@ impl Oracles {
     /// `dy`th row, and which is `block_rows` tall, is held to being whole.
     fn standing(
         &mut self,
-        screen_start: usize,
         row: usize,
         dy: usize,
         block_rows: usize,
@@ -595,11 +555,6 @@ impl Oracles {
     ) -> Standing {
         let exemption = match row.checked_sub(dy) {
             None => Some(Exemption::TopRowsEvicted),
-            Some(origin_row)
-                if origin_row < screen_start && origin_row + block_rows > screen_start =>
-            {
-                Some(Exemption::StraddlesHistory)
-            }
             Some(_)
                 if self
                     .partial
@@ -631,7 +586,6 @@ impl Oracles {
     fn check_block_cell(
         &mut self,
         rows: &[Row],
-        screen_start: usize,
         clusters: &ClusterTable,
         (row, col): (usize, usize),
         geometry: MulticellGeometry,
@@ -654,9 +608,7 @@ impl Oracles {
             text,
             column: origin_col,
         };
-        if let Standing::Exempt(_) =
-            self.standing(screen_start, row, dy, geometry.rows(), signature)
-        {
+        if let Standing::Exempt(_) = self.standing(row, dy, geometry.rows(), signature) {
             return Ok(());
         }
         let origin_row = row - dy;
@@ -697,12 +649,7 @@ impl Oracles {
             });
         }
         let text = Some(text);
-        let lower_rows = if row < screen_start {
-            LowerRows::MayBeLost
-        } else {
-            LowerRows::Required
-        };
-        check_block_rows((row, col), geometry, text, rows, lower_rows)?;
+        check_block_rows((row, col), geometry, text, rows)?;
         if let Some(TChar::Cluster(id)) = text
             && clusters.get(id).is_none()
         {
@@ -1160,8 +1107,8 @@ mod tests {
         ]
     }
 
-    fn check(rows: &[Row], screen_start: usize) -> Result<(), OracleFailure> {
-        Oracles::new().check_rows(rows, screen_start, &ClusterTable::new())
+    fn check(rows: &[Row]) -> Result<(), OracleFailure> {
+        Oracles::new().check_rows(rows, &ClusterTable::new())
     }
 
     fn wide_cells(shape: &str) -> Vec<Cell> {
@@ -1223,7 +1170,7 @@ mod tests {
     fn every_row_check_holds_to_the_wide_glyph_rule() {
         let rows = vec![row_of(wide_cells("~Wx"))];
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::OrphanFiller { row: 0, col: 0 })
         );
     }
@@ -1240,7 +1187,7 @@ mod tests {
 
     #[test]
     fn a_whole_block_passes() {
-        assert_eq!(check(&whole_block_rows(), 0), Ok(()));
+        assert_eq!(check(&whole_block_rows()), Ok(()));
     }
 
     /// A whole 3-row block (3 columns by 3 rows) at column 3 of rows 1 to 3,
@@ -1262,24 +1209,31 @@ mod tests {
     }
 
     #[test]
-    fn a_block_in_history_may_have_lost_its_lower_rows() {
-        // The screen starts below the block, so all of it is in the scrollback.
-        assert_eq!(check(&three_row_block_rows(&[3]), 4), Ok(()));
-        assert_eq!(check(&three_row_block_rows(&[2, 3]), 4), Ok(()));
+    fn a_block_in_history_cannot_lose_its_lower_rows() {
+        // The block lies wholly above the screen; losing a lower row is a tear
+        // there as anywhere else.
+        assert_eq!(
+            check(&three_row_block_rows(&[3])),
+            Err(OracleFailure::BlockCellMissing { row: 3, col: 3 })
+        );
+        assert_eq!(
+            check(&three_row_block_rows(&[2, 3])),
+            Err(OracleFailure::BlockCellMissing { row: 2, col: 3 })
+        );
     }
 
     #[test]
     fn a_block_in_history_cannot_have_a_row_back_below_a_lost_one() {
         assert_eq!(
-            check(&three_row_block_rows(&[2]), 4),
-            Err(OracleFailure::BlockCellDiffers { row: 3, col: 3 })
+            check(&three_row_block_rows(&[2])),
+            Err(OracleFailure::BlockCellMissing { row: 2, col: 3 })
         );
     }
 
     #[test]
     fn a_block_wholly_on_the_screen_cannot_lose_a_lower_row() {
         assert_eq!(
-            check(&three_row_block_rows(&[3]), 0),
+            check(&three_row_block_rows(&[3])),
             Err(OracleFailure::BlockCellMissing { row: 3, col: 3 })
         );
     }
@@ -1292,7 +1246,7 @@ mod tests {
         cells.truncate(4);
         rows[1] = row_of(cells);
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::BlockCellMissing { row: 1, col: 4 })
         );
     }
@@ -1305,7 +1259,7 @@ mod tests {
         cells[4] = block_cell(other, 1, 1, 1, TChar::Ascii(b'a'));
         rows[2] = row_of(cells);
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::BlockCellDiffers { row: 2, col: 4 })
         );
     }
@@ -1315,7 +1269,7 @@ mod tests {
         let mut rows = whole_block_rows();
         rows[2] = row_of(block_row(sizing(2, 0), 1, 1, TChar::Ascii(b'b'), 3));
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::BlockTextDiffers { row: 2, col: 3 })
         );
     }
@@ -1325,7 +1279,7 @@ mod tests {
         let mut rows = whole_block_rows();
         rows[1] = row_of(Vec::new());
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::OrphanCell { row: 2, col: 3 })
         );
     }
@@ -1343,7 +1297,7 @@ mod tests {
         at_the_edge.set_max_width(4);
         let rows = vec![at_the_edge, row_of(block_row(block, 1, 1, text, 3))];
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::BlockPastRightEdge {
                 row: 0,
                 col: 3,
@@ -1354,7 +1308,7 @@ mod tests {
 
         let rows = vec![row_of(block_row(block, 1, 0, text, 3))];
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::BlockPastBottom { row: 0, rows: 1 })
         );
     }
@@ -1370,7 +1324,7 @@ mod tests {
             RowBlocks::Absent,
         );
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::RowMarkBelowCells {
                 row: 1,
                 mark: RowBlocks::Absent,
@@ -1388,7 +1342,7 @@ mod tests {
         let block = sizing(1, 3);
         let rows = vec![row_of(block_row(block, 3, 0, unissued, 0))];
         assert_eq!(
-            check(&rows, 0),
+            check(&rows),
             Err(OracleFailure::ClusterUnresolved { row: 0, col: 0 })
         );
     }
@@ -1399,23 +1353,24 @@ mod tests {
         // second row.
         let mut rows = whole_block_rows();
         rows.drain(..2);
-        assert_eq!(check(&rows, 0), Ok(()));
+        assert_eq!(check(&rows), Ok(()));
     }
 
     #[test]
-    fn a_torn_block_across_the_history_boundary_stays_unchecked_once_in_history() {
+    fn a_block_cut_across_the_history_boundary_is_reported_wherever_the_screen_starts() {
         // The block's top row is the last row of history and its lower row is
-        // on the screen, where an erase blanked it.
+        // on the screen, where an erase once blanked it. The rows alone say
+        // nothing of where the screen starts, so a block torn this way is
+        // reported the first time it is seen, straddling or wholly in history.
         let mut rows = whole_block_rows();
         rows[2] = row_of(Vec::new());
         let mut oracles = Oracles::new();
         let clusters = ClusterTable::new();
-        assert_eq!(oracles.check_rows(&rows, 2, &clusters), Ok(()));
-        // After more output the whole block is in history and still torn.
-        assert_eq!(oracles.check_rows(&rows, 3, &clusters), Ok(()));
-        // The same shape is allowed without having seen the block straddle:
-        // one operation can do both.
-        assert_eq!(Oracles::new().check_rows(&rows, 3, &clusters), Ok(()));
+        let torn = Err(OracleFailure::BlockCellMissing { row: 2, col: 3 });
+        assert_eq!(oracles.check_rows(&rows, &clusters), torn);
+        // The failed check left no excuse behind for a later one.
+        assert_eq!(oracles.check_rows(&rows, &clusters), torn);
+        assert_eq!(Oracles::new().check_rows(&rows, &clusters), torn);
     }
 
     #[test]
@@ -1424,10 +1379,10 @@ mod tests {
         let clusters = ClusterTable::new();
         let mut rows = whole_block_rows();
         rows.drain(..2);
-        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        assert_eq!(oracles.check_rows(&rows, &clusters), Ok(()));
         // A scroll down carries the remnant away from the top.
         rows.insert(0, row_of(Vec::new()));
-        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        assert_eq!(oracles.check_rows(&rows, &clusters), Ok(()));
         // Another block of a different size is not excused by it.
         let other = sizing(3, 0);
         let text = TChar::Ascii(b'a');
@@ -1437,7 +1392,7 @@ mod tests {
             row_of(block_row(other, 1, 2, text, 3)),
         ];
         assert_eq!(
-            oracles.check_rows(&torn, 0, &clusters),
+            oracles.check_rows(&torn, &clusters),
             Err(OracleFailure::OrphanCell { row: 1, col: 3 })
         );
     }
@@ -1449,14 +1404,14 @@ mod tests {
         // The remnant: the lower row of a block at column 3 whose top is gone.
         let mut rows = whole_block_rows();
         rows.drain(..2);
-        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        assert_eq!(oracles.check_rows(&rows, &clusters), Ok(()));
         // A fresh block of the same size and text at column 8, wholly on the
         // screen, with its lower row erased.
         let block = sizing(2, 0);
         let text = TChar::Ascii(b'a');
         let torn = vec![row_of(block_row(block, 1, 0, text, 8)), row_of(Vec::new())];
         assert_eq!(
-            oracles.check_rows(&torn, 0, &clusters),
+            oracles.check_rows(&torn, &clusters),
             Err(OracleFailure::BlockCellMissing { row: 1, col: 8 })
         );
     }
@@ -1467,19 +1422,16 @@ mod tests {
         let clusters = ClusterTable::new();
         let mut rows = whole_block_rows();
         rows.drain(..2);
-        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        assert_eq!(oracles.check_rows(&rows, &clusters), Ok(()));
         // The alternate screen is up: the primary rows are not scanned.
         oracles.screen = BufferType::Alternate;
-        assert_eq!(
-            oracles.check_rows(&[row_of(Vec::new())], 0, &clusters),
-            Ok(())
-        );
+        assert_eq!(oracles.check_rows(&[row_of(Vec::new())], &clusters), Ok(()));
         // Back on the primary screen the remnant has scrolled down a row, so
         // only the memory of it excuses it: its top row is no longer gone.
         oracles.screen = BufferType::Primary;
         let mut scrolled = vec![row_of(Vec::new())];
         scrolled.extend(rows);
-        assert_eq!(oracles.check_rows(&scrolled, 0, &clusters), Ok(()));
+        assert_eq!(oracles.check_rows(&scrolled, &clusters), Ok(()));
     }
 
     #[test]
@@ -1488,20 +1440,17 @@ mod tests {
         let clusters = ClusterTable::new();
         let mut rows = whole_block_rows();
         rows.drain(..2);
-        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        assert_eq!(oracles.check_rows(&rows, &clusters), Ok(()));
         // The remnant still exists on a later check and is still excused.
-        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        assert_eq!(oracles.check_rows(&rows, &clusters), Ok(()));
         // The remnant is gone.
-        assert_eq!(
-            oracles.check_rows(&[row_of(Vec::new())], 0, &clusters),
-            Ok(())
-        );
+        assert_eq!(oracles.check_rows(&[row_of(Vec::new())], &clusters), Ok(()));
         // A fresh block with the same signature, its lower row missing.
         let block = sizing(2, 0);
         let text = TChar::Ascii(b'a');
         let torn = vec![row_of(block_row(block, 1, 0, text, 3)), row_of(Vec::new())];
         assert_eq!(
-            oracles.check_rows(&torn, 0, &clusters),
+            oracles.check_rows(&torn, &clusters),
             Err(OracleFailure::BlockCellMissing { row: 1, col: 3 })
         );
     }

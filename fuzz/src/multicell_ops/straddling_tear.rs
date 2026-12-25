@@ -55,7 +55,7 @@ use freminal_buffer::{
 };
 use freminal_common::buffer_states::{row_number::RowNumber, text_sizing::MulticellGeometry};
 
-use super::oracles::{BlockSignature, LowerRows, OracleFailure, check_block_rows};
+use super::oracles::{BlockSignature, OracleFailure, check_block_rows};
 
 /// A whole block whose top-left cell was in the scrollback.
 struct FollowedBlock {
@@ -167,14 +167,7 @@ fn is_readable_whole(
         return false;
     };
     !covered.iter().any(Row::is_evicted)
-        && check_block_rows(
-            (index, col),
-            geometry,
-            Some(signature.text),
-            rows,
-            LowerRows::Required,
-        )
-        .is_ok()
+        && check_block_rows((index, col), geometry, Some(signature.text), rows).is_ok()
 }
 
 impl StraddlingBlocks {
@@ -294,7 +287,6 @@ impl StraddlingBlocks {
                     block.geometry,
                     Some(block.signature.text),
                     rows,
-                    LowerRows::Required,
                 )
                 .map_err(|_| OracleFailure::TrackedBlockNotWhole { old_origin_number })?;
             } else if Self::remnant_left(buffer, block, remap) {
