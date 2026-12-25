@@ -30,6 +30,8 @@ is dropped whole, never truncated, and shows no error. A query is answered only
 when `[security] allow_clipboard_read` is enabled (off by default); a denied
 query gets an empty reply per location. The reply text itself is cut at
 100 KiB.
+
+The reply to a query, denied or answered, ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 internal_notes = '''
 Query reply framed by the handler, honours S8C1T. The reply names its location
@@ -44,4 +46,4 @@ its reply can arrive after the reply to a DA1 sent right behind it.
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-5-2.101B"

@@ -81,17 +81,16 @@ impl TerminalHandler {
     /// Any other variant is ignored.
     pub(super) fn handle_osc_colors(&mut self, osc: &AnsiOscType) {
         match osc {
-            AnsiOscType::PaletteColors(ops) => {
+            AnsiOscType::PaletteColors(ops, terminator) => {
                 for op in ops {
                     match op.request {
                         ColorRequest::Set(rgb) => self.color_state.set_palette(op.index, rgb),
                         ColorRequest::Query => {
                             let rgb = self.color_state.palette_rgb(op.index);
-                            self.write_osc_response(&format!(
-                                "4;{};{}",
-                                op.index,
-                                rgb_spec_16bit(rgb)
-                            ));
+                            self.write_osc_response(
+                                &format!("4;{};{}", op.index, rgb_spec_16bit(rgb)),
+                                *terminator,
+                            );
                         }
                     }
                 }
@@ -104,7 +103,7 @@ impl TerminalHandler {
                     self.color_state.reset_palette(*index);
                 }
             }
-            AnsiOscType::DynamicColors(ops) => {
+            AnsiOscType::DynamicColors(ops, terminator) => {
                 for op in ops {
                     match op.request {
                         ColorRequest::Set(rgb) => self.color_state.set_dynamic(op.slot, rgb),
@@ -112,7 +111,10 @@ impl TerminalHandler {
                             if let (Some(code), Some(rgb)) =
                                 (op.slot.osc_code(), self.dynamic_query_rgb(op.slot))
                             {
-                                self.write_osc_response(&format!("{code};{}", rgb_spec_16bit(rgb)));
+                                self.write_osc_response(
+                                    &format!("{code};{}", rgb_spec_16bit(rgb)),
+                                    *terminator,
+                                );
                             }
                         }
                     }
@@ -502,7 +504,7 @@ mod tests {
     fn query_reply_is_exact_seven_bit_bytes_with_st() {
         let (mut handler, rx) = handler_with_rx();
         feed(&mut handler, b"\x1b]11;rgb:12/34/56\x07");
-        feed(&mut handler, b"\x1b]11;?\x07");
+        feed(&mut handler, b"\x1b]11;?\x1b\\");
         assert_eq!(
             replies(&rx),
             vec![b"\x1b]11;rgb:1212/3434/5656\x1b\\".to_vec()]
@@ -514,7 +516,7 @@ mod tests {
         let (mut handler, rx) = handler_with_rx();
         handler.set_s8c1t_mode(S8c1t::EightBit);
         feed(&mut handler, b"\x1b]11;rgb:12/34/56\x07");
-        feed(&mut handler, b"\x1b]11;?\x07");
+        feed(&mut handler, b"\x1b]11;?\x1b\\");
         assert_eq!(
             replies(&rx),
             vec![b"\x9d11;rgb:1212/3434/5656\x9c".to_vec()]

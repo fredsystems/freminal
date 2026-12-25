@@ -9,14 +9,17 @@ Conformant with kitty 0.49.2: colon-separated `key=value` metadata (id,
 payload type, icon, buttons, focus, expiry and more) followed by the
 payload, reassembled across chunked sequences. The deliberate
 differences from kitty are listed in freminal's kitty protocol reference.
+
+The reply to a `p=?` query ends with the terminator the query ended with, BEL for BEL and ST for ST; the activation, close and alive reports are not replies to a query and always end with ST.
 '''
 internal_notes = '''
 `freminal-common/src/buffer_states/osc_notify_99.rs` parses the wire
 format; `freminal-terminal-emulator/src/terminal_handler/notify_99.rs`
 holds identity/chunk-reassembly state and builds the `p=?` capability
 reply. Routed through the same per-platform notification backends as
-OSC 9 / OSC 777. Tasks 99 and 138 closed every conformance deviation
-(see `ESCAPE_SEQUENCE_COVERAGE.md`, the OSC 99 row).
+OSC 9 / OSC 777. The handler module (`notify_99`) holds the identity map, chunk
+reassembly and activation and close reports; the wire parser is in
+`osc_notify_99`.
 '''
 
 [[reference]]

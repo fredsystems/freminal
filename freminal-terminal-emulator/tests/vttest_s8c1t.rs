@@ -309,12 +309,8 @@ fn response_da1_uses_8bit_csi_in_s8c1t() {
         "expected 8-bit CSI (0x9B) for DA1, got 0x{:02X}",
         response[0]
     );
-    // Body should be ?65;1;2;4;6;17;18;22c
-    assert_eq!(
-        &response[1..],
-        b"?65;1;2;4;6;17;18;22c",
-        "DA1 body mismatch"
-    );
+    // Body should be ?65;1;4;17;18;22c
+    assert_eq!(&response[1..], b"?65;1;4;17;18;22c", "DA1 body mismatch");
 }
 
 /// In S8C1T mode, DSR(5) device status report should use 8-bit CSI.

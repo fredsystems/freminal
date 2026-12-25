@@ -1,0 +1,21 @@
+family = "esc"
+name = "VT52: Exit Alternate Keypad Mode"
+syntax = "ESC > (VT52 mode)"
+status = "done"
+summary = "Switches the numeric keypad back to numeric mode. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. The keypad then sends the characters printed on
+its keys.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `NormalKeypadMode` (`ansi.rs`).
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-gt.5A9"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

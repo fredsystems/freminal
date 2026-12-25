@@ -15,10 +15,10 @@
 #       for `curl ... | tic -x -`, so it must not move or be renamed.  The file is
 #       also attached to every release and nightly as `freminal.ti`.
 #
-#       Deliberately absent because freminal does not implement them: `invis` and
-#       the SGR 8 part of `sgr` (conceal is parsed but ignored, see
-#       docs/vt/sequences/sgr/sgr-8.toml) and `km` (Alt sends no 8th bit and
-#       there is no ?1034).  `acsc` is the xterm-256color value (freminal prints
+#       Deliberately absent because freminal does not implement it: `km` (Alt
+#       sends no 8th bit and there is no ?1034).  `invis` and the SGR 8 part of
+#       `sgr` are declared as in xterm-256color: concealed text is hidden (see
+#       docs/vt/sequences/sgr/sgr-8.toml).  `acsc` is the xterm-256color value (freminal prints
 #       `+ , - . 0 h` as ASCII or U+2424, not as board glyphs).  Deliberately not
 #       declared because their values are unverified: `RGB`, `xm`, `RV`,
 #       `is2`/`rs2` and `smglp`/`smglr`/`smgrp`.
@@ -58,6 +58,7 @@ xterm-freminal|freminal|Freminal terminal emulator,
         ich=\E[%p1%d@, il=\E[%p1%dL, il1=\E[L, ind=^J,
         indn=\E[%p1%dS,
         initc=\E]4;%p1%d;rgb\:%p2%{255}%*%{1000}%/%2.2X/%p3%{255}%*%{1000}%/%2.2X/%p4%{255}%*%{1000}%/%2.2X\E\\,
+        invis=\E[8m,
         kDC=\E[3;2~, kDN=\E[1;2B, kEND=\E[1;2F, kHOM=\E[1;2H,
         kIC=\E[2;2~, kLFT=\E[1;2D, kNXT=\E[6;2~, kPRV=\E[5;2~,
         kRIT=\E[1;2C, kUP=\E[1;2A, kbs=\177, kcbt=\E[Z, kcub1=\EOD, kcud1=\EOB,
@@ -88,7 +89,7 @@ xterm-freminal|freminal|Freminal terminal emulator,
         rmul=\E[24m, rs1=\Ec\E]104\007, sc=\E7,
         setab=\E[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m,
         setaf=\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m,
-        sgr=%?%p9%t\E(0%e\E(B%;\E[0%?%p6%t;1%;%?%p5%t;2%;%?%p2%t;4%;%?%p1%p3%|%t;7%;%?%p4%t;5%;m,
+        sgr=%?%p9%t\E(0%e\E(B%;\E[0%?%p6%t;1%;%?%p5%t;2%;%?%p2%t;4%;%?%p1%p3%|%t;7%;%?%p4%t;5%;%?%p7%t;8%;m,
         sgr0=\E(B\E[m, sitm=\E[3m, smacs=\E(0, smam=\E[?7h,
         smcup=\E[?1049h\E[22;0;0t, smir=\E[4h, smkx=\E[?1h\E=, smso=\E[7m,
         smul=\E[4m, tbc=\E[3g, tsl=\E]2;, u6=\E[%i%d;%dR, u7=\E[6n,

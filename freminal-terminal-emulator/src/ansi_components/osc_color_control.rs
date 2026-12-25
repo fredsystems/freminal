@@ -33,6 +33,7 @@ use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::osc_color_control::{
     ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey, TransparentKey,
 };
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::colors::{
     ColorSpecError, DynamicColorSlot, TransparentBackgroundColor, TransparentColorIndex,
@@ -201,7 +202,13 @@ fn parse_field(field: &[u8]) -> Result<Option<ColorControlItem>, SkipReason> {
 ///
 /// Fields are read in wire order; at most [`MAX_COLOR_CONTROL_FIELDS`] are
 /// examined. Nothing is emitted when no field yields an item.
-pub(super) fn handle_osc_color_control(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+///
+/// `terminator` is how the sequence ended; a query's reply ends with it.
+pub(super) fn handle_osc_color_control(
+    raw_params: &[u8],
+    terminator: OscTerminator,
+    output: &mut Vec<TerminalOutput>,
+) {
     let mut items = Vec::new();
     let mut skipped = Skipped::default();
 
@@ -223,7 +230,7 @@ pub(super) fn handle_osc_color_control(raw_params: &[u8], output: &mut Vec<Termi
 
     if !items.is_empty() {
         output.push(TerminalOutput::OscResponse(AnsiOscType::ColorControl(
-            items,
+            items, terminator,
         )));
     }
 }
@@ -236,6 +243,7 @@ mod tests {
     use freminal_common::buffer_states::osc_color_control::{
         ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey, TransparentKey,
     };
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
     use freminal_common::colors::{
         DynamicColorSlot, TransparentBackgroundColor, TransparentColorIndex, TransparentOpacity,
@@ -254,6 +262,7 @@ mod tests {
     fn items(items: Vec<ColorControlItem>) -> Vec<TerminalOutput> {
         vec![TerminalOutput::OscResponse(AnsiOscType::ColorControl(
             items,
+            OscTerminator::Bel,
         ))]
     }
 
@@ -360,7 +369,7 @@ mod tests {
             feed_osc(&[b"21;", text, b"=?\x07"].concat())
                 .into_iter()
                 .find_map(|output| match output {
-                    TerminalOutput::OscResponse(AnsiOscType::ColorControl(items)) => {
+                    TerminalOutput::OscResponse(AnsiOscType::ColorControl(items, _)) => {
                         items.into_iter().next()
                     }
                     _ => None,

@@ -43,6 +43,7 @@ pub use transparent_list::{
     ResolvedTransparentColors, TransparentColorIssue, resolve_transparent_background_colors,
     transparent_colors_from_text, transparent_colors_to_text,
 };
+pub(crate) use wide_gamut::oklab_midpoint;
 
 use crate::themes::ThemePalette;
 use std::fmt;

@@ -9,6 +9,7 @@ use thiserror::Error;
 
 use super::consent::{ConsentId, ConsentProtocol, SessionChoice};
 use super::kitty_clipboard::{ClipboardBytes, ClipboardLocation, RequestTag};
+use super::osc_terminator::OscTerminator;
 use super::osc99_notification::{Notification99Data, Osc99ControlKind};
 
 /// Category of a desktop/in-app notification.
@@ -451,8 +452,10 @@ pub enum WindowManipulation {
     },
     /// OSC 52 clipboard query that policy permits: the locations asked about.
     /// The GUI reads each and responds, once per location, with
-    /// `OSC 52 ; <c or p> ; <base64> ST`.
-    QueryClipboard(Osc52Selection),
+    /// `OSC 52 ; <c or p> ; <base64> <terminator>`, where the terminator is
+    /// the one the query ended with, carried here so the GUI hands it back in
+    /// the reply.
+    QueryClipboard(Osc52Selection, OscTerminator),
     /// OSC 52 clipboard query that policy denied. The PTY thread has already
     /// sent the empty reply, in stream order; the GUI is told only so it can
     /// show the "read blocked" toast, and it sends nothing.

@@ -8,8 +8,8 @@ description = """Delegated to the CSI parser. The 8-bit form (`0x9B`) acts
 only when S8C1T is active, in ANSI mode, and at a UTF-8 character boundary;
 when enabled, every CSI (and SS3) sequence freminal generates is also framed
 with the 8-bit introducer."""
-internal_notes = """7-bit dispatch `ansi.rs:627-629`, 8-bit dispatch
-`ansi.rs:579-581` (`CsiIntroducer::EightBit`). Generated-reply framing:
+internal_notes = """7-bit dispatch `ansi.rs` (`ansiparser_inner_escape`), 8-bit dispatch
+`ansi.rs` (`ansi_parser_inner_empty`, `CsiIntroducer::EightBit`). Generated-reply framing:
 Tasks 147.3, 147.4, 130.6, 130.7."""
 
 [[reference]]

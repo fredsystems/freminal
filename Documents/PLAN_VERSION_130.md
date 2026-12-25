@@ -90,7 +90,7 @@ re-decomposed at activation.
 | 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | Complete    | 135, 148                           |
 | 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | Complete    | 76, 21                             |
 | 204 | Chunked Graphics Frame Hold                 | v0.13.3   | M     | Complete    | 136, 187                           |
-| 180 | Tab Groups and Tab Bar Revamp               | v0.13.4   | L     | Stub        | 97                                 |
+| 180 | Tab Groups and Tab Bar Revamp               | v0.13.4   | L     | Complete    | 97                                 |
 | 181 | Shell Prompt After Reset Terminal           | v0.13.4   | S     | Complete    | 170                                |
 | 189 | Kitty Keyboard: Lock-State Bits             | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
@@ -129,16 +129,21 @@ re-decomposed at activation.
 | 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
-| 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
+| 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Complete    | 219; Q237.1–Q237.2 ruled           |
 | 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
 | 252 | Kitty Clipboard Debug Test Counter Flake    | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
-| 247 | Seeded Random Source for Clipboard Fuzz     | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
+| 247 | Seeded Random Source for Clipboard Fuzz     | v0.13.4   | S     | Complete    | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters                | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
-| 246 | Torn Text-Sizing Block's Scrollback Rows    | v0.13.4   | S     | In progress | 142; Lane A after 220              |
-| 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
+| 246 | Torn Text-Sizing Block's Scrollback Rows    | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
+| 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | Complete    | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback    | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
+| 253 | Unscroll Drops a Straddling Image           | v0.13.4   | S     | Complete    | 142; fixes 250                     |
+| 254 | Escape-Sequence Audit: Code Fixes           | v0.13.4   | M     | Complete    | None; R254.1–R254.4 ruled          |
+| 255 | Escape-Sequence Audit: Reference Data Fixes | v0.13.4   | M     | Complete    | None; R254.1 ruled                 |
+| 256 | Presentation and Terminal State Reports     | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
+| 243 | Mouse Reporting Edge Cases                  | v0.13.4   | S     | Complete    | 97, 170; R243.1, R243.2 ruled      |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

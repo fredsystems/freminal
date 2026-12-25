@@ -1,0 +1,27 @@
+family = "esc"
+name = "VT52: Cursor Right"
+syntax = "ESC C (VT52 mode)"
+status = "done"
+summary = "Moves the cursor right one column. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. The cursor stops at the right edge of the
+screen and does not wrap; on a double-width row that edge is the last double-width column. Left and
+right margins do not apply: entering VT52 mode turns them off, and nothing in VT52 mode can turn
+them back on.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `SetCursorPosRel { x: 1 }` (`ansi.rs`); `Buffer::move_cursor_relative`
+uses `cursor_forward_target`: the right margin under DECLRMM (the last screen column if the cursor
+is already right of it), else the last column, halved on a double-width row.
+`save_and_clear_modes_for_vt52` clears DECLRMM on entry and the VT52 parser has no CSI, so only the
+last-column stop is reachable in VT52 mode.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-C.511"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

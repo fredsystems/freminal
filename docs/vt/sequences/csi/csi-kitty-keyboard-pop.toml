@@ -18,7 +18,7 @@ the same gap as the push entry (lock-state bits, ISO_LEVEL5_SHIFT,
 MEDIA_REVERSE, IME commits): there is nothing pop-specific left undone, but
 the family is only as complete as what was pushed. See
 freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
-(`Some(b'<')` arm, `scorc.rs:49-54`, `n.max(1)`) and
+(`Some(b'<')` arm of `ansi_parser_inner_csi_finished_scorc`, `n.max(1)`) and
 terminal_handler/kitty_keyboard_stack.rs (`KittyKeyboardStack::pop`, which
 saturates at the stack's depth).
 """

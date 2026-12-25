@@ -12,6 +12,7 @@ Clears a pending wrap: the next printed character is written where the cursor is
 first. A column just right of a right margin is right of it, so text printed there runs to the
 screen edge before it wraps. The column is not halved on a double-width line: a column past the
 halved line end holds the cursor, and text printed there is dropped.
+A count above 65535 saturates at 65535, as in xterm, instead of the sequence being ignored. The position is then clamped as above: to the last row and column, or under DECOM to the scroll region and, with DECLRMM, the margins.
 '''
 example = 'printf "\e[5;10H"'
 internal_notes = '''

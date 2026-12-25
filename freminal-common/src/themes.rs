@@ -7,6 +7,8 @@ use conv2::ConvUtil;
 
 use crate::buffer_states::command_block::CommandStatus;
 use crate::buffer_states::progress::ProgressState;
+use crate::colors::oklab_midpoint;
+use crate::tab_group::TabGroupColor;
 
 /// A complete terminal color palette.
 ///
@@ -139,7 +141,119 @@ pub enum ChromeRole {
     OnAccent,
 }
 
+/// The colours a tab group's chip and line are drawn with.
+///
+/// Resolved from a theme by [`ThemePalette::tab_group_colors`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabGroupColors {
+    /// The chip's fill and the group's line. Contrasts the tab bar surface by
+    /// at least 3:1.
+    pub fill: (u8, u8, u8),
+    /// Text drawn on `fill`. Contrasts it by at least 4.5:1.
+    pub on_fill: (u8, u8, u8),
+}
+
+/// Which step of the fill ladder produced a tab group's fill colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupFillSource {
+    /// The normal-intensity candidate cleared the contrast floor.
+    Normal,
+    /// The bright candidate cleared it.
+    Bright,
+    /// Neither did; the better one was pushed away from the surface.
+    Pushed,
+}
+
 impl ThemePalette {
+    /// The normal and bright candidates for a tab group colour, in that order.
+    fn tab_group_candidates(&self, color: TabGroupColor) -> ((u8, u8, u8), (u8, u8, u8)) {
+        let slots = |normal: usize, bright: usize| (self.ansi[normal], self.ansi[bright]);
+        match color {
+            TabGroupColor::Red => slots(1, 9),
+            TabGroupColor::Green => slots(2, 10),
+            TabGroupColor::Yellow => slots(3, 11),
+            TabGroupColor::Blue => slots(4, 12),
+            TabGroupColor::Magenta => slots(5, 13),
+            TabGroupColor::Cyan => slots(6, 14),
+            TabGroupColor::Grey => slots(8, 7),
+            // No ANSI slot: halfway between red and yellow, in a space where
+            // that is perceptually halfway.
+            TabGroupColor::Orange => (
+                oklab_midpoint(self.ansi[1], self.ansi[3]),
+                oklab_midpoint(self.ansi[9], self.ansi[11]),
+            ),
+        }
+    }
+
+    /// Choose a tab group's fill and report which step of the ladder won.
+    fn tab_group_fill(
+        &self,
+        color: TabGroupColor,
+        surface: (u8, u8, u8),
+    ) -> ((u8, u8, u8), GroupFillSource) {
+        let (normal, bright) = self.tab_group_candidates(color);
+        if contrast_ratio(normal, surface) >= GROUP_FILL_MIN_CONTRAST {
+            return (normal, GroupFillSource::Normal);
+        }
+        if contrast_ratio(bright, surface) >= GROUP_FILL_MIN_CONTRAST {
+            return (bright, GroupFillSource::Bright);
+        }
+        let better = if contrast_ratio(normal, surface) >= contrast_ratio(bright, surface) {
+            normal
+        } else {
+            bright
+        };
+        let toward_white =
+            contrast_ratio((255, 255, 255), surface) >= contrast_ratio((0, 0, 0), surface);
+        (
+            ensure_contrast_to(better, surface, toward_white, GROUP_FILL_MIN_CONTRAST),
+            GroupFillSource::Pushed,
+        )
+    }
+
+    /// Resolve the colours a tab group of the given `color` is drawn with.
+    ///
+    /// A group stores a colour name, not an RGB value, so it follows the
+    /// theme. The fill is picked against the tab bar's panel surface
+    /// ([`ChromeRole::Surface`]) in this order:
+    ///
+    /// 1. the colour's normal ANSI slot, if it contrasts the surface by at
+    ///    least 3:1;
+    /// 2. else its bright slot, if that does;
+    /// 3. else whichever of the two contrasts more, pushed away from the
+    ///    surface until it reaches 3:1.
+    ///
+    /// Orange has no slot; its two candidates are the `OKLab` midpoints of the
+    /// normal red and yellow, and of the bright red and yellow.
+    ///
+    /// Themes author their chromatic ANSI slots to stand out from their
+    /// background, so the first step almost always wins and the group looks
+    /// like the theme's own colour. The last step is what makes the contrast
+    /// a guarantee for every theme rather than a property of the shipped ones.
+    ///
+    /// The text colour is whichever of the theme's `background` and
+    /// `foreground` contrasts the fill more, if that reaches 4.5:1 (WCAG AA);
+    /// otherwise that colour is pushed toward black or white until it does.
+    #[must_use]
+    pub fn tab_group_colors(&self, color: TabGroupColor) -> TabGroupColors {
+        let surface = self.chrome_role(ChromeRole::Surface);
+        let (fill, _) = self.tab_group_fill(color, surface);
+        let anchor =
+            if contrast_ratio(self.foreground, fill) >= contrast_ratio(self.background, fill) {
+                self.foreground
+            } else {
+                self.background
+            };
+        let on_fill = if contrast_ratio(anchor, fill) >= WCAG_AA_TEXT {
+            anchor
+        } else {
+            let toward_white =
+                contrast_ratio((255, 255, 255), fill) >= contrast_ratio((0, 0, 0), fill);
+            ensure_contrast_to(anchor, fill, toward_white, WCAG_AA_TEXT)
+        };
+        TabGroupColors { fill, on_fill }
+    }
+
     /// Resolve the gutter color for a command-block [`CommandStatus`].
     ///
     /// Returns the theme's configured override when present, otherwise a
@@ -422,6 +536,11 @@ fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
 /// WCAG AA contrast ratio for normal text (4.5:1). The legibility floor that
 /// [`ThemePalette::chrome_text_on`] enforces.
 const WCAG_AA_TEXT: f32 = 4.5;
+
+/// Minimum contrast a tab group's fill must keep against the tab bar surface
+/// (the WCAG threshold for graphical objects), so the chip and line are always
+/// visible.
+const GROUP_FILL_MIN_CONTRAST: f32 = 3.0;
 
 /// Minimum contrast ratio a derived chrome color must keep against its
 /// surface. ~2.2:1 is below text-legibility thresholds but enough to keep
@@ -2438,5 +2557,156 @@ mod tests {
         assert!((r - contrast_ratio(b, a)).abs() < f32::EPSILON);
         // Black vs white is the maximum WCAG ratio, 21:1.
         assert!((r - 21.0).abs() < 0.1, "black/white must be ~21:1, got {r}");
+    }
+
+    /// A palette on a pure black surface whose red slots are the given pair.
+    fn group_palette(normal_red: (u8, u8, u8), bright_red: (u8, u8, u8)) -> ThemePalette {
+        let mut p = CATPPUCCIN_MOCHA;
+        p.chrome_surface = Some((0, 0, 0));
+        p.ansi[1] = normal_red;
+        p.ansi[9] = bright_red;
+        p
+    }
+
+    #[test]
+    fn tab_group_fill_is_the_normal_slot_when_it_contrasts() {
+        let t = CATPPUCCIN_MOCHA;
+        let slots = [
+            (TabGroupColor::Red, 1),
+            (TabGroupColor::Green, 2),
+            (TabGroupColor::Yellow, 3),
+            (TabGroupColor::Blue, 4),
+            (TabGroupColor::Magenta, 5),
+            (TabGroupColor::Cyan, 6),
+        ];
+        for (color, slot) in slots {
+            assert_eq!(
+                t.tab_group_colors(color).fill,
+                t.ansi[slot],
+                "{color:?} on {}",
+                t.slug
+            );
+        }
+    }
+
+    #[test]
+    fn tab_group_grey_uses_bright_black_then_white() {
+        // Mocha's bright black is too close to its base, so grey falls
+        // through to the white slot.
+        let t = CATPPUCCIN_MOCHA;
+        assert_eq!(t.tab_group_colors(TabGroupColor::Grey).fill, t.ansi[7]);
+        // On a pure black surface the bright-black slot is the first choice.
+        let mut p = t;
+        p.chrome_surface = Some((0, 0, 0));
+        p.ansi[8] = (140, 140, 140);
+        assert_eq!(
+            p.tab_group_colors(TabGroupColor::Grey).fill,
+            (140, 140, 140)
+        );
+    }
+
+    #[test]
+    fn tab_group_fill_falls_back_to_the_bright_slot() {
+        let p = group_palette((10, 10, 10), (255, 60, 60));
+        let colors = p.tab_group_colors(TabGroupColor::Red);
+        assert_eq!(colors.fill, (255, 60, 60));
+    }
+
+    #[test]
+    fn tab_group_fill_is_pushed_when_both_slots_fail() {
+        let p = group_palette((10, 10, 10), (20, 20, 20));
+        let colors = p.tab_group_colors(TabGroupColor::Red);
+        assert_ne!(colors.fill, (10, 10, 10));
+        assert_ne!(colors.fill, (20, 20, 20));
+        assert!(contrast_ratio(colors.fill, (0, 0, 0)) >= GROUP_FILL_MIN_CONTRAST);
+        assert!(contrast_ratio(colors.on_fill, colors.fill) >= WCAG_AA_TEXT);
+    }
+
+    #[test]
+    fn tab_group_on_fill_reaches_the_floor_when_background_and_foreground_fail() {
+        let mut p = group_palette((128, 128, 128), (128, 128, 128));
+        p.foreground = (120, 120, 120);
+        p.background = (136, 136, 136);
+        let colors = p.tab_group_colors(TabGroupColor::Red);
+        assert!(contrast_ratio(colors.on_fill, colors.fill) >= WCAG_AA_TEXT);
+    }
+
+    #[test]
+    fn tab_group_orange_sits_between_red_and_yellow() {
+        let t = XTERM_DEFAULT;
+        let orange = t.tab_group_colors(TabGroupColor::Orange).fill;
+        let red = t.tab_group_colors(TabGroupColor::Red).fill;
+        let yellow = t.tab_group_colors(TabGroupColor::Yellow).fill;
+        assert_ne!(orange, red);
+        assert_ne!(orange, yellow);
+        // Red and yellow differ only in the green channel here, so orange's
+        // green must lie strictly between theirs.
+        assert!(
+            orange.1 > red.1 && orange.1 < yellow.1,
+            "orange {orange:?} not between red {red:?} and yellow {yellow:?}"
+        );
+    }
+
+    #[test]
+    fn every_theme_and_group_colour_is_legible() {
+        for theme in all_themes() {
+            let surface = theme.chrome_role(ChromeRole::Surface);
+            for color in TabGroupColor::ALL {
+                let colors = theme.tab_group_colors(color);
+                let fill_contrast = contrast_ratio(colors.fill, surface);
+                assert!(
+                    fill_contrast >= GROUP_FILL_MIN_CONTRAST,
+                    "{} {color:?}: fill contrast {fill_contrast} against the surface",
+                    theme.slug
+                );
+                let text_contrast = contrast_ratio(colors.on_fill, colors.fill);
+                assert!(
+                    text_contrast >= WCAG_AA_TEXT,
+                    "{} {color:?}: text contrast {text_contrast} on the fill",
+                    theme.slug
+                );
+            }
+        }
+    }
+
+    /// Under the pill tab bar an inactive tab has no fill: its text, and a
+    /// group's chip, sit directly on the bar, which is the theme's background.
+    #[test]
+    fn every_theme_legible_text_and_chips_sit_on_the_bar_background() {
+        for theme in all_themes() {
+            let bar = theme.background;
+            let tab_fill = theme.chrome_role(ChromeRole::SurfaceVariant);
+            let text = theme.chrome_text_on(tab_fill);
+            let text_contrast = contrast_ratio(text, bar);
+            assert!(
+                text_contrast >= WCAG_AA_TEXT,
+                "{}: inactive tab text contrast {text_contrast} on the bar",
+                theme.slug
+            );
+            for color in TabGroupColor::ALL {
+                let fill = theme.tab_group_colors(color).fill;
+                let chip_contrast = contrast_ratio(fill, bar);
+                assert!(
+                    chip_contrast >= GROUP_FILL_MIN_CONTRAST,
+                    "{} {color:?}: chip contrast {chip_contrast} on the bar",
+                    theme.slug
+                );
+            }
+        }
+    }
+
+    /// Informational: lists the theme and colour pairs that did not use their
+    /// normal slot. It asserts nothing.
+    #[test]
+    fn report_tab_group_colours_that_needed_a_fallback() {
+        for theme in all_themes() {
+            let surface = theme.chrome_role(ChromeRole::Surface);
+            for color in TabGroupColor::ALL {
+                let (_, source) = theme.tab_group_fill(color, surface);
+                if source != GroupFillSource::Normal {
+                    eprintln!("tab group fallback: {} {color:?} -> {source:?}", theme.slug);
+                }
+            }
+        }
     }
 }

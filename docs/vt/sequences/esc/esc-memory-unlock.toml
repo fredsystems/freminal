@@ -5,7 +5,7 @@ status = "stub"
 summary = "Recognised for HP compatibility and ignored; freminal never unlocks a memory-locked scroll region."
 description = "xterm clears the top margin; kitty, Ghostty and WezTerm ignore it too."
 internal_notes = '''
-`standard.rs:292` dispatches to `TerminalOutput::MemoryUnlock`;
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::MemoryUnlock`;
 the `MemoryUnlock` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) debug-logs "HP ESC m (memory unlock)
 intentionally ignored" (Task 147.23). Status corrected from COVERAGE's
 `missing` to `stub` (R183.6): recognised, not unrecognised.

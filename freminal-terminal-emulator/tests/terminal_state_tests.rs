@@ -486,14 +486,14 @@ fn test_grapheme_clustering_set_silently_accepted() {
 
 // ─── Alternate Scroll Mode (?1007) ──────────────────────────────────────────
 
-/// Default alternate scroll mode is `Disabled` (reset state).
+/// Default alternate scroll mode is `Enabled` (set state).
 #[test]
-fn test_alternate_scroll_default_is_disabled() {
+fn test_alternate_scroll_default_is_enabled() {
     let (state, _rx) = make_state();
     assert_eq!(
         state.modes.alternate_scroll,
-        AlternateScroll::Disabled,
-        "Default alternate scroll mode must be Disabled"
+        AlternateScroll::Enabled,
+        "Default alternate scroll mode must be Enabled"
     );
 }
 
@@ -517,8 +517,7 @@ fn test_alternate_scroll_reset_disables() {
     let (mut state, rx) = make_state();
     drain(&rx);
 
-    // First enable, then reset
-    state.handle_incoming_data(b"\x1b[?1007h");
+    // Set by default, then reset
     assert_eq!(state.modes.alternate_scroll, AlternateScroll::Enabled);
 
     state.handle_incoming_data(b"\x1b[?1007l");
@@ -529,9 +528,9 @@ fn test_alternate_scroll_reset_disables() {
     );
 }
 
-/// DECRQM query for ?1007 returns Ps=2 in default (reset/disabled) state.
+/// DECRQM query for ?1007 returns Ps=1 in the default (set) state.
 #[test]
-fn test_alternate_scroll_decrqm_default_is_reset() {
+fn test_alternate_scroll_decrqm_default_is_set() {
     let (mut state, rx) = make_state();
     drain(&rx);
 
@@ -540,9 +539,29 @@ fn test_alternate_scroll_decrqm_default_is_reset() {
     let bytes = unwrap_write(msg);
     let resp = String::from_utf8(bytes).unwrap();
     assert_eq!(
-        resp, "\x1b[?1007;2$y",
-        "DECRQM ?1007 in default (disabled) state must return Ps=2 (reset)"
+        resp, "\x1b[?1007;1$y",
+        "DECRQM ?1007 in default (enabled) state must return Ps=1 (set)"
     );
+}
+
+/// After `CSI ? 1007 l` DECRQM reports reset, and a set or RIS restores set.
+#[test]
+fn test_alternate_scroll_decrqm_tracks_reset_set_and_ris() {
+    let (mut state, rx) = make_state();
+    drain(&rx);
+    let query = |state: &mut freminal_terminal_emulator::state::internal::TerminalState| {
+        state.handle_incoming_data(b"\x1b[?1007$p");
+        String::from_utf8(unwrap_write(rx.try_recv().unwrap())).unwrap()
+    };
+
+    state.handle_incoming_data(b"\x1b[?1007l");
+    assert_eq!(query(&mut state), "\x1b[?1007;2$y");
+    state.handle_incoming_data(b"\x1b[?1007h");
+    assert_eq!(query(&mut state), "\x1b[?1007;1$y");
+    state.handle_incoming_data(b"\x1b[?1007l");
+    state.handle_incoming_data(b"\x1bc");
+    drain(&rx);
+    assert_eq!(query(&mut state), "\x1b[?1007;1$y");
 }
 
 /// DECRQM query for ?1007 after DECSET returns Ps=1 (set/enabled).
@@ -551,6 +570,7 @@ fn test_alternate_scroll_decrqm_after_set_is_enabled() {
     let (mut state, rx) = make_state();
     drain(&rx);
 
+    state.handle_incoming_data(b"\x1b[?1007l");
     state.handle_incoming_data(b"\x1b[?1007h");
     drain(&rx);
 

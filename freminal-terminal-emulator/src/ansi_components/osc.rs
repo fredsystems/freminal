@@ -11,6 +11,7 @@ use freminal_common::buffer_states::ftcs::{
 };
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType, OscTarget, UrlResponse};
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_SEQUENCE_BYTES, PROGRAM_STATUS_FRAMING_BYTES,
 };
@@ -342,6 +343,10 @@ pub struct AnsiOscParser {
     /// [`OscLimit::Pending`]. Every cap is checked against `params.len() +
     /// dropped`, the body's true length.
     dropped: usize,
+    /// How the sequence ended, recorded the moment its body finishes and read
+    /// only when that same body is dispatched. A reply to a query in the
+    /// sequence ends with the same terminator.
+    terminator: OscTerminator,
 }
 
 // OSC Sequence looks like this:
@@ -363,6 +368,7 @@ impl AnsiOscParser {
             limit: OscLimit::Unclassified,
             number: OscNumberState::InBody,
             dropped: 0,
+            terminator: OscTerminator::St,
         }
     }
 
@@ -461,6 +467,7 @@ impl AnsiOscParser {
                 // never reach this point, so `ESC LF \` is still ST.
                 if b != 0x5c && self.params.last() == Some(&0x1b) {
                     self.params.pop();
+                    self.terminator = OscTerminator::St;
                     self.finish_body();
                     return ParserOutcome::FinishedAtEsc;
                 }
@@ -472,11 +479,12 @@ impl AnsiOscParser {
                     // `ESC \`. The two suffixes are disjoint (the last byte is
                     // 0x07 or 0x5c), and a trailing `\` that does not follow
                     // an ESC belongs to the body and must be preserved.
-                    let terminator_len = if self.params.ends_with(&[0x1b, 0x5c]) {
-                        2
+                    let (terminator_len, terminator) = if self.params.ends_with(&[0x1b, 0x5c]) {
+                        (2, OscTerminator::St)
                     } else {
-                        1
+                        (1, OscTerminator::Bel)
                     };
+                    self.terminator = terminator;
                     self.params
                         .truncate(self.params.len().saturating_sub(terminator_len));
                     self.finish_body();
@@ -848,6 +856,7 @@ impl AnsiOscParser {
                 if self.params.last() == Some(&0x1b) {
                     self.params.pop();
                 }
+                self.terminator = OscTerminator::St;
                 self.finish_body();
                 if self.state == AnsiOscParserState::OverflowFinished {
                     self.push_oversize(output);
@@ -886,7 +895,7 @@ impl AnsiOscParser {
 
         let osc_target = OscTarget::from(&type_number);
 
-        dispatch_osc_target(&osc_target, &self.params, output)
+        dispatch_osc_target(&osc_target, &self.params, self.terminator, output)
     }
 }
 
@@ -1059,17 +1068,19 @@ fn handle_unparsed_ftcs(body: &[u8], raw_len: usize) {
 /// Dispatch a finished OSC body to the handler for `osc_target`.
 ///
 /// `raw_params` is the whole OSC body (`number[;rest]`, terminator stripped).
-/// Every target consumes it directly.
+/// Every target consumes it directly. `terminator` is how the sequence ended;
+/// the targets that can be queried carry it so the reply ends the same way.
 fn dispatch_osc_target(
     osc_target: &OscTarget,
     raw_params: &[u8],
+    terminator: OscTerminator,
     output: &mut Vec<TerminalOutput>,
 ) -> ParserOutcome {
     match *osc_target {
         // OSC 10-19 — dynamic colour set / query; OSC 110-119 — reset. Parsed
         // from the raw bytes (a colour name may contain spaces).
         OscTarget::DynamicColors(start_code) => {
-            handle_osc_dynamic_colors(start_code, raw_params, output);
+            handle_osc_dynamic_colors(start_code, raw_params, terminator, output);
             ParserOutcome::Finished
         }
         OscTarget::ResetDynamicColor(reset_code) => {
@@ -1079,7 +1090,7 @@ fn dispatch_osc_target(
         // OSC 21 — kitty colour control. Parsed from the raw bytes: the body
         // is `key[=value]` fields, and a value may be a colour name with spaces.
         OscTarget::ColorControl => {
-            handle_osc_color_control(raw_params, output);
+            handle_osc_color_control(raw_params, terminator, output);
             ParserOutcome::Finished
         }
         // OSC 30001 / 30101 — kitty colour stack push and pop. Any body after
@@ -1102,11 +1113,11 @@ fn dispatch_osc_target(
             ParserOutcome::Finished
         }
         OscTarget::Clipboard => {
-            handle_osc_clipboard(raw_params, output);
+            handle_osc_clipboard(raw_params, terminator, output);
             ParserOutcome::Finished
         }
         OscTarget::PaletteColor => {
-            handle_osc_palette_color(raw_params, output);
+            handle_osc_palette_color(raw_params, terminator, output);
             ParserOutcome::Finished
         }
         OscTarget::ResetPaletteColor => {
@@ -1118,7 +1129,7 @@ fn dispatch_osc_target(
         // OSC 22 — kitty pointer shapes (set / push / pop / query). Parsed from
         // the raw bytes: the body is a comma-separated name list.
         OscTarget::PointerShape => {
-            handle_osc_pointer_shape(raw_params, output);
+            handle_osc_pointer_shape(raw_params, terminator, output);
             ParserOutcome::Finished
         }
         OscTarget::ITerm2 => {
@@ -1132,7 +1143,7 @@ fn dispatch_osc_target(
         // OSC 7501 — Program Status. Parsed from the raw bytes: the body is a
         // `:`-separated pair list, not a `;`-separated token list.
         OscTarget::ProgramStatus => {
-            handle_osc_program_status(raw_params, output);
+            handle_osc_program_status(raw_params, terminator, output);
             ParserOutcome::Finished
         }
         // OSC 5113 — kitty file transfer. The body after `5113;` is parsed
@@ -1169,7 +1180,7 @@ fn dispatch_osc_target(
             ParserOutcome::Finished
         }
         OscTarget::Notify99 => {
-            handle_osc_notify_99(raw_params, output);
+            handle_osc_notify_99(raw_params, terminator, output);
             ParserOutcome::Finished
         }
         // OSC 66 — kitty text sizing. Parsed from the raw bytes: the text
@@ -1263,6 +1274,7 @@ mod tests {
     use freminal_common::buffer_states::osc_color::{
         ColorRequest, DynamicColorOp, PaletteColorOp, PaletteReset,
     };
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::pointer_shape::{
         PointerShape, PointerShapeEntry, PointerShapeOp, PointerShapeQuery,
     };
@@ -1303,10 +1315,48 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn dynamic_query(slot: DynamicColorSlot) -> TerminalOutput {
-        TerminalOutput::OscResponse(AnsiOscType::DynamicColors(vec![DynamicColorOp {
-            slot,
-            request: ColorRequest::Query,
-        }]))
+        TerminalOutput::OscResponse(AnsiOscType::DynamicColors(
+            vec![DynamicColorOp {
+                slot,
+                request: ColorRequest::Query,
+            }],
+            OscTerminator::Bel,
+        ))
+    }
+
+    #[test]
+    fn a_query_records_the_terminator_that_ended_it() {
+        // BEL, `ESC \`, the 8-bit C1 ST and a bare ESC (which also ends a
+        // string) each reach dispatch as the terminator they were.
+        let bel = feed_osc(b"10;?\x07");
+        assert_eq!(bel, [dynamic_query(DynamicColorSlot::Foreground)]);
+
+        let st = feed_osc(b"10;?\x1b\\");
+        assert_eq!(
+            st,
+            [TerminalOutput::OscResponse(AnsiOscType::DynamicColors(
+                vec![DynamicColorOp {
+                    slot: DynamicColorSlot::Foreground,
+                    request: ColorRequest::Query,
+                }],
+                OscTerminator::St,
+            ))]
+        );
+
+        let mut parser = AnsiOscParser::new();
+        let mut c1 = Vec::new();
+        for &b in b"10;?" {
+            parser.ansiparser_inner_osc(b, &mut c1);
+        }
+        assert_eq!(parser.terminate_c1_st(&mut c1), ParserOutcome::Finished);
+        assert_eq!(c1, st);
+
+        let mut at_esc = Vec::new();
+        let mut parser = AnsiOscParser::new();
+        for &b in b"10;?\x1bA" {
+            parser.ansiparser_inner_osc(b, &mut at_esc);
+        }
+        assert_eq!(at_esc, st);
     }
 
     #[test]
@@ -1341,7 +1391,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn pointer_op(op: PointerShapeOp) -> TerminalOutput {
-        TerminalOutput::OscResponse(AnsiOscType::PointerShape(op))
+        TerminalOutput::OscResponse(AnsiOscType::PointerShape(op, OscTerminator::Bel))
     }
 
     #[test]
@@ -1421,7 +1471,10 @@ mod tests {
         let output = parser.push(b"\x1b]22;>fleur\x1b\\");
         assert_eq!(
             output,
-            [pointer_op(PointerShapeOp::Push(vec![PointerShape::Move]))]
+            [TerminalOutput::OscResponse(AnsiOscType::PointerShape(
+                PointerShapeOp::Push(vec![PointerShape::Move]),
+                OscTerminator::St,
+            ))]
         );
     }
 
@@ -1435,7 +1488,7 @@ mod tests {
         assert_eq!(output.len(), 1);
         assert!(matches!(
             &output[0],
-            TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(_))
+            TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(_, OscTerminator::Bel))
         ));
     }
 
@@ -1452,7 +1505,8 @@ mod tests {
                 vec![PaletteColorOp {
                     index: 7,
                     request: ColorRequest::Set((0xff, 0x00, 0x00)),
-                }]
+                }],
+                OscTerminator::Bel,
             ))]
         );
     }
@@ -2052,7 +2106,7 @@ mod tests {
         assert!(
             matches!(
                 output.as_slice(),
-                [TerminalOutput::OscResponse(AnsiOscType::Notify99(_))]
+                [TerminalOutput::OscResponse(AnsiOscType::Notify99(..))]
             ),
             "the OSC 99 handler did not emit a command: {output:?}"
         );
@@ -2162,7 +2216,8 @@ mod tests {
                 vec![PaletteColorOp {
                     index: 1,
                     request: ColorRequest::Set((255, 0, 0)),
-                }]
+                }],
+                OscTerminator::Bel,
             ))]
         );
     }
@@ -3233,31 +3288,35 @@ mod tests {
         body_of_len(b"7501;state=idle:pad=", len)
     }
 
-    fn idle_report() -> TerminalOutput {
+    fn idle_report(terminator: OscTerminator) -> TerminalOutput {
         use freminal_common::buffer_states::program_status::{
             ProgramStatusCommand, ProgramStatusReport, ReportedState,
         };
-        TerminalOutput::OscResponse(AnsiOscType::ProgramStatus(ProgramStatusCommand::Report(
-            ProgramStatusReport::Set {
+        TerminalOutput::OscResponse(AnsiOscType::ProgramStatus(
+            ProgramStatusCommand::Report(ProgramStatusReport::Set {
                 id: None,
                 state: ReportedState::Idle,
                 app: None,
                 title: None,
                 msg: None,
-            },
-        )))
+            }),
+            terminator,
+        ))
     }
 
     #[test]
     fn program_status_body_exactly_at_the_cap_is_dispatched() {
         let body = program_status_body(MAX_OSC_PROGRAM_STATUS_BYTES);
         assert_eq!(body.len(), 4092);
-        for terminator in [&b"\x07"[..], &b"\x1b\\"[..]] {
+        for (terminator, expected) in [
+            (&b"\x07"[..], OscTerminator::Bel),
+            (&b"\x1b\\"[..], OscTerminator::St),
+        ] {
             let mut payload = body.clone();
             payload.extend_from_slice(terminator);
             let (output, outcome) = feed_osc_with_outcome(&payload);
             assert_eq!(outcome, ParserOutcome::Finished);
-            assert_eq!(output, [idle_report()]);
+            assert_eq!(output, [idle_report(expected)]);
         }
     }
 
@@ -3280,7 +3339,10 @@ mod tests {
         at.extend_from_slice(b"\x1b\\hello");
         assert_eq!(
             FreminalAnsiParser::new().push(&at),
-            vec![idle_report(), TerminalOutput::Data(b"hello".to_vec())]
+            vec![
+                idle_report(OscTerminator::St),
+                TerminalOutput::Data(b"hello".to_vec())
+            ]
         );
 
         let mut over = b"\x1b]".to_vec();
@@ -3300,7 +3362,7 @@ mod tests {
         at.extend_from_slice(b"\x1b\x07");
         let (output, outcome) = feed_osc_with_outcome(&at);
         assert_eq!(outcome, ParserOutcome::FinishedAtEsc);
-        assert_eq!(output, [idle_report()]);
+        assert_eq!(output, [idle_report(OscTerminator::St)]);
 
         let mut over = program_status_body(MAX_OSC_PROGRAM_STATUS_BYTES + 1);
         over.extend_from_slice(b"\x1b\x07");
@@ -3401,14 +3463,17 @@ mod tests {
         body
     }
 
-    fn foreground_query() -> TerminalOutput {
+    fn foreground_query(terminator: OscTerminator) -> TerminalOutput {
         use freminal_common::buffer_states::osc_color_control::{
             ColorControlItem, ColorControlKey, ColorControlOp,
         };
-        TerminalOutput::OscResponse(AnsiOscType::ColorControl(vec![ColorControlItem::Known {
-            key: ColorControlKey::Slot(freminal_common::colors::DynamicColorSlot::Foreground),
-            op: ColorControlOp::Query,
-        }]))
+        TerminalOutput::OscResponse(AnsiOscType::ColorControl(
+            vec![ColorControlItem::Known {
+                key: ColorControlKey::Slot(freminal_common::colors::DynamicColorSlot::Foreground),
+                op: ColorControlOp::Query,
+            }],
+            terminator,
+        ))
     }
 
     #[test]
@@ -3425,12 +3490,15 @@ mod tests {
     fn colour_control_body_exactly_at_the_cap_is_dispatched() {
         let body = color_control_body(MAX_OSC_COLOR_CONTROL_BYTES);
         assert_eq!(body.len(), MAX_OSC_COLOR_CONTROL_BYTES);
-        for terminator in [&b"\x07"[..], &b"\x1b\\"[..]] {
+        for (terminator, expected) in [
+            (&b"\x07"[..], OscTerminator::Bel),
+            (&b"\x1b\\"[..], OscTerminator::St),
+        ] {
             let mut payload = body.clone();
             payload.extend_from_slice(terminator);
             let (output, outcome) = feed_osc_with_outcome(&payload);
             assert_eq!(outcome, ParserOutcome::Finished);
-            assert_eq!(output, [foreground_query()]);
+            assert_eq!(output, [foreground_query(expected)]);
         }
     }
 

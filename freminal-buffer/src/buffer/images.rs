@@ -1348,6 +1348,16 @@ impl Buffer {
     ///   band's end): it is not wholly inside, so it stays where it is on the
     ///   screen: its origin moves with the rows below the region.
     ///
+    /// A placement that keeps its screen rows (straddling, or wholly below the
+    /// region) is removed, with the placements positioned relative to it, when
+    /// its moved origin (the image's top row, clipped or not) would be before
+    /// row 0 and so cannot be numbered. That needs an origin on one of the
+    /// first rows the session numbered (fewer than a screen height, since an
+    /// unscroll restores at most the region's height), which a tall image can
+    /// still straddle much later. It is the rule a reflow applies to an origin
+    /// that would be before row 0 ([`Self::remap_placements`]); kitty keeps
+    /// such a placement, since its rows can be negative.
+    ///
     /// Removed placements free their images as a delete does
     /// ([`Self::settle_removed_images`]), and so do those relative to them.
     /// Reads the placements without allocating until one has to change.

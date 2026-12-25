@@ -7,13 +7,20 @@ summary = "Moves the cursor up Ps rows without changing the column."
 description = '''
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first.
+A cursor inside the scroll region stops at its top margin, so `CSI 20 A` from row 8 of a region
+spanning rows 5 to 10 ends on row 5. A cursor above the region stops at the first row, and one below
+it stops at the top margin, as xterm's `CursorUp` does. DECOM does not matter, only where the cursor
+is.
+A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor as far as it can go (the edge of the screen or, inside the scroll region, its margin) rather than being ignored.
 '''
 example = 'printf "\e[5A"'
 internal_notes = '''
 COVERAGE: "Relative cursor motion". SUPPORTED_CONTROL_CODES: "Cursor Up [Ps]
 (default = 1)". Ps defaults to 1 when omitted or 0 (`csi_commands/cuu.rs`).
 
-xterm `CursorUp` (`cursor.c`) calls `ResetWrap`.
+xterm `CursorUp` (`cursor.c`) calls `ResetWrap` and stops at `top_marg` unless the cursor is above it.
+`Buffer::move_cursor_relative` applies the rule through `vertical_target` (`freminal-buffer`), which
+CUD, CNL, CPL and the VT52 `ESC A` and `ESC B` share; the VT510 CUU description says the same.
 '''
 
 [[reference]]

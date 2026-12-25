@@ -30,6 +30,7 @@ use freminal_windowing::App as _;
 
 use super::consent::ClosePrompt;
 use super::panes::{Pane, PaneId};
+use super::tab_groups::TabGroupId;
 use super::tabs::TabId;
 
 /// Information about one pane that has a running foreground command.
@@ -163,12 +164,25 @@ pub(in crate::gui) fn gather_tab_running(
 }
 
 /// What close action a close prompt is guarding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::gui) enum CloseScope {
     /// Close the focused pane.
     Pane,
     /// Close the tab at the given index.
     Tab(usize),
+    /// Close every tab of a tab group.
+    ///
+    /// The prompt names the tabs the user was told would close, and a
+    /// confirmation closes those that still exist, whichever group they are
+    /// in by then: a tab that joined the group while the prompt was open was
+    /// not covered by it and stays, and one that left it was covered and
+    /// closes.
+    Group {
+        /// The group the prompt was opened for, for its text.
+        id: TabGroupId,
+        /// The tabs the group held when the prompt opened, in tab order.
+        tabs: Vec<TabId>,
+    },
     /// Close this window (and, if it is the last, quit).
     Window,
     /// Close this window, which owns an open Settings modal with unsaved
@@ -297,6 +311,42 @@ impl super::FreminalGui {
         } else {
             win.consent.open_close(ClosePrompt {
                 scope: CloseScope::Tab(index),
+                running,
+            });
+        }
+    }
+
+    /// Close every tab of group `id`, guarding on running commands.
+    ///
+    /// One prompt covers the running commands of every pane in the group's
+    /// tabs. Nothing happens for a group that does not exist, or one that
+    /// holds every tab of the window: closing it would close the window, and
+    /// the window has its own close.
+    pub(in crate::gui) fn guarded_close_group(
+        &self,
+        win: &mut super::window::PerWindowState,
+        id: TabGroupId,
+    ) {
+        let Some(range) = win.tabs.group_tab_indices(id) else {
+            return;
+        };
+        if range.len() >= win.tabs.tab_count() {
+            return;
+        }
+        let tabs: Vec<TabId> = win
+            .tabs
+            .iter()
+            .filter(|tab| tab.group() == Some(id))
+            .map(|tab| tab.id)
+            .collect();
+        let running: Vec<RunningCommandInfo> = range
+            .flat_map(|index| self.gather_running_for_tab(win, index))
+            .collect();
+        if running.is_empty() {
+            win.close_group(id);
+        } else {
+            win.consent.open_close(ClosePrompt {
+                scope: CloseScope::Group { id, tabs },
                 running,
             });
         }

@@ -5,7 +5,7 @@ status = "done"
 summary = "Turns off reverse video."
 codes = "27"
 internal_notes = '''
-`freminal-common/src/sgr.rs:106` (`27 => Self::ResetReverseVideo`);
+`freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`27 => Self::ResetReverseVideo`);
 the `ResetReverseVideo` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 

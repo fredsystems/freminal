@@ -357,8 +357,5 @@ fn ris_returns_the_extent_to_the_stream_and_decstr_keeps_it() {
 #[test]
 fn device_attributes_do_not_claim_rectangular_editing() {
     let (mut state, rx) = filled_state();
-    assert_eq!(
-        reply(&mut state, &rx, b"\x1b[c"),
-        "\x1b[?65;1;2;4;6;17;18;22c"
-    );
+    assert_eq!(reply(&mut state, &rx, b"\x1b[c"), "\x1b[?65;1;4;17;18;22c");
 }

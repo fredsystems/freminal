@@ -4,9 +4,10 @@ syntax = "ESC SP N"
 status = "stub"
 summary = "Recognised and ignored; freminal does not change its parsing to ANSI conformance level 3."
 internal_notes = '''
-`standard.rs:187` dispatches to `TerminalOutput::AnsiConformanceLevelThree`;
-the `AnsiConformanceLevelThree` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) warn-logs "AnsiConformanceLevelThree not yet
-implemented (ignored)". No GAPS row exists for this; importance follows
+The `'N'` arm of the `ESC SP` match in `ansi_components/standard.rs` dispatches to
+`TerminalOutput::AnsiConformanceLevelThree`;
+the `AnsiConformanceLevelThree` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) logs "AnsiConformanceLevelThree intentionally
+ignored" at debug level. No GAPS row exists for this; importance follows
 R183.8's default.
 '''
 

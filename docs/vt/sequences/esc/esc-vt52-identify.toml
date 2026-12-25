@@ -1,0 +1,23 @@
+family = "esc"
+name = "VT52: Identify"
+syntax = "ESC Z (VT52 mode)"
+status = "done"
+summary = "Asks the terminal to identify itself; freminal replies `ESC / Z`, the identification of a VT52 emulated by a VT100. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. The reply is always `ESC / Z`, never the
+ANSI-mode primary device attributes. It is written as 7-bit text regardless of the 8-bit C1 setting.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `RequestDeviceAttributes`; `handle_request_device_attributes`
+(`reports.rs`) writes `\x1b/Z` when `vt52_mode` is VT52. xterm's alternative `ESC / K`
+(decTerminalID 52) is not produced.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-Z.528"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

@@ -16,7 +16,7 @@ use super::buttons::{
     button_flow, button_row_width, layout_buttons, lighten,
 };
 use super::input::{ToastButtonInput, ToastLayoutInput, ToastLayoutMetrics, text_block_height};
-use super::{ToastKind, ToastMeasureSizes, ToastPosition, ToastStack};
+use super::{ToastKind, ToastMeasureSizes, ToastPosition, ToastReach, ToastStack};
 use crate::gui::WindowId;
 use crate::gui::font_manager::FontManager;
 use crate::gui::icons::ChromeIcon;
@@ -100,7 +100,7 @@ pub(super) struct ToastGeometry {
 /// rects are in **logical** points (window space) since that is the space
 /// egui's own pointer/hover queries operate in.
 #[derive(Debug, Clone)]
-pub(super) struct ToastLayoutOutput {
+pub(in crate::gui) struct ToastLayoutOutput {
     /// Matches the source [`ToastLayoutInput::id`].
     pub id: u64,
     /// The pill background quad.
@@ -879,7 +879,8 @@ const fn canonical_anchor(
 }
 
 /// Group `inputs` by the effective anchor each was resolved to (`anchors[i]`
-/// for `inputs[i]`, same length, same order — see [`resolve_anchor`]), run
+/// for `inputs[i]`, same length, same order — see [`resolve_anchor`]; `None`
+/// for a toast this window does not draw, which is skipped), run
 /// [`layout_toasts`] once per group of toasts sharing an anchor (so they
 /// still stack against each other), then scatter every group's outputs back
 /// into one `Vec<ToastLayoutOutput>` in the SAME order as `inputs`.
@@ -910,7 +911,7 @@ const fn canonical_anchor(
 /// scan stays cheap.
 fn group_and_layout(
     inputs: &[ToastLayoutInput],
-    anchors: &[(ToastPosition, ToastGeometry)],
+    anchors: &[Option<(ToastPosition, ToastGeometry)>],
     visuals: &egui::Visuals,
     ppp: f32,
 ) -> Vec<ToastLayoutOutput> {
@@ -920,9 +921,13 @@ fn group_and_layout(
     // sharing the same layout key, preserving first-seen group order. The
     // key collapses coincident centered anchors (see `layout_key`); the
     // per-group `content_rect` is retained so `canonical_anchor` can rebuild
-    // the top-right stack's geometry when the key is `None`.
+    // the top-right stack's geometry when the key is `None`. An input with no
+    // anchor is not drawn in this window and joins no group.
     let mut groups: Vec<(Option<egui::Rect>, egui::Rect, Vec<usize>)> = Vec::new();
-    for (idx, &(position, geom)) in anchors.iter().enumerate() {
+    for (idx, anchor) in anchors.iter().enumerate() {
+        let Some((position, geom)) = *anchor else {
+            continue;
+        };
         let key = layout_key(position, geom);
         if let Some(group) = groups.iter_mut().find(|(gk, _, _)| *gk == key) {
             group.2.push(idx);
@@ -961,7 +966,11 @@ impl ToastStack {
     /// [`group_and_layout`]; this method adds only the comparison of each
     /// toast's origin window with `this_window_id`. It is tested with two
     /// distinct `WindowId::for_test` windows.
-    pub(super) fn layout_positioned(
+    ///
+    /// A [`ToastReach::OriginWindow`] toast is left out of every window but
+    /// its origin, so the result can be shorter than `inputs` for that reason
+    /// as well; callers match outputs to entries by id.
+    pub(in crate::gui) fn layout_positioned(
         &self,
         inputs: &[ToastLayoutInput],
         this_window_id: WindowId,
@@ -972,7 +981,7 @@ impl ToastStack {
     ) -> Vec<ToastLayoutOutput> {
         debug_assert_eq!(inputs.len(), self.entries.len());
 
-        let anchors: Vec<(ToastPosition, ToastGeometry)> = self
+        let anchors: Vec<Option<(ToastPosition, ToastGeometry)>> = self
             .entries
             .iter()
             .map(|toast| {
@@ -983,13 +992,18 @@ impl ToastStack {
                     Some((_, pane)) => (ToastOriginWindow::Other, Some(pane)),
                     None => (ToastOriginWindow::Other, None),
                 };
-                resolve_anchor(
+                if toast.reach() == ToastReach::OriginWindow
+                    && origin_window != ToastOriginWindow::This
+                {
+                    return None;
+                }
+                Some(resolve_anchor(
                     toast.position(),
                     origin_window,
                     origin_pane,
                     content_rect,
                     resolve_pane_rect,
-                )
+                ))
             })
             .collect();
 
@@ -1894,9 +1908,9 @@ mod tests {
             test_input(3, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::TopRightStack, top_right_geom),
-            (ToastPosition::WindowCentered, window_centered_geom),
-            (ToastPosition::TopRightStack, top_right_geom),
+            Some((ToastPosition::TopRightStack, top_right_geom)),
+            Some((ToastPosition::WindowCentered, window_centered_geom)),
+            Some((ToastPosition::TopRightStack, top_right_geom)),
         ];
         let visuals = egui::Visuals::dark();
         let outputs = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -1907,6 +1921,46 @@ mod tests {
         assert_eq!(
             outputs.iter().map(|o| o.id).collect::<Vec<_>>(),
             vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn group_and_layout_skips_an_input_with_no_anchor_and_keeps_the_rest_in_order() {
+        let geom = ToastGeometry {
+            content_rect: test_window_rect(),
+            active_pane_rect: None,
+        };
+        let inputs = [
+            test_input(1, 100.0, DetailLine::Absent, SETTLED_ANIM),
+            test_input(2, 100.0, DetailLine::Absent, SETTLED_ANIM),
+            test_input(3, 100.0, DetailLine::Absent, SETTLED_ANIM),
+        ];
+        let anchors = [
+            Some((ToastPosition::TopRightStack, geom)),
+            None,
+            Some((ToastPosition::TopRightStack, geom)),
+        ];
+        let outputs = group_and_layout(&inputs, &anchors, &egui::Visuals::dark(), 1.0);
+        let without = [inputs[0].clone(), inputs[2].clone()];
+        let direct = layout_toasts(
+            &without,
+            ToastPosition::TopRightStack,
+            geom,
+            &egui::Visuals::dark(),
+            1.0,
+        );
+
+        assert_eq!(ids(&outputs), vec![1, 3], "the unanchored toast is absent");
+        assert_eq!(
+            outputs
+                .iter()
+                .map(|o| o.hit_rect_logical)
+                .collect::<Vec<_>>(),
+            direct
+                .iter()
+                .map(|o| o.hit_rect_logical)
+                .collect::<Vec<_>>(),
+            "the others stack as if it were not there"
         );
     }
 
@@ -1926,8 +1980,8 @@ mod tests {
             test_input(11, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::TopRightStack, geom),
-            (ToastPosition::TopRightStack, geom),
+            Some((ToastPosition::TopRightStack, geom)),
+            Some((ToastPosition::TopRightStack, geom)),
         ];
         let visuals = egui::Visuals::dark();
         let grouped = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -1965,8 +2019,8 @@ mod tests {
             test_input(2, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::PaneCentered, geom_left),
-            (ToastPosition::PaneCentered, geom_right),
+            Some((ToastPosition::PaneCentered, geom_left)),
+            Some((ToastPosition::PaneCentered, geom_right)),
         ];
         let visuals = egui::Visuals::dark();
         let outputs = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -2004,8 +2058,8 @@ mod tests {
             test_input(2, 100.0, DetailLine::Absent, SETTLED_ANIM),
         ];
         let anchors = [
-            (ToastPosition::PaneCentered, pane_geom),
-            (ToastPosition::WindowCentered, window_geom),
+            Some((ToastPosition::PaneCentered, pane_geom)),
+            Some((ToastPosition::WindowCentered, window_geom)),
         ];
         let visuals = egui::Visuals::dark();
         let outputs = group_and_layout(&inputs, &anchors, &visuals, 1.0);
@@ -2357,8 +2411,8 @@ mod tests {
         );
         let mut inputs: Vec<_> = (1..=5).map(tall_input).collect();
         inputs.push(test_input(6, 100.0, DetailLine::Absent, SETTLED_ANIM));
-        let mut anchors = vec![top_right; 5];
-        anchors.push(centered);
+        let mut anchors = vec![Some(top_right); 5];
+        anchors.push(Some(centered));
 
         let out = group_and_layout(&inputs, &anchors, &egui::Visuals::dark(), 1.0);
 
@@ -2418,6 +2472,70 @@ mod tests {
         let window_centre = centre(&in_b[0]);
         assert!((window_centre.x - test_window_rect().center().x).abs() < 0.01);
         assert!((window_centre.y - test_window_rect().center().y).abs() < 0.01);
+    }
+
+    #[test]
+    fn layout_positioned_leaves_an_origin_window_toast_out_of_other_windows() {
+        let (window_a, window_b) = (WindowId::for_test(1), WindowId::for_test(2));
+        let pane = PaneId::first();
+        let pane_rect =
+            egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 200.0));
+        let resolver = |p: PaneId| (p == pane).then_some(pane_rect);
+
+        let mut stack = ToastStack::default();
+        stack.push_positioned(
+            ToastKind::Info,
+            "reset",
+            None,
+            ToastPlacement::pane_centered_in_origin_window(window_a, pane),
+        );
+        let inputs = [test_input(
+            stack.entries[0].id,
+            100.0,
+            DetailLine::Absent,
+            SETTLED_ANIM,
+        )];
+        let visuals = egui::Visuals::dark();
+        let layout_in = |window, resolve: &dyn Fn(PaneId) -> Option<egui::Rect>| {
+            stack.layout_positioned(
+                &inputs,
+                window,
+                test_window_rect(),
+                &|p| resolve(p),
+                &visuals,
+                1.0,
+            )
+        };
+
+        let in_a = layout_in(window_a, &resolver);
+        assert_eq!(in_a.len(), 1);
+        let [x0, y0, x1, y1] = in_a[0].hit_rect_logical;
+        assert!((x0.midpoint(x1) - pane_rect.center().x).abs() < 0.01);
+        assert!((y0.midpoint(y1) - pane_rect.center().y).abs() < 0.01);
+
+        assert!(
+            layout_in(window_b, &resolver).is_empty(),
+            "a foreign window must not draw an origin-window-only toast"
+        );
+
+        // In its origin window a closed pane still falls back to window-centred.
+        let in_a_gone = layout_in(window_a, &|_| None);
+        assert_eq!(in_a_gone.len(), 1);
+        let [x0, _, x1, _] = in_a_gone[0].hit_rect_logical;
+        assert!((x0.midpoint(x1) - test_window_rect().center().x).abs() < 0.01);
+    }
+
+    #[test]
+    fn has_toast_at_matches_an_origin_window_placement_only_exactly() {
+        let window = WindowId::for_test(1);
+        let pane = PaneId::first();
+        let narrow = ToastPlacement::pane_centered_in_origin_window(window, pane);
+        let wide = ToastPlacement::pane_centered(window, pane);
+        let mut stack = ToastStack::default();
+        stack.push_positioned(ToastKind::Info, "reset", None, narrow);
+
+        assert!(stack.has_toast_at(narrow, "reset"));
+        assert!(!stack.has_toast_at(wide, "reset"));
     }
 
     #[test]

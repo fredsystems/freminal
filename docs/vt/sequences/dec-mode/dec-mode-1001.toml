@@ -6,7 +6,7 @@ status = "stub"
 summary = "Recognised and ignored; freminal does not implement hilite mouse tracking."
 internal_notes = """
 Recognised and not implemented: `Mode::HiliteMouseTracking` is matched explicitly in
-`terminal_handler/mod.rs` (~2016-2033); set and reset log at `debug!` and change nothing, and DECRQM
+`terminal_handler/mod.rs` (the mode arms of `process_output_in_batch`); set and reset log at `debug!` and change nothing, and DECRQM
 answers `Ps = 0`, as kitty, Ghostty and WezTerm do for modes they lack. kitty, Ghostty and
 WezTerm do not implement it, and WezTerm's documentation warns it can hang the terminal. It used
 to alias `?1000`, sending normal button reports the application never asked for and claiming
