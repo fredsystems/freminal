@@ -16053,6 +16053,7 @@ PR #725).
   never moves when the first group appears or the last goes.
 - **R257.4 — maintainer, 2026-12-24: a 2 pt gap** between the frames and the line.
 - **R257.5 — maintainer, 2026-12-24: no line under a collapsed chip.**
+- **Hands-on check — maintainer, 2026-12-24:** the build at `46cf97a7` looks good.
 - **Changelog.** The maintainer accepted correcting the unreleased `changelog.d/tab-groups.toml`
   in place rather than adding a fragment.
 
