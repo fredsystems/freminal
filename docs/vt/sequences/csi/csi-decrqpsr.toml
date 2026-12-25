@@ -32,7 +32,8 @@ column of every tab stop inside the current width, separated by `/`; with no sto
 
 Ps 0, any other value and an omitted Ps get no reply. Only the first parameter is read; later
 `;`-separated values are ignored. The reply is framed like every other reply (7-bit or 8-bit
-controls, as S8C1T selects) and follows the replies to any request that came before it.
+controls, as S8C1T selects) and comes after any reply already written for an earlier request. A
+request the GUI answers, such as an allowed OSC 52 clipboard read, can be answered after it.
 DECRSPS restores either report.
 """
 internal_notes = """

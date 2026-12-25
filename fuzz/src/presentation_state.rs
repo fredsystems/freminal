@@ -7,12 +7,12 @@
 //! and GR, the character-set size, and one designator final per graphic set. A
 //! DECTABSR is `DCS 2 $ u c / c / ... ST`: the tab columns, ascending. Neither
 //! restore (DECRSPS) nor a terminal state report request (DECRQTSR) ever
-//! produces a reply, so no oracle is needed for them beyond the framing check
-//! every reply already passes.
+//! produces a reply; [`check_restore_silent`] asserts that for the restore.
 //!
 //! [`check_round_trip`] is the oracle for the restore itself: a report fed
 //! back as a DECRSPS must leave the state it reported, so asking again gives
-//! the same report.
+//! the same report. [`check_report_present`] says when a report that did not
+//! come back is a failure and when it is legitimately absent.
 //!
 //! Both checks read the reply only, never emulator state, so they cannot agree
 //! with the emulator by construction. The row and column are checked to be
@@ -23,6 +23,7 @@
 //! which bounds a column exactly and serves as a generous cap for a row.
 
 use freminal_buffer::compact_row::MAX_COMPACT_ROW_WIDTH;
+use freminal_common::buffer_states::modes::decanm::Decanm;
 
 use crate::reply_body;
 
@@ -272,6 +273,73 @@ pub fn check_round_trip(
     }
 }
 
+/// A request for a report got no report, and nothing explains it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingReportViolation {
+    /// No report came back, no reply was counted as dropped, and the terminal
+    /// was in ANSI mode, where `ESC [` opens a CSI.
+    Unexplained,
+}
+
+/// Decide whether the absence of a report is a failure.
+///
+/// A request is answered while its own bytes are processed, so a report that
+/// is missing has one of two legitimate causes: the reply was dropped (the
+/// byte budget or a full queue, which bumps the dropped-reply counter, here
+/// `dropped_after > dropped_before`), or the terminal was in VT52 mode, where
+/// `ESC [` is not a CSI introducer. Anything else is a request that was
+/// swallowed or never answered.
+///
+/// # Errors
+///
+/// [`MissingReportViolation::Unexplained`] when `report` is `None` with
+/// neither cause.
+pub fn check_report_present(
+    report: Option<&[u8]>,
+    dropped_before: u64,
+    dropped_after: u64,
+    mode: Decanm,
+) -> Result<(), MissingReportViolation> {
+    if report.is_some() || dropped_after > dropped_before || mode == Decanm::Vt52 {
+        Ok(())
+    } else {
+        Err(MissingReportViolation::Unexplained)
+    }
+}
+
+/// A restore (DECRSPS) produced output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreNoise {
+    /// The restore wrote these bytes back to the application.
+    Reply(Vec<u8>),
+    /// The restore pushed this many window commands for the GUI.
+    WindowCommands(usize),
+}
+
+/// Check that a restore wrote nothing back and asked the GUI for nothing.
+///
+/// `replies` is everything written after the restore bytes were fed and
+/// before anything else was. In the harness nothing else can release a reply
+/// there: a paced stream is only released by an explicit pump, which the
+/// harness never calls, and file transfer is refused, so no held output
+/// resumes.
+///
+/// # Errors
+///
+/// The first stray reply, else the window commands.
+pub fn check_restore_silent(
+    replies: &[Vec<u8>],
+    window_commands: usize,
+) -> Result<(), RestoreNoise> {
+    if let Some(reply) = replies.first() {
+        return Err(RestoreNoise::Reply(reply.clone()));
+    }
+    if window_commands > 0 {
+        return Err(RestoreNoise::WindowCommands(window_commands));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +526,34 @@ mod tests {
         assert_eq!(
             check_round_trip(ReportKind::TabStops, &tabs("9"), b""),
             Err(RoundTripViolation::NotAReport)
+        );
+    }
+
+    #[test]
+    fn a_missing_report_needs_a_drop_or_vt52() {
+        let report = cir("1;1;1;@;@;@;0;2;@;BBBB");
+        assert_eq!(
+            check_report_present(None, 3, 3, Decanm::Ansi),
+            Err(MissingReportViolation::Unexplained)
+        );
+        assert_eq!(check_report_present(None, 3, 4, Decanm::Ansi), Ok(()));
+        assert_eq!(check_report_present(None, 3, 3, Decanm::Vt52), Ok(()));
+        assert_eq!(
+            check_report_present(Some(&report), 3, 3, Decanm::Ansi),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_restore_that_writes_or_asks_the_gui_is_caught() {
+        assert_eq!(check_restore_silent(&[], 0), Ok(()));
+        assert_eq!(
+            check_restore_silent(&[b"\x1b[0n".to_vec()], 0),
+            Err(RestoreNoise::Reply(b"\x1b[0n".to_vec()))
+        );
+        assert_eq!(
+            check_restore_silent(&[], 2),
+            Err(RestoreNoise::WindowCommands(2))
         );
     }
 }

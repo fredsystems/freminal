@@ -16500,6 +16500,36 @@ fixed in one commit after 256.6.
   dropped `dec-std-070` from `docs/vt/sources.toml` because nothing cited it then; this task's
   DECRQPSR, DECRQTSR, DECRSPS and DECRSTS entries cite it, so the merge restores the entry
   unchanged. *Status:* fixed in the merge commit; `cargo xtask vt check` is clean.
+
+CodeRabbit review of PR #734 (five threads), verified against the code:
+
+- **256.C16 — The reply-ordering claim was too strong (thread 5057705837).** `csi-decrqpsr` said
+  the reply follows the replies to every earlier request; an allowed OSC 52 read only pushes
+  `QueryClipboard` for the GUI, which answers later, while DECCIR is written at once. The text now
+  says the reply comes after any reply already written, and that a GUI-answered request can be
+  answered after it. No other entry, comment or the changelog fragment made the claim.
+  *Status:* fixed.
+- **256.C17 — Allocation regression tests for C1 and C6 (thread 5057705841).** *Status:* declined.
+  The workspace has no counting allocator or other allocation-observing test facility; adding one
+  (a global allocator in a test binary) is new test infrastructure beyond this task. As 256.C14
+  records, the code shape guards both fixes and the tests pin the observable behaviour.
+- **256.C18 — Structured outcomes from the new buffer setters (thread 5057705844).** *Status:*
+  declined for consistency. The comparable `Buffer` setters (`set_cursor_pos`,
+  `set_cursor_pos_raw`, `move_cursor_relative`, `set_tab_stop`, `clear_tab_stop_at_cursor`) all
+  return `()`; returning outcomes from only these two would be inconsistent. The gap between
+  `agents.md` ("mutations return a structured description") and the code is raised with the
+  maintainer by the orchestrator.
+- **256.C19 — A missing first report skipped the round trip silently (thread 5057705849).**
+  `check_report_present` (unit-tested) fails a missing report unless the dropped-reply counter
+  rose during the request or the terminal is in VT52 mode (the only legitimate causes found).
+  Checked against a sabotaged emulator (DECCIR not written): `fuzz-replay` fails on the new
+  assertion. *Status:* fixed.
+- **256.C20 — Nothing required DECRSPS to write nothing (thread 5057705853).** Writes right after
+  the restore are attributable to it: replies are written while their own bytes are processed,
+  paced streams are released only by a pump the harness never runs, and file transfer is refused;
+  the check is skipped while output is deferred. `check_restore_silent` (unit-tested) requires no
+  reply and no window command. Checked against a sabotaged emulator (a restore writing
+  `ESC [ 0 n`): `fuzz-replay` fails on the new assertion. *Status:* fixed.
 - **Done (256.C1–C13, one commit):** all fixed as described. The 256.C13 regression input is the
   fuzzer's 295-byte artifact as found (it no longer fails, so `tmin` had nothing to reduce).
   `terminal_state` after the fixes: 300 s, about 170 exec/s, `cov` 32156, `ft` 145007, no findings.
