@@ -66,6 +66,10 @@ pub const FT_RSYNC_COPY_ALLOWANCE: u64 = 64 * 1024 * 1024;
 pub const MAX_RSYNC_BLOCK_SIZE: u32 = 1024 * 1024;
 
 /// The block size used when the size of the file is not known.
+// The only non-test caller is the unix rsync basis (`RsyncBasis::block_size`
+// in `send_rsync.rs`), which is unix-only because a basis needs a link count
+// and device/inode that std offers on unix only.
+#[cfg(any(unix, test, feature = "test-utils"))]
 pub const UNKNOWN_SIZE_BLOCK_SIZE: u32 = 6144;
 
 /// The length of a signature header.
@@ -190,6 +194,10 @@ pub enum Progress {
 /// size, rounded, within `1..=MAX_RSYNC_BLOCK_SIZE`. An unknown (zero) size
 /// gets [`UNKNOWN_SIZE_BLOCK_SIZE`].
 #[must_use]
+// Gated like `UNKNOWN_SIZE_BLOCK_SIZE`: the only non-test caller is the unix
+// rsync basis, which needs a link count and device/inode that std offers on
+// unix only.
+#[cfg(any(unix, test, feature = "test-utils"))]
 pub fn default_block_size(size: u64) -> u32 {
     if size == 0 {
         return UNKNOWN_SIZE_BLOCK_SIZE;

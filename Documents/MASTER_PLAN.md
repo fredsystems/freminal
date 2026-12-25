@@ -330,7 +330,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 244 | Double-Click Word Characters                | `PLAN_VERSION_130_4.md` (Task 244)            | Complete    | Task 221                      |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Complete    | Task 210                      |
-| 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
+| 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Complete    | Task 201                      |
 | 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Complete    | Task 219                      |
 | 248 | File-Transfer Symlink mtime Panic           | `PLAN_VERSION_130_4.md` (Task 248)            | Complete    | Task 102                      |
 | 252 | Kitty Clipboard Debug Test Counter Flake    | `PLAN_VERSION_130_4.md` (Task 252)            | Complete    | Task 146                      |
@@ -1072,6 +1072,7 @@ Update this section as tasks complete:
 | 243  | 2026-12-24 | 2026-12-25 | R243.1-R243.3; 243.1-243.7, C1-C20 (C2 skills, C7 B.77); PR #730 (`76df2eb7`)                             |
 | 237  | 2026-12-24 | 2026-12-25 | Q237.1-Q237.2, R237.1-R237.7; 237.1-237.7, C1-C19 (C13 B.78); PR #731 (`ff8216ef`)                        |
 | 234  | 2026-12-24 | 2026-12-25 | R234.1-R234.4; 234.1-234.6, C1-C17 (from 210.C3, 210.C15); manual run on checklist; PR #732               |
+| 228  | 2026-12-24 | 2026-12-25 | R228.1-R228.5; 228.1-228.3, C1-C2 (C2 checked on CI legs), review R2-R11; PR #733                         |
 
 ---
 

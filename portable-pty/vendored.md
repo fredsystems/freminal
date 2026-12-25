@@ -2,7 +2,7 @@
 
 - **Source:** <https://github.com/wezterm/wezterm> (crate `pty/`)
 - **Version:** upstream was 0.9.1 when vendored (as declared in its `Cargo.toml`); freminal's
-  copy is versioned independently (now 0.11.0)
+  copy is versioned independently (now 0.11.1)
 - **Vendored on:** 2026-04-05
 - **Why:** Upstream `portable-pty` had outdated transitive dependencies and we wanted to
   bring them up to newer versions.
@@ -201,3 +201,6 @@
     descriptor (`PtyFd` returns its own; the default is `None`), so the reader thread can wait on
     it together with a wake descriptor and be woken when its pane closes. Freminal's own
     addition. A caller can observe: the new method; nothing else changes.
+31. `Cargo.toml` — version 0.11.1; the Windows-only `bitflags` dependency is removed, since
+    nothing in the crate uses it (cargo's unused-dependency lint reported it). A caller can
+    observe: nothing.

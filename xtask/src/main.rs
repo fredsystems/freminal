@@ -637,11 +637,44 @@ fn build() -> Result<()> {
 /// is a Linux-harness concern and would be recompiled on every matrix leg for
 /// no extra platform coverage. It runs from [`lint_clippy`], from
 /// [`check_windows`] (for the Windows target) and from one Linux CI leg.
+///
+/// A second pass, [`lib_only_clippy_args`], lints libraries and binaries only,
+/// with default features, the way a release package builds them. CI runs
+/// `check` natively on each OS; on macOS that pass covers `freminal` and
+/// `freminal-notify`, which no local gate can build.
 fn check() -> Result<()> {
     let mut args = vec!["clippy"];
     args.extend(LINT_PACKAGE_SCOPE);
     args.extend(["--all-targets", "--all-features", "--", "-D", "warnings"]);
-    run_cargo(args)
+    run_cargo(args)?;
+    run_cargo(lib_only_clippy_args(None))
+}
+
+/// The `cargo` arguments of the lib/bin-only clippy run, optionally for an
+/// explicit `--target` (see [`check_windows`]).
+///
+/// Test targets turn dev-dependency features (each crate's `test-utils`) on
+/// for the libraries, so the `--all-targets` passes hide non-test code that
+/// reaches an item existing only under a crate's `test-utils` feature (on some
+/// platforms). This pass builds libraries and binaries the way a release
+/// package does.
+///
+/// `xtask` is excluded: it is build tooling that never ships, its normal
+/// dependency on `freminal-common` turns on that crate's `schema` feature for
+/// every member of a `--workspace` build, and the all-targets passes already
+/// lint it. With it excluded, no member enables another's optional feature
+/// through a normal dependency, so the libraries and binaries get the features
+/// a release package gets, apart from the dev profile. There is no
+/// `--all-features`, since that would turn `test-utils` on.
+fn lib_only_clippy_args(target: Option<&'static str>) -> Vec<&'static str> {
+    let mut args = vec!["clippy"];
+    args.extend(LINT_PACKAGE_SCOPE);
+    args.extend(["--exclude", "xtask"]);
+    if let Some(target) = target {
+        args.extend(["--target", target]);
+    }
+    args.extend(["--lib", "--bins", "--", "-D", "warnings"]);
+    args
 }
 
 /// Run clippy on `freminal` with only the `gl-pixel` feature enabled.
@@ -714,6 +747,11 @@ const LINT_PACKAGE_SCOPE: [&str; 1] = ["--workspace"];
 /// link-probe — both provided by the `default` dev shell (never the `ci`
 /// shell). See `flake.nix` `windowsCheck` for the toolchain wiring.
 ///
+/// Runs three passes: all targets with all features, the `gl-pixel`-only
+/// combination, and the lib/bin-only pass ([`lib_only_clippy_args`]). The last
+/// is the only local check of `freminal`'s library code on a non-Linux target
+/// with dev-dependency features off (`check_macos` excludes `freminal`).
+///
 /// Requires the Windows target + linker from the dev shell; if the target std
 /// is missing, cargo emits a clear "target may not be installed" error.
 ///
@@ -740,7 +778,10 @@ fn check_windows() -> Result<()> {
     run_cross_cargo(CROSS_CARGO_WINDOWS, args)?;
     // The `gl-pixel`-only combination hides items that `--all-features`
     // keeps alive, on this target as on Linux.
-    run_cross_cargo(CROSS_CARGO_WINDOWS, gl_pixel_only_clippy_args(Some(TARGET)))
+    run_cross_cargo(CROSS_CARGO_WINDOWS, gl_pixel_only_clippy_args(Some(TARGET)))?;
+    // Libraries and binaries only, default features: see
+    // [`lib_only_clippy_args`].
+    run_cross_cargo(CROSS_CARGO_WINDOWS, lib_only_clippy_args(Some(TARGET)))
 }
 
 /// Run clippy for the `aarch64-apple-darwin` target with warnings denied.
@@ -1019,12 +1060,18 @@ fn bench_compile() -> Result<()> {
 /// instrumentation; this step ensures the workspace compiles and tests pass
 /// without it. Covers the same [`LINT_PACKAGE_SCOPE`] as the all-features
 /// passes.
+///
+/// The `--all-targets` clippy run turns each crate's `test-utils` feature back
+/// on through dev-dependencies, so it is followed by the lib/bin-only pass
+/// ([`lib_only_clippy_args`]), which builds the libraries and binaries without
+/// them.
 fn test_default_features() -> Result<()> {
     tracing::info!("running default-features pass (no optional features)");
     let mut clippy = vec!["clippy"];
     clippy.extend(LINT_PACKAGE_SCOPE);
     clippy.extend(["--all-targets", "--", "-D", "warnings"]);
     run_cargo(clippy)?;
+    run_cargo(lib_only_clippy_args(None))?;
 
     let mut nextest = vec!["nextest", "run"];
     nextest.extend(LINT_PACKAGE_SCOPE);
@@ -1567,11 +1614,51 @@ impl ExpressionExt for duct::Expression {
 #[cfg(test)]
 mod tests {
     use super::{
-        gl_pixel_only_clippy_args, rpm_version, rustdoc_env_denying_warnings,
+        gl_pixel_only_clippy_args, lib_only_clippy_args, rpm_version, rustdoc_env_denying_warnings,
         rustdoc_flags_denying_warnings, Args, Command,
     };
     use crate::fuzz::{BodyPart, CrashPolicy, Sandbox};
     use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn lib_only_clippy_args_without_a_target() {
+        // Neither `--all-targets` nor `--all-features` may appear: either one
+        // turns the `test-utils` features back on.
+        assert_eq!(
+            lib_only_clippy_args(None),
+            [
+                "clippy",
+                "--workspace",
+                "--exclude",
+                "xtask",
+                "--lib",
+                "--bins",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+    }
+
+    #[test]
+    fn lib_only_clippy_args_with_a_target() {
+        assert_eq!(
+            lib_only_clippy_args(Some("x86_64-pc-windows-gnu")),
+            [
+                "clippy",
+                "--workspace",
+                "--exclude",
+                "xtask",
+                "--target",
+                "x86_64-pc-windows-gnu",
+                "--lib",
+                "--bins",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+    }
 
     #[test]
     fn gl_pixel_only_clippy_args_without_a_target() {
