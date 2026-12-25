@@ -24,7 +24,7 @@ overwriting the top-left cell erases it, overwriting another cell of its top
 row turns it into spaces, and text meeting a lower row skips past the block.
 Insert, delete and erase controls (ICH, DCH, ECH, EL, ED, IL, DL) and scrolling
 inside margins erase the blocks they would split. Every such erase, and text
-that takes a block apart, removes the whole block: its rows already in the
+that takes a block apart, does so on every row: its rows already in the
 scrollback go too, so no part of it is left behind. Copying a selection copies a
 block's text once, and the columns a wrapped block left empty at the end of the
 line above are not copied as spaces. A search finds a block once. A window resize keeps a block

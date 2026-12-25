@@ -82,6 +82,8 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("straddle_edited_by_restored_rows", "RestoreScreenRows"),
     ("straddle_edited_by_text_in_insert_mode", "Text"),
     ("straddle_edited_by_widened_pair", "Text"),
+    ("straddle_edited_redrawn_identical_block", "Block"),
+    ("straddle_edited_restore_whole_copy", "RestoreScreenRows"),
     ("straddle_torn_after_compress", "CompressIdle"),
     ("straddle_torn_by_delete_lines", "DeleteLines"),
     ("straddle_torn_by_insert_lines", "InsertLines"),
@@ -713,15 +715,22 @@ fn the_straddle_seeds_tear_a_block_reaching_into_the_scrollback_with_their_last_
     }
 }
 
+/// The edit seeds that end with a whole block of the followed block's size,
+/// text and column on the screen: drawn again by the operation, or restored
+/// from a copy of rows saved earlier. It is not a stub of the followed block.
+const WHOLE_COPY_SEEDS: [&str; 2] = [
+    "straddle_edited_redrawn_identical_block",
+    "straddle_edited_restore_whole_copy",
+];
+
 /// Each edit seed builds a block that reaches into the scrollback, then edits
 /// the cells of its screen row with one control.
 #[test]
 fn the_edit_seeds_erase_a_block_reaching_into_the_scrollback_whole() {
     let mut tested = 0;
-    for (name, _) in SEED_FAMILIES
-        .iter()
-        .filter(|(name, _)| name.starts_with("straddle_edited_"))
-    {
+    for (name, _) in SEED_FAMILIES.iter().filter(|(name, _)| {
+        name.starts_with("straddle_edited_") && !WHOLE_COPY_SEEDS.contains(name)
+    }) {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         let input = decode_input(&bytes);
         // The setup ends at the last line feed, or at the compression after it.
@@ -776,4 +785,28 @@ fn the_edit_seeds_erase_a_block_reaching_into_the_scrollback_whole() {
         tested += 1;
     }
     assert_eq!(tested, 15);
+}
+
+/// A block the operation draws or restores whole, with the size, text and
+/// column of the block it erased, is not a stub of it.
+#[test]
+fn a_whole_copy_of_an_erased_block_is_not_taken_for_its_stub() {
+    for name in WHOLE_COPY_SEEDS {
+        let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+        let input = decode_input(&bytes);
+        let mut session = Session::new(input.header);
+        assert_eq!(
+            session.run(&input.ops, input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            session.straddling_blocks_followed() > 0,
+            "{name}: the oracle followed the block"
+        );
+        assert!(
+            holds_tall_block_cell(&session),
+            "{name}: a whole block of the same shape is on the screen"
+        );
+    }
 }

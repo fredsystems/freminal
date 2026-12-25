@@ -254,7 +254,18 @@ fn an_erase_reaches_every_compressed_row_of_a_block_with_two_rows_in_the_scrollb
 
     buf.erase_line();
 
+    assert!(
+        !buf.rows[top].is_evicted() && !buf.rows[top + 1].is_evicted(),
+        "the packed rows were decompressed to be erased"
+    );
     assert_eq!(block_rows(&buf), Vec::<usize>::new());
+    for row in [top, top + 1] {
+        let text = row_text(&buf, row);
+        assert!(
+            text.iter().take(2).all(|cell| cell == " "),
+            "row {row} reads as blanks where the block was: {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -292,14 +303,17 @@ fn an_erase_removes_what_is_left_of_a_block_whose_top_row_was_evicted() {
     );
 }
 
-#[test]
-fn a_widened_pair_next_to_a_straddling_block_takes_it_apart_on_every_row() {
-    // The block is at columns 1 and 2. A narrow heart in column 0 of the first
-    // screen row, the block's lower row, is widened by a variation selector,
-    // so the pair covers columns 0 and 1 and meets the block's lower row.
+/// A two row block at columns 1 and 2 with one row in the scrollback.
+fn straddling_pair_at_column_one() -> (Buffer, usize) {
     let mut buf = prefixed_buffer();
     buf.set_cursor_pos(Some(1), None);
     let top = straddle(&mut buf, scaled(2), &block(b'b', 1), 1);
+    (buf, top)
+}
+
+/// Draw a narrow heart in column 0 of the first screen row and widen it with a
+/// variation selector, so the pair covers columns 0 and 1.
+fn widen_heart_in_column_zero(buf: &mut Buffer) {
     buf.set_cursor_pos(Some(0), Some(0));
     buf.insert_clusters(&[Cluster {
         text: TChar::from('\u{2764}'),
@@ -312,13 +326,27 @@ fn a_widened_pair_next_to_a_straddling_block_takes_it_apart_on_every_row() {
         text: TChar::from_cluster("\u{2764}\u{FE0F}", buf.clusters_mut()),
         width: CellWidth::Double,
     };
-
     let _ = buf.apply_attach(prev, attach);
+}
+
+#[test]
+fn a_widened_pair_next_to_a_straddling_block_takes_it_apart_on_every_row() {
+    // The block is at columns 1 and 2. A narrow heart in column 0 of the first
+    // screen row, the block's lower row, is widened by a variation selector,
+    // so the pair covers columns 0 and 1 and meets the block's lower row.
+    let (mut buf, top) = straddling_pair_at_column_one();
+
+    widen_heart_in_column_zero(&mut buf);
 
     assert_eq!(
         block_rows(&buf),
         Vec::<usize>::new(),
         "the block is gone on every row, the scrollback row included"
+    );
+    assert_eq!(
+        row_text(&buf, top)[1],
+        " ",
+        "the scrollback row reads as a blank where the block's first column was"
     );
     for row in [top, top + 1] {
         let text = row_text(&buf, row);
@@ -333,6 +361,143 @@ fn a_widened_pair_next_to_a_straddling_block_takes_it_apart_on_every_row() {
         "\u{2764}\u{FE0F}",
         "the widened pair is drawn on the screen row"
     );
+}
+
+/// Mark every row clean, as after a frame, so a later change shows.
+fn mark_clean(buf: &mut Buffer) {
+    for row in &mut buf.rows {
+        row.dirty = false;
+    }
+    buf.merge_cache = None;
+}
+
+#[test]
+fn a_view_scrolled_back_over_the_scrollback_rows_reports_dirty_after_a_cell_edit() {
+    let (mut buf, _) = pair_with_cursor_at(0);
+    mark_clean(&mut buf);
+    // A view scrolled back by the screen height shows only scrollback rows.
+    assert!(!buf.any_visible_dirty(HEIGHT), "setup: the view is clean");
+
+    buf.erase_chars(1);
+
+    assert!(buf.any_visible_dirty(HEIGHT));
+}
+
+#[test]
+fn a_view_scrolled_back_over_the_scrollback_rows_reports_dirty_after_a_widened_pair() {
+    let (mut buf, _) = straddling_pair_at_column_one();
+    mark_clean(&mut buf);
+    assert!(!buf.any_visible_dirty(HEIGHT), "setup: the view is clean");
+
+    widen_heart_in_column_zero(&mut buf);
+
+    assert!(buf.any_visible_dirty(HEIGHT));
+}
+
+/// Three rows with room for one row of scrollback: the block's top row is
+/// evicted, one row is left in the scrollback and one is on the screen. The
+/// block starts at column `col`.
+fn block_with_evicted_top_row(col: usize) -> Buffer {
+    let mut buf = Buffer::new(WIDTH, HEIGHT).with_scrollback_limit(1);
+    for _ in 0..12 {
+        buf.insert_text(&[TChar::Ascii(b'p')]);
+        buf.handle_lf();
+        buf.handle_cr();
+    }
+    buf.set_cursor_pos(Some(col), None);
+    buf.insert_multicells(scaled(3), &[block(b'b', 1)], Irm::Replace);
+    for _ in 0..HEIGHT * 4 {
+        if block_rows(&buf).len() == 2 {
+            break;
+        }
+        buf.handle_lf();
+        buf.handle_cr();
+    }
+    assert_eq!(buf.visible_window_start(0), 1, "setup: one row of history");
+    assert_eq!(
+        block_rows(&buf),
+        vec![0, 1],
+        "setup: the block's top row is gone"
+    );
+    buf
+}
+
+#[test]
+fn double_width_removes_what_is_left_of_a_block_whose_top_row_was_evicted() {
+    let mut buf = block_with_evicted_top_row(0);
+    buf.set_cursor_pos(Some(0), Some(0));
+
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+    assert!(
+        row_text(&buf, 0).iter().take(2).all(|cell| cell == " "),
+        "the history row reads as blanks"
+    );
+}
+
+#[test]
+fn a_widened_pair_removes_what_is_left_of_a_block_whose_top_row_was_evicted() {
+    let mut buf = block_with_evicted_top_row(1);
+
+    widen_heart_in_column_zero(&mut buf);
+
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+    assert_eq!(
+        row_text(&buf, 0)[1],
+        " ",
+        "the history row reads as a blank"
+    );
+}
+
+/// A two row block at columns 1 and 2 on the bottom rows of the alternate
+/// screen, which has no scrollback.
+fn alternate_screen_block() -> Buffer {
+    let mut buf = Buffer::new(WIDTH, HEIGHT);
+    buf.switch_to_alternate_cleared();
+    buf.set_cursor_pos(Some(1), Some(HEIGHT - 2));
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+    assert_eq!(
+        block_rows(&buf),
+        vec![HEIGHT - 2, HEIGHT - 1],
+        "setup: the block is on the bottom rows"
+    );
+    buf
+}
+
+#[test]
+fn el_erases_a_block_on_the_alternate_screen_on_its_own_rows() {
+    let mut buf = alternate_screen_block();
+    buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+
+    buf.erase_line();
+
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+    assert_eq!(buf.rows.len(), HEIGHT, "no row was added to the screen");
+}
+
+#[test]
+fn a_widened_pair_takes_a_block_apart_on_the_alternate_screen_on_its_own_rows() {
+    let mut buf = alternate_screen_block();
+    buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+    buf.insert_clusters(&[Cluster {
+        text: TChar::from('\u{2764}'),
+        width: CellWidth::Single,
+    }]);
+    let prev = buf
+        .previous_cell_for_attach()
+        .expect("setup: the heart is the previous cell");
+    let attach = Attach {
+        text: TChar::from_cluster("\u{2764}\u{FE0F}", buf.clusters_mut()),
+        width: CellWidth::Double,
+    };
+
+    let _ = buf.apply_attach(prev, attach);
+
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+    assert_eq!(row_text(&buf, HEIGHT - 2)[2], " ");
+    assert_eq!(row_text(&buf, HEIGHT - 1)[2], " ");
+    assert_eq!(buf.rows.len(), HEIGHT, "no row was added to the screen");
 }
 
 #[test]
@@ -366,6 +531,36 @@ fn a_block_wholly_on_the_screen_is_erased_as_before_and_history_is_untouched() {
     buf.erase_line();
 
     assert_eq!(block_rows(&buf), Vec::<usize>::new());
+    let after: Vec<Vec<String>> = (0..window).map(|row| row_text(&buf, row)).collect();
+    assert_eq!(after, history, "the scrollback rows are unchanged");
+}
+
+#[test]
+fn tearing_a_block_wholly_on_the_screen_blanks_it_and_touches_no_scrollback_row() {
+    let mut buf = prefixed_buffer();
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+    let window = buf.visible_window_start(0);
+    let history: Vec<Vec<String>> = (0..window).map(|row| row_text(&buf, row)).collect();
+
+    // Text on the block's top row, over a cell that is not its top-left one,
+    // turns the whole block into spaces.
+    buf.tear_tall_blocks(window + 1, 1..2);
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+    for row in [window + 1, window + 2] {
+        assert!(
+            row_text(&buf, row).iter().take(2).all(|cell| cell == " "),
+            "row {row} reads as spaces"
+        );
+    }
+
+    // Over its top-left cell the block is erased.
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+    assert_eq!(block_rows(&buf), vec![window + 1, window + 2]);
+    buf.tear_tall_blocks(window + 1, 0..1);
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+
     let after: Vec<Vec<String>> = (0..window).map(|row| row_text(&buf, row)).collect();
     assert_eq!(after, history, "the scrollback rows are unchanged");
 }

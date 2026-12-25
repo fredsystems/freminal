@@ -176,8 +176,9 @@ impl Session {
         self.refused_blocks_examined
     }
 
-    /// How many blocks reaching into the scrollback line moves have been
-    /// checked against so far, a block counting once for each move.
+    /// How many blocks reaching into the scrollback operations that can erase
+    /// one have been checked against so far, a block counting once for each
+    /// operation.
     #[must_use]
     pub const fn straddling_blocks_followed(&self) -> usize {
         self.straddling_blocks_followed
@@ -297,7 +298,8 @@ impl Session {
     /// Compaction and compression change no row's content and move none, but
     /// pack rows the next capture could not read. So a block seen before
     /// them is remembered across them, and handed to the operation after them
-    /// (which uses it if it moves rows). Any other operation drops the memory.
+    /// (which uses it if it passes `may_erase_straddlers`). Any other
+    /// operation drops the memory.
     fn carry_straddlers(&mut self, op: &Op) -> Option<StraddlingBlocks> {
         if matches!(op, Op::CompactIdle(_) | Op::CompressIdle(_)) {
             let mut seen = StraddlingBlocks::capture(&self.buffer);

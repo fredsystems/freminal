@@ -15776,7 +15776,7 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
   removing `EraseLine`, `LineWidth` or `RestoreScreenRows` from the predicate fails them. 30 s
   smoke: about 530 exec/s, `cov` 14576, `ft` 70238, no finding. The 300 s run is under 249.4.
 - **249.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing editing notes),
-  `docs/vt/sequences/osc-66.toml`, and a changelog fragment. Verification: `vt check`,
+  `docs/vt/sequences/osc/osc-66.toml`, and a changelog fragment. Verification: `vt check`,
   `lint-markdown`, `changelog check`, `site-data`. **Done** (2026-12-24): one rule in the
   reference for every control that erases or takes apart a block, with the spec's silence on the
   scrollback stated as freminal's choice; `osc-66.toml` likewise; fragment
@@ -15805,7 +15805,26 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
   fmt, `check-docs`, `check-windows`, `lint-markdown`, `changelog check`, `vt check`, `typos`,
   `fuzz-replay`; `site-data` under 249.3.
 - **249.5 — Reviews.** A spec review and an adversarial review of the whole branch; every
-  finding fixed or recorded as a 249.Cn entry.
+  finding fixed or recorded as a 249.Cn entry. **Done** (2026-12-24). Adversarial review: R1
+  (blocking: the straddling-tear oracle took a new whole block that the same operation drew or
+  restored, with the followed block's size, text and column, for its stub; two inputs) fixed,
+  `remnant_left` skips a cell whose block is whole from its own top-left cell, both inputs
+  committed as `straddle_edited_redrawn_identical_block` and `straddle_edited_restore_whole_copy`
+  (each failed before the fix), with unit tests; R2 (no dirty-view test for cell edits) fixed,
+  ECH and the widened pair; R3 (two-compressed-rows test did not check the rows) fixed; R4, R5
+  (driver docs) fixed; R6 `erase_torn_tall_block` renamed `erase_tall_block_whole`; R7
+  (fragment wording) fixed; R8 evicted-top-row tests for DECDWL and the widened pair and
+  alternate-screen tests for EL and the widened pair added. Spec review: no blocking finding;
+  R1 (the reference filed the widened pair under overwrite rules 2 and 3; for a straddler only a
+  VS16 widening into a lower row reaches it, and turning the block into spaces there instead of
+  skipping is a choice the spec does not cover) fixed, the reference says so and lists it among
+  the terms settled for freminal; R2 (fragment said overwriting text removes the block) fixed;
+  R3 (`osc-66.toml` wording) fixed; R4 (widened-pair test missed a column) fixed; R5 (a pin
+  that text taking apart a block wholly on the screen is unchanged) added; R6 (plan path) fixed;
+  R7 (DECDHL is covered end to end only through the buffer) noted here, the contract named
+  DECDWL. After the fixes every gate passed again, `site-data` generates, and 300 s
+  `multicell_ops` (CPU `avg10` 0.13): 94,193 runs at about 310 exec/s, `cov` 15449, `ft` 84743,
+  no finding.
 
 ### Cleanup entries (Task 249)
 

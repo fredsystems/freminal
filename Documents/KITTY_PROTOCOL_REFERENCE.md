@@ -3832,9 +3832,10 @@ decreasing precedence:
   down and its restore); the cell edits (ICH, DCH, ECH, EL 0, 1 and 2, ED 0, 1 and 2, IRM
   insert, including the columns a block opens in insert mode and an OSC 66 block drawn in
   insert mode); DECDWL and DECDHL; the prompt that Reset Terminal puts back at the top of
-  the cleared screen when shell integration has an open prompt; and ordinary text, an
-  OSC 66 block or a VS16-widened pair that takes a block apart (overwrite rules 2 and 3,
-  including a widened pair covering a cell of a block). Rows of the scrollback that the
+  the cleared screen when shell integration has an open prompt; and text that takes a
+  block apart, which does so on all its rows. For a block straddling the top of the window
+  only a VS16-widened pair can reach it: ordinary text and OSC 66 meet only its lower
+  rows, where rule 4 skips past it. Rows of the scrollback that the
   block does not cover are untouched, and a row above the first one the buffer still holds
   (the block's top was evicted) is skipped. A block wholly on the screen behaves as it
   always did. ED 3 drops the scrollback and ED 22 moves the screen into it with its blocks
@@ -3943,6 +3944,10 @@ Where freminal follows kitty rather than the spec text:
 - **A combining mark at the start of OSC 66 text** is dropped. The spec's overwrite rule 1 would
   add it to a block just before the cursor.
 - **A combining mark after a block's lower row** is dropped. Rule 1 would add it to the block.
+
+- **A VS16 that widens a cell into a lower row of a block** turns the whole block into
+  spaces, as rule 3 does for the top row, instead of skipping it as rule 4 would. The
+  specification does not cover widening into a neighbouring block.
 
 One undefined term, settled for freminal: only `s > 1` makes a cell "scaled" for the VS16 and
 SARA AM / LAO AM widening rules. A fraction does not count, so an `s=1` block with no explicit

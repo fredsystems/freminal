@@ -814,7 +814,7 @@ impl Buffer {
     /// `row_idx`.
     fn erase_tall_blocks_found_in(&mut self, row_idx: usize, cols: Range<usize>) {
         for hit in self.tall_block_hits(row_idx, cols) {
-            self.erase_torn_tall_block(hit);
+            self.erase_tall_block_whole(hit);
         }
     }
 
@@ -856,11 +856,11 @@ impl Buffer {
         hits
     }
 
-    /// Erase the block `hit` met on every row it covers, rows in the
-    /// scrollback included (decompressed first). A row above the first one the
-    /// buffer holds (the block's top was evicted) is skipped. Rows of the
+    /// Erase the whole of the block `hit` met, on every row it covers, rows in
+    /// the scrollback included (decompressed first). A row above the first one
+    /// the buffer holds (the block's top was evicted) is skipped. Rows of the
     /// scrollback the block does not cover are untouched.
-    fn erase_torn_tall_block(&mut self, hit: TallBlockHit) {
+    fn erase_tall_block_whole(&mut self, hit: TallBlockHit) {
         self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
     }
 
@@ -949,7 +949,7 @@ impl Buffer {
         for hit in self.tall_block_hits(seam, 0..self.width) {
             let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
             if top < seam {
-                self.erase_torn_tall_block(hit);
+                self.erase_tall_block_whole(hit);
             }
         }
     }
@@ -1151,7 +1151,7 @@ impl Buffer {
                 IndexDirection::Down => top < first,
             };
             if crosses {
-                self.erase_torn_tall_block(hit);
+                self.erase_tall_block_whole(hit);
             }
         }
         if partial {
@@ -1173,12 +1173,12 @@ impl Buffer {
         }
         for hit in self.tall_block_hits(row_idx, left..left + 1) {
             if hit.geometry.dx() > 0 {
-                self.erase_torn_tall_block(hit);
+                self.erase_tall_block_whole(hit);
             }
         }
         for hit in self.tall_block_hits(row_idx, right..right + 1) {
             if usize::from(hit.geometry.dx()) + 1 < hit.geometry.columns() {
-                self.erase_torn_tall_block(hit);
+                self.erase_tall_block_whole(hit);
             }
         }
         let erase_tag = self.erase_tag();

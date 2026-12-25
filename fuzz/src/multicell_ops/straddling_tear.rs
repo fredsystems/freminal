@@ -51,6 +51,7 @@ use std::{
 
 use freminal_buffer::{
     buffer::{Buffer, MappedCell, ReflowRemap},
+    cell::Cell,
     row::Row,
 };
 use freminal_common::buffer_states::{row_number::RowNumber, text_sizing::MulticellGeometry};
@@ -296,9 +297,15 @@ impl StraddlingBlocks {
         Ok(())
     }
 
-    /// Whether any retained row still holds a lower-row cell of `block`,
-    /// leaving out the rows that were packed when the block was judged unique
-    /// (their numbers followed through `remap`).
+    /// Whether any retained row still holds a lower-row cell of `block` that
+    /// is part of a stub, leaving out the rows that were packed when the block
+    /// was judged unique (their numbers followed through `remap`).
+    ///
+    /// A cell of a block that is whole from its own top-left cell, which the
+    /// retained rows hold and can read, is never a stub: an operation can draw
+    /// or restore a new block with the same size, text and column as the one
+    /// followed. A stub's top-left cell is gone or elsewhere, so the check from
+    /// the row the cell's offset names fails for it.
     fn remnant_left(buffer: &Buffer, block: &FollowedBlock, remap: Option<&ReflowRemap>) -> bool {
         let unread: HashSet<RowNumber> = block
             .unread
@@ -310,21 +317,40 @@ impl StraddlingBlocks {
                 })
             })
             .collect();
-        buffer
-            .rows()
-            .iter()
+        let rows = buffer.rows();
+        rows.iter()
             .enumerate()
             .filter(|(index, row)| {
                 !row.is_evicted() && !unread.contains(&buffer.row_number_at(*index))
             })
-            .any(|(_, row)| {
+            .any(|(index, row)| {
                 let cells = row.cells();
-                cells.iter().enumerate().any(|(col, cell)| {
-                    cell.multicell().is_some_and(|geometry| geometry.dy() > 0)
-                        && BlockSignature::of_cell(cells, col) == Some(block.signature)
-                })
+                (0..cells.len()).any(|col| is_stub_cell(rows, (index, col), block.signature))
             })
     }
+}
+
+/// Whether the cell at (`index`, `col`) is a lower-row cell of a block with
+/// `signature` that is not whole from its own top-left cell.
+fn is_stub_cell(rows: &[Row], (index, col): (usize, usize), signature: BlockSignature) -> bool {
+    let cells = rows[index].cells();
+    let Some(geometry) = cells
+        .get(col)
+        .and_then(Cell::multicell)
+        .filter(|geometry| geometry.dy() > 0)
+    else {
+        return false;
+    };
+    if BlockSignature::of_cell(cells, col) != Some(signature) {
+        return false;
+    }
+    let whole_from_its_top = geometry
+        .with_offset(0, 0)
+        .zip(index.checked_sub(usize::from(geometry.dy())))
+        .is_some_and(|(origin, top)| {
+            is_readable_whole(rows, top, signature.column, origin, signature)
+        });
+    !whole_from_its_top
 }
 
 #[cfg(test)]
@@ -450,20 +476,50 @@ mod tests {
     }
 
     #[test]
-    fn a_lower_row_left_after_the_top_row_is_gone_is_a_torn_block_remnant() {
+    fn a_whole_block_below_the_followed_top_row_is_not_a_remnant() {
         // A block on rows 1 and 2, followed as though its top row were row 0,
-        // which holds nothing: the top row is gone and a lower row is left,
-        // the stub no line move may leave.
+        // which holds nothing: the block is whole from its own top-left cell,
+        // so its lower row is not a stub of the followed block.
         let mut session = Session::new(header());
         session.apply(&Op::CursorPosition { x: 0, y: 1 });
         session.apply(&block(2));
         let followed = following_block_as_if_at(session.buffer(), 1, 0);
-        assert_eq!(
-            followed.check(None, session.buffer()),
-            Err(OracleFailure::TornBlockRemnant {
-                old_origin_number: session.buffer().row_number_at(0).get()
-            })
+        assert_eq!(followed.check(None, session.buffer()), Ok(()));
+    }
+
+    #[test]
+    fn a_lower_row_whose_top_row_is_gone_is_a_stub() {
+        let session = straddling(2);
+        let buffer = session.buffer();
+        let rows = buffer.rows();
+        let signature = StraddlingBlocks::capture(buffer).followed[0].signature;
+        let lower = rows.len() - buffer.terminal_height();
+        // With the block's top row in place, its lower row is part of a whole
+        // block.
+        assert!(!is_stub_cell(rows, (lower, 0), signature));
+        // With the top row dropped, the same lower row is a stub.
+        assert!(is_stub_cell(&rows[lower..], (0, 0), signature));
+    }
+
+    #[test]
+    fn a_whole_block_of_the_same_shape_elsewhere_is_not_a_stub_of_the_followed_one() {
+        let session = straddling(2);
+        let followed = StraddlingBlocks::capture(session.buffer());
+        assert_eq!(followed.followed(), 1, "setup: the block is followed");
+        let origin = followed.followed[0].origin;
+        // The followed block is gone and the rows hold plain lines, with a new
+        // whole block of the same size, text and column drawn on the screen.
+        let mut other = Session::new(header());
+        for _ in 0..8 {
+            other.apply(&Op::LineFeed);
+        }
+        other.apply(&Op::CursorPosition { x: 0, y: 2 });
+        other.apply(&block(2));
+        assert!(
+            other.buffer().row_index_of(origin).is_some(),
+            "setup: the followed block's top row is retained, holding nothing"
         );
+        assert_eq!(followed.check(None, other.buffer()), Ok(()));
     }
 
     /// A straddling block followed before its scrollback row is packed.
