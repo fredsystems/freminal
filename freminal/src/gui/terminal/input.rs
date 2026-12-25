@@ -8624,11 +8624,30 @@ mod alternate_scroll_gate_tests {
     #[test]
     fn the_primary_screen_scrolls_whatever_the_mode_says() {
         for mode in [AlternateScroll::Enabled, AlternateScroll::Disabled] {
-            let snap = snap_on(BufferType::Primary, mode);
-            let (arrows, _) = wheel_sent(&snap);
+            let mut snap = snap_on(BufferType::Primary, mode);
+            // 100 rows on a 24-row screen: 76 rows of scrollback.
+            snap.total_rows = 100;
+            snap.term_height = 24;
+            snap.max_scroll_offset = 76;
+            let (arrows, others) = wheel_sent(&snap);
             assert!(
                 arrows.is_empty(),
                 "{mode:?}: the primary screen sends no arrows"
+            );
+            // One wheel tick is three lines up: the top row of the view is
+            // 100 - 24 - 3 = 73 rows below the oldest.
+            let [InputEvent::ScrollView { target, extra_rows }] = others.as_slice() else {
+                panic!("{mode:?}: expected one ScrollView, got {others:?}");
+            };
+            assert_eq!(*extra_rows, 0, "{mode:?}");
+            assert_eq!(
+                *target,
+                ScrollTarget::TopRow {
+                    row: snap.row_base.saturating_add(73),
+                    numbered_in: snap.reflow_latest,
+                    history: snap.history_epoch,
+                },
+                "{mode:?}"
             );
         }
     }

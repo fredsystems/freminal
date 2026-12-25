@@ -16075,6 +16075,25 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   left by setup; `build_snapshot`'s own code is +17 Ir. Steady state over about 660,000 calls each
   (`--profile-time 3`, Ir per `build_snapshot`): clean 1,834.0 → 1,818.0 (−0.9%), pending
   1,842.0 → 1,823.6 (−1.0%). Status: closed, no change; nothing on the snapshot path regressed.
+- **254.C17 — `csi-cub`'s oversized-count sentence ignores reverse wrap (CodeRabbit 5051250612).**
+  With `?45`/`?1045` and DECAWM, CUB cycles through the region, so a saturated count lands where
+  65535 modulo the ring says (`cub_with_a_huge_count_completes_and_lands_where_the_ring_says`), not
+  at the margin. Fix: the count saturates at 65535 and then follows the usual rules; check CUF,
+  CHA, CUP and VPA for the same overclaim (DECLRMM margins, DECOM). Scheduled: this task, now.
+- **254.C18 — A concealed framed neighbour still joins frame edges (CodeRabbit 5051250622).**
+  `push_run_framing`'s `is_framed` checks only `Framing::Framed`, so in `CSI 51 m A CSI 8 m B
+  CSI 28 m C` the undrawn `B` takes `A`'s right edge and `C`'s left. Fix: a neighbour joins only
+  when it is visible; regression test; check every other neighbour-joined decoration. Encircled
+  draws one ellipse per character and joins nothing. Scheduled: this task, now.
+- **254.C19 — The `?1007` GUI tests do not assert the primary-screen scroll (CodeRabbit
+  5051250632).** They drop every non-arrow event, so a wheel that did nothing would pass. Fix: a
+  snapshot with scrollback, `InputEvent::ScrollView` asserted on the primary screen in both modes,
+  the no-arrow assertion kept; shown to fail with the disabled-mode guard moved ahead of the screen
+  check. Scheduled: this task, now.
+- **254.C20 — A test name fails `lint-typos` (CI on the PR).**
+  A test in `tests/osc_reply_terminator.rs` misspelled the plural of "query" in its name; it is
+  renamed `each_reply_in_a_read_ends_with_the_terminator_of_its_own_query`; `cargo xtask
+  lint-typos` was not in this task's gate list and now is. Scheduled: this task, now.
 
 ---
 

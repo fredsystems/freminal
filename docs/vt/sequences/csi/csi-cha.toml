@@ -10,7 +10,7 @@ and is clamped to the right margin.
 
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first.
-A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor to the edge rather than being ignored.
+A count above 65535 saturates at 65535, as in xterm, instead of the sequence being ignored. The column is then clamped as above: to the last column, or under DECOM with DECLRMM to the right margin.
 '''
 example = 'printf "\e[10G"'
 internal_notes = '''
