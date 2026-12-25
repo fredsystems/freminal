@@ -16048,10 +16048,18 @@ PR #725).
 - **Contrast for R257.1.** A test holds the group line's colour against the **bar background** to
   3:1 for every theme and group colour. Failing combinations are reported to the maintainer, not
   met by weakening the threshold.
+- **R257.3 — maintainer, 2026-12-24: a constant 4 pt band.** The bar keeps the band below the
+  tab row whether or not the window has groups (`Modern` 31 pt, `Retro` 41 pt), so the terminal
+  never moves when the first group appears or the last goes.
+- **R257.4 — maintainer, 2026-12-24: a 2 pt gap** between the frames and the line.
+- **R257.5 — maintainer, 2026-12-24: no line under a collapsed chip.**
+- **Changelog.** The maintainer accepted correcting the unreleased `changelog.d/tab-groups.toml`
+  in place rather than adding a fragment.
 
 ### 257 — Task-lead decisions (R257.1's open points)
 
-Recorded here, and shown to the maintainer on the hands-on build.
+Recorded here, and shown to the maintainer on the hands-on build at `46cf97a7`. The band, the gap
+and the collapsed chip were accepted as R257.3–R257.5.
 
 - **Gap: 2 pt** (`GROUP_LINE_GAP`), with the line still 2 pt thick. At 1 pt, egui's
   anti-aliasing feather on the pill's rounded bottom edge and on the line's own edge leaves less
