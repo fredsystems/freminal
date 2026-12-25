@@ -1307,25 +1307,40 @@ fn fish_empty_xdg_data_dirs_is_restored_as_empty() {
     assert_sentinels_gone(&report);
 }
 
+/// Fish 4.10 imports every `*_DIRS` variable as a path variable; this
+/// reproduces that on older fish, ahead of the snippet under test.
+fn with_fish_path_typing(early: &str) -> String {
+    format!(
+        "set -gx --path XDG_DATA_DIRS $XDG_DATA_DIRS; \
+         set -q __FREMINAL_FISH_XDG_DATA_DIRS; \
+         and set -gx --path __FREMINAL_FISH_XDG_DATA_DIRS $__FREMINAL_FISH_XDG_DATA_DIRS\n{early}"
+    )
+}
+
 /// A change made before the script runs is kept; only freminal's entry goes.
 #[test]
 fn fish_change_before_the_script_keeps_the_change_minus_freminals_entry() {
     if !fish_installed() {
         return;
     }
-    let early = "set -gx XDG_DATA_DIRS /early:$XDG_DATA_DIRS";
-    let report = fish_xdg_report(Some("/a:/b"), early, "freminal");
-    assert_eq!(
-        report.xdg_data_dirs.as_deref(),
-        Some(b"/early:/a:/b".as_slice())
-    );
-    assert_sentinels_gone(&report);
-    let report = fish_xdg_report(None, early, "freminal");
-    assert_eq!(
-        report.xdg_data_dirs.as_deref(),
-        Some(b"/early:/usr/local/share:/usr/share".as_slice())
-    );
-    assert_sentinels_gone(&report);
+    let plain = "set -gx XDG_DATA_DIRS \"/early:$XDG_DATA_DIRS\"";
+    let typed = with_fish_path_typing(plain);
+    for early in [plain, typed.as_str()] {
+        let report = fish_xdg_report(Some("/a:/b"), early, "freminal");
+        assert_eq!(
+            report.xdg_data_dirs.as_deref(),
+            Some(b"/early:/a:/b".as_slice()),
+            "{early}"
+        );
+        assert_sentinels_gone(&report);
+        let report = fish_xdg_report(None, early, "freminal");
+        assert_eq!(
+            report.xdg_data_dirs.as_deref(),
+            Some(b"/early:/usr/local/share:/usr/share".as_slice()),
+            "{early}"
+        );
+        assert_sentinels_gone(&report);
+    }
 }
 
 /// A directory containing a newline is restored byte for byte.
@@ -1348,13 +1363,17 @@ fn fish_change_before_the_script_keeps_a_directory_with_a_newline() {
     if !fish_installed() {
         return;
     }
-    let early = "set -gx XDG_DATA_DIRS /early:$XDG_DATA_DIRS";
-    let report = fish_xdg_report(Some("/a\nb:/c"), early, "freminal");
-    assert_eq!(
-        report.xdg_data_dirs.as_deref(),
-        Some(b"/early:/a\nb:/c".as_slice())
-    );
-    assert_sentinels_gone(&report);
+    let plain = "set -gx XDG_DATA_DIRS \"/early:$XDG_DATA_DIRS\"";
+    let typed = with_fish_path_typing(plain);
+    for early in [plain, typed.as_str()] {
+        let report = fish_xdg_report(Some("/a\nb:/c"), early, "freminal");
+        assert_eq!(
+            report.xdg_data_dirs.as_deref(),
+            Some(b"/early:/a\nb:/c".as_slice()),
+            "{early}"
+        );
+        assert_sentinels_gone(&report);
+    }
 }
 
 /// A directory that is not valid UTF-8 survives byte for byte, in the default
@@ -1364,28 +1383,31 @@ fn fish_change_before_the_script_keeps_a_directory_that_is_not_utf8() {
     if !fish_installed() {
         return;
     }
-    let early = "set -gx XDG_DATA_DIRS $FREMINAL_TEST_EARLY_DIR:$XDG_DATA_DIRS";
+    let plain = "set -gx XDG_DATA_DIRS \"$FREMINAL_TEST_EARLY_DIR:$XDG_DATA_DIRS\"";
+    let typed = with_fish_path_typing(plain);
     let early_dir = b"/early/\xff/share".to_vec();
     let expected = b"/early/\xff/share:/a:/b".as_slice();
     let mut locales = vec![None];
     locales.extend(utf8_locale().map(Some));
-    for locale in locales {
-        let report = fish_xdg_report_with(
-            Some("/a:/b"),
-            early,
-            "freminal",
-            FishExtraEnv::Bytes {
-                name: "FREMINAL_TEST_EARLY_DIR",
-                value: early_dir.clone(),
-                locale,
-            },
-        );
-        assert_eq!(
-            report.xdg_data_dirs.as_deref(),
-            Some(expected),
-            "locale {locale:?}"
-        );
-        assert_sentinels_gone(&report);
+    for early in [plain, typed.as_str()] {
+        for &locale in &locales {
+            let report = fish_xdg_report_with(
+                Some("/a:/b"),
+                early,
+                "freminal",
+                FishExtraEnv::Bytes {
+                    name: "FREMINAL_TEST_EARLY_DIR",
+                    value: early_dir.clone(),
+                    locale,
+                },
+            );
+            assert_eq!(
+                report.xdg_data_dirs.as_deref(),
+                Some(expected),
+                "locale {locale:?}, snippet {early}"
+            );
+            assert_sentinels_gone(&report);
+        }
     }
 }
 

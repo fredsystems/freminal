@@ -17172,8 +17172,8 @@ and fish documentation; all four hold and are fixed.
   variable is still one empty item, and an erased one stays erased. fish 4.10 (2026-12-21) makes
   every `*_DIRS` variable a path variable, `__FREMINAL_FISH_XDG_DATA_DIRS` included, so the
   sentinel is quoted to join it back with `:`. Plain `set` keeps `XDG_DATA_DIRS`'s path-variable
-  status, and it is exported joined with `:` either way. Only source was checked for 4.10;
-  CI's macOS leg installs Homebrew's fish, which runs this path on 4.10. *Verify:* a regression
+  status, and it is exported joined with `:` either way. The 4.10 path is verified in
+  source only: no fish 4.10 was available here, and CI's macOS leg (Homebrew) has 4.9.3. *Verify:* a regression
   test passes `/early/\xff/share` through the environment, runs in a UTF-8 locale and checks the
   child's bytes. It cannot fail on 6c0f5d78 with the fish versions in CI or the dev shell
   (3.7 and later keep the byte through `read`; only fish older than about 3.1 drops it), so the
@@ -17181,6 +17181,18 @@ and fish documentation; all four hold and are fixed.
   `/early/\xff/share:/a:/b` and keeps a newline, an empty value (set) and an erase (unset);
   unchanged startup restores `/a:/b`. The
   newline and empty/erased tests stay. *Status:* fixed in the 237.C18 commit.
+- **237.C19 — The fish restore tests prepend with an unquoted `$XDG_DATA_DIRS` (CodeRabbit
+  5056167036).** *Surface:* three early snippets in `startup_tests.rs`
+  (`set -gx XDG_DATA_DIRS /early:$XDG_DATA_DIRS` and the non-UTF-8 variant). fish 4.10 makes
+  `XDG_DATA_DIRS` a path variable (a list; `variable_should_auto_pathvar` in 4.10.0 matches
+  `_DIRS`), so the unquoted concatenation is a cartesian product and prepends the directory to
+  every element. Checked on fish 4.9.3 with the variable made a path variable first: three
+  items. *Fix:* the whole concatenation is quoted, which prepends exactly one directory on 4.9.3
+  (path variable) and on 3.7.1 and 3.0.2 (plain). Each of the three tests also runs with 4.10's
+  typing emulated (`set -gx --path` on `XDG_DATA_DIRS` and the saved-value sentinel before the
+  snippet), which fails with the unquoted snippets and passes quoted. The other fish snippets
+  were checked: the `PATH` print in `test_shells.rs` prints one line per element on purpose.
+  *Status:* fixed in the 237.C19 commit.
 
 ---
 
