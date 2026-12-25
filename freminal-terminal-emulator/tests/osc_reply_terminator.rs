@@ -194,7 +194,7 @@ fn a_bel_osc_reply_precedes_the_da1_reply_that_follows_it_in_the_same_read() {
 }
 
 #[test]
-fn each_reply_in_a_read_ends_with_its_own_querys_terminator() {
+fn each_reply_in_a_read_ends_with_the_terminator_of_its_own_query() {
     // The terminator is the sequence's own: a BEL query followed by an ST
     // query in one read must not share one.
     let (mut state, rx) = make_state();

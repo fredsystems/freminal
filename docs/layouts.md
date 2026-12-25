@@ -126,6 +126,57 @@ title = "Main"
   directory = "~/projects"
 ```
 
+### Tab groups in a layout
+
+A window can gather neighbouring tabs into [tab groups](tabs.md#group-tabs). List each group
+under its window as `[[windows.tab_groups]]`, then name its `id` in each member tab's `group` key:
+
+```toml
+[[windows]]
+
+  [[windows.tab_groups]]
+  id = "work"
+  name = "Work"
+  color = "blue"
+  collapsed = true
+
+  [[windows.tabs]]
+  title = "Editor"
+  group = "work"
+
+  [[windows.tabs]]
+  title = "Server"
+  group = "work"
+
+  [[windows.tabs]]
+  title = "Notes"
+```
+
+A group has these keys:
+
+| Key         | What it does                                                                                             |
+| ----------- | -------------------------------------------------------------------------------------------------------- |
+| `id`        | Required. A name for the group that tabs refer to. It must be unique within its window.                  |
+| `name`      | The name on the group's chip. Without one the chip is a coloured dot.                                    |
+| `color`     | One of `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `grey` or `orange`. The default is `grey`.   |
+| `collapsed` | `true` to hide the group's tabs behind its chip. The default is `false`.                                 |
+
+The tabs of a group must sit next to each other in the list, and every group needs at least one
+tab. A layout that breaks these rules, names a group that does not exist, repeats an `id` in one
+window, or uses a colour that is not in the list is not loaded, and freminal says why. Group
+names lose any whitespace at either end, and a name that is empty or only whitespace counts as no name;
+variables are not filled in.
+
+With the single-window shorthand, write `[[tab_groups]]` at the top level next to `[[tabs]]`.
+
+If a collapsed group holds the tab marked `active = true`, the group opens expanded so the
+active tab is never hidden.
+
+When you save a session, freminal writes each window's groups, with their names, colours and
+collapsed state, and gives every tab its `group`. Saved groups are numbered `g1`, `g2` and so on
+in tab order. A session with no groups is written without any group keys, and layouts written
+before groups existed load as they always did.
+
 ### Panes and splits
 
 A tab's panes are a flat list. Each entry has an `id` that is unique within the tab. There are
@@ -231,7 +282,8 @@ window to a file in the layouts folder, named after what you typed with anything
 letters, digits, `-` and `_` turned into `_`. Saving under a name you already used replaces that
 file. The new layout appears in the Layouts menu straight away.
 
-A saved layout records each window's size and position, the tabs and their order, the split
+A saved layout records each window's size and position, the tabs and their order, the
+[tab groups](#tab-groups-in-a-layout) with their names, colours and collapsed state, the split
 structure and ratios, each pane's folder and title, the active tab and its active pane, and the
 names you gave tabs. It does not record running programs, `command`, `shell` or `env`; add those
 by hand afterwards. Folders are saved as absolute paths, and you can swap them for variables.

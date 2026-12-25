@@ -39,6 +39,7 @@ use super::{
     reclaim_text::{first_text_difference, read_both_screens},
     refused_block::{BlockAttempt, Examined},
     row_holders::RowHolders,
+    straddling_tear::StraddlingBlocks,
 };
 
 /// How many sweeps of the cluster table per input are compared against
@@ -73,6 +74,13 @@ pub struct Session {
     history: ClusterHistory,
     twin_comparisons: usize,
     refused_blocks_examined: usize,
+    /// Blocks reaching into the scrollback that line moves were checked
+    /// against so far.
+    straddling_blocks_followed: usize,
+    /// Blocks seen reaching into the scrollback by the compaction and
+    /// compression operations since the last other operation, which hide them
+    /// from the capture of the move that follows.
+    carried_straddlers: Option<StraddlingBlocks>,
     /// Images placed so far: the next image's id and placement instance.
     /// Counted here rather than taken from the process-wide counters, so a
     /// replay of the same operations places the same ones.
@@ -110,6 +118,8 @@ impl Session {
             history: ClusterHistory::new(),
             twin_comparisons: 0,
             refused_blocks_examined: 0,
+            straddling_blocks_followed: 0,
+            carried_straddlers: None,
             images_placed: 0,
         }
     }
@@ -126,11 +136,25 @@ impl Session {
         &self.buffer
     }
 
+    /// The buffer, for tests that read what the operations made in ways that
+    /// change how it stores rows.
+    #[cfg(test)]
+    pub const fn buffer_mut(&mut self) -> &mut Buffer {
+        &mut self.buffer
+    }
+
     /// How many tall block operations the refused-block rule has compared so
     /// far: those that drew nothing, on a screen the rule applies to.
     #[must_use]
     pub const fn refused_blocks_examined(&self) -> usize {
         self.refused_blocks_examined
+    }
+
+    /// How many blocks reaching into the scrollback line moves have been
+    /// checked against so far, a block counting once for each move.
+    #[must_use]
+    pub const fn straddling_blocks_followed(&self) -> usize {
+        self.straddling_blocks_followed
     }
 
     /// Apply `ops`, running the structure oracles after each and the snapshot
@@ -160,17 +184,22 @@ impl Session {
             };
             let compacting = matches!(op, Op::CompactIdle(_));
             let before = compacting.then(|| Oracles::capture_rows(&self.buffer));
+            let carried = self.carry_straddlers(op);
             let numbered = moves_rows(op).then(|| {
                 // Drop what earlier operations recorded, so the translation
                 // read afterwards is this operation's alone.
                 let _ = self.buffer.take_reflow_remap();
                 let rows = Oracles::capture_numbered(&self.buffer);
                 let holders = RowHolders::capture(&self.buffer);
-                (rows, holders)
+                let mut straddlers = StraddlingBlocks::capture(&self.buffer);
+                if let Some(carried) = carried {
+                    straddlers.absorb(carried);
+                }
+                (rows, holders, straddlers)
             });
             // Read before the operation, from the state it will act on.
             let rotates_after_restore = match (op, numbered.as_ref()) {
-                (Op::Unscroll(n), Some((numbered, _))) => {
+                (Op::Unscroll(n), Some((numbered, _, _))) => {
                     self.unscroll_rotates_after_restore(*n, numbered.scrollback_rows())
                 }
                 _ => false,
@@ -185,14 +214,21 @@ impl Session {
             {
                 self.refused_blocks_examined += 1;
             }
-            if let Some((numbered, holders)) = numbered {
+            if let Some((numbered, holders, straddlers)) = numbered {
                 let remap = self.buffer.take_reflow_remap();
+                // Skipped, as for the row oracle: the restore's pending
+                // translation plus an in-place scroll-down tail cannot be
+                // followed.
                 if !rotates_after_restore {
                     Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
                     holders
                         .check(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
+                    straddlers
+                        .check(remap.as_ref(), &self.buffer)
+                        .map_err(fail)?;
+                    self.straddling_blocks_followed += straddlers.followed();
                 }
             }
             if let Some(snapshot) = attributes {
@@ -218,6 +254,25 @@ impl Session {
                 op_index: ops.len(),
                 failure,
             })
+    }
+
+    /// What the straddling-tear oracle carries into the operation `op`.
+    ///
+    /// Compaction and compression change no row's content and move none, but
+    /// pack rows the next capture could not read. So a block seen before
+    /// them is remembered across them, and handed to the operation after them
+    /// (which uses it if it moves rows). Any other operation drops the memory.
+    fn carry_straddlers(&mut self, op: &Op) -> Option<StraddlingBlocks> {
+        if matches!(op, Op::CompactIdle(_) | Op::CompressIdle(_)) {
+            let mut seen = StraddlingBlocks::capture(&self.buffer);
+            if let Some(earlier) = self.carried_straddlers.take() {
+                seen.absorb(earlier);
+            }
+            self.carried_straddlers = Some(seen);
+            None
+        } else {
+            self.carried_straddlers.take()
+        }
     }
 
     /// A session that has applied `ops` and nothing else: no oracles, no

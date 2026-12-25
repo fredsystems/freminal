@@ -197,6 +197,13 @@ pub enum OracleFailure {
     /// A tall block that drew nothing changed the screen it was refused on:
     /// a refusal must come before any wrap, scroll or cursor motion.
     RefusedBlockChangedScreen { what: RefusedBlockChange },
+    /// A line move tore a block whose top-left cell was in the scrollback and
+    /// left some of its lower rows behind: the block is gone from its top row
+    /// but a lower-row cell of it is still stored.
+    TornBlockRemnant { old_origin_number: u64 },
+    /// A block whose top-left cell was in the scrollback and whole before a
+    /// line move still has that cell afterwards, but is no longer whole.
+    TrackedBlockNotWhole { old_origin_number: u64 },
 }
 
 /// Why a block is not held to being whole.
@@ -207,8 +214,11 @@ enum Exemption {
     /// shrinks, so the rows that remain are the lower part of the block.
     TopRowsEvicted,
     /// The block lies partly in the scrollback and partly on the screen.
-    /// Erasing and scrolling edit only the rows on the screen and never touch
-    /// history, so a block that crosses the boundary may be torn there.
+    /// Cell edits (insert, delete and erase of characters, EL, ED, insert
+    /// mode) and line size changes touch only the rows on the screen, so a
+    /// block that crosses the boundary may be torn there. A line move that
+    /// tears such a block erases it on every row, history included, which the
+    /// straddling-tear oracle holds the buffer to; it is not this exemption.
     StraddlesHistory,
     /// A block of the same size and text was found in one of the two states
     /// above earlier. Rows have no identity the oracle can read, and what is
@@ -249,10 +259,27 @@ enum Standing {
 /// left; two blocks that agree in all four while a remnant exists stay
 /// indistinguishable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct BlockSignature {
-    geometry_bits: u32,
-    text: TChar,
-    column: usize,
+pub(super) struct BlockSignature {
+    pub(super) geometry_bits: u32,
+    pub(super) text: TChar,
+    pub(super) column: usize,
+}
+
+impl BlockSignature {
+    /// The signature of the block that the cell at `col` of a row holding
+    /// `cells` belongs to, `None` when the cell is not a block's, reaches left
+    /// of the row, or its row holds no cell at the block's left edge.
+    pub(super) fn of_cell(cells: &[Cell], col: usize) -> Option<Self> {
+        let geometry = cells.get(col)?.multicell()?;
+        let column = col.checked_sub(usize::from(geometry.dx()))?;
+        Some(Self {
+            geometry_bits: geometry
+                .with_offset(0, 0)
+                .map_or(0, MulticellGeometry::to_bits),
+            text: *cells.get(column)?.tchar(),
+            column,
+        })
+    }
 }
 
 /// What a retained row holds, as far as a whole-row move must preserve: its
@@ -327,21 +354,22 @@ struct WindowRender {
 
 /// Whether the lower rows of a block must exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LowerRows {
+pub(super) enum LowerRows {
     /// Every row of the block must be whole.
     Required,
     /// The block's top is in the scrollback, so its lower rows may have been
-    /// erased: erasing edits only the screen, and one operation can scroll a
-    /// block into history and erase what is still on screen before any check
-    /// sees it straddle. Only the lower rows go, so once a row has gone every
-    /// row below it must have gone too.
+    /// erased: a cell edit changes only the screen, and one operation can
+    /// scroll a block into history and edit what is still on screen before any
+    /// check sees it straddle. Only the lower rows go, so once a row has gone
+    /// every row below it must have gone too. A line move does not leave such
+    /// a block torn (it erases it on every row); this stays for the cell edits.
     MayBeLost,
 }
 
 /// The rows of the block whose top-left cell is at (`row`, `col`): each holds
 /// the block's cells with its own offsets and the block's text, as `lower`
 /// says.
-fn check_block_rows(
+pub(super) fn check_block_rows(
     (row, col): (usize, usize),
     geometry: MulticellGeometry,
     text: Option<TChar>,
