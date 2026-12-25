@@ -1530,6 +1530,18 @@ pub struct ViewState {
     /// render-cache state and must not gain out-of-frame readers.
     pub immediate_mouse_report: ImmediateMouseReportState,
 
+    /// The latest drag motion the out-of-frame hook dropped only because the
+    /// frame had not yet recorded whether this pane reported the held press.
+    ///
+    /// The frame that reports the press delivers it once the press is
+    /// `Reported` (`terminal::pty_mouse_report::replay_pending_drag_motion`),
+    /// so a pointer that stops right after the first motion still has that
+    /// drag position reported. Dropped, undelivered, when the press turns out
+    /// unreported, the gesture ends, or the pane's press records are cleared.
+    /// Not in [`ImmediateMouseReportState`]: that type is `Eq` and an event
+    /// carries `f32` coordinates.
+    pub pending_drag_motion: Option<freminal_windowing::PointerMotionEvent>,
+
     /// The presses the Shift override took while mouse reporting was on, until
     /// their buttons are released.
     ///
@@ -1840,6 +1852,7 @@ impl Default for ViewState {
             previous_scroll_amount: 0.0,
             zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
+            pending_drag_motion: None,
             override_presses: crate::gui::terminal::shift_override::OverridePresses::default(),
             reported_presses: crate::gui::terminal::reported_presses::ReportedPresses::default(),
             selection: SelectionState::default(),
@@ -1923,6 +1936,16 @@ impl ViewState {
     pub const fn forget_sent_size(&mut self) {
         self.last_sent_size = (0, 0);
         self.last_sent_cell_px = (0, 0);
+    }
+
+    /// Forget every press this pane reported, and the drag motion held for
+    /// the press the frame had not yet recorded: for a gesture whose release
+    /// can no longer be paired (a suppressed frame, focus loss, a pane that is
+    /// not shown). A held motion belongs to a press that is no longer
+    /// recorded, so it goes with the records.
+    pub const fn forget_reported_presses(&mut self) {
+        self.reported_presses.clear();
+        self.pending_drag_motion = None;
     }
 
     // ── Command-block folding (OSC 133) ───────────────────────────────

@@ -111,10 +111,12 @@ pub(in crate::gui) fn pointer_position_in_pane(
 /// ahead of its own press. Nothing is sent in those cases and the position
 /// baseline is left alone; the frame that reports a press sets the baseline to
 /// the press position, so the first motion after it is judged against where
-/// the program last saw the pointer. A motion dropped before the frame
-/// settles the press is not replayed: if the pointer then stops, that drag
-/// position is never reported (the release still carries the final position).
-/// A button released out of frame leaves its slot
+/// the program last saw the pointer. A motion that arrives before the frame
+/// settles the press is held in `ViewState::pending_drag_motion` (the latest
+/// one only: every motion clears it first, so one that fails a gate holds
+/// nothing), and [`replay_pending_drag_motion`] delivers it after the frame if
+/// the press was reported, so a pointer that then stops still has its drag
+/// position reported. A button released out of frame leaves its slot
 /// [`PressReport::ReleasePending`], which is not `Reported`, so a quick
 /// re-press cannot drag ahead of its own report either. That includes
 /// `?1003`: while a button is held whose press this pane did not report, not
@@ -137,6 +139,9 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
     motion: PointerMotionEvent,
 ) {
     let PointerMotionEvent { pos, modifiers } = motion;
+    // The latest motion wins: whatever an earlier motion held for the frame is
+    // stale now, and a motion that fails a gate below holds nothing.
+    view_state.pending_drag_motion = None;
     let Some(report_inputs) = report_inputs else {
         return;
     };
@@ -193,10 +198,13 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
     // handles the press records whether this pane reported it; until then, and
     // for a press this pane did not report, the drag is not this pane's to
     // report. The baseline is left alone so the next motion after the frame is
-    // judged against what the program last saw.
+    // judged against what the program last saw. The motion is held for that
+    // frame, which delivers it only if the press turns out reported: if the
+    // pointer stops here, nothing else would report this drag position.
     if held_press.is_some_and(|held| {
         view_state.reported_presses.press_of(held.button) != PressReport::Reported
     }) {
+        view_state.pending_drag_motion = Some(motion);
         return;
     }
 
@@ -232,6 +240,44 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
     }
 
     report.position = Some(position);
+}
+
+/// Deliver the drag motion [`maybe_send_immediate_motion_report`] held for a
+/// press the frame had not yet recorded, now that the frame has run.
+///
+/// Call it right after the pane's `write_input_to_terminal`: the press report
+/// is queued on the same `input_tx` there, so the replay goes out after it and
+/// the drag never precedes its own press. The motion is taken either way, and
+/// delivered only if the window's button is still held and its press is now
+/// [`PressReport::Reported`] (a fold placeholder press, the Shift override, a
+/// release or a cleared record all leave it undelivered). Delivery re-runs
+/// the hook with the held press and the frame's report inputs, so every gate
+/// applies again and the baseline the press report set keeps a motion that
+/// stayed in the press cell from reporting.
+pub(in crate::gui) fn replay_pending_drag_motion(
+    view_state: &mut ViewState,
+    snap: &TerminalSnapshot,
+    input_tx: &Sender<InputEvent>,
+    report_inputs: Option<PanePointerReportInputs>,
+    held_press: Option<HeldPress>,
+) {
+    let Some(motion) = view_state.pending_drag_motion.take() else {
+        return;
+    };
+    let Some(held) = held_press else {
+        return;
+    };
+    if view_state.reported_presses.press_of(held.button) != PressReport::Reported {
+        return;
+    }
+    maybe_send_immediate_motion_report(
+        view_state,
+        snap,
+        input_tx,
+        report_inputs,
+        held_press,
+        motion,
+    );
 }
 
 #[cfg(test)]
@@ -1174,5 +1220,179 @@ mod tests {
             );
             assert_eq!(sent_bytes(&f.input_rx), None, "one message per report");
         }
+    }
+
+    // ── A drag that arrives before the press frame ───────────────────
+
+    /// Where the press happened: cell (1, 0).
+    const PRESS_POS: egui::Pos2 = egui::pos2(10.0, 10.0);
+    /// A later cell on the same row: cell (7, 0).
+    const DRAG_POS: egui::Pos2 = egui::pos2(60.0, 10.0);
+
+    fn primary() -> HeldPress {
+        held(egui::PointerButton::Primary, egui::Modifiers::NONE)
+    }
+
+    fn motion_to(pos: egui::Pos2) -> PointerMotionEvent {
+        PointerMotionEvent {
+            pos,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// A pane whose primary press has begun and whose pointer then moved to
+    /// [`DRAG_POS`] before any frame recorded the press: the motion is held
+    /// back, nothing is sent.
+    fn drag_ahead_of_the_press_frame() -> Fixture {
+        let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            Some(primary()),
+            motion_to(DRAG_POS),
+        );
+        assert_eq!(sent_bytes(&f.input_rx), None, "ahead of its own press");
+        assert_eq!(
+            f.view_state.pending_drag_motion,
+            Some(motion_to(DRAG_POS)),
+            "the motion is held for the frame"
+        );
+        f
+    }
+
+    /// What the frame that reports the press does: queue the press report and
+    /// record the press, with the report baseline at the press position.
+    fn frame_reports_the_press(f: &mut Fixture) {
+        f.input_tx
+            .send(InputEvent::PointerInput(b"PRESS".to_vec()))
+            .expect("the receiver is alive");
+        f.view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::Reported);
+        f.view_state.immediate_mouse_report.position =
+            pointer_position_in_pane(&clean_report_inputs(), PRESS_POS);
+    }
+
+    fn replay(f: &mut Fixture, held_press: Option<HeldPress>) {
+        replay_pending_drag_motion(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            held_press,
+        );
+    }
+
+    #[test]
+    fn a_drag_held_for_the_press_frame_is_sent_after_the_press_report() {
+        let mut f = drag_ahead_of_the_press_frame();
+        frame_reports_the_press(&mut f);
+        replay(&mut f, Some(primary()));
+
+        assert_eq!(sent_bytes(&f.input_rx), Some(b"PRESS".to_vec()));
+        assert_eq!(
+            sent_bytes(&f.input_rx),
+            Some(b"\x1b[<32;8;1M".to_vec()),
+            "the drag to cell (7, 0), after its press"
+        );
+        assert_eq!(sent_bytes(&f.input_rx), None);
+        assert_eq!(f.view_state.pending_drag_motion, None);
+    }
+
+    #[test]
+    fn a_held_drag_that_stayed_in_the_press_cell_sends_nothing() {
+        let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            Some(primary()),
+            motion_to(egui::pos2(11.0, 11.0)),
+        );
+        assert!(f.view_state.pending_drag_motion.is_some());
+        frame_reports_the_press(&mut f);
+        let _ = sent_bytes(&f.input_rx);
+        replay(&mut f, Some(primary()));
+        assert_eq!(sent_bytes(&f.input_rx), None);
+    }
+
+    #[test]
+    fn a_held_drag_of_an_unreported_press_is_dropped() {
+        let mut f = drag_ahead_of_the_press_frame();
+        f.view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::NotReported);
+        replay(&mut f, Some(primary()));
+        assert_eq!(sent_bytes(&f.input_rx), None);
+        assert_eq!(f.view_state.pending_drag_motion, None);
+    }
+
+    #[test]
+    fn a_held_drag_is_dropped_when_the_gesture_ended_before_the_frame() {
+        // The frame saw the press and the release together, so the press is no
+        // longer recorded and the button is no longer held.
+        let mut f = drag_ahead_of_the_press_frame();
+        replay(&mut f, None);
+        assert_eq!(sent_bytes(&f.input_rx), None);
+        assert_eq!(f.view_state.pending_drag_motion, None);
+
+        // Released out of frame, the press report still owed: not a drag.
+        let mut f = drag_ahead_of_the_press_frame();
+        f.view_state
+            .reported_presses
+            .note_press(egui::PointerButton::Primary, PressReport::ReleasePending);
+        replay(&mut f, Some(primary()));
+        assert_eq!(sent_bytes(&f.input_rx), None);
+        assert_eq!(f.view_state.pending_drag_motion, None);
+    }
+
+    #[test]
+    fn a_held_drag_is_replaced_by_a_later_motion_that_left_the_terminal() {
+        let mut f = drag_ahead_of_the_press_frame();
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            Some(primary()),
+            motion_to(egui::pos2(500.0, 500.0)),
+        );
+        assert_eq!(f.view_state.pending_drag_motion, None);
+        frame_reports_the_press(&mut f);
+        let _ = sent_bytes(&f.input_rx);
+        replay(&mut f, Some(primary()));
+        assert_eq!(sent_bytes(&f.input_rx), None);
+    }
+
+    #[test]
+    fn only_the_latest_held_drag_is_sent() {
+        let mut f = drag_ahead_of_the_press_frame();
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            Some(primary()),
+            motion_to(egui::pos2(90.0, 10.0)),
+        );
+        frame_reports_the_press(&mut f);
+        let _ = sent_bytes(&f.input_rx);
+        replay(&mut f, Some(primary()));
+        assert_eq!(
+            sent_bytes(&f.input_rx),
+            Some(b"\x1b[<32;12;1M".to_vec()),
+            "cell (11, 0), the last motion, not cell (7, 0)"
+        );
+        assert_eq!(sent_bytes(&f.input_rx), None);
+    }
+
+    #[test]
+    fn forgetting_the_presses_drops_a_held_drag() {
+        let mut f = drag_ahead_of_the_press_frame();
+        f.view_state.forget_reported_presses();
+        assert_eq!(f.view_state.pending_drag_motion, None);
     }
 }

@@ -1823,7 +1823,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             // active would otherwise owe a release that may never come.
             if matches!(event, Event::WindowFocused(false)) {
                 view_state.override_presses.clear();
-                view_state.reported_presses.clear();
+                view_state.forget_reported_presses();
             }
             if let Event::PointerButton {
                 button,
@@ -1958,7 +1958,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // `PointerGone` does not clear them: a held button's
                     // release is delivered after the pointer leaves and
                     // returns.
-                    view_state.reported_presses.clear();
+                    view_state.forget_reported_presses();
                 }
                 // The held-key tracking (physical Super) is cleared on
                 // focus-loss by the window's key-identity table, which sees
@@ -2309,13 +2309,15 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             PressReport::NotReported
                         },
                     );
-                    if response.is_some() {
-                        // The program has now seen the pointer at the press
-                        // position, so the first drag motion is judged against
-                        // it and a motion that has not left the press cell
-                        // reports nothing.
-                        view_state.immediate_mouse_report.position = Some(mouse_pos);
-                    }
+                }
+                if response.is_some() {
+                    // The program has now seen the pointer at this position
+                    // (a press or a release; xterm moves its baseline after
+                    // every report it sends), so the next motion is judged
+                    // against it: one that has not left the cell reports
+                    // nothing. A press or release that sends no report leaves
+                    // the baseline alone.
+                    view_state.immediate_mouse_report.position = Some(mouse_pos);
                 }
 
                 if let Some(report) = response {
@@ -2643,6 +2645,10 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 snap.s8c1t,
                             ) {
                                 send_mouse_report(response, input_tx);
+                                // The wheel report carries this position, so
+                                // the program has seen the pointer there.
+                                view_state.immediate_mouse_report.position =
+                                    Some(last_mouse_position.mouse_position);
                             }
                         }
                         continue;
@@ -13281,5 +13287,161 @@ mod reported_press_input_tests {
             Vec::<Vec<u8>>::new()
         );
         assert!(vs.reported_presses.is_empty());
+    }
+
+    // ── The report baseline follows every report sent ─────────────────
+
+    /// Cell (7, 4): to the right of [`CELL`] on the same row.
+    const CELL_B: egui::Pos2 = egui::pos2(60.0, 72.0);
+    /// Cell (12, 7): another cell, neither [`CELL`] nor [`CELL_B`].
+    const CELL_C: egui::Pos2 = egui::pos2(100.0, 120.0);
+
+    /// Feed one motion to the out-of-frame hook of a pane in this state and
+    /// say whether it sent a report. `held` is the window's held button.
+    fn hook_motion_sends(
+        snap: &TerminalSnapshot,
+        vs: &mut ViewState,
+        held: Option<crate::gui::terminal::shift_override::HeldPress>,
+        pos: egui::Pos2,
+    ) -> bool {
+        use crate::gui::published_frame_state::PanePointerReportInputs;
+        use crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report;
+
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let inputs = PanePointerReportInputs {
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            cell_size: egui::vec2(8.0, 16.0),
+            pixels_per_point: 1.0,
+            modal_or_drag: false,
+            context_menu: false,
+            search_overlay: false,
+            command_history: false,
+            scrollbar_drag: false,
+            scrollbar_hit_rect: None,
+        };
+        maybe_send_immediate_motion_report(
+            vs,
+            snap,
+            &input_tx,
+            Some(inputs),
+            held,
+            freminal_windowing::PointerMotionEvent {
+                pos,
+                modifiers: Modifiers::NONE,
+            },
+        );
+        input_rx.try_iter().next().is_some()
+    }
+
+    fn held_primary() -> crate::gui::terminal::shift_override::HeldPress {
+        use crate::gui::terminal::shift_override::{HeldPress, PressOrigin};
+        HeldPress::at_press(
+            PointerButton::Primary,
+            Modifiers::NONE,
+            PressOrigin::Terminal,
+        )
+    }
+
+    fn primary_at(pos: egui::Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_reported_release_is_the_baseline_for_the_next_hover() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        // Press at CELL, drag to B (the program has now seen B), release at C.
+        assert_eq!(
+            active(&snap, &mut vs, vec![primary_at(CELL, true)]).len(),
+            1
+        );
+        assert!(hook_motion_sends(
+            &snap,
+            &mut vs,
+            Some(held_primary()),
+            CELL_B
+        ));
+        assert_eq!(
+            active(&snap, &mut vs, vec![primary_at(CELL_C, false)]).len(),
+            1,
+            "the release is reported"
+        );
+
+        assert!(
+            !hook_motion_sends(&snap, &mut vs, None, CELL_C),
+            "the program saw the pointer at C in the release: a hover there is not news"
+        );
+        assert!(
+            hook_motion_sends(&snap, &mut vs, None, CELL_B),
+            "B is no longer where the program last saw the pointer"
+        );
+    }
+
+    #[test]
+    fn an_unpaired_release_leaves_the_report_baseline_alone() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        assert!(hook_motion_sends(&snap, &mut vs, None, CELL_B));
+        let baseline = vs.immediate_mouse_report.position;
+        assert!(baseline.is_some());
+
+        assert_eq!(
+            active(&snap, &mut vs, vec![primary_at(CELL_C, false)]),
+            Vec::<Vec<u8>>::new(),
+            "no press of this pane's was reported, so no release is"
+        );
+        assert_eq!(vs.immediate_mouse_report.position, baseline);
+    }
+
+    #[test]
+    fn a_fold_placeholder_press_leaves_the_report_baseline_alone() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        assert!(hook_motion_sends(&snap, &mut vs, None, CELL_B));
+        let baseline = vs.immediate_mouse_report.position;
+
+        let placeholder = [(
+            Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 16.0)),
+            CommandBlockId(1),
+        )];
+        let _ = drive_with_placeholders(
+            &snap,
+            &mut vs,
+            PaneFocus::Active,
+            &placeholder,
+            vec![primary_at(CELL, true)],
+        );
+        assert_eq!(vs.immediate_mouse_report.position, baseline);
+    }
+
+    #[test]
+    fn a_wheel_report_is_the_baseline_for_the_next_hover() {
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let sent = active(
+            &snap,
+            &mut vs,
+            vec![
+                Event::PointerMoved(CELL_C),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(sent.len(), 1, "one wheel report: {sent:?}");
+
+        assert!(
+            !hook_motion_sends(&snap, &mut vs, None, CELL_C),
+            "the wheel report carried C"
+        );
     }
 }

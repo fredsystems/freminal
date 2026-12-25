@@ -83,9 +83,10 @@ fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneI
     for tab in tabs.iter_mut() {
         let walked = tab.pane_tree.try_for_each_pane_mut(|pane| {
             let holds_presses = !pane.view_state.reported_presses.is_empty()
-                || pane.view_state.override_presses.is_active();
+                || pane.view_state.override_presses.is_active()
+                || pane.view_state.pending_drag_motion.is_some();
             if holds_presses && !shown.iter().any(|(id, _)| *id == pane.id) {
-                pane.view_state.reported_presses.clear();
+                pane.view_state.forget_reported_presses();
                 pane.view_state.override_presses.clear();
             }
             std::ops::ControlFlow::<()>::Continue(())
@@ -3628,6 +3629,22 @@ impl freminal_windowing::App for FreminalGui {
                     pane_id,
                     pane.render_cache.pointer_report_inputs,
                 );
+                // A drag motion that arrived before this frame recorded
+                // whether the pane reported the held press was held back (see
+                // `maybe_send_immediate_motion_report`); the press report is
+                // queued on the pane's channel by now, so the drag goes after
+                // it. A held pane's child has ended and takes no reports.
+                if pane.life.accepts_reports() {
+                    crate::gui::terminal::pty_mouse_report::replay_pending_drag_motion(
+                        &mut pane.view_state,
+                        &pane_snap,
+                        &pane.input_tx,
+                        Some(pane.render_cache.pointer_report_inputs),
+                        win.held_pointer_button,
+                    );
+                } else {
+                    pane.view_state.pending_drag_motion = None;
+                }
                 // The hover-target description `show()` resolved the cursor
                 // icon against, lifted the same way for the pointer-motion
                 // gate.
@@ -5155,6 +5172,9 @@ impl freminal_windowing::App for FreminalGui {
                     pane.view_state
                         .reported_presses
                         .note_release_pending(button);
+                    // The gesture is over: a drag motion held for it must not
+                    // be delivered for a quick re-press of the button.
+                    pane.view_state.pending_drag_motion = None;
                     std::ops::ControlFlow::<()>::Continue(())
                 });
             if let Err(err) = walked {

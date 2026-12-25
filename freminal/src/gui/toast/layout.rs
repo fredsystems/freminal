@@ -16,7 +16,7 @@ use super::buttons::{
     button_flow, button_row_width, layout_buttons, lighten,
 };
 use super::input::{ToastButtonInput, ToastLayoutInput, ToastLayoutMetrics, text_block_height};
-use super::{ToastKind, ToastMeasureSizes, ToastPosition, ToastStack};
+use super::{ToastKind, ToastMeasureSizes, ToastPosition, ToastReach, ToastStack};
 use crate::gui::WindowId;
 use crate::gui::font_manager::FontManager;
 use crate::gui::icons::ChromeIcon;
@@ -961,6 +961,10 @@ impl ToastStack {
     /// [`group_and_layout`]; this method adds only the comparison of each
     /// toast's origin window with `this_window_id`. It is tested with two
     /// distinct `WindowId::for_test` windows.
+    ///
+    /// A [`ToastReach::OriginWindow`] toast is left out of every window but
+    /// its origin, so the result can be shorter than `inputs` for that reason
+    /// as well; callers match outputs to entries by id.
     pub(super) fn layout_positioned(
         &self,
         inputs: &[ToastLayoutInput],
@@ -972,28 +976,31 @@ impl ToastStack {
     ) -> Vec<ToastLayoutOutput> {
         debug_assert_eq!(inputs.len(), self.entries.len());
 
-        let anchors: Vec<(ToastPosition, ToastGeometry)> = self
-            .entries
-            .iter()
-            .map(|toast| {
-                let (origin_window, origin_pane) = match toast.origin() {
-                    Some((window, pane)) if window == this_window_id => {
-                        (ToastOriginWindow::This, Some(pane))
-                    }
-                    Some((_, pane)) => (ToastOriginWindow::Other, Some(pane)),
-                    None => (ToastOriginWindow::Other, None),
-                };
-                resolve_anchor(
-                    toast.position(),
-                    origin_window,
-                    origin_pane,
-                    content_rect,
-                    resolve_pane_rect,
-                )
-            })
-            .collect();
+        let mut drawn_inputs: Vec<ToastLayoutInput> = Vec::with_capacity(inputs.len());
+        let mut anchors: Vec<(ToastPosition, ToastGeometry)> = Vec::with_capacity(inputs.len());
+        for (toast, input) in self.entries.iter().zip(inputs) {
+            let (origin_window, origin_pane) = match toast.origin() {
+                Some((window, pane)) if window == this_window_id => {
+                    (ToastOriginWindow::This, Some(pane))
+                }
+                Some((_, pane)) => (ToastOriginWindow::Other, Some(pane)),
+                None => (ToastOriginWindow::Other, None),
+            };
+            if toast.reach() == ToastReach::OriginWindow && origin_window != ToastOriginWindow::This
+            {
+                continue;
+            }
+            drawn_inputs.push(input.clone());
+            anchors.push(resolve_anchor(
+                toast.position(),
+                origin_window,
+                origin_pane,
+                content_rect,
+                resolve_pane_rect,
+            ));
+        }
 
-        group_and_layout(inputs, &anchors, visuals, ppp)
+        group_and_layout(&drawn_inputs, &anchors, visuals, ppp)
     }
 
     /// Measure and shape every active toast's text, returning the
@@ -2418,6 +2425,70 @@ mod tests {
         let window_centre = centre(&in_b[0]);
         assert!((window_centre.x - test_window_rect().center().x).abs() < 0.01);
         assert!((window_centre.y - test_window_rect().center().y).abs() < 0.01);
+    }
+
+    #[test]
+    fn layout_positioned_leaves_an_origin_window_toast_out_of_other_windows() {
+        let (window_a, window_b) = (WindowId::for_test(1), WindowId::for_test(2));
+        let pane = PaneId::first();
+        let pane_rect =
+            egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 200.0));
+        let resolver = |p: PaneId| (p == pane).then_some(pane_rect);
+
+        let mut stack = ToastStack::default();
+        stack.push_positioned(
+            ToastKind::Info,
+            "reset",
+            None,
+            ToastPlacement::pane_centered_in_origin_window(window_a, pane),
+        );
+        let inputs = [test_input(
+            stack.entries[0].id,
+            100.0,
+            DetailLine::Absent,
+            SETTLED_ANIM,
+        )];
+        let visuals = egui::Visuals::dark();
+        let layout_in = |window, resolve: &dyn Fn(PaneId) -> Option<egui::Rect>| {
+            stack.layout_positioned(
+                &inputs,
+                window,
+                test_window_rect(),
+                &|p| resolve(p),
+                &visuals,
+                1.0,
+            )
+        };
+
+        let in_a = layout_in(window_a, &resolver);
+        assert_eq!(in_a.len(), 1);
+        let [x0, y0, x1, y1] = in_a[0].hit_rect_logical;
+        assert!((x0.midpoint(x1) - pane_rect.center().x).abs() < 0.01);
+        assert!((y0.midpoint(y1) - pane_rect.center().y).abs() < 0.01);
+
+        assert!(
+            layout_in(window_b, &resolver).is_empty(),
+            "a foreign window must not draw an origin-window-only toast"
+        );
+
+        // In its origin window a closed pane still falls back to window-centred.
+        let in_a_gone = layout_in(window_a, &|_| None);
+        assert_eq!(in_a_gone.len(), 1);
+        let [x0, _, x1, _] = in_a_gone[0].hit_rect_logical;
+        assert!((x0.midpoint(x1) - test_window_rect().center().x).abs() < 0.01);
+    }
+
+    #[test]
+    fn has_toast_at_matches_an_origin_window_placement_only_exactly() {
+        let window = WindowId::for_test(1);
+        let pane = PaneId::first();
+        let narrow = ToastPlacement::pane_centered_in_origin_window(window, pane);
+        let wide = ToastPlacement::pane_centered(window, pane);
+        let mut stack = ToastStack::default();
+        stack.push_positioned(ToastKind::Info, "reset", None, narrow);
+
+        assert!(stack.has_toast_at(narrow, "reset"));
+        assert!(!stack.has_toast_at(wide, "reset"));
     }
 
     #[test]

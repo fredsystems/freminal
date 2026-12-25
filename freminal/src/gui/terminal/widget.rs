@@ -4126,7 +4126,7 @@ impl FreminalTerminalWidget {
             view_state.override_presses.clear();
             // And a release the pane reported a press for will not arrive, so
             // the record would owe the child a release after the next gesture.
-            view_state.reported_presses.clear();
+            view_state.forget_reported_presses();
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
                 // pane's `terminal_rect`; the same press+drag would

@@ -915,7 +915,9 @@ impl super::FreminalGui {
             {
                 continue;
             }
-            let placement = ToastPlacement::pane_centered(window_id, pane_id);
+            // Reset Terminal acts on the active pane of the window it came
+            // from, so no other window can say which pane the toast is about.
+            let placement = ToastPlacement::pane_centered_in_origin_window(window_id, pane_id);
             // A failed `try_borrow` reads as "not shown", which cannot stack
             // toasts: `route_freminal_toast`'s own `try_borrow_mut` fails
             // under the same conflict and drops the push.
@@ -2633,8 +2635,11 @@ mod follow_up_tests {
         );
         assert_eq!(
             stack.last_placement(),
-            Some(ToastPlacement::pane_centered(window_id(), id)),
-            "anchored to the held pane"
+            Some(ToastPlacement::pane_centered_in_origin_window(
+                window_id(),
+                id
+            )),
+            "anchored to the held pane and drawn only in its window"
         );
         assert!(rx.try_recv().is_err(), "nothing reaches the ended child");
     }
@@ -2731,7 +2736,10 @@ mod follow_up_tests {
         assert_eq!(stack.len(), 1);
         assert_eq!(
             stack.last_placement(),
-            Some(ToastPlacement::pane_centered(window_id(), held_id)),
+            Some(ToastPlacement::pane_centered_in_origin_window(
+                window_id(),
+                held_id
+            )),
             "the toast is anchored to the held pane"
         );
         assert!(running_rx.try_recv().is_err());

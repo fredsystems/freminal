@@ -16523,6 +16523,34 @@ Entries 243.C3–243.C12 come from the branch reviews (spec and adversarial, 202
   linking the private `PaneShowOutcome`. Scheduled: fixed in this task. **Done** (2026-12-24):
   `PressReport::ReleasePending` with `note_release_pending` from `on_pointer_button`; the
   intra-doc link became plain code. Tests for each item.
+- **243.C14 — The held-pane reset toast showed in every window (CodeRabbit, PR #730).** The
+  toast stack is shared and every window draws it; a pane-centred toast falls back to
+  window-centred in a window that does not hold its pane. Reset Terminal only acts on the active
+  pane of the window it came from, so in any other window the toast named nothing. CodeRabbit
+  proposed putting the pane's id in the text; freminal shows no pane ids to users, so instead the
+  toast is shown only in the window that holds the refused pane, centred on it. Other
+  pane-centred toasts keep their cross-window fallback. Verification: layout tests for both
+  reaches; the held-pane toast uses the origin-window reach. Scheduled: fixed in this task.
+  **Done** (2026-12-24): `ToastReach { EveryWindow, OriginWindow }` on `ToastPlacement` and
+  `ToastPlacement::pane_centered_in_origin_window`; `layout_positioned` leaves an origin-window
+  toast out of other windows.
+- **243.C15 — A reported release did not move the motion baseline (CodeRabbit, PR #730).** xterm
+  (`button.c` `EditorButton`) records the position after every report it sends, press, release
+  or motion, so a hover in the cell of a reported release is not reported, and a hover elsewhere
+  is. freminal set the baseline only for a reported press, so a hover back to the last drag cell
+  after a release elsewhere was suppressed. Fix: the baseline follows every button report sent;
+  unreported presses and releases and fold-placeholder presses leave it alone. Verification:
+  regression test that fails without the fix. Scheduled: fixed in this task. **Done**
+  (2026-12-24): press, release and wheel reports all set the baseline.
+- **243.C16 — A drag made before the press frame was lost if the pointer stopped (CodeRabbit,
+  PR #730; the confirmation review's R2, documented in C13).** Fix: the motion hook keeps the
+  latest motion it held back for an unsettled press; after the frame has reported the press, the
+  motion is replayed on the same channel, after the press report; it is dropped if the press was
+  not reported or the gesture ended. Verification: a test that stops moving before the press
+  frame and sees the drag after the press bytes. Scheduled: fixed in this task. **Done**
+  (2026-12-24): `ViewState::pending_drag_motion` and `replay_pending_drag_motion`, run after
+  each pane's frame; cleared with the press records (`ViewState::forget_reported_presses`) and on
+  any out-of-frame release. The replay is tested directly; the call site in the frame is not.
 
 ---
 

@@ -5,5 +5,6 @@ details = """
 A press on a toast or the menu bar, in another pane, while scrolled back, or as the Shift+right-click
 that opens the context menu, no longer sends the program a release with no press when the button is
 let go over the terminal. A drag that began in one pane is no longer reported to another pane that
-became active while the button was held.
+became active while the button was held, and a drag that stops moving right after the press is
+still reported at the position it stopped at.
 """
