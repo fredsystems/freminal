@@ -122,6 +122,7 @@ fn normal_run(
         .wake_window_on_retire(Arc::clone(&repaint_handle));
 
     let exit_swap = Arc::clone(&recording_swap);
+    recording_exit::register_exit_swap(&recording_swap);
     let result = gui::run(
         cfg,
         args,

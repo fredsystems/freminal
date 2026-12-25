@@ -1973,6 +1973,8 @@ impl freminal_windowing::App for FreminalGui {
         #[cfg(feature = "frame-profiling")]
         let update_start = std::time::Instant::now();
 
+        self.poll_recording_health(window_id);
+
         // Focus the panes activated OSC 99 notifications asked for, before any
         // window state is read this frame.
         self.drain_osc99_focus_requests(handle);
@@ -5246,7 +5248,8 @@ impl freminal_windowing::App for FreminalGui {
 impl FreminalGui {
     /// Build a terminal widget for a new window, sharing the app's font
     /// fallback index. A widget that cannot load its bundled fonts means the
-    /// build is broken, so this logs and exits instead of returning an error.
+    /// build is broken, so this logs and exits (finishing any recording first)
+    /// instead of returning an error.
     pub(super) fn new_terminal_widget_or_exit(
         &self,
         ctx: &egui::Context,
@@ -5254,7 +5257,7 @@ impl FreminalGui {
         FreminalTerminalWidget::new(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(
             |e| {
                 tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
-                std::process::exit(1);
+                crate::recording_exit::exit_fatally(1);
             },
         )
     }
@@ -5448,6 +5451,11 @@ impl FreminalGui {
         now: std::time::Instant,
         system_notifications: impl Fn(&Self) -> PlainSink,
     ) {
+        // `update()` polls for every window, the Settings window included, so
+        // a failed recording is noticed here before that window's early return.
+        // The toast waits for a real frame: its lifetime would run out unseen
+        // while every window's frames are withheld.
+        self.notice_recording_failure();
         if self.settings_window_id == Some(window_id) {
             return;
         }
@@ -5835,7 +5843,7 @@ impl FreminalGui {
                 ui.label(detail);
                 ui.add_space(24.0);
                 if ui.button("Exit").clicked() {
-                    std::process::exit(1);
+                    crate::recording_exit::exit_fatally(1);
                 }
             });
         });

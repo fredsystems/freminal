@@ -178,8 +178,13 @@ The seek index and footer are written only when a recording is finalized.
   busy. The file has no footer.
 - **Fatal-error exit.** The application ends with `std::process::exit` in a few
   fatal paths (for example the Exit button shown when the shell fails to
-  start). That path does not finalize recordings, so it behaves like a kill:
-  no footer, and the open block is lost.
+  start, and font-manager failures). These paths finish recordings like a
+  normal exit: the open block, seek index and footer are written, but only if
+  every recording handle is released within the same shared 2-second bound.
+  If a handle is held elsewhere, the file ends like a crash, after its last
+  closed block. When the exit path cannot reach the recording handles (no
+  recording swap was registered), it only flushes the open block, so the file
+  has no footer.
 
 A footer-less v3 file is not accepted by the Rust parser, which requires the
 footer and index. `sequence_decoder.py` decodes it block by block, up to the

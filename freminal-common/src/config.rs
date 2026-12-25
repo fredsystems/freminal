@@ -1661,7 +1661,7 @@ pub struct NotificationsConfig {
     /// `"toast"`.
     pub routing_layout: FreminalToastRouting,
 
-    /// Routing for the recording started/stopped toast. Default:
+    /// Routing for the recording started/stopped/failed toast. Default:
     /// `"toast"`.
     pub routing_recording: FreminalToastRouting,
 

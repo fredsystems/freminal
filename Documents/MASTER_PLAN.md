@@ -329,7 +329,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Complete    | Task 144                      |
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 244 | Double-Click Word Characters                | `PLAN_VERSION_130_4.md` (Task 244)            | Complete    | Task 221                      |
-| 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
+| 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Complete    | Task 210                      |
 | 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
 | 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Complete    | Task 219                      |
 | 248 | File-Transfer Symlink mtime Panic           | `PLAN_VERSION_130_4.md` (Task 248)            | Complete    | Task 102                      |
@@ -1070,7 +1070,8 @@ Update this section as tasks complete:
 | 254  | 2026-12-24 | 2026-12-24 | R254.1-R254.10; 254.0-254.14, C1-C20 (C4/C5 in Task 255, C7 Task 256); PR #728 (`96fca8c0`)               |
 | 255  | 2026-12-24 | 2026-12-24 | 255.1-255.7, C1-C4 (C3 ruled); 254.C4/C5 done here; PR #729                                               |
 | 243  | 2026-12-24 | 2026-12-25 | R243.1-R243.3; 243.1-243.7, C1-C20 (C2 skills, C7 B.77); PR #730 (`76df2eb7`)                             |
-| 237  | 2026-12-24 | 2026-12-25 | Q237.1-Q237.2, R237.1-R237.7; 237.1-237.7, C1-C13 (C13 B.78); PR #731                                     |
+| 237  | 2026-12-24 | 2026-12-25 | Q237.1-Q237.2, R237.1-R237.7; 237.1-237.7, C1-C19 (C13 B.78); PR #731 (`ff8216ef`)                        |
+| 234  | 2026-12-24 | 2026-12-25 | R234.1-R234.4; 234.1-234.6, C1-C17 (from 210.C3, 210.C15); manual run on checklist; PR #732               |
 
 ---
 

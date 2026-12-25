@@ -71,6 +71,11 @@ impl WakeTargets {
     fn target(&self) -> Option<WindowId> {
         select_wake_target(&self.live, self.preferred)
     }
+
+    /// Every live window, in registration order.
+    fn all(&self) -> Vec<WindowId> {
+        self.live.clone()
+    }
 }
 
 /// The window a wake goes to: `preferred` if it is in `live`, else the first
@@ -112,6 +117,19 @@ impl NotifyWake {
         let shared = Arc::clone(&self.shared);
         Box::new(move || shared.wake())
     }
+
+    /// A waker that repaints every live terminal window, not just the
+    /// preferred one.
+    ///
+    /// For rare one-off events whose announcement must not depend on which
+    /// window happens to be visible, such as a failed recording: a hidden
+    /// window gets a withheld pass, a visible one renders and announces it.
+    /// Each call costs one repaint request per window, so it is not for the
+    /// notification service's frequent wakes; use [`Self::waker`] for those.
+    pub fn broadcast_waker(&self) -> Box<dyn Fn() + Send> {
+        let shared = Arc::clone(&self.shared);
+        Box::new(move || shared.wake_all())
+    }
 }
 
 impl WakeShared {
@@ -124,6 +142,20 @@ impl WakeShared {
             .target();
         if let (Some(proxy), Some(window)) = (self.proxy.get(), window) {
             proxy.request_repaint(window);
+        }
+    }
+
+    /// Ask the event loop to repaint every live window.
+    fn wake_all(&self) {
+        let windows = self
+            .targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .all();
+        if let Some(proxy) = self.proxy.get() {
+            for window in windows {
+                proxy.request_repaint(window);
+            }
         }
     }
 }
@@ -187,6 +219,32 @@ mod tests {
         targets.register(id(1));
         targets.register(id(1));
         assert_eq!(targets.live, [id(1)]);
+    }
+
+    #[test]
+    fn all_lists_every_live_window_in_registration_order() {
+        let mut targets = WakeTargets::default();
+        targets.register(id(3));
+        targets.register(id(1));
+        targets.register(id(2));
+        targets.preferred = Some(id(1));
+        assert_eq!(targets.all(), [id(3), id(1), id(2)]);
+        assert!(targets.all().contains(&id(2)), "a non-preferred window");
+    }
+
+    #[test]
+    fn all_excludes_unregistered_windows_and_is_empty_with_none() {
+        let mut targets = WakeTargets::default();
+        assert_eq!(targets.all(), Vec::<WindowId>::new());
+
+        targets.register(id(1));
+        targets.register(id(2));
+        targets.preferred = Some(id(9));
+        targets.unregister(id(1));
+        assert_eq!(targets.all(), [id(2)]);
+
+        targets.unregister(id(2));
+        assert_eq!(targets.all(), Vec::<WindowId>::new());
     }
 
     #[test]
