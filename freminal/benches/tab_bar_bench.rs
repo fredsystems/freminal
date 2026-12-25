@@ -26,6 +26,14 @@
 //! * `few_tabs/4`: four tabs with short titles; no input.
 //! * `overflow/40`: forty tabs, far more than the strip holds, so the bar
 //!   shows a window of them and the overflow button; no input.
+//! * `groups/12`: twelve tabs in three groups (tabs 1-3, 5-7 and 9-10), the
+//!   second collapsed, so the strip draws three chips, a collapsed chip with
+//!   its summary and the colour line under the tabs of the other two; no
+//!   input. The screen is the same width as `few_tabs/4`'s.
+//! * `overflow_groups/40`: forty tabs in three groups (tabs 1-9, 12-24 and
+//!   30-37), the last collapsed, far more than the strip holds, so the bar
+//!   shows a window of chips and tabs and the overflow button; the menu is
+//!   closed, as in `overflow/40`; no input.
 //! * `long_titles/8`: eight tabs with 200-character titles, which every tab
 //!   has to truncate; no input.
 //! * `mid_drag/8`: eight tabs and a drag in progress. Setup, outside the
@@ -69,6 +77,26 @@ fn warmed(tab_count: usize, title: impl Fn(usize) -> String) -> (TabBarFixture, 
     (fixture, ctx)
 }
 
+/// [`warmed`] with the tabs of each range of `runs` in a group of their own,
+/// the run `collapsed` names collapsed.
+fn warmed_grouped(
+    tab_count: usize,
+    runs: &[std::ops::Range<usize>],
+    collapsed: Option<usize>,
+) -> (TabBarFixture, egui::Context) {
+    let Some(fixture) = TabBarFixture::new(tab_count, short_title, WIDTH) else {
+        panic!("the {tab_count} tab window must build");
+    };
+    let Some(mut fixture) = fixture.with_groups(runs, collapsed) else {
+        panic!("the groups {runs:?} must build");
+    };
+    let ctx = egui::Context::default();
+    for _ in 0..WARM_FRAMES {
+        fixture.frame(&ctx, Vec::new());
+    }
+    (fixture, ctx)
+}
+
 fn short_title(index: usize) -> String {
     format!("tab {index}")
 }
@@ -92,6 +120,16 @@ fn bench_tab_bar(c: &mut Criterion) {
     let (mut many, ctx) = warmed(40, short_title);
     group.bench_function("overflow/40", |b| {
         b.iter(|| black_box(many.frame(&ctx, Vec::new())));
+    });
+
+    let (mut grouped, ctx) = warmed_grouped(12, &[1..4, 5..8, 9..11], Some(1));
+    group.bench_function("groups/12", |b| {
+        b.iter(|| black_box(grouped.frame(&ctx, Vec::new())));
+    });
+
+    let (mut grouped_many, ctx) = warmed_grouped(40, &[1..10, 12..25, 30..38], Some(2));
+    group.bench_function("overflow_groups/40", |b| {
+        b.iter(|| black_box(grouped_many.frame(&ctx, Vec::new())));
     });
 
     let (mut long, ctx) = warmed(8, long_title);

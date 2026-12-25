@@ -934,7 +934,7 @@ impl TerminalSnapshot {
             s8c1t: S8c1t::SevenBit,
             meta_sends_escape: MetaSendsEscape::Set,
             kitty_keyboard_flags: 0,
-            alternate_scroll: AlternateScroll::Disabled,
+            alternate_scroll: AlternateScroll::Enabled,
             cwd: None,
             shell_histfile: None,
             ftcs_state: FtcsState::default(),

@@ -44,13 +44,14 @@ use std::sync::Arc;
 use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
 use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::KittyClipboardReadPolicy;
 use freminal_common::host_capabilities::{
     ClipboardMimeSupport, HostCapabilities, KittyClipboardSupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
-use freminal_fuzz::check_reply_text;
+use freminal_fuzz::{check_osc_reply_terminator, check_reply_text};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
     GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus, KittyMimeListing,
@@ -115,8 +116,13 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
         4 => GuiReply::IconLabel(text(0)),
         5 => GuiReply::WindowTitle(text(0)),
         6 => GuiReply::Clipboard {
-            selection: text(0),
+            selection: text(0).into(),
             base64_payload: text(1),
+            terminator: if x % 2 == 0 {
+                OscTerminator::Bel
+            } else {
+                OscTerminator::St
+            },
         },
         7 => GuiReply::Osc99Activation {
             id: optional(0),
@@ -169,6 +175,30 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
             },
             listing: KittyMimeListing::new((0..pieces.len()).map(text).collect()),
         },
+    }
+}
+
+/// The terminator `reply`'s OSC sequence must end with: the one an OSC 52
+/// answer carries from its query, and ST for the reports that answer no query.
+/// `None` for the replies that are not a single OSC sequence.
+const fn expected_terminator(reply: &GuiReply) -> Option<OscTerminator> {
+    match reply {
+        GuiReply::Clipboard { terminator, .. } => Some(*terminator),
+        GuiReply::IconLabel(_)
+        | GuiReply::WindowTitle(_)
+        | GuiReply::Osc99Activation { .. }
+        | GuiReply::Osc99Closed { .. }
+        | GuiReply::Osc99Alive { .. } => Some(OscTerminator::St),
+        // Every other variant is listed, so a new variant must be classified
+        // here to compile. CSI reports are no OSC; the kitty clipboard replies
+        // are streams of several packets, checked by their own oracle.
+        GuiReply::WindowState(_)
+        | GuiReply::WindowPosition { .. }
+        | GuiReply::WindowSizePixels { .. }
+        | GuiReply::ScreenSizePixels { .. }
+        | GuiReply::KittyClipboardWrite { .. }
+        | GuiReply::KittyClipboardData { .. }
+        | GuiReply::KittyPasteEvent { .. } => None,
     }
 }
 
@@ -233,6 +263,13 @@ fuzz_target!(|data: &[u8]| {
                     Ok(()),
                     "{mode:?} reply to {reply:?} violates the reply rules: {bytes:?}"
                 );
+                if let Some(expected) = expected_terminator(&reply) {
+                    assert_eq!(
+                        check_osc_reply_terminator(&bytes, expected),
+                        Ok(()),
+                        "{mode:?} reply to {reply:?} must end with {expected:?}: {bytes:?}"
+                    );
+                }
             }
         }
     }

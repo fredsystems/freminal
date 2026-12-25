@@ -5903,6 +5903,28 @@ mod extract_text_tests {
     }
 
     #[test]
+    fn concealed_text_is_copied_like_any_other() {
+        use freminal_common::buffer_states::fonts::Concealment;
+        let mut buf = Buffer::new(10, 3);
+        let mut concealed = FormatTag::default();
+        concealed.attributes.set_concealment(Concealment::Concealed);
+        buf.set_format(FormatTag::default());
+        buf.insert_text(&[TChar::Ascii(b'a')]);
+        buf.set_format(concealed);
+        buf.insert_text(&[TChar::Ascii(b's'), TChar::Ascii(b'e'), TChar::Ascii(b'c')]);
+        buf.set_format(FormatTag::default());
+        buf.insert_text(&[TChar::Ascii(b'z')]);
+        assert_eq!(
+            buf.extract_text(RowNumber::ZERO, 0, RowNumber::ZERO, 4),
+            "asecz"
+        );
+        assert_eq!(
+            buf.extract_block_text(RowNumber::ZERO, 0, RowNumber::ZERO, 4),
+            "asecz"
+        );
+    }
+
+    #[test]
     fn extract_text_follows_the_same_rows_across_eviction() {
         // 5 lines: nothing evicted yet (6 rows incl. the cursor row <= 8).
         let (mut buf, numbers) = small_buffer_with_lines(5);

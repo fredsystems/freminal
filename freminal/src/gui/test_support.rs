@@ -18,7 +18,9 @@ use clap::Parser;
 use conv2::ConvUtil;
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::args::Args;
-use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
+use freminal_common::buffer_states::fonts::{
+    BlinkState, Concealment, FontDecorationFlags, FontWeight,
+};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, SelectionShape, WindowCommand};
@@ -125,6 +127,7 @@ pub(super) fn text_run(text: &str, widths: &[usize]) -> TextRun {
         text: text.to_string(),
         char_widths: widths.to_vec(),
         blink: BlinkState::None,
+        concealment: Concealment::Visible,
         block: None,
     }
 }

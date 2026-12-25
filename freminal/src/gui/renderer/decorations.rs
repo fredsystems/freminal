@@ -13,8 +13,8 @@
 
 use conv2::ConvUtil;
 use freminal_common::buffer_states::fonts::{
-    FontDecorationFlags, FontDecorations, Framing, IdeogramOverline, IdeogramUnderline, Overline,
-    UnderlineStyle,
+    Concealment, FontDecorationFlags, FontDecorations, Framing, IdeogramOverline,
+    IdeogramUnderline, Overline, UnderlineStyle,
 };
 use freminal_terminal_emulator::LineWidth;
 
@@ -87,6 +87,11 @@ pub(super) fn push_run_decorations(
     y_top: f32,
     line_width: LineWidth,
 ) {
+    // Concealed text draws no decoration: not an underline, a strikethrough,
+    // a line, a frame or a stress dot. Its background is drawn elsewhere.
+    if run.concealment == Concealment::Concealed {
+        return;
+    }
     let cell_width = frame.cell_width;
     let cell_height = gl_f32_u32(frame.cell_height);
     let colors = frame.colors;
@@ -221,7 +226,10 @@ pub(super) fn push_row_framing(
     line_width: LineWidth,
 ) {
     for (index, run) in line.runs.iter().enumerate() {
-        if run.block.is_none() && run.font_decorations.has_framing() {
+        if run.block.is_none()
+            && run.concealment == Concealment::Visible
+            && run.font_decorations.has_framing()
+        {
             push_run_framing(deco, frame, (line, index), y_top, line_width);
         }
     }
@@ -577,7 +585,12 @@ pub(super) fn push_run_framing(
                 .iter()
                 .skip(index + 1)
                 .find(|next| run_col_count(next) > 0);
-            let is_framed = |r: &ShapedRun| r.font_decorations.framing() == Framing::Framed;
+            // A concealed neighbour draws no frame, so it has no edge to share:
+            // the visible run keeps its own.
+            let is_framed = |r: &ShapedRun| {
+                r.font_decorations.framing() == Framing::Framed
+                    && r.concealment == Concealment::Visible
+            };
             let edges = FrameEdges {
                 left_open: !before.is_some_and(|prev| {
                     is_framed(prev) && prev.col_start + run_col_count(prev) == run.col_start
@@ -1011,7 +1024,7 @@ mod decoration_geometry {
     use crate::gui::shaping::{BlockPlacement, GlyphCharacters, ShapedBlock};
     use freminal_common::buffer_states::cursor::StateColors;
     use freminal_common::buffer_states::fonts::{
-        BlinkState, FontDecorationFlags, FontWeight, IdeogramStress,
+        BlinkState, Concealment, FontDecorationFlags, FontWeight, IdeogramStress,
     };
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::buffer_states::text_sizing::{
@@ -1163,6 +1176,7 @@ mod decoration_geometry {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             });
             col_start += cells;
@@ -1642,6 +1656,7 @@ mod decoration_geometry {
                 colors: default_colors(),
                 url: None,
                 blink: BlinkState::None,
+                concealment: Concealment::Visible,
                 block: None,
             }],
             line_width: lw,
@@ -2416,6 +2431,42 @@ mod decoration_geometry {
 
     fn plain() -> FontDecorationFlags {
         FontDecorationFlags::empty()
+    }
+
+    /// A row of three framed runs of two cells, the middle one concealed.
+    fn framed_with_a_concealed_middle() -> Pixels {
+        let mut line = (*make_flagged_line(
+            &[
+                (2, framed(), default_colors()),
+                (2, framed(), default_colors()),
+                (2, framed(), default_colors()),
+            ],
+            LineWidth::Normal,
+        ))
+        .clone();
+        line.runs[1].concealment = Concealment::Concealed;
+        pixels(&row_one_quads(Arc::new(line), NORMAL))
+    }
+
+    #[test]
+    fn a_concealed_framed_neighbour_does_not_take_the_visible_runs_edges() {
+        // `CSI 51 m A CSI 8 m B CSI 28 m C`: A and C are closed on the side
+        // that faces the hidden B, and B draws nothing.
+        let mut want = frame_pixels((0, 16), (16, 32), (1, 1), (true, true));
+        want.extend(frame_pixels((32, 48), (16, 32), (1, 1), (true, true)));
+        assert_eq!(framed_with_a_concealed_middle(), want);
+    }
+
+    #[test]
+    fn two_adjacent_visible_framed_runs_still_join() {
+        let got = framed_pixels(
+            &[
+                (2, framed(), default_colors()),
+                (2, framed(), default_colors()),
+            ],
+            NORMAL,
+        );
+        assert_eq!(got, frame_pixels((0, 32), (16, 32), (1, 1), (true, true)));
     }
 
     #[test]

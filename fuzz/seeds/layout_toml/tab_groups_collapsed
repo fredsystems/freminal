@@ -1,0 +1,28 @@
+# A collapsed group, in the single-window shorthand form.
+
+[layout]
+name = "Collapsed"
+
+[[tab_groups]]
+id = "g1"
+name = "Hidden"
+color = "red"
+collapsed = true
+
+[[tabs]]
+active = true
+
+  [[tabs.panes]]
+  id = "one"
+
+[[tabs]]
+group = "g1"
+
+  [[tabs.panes]]
+  id = "two"
+
+[[tabs]]
+group = "g1"
+
+  [[tabs.panes]]
+  id = "three"

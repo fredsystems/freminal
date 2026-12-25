@@ -4,6 +4,11 @@ Last updated: 2026-12-23 — Task 211 — new "Shell integration: click to move 
 section (the `cl=` and `click_events=` options on OSC 133 `A` and `N`, what freminal sends,
 and the differences from kitty), and the shell-integration roadmap row. No other section changed.
 
+Earlier: 2026-12-23 — "Text sizing (OSC 66)", "Editing controls, scrolling and the
+screen": a block a line move tears is now erased on every row, its scrollback rows included;
+cell edits and DECDWL / DECDHL still clear only the screen rows; and the full-screen scroll-up
+note now says which screen discards lines. No other section changed.
+
 Earlier: 2026-12-22 — "Program status (OSC 7501)": presentation now covers a tab badge
 across every pane of the tab with an icon per blocked kind, notifications and a window
 attention hint for a program that becomes blocked, done or failed while the user is not
@@ -1417,7 +1422,10 @@ instead of leaving them blank. `Ps` missing or 0 means 1.
 - Images follow kitty's image scroll. With a region whose bottom margin is above the last
   row, an image wholly inside the region moves down with it, the part pushed past the
   region's bottom is clipped, and the image is deleted only when nothing is left; an image
-  straddling the region's edge (or the top of the screen) stays on its screen rows. With a
+  straddling the region's edge (or the top of the screen) stays on its screen rows, unless
+  its origin (its top row, whether or not a scroll has clipped it) would then lie before
+  the first row the terminal has ever numbered (see the differences below), in which case
+  it is removed. With a
   full-screen region every image moves with its text and nothing is clipped; one pushed
   past the bottom is kept and shows again when a later scroll brings its rows back.
 - The routing is `(CsiPrefix::None, CsiIntermediate::Plus)` in `csi_dispatch.rs`; the
@@ -1443,6 +1451,14 @@ rows; a full-screen scroll carries images into the scrollback on their text.
   the larger of the screen height and the history length and loses the lines that do not
   fit the region; freminal never pulls more lines from the scrollback than the region
   holds, so none of them are lost.
+- **An image whose screen rows would start before the first numbered row.** An image
+  that keeps its screen rows (straddling the region's edge or the top of the screen, or
+  wholly below the region) moves its origin with the rows below the region. When that
+  origin would lie before the first row the terminal has ever numbered, which needs an
+  origin on one of the first rows the session numbered (fewer than a screen height, since
+  an unscroll restores at most the region's height; a tall image can still straddle them
+  much later), the image is removed, as a reflow removes one whose origin would be before
+  row 0. kitty keeps it, since its rows can be negative.
 
 ### freminal current-state: unscroll — conformant (v0.13.4)
 
@@ -3797,12 +3813,22 @@ decreasing precedence:
 - IL and DL erase every block split by the line, and every block the shift pushes partly
   off the bottom of the screen.
 - SU, SD, LF, IND, RI and the wrap scroll in a partial scroll region erase the blocks
-  crossing the region's edges. A full-screen line feed (LF, IND, wrap) moves blocks intact,
-  partly into scrollback. A full-screen SU discards its top rows, as it does for ordinary text,
-  so a block it crosses keeps only its rows left on screen. A block pushed partly off the
-  bottom by a scroll down is erased at once.
-- Erasing a block clears its cells on every row it covers on screen; scrollback rows are
-  never edited.
+  crossing the region's edges. On the primary screen a full-screen line feed (LF, IND,
+  wrap) or SU, and a line saved from a region whose top is the first row, moves blocks
+  intact, partly into the scrollback. On the alternate screen a full-screen scroll up
+  discards its top rows, as it does for ordinary text, so a block it crosses keeps only its
+  rows left on screen. A block pushed partly off the bottom by a scroll down is erased at
+  once.
+- A block erased by a line move (SU, SD, LF, IND, RI or the wrap scroll in a region, IL,
+  DL, unscroll's plain scroll down) is erased on every row it covers, its rows in the
+  scrollback included, so a block straddling the top of the window leaves no part of itself
+  in the history. Unscroll's restore erases the blocks it cuts whole too.
+- A block erased by an edit of cells (ICH, DCH, ECH, EL, ED 0, 1 and 2, IRM insert, including
+  the columns a block opens in insert mode), by XTRESTORE of the saved screen rows, or by DECDWL /
+  DECDHL is cleared only on the rows it covers on screen; its scrollback rows are
+  not edited. The spec says only that these controls erase the character; the maintainer has
+  ruled that they erase it whole, history included, as line moves do, which Task 249 is to
+  implement.
 - Cursor movement stays in single cells and may place the cursor on any cell of a block.
 
 ### Resize and reflow

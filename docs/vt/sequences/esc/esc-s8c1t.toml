@@ -3,24 +3,23 @@ mnemonic = "S8C1T"
 name = "8-Bit Controls"
 syntax = "ESC SP G"
 status = "done"
-summary = "Makes the terminal recognise 8-bit C1 controls, and send its own C1 replies in 8-bit form."
+summary = "Switches the terminal's own C1 control replies to their 8-bit single-byte form."
 description = '''
-While set, and only in ANSI mode (not VT52 mode), the terminal recognises received 8-bit C1
-controls: IND (`0x84`), NEL (`0x85`),
-HTS (`0x88`), RI (`0x8D`), SS2 (`0x8E`), SS3 (`0x8F`), DCS (`0x90`), DECID (`0x9A`), CSI (`0x9B`),
-ST (`0x9C`, which ends an open string), OSC (`0x9D`) and APC (`0x9F`). Other bytes from `0x80` to
-`0x9F` are ignored. A byte that continues a UTF-8 character is text, not a control. While reset
-(the default), these bytes are not treated as controls; they are treated as text.
-
+Enables `0x9B` as the CSI introducer and `0x8E` / `0x8F` as SS2 / SS3.
 Every CSI or SS3 introducer freminal generates then goes out 8-bit: key
 reports, focus reports, mouse reports and the bracketed-paste markers.
 VT52 mode and Alt-prefixed text stay 7-bit; UTF-8 title and icon replies
 keep raw UTF-8.
+
+The 8-bit C1 bytes also act on input while it is active, in ANSI mode and at a UTF-8 character
+boundary. That includes `0x98` (SOS) and `0x9E` (PM), which start a string that is read up to its
+terminator and discarded, as the 7-bit `ESC X` and `ESC ^` do (see the SOS and PM entries).
 '''
 internal_notes = '''
-`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::EightBitControl`; the
-handler sets `S8c1t::EightBit` (Tasks 147.3, 147.4), matching xterm's
-`unparseputc1` (`charproc.c:9356-9365`).
+The `'G'` arm of the `ESC SP` match in `ansi_components/standard.rs` dispatches to
+`TerminalOutput::EightBitControl`; the handler sets `S8c1t::EightBit`, matching xterm's
+`unparseputc1` (`charproc.c`). The `0x98 | 0x9E` arm of the C1 match in `ansi.rs` opens
+`ParserInner::DiscardString` only while it is set.
 '''
 
 [[reference]]

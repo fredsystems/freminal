@@ -19,9 +19,9 @@ use crate::config::CursorShapeConfig;
 /// | `VerticalLineCursorSteady`| 6 |
 ///
 /// `Ps = 0` is *not* a shape: it means "the configured style" and is carried
-/// by `TerminalOutput::CursorVisualStyleDefault`. The `From<usize>` conversion
-/// maps any value without a shape of its own (including 0) to
-/// `BlockCursorBlink`, so callers must handle 0 before converting.
+/// by `TerminalOutput::CursorVisualStyleDefault`. A value above 6 is not a
+/// shape either: [`CursorVisualStyle::from_decscusr`] returns `None` for it
+/// (xterm changes nothing), so callers must handle 0 before converting.
 #[allow(clippy::module_name_repetitions)]
 #[derive(Default, Debug, Eq, PartialEq, Clone)]
 pub enum CursorVisualStyle {
@@ -40,20 +40,26 @@ pub enum CursorVisualStyle {
     VerticalLineCursorSteady,
 }
 
-impl From<usize> for CursorVisualStyle {
-    fn from(value: usize) -> Self {
-        match value {
-            2 => Self::BlockCursorSteady,
-            3 => Self::UnderlineCursorBlink,
-            4 => Self::UnderlineCursorSteady,
-            5 => Self::VerticalLineCursorBlink,
-            6 => Self::VerticalLineCursorSteady,
-            _ => Self::BlockCursorBlink,
+impl CursorVisualStyle {
+    /// The style a DECSCUSR parameter selects: `Some` for `Ps` 1 to 6, `None`
+    /// for anything else.
+    ///
+    /// `Ps` 0 means "the configured style" and is not a shape of its own, and
+    /// a `Ps` above 6 selects nothing: xterm's `CASE_DECSCUSR` has no default
+    /// arm, so such a request leaves shape and blink as they were.
+    #[must_use]
+    pub const fn from_decscusr(ps: usize) -> Option<Self> {
+        match ps {
+            1 => Some(Self::BlockCursorBlink),
+            2 => Some(Self::BlockCursorSteady),
+            3 => Some(Self::UnderlineCursorBlink),
+            4 => Some(Self::UnderlineCursorSteady),
+            5 => Some(Self::VerticalLineCursorBlink),
+            6 => Some(Self::VerticalLineCursorSteady),
+            _ => None,
         }
     }
-}
 
-impl CursorVisualStyle {
     /// Build the initial/default cursor style from the user's `[cursor]`
     /// config (`cursor.shape`/`cursor.blink` were previously
     /// only read by the Settings UI form itself, never applied to the

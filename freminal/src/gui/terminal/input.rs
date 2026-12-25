@@ -24,7 +24,9 @@ use crossbeam_channel::Sender;
 use egui::{Event, InputState, Key, Modifiers, PointerButton, Rect};
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
-use freminal_common::buffer_states::modes::{decarm::Decarm, mouse::MouseTrack};
+use freminal_common::buffer_states::modes::{
+    alternate_scroll::AlternateScroll, decarm::Decarm, mouse::MouseTrack,
+};
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::config::MacosOptionAsAlt;
 use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction};
@@ -867,12 +869,10 @@ pub(in crate::gui) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputE
 /// matches the behaviour of every major terminal emulator (kitty, Alacritty,
 /// `WezTerm`, GNOME Terminal, etc.).
 ///
-/// The conversion happens unconditionally on the alternate screen, regardless
-/// of the `?1007` (Alternate Scroll) DEC private mode.  Most terminal
-/// emulators translate scroll to arrow keys on the alternate screen by
-/// default, and most applications (less, vim, htop) do not explicitly set
-/// `?1007`.  Gating on `AlternateScroll::Enabled` would break scroll in
-/// nearly all alternate-screen applications.
+/// The conversion is gated on the `?1007` (Alternate Scroll) DEC private
+/// mode. The mode is set by default, so applications that never send `?1007`
+/// (less, vim, htop) keep the arrows; one that resets it gets no wheel input
+/// at all on the alternate screen, which has no scrollback to move.
 ///
 /// On the **primary screen** scroll events adjust the scroll offset and send
 /// the view it asks for to the PTY thread via `InputEvent::ScrollView`, which
@@ -888,10 +888,13 @@ pub(super) fn handle_scroll_fallback(
     let abs_lines = lines.abs();
 
     if snap.active_screen == BufferType::Alternate {
-        // Convert scroll delta to arrow key presses unconditionally.
-        // This matches kitty, Alacritty, WezTerm, and GNOME Terminal
-        // behaviour: scroll on the alternate screen always sends arrow
-        // keys to the PTY, regardless of the ?1007 mode flag.
+        // With `?1007` reset the wheel does nothing here: there is no
+        // scrollback to move, and the program asked for no arrows.
+        if snap.alternate_scroll != AlternateScroll::Enabled {
+            return;
+        }
+        // Convert scroll delta to arrow key presses, as xterm's
+        // `alternateScroll` and Ghostty's `mouse-alternate-scroll` do.
         let count = abs_lines.approx_as::<usize>().unwrap_or(0).max(1);
         let arrow = KeyEvent {
             key: KeyId::Functional(if lines > 0.0 {
@@ -8532,6 +8535,7 @@ mod mouse_report_raw_path_tests {
     fn alternate_scroll_arrows_still_go_through_the_key_encoder() {
         let mut snap = snapshot(MouseEncoding::Sgr, 0);
         snap.mouse_tracking = MouseTrack::NoTracking;
+        snap.alternate_scroll = AlternateScroll::Enabled;
         snap.active_screen = BufferType::Alternate;
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut view_state = ViewState::new();
@@ -8562,6 +8566,90 @@ mod mouse_report_raw_path_tests {
                 b"\x1b[A".to_vec()
             ]
         );
+    }
+}
+
+/// `?1007`: whether the wheel becomes arrow keys on the alternate screen.
+#[cfg(test)]
+mod alternate_scroll_gate_tests {
+    use super::*;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+
+    fn wheel_sent(snap: &TerminalSnapshot) -> (Vec<Vec<u8>>, Vec<InputEvent>) {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut view_state = ViewState::new();
+        handle_scroll_fallback(16.0, 16.0, snap, &input_tx, &mut view_state);
+        let mut arrows = Vec::new();
+        let mut others = Vec::new();
+        for event in input_rx.try_iter() {
+            match event {
+                InputEvent::PointerInput(bytes) => arrows.push(bytes),
+                other => others.push(other),
+            }
+        }
+        (arrows, others)
+    }
+
+    fn snap_on(screen: BufferType, mode: AlternateScroll) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::NoTracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.active_screen = screen;
+        snap.alternate_scroll = mode;
+        snap
+    }
+
+    #[test]
+    fn a_reset_mode_ignores_the_wheel_on_the_alternate_screen() {
+        let snap = snap_on(BufferType::Alternate, AlternateScroll::Disabled);
+        let (arrows, others) = wheel_sent(&snap);
+        assert!(arrows.is_empty(), "no arrows: {arrows:?}");
+        assert!(others.is_empty(), "no scroll request: {others:?}");
+    }
+
+    #[test]
+    fn a_set_mode_turns_the_wheel_into_arrows_on_the_alternate_screen() {
+        let snap = snap_on(BufferType::Alternate, AlternateScroll::Enabled);
+        let (arrows, others) = wheel_sent(&snap);
+        assert_eq!(arrows, vec![b"\x1b[A".to_vec()]);
+        assert!(others.is_empty());
+    }
+
+    #[test]
+    fn the_default_snapshot_translates_the_wheel() {
+        let snap = TerminalSnapshot::empty();
+        assert_eq!(snap.alternate_scroll, AlternateScroll::Enabled);
+    }
+
+    #[test]
+    fn the_primary_screen_scrolls_whatever_the_mode_says() {
+        for mode in [AlternateScroll::Enabled, AlternateScroll::Disabled] {
+            let mut snap = snap_on(BufferType::Primary, mode);
+            // 100 rows on a 24-row screen: 76 rows of scrollback.
+            snap.total_rows = 100;
+            snap.term_height = 24;
+            snap.max_scroll_offset = 76;
+            let (arrows, others) = wheel_sent(&snap);
+            assert!(
+                arrows.is_empty(),
+                "{mode:?}: the primary screen sends no arrows"
+            );
+            // One wheel tick is three lines up: the top row of the view is
+            // 100 - 24 - 3 = 73 rows below the oldest.
+            let [InputEvent::ScrollView { target, extra_rows }] = others.as_slice() else {
+                panic!("{mode:?}: expected one ScrollView, got {others:?}");
+            };
+            assert_eq!(*extra_rows, 0, "{mode:?}");
+            assert_eq!(
+                *target,
+                ScrollTarget::TopRow {
+                    row: snap.row_base.saturating_add(73),
+                    numbered_in: snap.reflow_latest,
+                    history: snap.history_epoch,
+                },
+                "{mode:?}"
+            );
+        }
     }
 }
 

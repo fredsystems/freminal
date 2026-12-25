@@ -4,6 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use freminal_common::buffer_states::osc::AnsiOscType;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
@@ -23,7 +24,13 @@ pub const MAX_OSC52_WRITE_BYTES: usize = 1024 * 1024;
 /// [`Osc52Selection::parse`]); with none supported the sequence does nothing.
 /// `Pd` is `?` for a query, otherwise base64 of the bytes to write; data that
 /// decodes to nothing is a write of nothing, which clears the locations.
-pub(super) fn handle_osc_clipboard(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+///
+/// `terminator` is how the sequence ended; a query's reply ends with it.
+pub(super) fn handle_osc_clipboard(
+    raw_params: &[u8],
+    terminator: OscTerminator,
+    output: &mut Vec<TerminalOutput>,
+) {
     let mut fields = raw_params.split(|b| *b == b';').skip(1);
     let pc = fields.next();
     let Some(data) = fields.next() else {
@@ -45,7 +52,7 @@ pub(super) fn handle_osc_clipboard(raw_params: &[u8], output: &mut Vec<TerminalO
 
     if data == b"?" {
         output.push(TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(
-            selection,
+            selection, terminator,
         )));
         return;
     }
@@ -81,6 +88,7 @@ mod tests {
     use super::MAX_OSC52_WRITE_BYTES;
     use crate::log_capture::{capture, warnings};
     use freminal_common::buffer_states::osc::AnsiOscType;
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
     use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
@@ -101,7 +109,7 @@ mod tests {
     }
 
     fn query(selection: Osc52Selection) -> TerminalOutput {
-        TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(selection))
+        TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(selection, OscTerminator::Bel))
     }
 
     /// `OSC 52 ; <pc> ; <base64(data)> BEL`.
@@ -263,7 +271,10 @@ mod tests {
         // OSC 52 ; c ; ? ST (ESC \)
         assert_eq!(
             feed_osc(b"52;c;?\x1b\\"),
-            [query(Osc52Selection::Clipboard)]
+            [TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(
+                Osc52Selection::Clipboard,
+                OscTerminator::St
+            ))]
         );
     }
 

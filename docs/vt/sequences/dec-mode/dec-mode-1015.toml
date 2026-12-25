@@ -2,18 +2,19 @@ family = "dec-mode"
 number = 1015
 name = "urxvt Mouse Mode"
 syntax = "CSI ? 1015 h"
-status = "missing"
-summary = "Not supported; the urxvt mouse encoding is deliberately left out. Use SGR mouse mode (1006) instead."
-description = """The mode asks for mouse reports in rxvt-unicode's decimal encoding. Freminal does not
-recognise it: a program that sets it keeps the current encoding, and a DECRQM query answers
-`CSI ? 1015 ; 0 $ y` (not recognised). Programs should use `?1006` (SGR) or `?1016` (SGR pixels)."""
+status = "stub"
+summary = "Recognised and intentionally ignored; freminal does not implement the urxvt mouse encoding, so it can never be set."
+description = """
+Setting or resetting `?1015` changes nothing. The urxvt encoding reports a mouse event as `CSI Cb ;
+Cx ; Cy M`, which can be mistaken for DL, and its highlight form for SD and the window manipulation
+controls; xterm itself does not recommend it. Use `?1006` (SGR) instead. A request for the mode's
+state (`CSI ? 1015 $ p`) answers `CSI ? 1015 ; 4 $ y`, permanently reset.
+"""
 internal_notes = """
-`terminal_mode_from_params` in `freminal-common/src/buffer_states/mode.rs` leaves `?1015` out on
-purpose: its comment says the report format clashes with DL, SD and window-manipulation sequences
-and that `?1006` is the preferred replacement. It therefore falls to the `_` arm and becomes
-`Mode::Unknown` for set and reset, or `Mode::UnknownQuery` for DECRQM. The handler logs set and
-reset at warn level ("Mode not acted on by TerminalHandler"), which prints what `UnknownMode`'s `Display` gives (namespace, set or reset, and the mode number), and
-answers a query with Ps = 0 in the DEC namespace (`terminal_handler/mod.rs`).
+Parsed to `Mode::UrxvtMouse` (`freminal-common/src/buffer_states/modes/urxvt_mouse.rs`), whose
+`report` always answers `?1015;4$y`, as `Decsclm` does for `?4`. The handler arm in
+`TerminalHandler::process_outputs` logs set and reset at debug and answers a query. Before this the
+mode was unknown, warn-logged, and answered DECRQM with 0 (not recognised).
 """
 
 [[reference]]

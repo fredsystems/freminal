@@ -12,6 +12,7 @@ DECLRMM margins when set, or the full screen width otherwise.
 
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first.
+A count above 65535 saturates at 65535, as in xterm, instead of the sequence being ignored. The move then follows the rules above: it stops at the left margin, or with a reverse-wrap mode keeps wrapping through the region for all 65535 steps, so it lands where that many steps do.
 '''
 example = 'printf "\e[5D"'
 internal_notes = '''

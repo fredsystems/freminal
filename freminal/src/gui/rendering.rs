@@ -256,7 +256,7 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::SetClipboard(_, _)
         | WindowManipulation::SetClipboardContent { .. }
         | WindowManipulation::ReadClipboardContent { .. }
-        | WindowManipulation::QueryClipboard(_)
+        | WindowManipulation::QueryClipboard(..)
         | WindowManipulation::ClipboardReadDenied
         | WindowManipulation::Bell
         | WindowManipulation::Notification { .. }
@@ -981,12 +981,12 @@ pub(super) fn handle_window_manipulation(
             // reached the PTY thread yet. It fails closed: the clipboard is not
             // read, and the application, whose query the PTY thread did not
             // answer, still gets its empty reply.
-            WindowManipulation::QueryClipboard(sel) => {
+            WindowManipulation::QueryClipboard(sel, terminator) => {
                 if flags.allow_clipboard_read {
                     for &location in sel.locations() {
                         osc52_events
                             .queries
-                            .push(Osc52Query::new(reply_tx, location));
+                            .push(Osc52Query::new(reply_tx, location, terminator));
                     }
                 } else {
                     tracing::debug!(
@@ -998,8 +998,9 @@ pub(super) fn handle_window_manipulation(
                         send_gui_reply(
                             reply_tx,
                             GuiReply::Clipboard {
-                                selection: location.reply_selection().to_owned(),
+                                selection: location.reply_selection().into(),
                                 base64_payload: String::new(),
+                                terminator,
                             },
                         );
                     }
@@ -1185,6 +1186,7 @@ mod window_manipulation_reply_tests {
     use crate::gui::pty::WindowCommandBudget;
     use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, MAX_TITLE_STACK_DEPTH, TitleStack};
     use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::window_manipulation::{ResizeExtent, TitleStackTarget};
     use freminal_windowing::WindowId;
     use std::num::NonZeroUsize;
@@ -2300,12 +2302,14 @@ mod window_manipulation_reply_tests {
         // the application still gets its one empty reply.
         let (replies, events) = run_commands(vec![WindowManipulation::QueryClipboard(
             Osc52Selection::Clipboard,
+            OscTerminator::St,
         )]);
         assert_eq!(
             replies,
             vec![GuiReply::Clipboard {
-                selection: "c".to_owned(),
+                selection: "c".into(),
                 base64_payload: String::new(),
+                terminator: OscTerminator::St,
             }]
         );
         assert!(
@@ -2320,6 +2324,7 @@ mod window_manipulation_reply_tests {
         let logged = freminal_terminal_emulator::log_capture::capture(|| {
             replies = run_commands(vec![WindowManipulation::QueryClipboard(
                 Osc52Selection::PrimaryThenClipboard,
+                OscTerminator::St,
             )])
             .0;
         });
@@ -2328,12 +2333,14 @@ mod window_manipulation_reply_tests {
             replies,
             vec![
                 GuiReply::Clipboard {
-                    selection: "p".to_owned(),
+                    selection: "p".into(),
                     base64_payload: String::new(),
+                    terminator: OscTerminator::St,
                 },
                 GuiReply::Clipboard {
-                    selection: "c".to_owned(),
+                    selection: "c".into(),
                     base64_payload: String::new(),
+                    terminator: OscTerminator::St,
                 },
             ]
         );
@@ -2360,6 +2367,7 @@ mod window_manipulation_reply_tests {
         let drained = drain_commands_with_flags(
             vec![WindowManipulation::QueryClipboard(
                 Osc52Selection::Clipboard,
+                OscTerminator::St,
             )],
             &flags,
         );
@@ -2377,6 +2385,57 @@ mod window_manipulation_reply_tests {
     }
 
     #[test]
+    fn a_blocked_bel_query_is_answered_with_a_bel_terminator_per_location() {
+        let replies = run_commands(vec![WindowManipulation::QueryClipboard(
+            Osc52Selection::PrimaryThenClipboard,
+            OscTerminator::Bel,
+        )])
+        .0;
+        assert_eq!(
+            replies,
+            vec![
+                GuiReply::Clipboard {
+                    selection: "p".into(),
+                    base64_payload: String::new(),
+                    terminator: OscTerminator::Bel,
+                },
+                GuiReply::Clipboard {
+                    selection: "c".into(),
+                    base64_payload: String::new(),
+                    terminator: OscTerminator::Bel,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_permitted_bel_query_is_queued_with_its_terminator_for_every_location() {
+        let flags = WindowManipFlags {
+            allow_clipboard_read: true,
+            clipboard_write: ClipboardWritePolicy::default(),
+            is_active: true,
+            window_focused: true,
+            is_only_pane: true,
+            window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
+            osc99: test_osc99_context(),
+        };
+        let drained = drain_commands_with_flags(
+            vec![WindowManipulation::QueryClipboard(
+                Osc52Selection::PrimaryThenClipboard,
+                OscTerminator::Bel,
+            )],
+            &flags,
+        );
+        let terminators: Vec<OscTerminator> = drained
+            .osc52_queries
+            .iter()
+            .map(|query| query.terminator)
+            .collect();
+        assert_eq!(terminators, [OscTerminator::Bel, OscTerminator::Bel]);
+    }
+
+    #[test]
     fn a_permitted_query_naming_two_locations_is_queued_once_per_location_in_order() {
         let flags = WindowManipFlags {
             allow_clipboard_read: true,
@@ -2391,6 +2450,7 @@ mod window_manipulation_reply_tests {
         let drained = drain_commands_with_flags(
             vec![WindowManipulation::QueryClipboard(
                 Osc52Selection::PrimaryThenClipboard,
+                OscTerminator::St,
             )],
             &flags,
         );
@@ -2513,7 +2573,10 @@ mod window_manipulation_reply_tests {
                 false,
             ),
             (
-                WindowManipulation::QueryClipboard(Osc52Selection::Clipboard),
+                WindowManipulation::QueryClipboard(
+                    Osc52Selection::Clipboard,
+                    OscTerminator::St,
+                ),
                 false,
             ),
             (WindowManipulation::ClipboardReadDenied, false),
