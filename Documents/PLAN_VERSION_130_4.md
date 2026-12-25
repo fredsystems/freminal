@@ -16065,6 +16065,16 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   up to ESC, CAN, SUB or (under S8C1T) any byte from 0x80. Ir after C15: plain_text +0.77%,
   sgr_indexed +0.6%, osc_heavy +0.98% (about 0.7 of it the earlier OSC allocation) against
   `1fd15d4b`.
+- **254.C16 — `build_snapshot` clean-path Ir after the `main` merge (orchestrator callgrind).**
+  A one-iteration `--test` run against `80574fb0` showed +23.5% on one of the two clean-path IDs.
+  Measured alone with `--exact` it is `build_snapshot_80x24_clean`, 2,386 → 3,073 Ir,
+  deterministic; `clean_pending_reflow` is flat (2,392 → 2,376). The two IDs share one
+  monomorphised closure, which is how the attribution moved between them. Cause: the whole delta is
+  glibc's slow paths on that single call (`_int_malloc` +501, `_int_free_merge_chunk` +102,
+  `_int_free_create_chunk` +86) with the same allocations, which points to a different heap layout
+  left by setup; `build_snapshot`'s own code is +17 Ir. Steady state over about 660,000 calls each
+  (`--profile-time 3`, Ir per `build_snapshot`): clean 1,834.0 → 1,818.0 (−0.9%), pending
+  1,842.0 → 1,823.6 (−1.0%). Status: closed, no change; nothing on the snapshot path regressed.
 
 ---
 
