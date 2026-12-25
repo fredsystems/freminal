@@ -19,7 +19,7 @@ Clears a pending wrap: the next printed character is written where the cursor is
 first.
 '''
 internal_notes = '''
-`standard.rs:290` dispatches to `TerminalOutput::ResetDevice`;
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::ResetDevice`;
 the `ResetDevice` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) routes it to `full_reset`
 (`terminal_handler/mod.rs`), the exhaustive reset table (Task 131.8,
 `terminal_handler/reset.rs`). Applied at its position in the byte stream

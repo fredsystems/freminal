@@ -3,6 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use super::util::parse_saturating_param;
 use crate::ansi::{ParserOutcome, parse_param_as};
 use crate::error::ParserFailures;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
@@ -24,10 +25,11 @@ use freminal_common::buffer_states::terminal_output::TerminalOutput;
 ///
 /// A leading `>` is stripped before the three sub-cases are evaluated:
 /// - **Case 1** — `>` alone, no numeric params → DA2 with `param = 0`.
-/// - **Case 2** — `>` followed by a single numeric value → DA2 with that
-///   param (only `0` is meaningful; other values are rarely used).
-/// - **Case 3** — `>` followed by anything unparsable (e.g. `"1;2"`) →
-///   error (malformed).
+/// - **Case 2** — `>` followed by a first numeric value (or none, as in
+///   `> ; 5`) → DA2 with that param, 0 when omitted. Only `0` is answered by the
+///   handler, and parameters after the first are ignored.
+/// - **Case 3** — `>` whose first parameter is not a number → error
+///   (malformed).
 ///
 /// A leading `=` is DA3 (`ESC [ = c`).
 ///
@@ -56,13 +58,20 @@ pub fn ansi_parser_inner_csi_finished_da(
             return ParserOutcome::Finished;
         }
 
-        // case 2: single numeric param → Secondary DA
-        if let Ok(Some(v)) = parse_param_as::<usize>(clean_params) {
-            output.push(TerminalOutput::RequestSecondaryDeviceAttributes { param: v });
+        // case 2: the first parameter decides, as in xterm's `CASE_DA2`; an
+        // omitted one is 0 and any parameters after it are ignored.
+        let first = clean_params
+            .split(|b| *b == b';')
+            .next()
+            .unwrap_or_default();
+        if let Ok(value) = parse_saturating_param(first) {
+            output.push(TerminalOutput::RequestSecondaryDeviceAttributes {
+                param: usize::from(value.unwrap_or(0)),
+            });
             return ParserOutcome::Finished;
         }
 
-        // case 3: anything else (multiple params like "1;2") → invalid
+        // case 3: a first parameter that is not a number → invalid
         return ParserOutcome::InvalidParserFailure(ParserFailures::UnhandledDACommand(
             String::from_utf8_lossy(params).to_string(),
         ));
@@ -138,12 +147,39 @@ mod tests {
     }
 
     #[test]
-    fn da_secondary_multi_params_is_invalid() {
-        // `>1;2` → invalid (multiple numeric params after `>`)
-        let mut output = Vec::new();
-        let result = ansi_parser_inner_csi_finished_da(b">1;2", &mut output);
-        assert!(matches!(result, ParserOutcome::InvalidParserFailure(_)));
-        assert_eq!(output, []);
+    fn da_secondary_reads_only_the_first_parameter() {
+        // xterm's `CASE_DA2` tests the first parameter alone: `>0;1`, `>;5`
+        // and `>1;0` carry first parameters 0, omitted (0) and 1.
+        for (params, first) in [
+            (&b">0;1"[..], 0),
+            (b">;5", 0),
+            (b">;", 0),
+            (b">1;0", 1),
+            (b">1;2", 1),
+            (b">99999999999999999999;0", 65535),
+        ] {
+            let mut output = Vec::new();
+            let result = ansi_parser_inner_csi_finished_da(params, &mut output);
+            assert_eq!(result, ParserOutcome::Finished, "{params:?}");
+            assert_eq!(
+                output,
+                vec![TerminalOutput::RequestSecondaryDeviceAttributes { param: first }],
+                "{params:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn da_secondary_non_numeric_first_parameter_is_invalid() {
+        for params in [&b">a"[..], b">a;0", b">1a;0"] {
+            let mut output = Vec::new();
+            let result = ansi_parser_inner_csi_finished_da(params, &mut output);
+            assert!(
+                matches!(result, ParserOutcome::InvalidParserFailure(_)),
+                "{params:?}"
+            );
+            assert_eq!(output, []);
+        }
     }
 
     #[test]

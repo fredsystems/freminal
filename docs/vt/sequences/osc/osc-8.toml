@@ -7,7 +7,8 @@ concepts = ["osc-parsing"]
 description = '''
 `params` is a `:`-separated list; only an `id=` item is read, which groups
 adjacent links so they highlight together on hover. An empty URI, or no `;`
-at all, ends the current link.
+at all, ends the current link. SGR 0 does not end a link; only `OSC 8 ; ;`, a soft reset (DECSTR) or
+a full reset (RIS) does.
 
 Only a few schemes actually open on click: `http`, `https`, `ftp` (with
 `//`), `mailto`, and a local `file` URI (an absolute path, no UNC form, and

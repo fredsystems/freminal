@@ -427,10 +427,10 @@ fn a_query_is_answered_with_the_bare_question_mark() {
 }
 
 #[test]
-fn a_query_with_a_bel_terminator_is_answered_too() {
+fn a_query_with_a_bel_terminator_is_answered_with_a_bel_terminator() {
     let mut rig = Rig::new();
 
-    assert_eq!(rig.feed(b"\x1b]7501;?\x07"), REPLY_7BIT);
+    assert_eq!(rig.feed(b"\x1b]7501;?\x07"), b"\x1b]7501;?\x07".to_vec());
 }
 
 #[test]

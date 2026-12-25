@@ -6,7 +6,7 @@ summary = "Blinks following text slowly, about once per second."
 codes = "5"
 internal_notes = '''
 SGR.md note: "Sets blinking to less than 150 times per minute (~1 Hz;
-500 ms on/off)". `freminal-common/src/sgr.rs:84` (`5 => Self::SlowBlink`);
+500 ms on/off)". `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`5 => Self::SlowBlink`);
 the `SlowBlink` arm of `apply_sgr` (`terminal_handler/sgr.rs`) drives the GPU-side blink timer.
 '''
 

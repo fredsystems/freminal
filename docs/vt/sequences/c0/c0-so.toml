@@ -5,7 +5,7 @@ syntax = "SO (0x0E)"
 status = "done"
 summary = "Invokes the G1 character set into GL as a locking shift."
 description = "Ignored in VT52 mode, as xterm's `vt52_table` does."
-internal_notes = """`ansi.rs:523-537` (shared branch with SI). VT52 ignore:
+internal_notes = """`ansi.rs`, `ansi_parser_inner_empty` (shared branch with SI). VT52 ignore:
 xterm `VTPrsTbl.c:9262-9263` (Task 147.C2). Charset-state generalisation:
 Task 147.20."""
 

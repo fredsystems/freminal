@@ -72,6 +72,8 @@ pub(crate) enum StringLabel {
     /// An application program command (kitty graphics and others). Always
     /// content, for the same reason as [`Self::Dcs`].
     Apc,
+    /// A start-of-string or privacy-message string, consumed and ignored.
+    Discarded,
 }
 
 impl std::fmt::Display for StringLabel {
@@ -80,6 +82,7 @@ impl std::fmt::Display for StringLabel {
             Self::Osc(label) => label.fmt(f),
             Self::Dcs => f.write_str("DCS"),
             Self::Apc => f.write_str("APC"),
+            Self::Discarded => f.write_str("SOS/PM"),
         }
     }
 }

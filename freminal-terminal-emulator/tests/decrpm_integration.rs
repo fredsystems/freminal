@@ -723,7 +723,7 @@ fn querying_a_terminal_state_mode_never_changes_stored_modes() {
         ("XtMseWin ?1004", b"\x1b[?1004h", b"\x1b[?1004$p"),
         ("UTF-8 mouse ?1005", b"\x1b[?1005h", b"\x1b[?1005$p"),
         ("SGR mouse ?1006", b"\x1b[?1006h", b"\x1b[?1006$p"),
-        ("AlternateScroll ?1007", b"\x1b[?1007h", b"\x1b[?1007$p"),
+        ("AlternateScroll ?1007", b"\x1b[?1007l", b"\x1b[?1007$p"),
         ("SGR-pixels mouse ?1016", b"\x1b[?1016h", b"\x1b[?1016$p"),
         ("BracketedPaste ?2004", b"\x1b[?2004h", b"\x1b[?2004$p"),
         ("SynchronizedUpdates ?2026", b"\x1b[?2026h", b"\x1b[?2026$p"),
@@ -1024,4 +1024,32 @@ fn alt_escape_modes_decrqm_in_8bit_mode_uses_0x9b() {
         let resp = feed_and_collect_bytes(&mut state, &rx, query.as_bytes());
         assert_eq!(resp, expected, "?{number}");
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// urxvt mouse encoding (?1015) — recognised, never settable
+// ═══════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn decrpm_urxvt_mouse_is_permanently_reset_before_and_after_set() {
+    let (mut state, rx) = make_state();
+    let resp = feed_and_collect(&mut state, &rx, b"\x1b[?1015$p");
+    assert_eq!(resp, "\x1b[?1015;4$y");
+    state.handle_incoming_data(b"\x1b[?1015h");
+    let resp = feed_and_collect(&mut state, &rx, b"\x1b[?1015$p");
+    assert_eq!(resp, "\x1b[?1015;4$y");
+}
+
+#[test]
+fn urxvt_mouse_set_and_reset_produce_no_reply_and_no_warning() {
+    let (mut state, rx) = make_state();
+    let mut resp = String::new();
+    let events = freminal_terminal_emulator::log_capture::capture(|| {
+        resp = feed_and_collect(&mut state, &rx, b"\x1b[?1015h\x1b[?1015l");
+    });
+    assert_eq!(resp, "");
+    assert!(
+        freminal_terminal_emulator::log_capture::warnings(&events).is_empty(),
+        "{events:?}"
+    );
 }

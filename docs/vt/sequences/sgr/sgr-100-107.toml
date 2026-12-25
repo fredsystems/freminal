@@ -7,7 +7,7 @@ codes = "100-107"
 internal_notes = '''
 SGR.md: not in standard, same aixterm origin as SGR 90–97. Bright
 black, red, green, yellow, blue, magenta, cyan, white respectively.
-`freminal-common/src/sgr.rs:169-176`.
+`freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`.
 '''
 
 [[reference]]

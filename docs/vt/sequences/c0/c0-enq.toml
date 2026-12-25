@@ -7,7 +7,7 @@ summary = "Replies with the answerback string, which freminal always leaves empt
 description = """Requests the answerback message. Freminal's answerback is
 always the empty string, matching xterm's default (no `answerbackString`
 resource set)."""
-internal_notes = """`ansi.rs:539-544` pushes `TerminalOutput::Enq`; the
+internal_notes = """`ansi.rs`, `ansi_parser_inner_empty` pushes `TerminalOutput::Enq`; the
 handler replies with an empty string. 183.5 "Rows to add": ENQ was in no
 document before this conversion ("done, empty answerback as xterm's
 default")."""

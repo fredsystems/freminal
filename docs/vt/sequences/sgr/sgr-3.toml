@@ -6,7 +6,7 @@ summary = "Renders following text in italics."
 codes = "3"
 internal_notes = '''
 SGR.md note: "Not widely supported. Sometimes treated as inverse or
-blink." `freminal-common/src/sgr.rs:82` (`3 => Self::Italic`);
+blink." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`3 => Self::Italic`);
 the `Italic` arm of `apply_sgr` (`terminal_handler/sgr.rs`) sets the italic font decoration.
 '''
 

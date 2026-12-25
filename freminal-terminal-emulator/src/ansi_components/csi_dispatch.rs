@@ -193,6 +193,13 @@ fn plain_modes_and_reports(
             ParserOutcome::Finished
         }
         b'n' => ansi_parser_inner_csi_finished_dsr(params, output),
+        // DECLL (`CSI Ps q`): load LEDs. The keyboard has no terminal-driven
+        // LEDs; recognised and ignored. DECSCUSR needs its SP intermediate.
+        b'q' => {
+            tracing::debug!("DECLL (CSI Ps q) intentionally ignored: there are no LEDs to load");
+            output.push(TerminalOutput::Skipped);
+            ParserOutcome::Finished
+        }
         b'c' => ansi_parser_inner_csi_finished_da(params, output),
         b'r' => ansi_parser_inner_csi_finished_decstbm(params, output),
         // With params this is DECSLRM (set left/right margins), which the
@@ -360,6 +367,13 @@ fn space(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Opt
     match final_byte {
         // DECSCUSR.
         b'q' => Some(ansi_parser_inner_csi_finished_decscusr(params, output)),
+        // DECSMBV (`CSI Ps SP u`): margin bell volume. Freminal has no margin
+        // bell; recognised and ignored.
+        b'u' => {
+            tracing::debug!("DECSMBV (CSI Ps SP u) intentionally ignored: there is no margin bell");
+            output.push(TerminalOutput::Skipped);
+            Some(ParserOutcome::Finished)
+        }
         _ => None,
     }
 }

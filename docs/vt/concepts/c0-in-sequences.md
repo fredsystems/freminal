@@ -20,13 +20,17 @@ malformed.
 ## CAN and SUB cancel instead
 
 Two C0 bytes are not executed inline: CAN (`0x18`) and SUB (`0x1A`) cancel
-whatever sequence is in progress — CSI, DCS, OSC, APC, or a plain escape
-sequence — and return the parser to ground state with nothing dispatched.
-The byte that follows a cancelled sequence is parsed as ordinary text (or as
-the start of a new sequence, if it happens to be ESC). This applies uniformly
-across every sequence type; see [OSC string parsing](osc-parsing.md) and
+whatever sequence is in progress — CSI, DCS, OSC, APC, SOS or PM, a bare ESC, an
+ESC followed by intermediate bytes, or a VT52 escape — and return the parser to ground state
+with nothing dispatched. In a string (OSC, DCS, APC, SOS, PM) they cancel it even
+when an ESC is pending, so `ESC CAN` inside a string ends it without dispatching it, where a bare
+ESC otherwise ends the string and dispatches it. The byte that follows a cancelled sequence is
+parsed as ordinary text (or as the start of a new sequence, if it happens to be ESC). CAN and SUB
+act alike. Unlike xterm, SUB draws no error character. In ground state both are silently
+dropped. This applies uniformly across every sequence type; see [OSC string parsing](osc-parsing.md) and
 [DCS and APC string limits](dcs-apc-limits.md) for the same rule stated for
-those string types specifically.
+those string types specifically. A cancelled CSI applies nothing: `CSI 3 CAN
+1 m` leaves the text attributes alone and prints `1m`.
 
 In ground state, mid-CSI and inside an open OSC string, every other C0
 control that has no assigned meaning (such as `0x01`–`0x04`, `0x10`–`0x17`)

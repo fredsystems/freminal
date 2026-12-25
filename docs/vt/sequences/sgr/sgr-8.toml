@@ -1,20 +1,43 @@
 family = "sgr"
 name = "Conceal or Hide"
 syntax = "CSI 8 m"
-status = "stub"
-summary = "Marks following text as concealed; freminal recognises this but the text stays visible."
+status = "done"
+summary = "Hides the text that follows: the cells keep their background but draw no glyph and no decoration."
 codes = "8"
+description = """
+Concealed text keeps its cell and its background colour, including the swapped colours under reverse
+video (SGR 7). No glyph is drawn, and neither is any decoration: underline, strikethrough, overline,
+framing, ideogram lines and stress marks are all left out. The cursor, the selection highlight and
+URL hover are drawn as usual. The characters stay in the buffer, so selecting concealed text and
+copying it copies the text, as in xterm. Superscript and subscript text and text-sizing blocks are
+hidden the same way. SGR 28 reveals the text, and SGR 0 clears the attribute.
+
+Cells hold the attribute, so a program that reads the screen back, or scrolls it, sees the same
+state. A DECRQSS `m` reply reports concealment as `8` after reverse video's `7` (xterm's order).
+DECCARA applies SGR 8 and 28 as well, since it takes any SGR list. The terminfo entry declares `invis`
+and the conceal part of `sgr`.
+"""
 internal_notes = '''
-SGR.md note: "Not widely supported." / Completion "not planned".
-GAPS.md: "Parsed to `Conceal` and ignored by `apply_sgr`; text stays
-visible. The terminfo entry does not declare `invis` (Task 151.3)."
-`freminal-common/src/sgr.rs:87` (`8 => Self::Conceal`);
-`apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm `Conceal`.
+Stored in the spare bit of `TextAttributes` (`Concealment`, `TextAttributes::concealment` and
+`set_concealment`), so `Cell` and `Row` do not grow. `apply_sgr` (`terminal_handler/sgr.rs`) maps
+`Conceal` and `Revealed`; `build_sgr_response` writes the `8`. The row compactor stores the
+attribute in a spare bit of the blink byte (`CONCEALED_BIT`, `encode_blink_and_concealment` and
+`decode_blink_and_concealment` in `freminal-buffer/src/compact_row.rs`), so compaction and
+compression keep it and a row of visible text serialises to the same bytes as before.
+
+Shaping splits a run where the attribute changes (`same_format` compares the packed word), so a
+ligature cannot cross a conceal boundary, and `TextRun` and `ShapedRun` carry `concealment`. The
+renderer skips the glyphs in `build_foreground_pass` (`renderer/vertex.rs`) and in
+`run_is_visible` (`renderer/vertex/block_glyphs.rs`, for scaled and text-sizing runs), and
+`push_run_decorations` and `push_row_framing` (`renderer/decorations.rs`) draw nothing for a
+concealed run. `build_background_instances` is unchanged. Copying reads the cells, not the
+renderer (`Buffer::extract_text`).
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
 
-[gap]
-importance = "not-planned"
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

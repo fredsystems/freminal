@@ -2,17 +2,21 @@ family = "osc"
 name = "Set or Query the Tektronix Background Color"
 syntax = "OSC 16 ; spec ST"
 status = "stub"
-summary = "Recognised and ignored; freminal has no Tektronix emulation mode."
+summary = "Recognised and ignored; freminal deliberately has no Tektronix emulation mode."
 concepts = ["osc-parsing"]
 description = '''
 Nothing is stored or answered, but the value still occupies its place in an
 OSC 10-19 chain, so a later code in the same sequence is not misaligned by
 it.
 '''
+internal_notes = """
+Not implemented on purpose: freminal has no Tektronix mode, so there is no Tektronix colour to
+set. Consumed and ignored in ansi_components/osc_colors.rs.
+"""
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "h3-Operating-System-Commands"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-1-6.101B"
 
 [gap]
-importance = "low"
+importance = "not-planned"

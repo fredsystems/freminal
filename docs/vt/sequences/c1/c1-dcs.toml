@@ -9,8 +9,8 @@ XTGETTCAP (`+q`); other device control strings, including kitty's
 `@kitty-...` kitten transport, are consumed silently. The 8-bit form
 (`0x90`) acts only when S8C1T is active, in ANSI mode, and at a UTF-8
 character boundary."""
-internal_notes = """7-bit dispatch `ansi.rs:633-635`, 8-bit dispatch
-`ansi.rs:574-577`. The string body and its own ST/CAN/SUB handling are in
+internal_notes = """7-bit dispatch `ansi.rs` (`ansiparser_inner_escape`), 8-bit dispatch
+`ansi.rs` (`ansi_parser_inner_empty`). The string body and its own ST/CAN/SUB handling are in
 `ansi_components/dcs.rs`; the sub-command table is `csi` and `dcs` family
 entries (DECRQSS, XTGETTCAP)."""
 

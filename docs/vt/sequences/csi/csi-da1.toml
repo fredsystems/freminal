@@ -6,11 +6,31 @@ status = "done"
 summary = "Reports the terminal's primary device-attributes string."
 description = """
 A bare `CSI c` or `CSI 0 c` requests the report; any other parameter is
-ignored. The reply identifies the terminal and the feature set it claims.
+ignored. The reply is `CSI ? 65 ; 1 ; 4 ; 17 ; 18 ; 22 c`: a VT500-level
+terminal (65) that claims these features:
+
+- 1: 132 columns
+- 4: sixel graphics
+- 17: terminal state interrogation, backed today by DECRQSS and DECRQM. DECRQPSR (`CSI Ps $ w`,
+  which reports the cursor information, DECCIR, and the tab stops, DECTABSR) and DECRQTSR
+  (`CSI Ps $ u`) are not implemented yet and are planned
+- 18: windowing capability, the DEC windowing extension that adds left and right margins (DECLRMM
+  and DECSLRM)
+- 22: ANSI color
+
+It does not claim a printer port (2) or selective erase (6), which freminal does not
+implement. In VT52 mode `ESC Z` answers `ESC / Z` instead.
 """
 internal_notes = """
-See freminal-terminal-emulator/src/ansi_components/csi_commands/da.rs; routed
-at none/none/c in the CSI dispatch table (csi_commands/mod.rs).
+Parsed in `ansi_components/csi_commands/da.rs` and routed at none/none/c in the CSI dispatch table
+(`csi_commands/mod.rs`); answered by `handle_request_device_attributes`
+(`terminal_handler/reports.rs`), which also answers the VT52 `ESC Z`.
+
+Feature 17 is the interrogation extension. DEC STD 070 groups DECRQSS, DECRQM, DECRQPSR and DECRQTSR
+under it, and xterm sends 17 at its VT500 level where it also has DECRQPSR. freminal has DECRQSS
+and DECRQM but neither DECRQPSR nor DECRQTSR yet. The feature stays in the reply because both are
+planned; until they land the claim is wider than the implementation. Feature 18 is DEC's windowing extension, the DECSLRM family that
+freminal has, and has nothing to do with the XTWINOPS window operations.
 """
 
 [[reference]]

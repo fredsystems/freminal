@@ -4,13 +4,18 @@ number = 80
 name = "Sixel Display Mode"
 syntax = "CSI ? 80 h"
 status = "done"
-summary = "Controls whether the cursor advances past a Sixel image or the image overwrites in place."
+summary = "Set draws a Sixel image at the top-left of the screen without moving the cursor; reset draws it at the cursor and moves the cursor below it."
 description = """
-Set: the cursor does not advance past the image. Reset (default): the cursor advances below the
-image, scrolling if needed.
+Set: the image is drawn at the top-left corner of the screen. It is clipped to the visible rows
+and width, the screen does not scroll, and the cursor does not move. Reset (default): the image is
+drawn at the cursor and the cursor moves to column 1 of the row below the image, scrolling if
+needed.
 """
 internal_notes = """
 Added per the 183.5 audit: present in the code (`Decsdm`) but missing from COVERAGE (Task 20.5).
+Set (`Decsdm::DisplayMode`) places with `ImagePlacementMode::FixedOrigin`; reset uses `Inline`.
+`handle_sixel` (`terminal_handler/graphics_sixel.rs`) passes `PlacementCursor::BelowImage` in both
+modes, and `FixedOrigin` ignores it, so only the `Inline` placement moves the cursor.
 """
 
 [[reference]]

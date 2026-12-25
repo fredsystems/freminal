@@ -10,7 +10,7 @@ is the 7-bit-ANSI-mode form; the unrelated VT52 `ESC F` (graphics mode) is a
 separate, working path.
 '''
 internal_notes = '''
-`standard.rs:289` dispatches to `TerminalOutput::CursorToLowerLeftCorner`;
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::CursorToLowerLeftCorner`;
 the `CursorToLowerLeftCorner` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) debug-logs "HP ESC F (cursor to lower-left)
 intentionally ignored" and does nothing further (Task 147.23). Status
 corrected from COVERAGE's `missing` to `stub` (R183.6): the sequence is

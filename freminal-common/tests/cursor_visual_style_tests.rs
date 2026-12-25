@@ -4,7 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use freminal_common::cursor::CursorVisualStyle; // adjust module path if needed
-use proptest::{prop_assert_eq, prop_assert_ne, proptest};
+use proptest::{prop_assert_eq, proptest};
 
 // ---------- Deterministic Unit Tests ----------
 
@@ -31,54 +31,33 @@ fn equality_and_debug_work() {
 }
 
 #[test]
-fn from_usize_known_values() {
-    assert_eq!(
-        CursorVisualStyle::from(2),
-        CursorVisualStyle::BlockCursorSteady
-    );
-    assert_eq!(
-        CursorVisualStyle::from(3),
-        CursorVisualStyle::UnderlineCursorBlink
-    );
-    assert_eq!(
-        CursorVisualStyle::from(4),
-        CursorVisualStyle::UnderlineCursorSteady
-    );
-    assert_eq!(
-        CursorVisualStyle::from(5),
-        CursorVisualStyle::VerticalLineCursorBlink
-    );
-    assert_eq!(
-        CursorVisualStyle::from(6),
-        CursorVisualStyle::VerticalLineCursorSteady
-    );
+fn from_decscusr_maps_one_to_six() {
+    for (ps, style) in [
+        (1, CursorVisualStyle::BlockCursorBlink),
+        (2, CursorVisualStyle::BlockCursorSteady),
+        (3, CursorVisualStyle::UnderlineCursorBlink),
+        (4, CursorVisualStyle::UnderlineCursorSteady),
+        (5, CursorVisualStyle::VerticalLineCursorBlink),
+        (6, CursorVisualStyle::VerticalLineCursorSteady),
+    ] {
+        assert_eq!(CursorVisualStyle::from_decscusr(ps), Some(style), "{ps}");
+    }
 }
 
 #[test]
-fn from_usize_default_fallback() {
-    // Anything not in 2..=6 falls back to BlockCursorBlink
-    for v in [0, 1, 7, 42, usize::MAX] {
-        assert_eq!(
-            CursorVisualStyle::from(v),
-            CursorVisualStyle::BlockCursorBlink
-        );
+fn from_decscusr_selects_nothing_for_zero_and_above_six() {
+    for v in [0, 7, 42, 255, usize::MAX] {
+        assert_eq!(CursorVisualStyle::from_decscusr(v), None, "{v}");
     }
 }
 
 proptest! {
-    /// Values outside 2..=6 map to `BlockCursorBlink`
+    /// Only 1..=6 select a style.
     #[test]
-    fn from_usize_outside_range_defaults_to_block(value in proptest::num::usize::ANY) {
-        let style = CursorVisualStyle::from(value);
-        if !(2..=6).contains(&value) {
-            prop_assert_eq!(style, CursorVisualStyle::BlockCursorBlink);
-        }
-    }
-
-    /// Values 2–6 map to non-default styles
-    #[test]
-    fn from_usize_in_range_not_default(value in 2usize..=6usize) {
-        let style = CursorVisualStyle::from(value);
-        prop_assert_ne!(style, CursorVisualStyle::BlockCursorBlink);
+    fn from_decscusr_is_some_exactly_for_one_to_six(value in proptest::num::usize::ANY) {
+        prop_assert_eq!(
+            CursorVisualStyle::from_decscusr(value).is_some(),
+            (1..=6).contains(&value)
+        );
     }
 }

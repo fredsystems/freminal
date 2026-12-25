@@ -7,7 +7,7 @@ codes = "7"
 internal_notes = '''
 SGR.md note: "Swap foreground and background colors; inconsistent
 emulation". Underline color (SGR 58) is deliberately not swapped by
-this (see the SGR 58 entry). `freminal-common/src/sgr.rs:86`
+this (see the SGR 58 entry). `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`
 (`7 => Self::ReverseVideo`); the `ReverseVideo` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 

@@ -9,8 +9,10 @@ description = """Outside a sequence, in ground state, it is silently
 ignored."""
 internal_notes = """Same cancel behaviour as CAN (`c0-can`); ECMA-48 defines
 SUB only as a replacement for an invalid character, not this cancel
-convention, which follows xterm's `sos_table` `CASE_SUB` and the DEC VT500
-state machine (Task 129.C5, Task 134.9)."""
+convention, which follows xterm's `CASE_SUB` and the DEC VT500 state machine.
+Deliberate difference from xterm: xterm also draws an error character (U+2426)
+for SUB on VT220 and later; freminal cancels the sequence and draws nothing
+(maintainer decision)."""
 
 [[reference]]
 source = "ecma-48"

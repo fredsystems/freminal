@@ -45,6 +45,7 @@ use crate::buffer_states::modes::{
     sync_updates::SynchronizedUpdates,
     theme::{ColorScheme, ColorSchemeReporting},
     unknown::{ModeNamespace, UnknownMode},
+    urxvt_mouse::UrxvtMouse,
     xt_rev_wrap2::XtRevWrap2,
     xtcblink::XtCBlink,
     xtextscrn::{AltScreen47, AltScreen1047, SaveCursor1048, XtExtscrn},
@@ -118,6 +119,7 @@ pub enum Mode {
     Deccolm(Deccolm),
     Declrmm(Declrmm),
     Decsclm(Decsclm),
+    UrxvtMouse(UrxvtMouse),
     Decnkm(Decnkm),
     Decbkm(Decbkm),
     Decnrcm(Decnrcm),
@@ -225,9 +227,10 @@ impl Mode {
             b"?1004" => Self::XtMseWin(XtMseWin::new(&mode)),
             b"?1005" => Self::mouse_encoding_mode(mode, MouseEncoding::Utf8, 1005),
             b"?1006" => Self::mouse_encoding_mode(mode, MouseEncoding::Sgr, 1006),
-            // ?1015 (urxvt mouse) intentionally omitted — the format clashes
-            // with DL / SD / window manipulation sequences and is not
-            // recommended; ?1006 (SGR) is the preferred replacement.
+            // ?1015 (urxvt mouse): recognised, never implemented — the format
+            // clashes with DL / SD / window manipulation sequences and ?1006
+            // (SGR) replaces it. DECRQM answers permanently reset.
+            b"?1015" => Self::UrxvtMouse(UrxvtMouse::new(&mode)),
             b"?1007" => Self::AlternateScroll(AlternateScroll::new(&mode)),
             b"?1016" => Self::mouse_encoding_mode(mode, MouseEncoding::SgrPixels, 1016),
             b"?1034" => Self::MetaSendsEighthBit(MetaSendsEighthBit::new(&mode)),
@@ -295,6 +298,7 @@ impl ReportMode for Mode {
             Self::Decbkm(decbkm) => decbkm.report(override_mode),
             Self::Decnrcm(decnrcm) => decnrcm.report(override_mode),
             Self::Decsclm(decsclm) => decsclm.report(override_mode),
+            Self::UrxvtMouse(urxvt) => urxvt.report(override_mode),
             Self::Decawm(decawm) => decawm.report(override_mode),
             Self::Decanm(decanm) => decanm.report(override_mode),
             Self::Dectem(dectem) => dectem.report(override_mode),
@@ -360,6 +364,7 @@ impl fmt::Display for Mode {
             Self::Dectem(dectem) => write!(f, "{dectem}"),
             Self::Decscnm(decscnm) => write!(f, "{decscnm}"),
             Self::Decsclm(decsclm) => write!(f, "{decsclm}"),
+            Self::UrxvtMouse(urxvt) => write!(f, "{urxvt}"),
             Self::Deccolm(deccolm) => write!(f, "{deccolm}"),
             Self::Declrmm(declrmm) => write!(f, "{declrmm}"),
             Self::Decnkm(decnkm) => write!(f, "{decnkm}"),
