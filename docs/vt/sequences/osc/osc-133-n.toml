@@ -13,8 +13,10 @@ a prompt without sending `D` for the previous command.
 The `cl=`, `click_events=` and `freminal_move_keys=` options work as they do on
 `A`: they ask freminal to turn a click in the prompt into cursor keys or a click
 report (see `OSC 133 ; A`), and the new prompt replaces whatever the previous one asked for.
-`m`, `v` and `w` (movement across lines, and up and down) are not implemented, so a click on
-another line does nothing; `move-keys=` and `special_key=` are not implemented and are ignored.
+`cl=` acts on the logical line the cursor is on, where rows joined by soft wraps count as one
+line; a click on another logical line does nothing, because `m`, `v` and `w` (movement across
+lines, and up and down) are not implemented. `click_events=` reports any qualifying click on or
+below the prompt row. `move-keys=` and `special_key=` are not implemented and are ignored.
 
 Unlike the proposal, freminal does not do a fresh-line first, as kitty, foot,
 Konsole and Contour do not either: the prompt is shown exactly as the shell drew

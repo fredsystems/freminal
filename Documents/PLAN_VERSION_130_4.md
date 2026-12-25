@@ -17128,6 +17128,36 @@ over `7f8e9432..d010bead`; nothing blocking. Each finding is an entry below or i
 - **S3 — `MASTER_PLAN.md` still says Stub.** Not changed on this branch: the orchestrator adds
   the Task 237 rows at merge.
 
+PR #731 review (CodeRabbit, 2026-12-25): four findings, each checked against the code and the zsh
+and fish documentation; all four hold and are fixed.
+
+- **237.C14 — The zsh workarounds were offered for an unconditional global `ZDOTDIR` (5055599596).**
+  zsh reads the global zshenv first; an unconditional `export ZDOTDIR=...` there overrides the
+  login environment, the pane `env` and freminal's folder, so zsh reads neither freminal's script
+  nor `~/.zshenv`. *Fix:* the user page limits the workarounds to a conditional default and says
+  an unconditional assignment must become one or be removed; the troubleshooting line matches.
+  *Status:* fixed in the CodeRabbit commit.
+- **237.C15 — `osc-133-n` said a click on another line does nothing (5055599600).** In
+  `gui/terminal/prompt_click.rs`, `cl=` acts on the cursor's logical line, soft-wrapped rows
+  included, and `click_events=` reports any qualifying click on or below the prompt row. *Fix:*
+  each request kind states its behaviour in `osc-133-n`; `osc-133-a`'s `cl=` bullet says logical
+  line. *Status:* fixed in the CodeRabbit commit.
+- **237.C16 — The bash pty fixtures quoted the script path with literal quotes (5055599605).** A
+  `TMPDIR` holding an apostrophe would break the rcfile. *Fix:* `test_shells::quote()` in
+  `prompt_position_tests.rs` and `move_key_tests.rs`; the zsh fixtures load through `ZDOTDIR` and
+  the fish ones already use `quote_for`. *Status:* fixed in the CodeRabbit commit.
+- **237.C17 — The fish restore split a directory containing a newline (5055599610).** Command
+  substitution splits on newlines, at both the comparison and the fallback's split and join.
+  *Fix:* the block joins and splits with `printf` piped to `read -z` (no command substitution;
+  `read -z` and `--delimiter` exist in every fish the script loads in, where `string collect`
+  needs 3.1 and trims trailing newlines), verified on fish 3.7.1 and 4.9.3. The test report now
+  reads what a child program receives. Two regression tests (unchanged startup; an earlier
+  `/early` prepend), both with a value holding a newline, and a third pinning that an earlier
+  snippet's empty value stays empty and its erase stays erased (my review caught the first draft
+  erasing an empty value). No version bump: this PR already moved
+  v8 to v9. bash and zsh restore straight from the sentinel and need no change. *Status:* fixed
+  in the CodeRabbit commit.
+
 ---
 
 ## Unicode 18 (out of scope)

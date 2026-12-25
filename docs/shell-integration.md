@@ -49,7 +49,10 @@ For fish, freminal's directory is in `XDG_DATA_DIRS` only long enough for fish t
 
 A `ZDOTDIR` (zsh) or `XDG_DATA_DIRS` (fish) set in a [layout](layouts.md) pane's `env` counts as your own value: zsh reads your startup files from that `ZDOTDIR`, and fish gets that `XDG_DATA_DIRS` back. An inherited `ZDOTDIR` or `XDG_DATA_DIRS` (one in freminal's own environment) is kept the same way even when it is not valid UTF-8.
 
-zsh has one limit. If the global zshenv (`/etc/zshenv` or `/etc/zsh/zshenv`, depending on how your zsh was built) sets `ZDOTDIR`, zsh reads it before freminal's script can restore yours, while `ZDOTDIR` still points at freminal's folder. A default such as `: ${ZDOTDIR:=$HOME/.config/zsh}` is then not applied, and zsh reads `~/.zshenv` and the rest from `$HOME`. An unconditional `export ZDOTDIR=...` sends zsh away from freminal's script, which turns the integration off without a message. Set `ZDOTDIR` in the login environment instead, so that freminal and your shell both inherit it, or in the pane's `env`, or in `~/.zshenv`.
+zsh has one limit. zsh reads the global zshenv (`/etc/zshenv` or `/etc/zsh/zshenv`, depending on how your zsh was built) first, and `$ZDOTDIR/.zshenv` after it. If the global zshenv sets `ZDOTDIR`, that runs before freminal's script can restore yours, while `ZDOTDIR` still points at freminal's folder. What happens next depends on how it is set:
+
+- **A conditional default**, such as `: ${ZDOTDIR:=$HOME/.config/zsh}`. The default is not applied, because `ZDOTDIR` is already set, and zsh reads `~/.zshenv` and the rest from `$HOME`. To have your own `ZDOTDIR` used, set it in the login environment, so that freminal and your shell both inherit it, or in the pane's `env`, or in `~/.zshenv`.
+- **An unconditional assignment**, such as `export ZDOTDIR=...`. It overrides the login environment, the pane's `env` and freminal's folder, so zsh never reads freminal's script or your `~/.zshenv`, and the integration is off without a message. None of the workarounds above help. Change the assignment in the global zshenv to a conditional default (the form above), or remove it.
 
 The scripts are only loaded for a shell that freminal starts itself. They are not loaded when the pane runs a command instead of a shell (for example `freminal -- htop`), when the shell is anything other than bash, zsh or fish, or over `ssh` on a remote machine.
 
@@ -226,7 +229,7 @@ Other points:
 
 - **Two tools mark the same prompt.** Once a pane has seen freminal's own scripts, freminal ignores other tools' OSC 133 markers (Starship, fish's built-in ones, kitty's) in that pane, so they cannot create duplicate blocks. This holds even in a nested shell that does not run freminal's scripts, until the pane is fully reset (see above). In a pane that has never seen freminal's scripts, those tools' markers drive command blocks instead. Reporting your directory twice (OSC 7) is harmless.
 - **`~/.bashrc` is not read.** Your default shell is a login bash, which reads `~/.bash_profile` (or `~/.bash_login`, or `~/.profile`) and not `~/.bashrc`, just as it does without shell integration. Source `~/.bashrc` from `~/.bash_profile`, as shown in [How it is turned on](#how-it-is-turned-on).
-- **zsh has no integration, with no message.** Check whether `/etc/zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`; see [How it is turned on](#how-it-is-turned-on) for the workarounds.
+- **zsh has no integration, with no message.** Check whether `/etc/zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`; see [How it is turned on](#how-it-is-turned-on). A conditional default has workarounds there, and an unconditional assignment has to be changed or removed.
 - **`sudo` refuses to run.** Turn off `sudo_preserve_terminfo`, as above.
 - **Changes have no effect.** Settings that change how a pane is started apply to new panes only.
 

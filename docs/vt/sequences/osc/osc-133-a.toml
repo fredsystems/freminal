@@ -35,13 +35,14 @@ neither gets no click handling. A third, `freminal_move_keys=1`, only changes
 which keys `cl=` sends.
 
 - `cl=<value>` asks for cursor keys. Any non-empty value is treated as `line`,
-  as the proposal allows: a click on the input line the cursor is on is
+  as the proposal allows: a click on the logical input line the cursor is on is
   answered with that many Left or Right key presses, encoded as freminal encodes
-  those keys under the pane's current modes. The click position counts glyphs,
-  so a wide character or a grapheme cluster counts once, and it is held to the
-  input: not before the cell where `B` was seen, and not past the end of the
-  input. `m`, `v` and `w` (movement across lines, and up and down) are not
-  implemented, so a click on another line does nothing.
+  those keys under the pane's current modes. Rows joined by soft wraps count as
+  one line. The click position counts glyphs, so a wide character or a grapheme
+  cluster counts once, and it is held to the input: not before the cell where
+  `B` was seen, and not past the end of the input. `m`, `v` and `w` (movement
+  across lines, and up and down) are not implemented, so a click on another
+  logical line does nothing.
 - `click_events=1` or `click_events=2` asks for the click itself, for a shell
   that places its own cursor (fish 4.1 and later do). Freminal sends one SGR
   mouse press, `CSI < 0 ; col ; row M`, 1-based. With `1` the row is the screen

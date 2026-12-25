@@ -1170,13 +1170,17 @@ fn fish_xdg_report(original: Option<&str>, early: &str, term_program: &str) -> F
         Some(value) if !value.is_empty() => value,
         _ => "/usr/local/share:/usr/share",
     };
+    // What a child program receives, written by a child so no fish command
+    // substitution (which splits on newlines) touches the value.
+    let xdg_file = fixture.tmp.path().join("xdg-report");
     let command = format!(
         "{early}\nsource {}\n\
-         if set -q XDG_DATA_DIRS; echo XDG:set:(string join : -- $XDG_DATA_DIRS); else; echo XDG:unset; end\n\
+         command sh -c 'if [ \"${{XDG_DATA_DIRS+x}}\" = x ]; then printf \"set:%s\" \"$XDG_DATA_DIRS\"; else printf unset; fi' > {}\n\
          set -q __FREMINAL_FISH_DATA_DIR; and echo DATA_SENTINEL:set\n\
          set -q __FREMINAL_FISH_XDG_DATA_DIRS; and echo XDG_SENTINEL:set\n\
          functions -q __freminal_mark_prompt_start; and echo LOADED:yes\n",
-        quote_for(TestShell::Fish, &script.display().to_string())
+        quote_for(TestShell::Fish, &script.display().to_string()),
+        quote_for(TestShell::Fish, &xdg_file.display().to_string())
     );
     let mut cmd = Command::new(TestShell::Fish.program());
     cmd.args(["--no-config", "-c", &command])
@@ -1194,14 +1198,16 @@ fn fish_xdg_report(original: Option<&str>, early: &str, term_program: &str) -> F
     isolate_shell_env(&mut cmd);
     let output = cmd.output().expect("run fish");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let value = stdout.lines().find_map(|l| l.strip_prefix("XDG:"));
-    let xdg_data_dirs = match value {
-        Some("unset") => None,
-        Some(set) => set.strip_prefix("set:").map(str::to_owned),
-        None => panic!(
-            "no XDG line: stdout {stdout:?} stderr {:?}",
+    let reported = std::fs::read(&xdg_file).unwrap_or_else(|e| {
+        panic!(
+            "no XDG report ({e}): stdout {stdout:?} stderr {:?}",
             String::from_utf8_lossy(&output.stderr)
-        ),
+        )
+    });
+    let reported = String::from_utf8_lossy(&reported);
+    let xdg_data_dirs = match reported.as_ref() {
+        "unset" => None,
+        set => set.strip_prefix("set:").map(str::to_owned),
     };
     FishXdgReport {
         xdg_data_dirs,
@@ -1279,6 +1285,44 @@ fn fish_change_before_the_script_keeps_the_change_minus_freminals_entry() {
         report.xdg_data_dirs.as_deref(),
         Some("/early:/usr/local/share:/usr/share")
     );
+    assert_sentinels_gone(&report);
+}
+
+/// A directory containing a newline is restored byte for byte.
+#[test]
+fn fish_xdg_data_dirs_with_a_newline_is_restored_exactly() {
+    if !fish_installed() {
+        return;
+    }
+    let report = fish_xdg_report(Some("/a\nb:/c"), "", "freminal");
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some("/a\nb:/c"));
+    assert_sentinels_gone(&report);
+}
+
+/// A change made before the script runs keeps a directory containing a newline.
+#[test]
+fn fish_change_before_the_script_keeps_a_directory_with_a_newline() {
+    if !fish_installed() {
+        return;
+    }
+    let early = "set -gx XDG_DATA_DIRS /early:$XDG_DATA_DIRS";
+    let report = fish_xdg_report(Some("/a\nb:/c"), early, "freminal");
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some("/early:/a\nb:/c"));
+    assert_sentinels_gone(&report);
+}
+
+/// An earlier snippet that set the variable to the empty string leaves it set
+/// and empty; one that erased it leaves it unset.
+#[test]
+fn fish_change_before_the_script_to_empty_or_unset_is_kept() {
+    if !fish_installed() {
+        return;
+    }
+    let report = fish_xdg_report(Some("/a:/b"), "set -gx XDG_DATA_DIRS ''", "freminal");
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some(""));
+    assert_sentinels_gone(&report);
+    let report = fish_xdg_report(Some("/a:/b"), "set -e XDG_DATA_DIRS", "freminal");
+    assert_eq!(report.xdg_data_dirs, None);
     assert_sentinels_gone(&report);
 }
 

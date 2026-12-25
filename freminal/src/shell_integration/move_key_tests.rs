@@ -35,8 +35,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::test_shells::{
-    BASH_STATE_RESET, LOCALE_CANDIDATES, PtyShell, Session, TestShell, find_from, readline_bash,
-    shell_on_path, strip_terminal_sequences, utf8_locale,
+    BASH_STATE_RESET, LOCALE_CANDIDATES, PtyShell, Session, TestShell, find_from, quote,
+    readline_bash, shell_on_path, strip_terminal_sequences, utf8_locale,
 };
 
 /// The private left key: `CSI 64976 u`.
@@ -260,8 +260,8 @@ fn bash_private_move_keys_move_without_running_the_users_right_binding() {
     std::fs::write(
         &rcfile,
         format!(
-            "{BASH_STATE_RESET}PS1='P> '\n. '{}'\nbind '\"\\e[C\": \"Q\"'\n",
-            script.display()
+            "{BASH_STATE_RESET}PS1='P> '\n. {}\nbind '\"\\e[C\": \"Q\"'\n",
+            quote(&script.display().to_string())
         ),
     )
     .expect("write rcfile");

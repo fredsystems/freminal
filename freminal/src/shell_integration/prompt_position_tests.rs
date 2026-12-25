@@ -25,7 +25,7 @@ use std::ffi::OsStr;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
 use super::test_shells::{
-    BASH_STATE_RESET, PtyShell, Session, TestShell, find_from, readline_bash, shell_on_path,
+    BASH_STATE_RESET, PtyShell, Session, TestShell, find_from, quote, readline_bash, shell_on_path,
 };
 
 /// The size of the pty and of the emulator the output is replayed into.
@@ -178,7 +178,10 @@ fn bash_prompt_is_where_bash_drew_it() {
     let rcfile = session.tmp.path().join("rcfile");
     std::fs::write(
         &rcfile,
-        format!("{BASH_STATE_RESET}PS1='P> '\n. '{}'\n", script.display()),
+        format!(
+            "{BASH_STATE_RESET}PS1='P> '\n. {}\n",
+            quote(&script.display().to_string())
+        ),
     )
     .expect("write rcfile");
     let mut command = session.command(&bash);

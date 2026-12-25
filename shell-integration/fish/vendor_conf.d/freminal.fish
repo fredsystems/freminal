@@ -42,7 +42,16 @@ if set -q __FREMINAL_FISH_DATA_DIR
         if test -n "$__FREMINAL_FISH_XDG_DATA_DIRS"
             set rest $__FREMINAL_FISH_XDG_DATA_DIRS
         end
-        set -l current (string join : -- $XDG_DATA_DIRS)
+        # The value is joined and split through `read -z`, never a command
+        # substitution: a substitution splits its output on newlines, which
+        # would alter a directory whose name contains one.
+        set -l current ''
+        set -l parts $XDG_DATA_DIRS
+        if test (count $parts) -gt 0
+            set -l first $parts[1]
+            set -e parts[1]
+            printf '%s' $first :$parts | read -z current
+        end
         if test "$current" = "$entry:$rest"
             if set -q __FREMINAL_FISH_XDG_DATA_DIRS
                 set -gx XDG_DATA_DIRS "$__FREMINAL_FISH_XDG_DATA_DIRS"
@@ -52,13 +61,23 @@ if set -q __FREMINAL_FISH_DATA_DIR
         else
             # Splits on ':', so a resources path containing ':' is not
             # supported (such a path cannot be an XDG_DATA_DIRS entry anyway).
-            set -l items (string split : -- $XDG_DATA_DIRS)
+            set -l items
+            printf '%s' $current | read -z -d : -a items
+            # `read` yields nothing for an empty value; a variable set to the
+            # empty string is one empty item, and an erased one is none.
+            if test (count $items) -eq 0; and test (count $XDG_DATA_DIRS) -gt 0
+                set items ''
+            end
             set -l at (contains -i -- $entry $items)
             if test -n "$at"
                 set -e items[$at[1]]
             end
             if test (count $items) -gt 0
-                set -gx XDG_DATA_DIRS (string join : -- $items)
+                set -l joined ''
+                set -l first $items[1]
+                set -e items[1]
+                printf '%s' $first :$items | read -z joined
+                set -gx XDG_DATA_DIRS "$joined"
             else
                 set -eg XDG_DATA_DIRS
             end
