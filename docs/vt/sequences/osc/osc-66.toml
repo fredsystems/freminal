@@ -23,10 +23,9 @@ a block follows kitty's rules: a combining character joins the block,
 overwriting the top-left cell erases it, overwriting another cell of its top
 row turns it into spaces, and text meeting a lower row skips past the block.
 Insert, delete and erase controls (ICH, DCH, ECH, EL, ED, IL, DL) and scrolling
-inside margins erase the blocks they would split. A block that IL, DL or a
-scroll splits is erased on every row, including rows already in the
-scrollback; the character and erase controls clear only its rows on the
-screen. Copying a selection copies a
+inside margins erase the blocks they would split. Every such erase, and text
+that takes a block apart, removes the whole block: its rows already in the
+scrollback go too, so no part of it is left behind. Copying a selection copies a
 block's text once, and the columns a wrapped block left empty at the end of the
 line above are not copied as spaces. A search finds a block once. A window resize keeps a block
 only if every row of it keeps its columns.

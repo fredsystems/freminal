@@ -15777,7 +15777,16 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
   smoke: about 530 exec/s, `cov` 14576, `ft` 70238, no finding. The 300 s run is under 249.4.
 - **249.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing editing notes),
   `docs/vt/sequences/osc-66.toml`, and a changelog fragment. Verification: `vt check`,
-  `lint-markdown`, `changelog check`, `site-data`.
+  `lint-markdown`, `changelog check`, `site-data`. **Done** (2026-12-24): one rule in the
+  reference for every control that erases or takes apart a block, with the spec's silence on the
+  scrollback stated as freminal's choice; `osc-66.toml` likewise; fragment
+  `text-sizing-torn-block-erased-whole.toml`, and the last sentence of Task 246's unreleased
+  fragment (character and erase controls clear only screen rows) removed so the two agree. The
+  docs pass found that "XTRESTORE of the saved screen rows" (246.C1, the stub, R249.1) names the
+  path wrongly: `restore_rows_at_top` is driven only by Reset Terminal putting the open
+  shell-integration prompt back at the top of the cleared screen (`prompt_restore.rs`), and the
+  user-facing text says so. The ruling covers that path as intended. `vt check`,
+  `lint-markdown`, `changelog check` and `site-data` pass.
 - **249.4 — Gates and benchmarks.** Before/after on `bench_wide_line_edits`,
   `bench_erase_display*`, `bench_region_scroll` and `bench_region_scroll_declrmm` (5% gate);
   `Cell` and `Row` sizes unchanged; the full gate list.
