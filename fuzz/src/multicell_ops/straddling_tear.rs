@@ -3,25 +3,32 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! The oracle for blocks that reach into the scrollback across a line move.
+//! The oracle for blocks that reach into the scrollback across an erase.
 //!
 //! A text sizing block more than one row tall can have its top-left cell in
-//! the scrollback while its lower rows are on the screen. A line move (a
-//! scroll, a reverse index, an insert or delete of lines, an unscroll, or the
-//! line save of a region) that tears such a block must erase it on every row
-//! it covers, the scrollback rows included, never leave those rows behind as a
-//! stub. A move that does not reach the block leaves it whole, and a full
-//! screen line feed carries it into the scrollback intact.
+//! the scrollback while its lower rows are on the screen. Anything that erases
+//! or takes apart such a block must erase it on every row it covers, the
+//! scrollback rows included, and never leave those rows behind as a stub. That
+//! holds for every control that can reach a block:
+//!
+//! - line moves: a scroll, a reverse index, an insert or delete of lines, an
+//!   unscroll, and the line save of a region;
+//! - edits of cells: insert, delete and erase of characters, EL, ED 0 to 2;
+//! - a change of line size (DECDWL, DECDHL), which a block scaled above one
+//!   cannot be drawn on;
+//! - text, and blocks drawn over a block (in either insert mode), which take
+//!   apart whatever they land on, and the columns that insert mode opens;
+//! - the restore of saved screen rows.
+//!
+//! A control that does not reach the block leaves it whole, and a full screen
+//! line feed carries it into the scrollback intact.
 //!
 //! So a block whose top-left cell was in the scrollback, and was whole,
-//! before a line move is, afterwards, either still whole at the row the
-//! move's translation sends its top row to, or gone: no lower-row cell of it
-//! is left in any retained row. Cell edits (insert, delete and erase of
-//! characters, EL, ED, insert mode) and line size changes edit only the screen
-//! and leave such a stub by design, so they are not line moves and are not
-//! checked here. Text is not a line move either (`moves_rows` leaves it out),
-//! so the scroll an autowrap makes is covered by the buffer's unit tests, not
-//! by this oracle.
+//! before such an operation is, afterwards, either still whole at the row the
+//! operation's translation sends its top row to (a cell edit records none, so
+//! rows keep their numbers), or gone: no lower-row cell of it is left in any
+//! retained row. ED 3 and ED 22 are not checked: they drop or move whole rows
+//! instead of erasing cells.
 //!
 //! A block is followed by what it is (size, sizing, text, left column), as
 //! the structure oracle follows a remnant, because rows have no identity the
@@ -509,6 +516,29 @@ mod tests {
         );
         assert_eq!(
             followed.check(None, other.buffer()),
+            Err(OracleFailure::TornBlockRemnant { old_origin_number })
+        );
+    }
+
+    #[test]
+    fn a_three_row_block_cut_on_its_screen_rows_with_a_packed_top_row_is_a_remnant() {
+        // The screen-only erase of a cell edit, as the buffer once left it: the
+        // packed history row stays and every screen row of the block is clear.
+        let session = straddling(3);
+        let followed = StraddlingBlocks::capture(session.buffer());
+        assert_eq!(followed.followed(), 1, "setup: the block is followed");
+        let old_origin_number = followed.followed[0].origin.get();
+        let cut = packed_straddling_at(5, 3);
+        let index = cut
+            .buffer()
+            .row_index_of(followed.followed[0].origin)
+            .expect("setup: the top row is retained");
+        assert!(
+            cut.buffer().rows()[index].is_evicted(),
+            "setup: the top row is packed"
+        );
+        assert_eq!(
+            followed.check(None, cut.buffer()),
             Err(OracleFailure::TornBlockRemnant { old_origin_number })
         );
     }

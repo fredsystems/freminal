@@ -12,7 +12,8 @@
 //! reflows, both alternate-screen entries, idle compaction and compression,
 //! sweeps of the cluster table over text made of long grapheme clusters,
 //! command blocks opened and closed at the cursor, small image placements, and
-//! a full reset.
+//! a full reset, and saving screen rows and restoring them at the top of the
+//! screen (XTSAVE and XTRESTORE).
 //! The driver ([`Session`]) does what the terminal handler does around each
 //! call, so a block or a mark reaches the buffer the way it does from a real
 //! sequence. Reaching a state like "a 3-row block, cut by ICH, then
@@ -29,14 +30,15 @@
 //!   are not checked, each a place the buffer is documented to leave a partial block:
 //!   a block whose top rows have left the retained rows (scrollback eviction,
 //!   or the alternate screen dropping top rows), a block lying partly in the
-//!   scrollback and partly on the screen (edits reach only the rows on the
-//!   screen, never history, so such a block can be torn), and a block that
-//!   was in that state earlier and has since scrolled wholly into history.
-//!   While any retained row is packed into a compressed block, the partial
-//!   blocks remembered from earlier checks are kept even when no cell of them
-//!   is seen: a block whose top row is packed is invisible to the scan, an edit
-//!   can erase its lower rows, and an unscroll can restore the top row on its
-//!   own. The memory is dropped again once no row is packed.
+//!   scrollback and partly on the screen (no erase leaves such a block torn,
+//!   and the straddling-tear check below holds the ones it can follow to
+//!   whole-or-gone; this check does not read across the boundary), and a block
+//!   that was in that state earlier and has since scrolled wholly into
+//!   history. While any retained row is packed into a compressed block, the
+//!   partial blocks remembered from earlier checks are kept even when no cell
+//!   of them is seen: a block whose top row is packed is invisible to the
+//!   scan, and an unscroll can restore the top row on its own. The memory is
+//!   dropped again once no row is packed.
 //! - **Row marks cover the cells**: a row's block mark is at least what its
 //!   cells need.
 //! - **Wide glyphs are whole**: every filler cell directly follows a head,
@@ -120,17 +122,16 @@
 //!   Only rows at or after the splice are renumbered, so the holders that
 //!   matter sit on or below the bottom of the region. Without a translation
 //!   (a scroll that rotates the screen's rows in place) nothing is checked.
-//! - **A line move leaves no stub of a block from the scrollback**
+//! - **No erase leaves a stub of a block from the scrollback**
 //!   (`straddling_tear`): a block more than one row tall whose top-left cell was
-//!   in the scrollback, and which was whole, is after a scroll, reverse index,
-//!   insert or delete of lines, unscroll, or the line save of a region either
-//!   still whole where the move's translation sends its top row, or gone: no
-//!   lower-row cell of it is left in any retained row. Cell edits and line size
-//!   changes still leave a stub on the screen's rows only and are not held to
-//!   this. A block that cannot be told from another (same size, text and left
-//!   column), or that has a packed row, is not followed. Text is not a line
-//!   move here, so the scroll an autowrap makes is covered by the buffer's
-//!   unit tests, not by this oracle.
+//!   in the scrollback, and which was whole, is after a line move (scroll,
+//!   reverse index, insert or delete of lines, unscroll, the line save of a
+//!   region), a cell edit (insert, delete or erase of characters, EL, ED 0 to
+//!   2), a change of line size, text or a block drawn in either insert mode, or
+//!   the restore of saved screen rows, either still whole where the operation's
+//!   translation sends its top row, or gone: no lower-row cell of it is left in
+//!   any retained row. A block that cannot be told from another (same size,
+//!   text and left column), or that has a packed row, is not followed.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!

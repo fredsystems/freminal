@@ -213,12 +213,10 @@ enum Exemption {
     /// drops the oldest rows, and the alternate screen drops top rows when it
     /// shrinks, so the rows that remain are the lower part of the block.
     TopRowsEvicted,
-    /// The block lies partly in the scrollback and partly on the screen.
-    /// Cell edits (insert, delete and erase of characters, EL, ED, insert
-    /// mode) and line size changes touch only the rows on the screen, so a
-    /// block that crosses the boundary may be torn there. A line move that
-    /// tears such a block erases it on every row, history included, which the
-    /// straddling-tear oracle holds the buffer to; it is not this exemption.
+    /// The block lies partly in the scrollback and partly on the screen. This
+    /// check does not read across that boundary; the straddling-tear oracle
+    /// holds every erase of such a block to leaving it whole or gone on every
+    /// row, history included.
     StraddlesHistory,
     /// A block of the same size and text was found in one of the two states
     /// above earlier. Rows have no identity the oracle can read, and what is
@@ -357,12 +355,9 @@ struct WindowRender {
 pub(super) enum LowerRows {
     /// Every row of the block must be whole.
     Required,
-    /// The block's top is in the scrollback, so its lower rows may have been
-    /// erased: a cell edit changes only the screen, and one operation can
-    /// scroll a block into history and edit what is still on screen before any
-    /// check sees it straddle. Only the lower rows go, so once a row has gone
-    /// every row below it must have gone too. A line move does not leave such
-    /// a block torn (it erases it on every row); this stays for the cell edits.
+    /// The block's top is in the scrollback, so its lower rows may be missing.
+    /// Only the lower rows go, so once a row has gone every row below it must
+    /// have gone too.
     MayBeLost,
 }
 

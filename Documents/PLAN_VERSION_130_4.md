@@ -15766,7 +15766,15 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
   rows (`capture_visible_rows`, `restore_rows_at_top`) so XTRESTORE is reached; seeds for each
   control on a straddling block, the golden updated; unit tests that fire on a hand-made
   screen-only erase for a cell edit. Verification: fuzz crate tests, `fuzz-replay`, a 300 s
-  `multicell_ops` run (record runs, `cov`, `ft`).
+  `multicell_ops` run (record runs, `cov`, `ft`). **Done** (2026-12-24): `may_erase_straddlers`
+  in the driver follows the line moves plus ICH, DCH, ECH, EL, ED 0/1/2, line width, text, long
+  clusters, blocks (both insert modes) and the new restore; ED 3 and ED 22 are left out. Extended
+  operations 8 `SaveScreenRows { first, last }` and 9 `RestoreScreenRows`; every committed input
+  decodes as before. Fifteen `straddle_edited_*` seeds, one per control plus one compressed;
+  with the erase clamped back to the window start all fifteen fail the oracle. Driver tests show
+  the oracle runs after each erasing operation and not after CR, a cursor move, ED 3 or a save;
+  removing `EraseLine`, `LineWidth` or `RestoreScreenRows` from the predicate fails them. 30 s
+  smoke: about 530 exec/s, `cov` 14576, `ft` 70238, no finding. The 300 s run is under 249.4.
 - **249.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing editing notes),
   `docs/vt/sequences/osc-66.toml`, and a changelog fragment. Verification: `vt check`,
   `lint-markdown`, `changelog check`, `site-data`.
@@ -15778,7 +15786,18 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
 
 ### Cleanup entries (Task 249)
 
-None yet.
+- **249.C1 — The structure oracle still excuses a block straddling the scrollback.** Surface:
+  249.2 (exemption assessment). Impact: `Exemption::StraddlesHistory` and
+  `LowerRows::MayBeLost` in `fuzz/src/multicell_ops/oracles.rs` exist because edits used to
+  leave a straddling block's scrollback rows behind. After 249.1 no known path does, so the
+  excuse can hide a real tear (a false negative of the oracle; production unaffected). With both
+  switched off, every seed, regression and 400 noise inputs passed and a 45 s run found nothing;
+  only the oracle's own hand-made-stub tests failed. `TopRowsEvicted` and `AlreadyPartial` stay
+  (eviction still leaves lower rows legitimately). Scope of fix: those two exemptions and their
+  unit tests. Approach: remove them, turn their tests into tests that the structure oracle now
+  fails on such a stub, and run 300 s of `multicell_ops`. Verification: fuzz crate tests,
+  `fuzz-replay`, the 300 s run with no finding. Status: scheduled in this task, after 249.4's
+  fuzz run.
 
 ---
 

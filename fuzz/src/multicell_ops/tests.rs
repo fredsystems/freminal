@@ -67,6 +67,21 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("splice_command_block", "CommandBlock"),
     ("splice_placement", "PlaceImage"),
     ("splice_placement_inside_clipped", "Unscroll"),
+    ("straddle_edited_after_compress", "EraseChars"),
+    ("straddle_edited_by_block_in_insert_mode", "Block"),
+    ("straddle_edited_by_dch", "DeleteChars"),
+    ("straddle_edited_by_decdwl", "LineWidth"),
+    ("straddle_edited_by_ech", "EraseChars"),
+    ("straddle_edited_by_ed_0", "EraseDisplay"),
+    ("straddle_edited_by_ed_1", "EraseDisplay"),
+    ("straddle_edited_by_ed_2", "EraseDisplay"),
+    ("straddle_edited_by_el_0", "EraseLine"),
+    ("straddle_edited_by_el_1", "EraseLine"),
+    ("straddle_edited_by_el_2", "EraseLine"),
+    ("straddle_edited_by_ich", "InsertChars"),
+    ("straddle_edited_by_restored_rows", "RestoreScreenRows"),
+    ("straddle_edited_by_text_in_insert_mode", "Text"),
+    ("straddle_edited_by_widened_pair", "Text"),
     ("straddle_torn_after_compress", "CompressIdle"),
     ("straddle_torn_by_delete_lines", "DeleteLines"),
     ("straddle_torn_by_insert_lines", "InsertLines"),
@@ -350,8 +365,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 47 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 47, "{seen:?}");
+    // 49 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 49, "{seen:?}");
 }
 
 /// What every committed input decodes to, one line each. A change to how
@@ -605,6 +620,21 @@ fn has_straddling_block(session: &Session) -> bool {
         && block_rows.last().is_some_and(|last| *last >= window)
 }
 
+/// Whether any readable retained row holds a cell of a block more than one row
+/// tall.
+fn holds_tall_block_cell(session: &Session) -> bool {
+    session
+        .buffer()
+        .rows()
+        .iter()
+        .filter(|row| !row.is_evicted())
+        .any(|row| {
+            row.cells()
+                .iter()
+                .any(|cell| cell.multicell().is_some_and(|geometry| geometry.rows() > 1))
+        })
+}
+
 /// Whether any readable retained row holds a block cell.
 fn holds_block_cell(session: &Session) -> bool {
     session
@@ -681,4 +711,69 @@ fn the_straddle_seeds_tear_a_block_reaching_into_the_scrollback_with_their_last_
             "{name}: the block is erased on every row"
         );
     }
+}
+
+/// Each edit seed builds a block that reaches into the scrollback, then edits
+/// the cells of its screen row with one control.
+#[test]
+fn the_edit_seeds_erase_a_block_reaching_into_the_scrollback_whole() {
+    let mut tested = 0;
+    for (name, _) in SEED_FAMILIES
+        .iter()
+        .filter(|(name, _)| name.starts_with("straddle_edited_"))
+    {
+        let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+        let input = decode_input(&bytes);
+        // The setup ends at the last line feed, or at the compression after it.
+        let setup = input
+            .ops
+            .iter()
+            .rposition(|op| matches!(family(op).as_str(), "LineFeed" | "CompressIdle"))
+            .map(|at| at + 1)
+            .expect("the seed sets up a straddling block");
+        // The block is read before compaction packs its top row.
+        let packing = input.ops[..setup]
+            .iter()
+            .position(|op| family(op) == "CompactIdle")
+            .unwrap_or(setup);
+        let mut session = Session::new(input.header);
+        assert_eq!(
+            session.run(&input.ops[..packing], input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            has_straddling_block(&session),
+            "{name}: the block reaches into the scrollback before the edit"
+        );
+        assert_eq!(
+            session.run(&input.ops[packing..setup], input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        if *name == "straddle_edited_after_compress" {
+            let buffer = session.buffer();
+            let window = buffer.rows().len() - buffer.terminal_height();
+            assert!(
+                buffer.rows()[window - 1].is_evicted(),
+                "{name}: the block's top row is packed before the edit"
+            );
+        }
+        let followed_before = session.straddling_blocks_followed();
+        assert_eq!(
+            session.run(&input.ops[setup..], input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            session.straddling_blocks_followed() > followed_before,
+            "{name}: the oracle followed the block through the edit"
+        );
+        assert!(
+            !holds_tall_block_cell(&session),
+            "{name}: the block is erased on every row"
+        );
+        tested += 1;
+    }
+    assert_eq!(tested, 15);
 }
