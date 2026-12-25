@@ -17157,6 +17157,30 @@ and fish documentation; all four hold and are fixed.
   erasing an empty value). No version bump: this PR already moved
   v8 to v9. bash and zsh restore straight from the sentinel and need no change. *Status:* fixed
   in the CodeRabbit commit.
+- **237.C18 — fish 3.0's `read` drops bytes that are not valid UTF-8 (CodeRabbit 5055878214).**
+  *Surface:* the 237.C17 restore joined and split `XDG_DATA_DIRS` with `printf ... | read -z`.
+  fish 3.0's `read` decodes piped input one character at a time in a UTF-8 locale and drops
+  invalid bytes. Hand check on a real fish 3.0.2 (en_US.UTF-8): an earlier snippet prepends
+  `/early/\xff/share` to `/res:/a:/b`, and with the 6c0f5d78 block a child receives
+  `/early//share:/a:/b`. *Fix:* no pipe, `read` or command substitution. A local path variable
+  (`set -l --path items $XDG_DATA_DIRS`) is split on `:` inside the `set` builtin, and `"$items"`
+  joins it with `:`. Checked in fish's source: in 3.0.0 `env_set` splits a path variable with
+  `split_string(str, ':')`, which keeps empty pieces (`""` gives one empty item), quoted
+  expansion uses the variable's delimiter, and export is `wcs2string(as_string())`, which keeps
+  the raw bytes; 4.10.0 has the same `colon_split`. Run on fish 3.0.2, 3.7.1 and 4.9.3: raw bytes,
+  embedded and trailing newlines, and an empty item are all kept. A set but element-less
+  variable is still one empty item, and an erased one stays erased. fish 4.10 (2026-12-21) makes
+  every `*_DIRS` variable a path variable, `__FREMINAL_FISH_XDG_DATA_DIRS` included, so the
+  sentinel is quoted to join it back with `:`. Plain `set` keeps `XDG_DATA_DIRS`'s path-variable
+  status, and it is exported joined with `:` either way. Only source was checked for 4.10;
+  CI's macOS leg installs Homebrew's fish, which runs this path on 4.10. *Verify:* a regression
+  test passes `/early/\xff/share` through the environment, runs in a UTF-8 locale and checks the
+  child's bytes. It cannot fail on 6c0f5d78 with the fish versions in CI or the dev shell
+  (3.7 and later keep the byte through `read`; only fish older than about 3.1 drops it), so the
+  failure is the 3.0.2 hand check above. The new block on 3.0.2 gives
+  `/early/\xff/share:/a:/b` and keeps a newline, an empty value (set) and an erase (unset);
+  unchanged startup restores `/a:/b`. The
+  newline and empty/erased tests stay. *Status:* fixed in the 237.C18 commit.
 
 ---
 

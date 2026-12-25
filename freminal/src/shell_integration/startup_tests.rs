@@ -32,7 +32,9 @@
 //!
 //! A bash that is not installed is skipped with a visible message.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,7 +42,7 @@ use std::process::{Command, Stdio};
 use super::sync_to_disk;
 use super::test_shells::{
     BASH_NO_LINE_EDITING, BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws,
-    isolate_shell_env, osc133_payloads, quote, quote_for, reported_pid,
+    isolate_shell_env, osc133_payloads, quote, quote_for, reported_pid, utf8_locale,
 };
 
 /// Temporary directory holding a fake home, the synced scripts, the fake system
@@ -1147,8 +1149,8 @@ fn zsh_errors_from_the_users_zshenv_are_visible() {
 /// What a fish that sourced the script reports about `XDG_DATA_DIRS` and the
 /// two sentinels.
 struct FishXdgReport {
-    /// `None` when the variable is not set, else its value joined with `:`.
-    xdg_data_dirs: Option<String>,
+    /// `None` when the variable is not set, else its raw bytes joined with `:`.
+    xdg_data_dirs: Option<Vec<u8>>,
     data_dir_sentinel_set: bool,
     xdg_sentinel_set: bool,
     /// Whether the integration itself loaded (its prompt function exists).
@@ -1162,6 +1164,27 @@ struct FishXdgReport {
 /// before the script is sourced, standing in for a conf.d snippet that ran
 /// first.
 fn fish_xdg_report(original: Option<&str>, early: &str, term_program: &str) -> FishXdgReport {
+    fish_xdg_report_with(original, early, term_program, FishExtraEnv::None)
+}
+
+/// An extra environment variable, and optionally a locale, for the fish a
+/// report starts.  The value is raw bytes so it can hold what is not UTF-8.
+enum FishExtraEnv {
+    None,
+    Bytes {
+        name: &'static str,
+        value: Vec<u8>,
+        locale: Option<&'static str>,
+    },
+}
+
+/// [`fish_xdg_report`] with an [`FishExtraEnv`] passed to fish.
+fn fish_xdg_report_with(
+    original: Option<&str>,
+    early: &str,
+    term_program: &str,
+    extra: FishExtraEnv,
+) -> FishXdgReport {
     let fixture = Fixture::new();
     let resources = fixture.tmp.path().join("resources");
     let script = resources.join(TestShell::Fish.script());
@@ -1196,6 +1219,20 @@ fn fish_xdg_report(original: Option<&str>, early: &str, term_program: &str) -> F
         None => cmd.env_remove("__FREMINAL_FISH_XDG_DATA_DIRS"),
     };
     isolate_shell_env(&mut cmd);
+    if let FishExtraEnv::Bytes {
+        name,
+        value,
+        locale,
+    } = extra
+    {
+        cmd.env(name, OsString::from_vec(value));
+        if let Some(locale) = locale {
+            cmd.env("LANG", locale).env("LC_ALL", locale);
+            if let Some(archive) = std::env::var_os("LOCALE_ARCHIVE") {
+                cmd.env("LOCALE_ARCHIVE", archive);
+            }
+        }
+    }
     let output = cmd.output().expect("run fish");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let reported = std::fs::read(&xdg_file).unwrap_or_else(|e| {
@@ -1204,10 +1241,10 @@ fn fish_xdg_report(original: Option<&str>, early: &str, term_program: &str) -> F
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    let reported = String::from_utf8_lossy(&reported);
-    let xdg_data_dirs = match reported.as_ref() {
-        "unset" => None,
-        set => set.strip_prefix("set:").map(str::to_owned),
+    let xdg_data_dirs = if reported == b"unset" {
+        None
+    } else {
+        reported.strip_prefix(b"set:").map(<[u8]>::to_vec)
     };
     FishXdgReport {
         xdg_data_dirs,
@@ -1255,7 +1292,7 @@ fn fish_set_xdg_data_dirs_is_restored() {
         return;
     }
     let report = fish_xdg_report(Some("/a:/b"), "", "freminal");
-    assert_eq!(report.xdg_data_dirs.as_deref(), Some("/a:/b"));
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some(b"/a:/b".as_slice()));
     assert_sentinels_gone(&report);
 }
 
@@ -1266,7 +1303,7 @@ fn fish_empty_xdg_data_dirs_is_restored_as_empty() {
         return;
     }
     let report = fish_xdg_report(Some(""), "", "freminal");
-    assert_eq!(report.xdg_data_dirs.as_deref(), Some(""));
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some(b"".as_slice()));
     assert_sentinels_gone(&report);
 }
 
@@ -1278,12 +1315,15 @@ fn fish_change_before_the_script_keeps_the_change_minus_freminals_entry() {
     }
     let early = "set -gx XDG_DATA_DIRS /early:$XDG_DATA_DIRS";
     let report = fish_xdg_report(Some("/a:/b"), early, "freminal");
-    assert_eq!(report.xdg_data_dirs.as_deref(), Some("/early:/a:/b"));
+    assert_eq!(
+        report.xdg_data_dirs.as_deref(),
+        Some(b"/early:/a:/b".as_slice())
+    );
     assert_sentinels_gone(&report);
     let report = fish_xdg_report(None, early, "freminal");
     assert_eq!(
         report.xdg_data_dirs.as_deref(),
-        Some("/early:/usr/local/share:/usr/share")
+        Some(b"/early:/usr/local/share:/usr/share".as_slice())
     );
     assert_sentinels_gone(&report);
 }
@@ -1295,7 +1335,10 @@ fn fish_xdg_data_dirs_with_a_newline_is_restored_exactly() {
         return;
     }
     let report = fish_xdg_report(Some("/a\nb:/c"), "", "freminal");
-    assert_eq!(report.xdg_data_dirs.as_deref(), Some("/a\nb:/c"));
+    assert_eq!(
+        report.xdg_data_dirs.as_deref(),
+        Some(b"/a\nb:/c".as_slice())
+    );
     assert_sentinels_gone(&report);
 }
 
@@ -1307,8 +1350,43 @@ fn fish_change_before_the_script_keeps_a_directory_with_a_newline() {
     }
     let early = "set -gx XDG_DATA_DIRS /early:$XDG_DATA_DIRS";
     let report = fish_xdg_report(Some("/a\nb:/c"), early, "freminal");
-    assert_eq!(report.xdg_data_dirs.as_deref(), Some("/early:/a\nb:/c"));
+    assert_eq!(
+        report.xdg_data_dirs.as_deref(),
+        Some(b"/early:/a\nb:/c".as_slice())
+    );
     assert_sentinels_gone(&report);
+}
+
+/// A directory that is not valid UTF-8 survives byte for byte, in the default
+/// locale and in a UTF-8 one (an older fish's `read` drops such bytes there).
+#[test]
+fn fish_change_before_the_script_keeps_a_directory_that_is_not_utf8() {
+    if !fish_installed() {
+        return;
+    }
+    let early = "set -gx XDG_DATA_DIRS $FREMINAL_TEST_EARLY_DIR:$XDG_DATA_DIRS";
+    let early_dir = b"/early/\xff/share".to_vec();
+    let expected = b"/early/\xff/share:/a:/b".as_slice();
+    let mut locales = vec![None];
+    locales.extend(utf8_locale().map(Some));
+    for locale in locales {
+        let report = fish_xdg_report_with(
+            Some("/a:/b"),
+            early,
+            "freminal",
+            FishExtraEnv::Bytes {
+                name: "FREMINAL_TEST_EARLY_DIR",
+                value: early_dir.clone(),
+                locale,
+            },
+        );
+        assert_eq!(
+            report.xdg_data_dirs.as_deref(),
+            Some(expected),
+            "locale {locale:?}"
+        );
+        assert_sentinels_gone(&report);
+    }
 }
 
 /// An earlier snippet that set the variable to the empty string leaves it set
@@ -1319,7 +1397,7 @@ fn fish_change_before_the_script_to_empty_or_unset_is_kept() {
         return;
     }
     let report = fish_xdg_report(Some("/a:/b"), "set -gx XDG_DATA_DIRS ''", "freminal");
-    assert_eq!(report.xdg_data_dirs.as_deref(), Some(""));
+    assert_eq!(report.xdg_data_dirs.as_deref(), Some(b"".as_slice()));
     assert_sentinels_gone(&report);
     let report = fish_xdg_report(Some("/a:/b"), "set -e XDG_DATA_DIRS", "freminal");
     assert_eq!(report.xdg_data_dirs, None);
@@ -1334,14 +1412,14 @@ fn fish_restore_runs_whatever_term_program_says() {
         return;
     }
     let other = fish_xdg_report(Some("/a:/b"), "", "other");
-    assert_eq!(other.xdg_data_dirs.as_deref(), Some("/a:/b"));
+    assert_eq!(other.xdg_data_dirs.as_deref(), Some(b"/a:/b".as_slice()));
     assert_sentinels_gone(&other);
     assert!(
         !other.integration_loaded,
         "the integration loaded under another terminal"
     );
     let ours = fish_xdg_report(Some("/a:/b"), "", "freminal");
-    assert_eq!(ours.xdg_data_dirs.as_deref(), Some("/a:/b"));
+    assert_eq!(ours.xdg_data_dirs.as_deref(), Some(b"/a:/b".as_slice()));
     assert_sentinels_gone(&ours);
     assert!(
         ours.integration_loaded,

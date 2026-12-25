@@ -39,45 +39,37 @@ if set -q __FREMINAL_FISH_DATA_DIR
     function __freminal_restore_xdg_data_dirs
         set -l entry $__FREMINAL_FISH_DATA_DIR
         set -l rest /usr/local/share:/usr/share
+        # Quoted: fish 4.10 makes every *_DIRS variable, this sentinel
+        # included, a path variable (a list); quoting joins it back with ':'.
         if test -n "$__FREMINAL_FISH_XDG_DATA_DIRS"
-            set rest $__FREMINAL_FISH_XDG_DATA_DIRS
+            set rest "$__FREMINAL_FISH_XDG_DATA_DIRS"
         end
-        # The value is joined and split through `read -z`, never a command
-        # substitution: a substitution splits its output on newlines, which
-        # would alter a directory whose name contains one.
-        set -l current ''
-        set -l parts $XDG_DATA_DIRS
-        if test (count $parts) -gt 0
-            set -l first $parts[1]
-            set -e parts[1]
-            printf '%s' $first :$parts | read -z current
-        end
-        if test "$current" = "$entry:$rest"
+        # `items` is a path variable, so fish splits each element on ':' itself
+        # and "$items" joins them with ':'.  Nothing goes through a pipe, `read`
+        # or a command substitution: those split on newlines or, in fish 3.0's
+        # `read`, drop bytes that are not valid UTF-8.  A resources path
+        # containing ':' is not supported (such a path cannot be an
+        # XDG_DATA_DIRS entry anyway).
+        set -l --path items $XDG_DATA_DIRS
+        if test "$items" = "$entry:$rest"
             if set -q __FREMINAL_FISH_XDG_DATA_DIRS
                 set -gx XDG_DATA_DIRS "$__FREMINAL_FISH_XDG_DATA_DIRS"
             else
                 set -eg XDG_DATA_DIRS
             end
         else
-            # Splits on ':', so a resources path containing ':' is not
-            # supported (such a path cannot be an XDG_DATA_DIRS entry anyway).
-            set -l items
-            printf '%s' $current | read -z -d : -a items
-            # `read` yields nothing for an empty value; a variable set to the
-            # empty string is one empty item, and an erased one is none.
-            if test (count $items) -eq 0; and test (count $XDG_DATA_DIRS) -gt 0
+            # A variable that is set but has no elements is one empty item.
+            if test (count $items) -eq 0; and set -q XDG_DATA_DIRS
                 set items ''
             end
             set -l at (contains -i -- $entry $items)
             if test -n "$at"
                 set -e items[$at[1]]
             end
+            # Plain `set` keeps whether XDG_DATA_DIRS is a path variable (fish
+            # 4.10 makes it one); either way it is exported joined with ':'.
             if test (count $items) -gt 0
-                set -l joined ''
-                set -l first $items[1]
-                set -e items[1]
-                printf '%s' $first :$items | read -z joined
-                set -gx XDG_DATA_DIRS "$joined"
+                set -gx XDG_DATA_DIRS "$items"
             else
                 set -eg XDG_DATA_DIRS
             end
