@@ -15789,7 +15789,21 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
   `lint-markdown`, `changelog check` and `site-data` pass.
 - **249.4 — Gates and benchmarks.** Before/after on `bench_wide_line_edits`,
   `bench_erase_display*`, `bench_region_scroll` and `bench_region_scroll_declrmm` (5% gate);
-  `Cell` and `Row` sizes unchanged; the full gate list.
+  `Cell` and `Row` sizes unchanged; the full gate list. **Done** (2026-12-24): the base
+  (`37ba7bc9`, exported with `git archive`) and the branch's bench binaries were run alternately,
+  three rounds each, each run after CPU `avg10` fell below 2.00. Medians: every
+  `bench_region_scroll`, `bench_region_scroll_declrmm` and `bench_wide_line_edits` id within
+  +1.4%, `erase_to_end_of_display_80x24` -2.4%, `erase_display_80x24_bce` +1.2%. A first
+  `--baseline` comparison against a baseline captured on a loaded machine showed large spurious
+  improvements and was discarded. Callgrind on the Criterion test-mode run was not usable (about
+  4.7 G instructions of fixture setup per filter swamp the measured work); the changed code runs
+  only on rows that hold a tall block, which no bench builds. No type changed (`row.rs`, the
+  cell module and `freminal-common` untouched), so `Cell` and `Row` are unchanged. Fuzz: two
+  300 s `multicell_ops` runs, after 249.2 (108,384 runs, about 360 exec/s, `cov` 15075, `ft`
+  79939) and after 249.C1 (above), no finding. Gates, each run separately and exit 0:
+  `cargo xtask test`, clippy (`--workspace --all-targets --all-features -D warnings`), machete,
+  fmt, `check-docs`, `check-windows`, `lint-markdown`, `changelog check`, `vt check`, `typos`,
+  `fuzz-replay`; `site-data` under 249.3.
 - **249.5 — Reviews.** A spec review and an adversarial review of the whole branch; every
   finding fixed or recorded as a 249.Cn entry.
 
