@@ -11,8 +11,9 @@ top of the screen without scrolling.
 '''
 internal_notes = '''
 `handle_vt52_escape` emits `ReverseIndex` (`ansi.rs`), the same output as RI; `Buffer::handle_ri`
-(`lines.rs`) scrolls the region down at the top margin. With DECLRMM set and the cursor outside the
-left and right margins it only moves up and never scrolls.
+(`lines.rs`) scrolls the region down at the top margin. Its DECLRMM case (cursor outside the left and
+right margins) is unreachable in VT52 mode: `save_and_clear_modes_for_vt52` clears DECLRMM on
+entry. The top and bottom margins are not cleared, so a region set before entry still applies.
 '''
 
 [[reference]]

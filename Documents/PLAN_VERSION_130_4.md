@@ -15822,6 +15822,29 @@ cannot be checked is left out and listed in the subtask's note.
   in any source, so it is not a gap). The parser's handling of `CSI > SP c` is unchanged. Its
   only remaining mention is a pointer in `csi-da2`'s `internal_notes`, which is on the
   hands-off list, so Task 254 drops that pointer when it edits DA2.
+- **255.C5–255.C11 — CodeRabbit review on PR #729.** Each finding was checked against the
+  code at `861ec5dc` (after the Task 254 merge) and the cited source; all seven held, and all
+  are fixed in this task.
+  - **255.C5 (`csi-decsca`):** bit 19 of `TextAttributes` is now concealment, so the spare bits
+    are 20–23 (mask `0b1111_0000`); the field list names bit 19.
+  - **255.C6 (`dec-mode-2`):** only the implemented VT52 commands have their own entries; the
+    printer controls and the rest share `esc-vt52-other`.
+  - **255.C7 (VT52 cursor entries):** `save_and_clear_modes_for_vt52` clears DECAWM, `?45`,
+    `?1045` and DECLRMM on entry. Nothing in VT52 mode can set them again: the VT52 table
+    ignores `ESC [`, and 8-bit C1 is recognised only in ANSI mode. So `esc-vt52-cursor-left`
+    stops at column 0, and `esc-vt52-cursor-right` stops at the last column (halved on a
+    double-width row). The DECLRMM case in `esc-vt52-reverse-lf`'s notes is marked
+    unreachable. Top and bottom margins are not cleared on entry, so the margin text in the
+    up, down and reverse-index entries stands. No other `esc-vt52-*` entry claims a cleared mode.
+  - **255.C8 (`osc-1337`):** the tokenizer moved to `internal_notes`; the description gives the
+    64-argument limit (`MAX_ITERM2_FILE_ARGS`).
+  - **255.C9 (`osc-other`):** per ctlseqs, OSC 5 sets a special colour, OSC 105 resets it, and
+    OSC 6 / OSC 106 enable or disable a special-colour mode.
+  - **255.C10 (`esc-vt52-other`):** the summary says a C0 control inside the escape is still
+    executed (`vt52_control` passes it to `ansi_parser_inner_empty`; `ESC BEL` rings the bell).
+    The description says so too.
+  - **255.C11 (`PLAN_VERSION_130.md`):** the overview table marks Task 254 `Complete` and adds a
+    Task 255 row (`Complete`).
 - **255.C4 — `MASTER_PLAN.md` has no Task 255 rows.** Surface: review R5. Scope: Task Summary
   and Completion Tracking rows, and the v0.13.4 task list. Status: fixed by the orchestrator at the
   merge of `main` (rows added, 254 marked Complete).

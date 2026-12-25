@@ -10,7 +10,9 @@ Resetting this mode (`CSI ? 2 l`) enters VT52 mode; `ESC <` returns to ANSI mode
 with `CSI ? 2 h` while already in ANSI mode is a no-op, since the sequence only parses in that
 mode.
 
-Each VT52 command has its own entry, named "VT52: ..." in the escape sequences.
+Each VT52 command freminal implements has its own entry, named "VT52: ..." in the escape
+sequences; the commands it does not implement, such as the printer controls, share the
+"VT52: Other Escape Sequences" entry.
 """
 internal_notes = """
 Full VT52/ANSI state machine toggle; VT52 ESC sequences, `ESC <` returns to ANSI.

@@ -20,9 +20,10 @@ Two things to know if this is ever revisited. First, Documents/FUTURE_PLANS.md B
 DECSERA "honours DECSCA", which conflicts with DECSCA being not-planned; one of the two
 must change if B.54 is activated. Second, the "no per-cell protected-character bit"
 rationale still holds, but `TextAttributes`
-(freminal-common/src/buffer_states/text_attributes.rs) has 5 spare bits: bits 19-23 of its
-24-bit word, the top five bits of the third byte (mask `0b1111_1000`), always zero. Bits
-0-15 are `FontDecorationFlags` (all 16 assigned), bit 16 is weight, bits 17-18 are blink.
+(freminal-common/src/buffer_states/text_attributes.rs) has 4 spare bits: bits 20-23 of its
+24-bit word, the top four bits of the third byte (mask `0b1111_0000`), always zero. Bits
+0-15 are `FontDecorationFlags` (all 16 assigned), bit 16 is weight, bits 17-18 are blink, bit
+19 is concealment.
 """
 
 [[reference]]

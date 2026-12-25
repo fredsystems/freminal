@@ -2,7 +2,7 @@ family = "esc"
 name = "VT52: Other Escape Sequences"
 syntax = "ESC followed by any other byte (VT52 mode)"
 status = "stub"
-summary = "Any other byte after ESC in VT52 mode is consumed and ignored. Applies only in VT52 mode."
+summary = "Any other command byte after ESC in VT52 mode is consumed and ignored; a C0 control there, such as BEL, is still executed. Applies only in VT52 mode."
 description = '''
 Applies only in VT52 mode, which `CSI ? 2 l` enters. Bytes after ESC that VT52 has no
 command for do nothing. That includes the VT52 printer controls (`ESC ^`, `ESC _`, `ESC W`,
@@ -12,7 +12,8 @@ such as `ESC N` and `ESC n`.
 The characters from space to `/` (`ESC SP`, `ESC (`, `ESC )`, `ESC #` and so on) keep swallowing
 further bytes in that range, and the sequence ends at the first byte from `0` to `~`, so
 `ESC ( 0` and similar sequences vanish whole. A C0 control inside
-the sequence still acts: `ESC` starts a new escape, and `CAN` and `SUB` cancel it.
+the sequence still acts: `ESC` starts a new escape, `CAN` and `SUB` cancel it, and the others are
+executed as they are outside a sequence (`ESC BEL` rings the bell, for example).
 '''
 internal_notes = '''
 The final arm of `handle_vt52_escape` (`ansi.rs`) logs at debug and returns to ground; 0x20-0x2F goes to

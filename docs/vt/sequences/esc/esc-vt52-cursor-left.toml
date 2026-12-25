@@ -4,19 +4,18 @@ syntax = "ESC D (VT52 mode)"
 status = "done"
 summary = "Moves the cursor left one column. Applies only in VT52 mode."
 description = '''
-Applies only in VT52 mode, which `CSI ? 2 l` enters. Behaves like backspace and `CSI D`. It stops at
-the left edge, or at the left margin when left and right margins are set and the cursor is not left
-of that margin. With autowrap on, it can also wrap back onto the row above at the left edge:
-`CSI ? 45 h` wraps only when the current row continues a line that soft-wrapped from the row above,
-and `CSI ? 1045 h` wraps onto any row above (the top row of the scroll region cycles to the
-bottom).
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Behaves like backspace. It stops at the left
+edge of the screen and never wraps onto the row above: entering VT52 mode turns off autowrap,
+reverse wraparound and left and right margins, and nothing in VT52 mode can turn them back on.
 '''
 internal_notes = '''
 `handle_vt52_escape` emits `CursorBackward(1)` (`ansi.rs`), the same output as CUB and BS, handled
 by `Buffer::cursor_back` (`lines.rs`), which reverse-wraps only when DECAWM is on and `?45` or
-`?1045` is set. `?45` alone walks up with `RowsAbove::SoftWrapped`, `?1045` with `RowsAbove::Any`
-(`walk_rows_up`). The left stop is the left margin unless the cursor is already left of it, then
-column 0. xterm maps ESC D to the same `CursorBack(1)`.
+`?1045` is set, and stops at the left margin under DECLRMM. `save_and_clear_modes_for_vt52`
+(`terminal_handler/vt52_saved_modes.rs`) clears DECAWM, `?45`, `?1045` and DECLRMM on entry, and
+the VT52 parser has no CSI (`handle_vt52_escape` ignores `ESC [`; 8-bit C1 needs ANSI mode), so in
+VT52 mode only the column-0 stop is reachable. `ESC <` restores the saved modes. xterm maps ESC D to
+the same `CursorBack(1)`.
 '''
 
 [[reference]]
