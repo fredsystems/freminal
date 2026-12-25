@@ -660,16 +660,9 @@ tracked there, with rulings R243.1 and R243.2.
 
 ### B.39 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
 
-**Severity: Low** | **Reference: Task 145.C4 (R145.8)**
-
-The semantic-prompts proposal says `OSC 133 ; L` does a fresh-line (a `\r\n` unless the cursor is
-already in the first column), and that `A` and `N` do one before starting the prompt. freminal
-consumes `L` and does not add the fresh-line to `A` or `N`, so a prompt after output with no final
-newline starts mid-line, as it always has. Adding it moves the cursor at every prompt from every
-shell integration (freminal's own included, for example after zsh's `PROMPT_SP` mark), so it was
-kept out of Task 145. **Trigger:** a user report of a prompt starting mid-line, or the next
-shell-integration task. **Scope:** Small (handler arms, stream tests, the `osc-133-a`/`-l`
-entries), plus a manual check in all three shells.
+**Status: done in Task 237 (2026-12-24).** `OSC 133 ; L` does the fresh-line; `A` and `N`
+deliberately do not, as kitty, foot and Konsole do not. See `DESIGN_DECISIONS.md`, "The OSC 133
+marker convention", for the decision and its reason.
 
 ---
 
@@ -1133,6 +1126,25 @@ state a per-button set, each with its own press origin and Shift state, and repo
 held button whose press the pane reported. **Trigger:** a report of a chorded drag in a mouse
 program, or the next change to the held-button state. **Scope:** Small to medium (the held
 state, its two readers, `next_held_pointer_button` tests).
+
+---
+
+### B.78 — Fish on Windows: the XDG_DATA_DIRS Separator
+
+**Severity: Low** | **Reference: Task 237 (cleanup entry 237.C13)**
+
+freminal's fish injection joins its resources directory to `XDG_DATA_DIRS` with `:` on every
+platform. On Windows the directory starts with a drive letter (`C:\...`), so a fish that splits the
+variable on `:` would see `C` and `\...` instead of one path. This predates Task 237 and was not
+introduced by it.
+
+**Open question:** which separator a Windows fish (MSYS2, Cygwin, native builds) expects in
+`XDG_DATA_DIRS`, and whether it converts paths.
+
+**Approach:** check on a real Windows fish, then pick the separator per platform in the injection
+and in the fish restore's fallback branch, with tests. **Why deferred:** no user report, and the
+semantics need a Windows fish to check. **Trigger:** a report of fish integration not loading on
+Windows. **Scope:** Small (the separator in the injection and the restore script, plus tests).
 
 ---
 

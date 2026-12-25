@@ -27,7 +27,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI Ps SP A`                                                                                                | SR — Scroll Right                                 | csi       | missing | low         | —       |
 | `CSI > Ps ; Pv m`                                                                                            | XTMODKEYS — Set Key Modifier Options              | csi       | partial | low         | —       |
 | `OSC 133 ; A [ ; aid=id ] [ ; k=kind ] [ ; cl=value ] [ ; click_events=1\|2 ] [ ; freminal_move_keys=1 ] ST` | FTCS_PROMPT — Prompt Start                        | osc       | partial | low         | —       |
-| `OSC 133 ; L ST`                                                                                             | FTCS_FRESH_LINE — Fresh Line                      | osc       | stub    | low         | —       |
 | `OSC 133 ; N [ ; aid=id ] [ ; k=kind ] [ ; cl=value ] [ ; click_events=1\|2 ] [ ; freminal_move_keys=1 ] ST` | FTCS_NEW_COMMAND — New Command                    | osc       | partial | low         | —       |
 | `OSC 1337 ; command ST`                                                                                      | iTerm2 Other Sub-Commands                         | osc       | stub    | low         | —       |
 | `OSC 72 ; … ST`                                                                                              | Kitty Drag and Drop                               | osc       | missing | low         | v0.13.4 |

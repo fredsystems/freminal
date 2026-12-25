@@ -331,7 +331,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 244 | Double-Click Word Characters                | `PLAN_VERSION_130_4.md` (Task 244)            | Complete    | Task 221                      |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
 | 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
-| 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Stub        | Task 219                      |
+| 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Complete    | Task 219                      |
 | 248 | File-Transfer Symlink mtime Panic           | `PLAN_VERSION_130_4.md` (Task 248)            | Complete    | Task 102                      |
 | 252 | Kitty Clipboard Debug Test Counter Flake    | `PLAN_VERSION_130_4.md` (Task 252)            | Complete    | Task 146                      |
 | 245 | Notification Errors Logged by Kind          | `PLAN_VERSION_130_4.md` (Task 245)            | Complete    | None                          |
@@ -1069,7 +1069,8 @@ Update this section as tasks complete:
 | 253  | 2026-12-24 | 2026-12-24 | 253.1-253.4, R253.1 (B.76); fixes Task 250 (same root cause); PR #727 (`80574fb0`)                        |
 | 254  | 2026-12-24 | 2026-12-24 | R254.1-R254.10; 254.0-254.14, C1-C20 (C4/C5 in Task 255, C7 Task 256); PR #728 (`96fca8c0`)               |
 | 255  | 2026-12-24 | 2026-12-24 | 255.1-255.7, C1-C4 (C3 ruled); 254.C4/C5 done here; PR #729                                               |
-| 243  | 2026-12-24 | 2026-12-24 | R243.1-R243.2; 243.1-243.7, C1-C13 (C1 xterm, C2 skills, C7 B.77); PR #730                                |
+| 243  | 2026-12-24 | 2026-12-25 | R243.1-R243.3; 243.1-243.7, C1-C20 (C2 skills, C7 B.77); PR #730 (`76df2eb7`)                             |
+| 237  | 2026-12-24 | 2026-12-25 | Q237.1-Q237.2, R237.1-R237.7; 237.1-237.7, C1-C13 (C13 B.78); PR #731                                     |
 
 ---
 

@@ -1,4 +1,4 @@
-# freminal-shell-integration v8
+# freminal-shell-integration v9
 #
 # Freminal zsh integration body — sourced by our `.zshenv` during zsh's first
 # startup file: after only the user's own `.zshenv`, and before `.zprofile`,

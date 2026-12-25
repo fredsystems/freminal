@@ -560,11 +560,19 @@ impl Buffer {
     /// the left margin when origin mode is on (xterm `CarriageReturn`; the left
     /// margin is column 0 unless `DECLRMM` is set).
     pub const fn handle_cr(&mut self) {
-        self.cursor.pos.x = match (self.decom_enabled, self.declrmm_enabled) {
+        self.cursor.pos.x = self.carriage_return_column();
+        self.settle_wrap();
+    }
+
+    /// The column a carriage return moves the cursor to: column 0, or the left
+    /// margin when origin mode and `DECLRMM` are both on (xterm
+    /// `CarriageReturn`).
+    #[must_use]
+    pub const fn carriage_return_column(&self) -> usize {
+        match (self.decom_enabled, self.declrmm_enabled) {
             (Decom::OriginMode, Declrmm::Enabled) => self.scroll_region_left,
             _ => 0,
-        };
-        self.settle_wrap();
+        }
     }
 
     /// IND – Index (move down, scroll within DECSTBM region).
@@ -977,6 +985,43 @@ mod line_feed_row_reuse_tests {
             spare_bytes
         );
         assert_eq!(before - after, spare_bytes);
+    }
+}
+
+#[cfg(test)]
+mod carriage_return_column_tests {
+    //! The column a carriage return targets.
+
+    use freminal_common::buffer_states::modes::{declrmm::Declrmm, decom::Decom};
+
+    use crate::buffer::Buffer;
+
+    fn buffer_with_margins(origin: Decom, margins: Declrmm) -> Buffer {
+        let mut buf = Buffer::new(10, 3);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 8);
+        buf.set_declrmm(margins);
+        buf.set_decom_without_homing(origin);
+        buf
+    }
+
+    #[test]
+    fn it_is_column_zero_by_default() {
+        assert_eq!(Buffer::new(10, 3).carriage_return_column(), 0);
+    }
+
+    #[test]
+    fn it_is_the_left_margin_with_origin_mode_and_declrmm() {
+        let buf = buffer_with_margins(Decom::OriginMode, Declrmm::Enabled);
+        assert_eq!(buf.carriage_return_column(), 2);
+    }
+
+    #[test]
+    fn it_is_column_zero_with_only_one_of_them() {
+        let only_origin = buffer_with_margins(Decom::OriginMode, Declrmm::Disabled);
+        assert_eq!(only_origin.carriage_return_column(), 0);
+        let only_margins = buffer_with_margins(Decom::NormalCursor, Declrmm::Enabled);
+        assert_eq!(only_margins.carriage_return_column(), 0);
     }
 }
 

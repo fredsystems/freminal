@@ -422,8 +422,13 @@ impl TerminalHandler {
 
     /// Handle an OSC 133 (FTCS) shell integration marker.
     ///
-    /// Every parsed marker reaches this function, whoever emitted it.  `P`,
-    /// `L` and `k` are informational and never act.
+    /// Every parsed marker reaches this function, whoever emitted it.  `P`
+    /// and `k` are informational and never act.  `L` is the semantic-prompts
+    /// proposal's fresh-line request: it acts from any emitter, on either
+    /// screen, and moves the cursor to the start of the next line unless the
+    /// cursor is already at the start of one (see
+    /// [`Self::handle_fresh_line`]).  `A`, `N` and the other markers move no
+    /// cursor.
     ///
     /// Markers from any emitter drive command blocks until freminal's own
     /// shell integration emits one in this pane
@@ -452,6 +457,12 @@ impl TerminalHandler {
         // The marker's identifier is program-supplied text, so only the
         // marker letter is logged.
         tracing::debug!("OSC 133 FTCS marker: {}", ftcs_marker_letter(marker));
+        if matches!(marker, FtcsMarker::FreshLine) {
+            // `L` carries no identifier, so the shell-integration latch does
+            // not apply: it acts whichever emitter sent it.
+            self.handle_fresh_line();
+            return;
+        }
         let Some(key) = marker_key(marker) else {
             return;
         };
@@ -542,7 +553,8 @@ impl TerminalHandler {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;
                 self.finish_prompt_block(key, *status);
             }
-            // Never reached: these carry no key, so `marker_key` is `None`.
+            // Never reached: these carry no key, so `marker_key` is `None`
+            // (and `L` returned above).
             FtcsMarker::PromptProperty(_) | FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark => {
             }
         }
@@ -1948,6 +1960,133 @@ mod tests {
             notes[0].icon_data, None,
             "the GUI resolves it from its cache"
         );
+    }
+
+    // ── Fresh-line (OSC 133 ; L) ─────────────────────────────────────────────
+
+    /// Feed `bytes` through the whole parser + handler pipeline and return the
+    /// cursor as `(column, row)` along with the state.
+    fn feed_cursor(state: &mut TerminalState, bytes: &[u8]) -> (usize, usize) {
+        state.handle_incoming_data(bytes);
+        let pos = state.handler.cursor_pos();
+        (pos.x, pos.y)
+    }
+
+    /// The text of screen row `screen_row`, without trailing blanks.
+    fn row_text(state: &TerminalState, screen_row: usize) -> String {
+        let buffer = state.handler.buffer();
+        let Some(index) = buffer.screen_row_index(screen_row) else {
+            return String::new();
+        };
+        let text: String = buffer.rows()[index]
+            .cells()
+            .iter()
+            .filter(|cell| !cell.is_continuation())
+            .map(|cell| cell.into_utf8(buffer.clusters()))
+            .collect();
+        text.trim_end().to_string()
+    }
+
+    #[test]
+    fn fresh_line_after_text_moves_to_column_zero_of_the_next_row() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+        let mut st = TerminalState::default();
+        assert_eq!(feed_cursor(&mut st, b"foo\x1b]133;L\x1b\\"), (0, 1));
+        assert_eq!(row_text(&st, 0), "foo");
+    }
+
+    #[test]
+    fn fresh_line_at_column_zero_moves_nothing() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\r\x1b]133;L\x07"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"\n\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_from_a_pending_wrap_goes_to_the_next_row_without_skipping_one() {
+        let mut state = TerminalState::default();
+        let (width, _) = state.handler.win_size();
+        let mut bytes = vec![b'x'; width];
+        bytes.extend_from_slice(b"\x1b]133;L\x07");
+        assert_eq!(feed_cursor(&mut state, &bytes), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_on_the_bottom_row_scrolls_like_cr_lf() {
+        let mut state = TerminalState::default();
+        let (_, height) = state.handler.win_size();
+        let mut bytes = b"\x1b[999;1H".to_vec();
+        bytes.extend_from_slice(b"foo\x1b]133;L\x07");
+        assert_eq!(feed_cursor(&mut state, &bytes), (0, height - 1));
+        assert_eq!(
+            row_text(&state, height - 2),
+            "foo",
+            "the row with the text scrolled up by one"
+        );
+    }
+
+    #[test]
+    fn fresh_line_under_origin_mode_and_margins_targets_the_left_margin() {
+        // DECLRMM on, margins at columns 5..=20, origin mode on.
+        let mut state = TerminalState::default();
+        let setup = b"\x1b[?69h\x1b[5;20s\x1b[?6h";
+        assert_eq!(feed_cursor(&mut state, setup), (4, 0));
+        // At the left margin: nothing moves.
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (4, 0));
+        // Right of it: CR LF to the left margin of the next row.
+        assert_eq!(feed_cursor(&mut state, b"ab\x1b]133;L\x07"), (4, 1));
+    }
+
+    #[test]
+    fn fresh_line_works_on_the_alternate_screen() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b[?1049h"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_with_autowrap_off_at_the_last_column_moves_to_the_next_row() {
+        let mut state = TerminalState::default();
+        let (width, _) = state.handler.win_size();
+        // With autowrap off the cursor stays on the last column, so the line
+        // feed is the only thing that can move it down.
+        let mut bytes = b"\x1b[?7l".to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', width + 3));
+        assert_eq!(feed_cursor(&mut state, &bytes), (width - 1, 0));
+        assert_eq!(feed_cursor(&mut state, b"\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn fresh_line_with_linefeed_newline_mode_moves_one_row_not_two() {
+        let mut state = TerminalState::default();
+        assert_eq!(feed_cursor(&mut state, b"\x1b[20h"), (0, 0));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+        assert_eq!(row_text(&state, 0), "foo");
+    }
+
+    #[test]
+    fn fresh_line_acts_from_a_foreign_emitter_after_freminal_latched() {
+        let mut state = TerminalState::default();
+        state.handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
+            key: MarkerKey::freminal("freminal-1"),
+            kind: PromptKind::Initial,
+            click: None,
+        }));
+        assert_eq!(feed_cursor(&mut state, b"foo\x1b]133;L\x07"), (0, 1));
+    }
+
+    #[test]
+    fn prompt_start_and_new_command_after_text_move_no_cursor() {
+        for marker in [&b"\x1b]133;A\x07"[..], b"\x1b]133;N\x07"] {
+            let mut state = TerminalState::default();
+            assert_eq!(feed_cursor(&mut state, b"foo"), (3, 0));
+            assert_eq!(feed_cursor(&mut state, marker), (3, 0), "{marker:?}");
+        }
     }
 
     // ── Payload-free warn logging ────────────────────────────────────────────
