@@ -334,7 +334,7 @@ mod tests {
 
     use super::super::{
         driver::Session,
-        ops::{EraseDisplay, Header, Op},
+        ops::{Header, Op},
     };
     use super::*;
 
@@ -382,19 +382,6 @@ mod tests {
         before.check(None, session.buffer())
     }
 
-    fn origin_number(session: &Session) -> u64 {
-        let buffer = session.buffer();
-        let index = (0..buffer.rows().len())
-            .find(|&index| {
-                buffer.rows()[index]
-                    .cells()
-                    .iter()
-                    .any(|cell| cell.multicell().is_some())
-            })
-            .expect("a row holds the block");
-        buffer.row_number_at(index).get()
-    }
-
     /// A block the way the capture follows it, but with its top row taken to
     /// be the one at buffer index `origin`: the block whose top-left cell is
     /// the first cell of row `block_row`.
@@ -414,6 +401,53 @@ mod tests {
                 unread: Arc::default(),
             }],
         }
+    }
+
+    /// A block followed from one of its lower-row cells at (`row`, `col`), as
+    /// if that cell were its top-left one: the record the oracle would hold
+    /// for a block whose top-left cell is still where `row` is but whose rows
+    /// below it are not the block's.
+    fn following_lower_row_cell_as_origin(
+        buffer: &Buffer,
+        row: usize,
+        col: usize,
+    ) -> StraddlingBlocks {
+        let cells = buffer.rows()[row].cells();
+        let geometry = cells[col].multicell().expect("a block cell");
+        assert!(geometry.dy() > 0, "setup: a lower-row cell");
+        let signature = BlockSignature::of_cell(cells, col).expect("a block's signature");
+        StraddlingBlocks {
+            followed: vec![FollowedBlock {
+                origin: buffer.row_number_at(row),
+                geometry,
+                signature,
+                unread: Arc::default(),
+            }],
+        }
+    }
+
+    /// The buffer index of the first screen row.
+    fn screen_start(session: &Session) -> usize {
+        let buffer = session.buffer();
+        buffer.rows().len().saturating_sub(buffer.terminal_height())
+    }
+
+    /// A block `rows` tall at column `col`, straddling the window top with
+    /// the same row numbers as [`straddling`] (which draws it at column 0),
+    /// and its scrollback packed.
+    fn packed_straddling_at(col: usize, rows: u32) -> Session {
+        let mut session = Session::new(header());
+        session.apply(&Op::CursorPosition { x: col, y: 3 });
+        session.apply(&block(rows));
+        for _ in 0..8 {
+            if StraddlingBlocks::capture(session.buffer()).followed() == 1 {
+                break;
+            }
+            session.apply(&Op::LineFeed);
+        }
+        session.apply(&Op::CompactIdle(300));
+        session.apply(&Op::CompressIdle(300));
+        session
     }
 
     #[test]
@@ -453,12 +487,28 @@ mod tests {
 
     #[test]
     fn a_packed_top_row_left_with_every_row_below_it_erased_is_a_torn_block_remnant() {
-        let (mut session, followed) = packed_straddling();
-        let old_origin_number = followed.followed[0].origin.get();
-        // A cell edit erases the screen rows and cannot reach the packed one.
-        session.apply(&Op::EraseDisplay(EraseDisplay::All));
+        let (session, followed) = packed_straddling();
+        let origin = followed.followed[0].origin;
+        let old_origin_number = origin.get();
+        // The same rows with the block elsewhere: the row that was the block's
+        // packed top row is packed here too, and the rows below it, which are
+        // read, hold nothing of a block at the followed column.
+        let other = packed_straddling_at(5, 2);
+        let index = other
+            .buffer()
+            .row_index_of(origin)
+            .expect("setup: the top row is retained");
+        assert!(
+            other.buffer().rows()[index].is_evicted(),
+            "setup: the top row is packed"
+        );
         assert_eq!(
-            followed.check(None, session.buffer()),
+            other.buffer().row_number_at(screen_start(&other)),
+            session.buffer().row_number_at(screen_start(&session)),
+            "setup: the screens start at the same row"
+        );
+        assert_eq!(
+            followed.check(None, other.buffer()),
             Err(OracleFailure::TornBlockRemnant { old_origin_number })
         );
     }
@@ -471,26 +521,37 @@ mod tests {
     }
 
     #[test]
-    fn a_block_cut_on_the_screen_rows_only_is_not_whole() {
-        let mut session = straddling(2);
-        let old_origin_number = origin_number(&session);
-        // ED 2 erases the screen rows and leaves the scrollback row: the
-        // stub a cell edit leaves, with the top-left cell still there.
+    fn a_block_followed_from_a_lower_row_cell_is_not_whole() {
+        // The record names a lower-row cell as the top-left one: its origin
+        // cell is there, and the rows below it are not the block's rows.
+        let session = straddling(2);
+        let buffer = session.buffer();
+        let row = screen_start(&session);
+        let followed = following_lower_row_cell_as_origin(buffer, row, 0);
         assert_eq!(
-            check_after(&mut session, &Op::EraseDisplay(EraseDisplay::All)),
-            Err(OracleFailure::TrackedBlockNotWhole { old_origin_number })
+            followed.check(None, buffer),
+            Err(OracleFailure::TrackedBlockNotWhole {
+                old_origin_number: buffer.row_number_at(row).get()
+            })
         );
     }
 
     #[test]
-    fn a_block_with_its_origin_left_and_a_lower_row_lost_is_not_whole() {
-        let mut session = straddling(2);
-        let old_origin_number = origin_number(&session);
+    fn a_block_followed_from_a_middle_row_with_rows_below_it_is_not_whole() {
+        let mut session = Session::new(header());
         session.apply(&Op::CursorPosition { x: 0, y: 0 });
-        // ECH over the first column of the block's lower row, on the screen.
+        session.apply(&block(3));
+        // A row below the block, so the rows the middle row would cover exist.
+        session.apply(&Op::CursorPosition { x: 5, y: 3 });
+        session.apply(&Op::Text("z".to_owned()));
+        let buffer = session.buffer();
+        let row = screen_start(&session) + 1;
+        let followed = following_lower_row_cell_as_origin(buffer, row, 0);
         assert_eq!(
-            check_after(&mut session, &Op::EraseChars(1)),
-            Err(OracleFailure::TrackedBlockNotWhole { old_origin_number })
+            followed.check(None, buffer),
+            Err(OracleFailure::TrackedBlockNotWhole {
+                old_origin_number: buffer.row_number_at(row).get()
+            })
         );
     }
 
@@ -602,13 +663,21 @@ mod tests {
         assert_eq!(now.followed(), 0, "setup: the packed row cannot be read");
         now.absorb(earlier);
         assert_eq!(now.followed(), 2);
-        // ECH over the second block's screen row erases that block there and
-        // leaves its packed top row: only the second block is torn.
-        session.apply(&Op::CursorPosition { x: 2, y: 0 });
-        session.apply(&Op::EraseChars(2));
+        // The same rows with only the first block drawn: its packed top row
+        // and its screen row are there, and the second block's columns hold
+        // nothing below the packed row, so only the second block is torn.
+        let other = packed_straddling_at(0, 2);
+        let index = other
+            .buffer()
+            .row_index_of(now.followed[1].origin)
+            .expect("setup: the top row is retained");
+        assert!(
+            other.buffer().rows()[index].is_evicted(),
+            "setup: the top row is packed"
+        );
         let old_origin_number = now.followed[1].origin.get();
         assert_eq!(
-            now.check(None, session.buffer()),
+            now.check(None, other.buffer()),
             Err(OracleFailure::TornBlockRemnant { old_origin_number })
         );
     }

@@ -809,11 +809,12 @@ impl Buffer {
         }
     }
 
-    /// Erase whole, on every row they cover, the blocks more than one row tall
-    /// that have a cell in `cols` of `row_idx`.
+    /// Erase whole, on every row they cover (rows in the scrollback included),
+    /// the blocks more than one row tall that have a cell in `cols` of
+    /// `row_idx`.
     fn erase_tall_blocks_found_in(&mut self, row_idx: usize, cols: Range<usize>) {
         for hit in self.tall_block_hits(row_idx, cols) {
-            self.blank_tall_block(hit, BlockBlanking::Erase);
+            self.erase_torn_tall_block(hit);
         }
     }
 
@@ -856,40 +857,19 @@ impl Buffer {
     }
 
     /// Erase the block `hit` met on every row it covers, rows in the
-    /// scrollback included (decompressed first), because a line move is about
-    /// to tear it. A row above the first one the buffer holds (the block's top
-    /// was evicted) is skipped. Rows of the scrollback the block does not
-    /// cover are untouched. A cell edit uses [`Self::blank_tall_block`]
-    /// instead, which leaves the block's scrollback rows alone.
+    /// scrollback included (decompressed first). A row above the first one the
+    /// buffer holds (the block's top was evicted) is skipped. Rows of the
+    /// scrollback the block does not cover are untouched.
     fn erase_torn_tall_block(&mut self, hit: TallBlockHit) {
         self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
     }
 
-    /// [`Self::erase_torn_tall_block`] for every block more than one row tall
-    /// that has a cell in `cols` of `row_idx`.
-    fn erase_tall_blocks_torn_in(&mut self, row_idx: usize, cols: Range<usize>) {
-        for hit in self.tall_block_hits(row_idx, cols) {
-            self.erase_torn_tall_block(hit);
-        }
-    }
-
-    /// Blank the whole of the block `hit` met, on every row it covers that is
-    /// on the screen: the erase for an edit of cells. Rows of it in the
-    /// scrollback are never edited, so history stays as it was written and a
-    /// compressed row is not decompressed for it. A line move that tears a
-    /// block uses [`Self::erase_torn_tall_block`] instead, which reaches the
-    /// scrollback rows too.
-    fn blank_tall_block(&mut self, hit: TallBlockHit, blanking: BlockBlanking) {
-        let first_row = self.visible_window_start(0);
-        self.blank_tall_block_from(hit, blanking, first_row);
-    }
-
-    /// [`Self::blank_tall_block`] with the first row it may edit given: rows
-    /// above `first_row` are left as they are. A caller about to bring
-    /// scrollback rows onto the screen passes the first of them, so a block
-    /// reaching into those rows is erased there too instead of leaving a
-    /// stub of itself on the screen. A torn block is erased with first row 0,
-    /// so every row it covers goes.
+    /// Blank the whole of the block `hit` met, on every row it covers from
+    /// `first_row` down: rows above `first_row` are left as they are. A
+    /// caller about to bring scrollback rows onto the screen passes the first
+    /// of them, so a block reaching into those rows is erased there too
+    /// instead of leaving a stub of itself on the screen. Every other caller
+    /// passes 0, so every row the block covers goes, scrollback included.
     fn blank_tall_block_from(
         &mut self,
         hit: TallBlockHit,
@@ -1160,7 +1140,7 @@ impl Buffer {
         let (leave_first, leave_last, edge) = Self::lines_leaving(first, last, direction, count);
 
         for row_idx in leave_first..=leave_last {
-            self.erase_tall_blocks_torn_in(row_idx, cols.clone());
+            self.erase_tall_blocks_found_in(row_idx, cols.clone());
         }
         // A block that reaches past the edge opposite the lines that leave.
         for hit in self.tall_block_hits(edge, cols) {
@@ -1222,11 +1202,12 @@ impl Buffer {
 
     /// Take apart the blocks more than one row tall that a write over `cols` of
     /// `row_idx` lands on. Writing a block's top-left cell erases it, and
-    /// writing any other cell of it turns it into spaces. A write that lands
-    /// on no such block does nothing.
+    /// writing any other cell of it turns it into spaces, on every row the
+    /// block covers, rows in the scrollback included. A write that lands on no
+    /// such block does nothing.
     pub(in crate::buffer) fn tear_tall_blocks(&mut self, row_idx: usize, cols: Range<usize>) {
         for hit in self.tall_block_hits(row_idx, cols) {
-            self.blank_tall_block(hit, hit.blanking);
+            self.blank_tall_block_from(hit, hit.blanking, 0);
         }
     }
 
@@ -1342,6 +1323,8 @@ impl Buffer {
     }
 }
 
+#[cfg(test)]
+mod cell_edit_tear_tests;
 #[cfg(test)]
 mod overwrite_tests;
 mod resize;

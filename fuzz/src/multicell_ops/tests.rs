@@ -193,11 +193,11 @@ fn an_attribute_change_over_packed_scrollback_is_compared_without_reading_the_pa
     assert_eq!(run_bytes(&bytes), Ok(()));
 }
 
-/// A block torn across the history boundary whose top row is packed, then
-/// restored on its own by an unscroll: the remnant is excused although the
-/// packed row hid it from the checks between.
+/// An EL over the screen row of a block whose top row is in packed scrollback
+/// erases the block whole: the packed row is decompressed and erased too, so
+/// no remnant is left for the unscroll that follows to restore.
 #[test]
-fn a_block_remnant_restored_from_packed_scrollback_is_excused() {
+fn an_el_over_a_block_with_a_packed_top_row_erases_it_whole() {
     let bytes = crate::corpus_files::read(
         &corpus_dir("regressions").join("block_remnant_restored_from_packed_scrollback"),
     );
@@ -219,12 +219,27 @@ fn a_block_remnant_restored_from_packed_scrollback_is_excused() {
         ]
     );
     let mut session = Session::new(input.header);
-    for op in &input.ops[..input.ops.len() - 1] {
+    for op in &input.ops[..input.ops.len() - 2] {
         session.apply(op);
     }
+    let packed_before = compressed_rows(&session);
     assert!(
-        compressed_rows(&session) > 0,
-        "the block's top row is packed before the unscroll"
+        packed_before > 0,
+        "the block's top row is packed before the erase"
+    );
+    session.apply(&input.ops[input.ops.len() - 2]);
+    assert!(
+        compressed_rows(&session) < packed_before,
+        "the erase decompressed the block's packed row"
+    );
+    assert!(
+        session
+            .buffer()
+            .rows()
+            .iter()
+            .filter(|row| !row.is_evicted())
+            .all(|row| row.cells().iter().all(|cell| cell.multicell().is_none())),
+        "no retained row holds a cell of the block after the erase"
     );
     assert_eq!(run_bytes(&bytes), Ok(()));
 }

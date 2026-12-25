@@ -516,7 +516,7 @@ impl Buffer {
         }
         // The pair overwrites two columns of `row_idx`, so a block more than one
         // row tall that has a cell in either is taken apart first, on every row
-        // it covers (history rows stay as written, as for any other write).
+        // it covers, rows in the scrollback included.
         self.tear_tall_blocks(row_idx, col..col + 2);
         match shape {
             Widened::Cell => self.rows[row_idx].place_wide_pair(

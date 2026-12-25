@@ -15747,7 +15747,19 @@ commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding
   straddler; a block wholly on the screen is unchanged; end-to-end tests through the parser for
   EL, ED and DECDWL. Commit the minimised Task 251 input under `fuzz/regressions/multicell_ops/`
   with its `decoded_corpus.golden` line. Verification: the new tests fail on the base;
-  `cargo xtask test`; clippy; `fuzz-replay`.
+  `cargo xtask test`; clippy; `fuzz-replay`. **Done** (2026-12-24): `blank_tall_block` deleted;
+  `erase_tall_blocks_found_in` (merged with `erase_tall_blocks_torn_in`) and `tear_tall_blocks`
+  erase from row 0. 20 buffer tests in `multicell/cell_edit_tear_tests.rs`; with the first
+  editable row clamped back to the window start 18 fail, and the two that pass pin unchanged
+  behaviour (a block wholly on the screen; text over a lower row still skips past it). The
+  widened pair does reach a straddler (a VS16 on the cell left of its lower row) and now takes
+  it apart on every row. Four end-to-end tests in `tests/text_sizing.rs` that asserted kept
+  scrollback rows were turned around. Five fuzz-crate tests made their stubs with a cell edit:
+  the two packed-row tests now check against a second session with the block elsewhere, the two
+  `TrackedBlockNotWhole` tests follow a block from a lower or middle row (renamed), and the
+  `block_remnant_restored_from_packed_scrollback` test now pins that the EL erases the packed
+  block whole; each still fails under a mutation of the check it covers. The 251 input is
+  `el_leaves_straddling_block_in_history`; it and the original pass.
 - **249.2 — Fuzz coverage.** Extend the straddling-tear oracle to run after every cell edit
   (ICH, DCH, ECH, EL, ED 0/1/2, line width, text in insert mode, a block in insert mode) with
   the module documentation corrected; add extended operations that capture and restore screen
