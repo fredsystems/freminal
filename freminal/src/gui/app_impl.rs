@@ -5804,6 +5804,7 @@ impl FreminalGui {
             cancelled_press: super::tab_drag::CancelledPress::default(),
             tab_strip_start: 0,
             tab_strip_buffers: super::tab_strip_entries::StripBuffers::default(),
+            group_line_buffers: super::tab_geometry::GroupLineBuffers::default(),
             pending_menu_actions: Vec::new(),
             layout_picker: super::layout_picker::LayoutPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),

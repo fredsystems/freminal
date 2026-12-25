@@ -5674,9 +5674,9 @@ background below the frames (`group_line_segments` in `tab_geometry.rs`), and no
 depends on the tab's fill, so hover and active states never change it.
 
 - **Gap: 2 pt** (`GROUP_LINE_GAP`), with the line 2 pt thick and its ends rounded by half that. At
-  1 pt, egui's anti-aliasing on the pill's rounded bottom edge and on the line's own edge leaves
-  less than one physical pixel of pure bar colour at a 1.25 scale factor, so the line would still
-  look as if it touched the active fill. 2 pt leaves at least two clear physical pixels at 1.0.
+  1 pt, egui's anti-aliasing feathers each edge by about half a physical pixel into the gap, which
+  leaves only about 0.25 px of pure bar colour at a 1.25 scale factor, so the line would still look
+  as if it touched the active fill. 2 pt leaves about 1 px clear at 1.0 and 1.5 px at 1.25.
 - **A constant 4 pt band** (`GROUP_LINE_BAND`) is reserved below the tab row under both profiles,
   whether or not the window has groups: the bar is 31 pt under `Modern` and 41 pt under `Retro`.
   A band that exists only while groups do was rejected: it saves 4 pt in a window without groups,
@@ -5697,6 +5697,8 @@ depends on the tab's fill, so hover and active states never change it.
 - **Damage.** There is no new trigger and no new sampled state: the line is a function of what the
   tab-bar sample already holds and of the head rects, so any change to it is already a full chrome
   present.
+- **The overflow menu is unchanged.** Its group header rows already carry a swatch of the group's
+  colour, so it needs no line.
 
 A collapsed chip's count was 11 pt beside a 13 pt name. It is now drawn at the name's size
 (`CHIP_TEXT_SIZE`) in a rounded pill filled with the chip's text colour, with the digits in the

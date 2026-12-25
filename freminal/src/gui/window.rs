@@ -527,6 +527,8 @@ pub(super) struct PerWindowState {
     /// the strip allocates nothing once they have grown. Empty while the
     /// window has no groups.
     pub(super) tab_strip_buffers: super::tab_strip_entries::StripBuffers,
+    /// The lists the group line is built in, kept from frame to frame.
+    pub(super) group_line_buffers: super::tab_geometry::GroupLineBuffers,
 
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must
     /// run against the active pane's `ViewState` + PTY `input_tx`.

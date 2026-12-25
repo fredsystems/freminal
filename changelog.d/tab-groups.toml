@@ -4,9 +4,8 @@ summary = "Tabs can be collected into named, coloured groups that collapse to a 
 details = """
 Right-click a tab and choose **Add Tab to New Group**, then name and colour the group by
 right-clicking its chip. Click the chip to collapse or expand the group. Drag a tab into or out of
-a group, or drag the chip to move the whole group. The group colours follow your theme. A group's
-tabs are underlined by a line in the group colour below the tabs, and a collapsed chip shows how
-many tabs it holds.
+a group, or drag the chip to move the whole group. The group colours follow your theme. A line in
+the group colour runs under a group's tabs, and a collapsed chip shows how many tabs it holds.
 
 Saved layouts keep each window's groups. Three new key actions, `add_tab_to_new_group`,
 `remove_tab_from_group` and `toggle_tab_group_collapsed`, have no default chord; bind them under

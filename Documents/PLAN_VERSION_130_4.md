@@ -16209,4 +16209,53 @@ against the base build (`c0db8bac`) before the next one starts.
 
 ### 257 — Cleanup entries
 
-None yet.
+- **257.C1 — While dragging, the floating tab's line shows the group it was in, not the one the
+  drop will give it.**
+  - **Where found:** the adversarial review of `561168ba` (finding R2).
+  - **Impact:** the floating tab's segment takes its current group's colour (`line_member`), but
+    `drop_membership` decides the group at the drop. A tab of group A dragged between two ungrouped
+    tabs still shows A's line and is ungrouped when dropped. Dragged into the middle of group B, it
+    shows A's line over B's and joins B. An ungrouped tab over B already reads right: it has no
+    line of its own and sits over B's joined line. This follows the decision recorded at
+    activation ("its own segment in its group's colour"), which the maintainer saw on the hands-on
+    build.
+  - **Scope:** the floating entry's `LineMember` in `show_dragged_strip`, plus live drag tests.
+  - **Approach (recommended):** colour the floating segment by `drop_membership(left, right, own)`
+    at the drag's current gap, and draw none when that is `None`, so the line previews where the
+    tab lands. The alternative is to keep the current behaviour and accept it.
+  - **Verification:** drag tests for each case: into another group, between ungrouped tabs, and
+    staying at its own group's edge.
+  - **Status:** waiting on a maintainer ruling (sent to the orchestrator). Current behaviour kept
+    until then.
+
+### 257 — Review findings and dispositions
+
+- **Spec review of `561168ba`:** no blockers.
+  - **R1 (should-fix):** the gap's justification counted no blur. Fixed: each edge feathers about
+    half a physical pixel into the gap, so 1 pt leaves about 0.25 px clear at 1.25, and 2 pt leaves
+    about 1 px at 1.0 and 1.5 px at 1.25 (the source comment, `DESIGN_DECISIONS.md`, and the
+    decision above).
+  - **R2:** a long line in `docs/tabs.md`, rewrapped.
+  - **R3:** the pill's doc now says it is no taller than the interaction height, as the code
+    does.
+  - **R4:** the line-contrast test notes that the drawn-line tests pin the palette fill as the
+    painted colour.
+  - **R5:** `DESIGN_DECISIONS.md` records that the overflow menu is unchanged.
+- **Adversarial review of `561168ba`:** no blockers.
+  - **R1 (should-fix):** fixed. `an_overflowing_strip_cuts_the_group_line_at_the_frames_it_drew`
+    covers a run starting inside the group (no chip) and one ending inside it. Each segment stops
+    at the drawn frames, left of the overflow button, and inside the bar.
+  - **R2 (should-fix):** 257.C1, waiting on a ruling.
+  - **R3:** the `TabBarSample` classification comment in `chrome_damage.rs` now places the line in
+    the band under the tabs.
+  - **R4:** a grouped window's line lists are kept in `PerWindowState::group_line_buffers`, and
+    `group_line_segments` fills a caller's list. A steady grouped frame allocates nothing for the
+    line (test `the_segment_list_is_cleared_and_reused_between_calls`). `app_impl.rs` gained the
+    field's one-line initialiser.
+  - **R5:** same as spec R2.
+  - **R6:** the fragment's sentence reads "A line in the group colour runs under a group's
+    tabs".
+- **Gate after the fixes** (callgrind Ir per call, 3-second runs, base `c0db8bac` and the branch
+  measured together): `few_tabs/4` +0.20%, `overflow/40` −0.01%, `groups/12` +0.28%,
+  `overflow_groups/40` −2.04%, `long_titles/8` +0.04%, `mid_drag/8` +0.01%;
+  `stage_chrome_steady_frame` 515 → 518 (+0.6%).

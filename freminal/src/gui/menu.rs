@@ -29,8 +29,8 @@ use super::tab_drag::{
 };
 use super::tab_geometry::{
     CLOSE_CIRCLE_DIAMETER, CLOSE_HIT_OVERHANG_Y, CLOSE_HIT_WIDTH, CLOSE_RESTING_GLYPH_STRENGTH,
-    CloseButton, CloseMark, GROUP_LINE_BAND, GROUP_LINE_RADIUS, GroupLineSegment, LineEntry,
-    LineFloat, LineMember, TabGeometry, TabShape, group_line_segments,
+    CloseButton, CloseMark, GROUP_LINE_BAND, GROUP_LINE_RADIUS, GroupLineBuffers, GroupLineSegment,
+    LineEntry, LineFloat, LineMember, TabGeometry, TabShape, group_line_segments,
 };
 use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
@@ -150,6 +150,15 @@ impl StripOutcome {
             gap: None,
             editor_anchor: None,
             line: Vec::new(),
+        }
+    }
+
+    /// Take the window's kept list of line entries to draw the frames into,
+    /// emptied, when the strip has groups; a strip without groups leaves it.
+    fn take_line_buffer(&mut self, win: &mut PerWindowState, entries: &StripEntries) {
+        if entries.has_groups() {
+            self.line = std::mem::take(&mut win.group_line_buffers.entries);
+            self.line.clear();
         }
     }
 
@@ -1277,7 +1286,7 @@ impl super::FreminalGui {
                 },
             }
         });
-        Self::show_group_line(ui, row.response.rect, &line);
+        Self::draw_kept_group_line(ui, win, row.response.rect, line);
 
         // Remember where the run of shown tabs began, so that the next frame
         // keeps it there while it still holds the active tab.
@@ -1369,6 +1378,7 @@ impl super::FreminalGui {
         let renaming = win.renaming_tab;
         let style = self.tab_label_style(plan);
         let mut outcome = StripOutcome::idle();
+        outcome.take_line_buffer(win, entries);
         // The theme the groups' swatches in a tab's menu are drawn in, read
         // only when the window has groups.
         let menu_palette = (!win.tabs.groups().is_empty()).then(|| {
@@ -1495,6 +1505,7 @@ impl super::FreminalGui {
         let placements = Self::dragged_placements(ui, &win.tabs, &frame, drag, (&lefts, floating));
 
         let mut outcome = StripOutcome::idle();
+        outcome.take_line_buffer(win, entries);
         outcome.gap = Some(gap);
         for (entry, left) in placements {
             match entry {
@@ -2697,7 +2708,7 @@ impl super::FreminalGui {
                     });
                 }
             });
-            Self::show_group_line(ui, row.response.rect, &line);
+            Self::show_group_line(ui, row.response.rect, &line, &mut Vec::new());
         })
         .response
     }
@@ -2764,6 +2775,22 @@ impl super::FreminalGui {
         }
     }
 
+    /// Draw the group line for `line`, the frames the strip drew in `row`, and
+    /// hand the lists it was built in back to the window for the next frame.
+    fn draw_kept_group_line(
+        ui: &mut egui::Ui,
+        win: &mut PerWindowState,
+        row: egui::Rect,
+        line: Vec<LineEntry>,
+    ) {
+        let mut segments = std::mem::take(&mut win.group_line_buffers.segments);
+        Self::show_group_line(ui, row, &line, &mut segments);
+        win.group_line_buffers = GroupLineBuffers {
+            entries: line,
+            segments,
+        };
+    }
+
     /// Reserve the band the group line is drawn in under `row`, the row the
     /// strip drew in, and paint the line for `entries`, the frames the strip
     /// drew: one rounded segment per run of a group.
@@ -2771,13 +2798,21 @@ impl super::FreminalGui {
     /// The band is reserved whether or not there is a line, so the bar is
     /// the same height with groups and without. It is placed from the row's
     /// own rect, so the layout's item spacing adds nothing to it.
-    fn show_group_line(ui: &mut egui::Ui, row: egui::Rect, entries: &[LineEntry]) {
+    ///
+    /// `segments` is the list the segments are built in, kept by the caller.
+    fn show_group_line(
+        ui: &mut egui::Ui,
+        row: egui::Rect,
+        entries: &[LineEntry],
+        segments: &mut Vec<GroupLineSegment>,
+    ) {
         let band =
             egui::Rect::from_min_size(row.left_bottom(), egui::vec2(row.width(), GROUP_LINE_BAND));
         // Room only: the band is not interactive, so no widget is registered.
         ui.advance_cursor_after_rect(band);
         let radius = egui::CornerRadius::same(GROUP_LINE_RADIUS);
-        for GroupLineSegment { rect, fill } in group_line_segments(entries) {
+        group_line_segments(entries, segments);
+        for GroupLineSegment { rect, fill } in segments.iter().copied() {
             ui.painter().rect_filled(rect, radius, fill);
         }
     }
@@ -3491,9 +3526,9 @@ impl super::FreminalGui {
     /// digits take the chip's fill, so the pair is the name's own
     /// contrast-checked pair swapped, and the count stands out from the name.
     ///
-    /// The pill is never taller than the content row, is at least as wide as
-    /// it is tall (one digit reads as a circle), and senses nothing, so a click
-    /// or drag on it belongs to the chip.
+    /// The pill is no taller than the interaction height (`interact_size.y`),
+    /// is at least as wide as it is tall (one digit reads as a circle), and
+    /// senses nothing, so a click or drag on it belongs to the chip.
     fn show_chip_count(ui: &mut egui::Ui, count: usize, ink: GroupInk) {
         let galley = ui.painter().layout_no_wrap(
             count.to_string(),
@@ -7875,6 +7910,43 @@ mod tests {
                 .map(|(rect, _, _)| *rect)
                 .collect();
             assert_eq!(all_lines.len(), 2, "{profile:?}: {all_lines:?}");
+        }
+    }
+
+    #[test]
+    fn an_overflowing_strip_cuts_the_group_line_at_the_frames_it_drew() {
+        // Forty tabs in a narrow bar: only a run of them is drawn. With the
+        // active tab inside the group the run starts inside the group (no
+        // chip); with the first tab active and the group near the front, the
+        // run ends inside the group.
+        for (active, members, chip_drawn) in [(15, 10..30, false), (0, 3..30, true)] {
+            let (gui, mut win, id) = grouped_window(40, members, Some("work"));
+            win.tabs.switch_to(active).expect("the tab exists");
+            let ctx = egui::Context::default();
+            bar_frame(&ctx, &gui, &mut win, 800.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 800.0, Vec::new());
+            let fill = group_fill(&gui, &win, id);
+            let overflow = overflow_button(&frame).expect("the strip overflows");
+            assert_eq!(
+                chip_frames(&frame, fill).len(),
+                usize::from(chip_drawn),
+                "active {active}: setup: the chip is drawn only when the run reaches it"
+            );
+
+            let lines = line_segments(&frame, fill);
+            assert_eq!(lines.len(), 1, "active {active}: {lines:?}");
+            let line = lines[0];
+            let first = chip_frames(&frame, fill)
+                .first()
+                .map_or_else(|| frame.tab_frames[0].left(), egui::Rect::left);
+            let last = frame.tab_frames.last().expect("tabs are drawn").right();
+            assert!(same_x(line.left(), first), "active {active}: {line:?}");
+            assert!(same_x(line.right(), last), "active {active}: {line:?}");
+            assert!(
+                line.right() <= overflow.left() + EPS,
+                "active {active}: {line:?} is left of the overflow button {overflow:?}"
+            );
+            assert!(frame.bar.contains_rect(line), "active {active}: inside bar");
         }
     }
 

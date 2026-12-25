@@ -107,7 +107,8 @@ again to expand it.
 A collapsed chip also shows how many tabs the group holds, in a small pill in the chip's text
 colour, followed by an attention mark when any of its tabs needs you. The mark is the most
 urgent program-status badge among them (error, then blocked, then done, then working; see
-[the kitty protocols page](kitty-protocols.md)), or the bell when none of them has a badge. A hidden tab's event is therefore not missed.
+[the kitty protocols page](kitty-protocols.md)), or the bell when none of them has a badge. A
+hidden tab's event is therefore not missed.
 
 The active tab is never inside a collapsed group:
 

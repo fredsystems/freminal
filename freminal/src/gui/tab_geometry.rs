@@ -123,11 +123,11 @@ pub(super) const BELL_UNDERLINE_THICKNESS: f32 = 2.0;
 /// The gap of bar background between the bottom edge of a tab's frame and the
 /// group line under it, in points.
 ///
-/// One point is not enough: egui feathers the anti-aliased edge of a rounded
-/// frame and of the line itself by about a physical pixel each, so at a scale
-/// factor of 1.25 a 1 pt gap leaves less than one physical pixel of pure bar
-/// colour and the line still looks like it touches the active tab's fill. At
-/// 2 pt at least two physical pixels stay clear at 1.0, and 2.5 at 1.25.
+/// One point is not enough: egui's anti-aliasing feathers each edge by about
+/// half a physical pixel into the gap, so a 1 pt gap leaves only about 0.25
+/// physical pixel of pure bar colour at a scale factor of 1.25 and the line
+/// still looks like it touches the active tab's fill. A 2 pt gap leaves about
+/// 1 physical pixel clear at 1.0 and 1.5 at 1.25.
 pub(super) const GROUP_LINE_GAP: f32 = 2.0;
 
 /// The thickness of the group line, in points.
@@ -220,8 +220,12 @@ impl LineRun {
 /// Placed and floating frames are separate sequences: a floating frame
 /// carries a segment of its own, never joined to the frames that stayed, and
 /// a lifted block (a chip and its tabs) is one run among the floating ones.
-pub(super) fn group_line_segments(entries: &[LineEntry]) -> Vec<GroupLineSegment> {
-    let mut segments = Vec::new();
+///
+/// The segments are written to `segments`, which is cleared first, so a
+/// caller that keeps the list from frame to frame allocates nothing once it
+/// has grown.
+pub(super) fn group_line_segments(entries: &[LineEntry], segments: &mut Vec<GroupLineSegment>) {
+    segments.clear();
     for float in [LineFloat::Placed, LineFloat::Floating] {
         let mut run: Option<LineRun> = None;
         for entry in entries.iter().filter(|entry| entry.float == float) {
@@ -244,7 +248,16 @@ pub(super) fn group_line_segments(entries: &[LineEntry]) -> Vec<GroupLineSegment
         }
         segments.extend(run.as_ref().map(LineRun::segment));
     }
-    segments
+}
+
+/// The lists the group line is built in, kept from one frame to the next so
+/// that a grouped bar allocates nothing for its line once they have grown.
+#[derive(Debug, Clone, Default)]
+pub(super) struct GroupLineBuffers {
+    /// The frames the strip drew, in paint order.
+    pub(super) entries: Vec<LineEntry>,
+    /// The segments drawn for them.
+    pub(super) segments: Vec<GroupLineSegment>,
 }
 
 /// Whether a tab's close button is drawn, or its room is only kept.
@@ -375,6 +388,13 @@ mod tests {
     use crate::gui::chrome_style::build_visuals;
     use freminal_common::gui_theme::GuiTheme;
     use freminal_common::themes::all_themes;
+
+    /// The segments `group_line_segments` draws for `entries`.
+    fn segments_of(entries: &[LineEntry]) -> Vec<GroupLineSegment> {
+        let mut segments = Vec::new();
+        group_line_segments(entries, &mut segments);
+        segments
+    }
 
     /// The contrast a non-text interface component needs against what it sits
     /// on.
@@ -554,7 +574,7 @@ mod tests {
             group: TabGroupId::first(),
             fill: egui::Color32::RED,
         };
-        let line = group_line_segments(&[LineEntry {
+        let line = segments_of(&[LineEntry {
             member: Some(member),
             frame,
             float: LineFloat::Placed,
@@ -595,8 +615,19 @@ mod tests {
     }
 
     #[test]
+    fn the_segment_list_is_cleared_and_reused_between_calls() {
+        let mut segments = Vec::new();
+        group_line_segments(&[placed(Some(1), (0.0, 40.0))], &mut segments);
+        assert_eq!(segments.len(), 1);
+        let capacity = segments.capacity();
+        group_line_segments(&[placed(None, (0.0, 40.0))], &mut segments);
+        assert!(segments.is_empty(), "the earlier segment is gone");
+        assert_eq!(segments.capacity(), capacity, "the allocation is kept");
+    }
+
+    #[test]
     fn consecutive_frames_of_a_group_are_one_segment_across_the_gaps() {
-        let segments = group_line_segments(&[
+        let segments = segments_of(&[
             placed(Some(1), (0.0, 40.0)),
             placed(Some(1), (44.0, 140.0)),
             placed(Some(1), (144.0, 240.0)),
@@ -611,7 +642,7 @@ mod tests {
 
     #[test]
     fn two_adjacent_groups_are_two_segments_even_when_their_frames_touch() {
-        let segments = group_line_segments(&[
+        let segments = segments_of(&[
             placed(Some(1), (0.0, 100.0)),
             placed(Some(2), (100.0, 200.0)),
         ]);
@@ -625,7 +656,7 @@ mod tests {
     fn a_frame_without_a_group_ends_a_run_and_has_no_segment_of_its_own() {
         // A tab outside every group, and a collapsed chip, are both
         // `member: None`.
-        let segments = group_line_segments(&[
+        let segments = segments_of(&[
             placed(None, (0.0, 100.0)),
             placed(Some(1), (104.0, 200.0)),
             placed(None, (204.0, 300.0)),
@@ -635,14 +666,14 @@ mod tests {
         assert!((segments[0].rect.left() - 104.0).abs() < 1e-4);
         assert!((segments[0].rect.right() - 200.0).abs() < 1e-4);
         assert!((segments[1].rect.left() - 304.0).abs() < 1e-4);
-        assert_eq!(group_line_segments(&[placed(None, (0.0, 50.0))]), []);
-        assert_eq!(group_line_segments(&[]), []);
+        assert_eq!(segments_of(&[placed(None, (0.0, 50.0))]), []);
+        assert_eq!(segments_of(&[]), []);
     }
 
     #[test]
     fn a_floating_frame_carries_a_segment_of_its_own_and_the_placed_ones_join_around_it() {
         let floating = entry(Some(member(1)), (60.0, 160.0), LineFloat::Floating);
-        let segments = group_line_segments(&[
+        let segments = segments_of(&[
             placed(Some(1), (0.0, 50.0)),
             placed(Some(1), (150.0, 250.0)),
             floating,
@@ -664,7 +695,7 @@ mod tests {
 
     #[test]
     fn a_floating_block_is_one_segment_across_its_chip_and_tabs() {
-        let segments = group_line_segments(&[
+        let segments = segments_of(&[
             placed(None, (0.0, 50.0)),
             entry(Some(member(1)), (60.0, 100.0), LineFloat::Floating),
             entry(Some(member(1)), (104.0, 200.0), LineFloat::Floating),
@@ -689,6 +720,9 @@ mod tests {
                 let bar = rgb(build_visuals(&gui_theme, theme, 1.0).panel_fill);
                 for color in TabGroupColor::ALL {
                     let colors = theme.tab_group_colors(color);
+                    // The palette fill is what the strip paints: the live
+                    // drawn-line tests in `menu.rs` read the painted colour
+                    // and pin that.
                     let fill = crate::gui::colors::rgb_to_color32(colors.fill);
                     let ratio = contrast(rgb(fill), bar);
                     if ratio < COMPONENT_CONTRAST {
