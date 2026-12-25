@@ -4,12 +4,14 @@ syntax = "ESC B (VT52 mode)"
 status = "done"
 summary = "Moves the cursor down one row. Applies only in VT52 mode."
 description = '''
-Applies only in VT52 mode, which `CSI ? 2 l` enters. The cursor stops at the bottom row of the
-screen. It ignores the scrolling region and never scrolls.
+Applies only in VT52 mode, which `CSI ? 2 l` enters. The cursor follows the same margin rule as
+CUD: inside the scroll region it stops at the bottom margin, below the region it stops at the bottom
+row of the screen, and above the region it stops at the bottom margin. It never scrolls.
 '''
 internal_notes = '''
-`handle_vt52_escape` emits `SetCursorPosRel { y: 1 }` (`ansi.rs`); `Buffer::move_cursor_relative`
-clamps the screen row to 0..height-1, ignoring DECSTBM.
+`handle_vt52_escape` emits `SetCursorPosRel { y: 1 }` (`ansi.rs`). `Buffer::move_cursor_relative`
+takes the target row from `vertical_target` (`freminal-buffer`), the rule CUU, CUD, CNL and CPL
+share, as xterm's VT52 table routes `ESC B` to `CASE_CUD` (`VTPrsTbl.c`).
 '''
 
 [[reference]]

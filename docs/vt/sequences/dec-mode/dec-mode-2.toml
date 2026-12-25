@@ -13,15 +13,14 @@ mode.
 Each VT52 command has its own entry, named "VT52: ..." in the escape sequences.
 """
 internal_notes = """
-Full VT52/ANSI state machine toggle; VT52 ESC sequences, `ESC <` returns to ANSI (Task 20).
+Full VT52/ANSI state machine toggle; VT52 ESC sequences, `ESC <` returns to ANSI.
 Entering VT52 saves the ANSI character-set state and leaving restores it, as xterm does
-(`charproc.c:7546-7550,5055-5064`); `ESC F` / `ESC G` select line drawing / ASCII. SO and SI
-are ignored (xterm `vt52_table`, `VTPrsTbl.c:9262-9263`; Task 147.C2). After an ESC the parser
-follows xterm's `vt52_esc_table` byte for byte (Task 147.C5). Keys in VT52 mode follow xterm's
-VT52-style function-key table (Task 137). Entering VT52 mode now also saves and clears DECAWM,
-`?45`, `?1045`, DECLRMM, DECOM, IRM, LNM and the current SGR rendition; `ESC <` restores them
-(Task 175.C2, 175.C6). Reverse video (DECSCNM) is left as it is in both directions, matching
-xterm, which clears its bit on entry but does not redraw.
+(`charproc.c`); `ESC F` / `ESC G` select line drawing / ASCII. SO and SI are ignored (xterm
+`vt52_table`, `VTPrsTbl.c`). After an ESC the parser follows xterm's `vt52_esc_table` byte for byte. Keys in
+VT52 mode follow xterm's VT52-style function-key table. Entering VT52 mode also saves and clears
+DECAWM, `?45`, `?1045`, DECLRMM, DECOM, IRM, LNM and the current SGR rendition; `ESC <` restores
+them. Reverse video (DECSCNM) is left as it is in both directions, matching xterm, which clears
+its bit on entry but does not redraw.
 """
 
 [[reference]]

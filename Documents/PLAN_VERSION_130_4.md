@@ -16138,12 +16138,13 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   descriptions and internal notes state the margin rule (`Buffer::vertical_target`). Verification:
   `cargo xtask vt check` on the merged tree. Scheduled: orchestrator, at the merge of whichever of
   Tasks 254 and 255 lands second (one commit on that branch after it takes the other).
+  Status: fixed on Task 255's branch after it took `main` with Task 254 (PR #729).
 - **254.C5 — Stale task and line references in entries Task 255 also edits.** Surface: 254.14.
   `c0-other` keeps "183.5 recon" and "Task 134.9" (255 replaced only its line numbers),
   `dec-mode-2` keeps `VTPrsTbl.c:9262-9263` and task numbers; `c1-decid`'s "cleanup 183.C1"
   history is removed here (255 does not touch it). Editing the first two here would conflict with
   255's edits. Fix: symbol names and no task numbers in both. Verification: `vt check`. Scheduled:
-  with 254.C4, at the second merge.
+  with 254.C4, at the second merge. Status: fixed in the same commit as 254.C4.
 - **254.C6 — Two named entries did not exist on this branch.** Surface: 254.14. `esc-vt52-other`
   and `esc-vt52-identify` are added by Task 255. Checked against its branch: `esc-vt52-other`'s
   claim that CAN and SUB cancel a VT52 escape matches `vt52_control`, and `esc-vt52-identify`'s
