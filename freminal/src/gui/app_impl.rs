@@ -5451,6 +5451,11 @@ impl FreminalGui {
         now: std::time::Instant,
         system_notifications: impl Fn(&Self) -> PlainSink,
     ) {
+        // `update()` polls for every window, the Settings window included, so
+        // a failed recording is noticed here before that window's early return.
+        // The toast waits for a real frame: its lifetime would run out unseen
+        // while every window's frames are withheld.
+        self.notice_recording_failure();
         if self.settings_window_id == Some(window_id) {
             return;
         }

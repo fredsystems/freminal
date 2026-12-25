@@ -16848,6 +16848,44 @@ this task: C1, C2, C4–C9 in `31f0e62a` (C8's audit row with them); C3, C10 and
 - **234.C12 — 210.C3 and 210.C15 still said "scheduled" (S).** Both entries now point at this
   task's commits.
 
+PR #732 review (CodeRabbit, 2026-12-25): each finding was verified against the code; all three
+are fixed in the CodeRabbit review commit.
+
+- **234.C13 — A withheld window never noticed a failed recording (CodeRabbit 5056695693).**
+  - *Verified:* the writer's wake goes to the window that rendered last. On a platform that
+    withholds frames from hidden windows, that window gets `on_frame_withheld`, whose
+    `withheld_frame_pass` never polled health, so the failed handle stayed in the swap and the
+    toggle stayed on until a real frame. Also verified: a toast's lifetime runs from the moment
+    it is pushed (`life_start` in `toast/mod.rs`), so a toast routed while every window is
+    withheld could expire unseen.
+  - *Fix:* the state change (`notice_recording_failure`) runs in `withheld_frame_pass` too,
+    before the Settings-window return, as `update()` polls for every window. The toast waits in
+    a `RecordingFailureNotice` on `FreminalGui` and is routed by the next real frame's
+    `poll_recording_health`, so its lifetime starts when it can be shown. The toast stack is
+    unchanged.
+  - *Verification:* a withheld pass turns the toggle off with no toast; the next poll raises
+    exactly one, centered, and a second poll none. The test fails with the withheld call
+    removed. A second test covers the Settings window.
+- **234.C14 — A failure in the final drain or footer was reported as a stop (CodeRabbit
+  5056695697).**
+  - *Verified:* `stop_recording` read health before dropping the handle and joining, so a
+    failure while the writer drained its queue or wrote the footer still gave "Recording
+    stopped / Saved to".
+  - *Fix:* `RecordingJoinHandle` shares the recording's health (it holds no sender, so it never
+    keeps the writer alive) and exposes `health()`. `stop_recording` reads it after the join
+    and, on `Failed`, raises the failure toast without "Saved to". A `--recording-path`
+    recording has no join handle and still reports a plain stop; that is commented.
+  - *Verification:* a test-utils writer whose sink refuses only the footer
+    (`start_recording_failing_at_footer`) is `Writing` until finalize and `Failed` after, on
+    the handle and on the join handle. Stopping it in the GUI gives exactly one error toast;
+    the test fails with the post-join check removed.
+- **234.C15 — The fatal-finish test joined before checking the footer (CodeRabbit
+  5056695700).**
+  - *Fix:* the swap and footer assertions run before `join()`, which stays for cleanup, since
+    the process exits as soon as the helper returns.
+  - *Verification:* with the finish replaced by a bare `swap.store(None)`, the test failed 20 of
+    20 runs on the footer check.
+
 ---
 
 ## Task 228 — Lib-Only Cross-Platform Check (stub, v0.13.4)

@@ -1579,9 +1579,21 @@ fn create_recording_file(path: &std::path::Path) -> std::io::Result<std::fs::Fil
 /// [`RecordingHandle`] clones have been dropped.
 pub struct RecordingJoinHandle {
     inner: Option<std::thread::JoinHandle<()>>,
+    /// The recording's health, shared with its writer.
+    health: Arc<WriterHealth>,
 }
 
 impl RecordingJoinHandle {
+    /// The recording's health.
+    ///
+    /// Read it after [`join`](Self::join) for the final state: a failure while
+    /// the writer drained its queue or wrote the footer is only visible then. It
+    /// holds no sender, so it never keeps the writer alive.
+    #[must_use]
+    pub fn health(&self) -> RecordingHealth {
+        self.health.state()
+    }
+
     /// Block until the writer thread has finalized the file and exited.
     ///
     /// This is a no-op if already joined.
@@ -1779,10 +1791,11 @@ fn start_recording_with_idle_close(
             tx,
             start: std::time::Instant::now(),
             dropped,
-            health,
+            health: Arc::clone(&health),
         },
         RecordingJoinHandle {
             inner: Some(join_handle),
+            health,
         },
     ))
 }
@@ -1894,12 +1907,56 @@ fn start_on_sink<W: Write + Send + 'static>(
             tx,
             start: std::time::Instant::now(),
             dropped,
-            health,
+            health: Arc::clone(&health),
         },
         RecordingJoinHandle {
             inner: Some(join_handle),
+            health,
         },
     ))
+}
+
+/// A sink that accepts the header and every block but refuses the write that carries
+/// the seek index and footer, so the recording is [`RecordingHealth::Writing`] until
+/// it is finalized and [`RecordingHealth::Failed`] after.
+///
+/// The tail is written in one `write_all`, which reaches an unbuffered sink as one
+/// `write` and ends with [`FREC_MAGIC`]. The header's magic is also written alone,
+/// so only a write longer than the magic that ends with it is refused.
+#[cfg(any(test, feature = "test-utils"))]
+struct FooterRefusingSink;
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Write for FooterRefusingSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > FREC_MAGIC.len() && buf.ends_with(FREC_MAGIC) {
+            Err(std::io::Error::other("recording sink refuses the footer"))
+        } else {
+            Ok(buf.len())
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Start a recording whose writer takes the header and every block but fails the
+/// footer, for tests of code that reacts to a failure in the final drain.
+///
+/// The real writer thread runs over an in-memory sink. The recording reports
+/// [`RecordingHealth::Writing`] until every sender is gone and the writer finalizes,
+/// and [`RecordingHealth::Failed`] once it has. No file is created.
+///
+/// # Errors
+///
+/// Returns an error if the writer thread cannot be spawned.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn start_recording_failing_at_footer(
+    metadata: RecordingMetadata,
+    channel_capacity: usize,
+) -> Result<(RecordingHandle, RecordingJoinHandle), RecordingError> {
+    start_on_sink(FooterRefusingSink, metadata, channel_capacity)
 }
 
 // ---------------------------------------------------------------------------
@@ -3630,10 +3687,11 @@ mod tests {
         }
         assert_eq!(dropped.load(Ordering::Relaxed), 3);
 
-        let (writer_thread, _health) =
+        let (writer_thread, health) =
             spawn_writer(&path, test_metadata(), rx, dropped, IDLE_CLOSE).unwrap();
         let mut join = RecordingJoinHandle {
             inner: Some(writer_thread),
+            health,
         };
         drop(handle);
         join.join();
@@ -4960,6 +5018,27 @@ mod tests {
         join.join();
         assert_eq!(health.state(), RecordingHealth::Failed);
         assert_eq!(FAILED_WRITERS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_footer_failure_is_visible_on_the_join_handle_only_after_the_join() {
+        let _serial = serial();
+        let (handle, mut join) = start_recording_failing_at_footer(test_metadata(), 8).unwrap();
+        handle.send(short_event(1));
+        flush_active_recordings(std::time::Duration::from_secs(10));
+        assert_eq!(
+            handle.health(),
+            RecordingHealth::Writing,
+            "the header and the block were written"
+        );
+        assert_eq!(join.health(), RecordingHealth::Writing);
+
+        let health = Arc::clone(&handle.health);
+        drop(handle);
+        join.join();
+
+        assert_eq!(health.state(), RecordingHealth::Failed);
+        assert_eq!(join.health(), RecordingHealth::Failed);
     }
 
     #[test]

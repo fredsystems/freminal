@@ -165,10 +165,12 @@ mod tests {
         swap.store(Some(std::sync::Arc::new(handle)));
 
         finish_before_fatal_exit(Some(&swap), &Once::new(), LIMIT);
-        join.join();
 
+        // Checked before the join: the process exits as soon as the helper
+        // returns, so the footer must already be there, not merely on its way.
         assert!(swap.load().is_none());
         assert!(freminal_terminal_emulator::recording::parse_recording(&path).is_ok());
+        join.join();
     }
 
     #[test]
