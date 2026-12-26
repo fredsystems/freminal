@@ -697,7 +697,7 @@ mod tests {
             ),
             (
                 "migration",
-                "summary = \"Done.\"\nmigration = \"Per PLAN_VERSION_130.\"\n",
+                "summary = \"Done.\"\nmigration = \"Per PLAN_VERSION_999.\"\n",
             ),
         ] {
             let text = format!("{head}{body}");

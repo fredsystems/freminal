@@ -1046,8 +1046,7 @@ freminal).
 **The old form is still accepted for this release.** `freminal=1` with
 `fid=<id>` parses as freminal's own marker with `aid = fid`, so a shell that
 loaded the previous scripts and is still running keeps working after an
-upgrade. Its removal is scheduled for the next minor release; no script emits
-it any more.
+upgrade. Its removal is `FUTURE_PLANS.md` B.79; no script emits it any more.
 
 An `aid` is capped at 128 bytes (`MAX_FTCS_AID_LEN`) because every command
 block stores it, and program-supplied text must be bounded; an over-cap or
@@ -1201,7 +1200,8 @@ tagged and an untagged close may both reset.
 **A "Reset Terminal" action.** `KeyAction::ResetTerminal` (default
 `Ctrl+Shift+Delete`, also in the Edit menu) sends `InputEvent::ResetTerminal`;
 the PTY consumer feeds `CAN CAN ESC < ESC c` through `handle_incoming_data`,
-so it is exactly RIS, with no second reset path. The prefix leaves whatever
+so it is exactly RIS, with no second reset path (with shell integration active the open prompt
+is then put back: "Reset Terminal Puts the Open Prompt Back"). The prefix leaves whatever
 state the dead program left the parser in without acting on it: CAN cancels
 an open OSC, DCS or APC with nothing dispatched (a bare ESC would dispatch a
 truncated OSC 52 or DECRQSS), the second CAN finishes a VT52 `ESC Y` cursor
@@ -1447,6 +1447,131 @@ markers, Starship), even though those markers say the same thing. So now:
 Blocks are keyed by origin and `aid`, so a foreign `aid` can never close
 freminal's block.
 
+### Why the latch and the keys are shaped this way (Task 145)
+
+Maintainer rulings of 2026-12-21 chose each of these over the alternatives named.
+
+- **Recognising freminal's own markers.** An `aid` starting `freminal-` was chosen. Rejected: a
+  canonical `aid=<pid>` plus a `freminal=1` option (a second private option, which is what the
+  scheme was retired for), and a per-spawn random token in the environment (every form is
+  forgeable by a program that tries, and the secret would have to follow nested shells and `sudo`).
+  The `aid` does not authenticate; the bound on a forgery is in "Input-reporting reset on command
+  end".
+- **What turns the latch on.** Only a freminal-marked OSC 133 marker applied by the handler. Not
+  `TERM_PROGRAM`, spawn-time injection, OSC 1338 or OSC 7: those say freminal tried, not that the
+  shell is marking prompts.
+- **What cannot turn it off.** Nothing detects that a shell `exec`'d another shell or that `ssh`
+  started a remote one, so none of those clear it. While `Active`, a remote fish's native markers
+  are ignored and the `ssh` command stays one local block. "Not freminal's" is read broadly: a
+  foreign marker carrying its own `aid` (a REPL nested in freminal's shell) is ignored too. A nested
+  shell that inherits the injection (fish always does, through `XDG_DATA_DIRS`) emits freminal
+  markers with its own pid as `aid`, so nesting follows the `aid` rules: its blocks open inside the
+  outer command's output and close on their own `D`.
+- **tmux.** Markers arriving through DCS passthrough are processed like top-level output and latch
+  the outer pane like any other; the rows tmux redraws make such blocks approximate.
+- **Rejected for the latch lifetime:** never clearing it (a hard reset must hand the pane back to
+  whichever tool marks it next), and finishing the superseded foreign blocks as `Unknown` instead
+  of removing them (fish's own `A`, seen before freminal's first, would leave a duplicate `Running`
+  block beside freminal's).
+- **Rejected for `D` matching:** closing the most recent open block whatever its `aid` (a nested
+  REPL's `D` would close the shell's command). The aid-less foreign fallback exists because
+  emitters that put `aid` on `A` only would otherwise leave blocks `Running` forever and make the
+  close guard ask every time.
+- **Rejected for an `A` after `C` with no `D`:** leaving the block `Running` and nesting the new
+  one (the proposal's plain `A`). Kitty's notes make `D` optional, so every kitty-style pane would
+  keep a `Running` block. The implicit close also runs the input-reporting reset, because the
+  command is over either way.
+- **"Open" means `finished_at` unset** (`CommandBlock::is_open`), not `end_row` unset: finishing a
+  block on the alternate screen clears its `end_row`, and treating that as open let a later marker
+  re-finish it (a duplicate event and a spurious reset).
+- **The log keeps an exact open-block count** (`CommandBlockLog`), maintained by every mutator,
+  so the lookup an `A` does returns at once when nothing is open. Without it a prompt on every line
+  at the 10,000-block cap cost about 29k instructions per prompt (+35% on the eviction benchmark).
+- **`aid` is capped at 128 bytes** with boundary tests; an over-cap or non-UTF-8 `aid` drops the
+  whole marker with a payload-free debug line. Unknown options are ignored, as the proposal
+  requires.
+- **Cost.** Instructions against the build before the change (callgrind, parser plus handler plus
+  buffer): within 1% on every workload whose work is unchanged; +10.8% on 400 `aid=freminal-`
+  cycles and +6.7% on 400 fish-style untagged cycles, because the old build dropped those markers
+  at the parser and the new one builds, marks and closes a block for each (about 5.3k and 2.8k
+  instructions per prompt). That is the feature, not overhead. `CommandBlock` grew from 168 to 176
+  bytes; it is neither `Cell` nor `Row`.
+
+### The bash script under prompt frameworks (Task 145)
+
+bash has no prompt hook that cannot be clobbered, so the script is built around what frameworks do:
+
+- **The A/B wrap is its own `PROMPT_COMMAND` entry, kept last** (`__freminal_wrap_prompt`), moved
+  only when PS1 reached the main hook unwrapped. The main hook stays where it is and returns the
+  status it read. Starship wraps a string `PROMPT_COMMAND` in pre and post entries and rewrites PS1
+  after ours, which removed the marks; a plain move-to-end fails because `$?` after the post entry
+  is no longer the command's status. A sentinel at the front was rejected because it clobbers `$?`
+  and `PIPESTATUS` for the entries behind it. Limit: the first prompt after a framework rewrites
+  `PROMPT_COMMAND` has no A/B.
+- **`C` comes from the DEBUG trap, armed only after the prompt hook has run**, so a command in
+  `.bashrc` after the script gets no `C` and the first prompt sends no `D;0`. The old filter that
+  skipped `_*` commands lost a user's `_build`; prompt machinery is now recognised by an exact match
+  of a whole `PROMPT_COMMAND` entry. On bash 4.4+ a PS0 fragment (prints nothing, no fork) marks a
+  submitted line exactly; 3.2 falls back to the text match, a documented limit.
+- **A prompt that follows no command sends a code-less `D`**, as fish does and as the proposal
+  allows for a command that never ran. An empty Enter after `false` otherwise marks the empty
+  prompt's block failed with the previous `$?`.
+- **A literal `\[` `\]` around the markers means a bash built without readline** (nixpkgs' plain
+  `bash`, which is also the dev shell's), not bash 5.3: unpatched 5.3.0, 5.3 with every official
+  patch and `bashInteractive` all decode them with `promptvars` off. Raw `\001`/`\002` in PS1 was
+  tried and rejected: 3.2's readline does not count them as zero width.
+- The tests render PS1 without `${PS1@P}` (4.4+) so they pass on macOS's bash 3.2, and give the
+  fixture's parent `aid` a leading zero so no real pid can collide with it.
+
+### Bash reads the system startup files (Task 219)
+
+- **Rejected for the non-login launch: probing a list of system bashrc paths.** It reads files
+  bash would not (Fedora and macOS build no `SYS_BASHRC`) and runs Fedora's `/etc/bashrc` twice
+  (its skeleton `~/.bashrc` sources it). Letting bash read its own compiled-in file with
+  `--rcfile` does what bash does, so a file runs twice only when it would without freminal.
+- **The login launch undoes `--posix` start-up choices**: `HISTFILE=~/.sh_history` and
+  `MAILCHECK=600` revert to bash's defaults unless exported, `$0` becomes `-bash`
+  (`BASH_ARGV0`, bash 5.0+), `inherit_errexit` is reset, and an exported `BASHOPTS` is re-applied
+  afterwards through a login-only sentinel (an imported `BASHOPTS` reads back as live state after
+  `set +o posix`). The login file is chosen by bash's open rule: the search stops on any error
+  but "no such file". An option name from an inherited `BASHOPTS` is passed to `shopt` after `--`,
+  so it can never act as a flag. The `ENV` path is escaped, because bash expands `$ENV` before opening.
+- **Apple's `/bin/bash` 3.2 ignores `$ENV` under `--posix`** (its `run_startup_files` reads the
+  normal files and `$ENV` only when invoked as `sh`). On macOS, when the default program resolves
+  to `/bin/bash`, freminal does not inject at all: no `--posix`, no `ENV`, no sentinels, so the
+  user gets the shell they get with integration off (R219.5). An explicit `/bin/bash` keeps the
+  `--rcfile` launch, which works there. Login-shell integration for it is `FUTURE_PLANS.md` B.70.
+- **A user's `functrace` or `extdebug` no longer breaks markers**: the DEBUG trap returns at once
+  when called from inside a function (`FUNCNAME[1]` set and not `main`; unset is treated as
+  `main` for bash 3.2). The PS0 fragment tests `${FUNCNAME+1}` because `${#FUNCNAME[@]}` is
+  unbound under `set -u`.
+- **A startup file that sources the integration by hand recurses**, so the startup step carries an
+  unexported in-progress guard. Test shells run with `--noediting` and build tags at run time:
+  readline echoes piped input after the `133;B` marker on some runners, so a tag parsed from
+  output could be the echoed command text.
+- zsh and fish already kept the system files (login shell; `ZDOTDIR` and `XDG_DATA_DIRS` move only
+  the user's files). zsh no longer hides errors from the user's `.zshenv`.
+
+### zsh and fish parity (Task 237)
+
+- **The user's `ZDOTDIR` / `XDG_DATA_DIRS` is the pane `env` value when the pane sets one,
+  otherwise the command builder's value before injection** (an `OsStr`, so non-UTF-8 survives).
+  The zsh and fish state is re-applied after the pane `env`, as bash's is, and the sentinels
+  are always freminal's: removed when there is no value, whatever the parent carried.
+- **A global zshenv that sets `ZDOTDIR` cannot be honoured, and this is documented rather than
+  worked around.** zsh reads that file first with `ZDOTDIR` still ours and has no other startup
+  hook; re-sourcing a guessed `/etc/zshenv` or `/etc/zsh/zshenv` would run it twice, and the
+  NixOS and nix-darwin files guard against that and would do nothing. An unconditional global
+  `export ZDOTDIR=...` silently turns integration off; a conditional default is the form to use.
+- **The fish restore avoids `read`, command substitution and pipes.** fish 3.0's `read` drops
+  non-UTF-8 bytes, and substitution splits on newlines. The script splits with
+  `set -l --path items $XDG_DATA_DIRS` and joins with `"$items"`; fish 4.10 makes every `*_DIRS`
+  variable a path variable, so tests quote concatenations.
+- **The shell tests must run in CI.** `ci.yml`'s `test` job installs zsh and fish (apt; Homebrew
+  on macOS, with bash because `/bin/bash` 3.2 lacks features the tests need); the dev shells
+  carry them for local and nightly runs. Interactive fish tests start with `--no-config`.
+- Windows fish joins `XDG_DATA_DIRS` with `:` after a drive-letter path: `FUTURE_PLANS.md` B.78.
+
 ---
 
 ## Command Blocks, Gutters and Fold (Tasks 72, 73)
@@ -1673,8 +1798,11 @@ modal or banner was rejected as more intrusive than the failure warrants.
 
 A blanket "bound all channels" was rejected after a per-channel audit.
 
-- The PTY read path is already backpressured by the OS pipe. Bounding it with _block_
-  duplicates the kernel; bounding it with _drop_ corrupts output (bytes lost mid-sequence).
+- The PTY read path must never _drop_: that corrupts output (bytes lost mid-sequence). It was
+  first left unbounded on the grounds that the OS pipe already backpressures it; it is now
+  bounded with _block_ at `PTY_READ_QUEUE_CAPACITY` (256 reads), so a pane whose output is held
+  (a consent prompt) stalls its child instead of buffering without limit ("Kitty Image File
+  Consent").
 - `input_tx` is unbounded on purpose: it carries keystrokes, which must never be dropped. Its
   reply traffic is bounded at the source by the per-pane window-command budgets (Task 148).
 - Only diagnostic traffic may drop on overflow: the FREC writer channel and the notification
@@ -1741,7 +1869,9 @@ fix it:
 
 ## DECSLRM Scroll Confinement and Half-Width Wrap (Task 117)
 
-- **Confinement has one decision point.** With DECLRMM enabled, every scroll that moves
+- **Confinement has one decision point.** With DECLRMM enabled and margins narrower than the
+  screen (full-width margins scroll whole rows: "DECLRMM Confines a Scroll Only When the Margins
+  Are Narrower Than the Screen"), every scroll that moves
   existing rows (SU, SD, IL, DL, margin-triggered LF/IND/RI/NEL) is confined to the
   left/right margins by the `scroll_slice_{up,down}_confined(_n)` helpers in
   `buffer/scroll.rs`. A new scroll path must go through them. The first fix patched only the
@@ -3588,8 +3718,8 @@ the cursor into the visible window. Row identity rules are in the `freminal-row-
   shell's redraw after the resize no longer undoes it (see "A Scrolled-Back View Keeps Its Place").
 - **An autowrap at a region bottom marks the line wrapped** when the wrap scrolls whole rows, on both
   screens, so reverse wrap, reflow and URL grouping see one line, as in xterm. Column-confined scrolls
-  and one-row regions keep a new logical line (deviations; full-width region scrolling under DECLRMM
-  is Task 213). Whole-row scroll primitives keep the top row's own join, and a row pushed below an
+  and one-row regions keep a new logical line (deviations; full-width margins under DECLRMM scroll
+  whole rows, see "DECLRMM Confines a Scroll Only When the Margins Are Narrower Than the Screen"). Whole-row scroll primitives keep the top row's own join, and a row pushed below an
   inserted blank starts a new line.
 
 ---
@@ -3624,8 +3754,8 @@ the `?1045` cycle through the scroll region is reduced modulo its height.
   says user-defined keys are locked, because freminal has no DECUDK (xterm says unlocked). Plain and
   private DSR read the first two parameters, each saturating at 65,535; `CSI n` with no parameter
   gets no reply.
-- Measured: the routine costs about the same as the old CUB path. The pending-wrap cursor state, the
-  remaining parity items and a failed benchmark attempt are Task 194.
+- Measured: the routine costs about the same as the old CUB path. The pending-wrap cursor state and the
+  remaining parity items are in "Pending-Wrap Cursor State".
 
 ---
 
@@ -4628,8 +4758,9 @@ A wrong capability is worse than a missing one once programs trust it, so the en
 (`res/freminal.ti`) is held to what freminal does:
 
 - It was audited capability by capability against the parser, handler and input encoder
-  (Task 151.1). Capabilities freminal does not implement are not declared: `invis` and the
-  SGR 8 part of `sgr` (conceal is parsed and ignored), and `km` (Alt sends no 8th bit).
+  (Task 151.1). Capabilities freminal does not implement are not declared: `km` (Alt sends no
+  8th bit). `invis` and the SGR 8 part of `sgr` were held back while conceal was parsed and
+  ignored, and are declared now that SGR 8 is implemented.
   `acsc` is `xterm-256color`'s value.
 - A test parses `res/freminal.ti` and compares it with `lookup_termcap`, the XTGETTCAP
   table. Every name XTGETTCAP answers must match the entry, except a short list of
@@ -4944,7 +5075,7 @@ what freminal does, not what the spec describes.
   factor. `CSI Ps t` with Ps of 24 or more is a lines resize, never a title change.
 
 Open: a resize after a maximise in the same drain keeps the pre-maximise size (`FUTURE_PLANS.md`
-B.26); the OS dark-mode preference is still a `bool` (Task 214).
+B.26).
 
 ---
 
@@ -5059,6 +5190,36 @@ paths, behind the maintainer's proxy; it uses no JavaScript beyond the theme swi
 progressive enhancement, so the download page lists every platform rather than detecting one. Stable
 docs are at `/docs/`, nightly at `/nightly/docs/`. Emulator-rendered examples are `FUTURE_PLANS.md`
 B.22; generating the Home Manager module's options from the schema is B.34.
+
+### The configuration reference table (Task 209)
+
+Rejected alternatives and the reasons behind the reference-data design:
+
+- **Settings location: a table in `freminal-common`, not a schemars extension next to each field.**
+  Free-string tab names in `config.rs` would drift from the window. The table sits beside the
+  `SettingsTab` / `SettingsGroup` enums the window draws its labels from, with no egui or GUI
+  dependency in `freminal-common`: only plain enums and labels moved. Deriving the location by
+  parsing `settings.rs` was rejected, since the UI is imperative egui code. An option with no
+  control is marked `SettingsControl::NotShown` deliberately, so a missing row is a test failure.
+- **`since`: a declared release version, backfilled once from the release tags.** Git history at
+  export time was rejected (shallow release clones, renames). Changelog fragments were rejected
+  (they do not reliably name keys, and history before v0.13.2 has none). A new option declares the
+  workspace version without its pre-release suffix. The export rejects a `since` later than the
+  workspace version; membership in the changelog's released list is a test, because test roots
+  have no changelog.
+- **Home Manager stays hand-written, with a strict reader.** Declaring the path in the table was
+  rejected (redundant, drifts); generating the module is `FUTURE_PLANS.md` B.34. The export parses
+  the module's `inherit (s.<section>)` lists and must see each binding written into `result`. A
+  matcher that accepts more shapes is how false paths get published, so any shape the reader does
+  not know is an error: a binding counts only as a whole statement at the start of a line, writes
+  count only inside `result` (a top attrset plus `// lib.optionalAttrs (...) { ... }` terms), and
+  `with s;`, a bare `s`, an empty `inherit`, `${...}` inside a string and nested-table `inherit`
+  all fail loudly.
+- **Anti-drift tests.** Each published shape file is frozen by a pinned digest, and the shape is
+  derived from the output types, not today's data. A test pins how many options each past release
+  introduced (released versions only), and a literal heading in `settings.rs` fails a test.
+  `.gitattributes` forces LF on the shape files and the Home Manager module, because a Windows
+  CRLF checkout broke the digest.
 
 ---
 
@@ -5724,6 +5885,31 @@ the digits still toggles the chip. A test draws a collapsed chip live for every 
 and profile, reads back the painted pill and digit colours, checks the roles (so unswapping the
 colours fails it) and holds both pairs to 3:1.
 
+### Collapse, navigation and the strip (Task 180)
+
+- **Collapse is unavailable when the group holds every tab.** Chromium opens a new tab; for a
+  terminal that would spawn a shell nobody asked for. Close Group is disabled for the same reason.
+- **`NextTab` and `PrevTab` skip collapsed groups; `SwitchToTab1`-`9` count every tab in strip
+  order** and expand the group, so a tab's number never shifts when a group collapses. A bell or
+  notification activation and the overflow menu expand the group too.
+- **The strip's items are chips and tabs.** A chip has its own measured width (between 24 pt and
+  the tab minimum); tabs share what is left. The shown run is still one contiguous sticky run
+  holding the active item, and collapse takes effect before overflow because it is the main way to
+  save room. The overflow menu lists every tab, groups as unclickable header rows with their tabs
+  indented, then the ungrouped tabs.
+- **`NewTab` stays ungrouped** and appends, as in Chromium; "New Tab in Group" appends at the end of
+  its group, and a split never changes groups.
+- **The group editor commits the name only on Enter, a click outside, or any action that closes
+  it.** Escape restores the name it opened with, and a swatch applies at once without committing the
+  typed name; otherwise Escape after a swatch click kept a half-typed name.
+- **A new group takes the colour used least in the window**, ties to the earliest of red, green,
+  yellow, blue, magenta, cyan, grey, orange.
+- **Layouts:** there is no format version, so an older freminal reading a layout with groups drops
+  them silently. A collapsed group holding the active tab loads expanded. Tab and group names have
+  no length cap yet (`FUTURE_PLANS.md` B.75).
+- **Drag and the bell:** a drag cancels when the frozen entries change. A chip drag is refused (the
+  click still toggles) when an expanded group is not wholly in the shown run.
+
 ---
 
 ## Shared Consent Prompt (Task 133)
@@ -6085,7 +6271,7 @@ digit-only payloads were once eaten by the numeric token parser.
 
 ---
 
-## Program Status, Terminal Controls and the Layout Picker (Tasks 185, 186, 187, 188)
+## Program Status, Terminal Controls and the Layout Picker (Tasks 185–188, 201)
 
 ### Program status (OSC 7501)
 
@@ -6151,6 +6337,59 @@ affect it. It loads into the window it was opened in, with no confirmation, thro
 load function as the menu, lists the cached discovered layouts, and yields to any open
 dialog, search bar or history palette. The layouts directory is injected into the GUI so
 tests never touch the real one.
+
+### Program-status attention: how transitions are found (Task 201)
+
+kitty's page shows status only in the tab bar; every notification choice here is freminal's. The
+spec's two SHOULD rules for anything shown outside the grid, say which terminal it came from and
+rate-limit it, are what the limit and the "In tab N, pane M" line satisfy. Program text is
+shown only after `sanitize_for_display`, 200 characters at a grapheme boundary, location line
+last.
+
+- **Detection needs no snapshot change.** Each record carries `updated`, a per-terminal clock
+  strictly larger for every later report, a repeat included. A per-pane watch remembers each
+  record's last state class and the `Arc` it last looked at, so a steady frame costs one
+  pointer comparison per pane. Records are matched by index first (they keep their order) and
+  by search only on a mismatch, carrying the found offset forward: a full collection evicts its
+  oldest record per new id, so a flood shifts the whole list every frame and a plain search was
+  quadratic.
+- **Several transitions in one look fire one notice**, ranked blocked, error, done, then newest
+  `updated`; the rest are dropped, never replayed. A dropped one still shows on the badge.
+- **The drain runs in the frameless pass too.** Wayland sends no frames to a window on another
+  workspace, which is the main case.
+- **A refresh-then-read order is enforced by type.** `refresh_program_status` loads each pane's
+  snapshot once per frame and stores the records in the watch; it returns `ProgramStatusLook`,
+  a token that cannot be cloned, copied, defaulted or stored. Every badge reader and the drain
+  require it and read the watch, never the snapshot. Without it the all-panes badge (ruled
+  necessary) cost +17% on steady chrome staging from a second load per pane; with it chrome
+  staging is below its old cost. The option of letting the badge reload was rejected as a
+  hidden second source of truth. A publish after the refresh is read next frame, which that
+  publish wakes.
+- **Icons by kind**: `question` a question mark, `permission` a shield (the bundled font covers
+  it), `auth` the padlock, not the echo-off key (that would duplicate the password badge), no
+  kind the hand. The tab badge and tooltip describe the most urgent record over all panes;
+  acknowledgement stays per active pane, so a split neighbour's `done` shows until that pane is
+  focused.
+- **The attention hint must be cleared by hand on X11.** winit's request persists there until
+  `Reset`; nothing ever sent one, so BEL and consent hints stuck after focus. Every focus gain
+  sends `Reset`; on Windows it stops the flash, and on macOS and Wayland it does nothing, so
+  docs must not claim a cancel there. The focus tracker is its own `WindowFocus` stepped by
+  both the frame and the frameless pass, because a frameless request can see the window
+  unfocused without the frame's chrome baseline recording the loss. A focused but minimised
+  window can gain focus and request in one frame; reset goes first so the request stands.
+- **Delivery is not confirmed, and the rate window does not wait for it.** The plain sink is
+  fire-and-forget (daemon failures never come back). "Shown" means routed somewhere or
+  raising the hint. Real delivery tracking needs the reply channel that click and withdrawal
+  need (`FUTURE_PLANS.md` B.48); revisit there. A busy toast stack observes nothing, so
+  transitions wait for the next pass instead of losing the system leg.
+- **Bench seams take the sink from the caller** (`SystemSinkFactory`). The null sink exists
+  outside `test-utils` only on Linux and the BSDs, so a seam that named it broke the release
+  library on macOS and Windows while `--all-targets` clippy hid it; gating the seam would have
+  dropped the bench IDs there, widening the sink would add a production null sink to platforms
+  that always have a destination.
+- Left as is on purpose: `NotificationKind` already holds GUI-derived kinds, so splitting them
+  off would rewrite about 50 arms for nothing. Wrapping tricks that make a 200-character `msg`
+  look like the location line, and stacked combining marks, are `FUTURE_PLANS.md` B.49.
 
 ---
 
@@ -6233,6 +6472,29 @@ covers the close, a child that exits under either exit policy, and a held pane (
 background job still writing after its child exits is discarded without an error log and does
 not block, until the pane closes and the line is hung up. The wait costs about 0.5 µs per read
 of up to 4 KiB (`pipe_io/poll_read_4x4k`).
+
+### Rejected wakes, kept signals and the macOS reap
+
+- **Rejected for the wake:** `eventfd` (Linux, Android, FreeBSD only, so the pipe is needed on
+  macOS anyway), interrupting `read()` with a signal (needs a handler, racy, process-wide), and a
+  kqueue `EVFILT_READ` on macOS (kqueue does not support terminal devices; libuv also falls back
+  to `select`). The write end is dropped, not written, so a writer thread that unwinds still wakes
+  the reader. If both descriptors are ready the wake wins: the pane is closed and its output is
+  discarded.
+- **Signals stay (R199.1).** Dropping `SIGKILL` (as Alacritty and xterm) would leave a child that
+  ignores `SIGHUP` and never touches the terminal alive after its pane closed; dropping all of
+  them breaks the `su` case, where the leader blocks `SIGHUP`.
+- **macOS reaps late (197's gap).** nix offers `waitid` with `WNOWAIT` only on Linux, Android and
+  FreeBSD, so on macOS the watcher waits with a kqueue `EVFILT_PROC`/`NOTE_EXIT` registration
+  (nix's `event` feature) and reaps under the teardown lock, so a pane closing then cannot signal
+  a freed pid. Registration on a zombie answers `ESRCH`, which counts as exited; correctness rests
+  on XNU refusing to attach to an exited process, never delivering `NOTE_EXIT` at once. kqueue is
+  macOS only (R199.3): the other BSDs keep reap-first, since nothing would compile that code.
+- **Test scripts and stdio.** A shell `printf` writes through stdio. Apple's libc keeps bytes it
+  failed to flush, glibc drops them, so a hung-up job's failed terminal write reappeared in its
+  next report on macOS. Real-PTY test scripts run each terminal write in a subshell. busybox ash
+  installs handlers without `SA_RESTART`, so a `SIGCHLD` can fail a trap's FIFO `open()`: open the
+  FIFO before arming.
 
 ---
 
@@ -6406,7 +6668,7 @@ XTQMODKEYS.
 
 `FormatTag`'s `font_weight`, `font_decorations` and `blink` became one `TextAttributes`
 (`[u8; 3]`, align 1): bits 0-15 hold `FontDecorationFlags` (now `u16`), bit 16 the weight, bits
-17-18 the blink state, 19-23 spare. Measured in a scratch copy before the change: widening only
+17-18 the blink state, 19 concealment (SGR 8), 20-23 spare. Measured in a scratch copy before the change: widening only
 the flags to `u16` took `FormatTag` from 40 to 48 bytes and `Cell` from 64 to 72, which a cell
 that is stored by the million cannot pay; folding the blink state into a `u16` was 16 of 16 bits
 and did not fit once the ideogram parts compose. The packed word keeps `FormatTag` 40, `Cell`
@@ -6649,6 +6911,1256 @@ up to a sweep and through it are replayed and both screens are read in full, dec
 compressed rows and the parked screen are covered); and the **accounting self-check**, a debug
 assertion at the end of every sweep that the counters, lookup map and free list agree with the
 slots. Removing the compressed-block marking makes a seed fail.
+
+---
+
+## Kitty Protocol Compliance: Scope and Cross-Milestone Decisions (v0.13.x)
+
+The v0.13.x goal was 1:1 compliance with every current, stable kitty protocol extension, with
+<https://sw.kovidgoyal.net/kitty/protocol-extensions/> as the authority. It was re-scoped after a
+code-grounded audit (2026-10-08) found that every protocol freminal already claimed had real spec
+deviations and that six protocol pages (pointer-shape stack, unscroll, colour control, DECCARA,
+clipboard OSC 5522, misc) were not on the roadmap at all. The audit treated freminal's own docs
+as claims to verify, not evidence. The goal is met except for two stable-spec gaps that winit
+blocks: drag and drop (no DnD API in winit 0.30) and the keyboard `caps_lock` / `num_lock` bits
+(winit reports no lock state). Both sit in `FUTURE_PLANS.md` C.4 and C.5.
+
+### What "stable" meant
+
+A protocol was in scope when its spec carries no experimental language and has had no
+substantive change for a release or more. Two exceptions shaped the work:
+
+- **The text-sizing width algorithm is volatile** (upstream warns of it; kitty 0.49.0 changed
+  the SARA AM and VS15 rules). It lives behind one replaceable module, and the Unicode version
+  follows the published spec page, never "latest" (`freminal-unicode-tables`).
+- **OSC 5522 paste-events mode (`?5522`) was still being revised**, so it was TENTATIVE until
+  the maintainer signed it off. The same applied to the keyboard architecture choice (Task 137,
+  option (b)), the untagged OSC 133 policy reversal (Task 145) and the SGR 21 change (Task 140):
+  none was decomposed before a maintainer decision.
+
+### Out of scope, and why
+
+- **Remote control (`DCS @kitty-cmd{json}`) and the kitten plumbing DCS** (`@kitty-print`, `echo`,
+  `ssh`, `ask`, `clone`, `edit`). The first is a window-manager API for controlling kitty itself
+  (launch, set-colors, screenshot), not an app-to-terminal protocol; the second is a private
+  kitten transport with no protocol documentation. The parser recognises and silences both so
+  they are not warn-logged as unknown.
+- **XTGETTCAP `kitty-query-*` names** reveal kitty's own configuration and mean nothing elsewhere.
+- **`OSC 1337;SetUserVar`** is iTerm2's, not a kitty protocol. **OSC 3008** is ignored by kitty too.
+- **DECRARA** is standard DEC but kitty does not implement it; freminal only stops it executing as
+  a window operation.
+- **Custom shaders, cursor trails, layouts and sessions** are kitty application features.
+- Wide-gamut colour specs (`oklch()`, `lab()`) were first listed here and then implemented in the
+  colour foundation, CSS Color 4 correct, in every colour spec.
+
+### Foundations before consumers
+
+The audit found the same missing seams in protocol after protocol, so seven were built once and
+first, each with at least three consumers: CSI dispatch on (private prefix, intermediate, final);
+wire infrastructure (bounded `key=value` tokenizer, streaming base64, chunk accumulator, size
+caps, payload-safe logging); reverse path and capability queries; screen-scoped state with an
+explicit RIS-versus-DECSTR reset table; the colour foundation; the shared consent prompt; and
+width and segmentation with width stored on the cell as the single authority. A protocol task
+does not re-implement a foundation locally. Two seams were deliberately not made tasks: snapshot
+shape (a design rule, below) and a shared protocol error-code module (graphics, OSC 99 and OSC 5113
+share no codes, and the repo rules already require a typed error enum per protocol).
+
+### Rules that span protocols
+
+- **Spec first, kitty's code as tie-breaker.** Where the spec is silent or self-contradictory,
+  kitty's observable behaviour decides and the owning task records the case (graphics `c`+`r`
+  stretch, `d=f` per frame, mouse-leave bit 288). Where the spec is explicit it wins even if
+  kitty's code differs, unless the maintainer rules otherwise (`#RGB` expansion). Kitty is GPLv3:
+  read for behaviour only, never copied (`freminal-kitty-protocol-work`).
+- **Snapshot additions are sparse lists.** Extra cursors, graphics placements and text-sizing
+  blocks travel as `Arc<[...]>` lists with generation caching (the `command_blocks_cache`
+  precedent), never as per-cell parallel vectors like the old `visible_image_placements`.
+- **No payload reaches a log at warn level.** Clipboard, transfer, notification and graphics
+  payloads can carry secrets; unknown-sequence logs record length and introducer only.
+- **Capability answers are truthful and ordered**: computed on the PTY thread from the enabled
+  feature set, before any following DA1 reply.
+- **Consent is never bypassed by default.** OSC 5113 and OSC 5522 password bypass works only when
+  the user configured it; OSC 72 always asks.
+- **The unscaled-text fast path must not regress.** Width, text-sizing and placement work carried
+  mandatory before/after benchmarks at the 15% threshold.
+- **New state is a named enum** (`freminal-state-representation`); no new `bool` fields or
+  parameters.
+- **Task numbers are allocation order, not execution order.** Milestones carry execution order.
+
+---
+
+## Unscroll and Saving From Top-Anchored Regions (Task 142)
+
+kitty's `CSI Ps + T` is SD that fills the exposed top lines from the scrollback. The spec is silent
+on which regions fill and on the count cap, so the maintainer broke the ties (R142.1, R142.3).
+Behaviour is in `KITTY_PROTOCOL_REFERENCE.md`; this records why it is built as it is.
+
+- **Which regions.** kitty's rule: main screen, top margin at the first row, any bottom margin. A
+  bottom status line (region `1;N-1`) is the common real case, so a full-screen-only rule would
+  miss it. Partial DECLRMM margins are plain SD under every reading, since scrollback lines are
+  whole rows.
+- **Saving follows, or unscroll restores nothing (R142.3).** SU, LF, IND, NEL and the autowrap save
+  the scrolled-off line under the same predicate (`region_adjoins_scrollback`). xterm agrees: its
+  `scroll_all_lines` path needs `top_marg == 0` and a full-width scroll. Widening LF's save test is
+  a visible change and has a changelog entry. DL at the top row is deliberately not saved (xterm
+  does; kitty does not): FUTURE_PLANS.md B.44.
+- **Count cap is the region height (R142.2).** kitty caps at `max(screen, scrollback)` and loses
+  the surplus off the bottom. The spec only requires "at least one screen", so freminal never
+  destroys scrollback it cannot show.
+- **One primitive, a splice of the single `RowStore`.** A save from a top-anchored region inserts
+  `n` blank rows after the region (the top `n` rows become scrollback; rows below move down `n`);
+  an unscroll removes the `m` rows at the region's bottom (rows below move up `m`; the window
+  start moves up, pulling scrollback rows in, still adjacent to the history above so no wrap join
+  tears). A full-screen region is the same splice with nothing below it. The pulled rows are
+  decompressed first. This replaced rotating the region in place, and it is faster: `lf_top`
+  -14%, `wrap_top` -9.5%, `su_top` -27%, `su_full` -33% (callgrind Ir).
+- **Row numbers are the hard part.** Removing rows mid-store renumbers everything below, so every
+  row-number holder must be remapped or invalidated (`freminal-row-addressing`). `ReflowRemap`
+  gained a splice stage keyed by row numbers, not indices, so eviction between two splices does
+  not disturb it: rows before `at` are unchanged, rows in the removed band are gone (clamped like
+  a cut), rows after move by `inserted - removed`, a row past the old end keeps its distance from
+  the new end. Adjacent splices chain into one stage, so a line-feed flood in a status-line region
+  stays one stage. Delivery reuses the reflow path end to end (marks, blocks, placements, then
+  the handler, `ReflowLog`, the GUI's `follow_reflow`); the handler now records once per output
+  batch rather than only on resize.
+- **`ReflowLog` bounds (trust boundary).** Splices make log entries routine, so the log changed:
+  a remap recorded while the newest entry is not yet in a published snapshot chains into it
+  (no consumer can have applied it); on overflow two adjacent splice-only entries fold into one,
+  keeping the older start generation (a consumer inside a fold gets a `Gap`, the safe fallback;
+  a resize entry survives a flood); at most `MAX_REFLOW_ENTRY_STAGES` (256) stages per entry, and
+  one remap past that invalidates the log instead of growing without bound. Reflow stages carry
+  per-row vectors and never accumulate.
+- **Cost bounds.** A splice visits only what it can move: prompt marks are kept ascending and
+  searched, command blocks carry a running-maximum `reach`, placements out of reach are skipped
+  (a region line feed with 10k marks fell from ~16.6 us to ~0.1 us). Search matches translate
+  through splice-only stages inside a fixed budget, else are invalidated. A search corpus cut
+  before a renumbering is dropped at the pane's applied generation: correct beats fresh, at the
+  price of search refreshing only when streaming output pauses (B.66).
+- **Placements follow kitty's image scroll.** With margins, an image wholly inside the region
+  moves and is clipped at the edge its rows leave by (deleted when nothing is left); one
+  straddling the region edge or the window top stays on its screen rows; one below the region
+  keeps its screen rows. Without margins everything moves with its text. Accepted consequence:
+  scrollback text saved by a margined scroll keeps no image.
+- **Known gaps, scheduled.** Plain SD, RI, IL, DL rotate in place and record no remap, so marks
+  and blocks stay on their row numbers while text moves under them (B.65). A tall text-sizing
+  block torn at the window top by a plain scroll keeps its scrollback rows (B.60 became Task 246).
+  The fuzz targets create no blocks or placements through splices (B.45).
+- **Fuzz scheme.** `multicell_ops` tag byte 245 is a prefix: the next byte selects an extended op,
+  appended and never renumbered, an out-of-range selector wraps. A test checks committed inputs
+  use in-range selectors, since an appended op would silently reinterpret them. A differential
+  oracle follows row content and prompt marks through every remap.
+
+---
+
+## DECCARA and DECSACE (Task 143)
+
+kitty extends the VT420 "change attributes in rectangular area" to take any SGR. These are DEC
+sequences, so the standing rule is: VT510, DEC STD 070 and xterm win every disagreement with kitty,
+and each kitty difference is a documented divergence in `KITTY_PROTOCOL_REFERENCE.md`.
+
+- **Extent semantics.** Rectangle mode (DECSACE 2) changes columns `Pl..Pr` on each row and first
+  stores blanks where nothing was drawn. Stream mode changes only cells where a character was
+  drawn. Rows store no trailing default blanks, so a column at or past a row's stored length is
+  "nothing drawn"; a blank stored by cursor-jump padding counts as drawn (xterm would not): a
+  listed approximation. Stored blanks stop at the rectangle's right edge, within the visible
+  window, so a row never grows past the screen width and no scrollback row is touched.
+- **Corners.** Under DECOM rows and columns are relative to and clamped to all four margins. A
+  default corner is the origin area's corner; xterm applies the DECOM offset twice to a default
+  top, which is not copied.
+- **No side effects (VT510).** Cursor, pending wrap, current SGR, text, images and placements are
+  untouched; a Unicode-placeholder cell's foreground (an image id) changes like any other.
+- **SGR 0 keeps the OSC 8 hyperlink** (xterm and kitty agree); SGR 8/28 do nothing, as for `CSI m`.
+- **DECSACE** is one value per terminal, kept across screen switches; RIS resets it to stream,
+  DECSTR keeps it (VT510 Table 5-9, xterm; kitty resets on DECSTR). DECRQSS `*x` replies 0 or 2.
+- **Parameter cap `MAX_DECCARA_PARAMS` = 256.** xterm keeps 30 and folds later digits into the
+  last value; freminal does not copy that (the kept value would depend on bytes past the cap) and
+  is larger because colon colours (`38:2::r:g:b`) overrun 30 quickly. A memo of the last tag's
+  result makes a run of equal tags one step per cell.
+- **Wide glyphs and text-sizing blocks.** The head decides: a glyph changes, continuation
+  included, exactly when its head's column is in the extent (xterm draws a wide glyph with its
+  head's attributes). A block's row changes exactly when that row's `dx == 0` cell is in the
+  extent, so no row outside the extent is touched and one tag per glyph per row is kept.
+- **DA1 28 is not advertised.** 28 means the whole VT420 rectangular set (DECCRA, DECERA, DECFRA,
+  DECSERA, DECRARA); a capability answer must be truthful, and kitty does not advertise it either.
+  What would make it true: B.54.
+- **Work per input byte.** One 256-value DECCARA over a 300x100 screen of distinct tags costs
+  ~225k Ir per byte, against ~1.0M for DECALN and ~93k for ED 2 with a background: within the
+  order of magnitude of whole-screen operations a program can already send, so no tighter cap.
+  The per-cell walk dominates, not the parameter count. Deduplicating the list is the option if
+  it is ever wanted. Damage is row-bounded through the row epochs.
+- **Rejected.** Returning structured damage from the mutator: its siblings report damage through
+  row dirty flags and epochs and return `()`. DECCARA skips only an unknown 38/48 colour type
+  (xterm continues past it); `CSI m` still stops there, a divergence tracked as B.68. A
+  narrowing resize erases a block whose row stores blanks to the screen edge: B.55.
+
+---
+
+## Colour Control and the Colour Stack (Tasks 144, 225)
+
+OSC 21, OSC 30001/30101 and xterm's `CSI Ps # P/Q/R` work one stack. Wire behaviour, key table,
+caps and every difference from kitty and xterm are in `KITTY_PROTOCOL_REFERENCE.md`. Authority:
+kitty's spec for OSC 21; xterm's ctlseqs, then xterm's code, for the `CSI #` forms; kitty's code
+breaks ties only for kitty's own sequences.
+
+- **Three-state settings.** `ColorSetting { Default, Fixed, Dynamic }` per dynamic slot, and
+  `CellRelativeColor` for selection, so "take the cell's colour" is a value rather than a flag.
+  `cursor_text` and `visual_bell` are new slots owned here; `ResolvedColors` carries only content
+  colours, and the cursor colours travel on their own snapshot path (`CursorColors`) so a cursor
+  change stays cursor-only damage.
+- **The default look does not change.** With no `cursor_text` override the block cursor's text
+  keeps its own colour and `cursor_text=?` answers empty, because there is no single colour to
+  report; index 253 of an indexed image then follows the default background. Cost: while a
+  `cursor_text` override is active a cursor move takes the bounded rebuild instead of the
+  cursor-only path. Damage is bounded to the old and new cursor rows, never `Full`; an unfocused,
+  hidden or blink-off cursor recolours nothing, so an inactive pane never fans out; a recolour
+  whose rows are off screen is `Unchanged`, not a window repaint. A selection with a fixed
+  colour keeps one quad per row; a dynamic one splits per run.
+- **Dynamic answers are truthful.** OSC 12 on a dynamic cursor answers the colour shown on the
+  cursor cell and 17/19 on a dynamic selection the theme colour: xterm's reply format has no
+  empty form and kitty's black is not true. DECSCNM, held only by `TerminalState`, is stored in
+  `ColorState` so the handler can compose it.
+- **The stack saves overrides, not effective colours**, so a "default" entry follows the theme at
+  pop time. It is per pane across both screens. A pop moves only the pointer and keeps the entry,
+  so a later indexed restore finds it. A push onto a full stack is ignored (xterm); kitty drops
+  the oldest. DECSTR keeps the stack (xterm `ReallyReset`); RIS clears it, which xterm does not,
+  because a stack that survived RIS would restore pre-reset state.
+- **XTREPORTCOLORS matches xterm exactly** (`CSI ? used ; last # Q`), not the earlier
+  `idx;count` reading: it is an xterm form and no kitty page documents a reply. The indexed forms
+  follow ctlseqs ("without pushing") over xterm's code, which moves the pointer; `CSI 0 # P` is a
+  plain push per ctlseqs.
+- **Short `#RGB` digits are the most significant bits** (`#3a7` is `30/a0/70`), also for OSC 4 and
+  10-19. This changed visible colours and has its own changelog line.
+- **Reply bound.** An OSC 21 reply body is at most `MAX_OSC_COLOR_CONTROL_BYTES / 2 * 11` (a
+  1-byte unknown key is 2 input bytes and 11 reply bytes); the fuzz oracle checks it.
+- **Fuzz lessons.** A stack-depth oracle read through a test accessor was tautological and was
+  replaced by oracles on the replies. Inserting an OSC kind mid-list in `string_caps` re-pointed
+  committed seeds at the wrong parser for weeks: new kinds are appended, and spread lengths
+  multiply before dividing so caps under 32 KiB are not degenerate. One OSC 52 regression guards
+  nothing now (the path it covered no longer exists) and is kept as a valid input.
+- **Cost.** `osc_colors` +2.2% Ir: `set_setting` resolves the content colours before and after so a
+  write that changes nothing keeps the cached `Arc`.
+
+### Transparent background colours (Task 225)
+
+Task 144 left `transparent_background_color1..7` answering `unknown=` (nothing drew them); Task 225
+split the draw out so the GL change had its own reviewed task. Drawing and defaults are in
+"Why instanced rendering" and "OSC 11 draws a pane base fill".
+
+- **Range is 1..7.** The spec table and kitty master agree (an earlier 1..8 reading was kitty
+  0.51.1).
+- **Opacity only below a translucent window (R225.1).** kitty's documented precondition; at
+  window opacity 1 listed colours draw opaque, exactly as before.
+- **The PTY learns the window opacity through an event, never a shared read (R225.2):**
+  `InputEvent::BackgroundTransparencyChange` at spawn, on Apply and reload, and on Settings
+  preview. A query of a follow-the-window colour reports the last delivered opacity.
+- **Config `[ui] transparent_background_colors`** (maintainer, R225.3) is the configured layer a
+  bare-key reset returns to: at most 7 `color@opacity` entries, a repeat replaces in place, an
+  invalid entry is a skipped config warning, never fatal. It is also a `VisualPreview` field so
+  Cancel reverts it.
+- **Tie-breaks.** A missing or non-numeric alpha follows the window (kitty's code, over the two
+  disagreeing kitty pages); an empty value unsets the slot, hiding a configured colour (the spec's
+  "Unset"; kitty ignores it); a listed default background uses the listed opacity, not multiplied
+  by the window's (the spec's wording); SGR 7, selection and block-cursor cells stay opaque; a
+  faint listed cell is listed alpha x 0.5.
+- **No facade change was needed.** Replace is `disable(BLEND)` then `enable(BLEND)` through the
+  existing raw-`u32` calls, and egui_glow re-prepares state after every callback. The same draw
+  fixes the base fill, which blended over the theme panel fill and showed `(1 - opacity)` of the
+  theme through.
+- **Blend granularity is per pane.** With a background image or below-background image in the pane
+  a listed cell blends over it; kitty decides per OS window and blends every cell once any layer
+  exists, and the spec does not say what an uncovered cell composites over.
+- **Zero cost when off.** The gate is decided once per frame; off, the instance buffer is
+  byte-identical. The builder is generic over a policy (`NoListed` / `Listed`): giving the shared
+  emitter a second caller cost +6.2% Ir by losing its inlining; the split restored +0.03%.
+- **Open:** the pixel harness draws opaque frames with blending off, unlike production (B.46).
+
+---
+
+## Reset Terminal Puts the Open Prompt Back (Task 181)
+
+Reset Terminal is a plain RIS, and no peer restores the prompt: kitty restores the pty's termios
+and sends nothing to the child, Ghostty's documentation says to press Enter, and WezTerm behaves as
+freminal did. With shell integration active, freminal now puts the prompt back itself.
+
+**Mechanism.** On the PTY thread, `reset_terminal` captures the open prompt before feeding the
+reset bytes (`TerminalHandler::capture_prompt_for_reset`), feeds exactly `CAN CAN ESC < ESC c` in
+stream order, then writes the captured rows at the top of the cleared screen, puts the cursor at the
+same offset and re-opens the block with its key and phase, emitting no event
+(`restore_prompt_after_reset`; the buffer side is `capture_visible_rows` and
+`restore_rows_at_top`). Nothing is written to the child and no signal is sent. The shell's line
+editor moves the cursor relatively from where it believes it is, and the cursor is at the same
+place relative to the prompt text, so editing continues. A `freminal-` key re-latches the pane; any
+other key leaves it reset, which matters only until the shell's next marker.
+
+**What is captured.** From the open block's prompt-start row (which must be on the visible screen,
+with the cursor at or below it) through the furthest of: the end of the cursor's wrapped line, the
+`B` row, and the last non-blank row below the cursor, capped at the screen bottom. The last two
+exist because shells redraw only the lines they think changed: a multi-line command edited from
+its first line, or fish's completion pager, lost their lower rows with the narrower range. Cells are
+copied whole (text, colours, wide glyphs, hyperlinks, wrap flags); images and placements are not. A
+text-sizing block cut by the range is blanked whole. A width change at the reset (DECCOLM) restores
+nothing. The pending-wrap cursor state is captured and restored, so a prompt exactly filling the
+row still wraps its next character as before.
+
+**Without an open prompt block** (no integration, or a command running) the reset is exactly the
+plain RIS and the user presses Enter. freminal does not guess a prompt from the cursor row.
+Modes the shell had set (bracketed paste, focus reporting, kitty keyboard flags) stay reset until
+its next prompt, because restoring them would make Reset Terminal not a reset.
+
+**Rejected.**
+
+- _Shell hooks on `SIGWINCH`._ Tried under a real pty: zsh (`TRAPWINCH` with `zle reset-prompt`) and
+  fish (`--on-signal WINCH` with `commandline -f repaint`) redraw, but a bash `trap WINCH` runs
+  only after the line is submitted, so no signal reaches bash's line editor while it waits. A
+  signal-based mechanism does not cover the default shell and signals whatever runs in the
+  foreground.
+- _Injecting a key_ (Ctrl-L, or a private sequence bound with `bind -x`): input the user did not
+  type.
+- _Restoring the spawn-time termios as kitty does._ With the pty back in canonical, echoing mode
+  while bash, zsh or fish waits at its prompt, the tty echoes keys itself and holds them until
+  Enter, and Tab stops completing until the next prompt.
+
+**Verification.** A pty premise check under bash, zsh and fish (15 cases: mid-line edits, a line
+wrapped over two rows, Tab completion, a two-line prompt, a multi-line `for` command edited from its
+first line, fish's pager) compared each run with a no-reset run; all matched, and the negative
+controls (cursor one column off, rows not restored) differed. The fuzz target `terminal_state` runs
+capture, reset and restore on seeds that select it, because everything the restore copies is shaped
+by output bytes. Capture and restore run only on the user's action, so no output-path benchmark
+applies.
+
+---
+
+## Pending-Wrap Cursor State (Task 194)
+
+The cursor column never passes the last column of its line. A print that fills the line leaves
+the cursor on that column with `WrapState::Pending` (`Settled` otherwise), as xterm's `do_wrap`
+flag does (R194.1). It used to be recorded as a column one past the end. At a DECLRMM right
+margin that column, `right + 1`, is also an ordinary column CUP can reach, so a pending wrap and
+a cursor addressed there were the same state, and `x == width` was a third encoding.
+`pending_wrap_column` inferred it from the column. Keeping `x` one past the end plus a flag only
+for `right + 1` was rejected: two sources of truth that can disagree.
+
+- **Which operations clear it** follows xterm's `ResetWrap` callers (R194.2). Clear: every
+  absolute and relative move, CR, LF/IND/NEL/RI, ICH/DCH/IL/DL, ECH, EL 0, ED 0, ED 2, DECALN,
+  RIS. Keep: HT, CHT, CBT (HT and CHT stop at the DECLRMM right margin, and a cursor right of
+  it moves back to it), EL 1, EL 2, ED 1 (except at the bottom-right cell, where xterm turns it
+  into a full clear), SU, SD. ICH and DCH leave it while the cursor is outside the margins.
+  DECSC saves it and DECRC restores it unconditionally (R194.4); kitty differs, xterm is
+  explicit. `?1049h` clears it, `?47`/`?1047` keep it.
+- **Print right of the margin** follows xterm's `dotext`: a cursor right of the right margin
+  prints to the line's last column and wraps only there. On a double-width row the margin and
+  line end are halved (`real_rmargin = rmargin / 2`, `LineMaxCol`). A write starting at or past
+  its line's end drops the text and clears the wrap, wrapping onto a line with no room drops it
+  and settles on the landing row's left margin.
+- **DECSTR** keeps the live state; its saved slot is home, `Settled` (R194.5). kitty, probed
+  first as the tie-breaker, does the same.
+- **Resize always clears a live pending wrap** (R194.6, kitty's behaviour, probed headless). The
+  cursor goes to the reflowed position of the column after the last cell written, clamped to the
+  new last column, so a line that now fills the width is overwritten at its last character on
+  the next print. xterm does not reflow and keeps the flag. The saved cursor keeps its own rule
+  (`settle_saved_cursor`).
+- **The end of a wrapped row (R194.7).** A combining mark, VS16 or SARA AM arriving as the first
+  character of a continuation row must find the previous row's last cell. That is not always the
+  margin: a line that started right of it ran to the screen edge. `Row` records the column its
+  write wrapped at, in two bytes of existing padding (`Row` stays 128, `Cell` 64: stop if either
+  would grow). A column, not a margin-or-edge flag, because margins can change after the write.
+  Reflow sets it, clears and joins drop it.
+- **Line-size controls move the cursor (R194.9).** Making a row double width or double height
+  clamps the cursor to half the width and keeps the wrap flag, as xterm's `repaint_line`. That
+  applies only when DECLRMM is off; xterm ignores the controls under margins.
+- **Visible effects.** CPR reports the last column, and the GUI draws the cursor on it (xterm
+  and kitty both do). No snapshot field carries the state: the snapshot has `CursorPos` only.
+- **Deliberate kitty-over-xterm choices:** a glyph wider than the line, arriving on a pending
+  wrap, leaves the cursor where it is (xterm wraps first); an image placed at a pending wrap
+  starts one column past the line (kitty, probed); xterm's CR under DECOM goes to the left
+  margin, and freminal now does too.
+
+### Why the first attempt failed and this one passed
+
+A "placed cursor" mark set by every non-printing mover and checked where a wrap is consumed cost
+`bench_move_cursor_relative/alternating_dx_dy_80x24` +25% (28.9 to 36.2 µs) and was dropped. The
+explicit state makes each mover one store: +1.8% timed at the representation switch. The CUF clamp
+of xterm's `CursorForward` needs the cursor row's line width, a row-store lookup of about 13
+instructions per forward move: the maintainer accepted that over the +5% gate (R194.8: +5.97%
+timed, +6.88% callgrind), with a shortcut that skips the lookup when the target is at or below the
+halved last column. The benchmark's moves land past the half, so it still pays.
+
+`bench_lf_heavy` was bimodal (0.82 or 3.4 ms) on unchanged code: glibc's dynamic trim threshold
+decides whether each iteration's ~25 MB of freed rows is returned to the OS, so the next
+iteration faults every page back. With `glibc.malloc.trim_threshold` raised every run was 0.84 ms.
+The benchmark frees one 31 MiB block once per process first, the state a long-running process
+reaches. A bimodal bench is allocator state until proven otherwise.
+
+---
+
+## OSC Bulk Terminator Scan (Task 196)
+
+Callgrind of a 4 MiB file send put about 60% of instructions in the per-byte OSC path
+(`push_to_limit`, `AnsiOscParser::push`, two `tracing::instrument` span checks per byte) and
+about 7% in base64. A run of plain body bytes has exactly three effects: append to `params`,
+advance the trace ring, and under S8C1T feed the UTF-8 tracker; so it is appended in one step.
+
+- **What a run is.** Under S7C1T `0x20`-`0x7E` and `0x80`-`0xFF`; under S8C1T `0x20`-`0x7E`
+  only, because `0x9C` ends the string unless it continues a UTF-8 character and the tracker
+  must see every non-ASCII byte (an ASCII byte always leaves it empty, so skipping it is
+  equivalent). C0, DEL, BEL, ESC, CAN and SUB always end a run. Ignored C0 and DEL are not
+  folded in: that would turn a copy into a filter for bytes no real payload carries.
+- **Where runs are taken**: `Params` with a settled cap and no stored ESC, and `Overflow` when
+  the previous byte was not ESC (a hostile multi-megabyte OSC is the costliest case, and
+  overflow is just a count). A run is cut at the current cap so the byte that crosses it takes
+  the per-byte path, which classifies the number and raises the cap. `Pending` (zero cap) never
+  takes a run. The attempt lives only in the OSC arm after a byte that keeps the sequence open;
+  attempting it at the top of every iteration cost every state a call per byte (+7% on plain
+  text). The segment loop avoids computing an absolute index per byte (about 3 Ir per byte).
+- **The differential oracle is the safety argument.** Only running both paths shows a run is
+  indistinguishable from the per-byte machine, and a one-byte-per-push comparison still sends
+  one-byte runs through the new code. `StringScan::{Bulk, PerByte}` exists only under `test`
+  and `test-utils`, so no shipped build carries it; the `ansi_parser` fuzz target asserts equal
+  outputs per push and equal end state across chunkings, with seeds for caps, `Pending`,
+  S8C1T `0x9C` after UTF-8, CAN/SUB and every terminator split across reads. Its mismatch
+  message names an index or the end state, never bytes.
+- **Measured (callgrind Ir, vs before):** a 1 MiB OSC 52 -82%, OSC 5113 packets -82%, 4 MiB
+  oversize drop -94%, OSC 2 titles -83%, S8C1T -84%; short OSC 8 and 133 sequences -41% and
+  -26%; end-to-end file transfer -82%; plain ASCII -2%. Timed: file send 55 -> 18 ms, per packet
+  45 -> 11 us. Timed SGR rows read +18% only under `setarch -R`: callgrind on the bench's exact
+  payload was -1.1%, the instruction count per call fell 11.7%, and with ASLR on both builds
+  span the same range; fixed-address comparison measures which layout cluster each binary falls
+  in.
+- **After the change base64 is the cost**: 65-66% of `handle_incoming_data` for a send
+  (`FUTURE_PLANS.md` B.42). APC and DCS still go per byte (about 105 Ir per byte, B.41; DCS
+  keeps `DCS tmux;`'s `ESC ESC` rule).
+
+---
+
+## Kitty Image File Consent (Task 202)
+
+nvim's image plugin sends `t=f` with `q=2`. Task 148's `deny` default made that fail silently
+(no failure reply, so no fallback to `t=d`), while WezTerm and Ghostty allow it. `[security]
+allow_kitty_file_transfer` is now `allow` / `ask` / `deny`, default `ask`, through the shared
+consent prompt; the old bool still loads (`true` is allow, `false` is deny) through the layered
+path. A later layer whose `[security]` omits the key resets it to `ask`, never to `allow`.
+
+- **The request waits by holding output, not by re-running later.** The handler stashes the
+  command and uses the file-transfer output hold: the command runs at the stream position and
+  cursor it arrived at, query and DA1 replies stay in byte order (the spec requires immediate
+  query replies), the PTY thread never blocks, and at most one image prompt per pane exists
+  because nothing after it is parsed. Rejected: refusing the first request and asking for later
+  ones (the first image is lost and a `q=2` program never retries), and running only the image
+  later (stale cursor, reordered against `a=p` / `a=d`). A resize while waiting moves the
+  command's cursor; docs say so.
+- **A hold must stall the child, so the read channel is bounded.** The reader used to keep
+  queueing 4 KiB reads into an unbounded channel while the consumer was held, so `t=f` plus a
+  flood grew memory for 30 s per request, repeatably. `pty_read_channel` is bounded to 256
+  reads (1 MiB); a held pane parks the reader in `send`, the kernel buffer fills and the child
+  blocks in `write`. The consumer never blocks on it (its read arm is `never()` while held, its
+  drains use `try_recv`); dropping the receiver ends a parked reader. The same bound fixes
+  OSC 5113's hold. Chosen over 64 by measurement: with a real PTY child and the production
+  consumer, five interleaved passes each at PSI below 2, 64 reads lost 5.5% on `seq 1 3000000`
+  to one outlier and 256 lost 2.8%; flood throughput on 64 MiB of `a` was unchanged (-0.2%).
+  The channel micro-bench measures only the producer/consumer handoff (about 2x slower, noisy)
+  and is not a regression gate; the two ignored flood tests are.
+- **Timeout 30 s**, refused as if denied for that request only, so a pane in a background tab
+  cannot hold its program's output forever. An answer at or after the deadline counts as the
+  timeout and leaves the pane's grant and denial unchanged (an answer racing the expiry tick
+  must not run a command after 30 s).
+- **Scope of an answer.** Allow is this request. "Allow for this pane" covers `t=f`, `t=t`,
+  `t=s` until the pane closes and survives RIS and DECSTR, as OSC 5522's allow-list does. Deny
+  is sticky for the pane (an editor showing many images asks once) and later requests get no
+  new toast; Escape means Deny. A policy change in the config clears both. The grant
+  after the program ended is `Ended`, not `Denied`: nobody denied anything, so no "blocked"
+  toast. A directory-scoped grant needs a path model and is a later task.
+- **Probes under `ask`.** `a=q` with a host medium and no grant is refused at once with
+  `EBADF`: no prompt, hold or toast, and the feature query advertises those media only under
+  `allow` or a pane grant. Probing programs fall back to `t=d`; only programs that send files
+  blind see a prompt.
+- **One reply for every non-grant**: deny, the user's Deny, timeout, sticky Deny, and
+  `NotAsked` (a queue or budget was full) all answer `EBADF`, the spec's single error and Task
+  148's rule. This differs from OSC 5113, which answers `EBUSY` for `NotAsked`. Refused at the
+  gate before any prompt, same reply: OpenBSD `t=s`, a non-UTF-8 path, a path or name over 4096
+  bytes or whose escaped form passes the shared display cap, and raw-format dimensions that
+  cannot decode (these would otherwise prompt, hold, then fail after Allow).
+- **Prompt text is the program's claim.** Heading "Image File Request"; for `t=t` and `t=s` it
+  adds "and delete it after reading". A claim over 256 bytes shows as an ellipsis, its last 200
+  bytes cut forward to a grapheme boundary, and its escaped length, because a path padded with
+  `./` and ending `../.ssh/id_rsa` pushed the real target off screen and the buttons with it; a
+  `..` component adds a warning line. The length is of the escaped text, never shorter than the
+  raw claim.
+- **Refusal toast** uses `FreminalToastRouting` (`routing_kitty_file_images`), once per pane
+  lifetime and surviving RIS, even under `q=2`. It is never raised for a probe, for `NotAsked`
+  or after the program ended. Three wordings: for `deny`, naming the setting; for a timeout; and
+  after the user's Deny, which says they chose Deny and that a new pane or a changed setting
+  re-allows, because telling them to set `ask` is not a change and did nothing. The notice
+  is admitted past the Report cap once per pane (it is latched in the emulator, so a dropped
+  one would silence the pane for life).
+- **Fuzz decision.** Before this, no target reached `ask`. `terminal_state_host_media` has a
+  session layout with a fake GUI that answers every outcome (late and stale too), injected-clock
+  lapses, policy changes, RIS and exit. Oracles: nothing opened before a grant (a per-thread
+  open counter, compiled only under test, at the one open site), a one-time Allow licenses only
+  the answered command, one settlement per request, hold matches waiting state, refusals
+  byte-identical `EBADF`, a notice only from a refusal the operation actually made, no path in
+  any `Debug`. A short-lapse timeout being reported as a mismatch is unreachable while every
+  input has a 25 s limit; revisit if that limit passes 29 s.
+
+---
+
+## Multi-Click Selection (Task 203)
+
+Triple-click failed on every word of two or more columns, not only wide ones: the press handler
+dismissed an existing selection before counting the click, and a word selection spans more than
+one column. Only a one-column word collapses on release and reaches the counter.
+
+- **Count first (xterm `EvalSelectUnit`, kitty `add_press`).** A press that continues a
+  sequence replaces the selection with the word or line; a press that starts a sequence over an
+  existing selection only dismisses it, seeds no sequence, and a single press never starts a
+  new selection over an old one (kept rule). The count cycles after three, so a fourth quick
+  click is a single click, as in both references. Tests must go through the real press handler;
+  view-state tests that set the selection by hand are what hid the bug.
+- A kept single-click drag ends the sequence only when the drag's end left the double-click
+  radius, otherwise a wobble across a cell edge lost the double click. Word and line presses set
+  the selection shape to linear (an earlier Alt+drag left a rectangle).
+- **A word or line drag keeps the clicked unit whole in both directions**, recording the unit on
+  the selection (translated with it through reflow), as xterm `ComputeSelect` and kitty's
+  `initial_extent` do. Word lookups in a drag use the snapshot row, not the pointer row, which
+  differ with a folded block in view.
+- The line is still the visual row. xterm and kitty select the soft-wrapped logical line (kitty
+  into scrollback); that needs a per-row wrap flag across the snapshot boundary and was split
+  into its own task, with the blank-trim rule decided there.
+
+---
+
+## Wide-Glyph Integrity Across Buffer Operations (Task 207)
+
+Invariant: every continuation directly follows its head and every head is directly followed by
+its continuation, with no exemption, in every stored row. The fuzz check had exempted a head as
+the last stored cell; that hid a real bug (EL 0 and ED 0 from a continuation left the head
+drawing over the erased column) and the shape behind most failures.
+
+- **Root cause: trimming dropped continuations.** `trim_trailing_blanks` popped any trailing
+  default-tag space, and a continuation is one. A bare trailing head then made the next write pad
+  with a narrow blank, so in insert mode `中文` stored `W.W~` and drew a column off. The trim now
+  stops at a continuation. This alone took 169 of 400 deterministic noise inputs to 17. Cost:
+  one stored cell on a row ending in a wide glyph; `Cell` and `Row` do not change size. The
+  rejected alternative, keeping trimmed continuations legal and repairing every path that
+  extends past a head, touches too many sites to keep checkable.
+- **Cut glyphs follow xterm and kitty (maintainer ruling).** ICH and DCH blank the glyph they
+  cut (the cursor's glyph, a glyph the range ends inside, one the shift pushes into the last
+  column or across a limit) and then shift exactly `n` columns at the cursor column. The old
+  "back up to the head" made DCH `n` remove `n + 1` columns and left an application's line one
+  column off from where it tracks it. ECH, EL 0 and ED 0 starting on a continuation blank the
+  head too; EL 1 and ED 1 ending on a head blank its continuation (xterm `ClearRight` and
+  `ClearLeft`). Blanks carry the erase tag (BCE) and delete placements over exactly the cells
+  blanked.
+- **Margin-confined line moves blank every straddler on every row** the move reads or writes,
+  before cells move. This deliberately differs from xterm's `scrollInMargins`, which repairs
+  only source rows and so can leave a split glyph on a destination-only row. Both column-confined
+  scroll paths are the only DECLRMM line-move paths (SU, SD, IL, DL, margin LF/IND/RI/NEL).
+- **A wide write whose second column lands on another glyph's head** cleans that head up: the
+  text-write hot path. Only wide clusters reach the loop, so the narrow fast path pays nothing.
+- `multicell_ops` checks the rule after every operation and runs all 400 noise seeds; the
+  `WideGlyphRule` switch was deleted as dead configuration. Every fix was gated on callgrind Ir
+  (timed runs were unusable on a loaded machine): text modes within 0.3%, the worst line edit
+  `el0` +3.6% (one role test per popped blank, explained); a later quiet-machine timed pass
+  found nothing past 15%, the two fixed ECH/EL operations being +12% and +9% because they now
+  blank one more cell.
+- A glyph half displaced by an overwrite is blanked with default attributes; xterm keeps the
+  cell's attributes and kitty agrees. Which cells are blanked already matches; the attribute
+  difference was fixed with the pending-wrap work.
+
+---
+
+## FREC Compressed Blocks (Task 210)
+
+The format is in `FREC_FORMAT.md` (version 3). These are the reasons.
+
+- **Why compress, and what.** A short nvim session recorded about 3 MB and images through the PTY
+  grow a file fast; recordings are meant to be attached to bug reports. Measured with CPython zlib
+  on 1 MiB blocks of colour `git log -p`: level 1 3.2x at 165 MB/s, level 6 3.9x at 56 MB/s,
+  level 9 3.9x at 25 MB/s. Real writer, level 1: PTY output 4.24 to 0.99 MB, TUI redraw 5.38 to
+  1.42 MB.
+- **Deflate through `flate2`, zlib-wrapped per block (maintainer).** LZ4 (already used for
+  scrollback) was rejected for the recording: Python's standard library reads zlib, so
+  `sequence_decoder.py` and anyone decoding a recording needs no new package, and the Adler-32
+  gives a free per-block check.
+- **One block per seek-index entry, not one stream with full-flush points.** A single stream is
+  harder to read in Python, and one damaged byte would lose everything after it. A block holds
+  whole events and closes at 1 s of recording time, 1 MiB raw, 1 s of idle wall time (so an idle
+  session reaches disk within about a second), a flush request, or finalisation. An event larger
+  than 1 MiB gets its own block.
+- **Level 1, always on, no option (maintainer).** The PTY thread never compresses; the writer
+  thread does, and a slower writer drops events under a flood. Level 6 would have to reach twice
+  the flood-pipeline byte rate to justify itself: the level 1 writer ran 284 / 199 MiB/s (text /
+  TUI) against a 53.5 MiB/s flood, level 6 38 / 29 MiB/s. Level 1 stayed. `emit` cost on the PTY
+  thread was unchanged (callgrind 185.227M vs 185.223M Ir).
+- **Version 3 with `Flags` bit 0, strict readers.** The version had to bump because an old Rust
+  reader ignores `Flags` and would misparse a compressed v2 file. "v3 with bit 0 clear means
+  stored blocks" was rejected: no writer would emit them, so it would be a reader path only tests
+  exercise. Readers reject a v3 file with bit 0 clear or any other bit set. Rust reads v2 and v3,
+  Python v1 to v3.
+- **Reader bounds (trust boundary).** A block's `raw_len` is capped at 144 MiB: one event can be
+  a 64 MiB clipboard paste, and a `Vec<u8>` is a MessagePack array of integers, so a high-byte
+  paste encodes to about 128 MiB. Inflation reads one byte past
+  `raw_len` and must produce exactly `raw_len`. The Rust parser also keeps a total budget
+  (`ParseLimits`, 1 GiB default) because it holds every event in memory; the Python decoder works
+  block by block and needs no total. For v3 the reader also requires the footer's event count,
+  one seek entry per block with the block header's offset and first timestamp, the index ending
+  exactly at the footer, and each record's type byte matching its payload variant. v2 is not
+  tightened.
+- **Dropped events are counted in the footer** (`dropped_events`, 36-byte footer). A full channel
+  used to drop with no trace and compression makes a slower writer likelier; adding the field
+  later would have needed a v4. A write error stops writing, counts the open block and every
+  later event as dropped, and writes no footer.
+- **Finishing a recording.** Before this, a normal exit threw the writer's join handle away, so
+  the footer, seek index and up to 8 KiB of events could be lost. `normal_run` stores `None` in
+  the recording swap after the GUI returns and `finish_recordings` waits on every live writer
+  until one shared 2 s deadline. A panic hook (chained to the previous hook, never panicking
+  itself) closes and writes every open block through a process-wide registry of control channels,
+  but writes **no footer**: under `unwind` the application can keep running after a thread
+  panics, so a crash file is a footer-less v3 prefix, which Python decodes block by block and the
+  Rust parser rejects.
+- **A writer that failed is never reported as finished.** The exit guard reports `Failed` unless
+  the footer was written. A process-wide failed-writer count is incremented (Release) before the
+  guard deregisters and read (Acquire) only after waiting on every writer snapshotted, so every
+  failure is seen.
+  The count is never reset in production: a failed recording replaced by a good one still
+  reports at quit, because the first file is still broken.
+- **macOS Cmd+Q never returns from `gui::run`**: winit's default menu calls `terminate:` and
+  Cocoa calls `exit()`. The windowing layer's `exiting` forwards to an `App` hook that runs the
+  same bounded finish, through a helper that runs once per process; the call after `gui::run` is
+  the backstop.
+- **Fuzzing.** `frec_parse` runs the parser under a small budget and asserts a success there is
+  the identical success under the default; the structured `frec_blocks` target builds a valid v3
+  file around its input and breaks the framing on purpose. Oracle: with framing intact, exactly
+  the written records (or a failure when a block is not whole records); with framing broken, it
+  never parses.
+
+---
+
+## Click to Move the Cursor at a Prompt: Gating and Rejected Designs (Task 211)
+
+The marker options, the private `CSI 64976 u` / `64977 u` pair and the residuals are in "The OSC
+133 marker convention". The decisions behind them:
+
+- **Sources.** The semantic-prompts proposal defines `cl=` (a terminal may treat any value as
+  `line`), kitty's documentation defines `click_events=1|2`. kitty's terminal code was read only
+  as tie-breaker for gating and the click-event bytes; nothing copied (GPLv3). `click_events` wins
+  when both are present, as the shell then handles clicks itself.
+- **Only prompts that ask are clickable, with a setting to turn it off.** Acting on every marked
+  prompt (kitty) would send keystrokes to programs that never said arrows move their cursor.
+  `[shell_integration] click_to_move_cursor` (default true) covers every emitter, fish's native
+  request included, because the click sends input the user did not type.
+- **What counts as a click.** A left press and release on the same cell, no modifier, not
+  dismissing a selection, not part of a double or triple click, the pane active with its child
+  running, mouse reporting off (also off while scrolled back), the view at the live bottom, the
+  primary screen, the cursor shown, and a prompt target present. A press within 1.5 double-click
+  intervals of the window gaining focus does nothing (kitty's tie-breaker), and every pane records
+  the focus gain, not only the active one. "Same cell" means anchor equals end, so a drag away and
+  back still counts; kitty treats any drag as no click.
+- **The target lives on the PTY thread and is published as a `Copy` value.** Each primary,
+  secondary or continuation `A`/`N` replaces it (an `A` with neither option clears it, as kitty
+  resets options per `A`; a repeated `A` still updates the row; `k=r` leaves it); `B`/`I` records
+  the input start; `C`, `D` and RIS clear it, DECSTR keeps it. It is remapped through every reflow,
+  blank-row drop and splice, and the GUI ignores it when the row is gone or on the alternate
+  screen. The snapshot also carries the cursor's `WrapState`, since a cursor holding a pending
+  wrap is otherwise indistinguishable from one on the last column. `B` with a pending wrap is
+  recorded one past the last column.
+- **Key mode is bounded to the cursor's logical line.** Positions count glyphs (a wide character,
+  a cluster, a text-sizing span each count once), clamped to the input: not before `B`, not after
+  the later of the cursor and the cell after the last non-blank glyph. Keys go through the pane's
+  own key encoder as one `InputEvent::Key`, are never broadcast, and pass the input gate. A right
+  prompt (zsh `RPROMPT`) is invisible to the clamp (`FUTURE_PLANS.md` B.71). freminal does not
+  copy kitty's one-second bell mute.
+- **Click events** send one SGR press `CSI < 0 ; col ; row M` through the S8C1T-aware introducer,
+  whatever the mouse encoding; with `click_events=2` the row is relative to the prompt row.
+- **The private pair, rejected alternatives.** `CSI <n> ~` was rejected because fish 4 drops an
+  unknown one before bindings see it. Setting `CURSOR` directly in zsh was rejected (it splits
+  clusters under `COMBINING_CHARS`); the dot-prefixed builtins `.backward-char` / `.forward-char`
+  cannot be redefined, so a wrapping plugin (zsh-autosuggestions) is bypassed. zsh re-binds in
+  the precmd hook so a later `bindkey -e/-v` cannot drop it. fish 4.1+ keeps `click_events=1` and
+  places its own cursor. fish 3.1 to 4.0.x bind script functions that step over one `\X` cluster
+  (`*-char-passive` moves by code point, so it was dropped); the whole buffer is measured with
+  `string collect -N`, since a per-line split broke multi-line commands. fish below 3.1 erases
+  user binds when its defaults install, so it keeps plain `cl=line`.
+- **Shell tests drive the real scripts through a pty** with Right bound to a widget that inserts
+  text: the private Right must move without inserting, plain `CSI C` must insert (the control).
+  The GUI click logic is not fuzzable and is covered by unit tests over real snapshots.
+
+---
+
+## DECLRMM Confines a Scroll Only When the Margins Are Narrower Than the Screen (Task 213)
+
+With DECLRMM on, a scroll is column-confined only when the left/right margins are narrower than
+the screen (`declrmm_margins_are_partial()`), on both screens. With full-width margins the scroll
+moves whole rows, as xterm's `xtermScroll` (`scroll_full_line`) does, whatever DECLRMM says. This
+supersedes the "with DECLRMM enabled" wording in "DECSLRM Scroll Confinement and Half-Width Wrap".
+
+- **One predicate, every site.** The slice scrolls, `region_wrap_scrolls_whole_rows`, the
+  placement shifts for IL/DL, the placement scroll and the multicell row-width rule all ask it, so
+  cells, placements and row metadata (DECDWL width, join) agree. A whole-row scroll's exposed rows
+  take default attributes; only the column-confined fill takes the background (the BCE ruling).
+  DECLRMM on with full margins therefore looks the same as DECLRMM off.
+- **A full-screen region honours partial margins.** `bottom_scroll_feeds_scrollback` (primary,
+  whole-screen region, margins not partial) replaces five separate full-screen tests. With partial
+  margins an LF or autowrap at the bottom moves only the margin columns and saves nothing to
+  scrollback, as xterm's `scrollInMargins` does. The confined path costs about
+  180 Ir per cell (`FUTURE_PLANS.md` B.40).
+- **IL and DL on the region's bottom row clear that row** (xterm clamps the amount to the rows
+  left, clears, moves nothing), with the fill of the path taken. The slice primitives clear a
+  one-row slice instead of skipping it; SU, SD, LF, RI and wraps on a one-row screen clear too.
+  The cleared row keeps its slot's join, as xterm keeps the wrap flag on the line above, and the
+  row below a whole-row blank starts a new logical line so reflow keeps the blank line. A blank
+  row exposed at the bottom of a scroll up also starts a new line (xterm would continue the line
+  above; xterm does not reflow, so the flag is invisible there).
+- **Index and reverse index do nothing to the screen with the cursor outside narrower margins**
+  (xterm's `xtermIndex` / `RevIndex` only move the cursor), and an autowrap whose text ran past
+  the right margin to the screen edge stays on its row at the left margin. NEL indexes from the
+  current column and then returns the carriage, not the reverse.
+- **A refused text-sizing block must not change the screen.** `block_verdict_at` is read-only and
+  runs before the wrap, so a block that is ignored (a scaled block over a double-width row) no
+  longer scrolls margin columns or clears a pending wrap first.
+
+---
+
+## The OS Colour Preference Is a `ColorScheme` (Task 214)
+
+The OS light/dark preference is carried as `ColorScheme` everywhere it is stored or passed
+(`ThemeConfig::active_slug`, the per-window state, the Settings modal, `VisualPreview`), not a
+`bool` and not a second two-valued enum: the theme code already took the OS preference as a
+`ColorScheme`, so another type only adds a conversion at each seam. The type names a scheme, not
+whose choice it is; field and parameter names (`os_color_scheme`) carry the source. Trap:
+`ColorScheme::default()` is `Dark`, while the seeds that exist before a window does were light, so
+they are an explicit `ColorScheme::Light`, never a default. When the OS reports nothing, egui's own
+default applies as before.
+
+---
+
+## Website Hides a Stale Nightly (Task 216)
+
+The release notifies the website before the next nightly exists, so a site build paired stable
+v0.13.3 with a nightly built before it: the "Unreleased" changelog section listed what the release
+had just shipped. The website's loader treats the nightly as absent when its manifest version is not
+newer than the stable one under semver precedence (`0.13.3-beta.1` < `0.13.3`). The nightly links
+and `/nightly/` pages vanish together and return with the first nightly after the post-release beta
+bump. The data from both channels was correct; only the pairing was wrong, so no `site-data` schema
+change was needed.
+
+---
+
+## Nightly Fuzz Keeps Crash Details (Task 217)
+
+The nightly run once reported two crashes with only a bare `deadly signal` line. `cargo xtask fuzz`
+in keep-going mode runs libFuzzer with `-fork=N -ignore_crashes=1`. In fork mode each job's output
+goes to a temporary log. The parent copies back only lines containing `ERROR:` or
+`runtime error:`, then deletes the log. A Rust panic message and its backtrace contain neither, so
+both were lost, and a triage that replayed the inputs cleanly misjudged them. The crashes were real
+and deterministic.
+
+- **`xtask` is the fork-mode `argv[0]`.** Under keep-going, `xtask` starts the fuzz binary with
+  `argv[0]` set to its own executable and two variables naming the real binary and a log directory.
+  libFuzzer then runs every job through `xtask`'s worker mode, which runs the real binary and, on
+  any non-clean end, copies the tail of the job log into the log directory and exits with the same
+  code. The kept log is renamed after the artifact it produced. Caps: 64 logs per target per run,
+  256 KiB each (the tail, where the panic is). Rejected: asking libFuzzer to keep logs (it cannot),
+  and replacing the fork mode.
+- **libFuzzer re-running `argv[0]` is undocumented, so a breakage detector is mandatory (R217.2).**
+  Every worker invocation appends one byte to a counter file, `xtask` records the count, and a
+  count of 0 raises a warning in the run, the summary and the findings issue. If the substitution
+  cannot be set up, or the worker fails before starting the real binary, the binary runs as it
+  would without the worker (`exec`). A worker never changes a job's exit code.
+- **Logs are kept on Linux only.** libFuzzer's `>LOG` redirect is write-only. Reading it back needs
+  `/proc/self/fd/N`, which opens the file anew; `/dev/fd/N` on macOS and the BSDs duplicates the
+  descriptor and keeps the write-only mode, and `F_GETPATH` would need `unsafe`. Elsewhere the
+  worker is not engaged and no warning is produced.
+- **Replay runs inside the nightly job (R217.1).** `cargo xtask fuzz-triage` replays each new
+  finding once, unforked, and writes a markdown fragment stating the outcome: reproduced,
+  **did not reproduce**, replay failed, or not replayed. A separate job would need an artifact
+  round trip and possibly a cold build. Caps: 50 findings and 300 s per run, new findings first,
+  round-robin across targets so one noisy target cannot take every replay, slow units never
+  replayed. A replay that outlives its limit is abandoned even if a grandchild holds the pipe.
+- **Issue text is public, so it is scrubbed.** Fragments redact runner paths to `<repo>` and `~`,
+  strip control and Unicode format characters, and fence quotes with a longer backtick run. Fuzz
+  processes get `RUST_BACKTRACE=1` and never `GH_TOKEN`, `GITHUB_TOKEN` or the corpus token.
+  `cargo xtask fuzz-issue-body` renders the issue body and run summary under a hard 60,000-byte
+  cap (GitHub's limit is 65,536), with the closing text reserved.
+- **One name rule in two places.** The workflow's finding-name check and `fuzz-triage` must accept
+  exactly the same names (whole name at most 128 characters, a bare kind prefix is invalid), or a
+  name the workflow counts as new but triage drops is never deduped and is reported every night. A
+  test reads the workflow's pattern and checks it against the parser.
+
+### Payload-in-log oracles judge the trace as rendered (Task 241)
+
+A nightly `kitty_clipboard_session` failure was a false positive, not a leak. The parser's
+recent-bytes trace renders non-printable bytes as `\xNN`, so a raw `0x14` followed by the data
+marker's hex without its first digit rendered as a complete marker. The emulator was correct (it
+redacts string sequences, OSC 5522 included).
+
+- **One shared helper, `fuzz/src/log_spellings.rs`, for both session targets.** It judges raw
+  fuzzer bytes the way `escape_sequence_for_log` renders them, calling it rather than copying it.
+  It also judges the bytes with C0 and DEL removed (an OSC body drops them, so a needle can
+  reassemble in a title or notification), breaks each needle's hex encoding (XTGETTCAP logs a
+  hex-decoded name), and allows up to five leading characters from what precedes a raw feed in the
+  trace (`5522h`, `x1bc` after RIS). Each replacement removes a match and creates none, so the loop
+  ends after at most one pass per byte.
+- **The log calls on the OSC 52, 99, 5113 and 5522 paths were audited**: none formats a payload,
+  MIME name, path or password. The OSC 99 `i=` id is logged as a length. Notification backend error
+  text from the daemon is the one open spot (`FUTURE_PLANS.md` B.59).
+
+---
+
+## Shell Tests Isolated From the Host's /etc (Task 218)
+
+Every test that starts a real shell must give the same result whatever the build host's system
+startup files do. The trigger was a nix-darwin builder: nixpkgs bash reads `/etc/bashrc` before
+`--rcfile` (the compile-time `SYS_BASHRC`), Nix builds on macOS have no filesystem sandbox, and
+nix-darwin's file reassigns `PATH`, so a helper's fixture directory vanished. NixOS reproduces it
+by unsetting `__NIXOS_SET_ENVIRONMENT_DONE` and its siblings. zsh reads `/etc/zshenv` even under
+`-f` (zsh manual: "this cannot be overridden"), so zsh tests are exposed the same way; fish under
+`--no-config` is not.
+
+- **The test sets what it depends on after the host file ran.** The bash rcfile runs a fake host
+  startup file, then sets `PATH` and clears prompt state (`PROMPT_COMMAND`, `PS0`, DEBUG/ERR/RETURN
+  traps, `nounset`, `errexit`, `functrace`, aliases). zsh and fish `-c` commands set `PATH` first.
+  Fixtures are found through `PATH`, never by absolute path.
+- **Regression check without root or namespaces.** `HostStartup` writes one fake system file per
+  shell, containing what nix-darwin's set-environment does, and the tests assert the normal result.
+  It runs on every CI platform and in the Nix build. A real-`/etc` check was rejected:
+  `unshare`/`bwrap` are not in the dev shells, Ubuntu 24.04 restricts user namespaces, and Darwin
+  has none.
+- **Host files that still run in tests are accepted** where nothing depends on them: a login
+  bash's `SYS_BASH_LOGOUT` at exit, zsh's global `zshenv`.
+
+The typos gate now runs in CI through `cargo xtask lint-typos`; the pre-commit bundle runs
+codespell, not typos, so `typos.toml` was read nowhere in CI before.
+
+---
+
+## Line-Size Controls, DECLRMM and Friends (Task 220)
+
+DEC and xterm treat double-size lines and left/right margins as mutually exclusive. The rules, in
+order of authority: the VT510 manual, then xterm's code (`doublechr.c`, `charproc.c`).
+
+- **The four line-size controls (`ESC # 3/4/5/6`) do nothing while DECLRMM is set** (R220.1). The
+  VT510 DECLRMM page names DECDWL and DECDHL; DECSWL follows xterm's `repaint_line`, since the
+  manual is silent.
+- **Setting DECLRMM makes every row of the active screen single size** (R220.2), on every
+  `CSI ? 69 h`, including one that is already set and an XTRESTORE restoring it set. The bottom row
+  is included: the manual says "all line attributes", and xterm's `row < max_row` loop is a slip
+  against it. Scrollback rows and the parked screen keep their sizes (xterm walks the current
+  screen only), which is why a double line under DECLRMM stays reachable: a double row parked by
+  `?47`/`?1047`/`?1049`, or a scrollback row pulled back by a resize. The width-with-margins
+  handling ported from xterm's `dotext` stays live for that reason. Cursor and wrap state are
+  untouched.
+- **The raw buffer primitives keep their meaning** (R220.4). `set_cursor_line_width` and
+  `set_declrmm` are unchanged, because many buffer tests and the `multicell_ops` fuzz driver build
+  double lines under margins. The handler applies the rule: it gates the four controls and pairs
+  `?69h` with `Buffer::reset_line_sizes`. Fuzz oracles need no rule: every state they build is
+  reachable from bytes.
+- **DECALN** resets line sizes (bottom row included), left/right margins, origin mode and the SGR
+  rendition (bold, faint, italic, every underline style, blink, inverse, strikethrough), keeping
+  colours, the underline colour and the OSC 8 link (R220.3, R220.6). xterm also drops its
+  direct-colour flags, turning a 24-bit colour into a palette index; that is a storage side
+  effect, not copied.
+- **DECCOLM** resets line sizes and left/right margins on every switch, same width or not (R220.7),
+  and turns DECLRMM off (R220.8): the VT510 DECCOLM page is explicit, while xterm's code leaves it
+  alone and calls the DEC pseudo-code inconsistent. The manual wins; the difference is recorded in
+  the `dec-mode-3` entry. A same-width switch keeps origin mode (R220.10, xterm).
+- **XTRESTORE of `?3` is xterm's, not a DECCOLM** (R220.9): with `?40` set it clears and homes, and
+  only a width change resizes, which resets every margin and origin mode. At the same width margins,
+  double lines, DECLRMM and DECOM survive. A width-changing restore resizes before clearing,
+  because clearing first leaves a row joined to scrollback and the reflow pastes the history tail
+  back onto the screen (xterm clears first only because it does not reflow).
+- **`CSI s` follows DECLRMM, not its parameter count.** With DECLRMM set, `CSI s` with any
+  parameters, including none, is DECSLRM (right defaults to the width; margins set and cursor
+  homed only when right > left); with it reset only a bare `CSI s` saves the cursor (xterm
+  `CASE_ANSI_SC`).
+- **Mutations return `()`** and report through each row's dirty flag and epoch. `reset_line_sizes`
+  follows that crate convention; changing it is its own decision.
+- **Open:** a width-changing resize makes every double line single, because reflow does not carry
+  `line_width`; how a double line reflows is a design decision (`FUTURE_PLANS.md` B.67).
+
+---
+
+## Selection Units: Logical Lines and Word Characters (Tasks 221, 244)
+
+A triple-click selects the whole logical line (every row joined by a soft wrap, including scrollback
+and rows below a scrolled-back viewport) and a double-click word continues over a soft wrap.
+
+- **The buffer already records the wrap** in `Row::join` (`RowJoin`), O(1) even for compacted or
+  compressed rows. Copying already treats a soft wrap as one line, so the work was the selection's
+  extent. The snapshot publishes `row_joins` (one per window row, a named enum, not a `bool`) and
+  `join_below_window`. A join-only change does not bump a row epoch, so the vector is compared by
+  value on every snapshot and the `Arc` is reused when equal.
+- **Off-window units are resolved on demand, never per snapshot (R221.6).** A per-snapshot edge walk
+  measured up to ~11.6 ms on a 10,024-row wrapped line (word walks ~5.8 ms each way). A
+  cross-snapshot cache would need a counter bumped on every scrollback-touching operation, and
+  scrollback rows change through reflow, ED 3, RIS, eviction, compression and resize (a height
+  change moves rows between scrollback and screen). The GUI highlights the visible part at once and
+  sends `InputEvent::ResolveSelectionUnit` only when the unit reaches the window edge; the PTY
+  thread resolves it, translating through any reflow since, and answers in the next snapshot. The
+  click and the drag's moving edge have separate request and answer slots, so neither overwrites
+  the other. An answer applies only if its request is still pending. Rejected: a blocking round
+  trip (a click would lag a frame) and a symbolic "to line start" endpoint (it would touch
+  extraction, PRIMARY and the renderer). The cost: a copy in the same frame as the click copies only
+  the part in view.
+- **Line extent (R221.3).** Start at column 0 of the first row (xterm `cutToBeginningOfLine`, so
+  indentation survives), end at the last non-blank cell (kitty), and no trailing newline, so a
+  paste into a shell does not run the line. Following kitty, the walk enters scrollback in both
+  directions; xterm stops at the screen only because of its storage. A selection that holds text is
+  kept even when it is one cell, and only an all-blank unit collapses on release (R221.7).
+- **One word predicate for both walks, in `freminal-common`.** The GUI walk and the buffer's
+  whole-word walk must agree, so the rule lives next to `TChar` and the snapshot carries the
+  buffer's `Arc<WordCharacters>`; the GUI reads the set from there, not from its own config, so
+  both stay consistent while an Apply is in flight.
+- **Word model is kitty's (R244.1-R244.5).** A word is a run of Unicode letters or numbers (General
+  Category L or N, tested on the cell's first code point, from a generated table at the version the
+  other tables use) plus `[selection] word_characters` (default kitty's `@-./_~?&=%+#`). A `:`
+  counts when the next two cells are `//`, so URLs select whole. `word_characters_forward`
+  (kitty's `select_by_word_characters_forward`) replaces the main set for cells right of the click
+  and rows below; empty means the main set. Freminal differs from kitty in one place: a double-click
+  on a non-word cell selects that cell. The keys change no pixel, so they apply on Apply and are
+  not part of the visual preview. Sets are capped at 256 distinct characters.
+- **A word crosses a wrap only where copy would not pad.** An erase leaves the upper row's tail
+  unstored, and copy pads the gap with spaces; xterm clears the wrap flag when the right part is
+  erased. One rule, `wrap_gap_joins` in `freminal-common`, serves copy and both walks: a short row
+  joins unless the gap is smaller than the next row's first entry and that entry is a wide head or
+  a text-sizing block's top-left cell. Limitation: an erase just before such an entry that then
+  wrapped is indistinguishable from the entry's own gap.
+- **Word walks cost O(cells)**, line walks O(rows): a word continues over a row only if the whole
+  row is word characters. Walks read compressed and compacted rows in place without warming the
+  decompaction memo (186.8 M to 79.1 M Ir on the worst case; about 60% of what is left is block
+  decompression).
+- **Streaming adapter** for the buffer walk holds back at most two cells after a candidate `:`,
+  with the per-direction ASCII bitmap chosen once per row; its membership type is a named enum.
+
+---
+
+## Lib-Only Cross-Platform Check (Task 228)
+
+A test-only item reached from non-test library code (`PlainSink::nowhere`, which exists outside
+`test-utils` only on Linux and the BSDs) broke the macOS package build while every local gate
+passed: `--all-targets` turns dev-dependency features (`test-utils`) on for the library, and
+`check-macos` excludes `freminal` and `freminal-notify` (they need the Apple SDK).
+
+- **The pass is `clippy --workspace --exclude xtask --lib --bins -D warnings`, default features.**
+  Not `-p freminal`: a library deeper in the graph can have the same fault. Not `--all-features`
+  or `--all-targets`: either turns every `test-utils` back on. `--workspace` is safe because no
+  member enables a `test-utils` feature through a normal dependency; `xtask` is excluded because
+  it never ships and its normal dependency is what unifies `freminal-common`'s `schema` on.
+  `cfg(test)` is not part of the class: `--all-targets` still builds each library without it.
+- **It runs from `check` (so CI's `check` matrix runs it natively on Linux, Windows and macOS,
+  where it covers `freminal` with the real SDK), from `check-windows` (local cross target) and
+  from `test_default_features` (local `ci`).** No new job or required check. `check-macos` is
+  unchanged. It was proven by reintroducing the original call: only this pass failed.
+- The first run flagged `default_block_size` and `UNKNOWN_SIZE_BLOCK_SIZE` as dead off unix: their
+  only non-test caller is the rsync basis, which needs a link count and device and inode of an
+  open handle, which `std` offers on unix only. They carry
+  `#[cfg(any(unix, test, feature = "test-utils"))]`, with no `#[allow(dead_code)]`.
+
+---
+
+## Finishing a Recording on Fatal Exits (Task 234)
+
+Recordings are finished after `gui::run` returns, from the event loop's exit and from the panic
+hook. Seven GUI paths call `std::process::exit(1)` directly (a font manager or font rebuild
+failing, the shell failing to start) and skipped both, so the file had no footer and lost up to
+about two seconds of events. Every one now calls `recording_exit::exit_fatally(code) -> !`.
+
+- **One shared helper, not routing through the event loop.** Making five widget methods and their
+  callers fallible would have been a font-handling refactor for a recording fix. The helper
+  finishes through the same `Once` and 2 s bound as a normal quit. The widget has no swap, so
+  `normal_run` registers the application's swap once in a process-wide `OnceLock`; it is the same
+  `Arc` the GUI and PTY threads hold, so clearing it releases the handles and the footer is
+  written. A process-wide slot is acceptable because the writer registry it pairs with is already
+  process-wide. With no registered swap the helper only flushes the open block.
+- **Exits that are left alone.** The three in `main.rs` run before any recording can exist.
+  `freminal-windowing`'s `pick_best_config` exit cannot reach the helper, and glutin's contract
+  rules it out once a display exists.
+- **A writer publishes its health.** `RecordingHealth { Writing, Failed }` lives in an `Arc` shared
+  by the handle clones, the join handle and the writer, per recording (a new recording after a
+  failed one starts `Writing`). It is marked at the header write, the first failed block write,
+  a failed finalize and a panic. "The writer exited" is not usable as the signal: after a block
+  failure the writer keeps draining and discarding until every sender is gone.
+- **Poll plus wake.** The GUI polls once per `update()`; the handle also takes a wake callback,
+  run once when health first becomes `Failed` (immediately if registered afterwards). The wake
+  runs under `catch_unwind` after the writer's `done` is sent, and must not block or panic. It
+  is `NotifyWake::broadcast_waker()`, which repaints every live terminal window, because the
+  single-target waker reaches the last-rendered window, and a minimized one would notice the
+  failure while no visible window announced it.
+- **What the user sees.** The swap is cleared, the toggle goes off, and an error toast in the
+  recording category ("Recording failed", centred) shows the path when the GUI knows it (not for
+  `--recording-path`). `routing_recording = "disabled"` silences the toast, not the toggle. The
+  writer's error text stays in the log. A withheld or Settings window still notices the failure,
+  but the toast waits (`RecordingFailureNotice`) for a window that draws the stack, since a
+  toast's lifetime starts when it is pushed. A failure in the final drain or footer is reported
+  from the join handle's health, not as "Saved to".
+- **The failed writer is never joined while the GUI holds a sender clone**: it keeps draining until
+  every sender drops, so joining froze `update()` on a full disk. The join handle is detached; the
+  quit finish waits for it.
+- **No fuzzing**: only local I/O failures reach these paths. The end-to-end fatal-error run is a
+  manual check, not a merge gate (maintainer).
+
+---
+
+## Mouse Reporting Edge Cases (Task 243)
+
+Facts from xterm `button.c` (`EditorButton`, `SendMousePosition`) and the maintainer rulings.
+
+- **Hover motion** (`?1003`, no button held) is button code 3 plus 32 for motion, final byte `M`:
+  `CSI < 35 ; x ; y M` under SGR and SGR-pixel, `CSI M` with `C` under default and `?1005`.
+  freminal had sent the last button's code with `m`. The encoder takes a private `ButtonReport`
+  enum (press, release, drag, hover) in place of two bool parameters.
+- **A release is reported only for a press the pane reported** (R243.1), tracked per pane and
+  button in `ReportedPresses` (`Reported`, `ReleasePending`). Unpaired releases came from a press
+  on chrome (a toast, the menu bar), a suppressed frame, another pane, scrolled-back view,
+  before tracking was on, or Shift+right-click. An unpaired release sends nothing and falls
+  through to the terminal's own handling, so a selection begun while tracking was off still ends.
+  The record is not cleared when the pointer leaves, because winit delivers a held button's
+  release after the pointer leaves and returns. Panes not run in a frame (hidden tab, zoom) forget.
+- **A pane that forgets a reported press sends the paired release** (R243.3), at the last
+  position reported to the program (kept apart from the hover baseline, which presence loss
+  clears), unless tracking was turned off or the program exited. xterm drops such a release (it
+  rejects out-of-text-area button events), but the pane switch and overlay cases have no xterm
+  counterpart and a program stuck with a held button is worse (the recommendation was no change;
+  the maintainer ruled otherwise).
+- **Drag motion is reported only for a reported press** of that pane (the gate reads the pane's
+  own records, so the pane-switch case needs no press-pane payload). Motion before the frame
+  that reports the press is held and replayed after the press report. Every button report sent,
+  press, release or wheel, moves the motion baseline (xterm records the position after every
+  report). X10 (`?9`) press reports carry no modifier bits.
+- **Reset Terminal on a held pane** (its program exited) raises a freminal toast, routed
+  Toast/Disabled through `FreminalToastCategory::HeldPaneReset`
+  and `routing_held_pane_reset`. The PTY-side guard stays. The refusal carries the pane's id into
+  a per-window list drained after the frame's deferred actions, because re-resolving the active
+  pane could reset a pane the user did not target; one toast per pane, shown only in the window
+  holding the pane (`ToastReach::OriginWindow`).
+- No fuzz target changes: no program byte reaches these GUI-thread paths.
+
+---
+
+## Notification Errors Are Logged by Kind (Task 245)
+
+A D-Bus error reply carries a name and a description that the daemon chooses, so a daemon that
+echoed a notification's title or body there would put notification text in a freminal log line,
+against the payload-free-logs rule (`freminal-trust-boundary`). Every `freminal-notify` site that
+logs a library error goes through `LoggedError` in `error_log.rs`, a value made only of fixed
+text and numbers.
+
+- **A cap is not enough.** A description capped at N characters still holds the first N characters
+  of an echoed title, so the helper logs the description's _length_ only. Read in source: mako
+  fails with errno texts, dunst echoes caller input in its own control-method errors, and GNOME
+  Shell returns JavaScript exception messages that can quote values. No daemon is known to echo a
+  `Notify`'s text, but nothing stops one.
+- **The name allowlist is an exact list**, the names the D-Bus specification defines (the set
+  zbus's `fdo::Error` maps). A prefix match would let a daemon choose
+  `org.freedesktop.DBus.Error.SecretTitle`. The Desktop Notifications Specification defines no
+  error names, so dunst's `org.freedesktop.Notifications.Error` logs the fixed fallback. A test
+  checks that every allowlisted name arrives from zbus as an `FDO` error.
+- **`notify-rust` keeps its error kind private**, so macOS logs a fixed kind. Windows logs an
+  HRESULT or a `std::io::ErrorKind` and OS code.
+- **Library log records are capped too.** `tracing-subscriber`'s default `tracing-log` bridge
+  forwards the `log` crate, and `notify-rust` logs the whole notification at trace on macOS.
+  `notification_library_cap()` (`freminal/src/notification_log_cap.rs`) is a per-layer filter that
+  drops `notify_rust` and `mac_notification_sys` records below warn under any `RUST_LOG` and with
+  `--show-all-debug`. It is a separate filter, not an `EnvFilter` directive, because a more
+  specific `RUST_LOG` directive (`notify_rust::macos=trace`) would override an added
+  `notify_rust=warn`. The framework silencers are noise controls that `--show-all-debug` lifts;
+  this cap is a trust-boundary rule and is never lifted. zbus prints messages through `Debug`,
+  which shows the body's signature, not its contents, so it keeps its existing silencer.
+- **Unchanged:** thread-spawn `io::Error`, icon temp-file errors and the crossbeam send error carry
+  OS or fixed text that no daemon or terminal program chose.
+- **Tests.** Log-capture tests per call site run against the fake daemon, which can refuse a
+  member with an error whose name and description hold a marker; real `log::Record`s go through
+  `tracing_log::format_trace`, which checks `enabled` against the record's own `log` target.
+  Connection-close failures are not driven: a production seam only for log coverage of identical
+  calls costs more than it protects. `check-macos` excludes `freminal-notify`, so macOS-only lines
+  compile only on the macOS CI job.
+
+---
+
+## Erasing a Text-Sizing Block Erases It Whole, History Included (Tasks 246, 249, 251)
+
+The kitty page says IL, DL, ICH, DCH, ECH, EL and ED erase any multi-line character they touch,
+and is silent on the scrollback. freminal's choice (maintainer, R246.1, R246.5, R249.1): **every
+control that erases or takes apart a block erases all of it, scrollback rows included**, so a
+block never leaves a remnant in the history. This covers line moves (SD, RI, SU/LF in a region
+below row 0, IL, DL, unscroll's fallback, the splice seam), cell edits (ICH, DCH, ECH, EL, ED
+0/1/2, IRM), DECDWL/DECDHL, the take-apart before ordinary text or a widened pair, and the
+restore of saved screen rows. That last path is driven only by Reset Terminal putting the open
+prompt back at the top of the cleared screen. Not erasers: ED 3 (drops history), ED 22 (moves the
+screen into it whole) and the resize paths.
+
+- **One erase function.** `erase_tall_block_whole` starts at the block's top row and decompresses
+  each row as it goes; the older screen-only `blank_tall_block` was deleted rather than kept for
+  one caller (R249.2). A block whose top row was evicted keeps only its lower rows, and erasing it
+  erases what is left. A blanked row is marked dirty so a scrolled-back view re-flattens.
+- **Erased history cells take the erase tag** (current background, BCE), as on-screen erasures do:
+  one erase rule for every row of a block, not a default tag above the window (R246.4).
+- **Text cannot tear a straddler.** Ordinary text meeting a lower row skips past the block (the
+  spec's overwrite rule 4), and an OSC 66 block drawn over a straddler meets it on its top row
+  too. Only a VS16-widened pair written left of a lower row reaches it; it now takes the block
+  apart on every row, a choice the spec does not cover.
+- **Fuzz oracle.** `straddling_tear.rs` runs after every operation that may erase a straddler and
+  requires a block whose top-left cell was in history to be whole or gone from every row. The
+  structure oracle's excuses for straddlers (`StraddlesHistory`, `LowerRows::MayBeLost`) existed
+  only because edits used to leave rows behind; they were removed. `TopRowsEvicted` stays, since
+  eviction legitimately leaves lower rows. The `BlockPastBottom` fuzz finding was an EL leaving a block in history.
+
+---
+
+## Seeded Paste Password for the Clipboard Fuzz Harness (Task 247)
+
+A nightly finding involving an OSC 5522 paste event could not replay, because the paste password
+came from the OS random source. The kitty spec says the terminal should send a one-time password
+(`pw`, base64) and says nothing about how it is generated; freminal's own rules (16 bytes of OS
+randomness, single use, scoped, short lived, constant-time compare, no event if the source fails)
+are unchanged in release builds.
+
+- `PasteRandomSource` is an enum: `System` (default) and, only under `test-utils`, `Seeded`
+  (SplitMix64, no new dependency; its state is an `AtomicU64` so `PasteTokens` stays
+  `Send + Sync` in every feature set). Without `test-utils` the seam does not exist.
+- The source lives in `PasteTokens`, which is created once with the handler and never replaced:
+  RIS, DECSTR and `?5522 l` clear passwords and the held event but leave the source, so a harness
+  stays seeded after a reset. Both draw points read the source in place; an earlier take-and-
+  restore left `System` standing during a paced reply stream.
+- `Session::run_input` decodes, seeds from an FNV-1a hash of the whole fuzz input and runs; the
+  fuzz target and the library tests that replay committed inputs both use it, so a regression
+  replays under the password it was found with.
+
+---
+
+## Sender-Supplied Times and Durations Must Not Panic (Tasks 248, 252)
+
+- A file-transfer symlink's `mod=` is converted with a checked split (`div_euclid` /
+  `rem_euclid` by 10^9, `conv2`, the non-panicking `TimeSpec::new`) and skipped when the platform
+  `timespec` cannot hold it, as the file and directory paths already skip a time `SystemTime`
+  cannot hold. The kitty page is silent on out-of-range times, so this is not a protocol choice:
+  no reply changes and the session still commits. The `file_transfer_session` target gets no new
+  oracle: "the link's stored mtime equals the request" would depend on each file system's range
+  and precision, and the spec allows the closest approximation, so it would be flaky, not a check.
+- The same audit found that a config `duration_threshold_secs = inf` panicked the GUI
+  (`Duration::from_secs_f32`). `CommandBlocksConfig::duration_threshold` uses the `try_` form, and
+  an infinite or too-large value means `Duration::MAX`, so no block reaches it.
+- Rule from a flaky test: a test asserting the _absence_ of a value must not rely on process-wide
+  counters (`PlacementsGeneration` and the command-block generation advance across every handler
+  in a test binary; a debug-output check for `"83,\n"` failed only when parallel tests landed on
+  83). Assert on the payload's own byte run instead.
+
+---
+
+## Unscroll Removes an Image Whose Origin Would Precede Row 0 (Tasks 253, 250)
+
+Unscroll keeps an image straddling the window's top on its screen rows by moving its origin up
+by the splice's shift. When the new origin would be before the first row the session ever
+numbered (the primary namespace starts at 0 and is never reset), `RowNumber::checked_offset`
+returns `None` and the placement is removed, though part of it was on screen. kitty's image rows
+can be negative, so it keeps the image. Ruled R253.1 (maintainer): **document the removal now as
+a difference from kitty, and represent the position properly later** (FUTURE_PLANS B.76, which
+covers reflow and the placement fallback too). Rejected for now: keeping the image at origin
+row 0 with its bottom rows cut, which shows the wrong rows. The fuzz oracle excuses a
+missing straddler only when the shifted origin cannot be numbered. Only an image placed in the
+session's first rows can reach it.
+
+---
+
+## Escape-Sequence Audit: Code Rulings (Task 254)
+
+A read-only audit of `docs/vt/` against the code produced these rulings. xterm is the tie-breaker
+unless noted; each behaviour is on its `docs/vt/` entry, so only the reasons are here.
+
+- **OSC query replies end with the query's terminator** (BEL answered with BEL, ST with ST), as
+  xterm does (R254.2). Paced streams (OSC 5113, 5522) keep ST, because both kitty specs write
+  them with ST and they answer many packets; unsolicited OSC 99 activation, close and alive
+  reports are not query replies and keep ST (R254.8). `OscTerminator` rides on the reply-capable
+  variants, `WindowManipulation::QueryClipboard` and `GuiReply::Clipboard`, whose `selection` became
+  `Box<str>` to hold `InputEvent` within its 56-byte cap. The fuzz oracle cannot see the query,
+  so its BEL check goes quiet once any BEL was fed (a tmux-wrapped query is answered when the DCS
+  ends, possibly in a later chunk); exact pairing is covered by integration tests.
+- **DA1 answers `?65;1;4;17;18;22c`**: printer (2) and selective erase (6) dropped, because
+  neither is implemented (R254.3). 17 stays and is backed by DECRQM, DECRQSS, DECRQPSR and DECRSPS
+  (R254.10); 18 is DEC's windowing extension (the DECSLRM family), not XTWINOPS. DA2 reads only
+  its first parameter, as xterm's `CASE_DA2`.
+- **SOS and PM are consumed to ST** by a one-byte-state discard parser that stores nothing, so it
+  needs no cap. It ends at ST, a bare ESC (which restarts an escape, as APC does), CAN or SUB. BEL
+  does not end it (xterm rings the bell). Its body run is skipped in one step, and the arm lives
+  out of line: in the hot `push_to_limit` match it cost +2–3 % Ir on plain text.
+- **CAN and SUB cancel a CSI** (xterm routes both to `ResetState` in every table). SUB draws no
+  error character, a deliberate difference from xterm's U+2426 (maintainer).
+- **CSI counts saturate at 65535** (xterm's `MAX_I_PARAM`) instead of dropping the sequence, for
+  cursor movement, DECSTBM and REP. The saturated count then follows the normal rules: CUB with
+  reverse wrap cycles through the region, it does not land at the margin.
+- **DECSTBM** applies defaults (missing or zero bottom is the last line, zero top is line 1); a
+  region whose bottom is not below its top is ignored, with no cursor move, as xterm's
+  `CASE_DECSTBM` (R254.9). Extra parameters are ignored.
+- **CUU, CUD, CNL, CPL and VT52 `ESC A`/`ESC B` stop at the scroll margins** when the cursor is
+  inside the region (xterm `CursorUp`/`CursorDown`, VT510).
+- **`?1007` is honoured**: xterm's `alternateScroll` exists so wheel-to-arrows can be switched
+  off. The mode defaults to set (Ghostty's default), so programs that never send it see no
+  change; a reset stops the arrows (R254.5).
+- **SGR 8/28 conceal** is implemented in `TextAttributes` bit 19 (any growth of `Cell` or `Row`
+  was a hard stop; both are unchanged). A concealed cell draws its background, reverse video
+  included, and no glyph or decoration; cursor, selection and URL hover are unaffected, and a
+  neighbour joins frame edges only when visible. Copy still copies the text, as xterm does
+  (R254.6, R254.7). terminfo declares `invis`; XTGETTCAP does not answer it, like `bold` and
+  `blink`. DECCARA 0 clears conceal, where xterm's mask keeps it.
+- **SGR 0 keeps an open OSC 8 link**; only `OSC 8 ;;`, DECSTR and RIS end it. The OSC 8 spec is
+  silent; VTE (its author's implementation) and freminal's DECCARA and VT52 paths already kept it.
+- **DECSCUSR above 6 changes nothing** (xterm has arms for 0 to 6 only). DECLL, DECSMBV, DECSCLM,
+  the ANSI conformance levels and `?1015` get explicit debug-level ignore arms, so a program
+  cannot trigger a warn; DECRQM answers 4 for the permanently reset ones. OSC 777 without the
+  `notify;` prefix is dropped with a length-only debug log.
+
+---
+
+## Escape-Sequence Reference Data Rules (Task 255)
+
+Decisions from the reference-data audit that apply to future entries:
+
+- Reference-data-only fixes and code fixes are separate work, so an entry changed by a code fix is
+  edited in that change.
+- **`not-planned` is a maintainer decision.** An entry written without a ruling is `low` until
+  ruled. Ruled `not-planned`: OSC 13-16, 18 and 113-116, 118, `apc-other`, `c1-other`,
+  `esc-vt52-other`, `osc-other`. A combination with no meaning in any source is not a gap, so the
+  `CSI > SP c` entry was removed. A deliberately ignored sequence is `stub` + `not-planned` and
+  needs an explicit ignore arm; without one it falls to a warn-logging unknown arm.
+- **Cite symbols, never line numbers or task numbers** in `internal_notes`; per-number ctlseqs
+  anchors on OSC entries, each confirmed in the page. A source nothing cites is removed from the
+  registry (DEC STD 070 returned once its PDF was read for DECRQPSR).
+- **VT52 has one entry per escape.** In VT52 mode `save_and_clear_modes_for_vt52` clears DECAWM,
+  `?45`, `?1045` and DECLRMM, and nothing can set them again (the table ignores `ESC [`, 8-bit C1
+  is ANSI-only), so VT52 cursor motion stops at the edges. Margins are not cleared.
+
+---
+
+## Presentation and Terminal State Reports (Task 256)
+
+DA1 attribute 17 ("terminal state interrogation") needs DECRQPSR (`CSI Ps $ w`) and its restore
+half. DEC STD 070 and xterm define: Ps 1 DECCIR, Ps 2 DECTABSR, anything else ignored; reply
+`DCS Ps $ u D..D ST`, S8C1T-aware and never tmux-wrapped (`freminal-reply-path`).
+
+- **DECRQTSR, DECTSR, DECRSTS and the DECCTR colour table are not implemented** (R256.2). xterm
+  itself implements none of them although it sends 17, and STD 070 says the DECTSR body is
+  firmware dependent and software must not rely on it. A freminal-defined body would have no
+  reader. `csi-decrqtsr` and `dcs-decrsts` are `stub` + `not-planned`; DECRSTS is recognised and
+  consumed quietly. 17 is backed by xterm's set.
+- **DECRSPS is implemented for both reports** (R256.1): it gives a program no power CSI, SGR,
+  DECOM, SCS, HTS and TBC lack. Following xterm, a restore stops at the first invalid field and
+  keeps what was applied, requires `Pp` = 1, bounds row and column, ignores `Satt` (no DECSCA),
+  maps an unknown designator to ASCII (xterm's restore; freminal's SCS escape leaves the slot
+  alone), and restores a pending wrap at any column, since xterm's DECLRMM reset leaves the wrap
+  flag where it was. Tab restore accepts column 1 and any column of the width, so freminal's own
+  report round-trips; xterm refuses column 1 and columns past 1024.
+- **DECCIR** reports the absolute 1-based screen position whatever DECOM and DECLRMM say (unlike
+  CPR), `Pp` always 1, `Scss` always `@` (no 96-character sets modelled), the pen's rendition (no
+  concealment, as xterm's report). **The underline bit is set for any underline style** (R256.3),
+  STD 070's "underline rendition selected"; xterm sets it only for SGR 4 and freminal cannot tell
+  "4 then 21" from "21". A restore gives a single underline.
+- **DECTABSR lists every stop inside the width, with no truncation** (R256.4); xterm truncates at
+  26 because of its reply buffer, and a truncated list restored through DECRSPS would lose stops.
+  The reply is bounded by the width and the byte-budgeted reply queue; an over-budget reply is
+  counted as dropped without being built. A DECRSPS tab list is applied while scanning, never
+  collected, because a 64 MiB body of `1/1/..` once allocated about 256 MiB.
+- **Fuzz.** An oracle checks each reply's grammar, then restores it through DECRSPS and requires
+  an identical second report (this found the pending-wrap deviation); a missing report must be
+  explained by the dropped-reply counter or VT52, and DECRSPS must write nothing.
 
 ---
 

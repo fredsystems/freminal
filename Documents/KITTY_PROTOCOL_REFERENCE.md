@@ -167,7 +167,8 @@ renumbered to the v0.13.x plan; current-state sections flagged as superseded
 
 **Superseded current-state sections.** The keyboard "freminal
 current-state" section predates the **2026-10-08 compliance audit** in
-`PLAN_VERSION_130.md` ("Compliance audit (2026-10-08)"); the notifications and
+`DESIGN_DECISIONS.md` ("Kitty Protocol Compliance: Scope and Cross-Milestone
+Decisions (v0.13.x)"); the notifications and
 pointer-shape sections were written after it. That audit found real spec deviations in every protocol freminal had claimed to
 support, so statements here that a protocol is "implemented" or "done" describe
 the feature surface that shipped, not conformance to the kitty spec. Where this
@@ -249,7 +250,8 @@ Task 140; the base kitty keyboard/graphics subsets are already shipped (Tasks 35
 
 Shared foundation work for these tasks (CSI dispatch, wire infrastructure, reverse
 path, screen-scoped state, colour foundation, consent prompt, Unicode width) is
-Tasks 128–134; see `PLAN_VERSION_130.md`.
+Tasks 128–134; see `DESIGN_DECISIONS.md`, "Kitty Protocol Compliance: Scope and
+Cross-Milestone Decisions (v0.13.x)".
 
 ---
 
