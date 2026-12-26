@@ -340,12 +340,12 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 247 | Seeded Random Source for Clipboard Fuzz     | `PLAN_VERSION_130_4.md` (Task 247)            | Complete    | Task 241 (241.C8); B.69       |
 | 246 | Torn Text-Sizing Block's Scrollback Rows    | `PLAN_VERSION_130_4.md` (Task 246)            | Complete    | Task 142                      |
 | 250 | Fuzz: Placement Dropped at Unscroll         | `PLAN_VERSION_130_4.md` (Task 250)            | Complete    | Task 142                      |
-| 251 | Fuzz: Text-Sizing Block Past the Bottom     | `PLAN_VERSION_130_4.md` (Task 251)            | Stub        | Task 104                      |
-| 249 | Cell Edits Erase Torn Block's Scrollback    | `PLAN_VERSION_130_4.md` (Task 249)            | Stub        | Task 246                      |
+| 251 | Fuzz: Text-Sizing Block Past the Bottom     | `PLAN_VERSION_130_4.md` (Task 251)            | Complete    | Task 104                      |
+| 249 | Cell Edits Erase Torn Block's Scrollback    | `PLAN_VERSION_130_4.md` (Task 249)            | Complete    | Task 246                      |
 | 253 | Unscroll Drops a Straddling Image           | `PLAN_VERSION_130_4.md` (Task 253)            | Complete    | Task 142; fixes Task 250      |
 | 254 | Escape-Sequence Audit: Code Fixes           | `PLAN_VERSION_130_4.md` (Task 254)            | Complete    | None                          |
 | 255 | Escape-Sequence Audit: Reference Data       | `PLAN_VERSION_130_4.md` (Task 255)            | Complete    | None                          |
-| 256 | Presentation and Terminal State Reports     | `PLAN_VERSION_130_4.md` (Task 256)            | Stub        | Task 254                      |
+| 256 | Presentation and Terminal State Reports     | `PLAN_VERSION_130_4.md` (Task 256)            | Complete    | Task 254                      |
 | 257 | Tab Group Line and Chip Count Legibility    | `PLAN_VERSION_130_4.md` (Task 257)            | Complete    | Task 180                      |
 | 243 | Mouse Reporting Edge Cases                  | `PLAN_VERSION_130_4.md` (Task 243)            | Complete    | Tasks 97, 170                 |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
@@ -1076,6 +1076,9 @@ Update this section as tasks complete:
 | 237  | 2026-12-24 | 2026-12-25 | Q237.1-Q237.2, R237.1-R237.7; 237.1-237.7, C1-C19 (C13 B.78); PR #731 (`ff8216ef`)                        |
 | 234  | 2026-12-24 | 2026-12-25 | R234.1-R234.4; 234.1-234.6, C1-C17 (from 210.C3, 210.C15); manual run on checklist; PR #732               |
 | 228  | 2026-12-24 | 2026-12-25 | R228.1-R228.5; 228.1-228.3, C1-C2 (C2 checked on CI legs), review R2-R11; PR #733                         |
+| 256  | 2026-12-24 | 2026-12-26 | R254.10, R256.1-R256.4; 256.1-256.7, C1-C20; PR #734 (`eb9b0eec`)                                         |
+| 249  | 2026-12-24 | 2026-12-26 | R249.1-R249.2; 249.1-249.5, C1; fixes Task 251 (same root cause); PR #735                                 |
+| 251  | 2026-12-24 | 2026-12-26 | fixed by Task 249 (EL erases the whole block); PR #735                                                    |
 | 257  | 2026-12-24 | 2026-12-26 | R257.1-R257.6; 257.0-257.4, C1; hands-on build confirmed; PR #736                                         |
 
 ---

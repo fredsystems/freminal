@@ -26,19 +26,19 @@ use super::{
     tests::{block, scaled},
 };
 
-const WIDTH: usize = 20;
-const HEIGHT: usize = 4;
+pub(super) const WIDTH: usize = 20;
+pub(super) const HEIGHT: usize = 4;
 /// Plain lines written before the block, so the scrollback is deep enough for
 /// the idle compression to take rows out of it.
-const PREFIX_LINES: usize = 12;
+pub(super) const PREFIX_LINES: usize = 12;
 
-fn line_feed(buf: &mut Buffer) {
+pub(super) fn line_feed(buf: &mut Buffer) {
     buf.handle_lf();
     buf.handle_cr();
 }
 
 /// The buffer rows that hold a cell of a block.
-fn block_rows(buf: &Buffer) -> Vec<usize> {
+pub(super) fn block_rows(buf: &Buffer) -> Vec<usize> {
     buf.rows
         .iter()
         .enumerate()
@@ -48,7 +48,7 @@ fn block_rows(buf: &Buffer) -> Vec<usize> {
 }
 
 /// A primary screen with a deep scrollback of plain lines.
-fn prefixed_buffer() -> Buffer {
+pub(super) fn prefixed_buffer() -> Buffer {
     let mut buf = Buffer::new(WIDTH, HEIGHT).with_scrollback_limit(1000);
     for _ in 0..PREFIX_LINES {
         buf.insert_text(&[TChar::Ascii(b'p')]);
@@ -60,7 +60,7 @@ fn prefixed_buffer() -> Buffer {
 /// Write `block_text` at the bottom row of `buf` and scroll it by line feeds
 /// until exactly `in_scrollback` of the block's rows are in the scrollback.
 /// Returns the buffer row of the block's top.
-fn straddle(
+pub(super) fn straddle(
     buf: &mut Buffer,
     sizing: TextSizing,
     block_text: &MulticellBlock,
@@ -84,7 +84,7 @@ fn straddle(
     top
 }
 
-fn straddling(
+pub(super) fn straddling(
     sizing: TextSizing,
     block_text: &MulticellBlock,
     in_scrollback: usize,
@@ -95,7 +95,7 @@ fn straddling(
 }
 
 /// A two row block with `in_scrollback` rows above the window.
-fn straddling_pair() -> (Buffer, usize) {
+pub(super) fn straddling_pair() -> (Buffer, usize) {
     straddling(scaled(2), &block(b'b', 1), 1)
 }
 

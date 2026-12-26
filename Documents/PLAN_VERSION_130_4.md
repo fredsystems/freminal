@@ -175,12 +175,12 @@ Why each lane is ordered as it is:
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
 | 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Complete    | 142; Lane A after 246              |
-| 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
-| 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
+| 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Complete    | 104; fixed by 249                  |
+| 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Complete    | 246; R249.1–R249.2 ruled           |
 | 253 | Unscroll Drops a Straddling Image         | v0.13.4   | S     | Complete    | 142; fixes 250                     |
 | 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | Complete    | None; R254.1–R254.4 ruled          |
 | 255 | Escape-Sequence Audit: Reference Data     | v0.13.4   | M     | Complete    | None; 255.C3 ruled                 |
-| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
+| 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Complete    | 254; R254.10, R256.1–R256.4 ruled  |
 | 243 | Mouse Reporting Edge Cases                | v0.13.4   | S     | Complete    | 97, 170; R243.1, R243.2 ruled      |
 | 237 | zsh and fish Integration Parity           | v0.13.4   | M     | Complete    | 219; Q237.1–Q237.2 ruled           |
 | 257 | Tab Group Line and Chip Count Legibility  | v0.13.4   | S     | Complete    | 180; R257.1–R257.6 ruled           |
@@ -15649,9 +15649,41 @@ If the fix needs a policy choice that kitty's text-sizing spec does not settle, 
 ruling. Verification: `fuzz-replay`, the regression test, and a 300 s `multicell_ops` run
 without this finding.
 
+### 251 — Findings (2026-12-24, against `80574fb0`)
+
+- **Replay.** The input fails on `80574fb0` with `BlockPastBottom { row: 1, rows: 4 }` at op 45,
+  as recorded. `cargo fuzz tmin` takes the 173-byte input to 44 bytes (copy in
+  `/tmp/opencode/t251/work/min`; every extended selector is in range). Decoded (screen 10×4,
+  scrollback 10): two long clusters and `文Z` on row 0; a scale-4 block of three spaces from
+  column 5, which wraps, scrolls four rows into the scrollback and leaves block A (top-left cell
+  at row 1, column 0, rows 1–4) straddling the scrollback boundary; `EraseLine(All)` on the
+  cursor's row 4, which holds A's bottom row; a one-row block `文中`; `Unscroll(5)`; and the
+  combining mark U+0301. It fails at op 6, the mark.
+- **The operation that leaves the block is the EL**, not a resize, an alternate-screen switch or
+  a margin scroll. `Buffer::erase_line` (`buffer/erase.rs`) → `erase_blocks_in_range` →
+  `erase_blocks_met_in_range` → `erase_tall_blocks_found_in` → `blank_tall_block`
+  (`buffer/multicell/mod.rs`) blanks A on the screen row only (first editable row
+  `visible_window_start(0)`), leaving rows 1–3, its top-left cell included, in the scrollback.
+  That is exactly 246.C1, ruled by R246.5 (erase whole, history included) and allocated as
+  Task 249.
+- **Why the oracle fires later.** While A's remnant has its origin in the scrollback the
+  structure oracle excuses it (`StraddlesHistory`, then `AlreadyPartial` by signature). The
+  unscroll restores the four scrollback rows onto the screen and drops the bottom four, so the
+  remnant's top-left cell is on screen row 1 with three rows below it in a four-row buffer; the
+  oracle still excuses it by signature. The combining mark joins A's top-left cell, which
+  rewrites the block's text on every row it has, so its signature is new, the excuse no longer
+  applies, and the block is checked whole: it reaches past the last row. Nothing in the
+  unscroll or the attach creates the tear; they only move and rename a remnant the EL left.
+- **The fix is Task 249's.** Rerouting `erase_tall_blocks_found_in` through
+  `erase_torn_tall_block` (a throwaway experiment, reverted) makes both the minimised and the
+  original input pass. Task 249 reroutes that same function.
+- **Status: fixed by Task 249** (249.1), which commits the minimised input as
+  `fuzz/regressions/multicell_ops/el_leaves_straddling_block_in_history` with the EL fix. No
+  separate Task 251 branch merges.
+
 ---
 
-## Task 249 — Cell Edits Erase a Torn Block's Scrollback Rows (stub, v0.13.4)
+## Task 249 — Cell Edits Erase a Torn Block's Scrollback Rows (v0.13.4; activated 2026-12-24)
 
 **Goal.** A cell edit that erases a multi-line text-sizing block whose top rows are in the
 scrollback erases it whole, its scrollback rows included: the rule Task 246 gave line moves
@@ -15674,6 +15706,168 @@ these controls too (Task 246 excludes them by design). Update `KITTY_PROTOCOL_RE
 text-sizing editing notes and `osc-66.toml`, and add a changelog fragment. Verification: the
 tests (each failing without the change), `fuzz-replay`, a 300 s `multicell_ops` run, and
 callgrind on the scroll and erase benches.
+
+Worktree `freminal-249`, branch `task-249/cell-edits-torn-block`, cut from Task 251's findings
+commit `37ba7bc9` (on `main` `80574fb0`). It also closes Task 251, whose finding is this bug
+(see "251 — Findings").
+
+### Activation findings (2026-12-24, against `37ba7bc9`)
+
+- **One function decides.** Every erase of a tall block outside the line moves goes through
+  `blank_tall_block` (`buffer/multicell/mod.rs`), which edits rows from
+  `visible_window_start(0)` down. Its callers: `erase_tall_blocks_found_in`, reached from
+  `erase_blocks_met_by_shift` (ICH and DCH through `insert_spaces` / `delete_chars`, so IRM
+  text and `open_columns_for_block` too), `erase_blocks_met_in_range` (ECH, EL 0/1/2, and the
+  cursor row of ED 0/1), `erase_tall_blocks_met_in_screen_rows` (the other rows of ED 0/1/2,
+  and `restore_rows_at_top`) and `erase_scaled_blocks_on_row` (DECDWL/DECDHL); and
+  `tear_tall_blocks`, the take-apart before ordinary text, an OSC 66 block or a widened pair
+  (`place_widened`, `attach.rs`) is written. `erase_torn_tall_block` already erases from row 0
+  and decompresses each row (Task 246).
+- **Not in scope.** ED 3 drops the scrollback and ED 22 moves the screen into it whole; neither
+  erases a block. The resize paths (`erase_blocks_that_do_not_fit`,
+  `erase_blocks_continuing_into_row`) are not cell edits. DECERA, DECFRA and DECSERA are not
+  implemented.
+- **Text.** R246.4 found an OSC 66 block cannot tear a straddler. Ordinary text meeting a
+  lower row skips past it (overwrite rule 4), but a widened pair written at the column before a
+  straddler covers that column's neighbour through `place_widened`, which does not go through
+  the skip. Whether that reaches a straddler is settled by a test in 249.1; either way the
+  text take-apart uses the same erase, under R249.1, so no path is left that edits a block on
+  the screen only.
+- **Fuzzing.** `multicell_ops` has every control above as an operation except XTRESTORE of
+  saved rows, which no operation reaches (`restore_rows_at_top` is driven by the emulator's
+  prompt restore). The straddling-tear oracle runs only after `moves_rows` operations, and
+  its module documentation excludes cell edits by design.
+- **Spec.** The kitty text-sizing page (checked 2026-12-24, kitty 0.51.1) says ICH and DCH
+  erase "any multi-line character that intersects with the cells on line y at x and beyond",
+  and ECH, EL and ED erase any multicell character intersecting the erased cells. Its overwrite
+  rules erase a character whose top-left cell is written, turn it into spaces when another cell
+  of its top row is written, and skip past it when a lower row is written. It is silent on the
+  scrollback, on DECDWL/DECDHL and on a variation selector widening a cell into a neighbouring
+  block. Erasing the whole character, history included, contradicts nothing. No kitty source
+  was read for this task.
+
+### Rulings (Task 249)
+
+- **R246.5 (maintainer, 2026-12-24).** A cell edit that erases a multi-line text-sizing block
+  whose top rows are in the scrollback erases it whole, scrollback rows included.
+- **R249.1 (maintainer, 2026-12-24).** DECDWL/DECDHL and XTRESTORE of the saved screen rows
+  follow the same rule. Every control that erases a block erases all of it.
+- **R249.2 (task lead, under R249.1).** The take-apart before text (`tear_tall_blocks`) uses
+  the same whole-block erase, so `blank_tall_block`'s screen-only limit is removed rather than
+  kept for one caller. A block taken apart by text turns into spaces on every row, history
+  included, as on the screen. For blocks wholly on the screen nothing changes.
+
+### Subtasks (Task 249)
+
+- **249.1 — One whole-block erase for every control, with tests and the 251 reproducer.** In
+  `multicell/mod.rs`, remove `blank_tall_block`'s screen-only limit: every caller erases from
+  row 0 through `blank_tall_block_from` (`erase_tall_blocks_found_in` and
+  `erase_tall_blocks_torn_in` become one function, `tear_tall_blocks` keeps its per-cell
+  blanking), and the doc comments that state the old split are corrected. Tests (each failing
+  on `37ba7bc9`): for ICH, DCH, ECH, EL 0, EL 1, EL 2, ED 0, ED 1, ED 2, IRM text, an OSC 66
+  block drawn in IRM (`open_columns_for_block`), `restore_rows_at_top`, DECDWL and DECDHL, a
+  block straddling the window top is erased on every row, scrollback included; one control with
+  the scrollback rows compressed and one with the top row evicted; a widened pair next to a
+  straddler; a block wholly on the screen is unchanged; end-to-end tests through the parser for
+  EL, ED and DECDWL. Commit the minimised Task 251 input under `fuzz/regressions/multicell_ops/`
+  with its `decoded_corpus.golden` line. Verification: the new tests fail on the base;
+  `cargo xtask test`; clippy; `fuzz-replay`. **Done** (2026-12-24): `blank_tall_block` deleted;
+  `erase_tall_blocks_found_in` (merged with `erase_tall_blocks_torn_in`) and `tear_tall_blocks`
+  erase from row 0. 20 buffer tests in `multicell/cell_edit_tear_tests.rs`; with the first
+  editable row clamped back to the window start 18 fail, and the two that pass pin unchanged
+  behaviour (a block wholly on the screen; text over a lower row still skips past it). The
+  widened pair does reach a straddler (a VS16 on the cell left of its lower row) and now takes
+  it apart on every row. Four end-to-end tests in `tests/text_sizing.rs` that asserted kept
+  scrollback rows were turned around. Five fuzz-crate tests made their stubs with a cell edit:
+  the two packed-row tests now check against a second session with the block elsewhere, the two
+  `TrackedBlockNotWhole` tests follow a block from a lower or middle row (renamed), and the
+  `block_remnant_restored_from_packed_scrollback` test now pins that the EL erases the packed
+  block whole; each still fails under a mutation of the check it covers. The 251 input is
+  `el_leaves_straddling_block_in_history`; it and the original pass.
+- **249.2 — Fuzz coverage.** Extend the straddling-tear oracle to run after every cell edit
+  (ICH, DCH, ECH, EL, ED 0/1/2, line width, text in insert mode, a block in insert mode) with
+  the module documentation corrected; add extended operations that capture and restore screen
+  rows (`capture_visible_rows`, `restore_rows_at_top`) so XTRESTORE is reached; seeds for each
+  control on a straddling block, the golden updated; unit tests that fire on a hand-made
+  screen-only erase for a cell edit. Verification: fuzz crate tests, `fuzz-replay`, a 300 s
+  `multicell_ops` run (record runs, `cov`, `ft`). **Done** (2026-12-24): `may_erase_straddlers`
+  in the driver follows the line moves plus ICH, DCH, ECH, EL, ED 0/1/2, line width, text, long
+  clusters, blocks (both insert modes) and the new restore; ED 3 and ED 22 are left out. Extended
+  operations 8 `SaveScreenRows { first, last }` and 9 `RestoreScreenRows`; every committed input
+  decodes as before. Fifteen `straddle_edited_*` seeds, one per control plus one compressed;
+  with the erase clamped back to the window start all fifteen fail the oracle. Driver tests show
+  the oracle runs after each erasing operation and not after CR, a cursor move, ED 3 or a save;
+  removing `EraseLine`, `LineWidth` or `RestoreScreenRows` from the predicate fails them. 30 s
+  smoke: about 530 exec/s, `cov` 14576, `ft` 70238, no finding. The 300 s run is under 249.4.
+- **249.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing editing notes),
+  `docs/vt/sequences/osc/osc-66.toml`, and a changelog fragment. Verification: `vt check`,
+  `lint-markdown`, `changelog check`, `site-data`. **Done** (2026-12-24): one rule in the
+  reference for every control that erases or takes apart a block, with the spec's silence on the
+  scrollback stated as freminal's choice; `osc-66.toml` likewise; fragment
+  `text-sizing-torn-block-erased-whole.toml`, and the last sentence of Task 246's unreleased
+  fragment (character and erase controls clear only screen rows) removed so the two agree. The
+  docs pass found that "XTRESTORE of the saved screen rows" (246.C1, the stub, R249.1) names the
+  path wrongly: `restore_rows_at_top` is driven only by Reset Terminal putting the open
+  shell-integration prompt back at the top of the cleared screen (`prompt_restore.rs`), and the
+  user-facing text says so. The ruling covers that path as intended. `vt check`,
+  `lint-markdown`, `changelog check` and `site-data` pass.
+- **249.4 — Gates and benchmarks.** Before/after on `bench_wide_line_edits`,
+  `bench_erase_display*`, `bench_region_scroll` and `bench_region_scroll_declrmm` (5% gate);
+  `Cell` and `Row` sizes unchanged; the full gate list. **Done** (2026-12-24): the base
+  (`37ba7bc9`, exported with `git archive`) and the branch's bench binaries were run alternately,
+  three rounds each, each run after CPU `avg10` fell below 2.00. Medians: every
+  `bench_region_scroll`, `bench_region_scroll_declrmm` and `bench_wide_line_edits` id within
+  +1.4%, `erase_to_end_of_display_80x24` -2.4%, `erase_display_80x24_bce` +1.2%. A first
+  `--baseline` comparison against a baseline captured on a loaded machine showed large spurious
+  improvements and was discarded. Callgrind on the Criterion test-mode run was not usable (about
+  4.7 G instructions of fixture setup per filter swamp the measured work); the changed code runs
+  only on rows that hold a tall block, which no bench builds. No type changed (`row.rs`, the
+  cell module and `freminal-common` untouched), so `Cell` and `Row` are unchanged. Fuzz: two
+  300 s `multicell_ops` runs, after 249.2 (108,384 runs, about 360 exec/s, `cov` 15075, `ft`
+  79939) and after 249.C1 (above), no finding. Gates, each run separately and exit 0:
+  `cargo xtask test`, clippy (`--workspace --all-targets --all-features -D warnings`), machete,
+  fmt, `check-docs`, `check-windows`, `lint-markdown`, `changelog check`, `vt check`, `typos`,
+  `fuzz-replay`; `site-data` under 249.3.
+- **249.5 — Reviews.** A spec review and an adversarial review of the whole branch; every
+  finding fixed or recorded as a 249.Cn entry. **Done** (2026-12-24). Adversarial review: R1
+  (blocking: the straddling-tear oracle took a new whole block that the same operation drew or
+  restored, with the followed block's size, text and column, for its stub; two inputs) fixed,
+  `remnant_left` skips a cell whose block is whole from its own top-left cell, both inputs
+  committed as `straddle_edited_redrawn_identical_block` and `straddle_edited_restore_whole_copy`
+  (each failed before the fix), with unit tests; R2 (no dirty-view test for cell edits) fixed,
+  ECH and the widened pair; R3 (two-compressed-rows test did not check the rows) fixed; R4, R5
+  (driver docs) fixed; R6 `erase_torn_tall_block` renamed `erase_tall_block_whole`; R7
+  (fragment wording) fixed; R8 evicted-top-row tests for DECDWL and the widened pair and
+  alternate-screen tests for EL and the widened pair added. Spec review: no blocking finding;
+  R1 (the reference filed the widened pair under overwrite rules 2 and 3; for a straddler only a
+  VS16 widening into a lower row reaches it, and turning the block into spaces there instead of
+  skipping is a choice the spec does not cover) fixed, the reference says so and lists it among
+  the terms settled for freminal; R2 (fragment said overwriting text removes the block) fixed;
+  R3 (`osc-66.toml` wording) fixed; R4 (widened-pair test missed a column) fixed; R5 (a pin
+  that text taking apart a block wholly on the screen is unchanged) added; R6 (plan path) fixed;
+  R7 (DECDHL is covered end to end only through the buffer) noted here, the contract named
+  DECDWL. After the fixes every gate passed again, `site-data` generates, and 300 s
+  `multicell_ops` (CPU `avg10` 0.13): 94,193 runs at about 310 exec/s, `cov` 15449, `ft` 84743,
+  no finding.
+
+### Cleanup entries (Task 249)
+
+- **249.C1 — The structure oracle still excuses a block straddling the scrollback.** Surface:
+  249.2 (exemption assessment). Impact: `Exemption::StraddlesHistory` and
+  `LowerRows::MayBeLost` in `fuzz/src/multicell_ops/oracles.rs` exist because edits used to
+  leave a straddling block's scrollback rows behind. After 249.1 no known path does, so the
+  excuse can hide a real tear (a false negative of the oracle; production unaffected). With both
+  switched off, every seed, regression and 400 noise inputs passed and a 45 s run found nothing;
+  only the oracle's own hand-made-stub tests failed. `TopRowsEvicted` and `AlreadyPartial` stay
+  (eviction still leaves lower rows legitimately). Scope of fix: those two exemptions and their
+  unit tests. Approach: remove them, turn their tests into tests that the structure oracle now
+  fails on such a stub, and run 300 s of `multicell_ops`. Verification: fuzz crate tests,
+  `fuzz-replay`, the 300 s run with no finding. Status: fixed in this task (2026-12-24):
+  `StraddlesHistory` and the `LowerRows` switch are gone, so `check_block_rows` always requires
+  every row; `AlreadyPartial` is now fed only by `TopRowsEvicted`. The three stub tests now
+  assert `BlockCellMissing` on such a stub, wherever the screen starts and on a repeat check.
+  Every committed input passes; 300 s `multicell_ops` (CPU `avg10` 1.46): 101,872 runs at about
+  340 exec/s, `cov` 15377, `ft` 83195, no finding.
 
 ---
 
@@ -16280,11 +16474,280 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
 
 ---
 
-## Task 256 — Presentation and Terminal State Reports (DECRQPSR, DECRQTSR) (stub, v0.13.4)
+## Task 256 — Presentation and Terminal State Reports (DECRQPSR, DECRQTSR) (v0.13.4)
 
 **Goal.** freminal answers DECRQPSR (`CSI Ps $ w`: Ps 1 the cursor information report DECCIR,
 Ps 2 the tab stop report DECTABSR) and DECRQTSR (`CSI Ps $ u`, the terminal state report), so that
 attribute 17 ("terminal state interrogation") in the DA1 reply is true.
+
+**Activated 2026-12-24** on `task-256/decrqpsr-decrqtsr`, cut from `task-254/vt-audit-fixes` at
+`de10377c`. The activation audit (below) found that the stub's premise is half wrong: xterm does
+not implement DECRQTSR, and the format of its reply is defined by no source. Rulings R256.1–R256.4
+were needed before implementation started; all four are ruled (below).
+
+### Activation audit (256.0)
+
+Sources read: xterm 415 (2026-12-22) `ctlseqs.txt`, `charproc.c` (`CASE_DECRQPSR`, `encode_scs`,
+`is_96charset`, `unparseseq`), `misc.c` (`restore_DECCIR`, `restore_DECTABSR`, the DECRSPS arm of
+the DCS handler), `VTPrsTbl.c` (the `$` table); the VT510 manual pages DECRQPSR, DECCIR, DECTABSR,
+DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Interrogation"
+(pp. 5-191 to 5-208) and §5.6.3.4 (DECCTR).
+
+- **DECRQPSR (`CSI Ps $ w`).** STD 070 and VT510: Ps 0 is ignored (no report), 1 is DECCIR, 2 is
+  DECTABSR. xterm (`CASE_DECRQPSR`, VT level 3 and up) reads only the first parameter and answers
+  nothing for any other value. Reply framing is `DCS Ps $ u D…D ST`; `write_dcs_response` gives it
+  (7-bit or S8C1T, ST terminator, never tmux-wrapped). Not reached in freminal today: `dollar` in
+  `csi_dispatch.rs` has no `w` arm, so it is logged and dropped.
+- **DECCIR body** (STD 070 p. 5-200 to 5-203, VT510 DECCIR, xterm byte layout from `unparseseq`):
+  `Pr;Pc;Pp;Srend;Satt;Sflag;Pgl;Pgr;Scss;Sdesig`, e.g. the default `1;1;1;@;@;@;0;2;@;BBBB`. Every
+  field maps to existing freminal state:
+  - `Pr;Pc`: the cursor's screen position, 1-based and absolute (xterm sends `cur_row + 1` and
+    `cur_col + 1` whatever DECOM and DECLRMM say, unlike CPR; STD 070 says the data is what DECSC
+    saves, which is the absolute position). freminal: `cursor_screen_pos()`. With a pending wrap the
+    column is the last column (xterm keeps `cur_col` there with `do_wrap` set).
+  - `Pp`: always `1`. freminal has no pages; STD 070: "in a single page configuration, the Pp
+    parameter would be 1"; xterm sends a constant `thispage = 1`.
+  - `Srend`: `0x40` plus bit 4 (8) reverse, bit 3 (4) blink, bit 2 (2) underline, bit 1 (1) bold;
+    the extension bit is never set (STD 070: "always reset on VT420"; xterm never sets it). xterm
+    maps `INVERSE` (SGR 7), `BLINK` (SGR 5 and 6), `UNDERLINE` (SGR 4 only) and `BOLD` (SGR 1 only;
+    faint is a separate flag). freminal: reverse from the pen, blink is `BlinkState` Slow or Fast,
+    bold is `FontWeight::Bold` (faint is a separate decoration, as in xterm). Underline: see R256.3.
+    xterm's restore reads bit 5 (16) as invisible for VT520 levels but its report never sets it, so
+    freminal does not report concealment either.
+  - `Satt`: `0x40` plus bit 1 for the DECSCA selective-erase attribute. freminal does not implement
+    DECSCA (`csi-decsca` is `missing`, not planned; the cell model has no protected bit), so this is
+    always `@`, which is true.
+  - `Sflag`: `0x40` plus bit 4 (8) autowrap pending, bit 3 (4) SS3 pending, bit 2 (2) SS2 pending,
+    bit 1 (1) DECOM. freminal: `WrapState::Pending`, `CharsetState::single_shift()` (G3 / G2),
+    `is_decom_enabled()`.
+  - `Pgl;Pgr`: digits 0–3, the slots invoked into GL and GR. freminal: `CharsetState::gl()` /
+    `gr()` (GR is tracked but never applied; reporting it is correct, it is the state DECSC saves).
+  - `Scss`: `0x40` plus bit n set when Gn holds a 96-character set. Every set freminal models (`B`,
+    `A`, `0`) is a 94-character set and the 96-set designators are not modelled, so this is always
+    `@`.
+  - `Sdesig`: the SCS tails for G0–G3 in order, no separators (STD 070 places it last because `;`
+    can occur in a tail). freminal's sets map to xterm's `scs_table` tails `B`, `A`, `0`.
+- **DECTABSR body** (STD 070 p. 5-204, VT510 DECTABSR): the 1-based columns of every set tab stop,
+  separated by `/`; xterm emits nothing between `2$u` and the first number and an empty list when
+  no stop is set. xterm reports only columns inside the current width and truncates at 26 stops
+  (its 30-slot reply parameter array, `NPARAM`); its tab storage stops at column 1024 (`MAX_TABS`).
+  freminal: `Buffer::tab_stops` (`Vec<bool>`, one per column). See R256.4.
+- **DECRSPS (`DCS Ps $ t D…D ST`).** xterm implements both forms (VT level 3 and up):
+  `restore_DECCIR` stops at the first invalid field and keeps what it already applied (STD 070
+  allows that: "This may leave the terminal state partially unrestored"); it requires `Pp` to be 1,
+  bounds row and column by the screen, and decodes `Sdesig` through its SCS decoder.
+  `restore_DECTABSR` clears every stop, then sets each listed column it can hold, stopping at the
+  first byte that is neither a digit nor `/`. Every field it restores has freminal state except
+  `Satt` (no DECSCA), which would be read and ignored. See R256.1.
+- **DECRQTSR (`CSI Ps $ u`) and DECRSTS (`DCS Ps $ p D…D ST`).** xterm implements neither:
+  `VTPrsTbl.c` maps `CSI … $ u` to the ground state with the comment `vt420:DECRQTSR`, and the DCS
+  handler has no `$ p` arm. Yet xterm sends 17 in DA1. The DECTSR body is not defined by any source:
+  STD 070 p. 5-207 says it is a sixel-encoded string with a two-byte checksum whose "format … is
+  firmware revision dependent. Software should not expect the format to remain the same across
+  firmware revisions or different members of a terminal family", and VT510's DECTSR page points
+  only at DA1–DA3. STD 070 §5.6.3.4 also defines DECRQTSR Ps 2, the colour table report (DECCTR,
+  `DCS 2 $ s Pc;Pu;Px;Py;Pz/… ST`), for devices with the TSI and colour text extensions; xterm does
+  not implement it either. The `$ u` final is free in freminal (only the `?`, `>`, `<`, `=` and SP
+  forms of `u` are routed). See R256.2.
+- **Other skills.** No terminfo capability or XTGETTCAP name describes these sequences
+  (`freminal-terminfo`: no change). Reply size: DECCIR is at most about 40 bytes; DECTABSR grows
+  with the width (R256.4). Fuzzing: the `terminal_state` target already checks every reply's
+  framing (`check_reply_bytes`); the new sequences need dictionary entries and seeds.
+
+### Task 256 rulings
+
+- **R256.1 — Are the restore halves in scope?** Recommendation: **DECRSPS yes, DECRSTS no.** xterm
+  implements DECRSPS for both reports, STD 070 and VT510 present the reports as the save half of a
+  save/restore pair, and every field maps to state freminal already has; it gives an application no
+  power it lacks today (CUP, SGR, DECOM, SCS, SS2/SS3, HTS and TBC reach the same state). DECRSTS
+  restores a DECTSR, which falls with R256.2.
+- **R256.2 — DECRQTSR.** Recommendation: **do not implement DECRQTSR, DECTSR or DECRSTS** (nor the
+  DECCTR colour table). Record `csi-decrqtsr` as `stub` (recognised, no reply, as xterm's ground
+  state; STD 070: "If the terminal does not recognize the type of DECTSR requested, the entire
+  command is ignored") with gap `not-planned`, and a `dcs-decrsts` entry likewise. The DECTSR body
+  would be a format freminal invents, with no reader anywhere: STD 070 tells software not to rely on
+  it. 17 is then backed by DECRQM, DECRQSS, DECRQPSR and DECRSPS, exactly xterm's set; `csi-da1`
+  says so and names DECRQTSR as deliberately omitted, as xterm does. The alternative, a
+  freminal-defined opaque DECTSR with a matching DECRSTS, is a design task of its own.
+- **R256.3 — DECCIR underline bit for freminal's underline styles.** xterm sets it only for SGR 4
+  (single); its SGR 21 (double) is a separate flag and does not set it, and it ignores `4:n` styles.
+  freminal has one `UnderlineStyle` (Single, Double, Curly, Dotted, Dashed) and cannot tell "4 then
+  21" (xterm: bit set) from "21" (xterm: bit clear). The sources are silent on curly, dotted and
+  dashed. Recommendation: **set the bit for any style other than `None`** (STD 070's meaning is
+  "underline rendition selected"); a DECRSPS restore then gives a single underline. Alternative: set
+  it only for `Single`, matching xterm for SGR 4 and SGR 21 alone.
+- **R256.4 — DECTABSR length.** xterm truncates at 26 stops (an artefact of its reply buffer) and
+  never has stops beyond column 1024. Recommendation: **report every stop inside the current width,
+  no truncation**: STD 070 asks for the stops "currently set", a truncated list restored through
+  DECRSPS silently loses stops, and the reply is bounded by the width (at most 65,535 columns,
+  `MAX_COMPACT_ROW_WIDTH`; about 6 bytes a stop) and by the reply queue (`MAX_QUEUED_REPLY_BYTES`),
+  which drops and counts excess replies. Alternative: cap at 1,024 columns, citing xterm's
+  `MAX_TABS`.
+
+**Ruled (maintainer, 2026-12-24): every recommendation accepted.**
+
+- **R256.1:** DECRSPS for both reports, as xterm: stop at the first invalid field and keep what was
+  already applied. No DECRSTS.
+- **R256.2:** no DECRQTSR, DECTSR, DECRSTS or DECCTR. `csi-decrqtsr` and `dcs-decrsts` are `stub`,
+  gap `not-planned`. DA1 17 is backed by DECRQM, DECRQSS, DECRQPSR and DECRSPS (xterm's set), and
+  `csi-da1` says so.
+- **R256.3:** the DECCIR underline bit is set for any `UnderlineStyle` other than `None`, per STD
+  070's "underline rendition selected"; the difference from xterm (SGR 4 only) is documented. A
+  DECRSPS restore sets a single underline, with a test.
+- **R256.4:** DECTABSR reports every stop within the current width, no truncation, with a test at a
+  large width showing the reply is bounded and goes through the reply queue.
+
+### Task 256 subtasks
+
+- **256.1 — Parser routing.** `csi_dispatch.rs` `dollar`: `w` parses the first parameter (later
+  ones ignored, as xterm) into `TerminalOutput::RequestPresentationStateReport(PresentationReport)`,
+  a new enum `{ CursorInformation, TabStops }` in `freminal-common`'s terminal output; Ps 0,
+  omitted or any other value is `Skipped` with a debug log. `u` is DECRQTSR, recognised and
+  `Skipped` (R256.2). Parser unit tests for each Ps, extras, sub-parameters and overflow.
+- **256.2 — DECTABSR reply.** Handler arm writes `2$u` plus the `/`-separated 1-based stops inside
+  the width. Tests: default stops at 80 columns (`9/17/…/73`), none set (`2$u`), a custom set, a
+  stop in the last column, 7-bit and 8-bit framing, ordering before a following DA1 through
+  `handle_incoming_data`, the tmux passthrough reply unwrapped, and (R256.4) a large width with
+  every column set: the whole list, no truncation, one reply message through the reply queue whose
+  length is bounded by the width.
+- **256.3 — DECCIR reply.** Handler arm builds the body from the state listed in the audit, through
+  small encoding helpers with unit tests per field (each Srend, Sflag bit; GL/GR; each designator;
+  absolute position under DECOM and DECLRMM; pending wrap at the last column; alternate screen).
+  Same framing, ordering and tmux tests as 256.2.
+- **256.4 — DECRSPS.** `handle_device_control_string`: `1$t` and `2$t` (any other Ps ignored)
+  restore through existing setters, applying fields in order and stopping at the first invalid one,
+  as xterm; row and column bounded by the screen, `Pp` must be 1, `Satt` read and ignored, unknown
+  designators handled as the corresponding SCS escape is. Round-trip tests (report, change, restore,
+  report again) for both, plus each invalid-field stop point and an over-long tab list; a restored
+  underline bit gives a single underline (R256.3).
+- **Commits.** 256.1–256.3 land as one commit: the new output variant, its parser route and its
+  handler arm cannot compile apart.
+- **Done (256.1–256.3):** `decrqpsr.rs` routes `$ w` (first parameter only) and skips `$ u`;
+  `presentation_state.rs` builds DECCIR and DECTABSR from pure per-field helpers;
+  `CharacterSet::designator_final` and `Buffer::tab_stops` added; `tests/decrqpsr.rs` (23 tests,
+  including the 4000-column report as one reply through the byte-budgeted queue);
+  `csi_dispatch_matrix.rs` counts the two new routes.
+- **Done (256.4):** `presentation_restore.rs` restores `1$t` and `2$t` (checked before sixel),
+  field by field as xterm, stopping at the first invalid field. Deviations from xterm, by
+  design: a pending wrap was restored only on the wrap column (withdrawn by 256.C13);
+  tab restore accepts column 1 and every column of the width (xterm refuses column 1 and columns
+  past 1024), so freminal's own report round-trips. New buffer setters
+  `set_cursor_screen_pos_absolute`, `set_pending_wrap_at_wrap_column` (removed by 256.C13),
+  `set_tab_stop_at_column`,
+  and `CharsetState::clear_single_shift`; `tests/decrsps.rs` (39 tests).
+- **Done (256.5):** `terminal_state` reaches the change (no policy gate closes it); new oracle
+  `fuzz/src/presentation_state.rs` checks every DECCIR and DECTABSR reply against its grammar
+  from the bytes alone (position not checked against the grid: DECCOLM can change it inside a
+  chunk), with unit tests that fire on hand-made violations; six dictionary entries; three seeds.
+  Run: 120 s, about 173 exec/s, `cov` 30874, `ft` 131120, no findings.
+- **Done (256.6):** entries `csi-decrqpsr`, `dcs-decrsps` (done), `csi-decrqtsr`, `dcs-decrsts`
+  (stub, not planned); `csi-da1` names DECRQM, DECRQSS, DECRQPSR and DECRSPS behind 17. DECRSTS
+  was unrecognised (it hit the unknown-DCS warning), so `stub` needed a recognising arm:
+  `is_decrsts` in `dcs.rs` consumes `Ps $ p` quietly. One changelog fragment.
+
+### Task 256 cleanup entries (256.7 reviews)
+
+Spec review (S) and adversarial review (A) of `de10377c..596c6151`. All scheduled to this task,
+fixed in one commit after 256.6.
+
+- **256.C1 — A DECTABSR restore allocates from stream data (A-R1, blocking).** `tab_columns`
+  collected every listed column into a `Vec`; a 64 MiB DCS body of `1/1/…` allocates about
+  256 MiB. Fix: apply each stop while scanning (O(1) beyond the width); regression test with a long
+  repeated list.
+- **256.C2 — A pending wrap right of the right margin does not round-trip (A-R2, S-R1).** The
+  restore compared against `wrap_column_for_row` (always the right margin under DECLRMM), but a
+  print starting right of the margin wraps at the last screen column. Fix: compare with the
+  cursor's own line end; round-trip test; doc comments and `dcs-decrsps` corrected. Also fixes the
+  private intra-doc link that failed `check-docs`.
+- **256.C3 — The new buffer setters have no buffer-level tests (A-R4).** Tests for scrollback,
+  clamping, pushed rows, the alternate screen, double-width rows and the margins.
+- **256.C4 — The fuzz oracle checks grammar only (A-R5).** At the end of each `terminal_state`
+  input, take DECCIR and DECTABSR, restore each through DECRSPS, take them again, and require
+  identical bodies.
+- **256.C5 — A blink restore turns fast blink into slow (A-R6).** A set blink bit keeps the pen's
+  current rate, and blinks slowly only when the pen was not blinking.
+- **256.C6 — A DECTABSR flood builds bodies the budget will drop (A-R7).** The exact length is
+  computed first and a reply the byte budget would drop is counted as dropped without being built.
+- **256.C7 — "Pending wrap reports the last column" is wrong under DECLRMM (A-R8).** Now "the
+  column last written".
+- **256.C8 — The rendition check's VT520 origin is unstated (A-R9, S-R4).** Comment cites xterm's
+  VT520-level acceptance of the invisible bit.
+- **256.C9 — Three restore deviations undocumented (S-R2, S-R3, A-R3).** A stopped restore has
+  settled a pending wrap; a clear underline bit removes every style; an unknown designator becomes
+  ASCII as in xterm's restore, where freminal's own SCS escape leaves the slot unchanged. The plan's
+  256.4 contract said "as the corresponding SCS escape is"; the lead chose xterm's restore behaviour
+  (xterm is the tie-breaker for this sequence) and the entry now documents it.
+- **256.C10 — `is_decrsts` slices by index (S-R5).** Uses `get`.
+- **256.C11 — Oracle wording and bounds (S-R6, A-R10).** Header wording; rows, columns and tab
+  columns bounded by the maximum row width.
+- **256.C12 — The large-width test rebuilds its expectation with a loop (A-R11).** Hard-coded
+  prefix and suffix and a closed-form length.
+- **256.C13 — The restore refused a pending wrap off the line end (found by the 256.C4 oracle).**
+  After `CSI ? 69 l` the buffer holds a pending wrap on the old right margin, as xterm does (its
+  DECLRMM reset only resets the margins and leaves `do_wrap`), so the seed
+  `pending_wrap_at_declrmm_right_margin` reported `H` and restored `@`. The 256.4 guard (wrap only
+  at the line end) was the lead's deviation, made on the belief that the buffer never holds a
+  pending wrap elsewhere; it does. Fix: restore the wrap flag at any column, as xterm's
+  `restore_DECCIR` does; drop the guard and its setter; the minimised fuzz artifact goes under
+  `fuzz/regressions/terminal_state/`. This replaces 256.C2's line-end comparison.
+- **256.C14 — Re-review nits (N1–N3) and an observation.** N1: the 256.C1 and 256.C6 tests pass on
+  the old code too, since both fixes change only what is allocated, which no test sees without a
+  counting allocator. The code shape guards them (`for_each_tab_column` has no collecting form;
+  the budget check returns before the body is built), and the tests pin the observable behaviour.
+  So "regression test" in C1 means behaviour pinning, not a test that fails on the old code. N2:
+  the pending-wrap column wording in `presentation_state.rs` and `csi-decrqpsr` now covers text
+  written right of the margin. N3: the 256.4 Done note marks the removed setter; the oracle's cap
+  is the named `POSITION_CAP`. Observation, no change: the `fuzz` crate's lib tests do not compile
+  under the default shell's stable toolchain (a pre-existing `const fn` in
+  `kitty_clipboard_session/session.rs`). That crate is built only in `.#fuzz` (pinned nightly), in
+  CI and in xtask, so this is the toolchain split working as intended.
+- **256.C15 — The DEC STD 070 source is back in the registry (merge with `main`).** Task 255
+  dropped `dec-std-070` from `docs/vt/sources.toml` because nothing cited it then; this task's
+  DECRQPSR, DECRQTSR, DECRSPS and DECRSTS entries cite it, so the merge restores the entry
+  unchanged. *Status:* fixed in the merge commit; `cargo xtask vt check` is clean.
+
+CodeRabbit review of PR #734 (five threads), verified against the code:
+
+- **256.C16 — The reply-ordering claim was too strong (thread 5057705837).** `csi-decrqpsr` said
+  the reply follows the replies to every earlier request; an allowed OSC 52 read only pushes
+  `QueryClipboard` for the GUI, which answers later, while DECCIR is written at once. The text now
+  says the reply comes after any reply already written, and that a GUI-answered request can be
+  answered after it. No other entry, comment or the changelog fragment made the claim.
+  *Status:* fixed.
+- **256.C17 — Allocation regression tests for C1 and C6 (thread 5057705841).** *Status:* declined.
+  The workspace has no counting allocator or other allocation-observing test facility; adding one
+  (a global allocator in a test binary) is new test infrastructure beyond this task. As 256.C14
+  records, the code shape guards both fixes and the tests pin the observable behaviour.
+- **256.C18 — Structured outcomes from the new buffer setters (thread 5057705844).** *Status:*
+  declined for consistency. The comparable `Buffer` setters (`set_cursor_pos`,
+  `set_cursor_pos_raw`, `move_cursor_relative`, `set_tab_stop`, `clear_tab_stop_at_cursor`) all
+  return `()`; returning outcomes from only these two would be inconsistent. The gap between
+  `agents.md` ("mutations return a structured description") and the code is raised with the
+  maintainer by the orchestrator.
+- **256.C19 — A missing first report skipped the round trip silently (thread 5057705849).**
+  `check_report_present` (unit-tested) fails a missing report unless the dropped-reply counter
+  rose during the request or the terminal is in VT52 mode (the only legitimate causes found).
+  Checked against a sabotaged emulator (DECCIR not written): `fuzz-replay` fails on the new
+  assertion. *Status:* fixed.
+- **256.C20 — Nothing required DECRSPS to write nothing (thread 5057705853).** Writes right after
+  the restore are attributable to it: replies are written while their own bytes are processed,
+  paced streams are released only by a pump the harness never runs, and file transfer is refused;
+  the check is skipped while output is deferred. `check_restore_silent` (unit-tested) requires no
+  reply and no window command. Checked against a sabotaged emulator (a restore writing
+  `ESC [ 0 n`): `fuzz-replay` fails on the new assertion. *Status:* fixed.
+- **Done (256.C1–C13, one commit):** all fixed as described. The 256.C13 regression input is the
+  fuzzer's 295-byte artifact as found (it no longer fails, so `tmin` had nothing to reduce).
+  `terminal_state` after the fixes: 300 s, about 170 exec/s, `cov` 32156, `ft` 145007, no findings.
+- **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
+  restore; record the target, rate and run.
+- **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,
+  `csi-decrqtsr`, `dcs-decrsts`; `csi-da1` names the functions behind 17; `vt render` / `vt check`;
+  a changelog fragment.
+- **256.7 — Spec review and adversarial review** of the branch; findings fixed or recorded as
+  256.C entries.
+- **Done (256.7):** both reviews of `de10377c..596c6151`, then an adversarial re-review of the
+  fix commit (no blocking or should-fix findings); every finding is 256.C1–C14, all fixed in this
+  task.
 
 **Why (R254.10, maintainer, 2026-12-24).** Task 254's spec review (254.C7) found that DA1's 17
 claims an extension freminal only half implements: DECRQSS and DECRQM exist, DECRQPSR and DECRQTSR
@@ -16297,7 +16760,7 @@ the VT510 manual (DECRQPSR, DECCIR, DECTABSR, DECRQTSR, DECTSR); DEC STD 070 (th
 interrogation extension). Decide at activation whether the restore halves (DECRSPS, DECRSTS) are
 in scope, and how replies are framed (`freminal-reply-path`).
 
-**Dependencies.** Task 254 (DA1 body, reply framing). Not decomposed.
+**Dependencies.** Task 254 (DA1 body, reply framing). Decomposed at activation (above).
 
 ---
 

@@ -296,6 +296,19 @@ pub enum Op {
         extent: AttributeChangeExtent,
         change: AttributeChoice,
     },
+    /// XTSAVE of the screen's rows `first..=last` (zero-based, inside the
+    /// screen), kept for the next [`Op::RestoreScreenRows`]. A range the
+    /// buffer cannot copy (`first` past `last`) clears what was kept.
+    SaveScreenRows {
+        /// The first screen row copied.
+        first: usize,
+        /// The last screen row copied.
+        last: usize,
+    },
+    /// XTRESTORE: the rows last kept by [`Op::SaveScreenRows`] are written
+    /// back at the top of the screen. Nothing happens when none are kept or
+    /// the width changed since.
+    RestoreScreenRows,
 }
 
 /// A decoded input.
@@ -329,8 +342,9 @@ const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
 /// The number of extended operations: `Unscroll` (selector 0), `PromptMark`
 /// (selector 1), `ChangeAttributes` (selector 2), `CompressIdle` (selector 3),
 /// `ReclaimClusters` (selector 4), `LongClusters` (selector 5),
-/// `CommandBlock` (selector 6) and `PlaceImage` (selector 7).
-const EXTENDED_FAMILIES: u8 = 8;
+/// `CommandBlock` (selector 6), `PlaceImage` (selector 7), `SaveScreenRows`
+/// (selector 8) and `RestoreScreenRows` (selector 9).
+const EXTENDED_FAMILIES: u8 = 10;
 
 /// The tag byte that introduces an extended operation: the byte after it
 /// selects the operation.
@@ -462,7 +476,7 @@ fn pick<T: Copy, const N: usize>(table: &[T; N], byte: u8) -> T {
 }
 
 /// The extended operation the byte after [`EXTENDED_PREFIX`] selects.
-fn decode_extended_op(reader: &mut Reader<'_>) -> Op {
+fn decode_extended_op(reader: &mut Reader<'_>, rows: usize) -> Op {
     match reader.byte() % EXTENDED_FAMILIES {
         0 => Op::Unscroll(reader.count()),
         1 => Op::PromptMark,
@@ -476,13 +490,18 @@ fn decode_extended_op(reader: &mut Reader<'_>) -> Op {
             2 => BlockStep::OutputStart,
             _ => BlockStep::Close,
         }),
-        _ => {
+        7 => {
             let size = reader.byte();
             Op::PlaceImage {
                 columns: 1 + usize::from(size & 1),
                 rows: 1 + usize::from(size >> 1) % 3,
             }
         }
+        8 => Op::SaveScreenRows {
+            first: usize::from(reader.byte()) % rows,
+            last: usize::from(reader.byte()) % rows,
+        },
+        _ => Op::RestoreScreenRows,
     }
 }
 
@@ -510,7 +529,7 @@ fn decode_change_attributes(reader: &mut Reader<'_>) -> Op {
 fn decode_next(reader: &mut Reader<'_>, rows: usize) -> Op {
     let first = reader.byte();
     if first == EXTENDED_PREFIX {
-        decode_extended_op(reader)
+        decode_extended_op(reader, rows)
     } else {
         decode_op(first, reader, rows)
     }
@@ -725,11 +744,11 @@ mod tests {
     #[test]
     fn an_extended_prefix_selects_its_operation_and_wraps_past_the_last_extended_operation() {
         // Count byte 5 is COUNTS[5] = 3.
-        for selector in [0, 8, 16, 248] {
+        for selector in [0, 10, 20, 250] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
         }
-        for selector in [1, 9, 17, 249] {
+        for selector in [1, 11, 21, 251] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(
                 input.ops,
@@ -876,6 +895,26 @@ mod tests {
                 "size byte {byte}"
             );
         }
+    }
+
+    #[test]
+    fn the_screen_row_operations_decode_from_their_selectors_and_bound_their_rows() {
+        // A 1-row-high header (row table index 0), so every row byte is 0.
+        let header = [0, 0, 0, 0];
+        let with = |tail: &[u8]| {
+            let mut bytes = header.to_vec();
+            bytes.extend_from_slice(tail);
+            decode_input(&bytes).ops
+        };
+        assert_eq!(
+            with(&[EXTENDED_PREFIX, 8, 200, 201]),
+            [Op::SaveScreenRows { first: 0, last: 0 }]
+        );
+        assert_eq!(with(&[EXTENDED_PREFIX, 9]), [Op::RestoreScreenRows]);
+        assert_eq!(with(&[EXTENDED_PREFIX, 19]), [Op::RestoreScreenRows]);
+        // Four rows (row table index 3): the bytes wrap onto the screen.
+        let four = decode_input(&[0, 3, 0, 0, EXTENDED_PREFIX, 8, 5, 3]).ops;
+        assert_eq!(four, [Op::SaveScreenRows { first: 1, last: 3 }]);
     }
 
     #[test]

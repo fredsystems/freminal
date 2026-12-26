@@ -122,6 +122,22 @@
 //! `check_color_stack_report`: `used <= last <= COLOR_STACK_DEPTH`. Both
 //! oracles read the reply only. The legacy path checks them too.
 //!
+//! Every cursor information report (DECCIR, `DCS 1 $ u`) matches
+//! `Pr;Pc;1;R;@;F;g;h;@;DDDD` exactly and every tab stop report (DECTABSR,
+//! `DCS 2 $ u`) is empty or strictly increasing columns joined by `/`; see
+//! `freminal_fuzz::presentation_state`. The row and column are checked as
+//! positive decimals without a leading zero, not against the grid, because
+//! DECCOLM can change the width inside a chunk. A restore (DECRSPS) and a
+//! terminal state report request (DECRQTSR) write nothing, so the framing check on
+//! every reply is all they need.
+//!
+//! At the end of every input (the current layout, not the legacy replay) the
+//! harness asks for the cursor information report and the tab stop report,
+//! feeds each back as a DECRSPS and asks again: the two reports must be
+//! identical, because a restore of a just-taken report is the identity. A
+//! request that gets no report fails unless a reply was counted as dropped or
+//! the terminal is in VT52 mode, and a restore must write and push nothing.
+//!
 //! A transparent background colour key (`transparent_background_color1` to
 //! `7`) is answered with an empty value or `rgb:rr/gg/bb@x.xxxx` (an opacity
 //! in `0.0000..=1.0000` to four decimals); any other index is answered as an
@@ -154,6 +170,10 @@ use freminal_fuzz::color_control::{
     is_color_control_reply, is_color_stack_report,
 };
 use freminal_fuzz::command_blocks::check_command_blocks;
+use freminal_fuzz::presentation_state::{
+    ReportKind, check_cursor_information_report, check_report_present, check_restore_silent,
+    check_round_trip, check_tab_stop_report, is_cursor_information_report, is_tab_stop_report,
+};
 use freminal_fuzz::{
     BelFed, check_reply_bytes, check_unrequested_bel, grid_size, legacy_grid_size,
     snapshot_spacing, split_chunks,
@@ -260,7 +280,108 @@ fn check_replies(bel: BelFed, writes: impl Iterator<Item = PtyWrite>) {
                     "colour-stack report violates its format: {reply:?}"
                 );
             }
+            if is_cursor_information_report(&reply) {
+                assert_eq!(
+                    check_cursor_information_report(&reply),
+                    Ok(()),
+                    "cursor information report violates its format: {reply:?}"
+                );
+            }
+            if is_tab_stop_report(&reply) {
+                assert_eq!(
+                    check_tab_stop_report(&reply),
+                    Ok(()),
+                    "tab stop report violates its format: {reply:?}"
+                );
+            }
         }
+    }
+}
+
+/// Send `input` and return the report of `kind` it provokes, after the usual
+/// per-reply checks on everything written. `None` when no report came back.
+fn report_after(
+    emulator: &mut TerminalEmulator,
+    drain: &impl Fn() -> Vec<PtyWrite>,
+    bel: BelFed,
+    input: &[u8],
+    kind: ReportKind,
+) -> Option<Vec<u8>> {
+    emulator.handle_incoming_data(input);
+    emulator.internal.window_commands.clear();
+    let writes = drain();
+    let found = writes.iter().find_map(|write| match write {
+        PtyWrite::Write(reply) if kind.is_report(reply) => Some(reply.clone()),
+        _ => None,
+    });
+    check_replies(bel, writes.into_iter());
+    found
+}
+
+/// Restore a just-taken report and assert that asking again gives the same
+/// report. The cancel first ends any string the input left open, so the
+/// requests are read as sequences.
+fn assert_restore_is_identity(
+    emulator: &mut TerminalEmulator,
+    drain: &impl Fn() -> Vec<PtyWrite>,
+    bel: BelFed,
+) {
+    emulator.handle_incoming_data(b"\x18");
+    emulator.internal.window_commands.clear();
+    check_replies(bel, drain().into_iter());
+    for kind in [ReportKind::CursorInformation, ReportKind::TabStops] {
+        let dropped_before = emulator.internal.handler.dropped_replies();
+        let mode = emulator.internal.handler.vt52_mode();
+        let first = report_after(emulator, drain, bel, kind.request(), kind);
+        assert_eq!(
+            check_report_present(
+                first.as_deref(),
+                dropped_before,
+                emulator.internal.handler.dropped_replies(),
+                mode
+            ),
+            Ok(()),
+            "no {kind:?} report came back, and no drop or VT52 mode explains it"
+        );
+        let Some(before) = first else {
+            continue;
+        };
+        let Some(restore) = kind.restore_request(&before) else {
+            continue;
+        };
+        emulator.handle_incoming_data(&restore);
+        let drained = drain();
+        let writes: Vec<Vec<u8>> = drained
+            .iter()
+            .filter_map(|write| match write {
+                PtyWrite::Write(reply) => Some(reply.clone()),
+                _ => None,
+            })
+            .collect();
+        // Nothing owed by earlier input can come out here: replies are
+        // written while their own bytes are processed, a paced stream is only
+        // released by a pump the harness never runs, and file transfer is
+        // refused, so held output never resumes. Output held behind a
+        // file-transfer packet would be the exception, hence the guard.
+        if !emulator.has_deferred_output() {
+            assert_eq!(
+                check_restore_silent(&writes, emulator.internal.window_commands.len()),
+                Ok(()),
+                "a {kind:?} restore produced output"
+            );
+        }
+        check_replies(bel, drained.into_iter());
+        emulator.internal.window_commands.clear();
+        let after = report_after(emulator, drain, bel, kind.request(), kind);
+        assert!(
+            after.is_some(),
+            "no {kind:?} report after restoring {before:?}"
+        );
+        assert_eq!(
+            check_round_trip(kind, &before, &after.unwrap_or_default()),
+            Ok(()),
+            "restoring a {kind:?} report changed it"
+        );
     }
 }
 
@@ -454,4 +575,5 @@ fuzz_target!(|data: &[u8]| {
             snapshots_built += 1;
         }
     }
+    assert_restore_is_identity(&mut emulator, &|| write_rx.try_iter().collect(), bel);
 });

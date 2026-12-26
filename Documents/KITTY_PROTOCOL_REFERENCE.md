@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-23 — Task 211 — new "Shell integration: click to move the cursor"
+Last updated: 2026-12-24 — Task 249 — "Text sizing (OSC 66)", "Editing controls, scrolling and
+the screen": one rule now covers every control that erases or takes apart a block: it is erased on
+every row it covers, its scrollback rows included (cell edits, DECDWL / DECDHL, the prompt a reset
+puts back, and text taking a block apart now do what line moves already did). No other section
+changed.
+
+Earlier: 2026-12-23 — Task 211 — new "Shell integration: click to move the cursor"
 section (the `cl=` and `click_events=` options on OSC 133 `A` and `N`, what freminal sends,
 and the differences from kitty), and the shell-integration roadmap row. No other section changed.
 
@@ -3819,16 +3825,24 @@ decreasing precedence:
   discards its top rows, as it does for ordinary text, so a block it crosses keeps only its
   rows left on screen. A block pushed partly off the bottom by a scroll down is erased at
   once.
-- A block erased by a line move (SU, SD, LF, IND, RI or the wrap scroll in a region, IL,
-  DL, unscroll's plain scroll down) is erased on every row it covers, its rows in the
-  scrollback included, so a block straddling the top of the window leaves no part of itself
-  in the history. Unscroll's restore erases the blocks it cuts whole too.
-- A block erased by an edit of cells (ICH, DCH, ECH, EL, ED 0, 1 and 2, IRM insert, including
-  the columns a block opens in insert mode), by XTRESTORE of the saved screen rows, or by DECDWL /
-  DECDHL is cleared only on the rows it covers on screen; its scrollback rows are
-  not edited. The spec says only that these controls erase the character; the maintainer has
-  ruled that they erase it whole, history included, as line moves do, which Task 249 is to
-  implement.
+- One rule covers every control that erases or takes apart a block: the block is erased on
+  every row it covers, its rows in the scrollback included, so a block straddling the top
+  of the window leaves no part of itself in the history. The controls are the line moves
+  (SU, SD, LF, IND, RI or the wrap scroll in a region, IL, DL, unscroll's plain scroll
+  down and its restore); the cell edits (ICH, DCH, ECH, EL 0, 1 and 2, ED 0, 1 and 2, IRM
+  insert, including the columns a block opens in insert mode and an OSC 66 block drawn in
+  insert mode); DECDWL and DECDHL; the prompt that Reset Terminal puts back at the top of
+  the cleared screen when shell integration has an open prompt; and text that takes a
+  block apart, which does so on all its rows. For a block straddling the top of the window
+  only a VS16-widened pair can reach it: ordinary text and OSC 66 meet only its lower
+  rows, where rule 4 skips past it. Rows of the scrollback that the
+  block does not cover are untouched, and a row above the first one the buffer still holds
+  (the block's top was evicted) is skipped. A block wholly on the screen behaves as it
+  always did. ED 3 drops the scrollback and ED 22 moves the screen into it with its blocks
+  intact; neither erases a block.
+- The kitty specification (0.51.1) says only that these controls erase the character and is
+  silent on the scrollback. Erasing the whole character is freminal's choice, consistent
+  with "erase the character"; freminal does not claim kitty does the same.
 - Cursor movement stays in single cells and may place the cursor on any cell of a block.
 
 ### Resize and reflow
@@ -3930,6 +3944,10 @@ Where freminal follows kitty rather than the spec text:
 - **A combining mark at the start of OSC 66 text** is dropped. The spec's overwrite rule 1 would
   add it to a block just before the cursor.
 - **A combining mark after a block's lower row** is dropped. Rule 1 would add it to the block.
+
+- **A VS16 that widens a cell into a lower row of a block** turns the whole block into
+  spaces, as rule 3 does for the top row, instead of skipping it as rule 4 would. The
+  specification does not cover widening into a neighbouring block.
 
 One undefined term, settled for freminal: only `s > 1` makes a cell "scaled" for the VS16 and
 SARA AM / LAO AM widening rules. A fraction does not count, so an `s=1` block with no explicit

@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use freminal_buffer::{
-    buffer::{AttachOutcome, Buffer, MulticellBlock, PrevCellRef},
+    buffer::{AttachOutcome, Buffer, CapturedRows, MulticellBlock, PrevCellRef, RestoreOutcome},
     image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage},
     placement_store::PlacementSize,
     row::LineWidth,
@@ -74,9 +74,11 @@ pub struct Session {
     history: ClusterHistory,
     twin_comparisons: usize,
     refused_blocks_examined: usize,
-    /// Blocks reaching into the scrollback that line moves were checked
-    /// against so far.
+    /// Blocks reaching into the scrollback that the operations able to erase
+    /// one were checked against so far.
     straddling_blocks_followed: usize,
+    /// The screen rows the last [`Op::SaveScreenRows`] copied.
+    saved_rows: Option<CapturedRows>,
     /// Blocks seen reaching into the scrollback by the compaction and
     /// compression operations since the last other operation, which hide them
     /// from the capture of the move that follows.
@@ -103,6 +105,29 @@ const fn moves_rows(op: &Op) -> bool {
     )
 }
 
+/// Operations that can take apart or erase a block more than one row tall, and
+/// so are held to the straddling-tear rule: the line moves, the edits of
+/// cells (insert, delete and erase of characters, EL, ED 0 to 2), a change of
+/// line size, text and blocks (which take apart whatever they land on, and
+/// open columns in insert mode), and the restore of saved screen rows. ED 3
+/// and ED 22 are left out: they drop whole rows rather than erasing cells.
+const fn may_erase_straddlers(op: &Op) -> bool {
+    moves_rows(op)
+        || matches!(
+            op,
+            Op::InsertChars(_)
+                | Op::DeleteChars(_)
+                | Op::EraseChars(_)
+                | Op::EraseLine(_)
+                | Op::EraseDisplay(EraseDisplay::ToEnd | EraseDisplay::ToStart | EraseDisplay::All)
+                | Op::LineWidth(_)
+                | Op::Text(_)
+                | Op::LongClusters(_)
+                | Op::Block { .. }
+                | Op::RestoreScreenRows
+        )
+}
+
 impl Session {
     /// A buffer the size the header asks for.
     #[must_use]
@@ -119,6 +144,7 @@ impl Session {
             twin_comparisons: 0,
             refused_blocks_examined: 0,
             straddling_blocks_followed: 0,
+            saved_rows: None,
             carried_straddlers: None,
             images_placed: 0,
         }
@@ -150,8 +176,9 @@ impl Session {
         self.refused_blocks_examined
     }
 
-    /// How many blocks reaching into the scrollback line moves have been
-    /// checked against so far, a block counting once for each move.
+    /// How many blocks reaching into the scrollback operations that can erase
+    /// one have been checked against so far, a block counting once for each
+    /// operation.
     #[must_use]
     pub const fn straddling_blocks_followed(&self) -> usize {
         self.straddling_blocks_followed
@@ -185,21 +212,28 @@ impl Session {
             let compacting = matches!(op, Op::CompactIdle(_));
             let before = compacting.then(|| Oracles::capture_rows(&self.buffer));
             let carried = self.carry_straddlers(op);
-            let numbered = moves_rows(op).then(|| {
+            let tracking = may_erase_straddlers(op);
+            if tracking {
                 // Drop what earlier operations recorded, so the translation
                 // read afterwards is this operation's alone.
                 let _ = self.buffer.take_reflow_remap();
-                let rows = Oracles::capture_numbered(&self.buffer);
-                let holders = RowHolders::capture(&self.buffer);
+            }
+            let numbered = moves_rows(op).then(|| {
+                (
+                    Oracles::capture_numbered(&self.buffer),
+                    RowHolders::capture(&self.buffer),
+                )
+            });
+            let straddlers = tracking.then(|| {
                 let mut straddlers = StraddlingBlocks::capture(&self.buffer);
                 if let Some(carried) = carried {
                     straddlers.absorb(carried);
                 }
-                (rows, holders, straddlers)
+                straddlers
             });
             // Read before the operation, from the state it will act on.
             let rotates_after_restore = match (op, numbered.as_ref()) {
-                (Op::Unscroll(n), Some((numbered, _, _))) => {
+                (Op::Unscroll(n), Some((numbered, _))) => {
                     self.unscroll_rotates_after_restore(*n, numbered.scrollback_rows())
                 }
                 _ => false,
@@ -214,17 +248,20 @@ impl Session {
             {
                 self.refused_blocks_examined += 1;
             }
-            if let Some((numbered, holders, straddlers)) = numbered {
-                let remap = self.buffer.take_reflow_remap();
-                // Skipped, as for the row oracle: the restore's pending
-                // translation plus an in-place scroll-down tail cannot be
-                // followed.
-                if !rotates_after_restore {
+            let remap = tracking.then(|| self.buffer.take_reflow_remap());
+            let remap = remap.flatten();
+            // Skipped, as for the row oracle: the restore's pending
+            // translation plus an in-place scroll-down tail cannot be
+            // followed.
+            if !rotates_after_restore {
+                if let Some((numbered, holders)) = numbered {
                     Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
                     holders
                         .check(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
+                }
+                if let Some(straddlers) = straddlers {
                     straddlers
                         .check(remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
@@ -261,7 +298,8 @@ impl Session {
     /// Compaction and compression change no row's content and move none, but
     /// pack rows the next capture could not read. So a block seen before
     /// them is remembered across them, and handed to the operation after them
-    /// (which uses it if it moves rows). Any other operation drops the memory.
+    /// (which uses it if it passes `may_erase_straddlers`). Any other
+    /// operation drops the memory.
     fn carry_straddlers(&mut self, op: &Op) -> Option<StraddlingBlocks> {
         if matches!(op, Op::CompactIdle(_) | Op::CompressIdle(_)) {
             let mut seen = StraddlingBlocks::capture(&self.buffer);
@@ -468,6 +506,22 @@ impl Session {
                 self.buffer
                     .change_attributes(*area, *extent, &|tag| apply_choice(change, tag));
             }
+            Op::SaveScreenRows { first, last } => self.save_screen_rows(*first, *last),
+            Op::RestoreScreenRows => self.restore_screen_rows(),
+        }
+    }
+
+    /// XTSAVE of the screen rows `first..=last`; a range the buffer cannot
+    /// copy clears what was kept.
+    fn save_screen_rows(&mut self, first: usize, last: usize) {
+        self.saved_rows = self.buffer.capture_visible_rows(first, last);
+    }
+
+    /// XTRESTORE of the rows kept, if any. A width change since the copy
+    /// writes nothing.
+    fn restore_screen_rows(&mut self) {
+        if let Some(saved) = &self.saved_rows {
+            let _outcome: RestoreOutcome = self.buffer.restore_rows_at_top(saved);
         }
     }
 
@@ -676,7 +730,10 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::{
+        tchar::TChar,
+        text_sizing::{TextScale, TextSizing},
+    };
 
     use super::*;
 
@@ -767,5 +824,113 @@ mod tests {
         ];
         assert_eq!(session.run(&ops, 1), Ok(()));
         assert_eq!(session.twin_comparisons, 2);
+    }
+
+    /// A session whose block has its top row in the scrollback and its lower
+    /// row on the screen, with the cursor on that screen row.
+    fn straddling_session() -> Session {
+        let mut session = Session::new(header());
+        let setup = [
+            Op::CursorPosition { x: 0, y: 3 },
+            Op::Block {
+                sizing: TextSizing {
+                    scale: TextScale::clamped(2),
+                    ..TextSizing::default()
+                },
+                text: "a".to_owned(),
+            },
+            Op::LineFeed,
+            Op::LineFeed,
+            Op::LineFeed,
+            Op::LineFeed,
+            Op::CursorPosition { x: 0, y: 0 },
+        ];
+        assert_eq!(session.run(&setup, 1), Ok(()));
+        session
+    }
+
+    #[test]
+    fn the_straddling_oracle_runs_after_every_operation_that_can_erase_a_block() {
+        let tall_block = Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "b".to_owned(),
+        };
+        let erasing = [
+            ("ICH", Op::InsertChars(1)),
+            ("DCH", Op::DeleteChars(1)),
+            ("ECH", Op::EraseChars(1)),
+            ("EL 0", Op::EraseLine(EraseLine::ToEnd)),
+            ("EL 1", Op::EraseLine(EraseLine::ToStart)),
+            ("EL 2", Op::EraseLine(EraseLine::All)),
+            ("ED 0", Op::EraseDisplay(EraseDisplay::ToEnd)),
+            ("ED 1", Op::EraseDisplay(EraseDisplay::ToStart)),
+            ("ED 2", Op::EraseDisplay(EraseDisplay::All)),
+            ("DECDWL", Op::LineWidth(LineWidth::DoubleWidth)),
+            ("text", Op::Text("x".to_owned())),
+            ("long clusters", Op::LongClusters(long_cluster())),
+            ("block", tall_block),
+            ("restore", Op::RestoreScreenRows),
+            ("line feed", Op::LineFeed),
+        ];
+        for (name, op) in erasing {
+            let mut session = straddling_session();
+            session.apply(&Op::SaveScreenRows { first: 1, last: 1 });
+            let before = session.straddling_blocks_followed();
+            assert_eq!(session.run(std::slice::from_ref(&op), 1), Ok(()), "{name}");
+            assert!(
+                session.straddling_blocks_followed() > before,
+                "{name}: the oracle followed the straddling block"
+            );
+        }
+    }
+
+    #[test]
+    fn the_straddling_oracle_does_not_run_after_an_operation_that_cannot_erase_a_block() {
+        for (name, op) in [
+            ("CR", Op::CarriageReturn),
+            ("cursor move", Op::CursorMove { dx: 1, dy: 0 }),
+            ("ED 3", Op::EraseDisplay(EraseDisplay::Scrollback)),
+            ("save rows", Op::SaveScreenRows { first: 1, last: 1 }),
+        ] {
+            let mut session = straddling_session();
+            let before = session.straddling_blocks_followed();
+            assert_eq!(session.run(std::slice::from_ref(&op), 1), Ok(()), "{name}");
+            assert_eq!(session.straddling_blocks_followed(), before, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_restore_of_saved_rows_over_a_straddling_block_erases_it_whole() {
+        let mut session = straddling_session();
+        assert_eq!(
+            session.run(
+                &[
+                    Op::SaveScreenRows { first: 1, last: 1 },
+                    Op::RestoreScreenRows
+                ],
+                1
+            ),
+            Ok(())
+        );
+        assert!(
+            session
+                .buffer()
+                .rows()
+                .iter()
+                .all(|row| row.cells().iter().all(|cell| cell.multicell().is_none())),
+            "the block is gone on every row"
+        );
+    }
+
+    #[test]
+    fn a_save_that_cannot_copy_clears_what_was_kept() {
+        let mut session = straddling_session();
+        session.apply(&Op::SaveScreenRows { first: 1, last: 1 });
+        assert!(session.saved_rows.is_some());
+        session.apply(&Op::SaveScreenRows { first: 2, last: 1 });
+        assert!(session.saved_rows.is_none());
     }
 }

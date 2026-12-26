@@ -1,0 +1,28 @@
+family = "dcs"
+mnemonic = "DECRSTS"
+name = "Restore Terminal State"
+syntax = "DCS Ps $ p D...D ST"
+status = "stub"
+summary = "Recognised and ignored; freminal restores no terminal state from it."
+description = """
+DECRSTS restores a terminal state report (DECTSR). That report has a device-specific format which
+DEC tells software not to rely on, and freminal does not send one, as xterm does not. The sequence
+is consumed with no reply and no change to the terminal. Any Ps, including none, is accepted.
+"""
+internal_notes = """
+Recognised by `is_decrsts` in `terminal_handler/dcs.rs` (zero or more digits, then `$p`; a `;`
+before the `$p` is not DECRSTS and takes the unrecognised-DCS path), checked after the DECRSPS
+arms and before the sixel test. It logs one payload-free debug line. The matching request,
+DECRQTSR, is `csi-decrqtsr`.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECRSTS.html"
+
+[[reference]]
+source = "dec-std-070"
+section = "5.13.2"
+
+[gap]
+importance = "not-planned"
