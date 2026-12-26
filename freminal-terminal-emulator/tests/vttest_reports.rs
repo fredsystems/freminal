@@ -179,7 +179,7 @@ fn da1_standard_query() {
 
     let response = h.drain_pty_writes_concatenated();
     assert_eq!(
-        response, b"\x1b[?65;1;2;4;6;17;18;22c",
+        response, b"\x1b[?65;1;4;17;18;22c",
         "DA1 must respond with Freminal's device attributes"
     );
 }
@@ -194,7 +194,7 @@ fn da1_explicit_zero_param() {
 
     let response = h.drain_pty_writes_concatenated();
     assert_eq!(
-        response, b"\x1b[?65;1;2;4;6;17;18;22c",
+        response, b"\x1b[?65;1;4;17;18;22c",
         "DA1 with Ps=0 must produce the same response as default"
     );
 }

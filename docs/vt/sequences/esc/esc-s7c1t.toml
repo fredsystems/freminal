@@ -6,7 +6,7 @@ status = "done"
 summary = "Switches the terminal's own C1 control replies to their 7-bit escape-sequence form."
 description = "This is freminal's default mode."
 internal_notes = '''
-`standard.rs:183` dispatches to `TerminalOutput::SevenBitControl`; the
+`standard.rs`, `standard_parser_inner` dispatches to `TerminalOutput::SevenBitControl`; the
 handler sets `S8c1t::SevenBit`.
 '''
 

@@ -1,0 +1,26 @@
+family = "esc"
+name = "VT52: Reverse Line Feed"
+syntax = "ESC I (VT52 mode)"
+status = "done"
+summary = "Moves the cursor up one row, scrolling the scrolling region down if it is already at the top margin. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. Moves the cursor up one row. On the top row of
+the scrolling region (the top of the screen unless a region is set) the region scrolls down one line
+instead and a blank line appears at its top. Above the region the cursor moves up and stops at the
+top of the screen without scrolling.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `ReverseIndex` (`ansi.rs`), the same output as RI; `Buffer::handle_ri`
+(`lines.rs`) scrolls the region down at the top margin. Its DECLRMM case (cursor outside the left and
+right margins) is unreachable in VT52 mode: `save_and_clear_modes_for_vt52` clears DECLRMM on
+entry. The top and bottom margins are not cleared, so a region set before entry still applies.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-I.517"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

@@ -25,6 +25,7 @@
 //! Specification: the Program Status Protocol, revision 0.4
 //! (<https://www.superlogical.com/rex/docs/build/program-status>).
 
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_RECORDS, ProgramStatusApp, ProgramStatusCommand, ProgramStatusId,
     ProgramStatusReport, ReportedState,
@@ -269,11 +270,15 @@ impl TerminalHandler {
     /// (never anything a report carried). A report is applied to the records.
     /// Logging names the kind and state only: ids, apps, titles and messages
     /// are program-supplied text and stay out of the log.
-    pub(super) fn handle_program_status(&mut self, command: &ProgramStatusCommand) {
+    pub(super) fn handle_program_status(
+        &mut self,
+        command: &ProgramStatusCommand,
+        terminator: OscTerminator,
+    ) {
         match command {
             ProgramStatusCommand::Query => {
                 tracing::debug!("OSC 7501: query answered");
-                self.write_osc_response(QUERY_REPLY_BODY);
+                self.write_osc_response(QUERY_REPLY_BODY, terminator);
             }
             ProgramStatusCommand::Report(report) => {
                 match report {

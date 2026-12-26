@@ -1,0 +1,7 @@
+kind = "added"
+area = "terminal"
+summary = "The OSC 133 `L` marker now starts a new line unless the cursor is already at the start of one."
+details = """
+Any program can send it. Prompt markers (`A` and `N`) do not move the cursor, so a prompt appears
+exactly as the shell drew it.
+"""

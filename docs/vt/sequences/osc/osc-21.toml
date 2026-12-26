@@ -68,6 +68,8 @@ clears them and a soft reset keeps them.
 A sequence is limited to 16 KiB and 512 fields; the rest is dropped. A request
 that carries neither a query nor an unknown key sends no reply. The colors
 saved by the color stack include the ones set here.
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 internal_notes = '''
 Parsing: `ansi_components/osc_color_control.rs` (field split, key and value

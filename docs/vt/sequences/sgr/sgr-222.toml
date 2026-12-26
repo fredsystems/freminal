@@ -6,7 +6,7 @@ summary = "Clears faint only, leaving bold untouched."
 codes = "222"
 internal_notes = '''
 SGR.md note: "Kitty extension: clears faint only and leaves bold
-alone." `freminal-common/src/sgr.rs:178` (`222 => Self::ResetFaint`);
+alone." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` (`222 => Self::ResetFaint`);
 the `ResetFaint` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 

@@ -67,15 +67,17 @@ fn scroll_region_zero_bottom_resets_to_full() {
 }
 
 #[test]
-fn scroll_region_inverted_bounds_resets_to_full() {
+fn scroll_region_inverted_bounds_is_ignored() {
     let mut buf = Buffer::new(10, 5);
     tag_rows(&mut buf, 5);
+    let cursor = buf.cursor().pos;
 
-    // Bottom before top
+    // Bottom before top: xterm ignores the request, so neither the region nor
+    // the cursor changes.
     buf.set_scroll_region(4, 2);
 
-    // Should reset to full screen and move cursor to top
-    assert_eq!(buf.cursor().pos.y, 0);
+    assert_eq!(buf.scroll_region(), (0, 4));
+    assert_eq!(buf.cursor().pos, cursor);
 }
 
 #[test]
@@ -91,22 +93,17 @@ fn scroll_region_bottom_beyond_screen_resets_to_full() {
 }
 
 #[test]
-fn scroll_region_single_row_not_supported() {
-    // Per the current implementation, top >= bottom resets to full screen.
-    // This tests current behavior. If single-row regions should be supported,
-    // this test documents the change needed.
+fn scroll_region_single_row_is_ignored() {
     let mut buf = Buffer::new(10, 5);
     tag_rows(&mut buf, 5);
+    let cursor = buf.cursor().pos;
 
-    // Request single row region: row 3 only (1-based)
+    // A one-row region (top == bottom) is not a region: it is ignored, as in
+    // xterm, which needs the bottom to be below the top.
     buf.set_scroll_region(3, 3);
 
-    // Current behavior: resets to full screen because top == bottom after conversion
-    // (top=2, bottom=2, and 2 >= 2 is true)
-    assert_eq!(buf.cursor().pos.y, 0);
-
-    // If single-row regions are needed, change condition in set_scroll_region
-    // from `top >= bottom` to `top > bottom`
+    assert_eq!(buf.scroll_region(), (0, 4));
+    assert_eq!(buf.cursor().pos, cursor);
 }
 
 #[test]

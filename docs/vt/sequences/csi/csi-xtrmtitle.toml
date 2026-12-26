@@ -9,7 +9,7 @@ internal_notes = """
 Status confirmed per the 183.10 audit (R183.10: `stub` applies because
 freminal has code for this specific sequence that ignores it). `greater()`
 has a `b't' | b'T'` arm that logs a debug message and pushes
-`TerminalOutput::Skipped` (csi_dispatch.rs:235-242), alongside its companion
+`TerminalOutput::Skipped` (`csi_dispatch.rs`), alongside its companion
 XTSMTITLE.
 """
 

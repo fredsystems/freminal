@@ -13,11 +13,12 @@
 //!   variant.
 //!
 //! Set, push and pop write nothing to the PTY.  A query always writes exactly
-//! one reply, `OSC 22 ; <list> ST` (framed by
-//! [`TerminalHandler::write_osc_response`], so it follows S8C1T and ends in ST
-//! even for a BEL-terminated request): one comma-joined item per queried name,
-//! in order.
+//! one reply, `OSC 22 ; <list> <terminator>` (framed by
+//! [`TerminalHandler::write_osc_response`], so it follows S8C1T and ends with
+//! the terminator the query ended with): one comma-joined item per queried
+//! name, in order.
 
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::pointer_shape::{PointerShapeOp, PointerShapeQuery};
 
 use super::{TerminalHandler, pointer_shape_stack::PointerShapeStack};
@@ -54,7 +55,11 @@ impl TerminalHandler {
     /// - `Push`: each shape is pushed, in order.  An empty list changes nothing.
     /// - `Pop`: removes one entry.
     /// - `Query`: replies `22;<list>`.
-    pub(super) fn handle_osc_pointer_shape(&mut self, op: &PointerShapeOp) {
+    pub(super) fn handle_osc_pointer_shape(
+        &mut self,
+        op: &PointerShapeOp,
+        terminator: OscTerminator,
+    ) {
         let kind = self.buffer.kind();
         match op {
             PointerShapeOp::Set(entries) => {
@@ -77,7 +82,7 @@ impl TerminalHandler {
                     .map(|item| query_item(*item, stack))
                     .collect::<Vec<_>>()
                     .join(",");
-                self.write_osc_response(&format!("22;{list}"));
+                self.write_osc_response(&format!("22;{list}"), terminator);
             }
         }
     }
@@ -286,9 +291,12 @@ mod tests {
     }
 
     #[test]
-    fn bel_terminated_query_gets_an_st_reply() {
+    fn bel_terminated_query_gets_a_bel_reply() {
         let mut rig = Rig::new();
-        assert_eq!(rig.feed(b"\x1b]22;?__current__\x07"), reply("0"));
+        assert_eq!(
+            rig.feed(b"\x1b]22;?__current__\x07"),
+            b"\x1b]22;0\x07".to_vec()
+        );
     }
 
     #[test]

@@ -9,11 +9,15 @@ description = """Outside a sequence, in ground state, it is silently
 ignored."""
 internal_notes = """ECMA-48 defines CAN generically as "the data preceding it
 ... is in error ... shall be ignored", application-defined; freminal applies
-that to an in-progress escape/CSI/OSC/DCS/APC sequence, matching xterm's
-`sos_table` `CASE_CAN` and the DEC VT500 state machine (comments in
-`ansi.rs:1109`, `ansi_components/{osc,dcs,apc}.rs`; Task 129.C5, Task 134.9).
-In ground state it falls into the unassigned-C0 match arm
-(`ansi.rs:551`) and does nothing."""
+that to an in-progress escape, ESC-intermediate, CSI, OSC, DCS, APC, SOS/PM or
+VT52 sequence, matching xterm's `CASE_CAN` (every parse table ends it with
+`ResetState`) and the DEC VT500 state machine. A cancelled CSI dispatches
+nothing and emits no `Invalid`. Implemented in the per-state arms of
+`FreminalAnsiParser::push_to_limit` and in `ansiparser_inner_escape`
+(`ansi.rs`), and in the OSC, DCS and APC sub-parsers. In ground state it falls
+into the unassigned-C0 match arm of `ansi_parser_inner_empty` and does
+nothing. xterm also draws an error character for CAN in VT100 emulation;
+freminal draws nothing."""
 
 [[reference]]
 source = "ecma-48"

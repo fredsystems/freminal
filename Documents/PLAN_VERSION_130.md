@@ -22,13 +22,13 @@ milestones that ship as point releases. This document is the overview: goal, tas
 reference specs, the compliance audit, the common-work analysis and the design decisions that
 span milestones. Each milestone's tasks live in their own document:
 
-| Milestone | Codename                                   | Tasks                                                   | Plan document                                         | Status      |
-| --------- | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------- | ----------- |
-| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                               | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                        | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–219  | `PLAN_VERSION_130_4.md`                               | Planned     |
+| Milestone | Codename                                   | Tasks                                                                                         | Plan document                       | Status   |
+| --------- | ------------------------------------------ | --------------------------------------------------------------------------------------------- | ----------------------------------- | -------- |
+| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                                                                     | (retired — see DESIGN_DECISIONS.md) | Complete |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                                                              | (retired — see DESIGN_DECISIONS.md) | Complete |
+| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                                                      | (retired — see DESIGN_DECISIONS.md) | Complete |
+| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | (retired — see DESIGN_DECISIONS.md) | Complete |
+| v0.13.4   | Protocol Completion                        | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | `PLAN_VERSION_130_4.md`             | Planned  |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -85,17 +85,17 @@ re-decomposed at activation.
 | 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | Complete    | 129, 134, 103                      |
 | 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Complete    | 129, 130, 133                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | v0.13.3   | XL    | Complete    | 129, 130, 133                      |
-| 105 | Kitty Drag & Drop (OSC 72)                  | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
+| 105 | Kitty Drag & Drop (OSC 72)                  | deferred  | XL    | Planned     | 102, 133; windowing DnD capability |
 | 186 | Kitty Program Status (OSC 7501)             | v0.13.3   | M     | Complete    | 129, 130, 131, 72                  |
 | 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | Complete    | 135, 148                           |
 | 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | Complete    | 76, 21                             |
 | 204 | Chunked Graphics Frame Hold                 | v0.13.3   | M     | Complete    | 136, 187                           |
-| 180 | Tab Groups and Tab Bar Revamp               | v0.13.4   | L     | In progress | 97                                 |
+| 180 | Tab Groups and Tab Bar Revamp               | v0.13.4   | L     | Complete    | 97                                 |
 | 181 | Shell Prompt After Reset Terminal           | v0.13.4   | S     | Complete    | 170                                |
-| 189 | Kitty Keyboard: Lock-State Bits             | v0.13.4   | S     | Stub        | 137; winit lock state              |
-| 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
-| 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
-| 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
+| 189 | Kitty Keyboard: Lock-State Bits             | deferred  | S     | Stub        | 137; winit lock state              |
+| 190 | Kitty 1.0 Input Protocols                   | deferred  | L     | Tentative   | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering                | deferred  | XL    | Tentative   | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions                   | deferred  | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Complete    | 104                                |
 | 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Complete    | 104                                |
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
@@ -110,11 +110,11 @@ re-decomposed at activation.
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
-| 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
+| 208 | Nix Binary Cache (Cachix)                   | deferred  | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                            | v0.13.4   | M     | Complete    | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Complete    | 145                                |
-| 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
+| 212 | macOS Option-as-Alt Check (137.C17)         | deferred  | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Complete    | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Complete    | 159, 177; R215.1 ruled             |
@@ -126,19 +126,25 @@ re-decomposed at activation.
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
-| 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
-| 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
+| 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Complete    | 210                                |
+| 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Complete    | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
-| 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
+| 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Complete    | 219; Q237.1–Q237.2 ruled           |
 | 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
 | 252 | Kitty Clipboard Debug Test Counter Flake    | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 | 247 | Seeded Random Source for Clipboard Fuzz     | v0.13.4   | S     | Complete    | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters                | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 246 | Torn Text-Sizing Block's Scrollback Rows    | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
-| 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
+| 250 | Fuzz: Placement Dropped at Unscroll         | v0.13.4   | S     | Complete    | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback    | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
+| 253 | Unscroll Drops a Straddling Image           | v0.13.4   | S     | Complete    | 142; fixes 250                     |
+| 254 | Escape-Sequence Audit: Code Fixes           | v0.13.4   | M     | Complete    | None; R254.1–R254.4 ruled          |
+| 255 | Escape-Sequence Audit: Reference Data Fixes | v0.13.4   | M     | Complete    | None; R254.1 ruled                 |
+| 256 | Presentation and Terminal State Reports     | v0.13.4   | M     | Stub        | 254; R254.10 ruled                 |
+| 257 | Tab Group Line and Chip Count Legibility    | v0.13.4   | S     | Complete    | 180; R257.1–R257.6 ruled           |
+| 243 | Mouse Reporting Edge Cases                  | v0.13.4   | S     | Complete    | 97, 170; R243.1, R243.2 ruled      |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

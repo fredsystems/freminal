@@ -71,7 +71,7 @@ use crate::gui::shaping::{
     BlockPlacement, ShapedBlock, ShapedGlyph, ShapedLine, ShapedRun, fit_shrink, scale_factor,
     scaled_size_px,
 };
-use freminal_common::buffer_states::fonts::BlinkState;
+use freminal_common::buffer_states::fonts::{BlinkState, Concealment};
 use freminal_common::colors::ResolvedColors;
 use std::sync::Arc;
 
@@ -494,9 +494,12 @@ fn emit_block_row(
     );
 }
 
-/// Whether the run's text shows at this moment: blinking text is hidden half
-/// the time.
+/// Whether the run's text shows at this moment: concealed text never does,
+/// and blinking text is hidden half the time.
 const fn run_is_visible(run: &ShapedRun, opts: &FgRenderOptions<'_>) -> bool {
+    if matches!(run.concealment, Concealment::Concealed) {
+        return false;
+    }
     match run.blink {
         BlinkState::None => true,
         BlinkState::Slow => opts.text_blink_slow_visible,
@@ -2405,6 +2408,77 @@ mod tests {
             let i = d.instances[0];
             assert!(i[1] >= d.cell_h / 2.0 - 1.0 && bottom(&i) <= d.cell_h + 1e-3);
             assert!(right(&i) <= d.cell_w / 2.0 + 1.0);
+        }
+
+        /// Concealed text draws no glyph, on the ordinary path and on the
+        /// superscript and subscript path, and the glyph of an unconcealed
+        /// neighbour is kept.
+        mod concealment {
+            use super::*;
+            use freminal_common::buffer_states::fonts::{Concealment, FontDecorations};
+
+            fn conceal_runs_starting_at(
+                col: usize,
+            ) -> impl Fn(&mut crate::gui::shaping::ShapedLine) {
+                move |line| {
+                    for run in &mut line.runs {
+                        if run.col_start == col {
+                            run.concealment = Concealment::Concealed;
+                        }
+                    }
+                }
+            }
+
+            fn drawn(cells: &[Cell], edit: &dyn Fn(&mut crate::gui::shaping::ShapedLine)) -> Drawn {
+                draw_edited(
+                    cells,
+                    LineWidth::Normal,
+                    (None, &[]),
+                    &ClusterTableView::default(),
+                    (edit, &FgRenderOptions::all_visible(None)),
+                )
+            }
+
+            fn italic() -> FontDecorationFlags {
+                let mut flags = FontDecorationFlags::empty();
+                flags.insert(FontDecorations::Italic);
+                flags
+            }
+
+            #[test]
+            fn a_concealed_ordinary_glyph_is_not_drawn() {
+                let cells = [ch('H', 1, plain())];
+                assert_eq!(drawn(&cells, &|_| ()).instances.len(), 1);
+                assert_eq!(
+                    drawn(&cells, &conceal_runs_starting_at(0)).instances.len(),
+                    0
+                );
+            }
+
+            #[test]
+            fn a_concealed_superscript_glyph_is_not_drawn() {
+                let cells = [ch('H', 1, sup())];
+                assert_eq!(drawn(&cells, &|_| ()).instances.len(), 1);
+                assert_eq!(
+                    drawn(&cells, &conceal_runs_starting_at(0)).instances.len(),
+                    0
+                );
+            }
+
+            #[test]
+            fn an_unconcealed_neighbour_keeps_its_glyph() {
+                // Two runs (the italic flag differs), the first concealed.
+                let cells = [ch('H', 1, italic()), ch('i', 1, plain())];
+                let both = drawn(&cells, &|_| ());
+                assert_eq!(both.instances.len(), 2);
+                let one = drawn(&cells, &conceal_runs_starting_at(0));
+                assert_eq!(one.instances.len(), 1);
+                assert!(
+                    one.instances[0][0] >= one.cell_w - 1e-3,
+                    "the glyph left is the one in the second cell: {:?}",
+                    one.instances[0]
+                );
+            }
         }
 
         /// The cell-0 instances: those starting left of the second cell.

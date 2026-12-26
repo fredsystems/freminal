@@ -14,7 +14,7 @@ COVERAGE: "SGR 21 is now double underline... SGR 24 clears it." SGR.md
 note: "Double underline per ECMA-48 8.3.117, as in kitty, xterm,
 Ghostty and WezTerm (the same as `4:2`; SGR 24 clears it). Freminal
 does not treat 21 as bold-off; use 22 or 221 for that." (Task 140.1)
-`freminal-common/src/sgr.rs:100` maps 21 to
+`freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize` maps 21 to
 `UnderlineWithStyle(UnderlineStyle::Double)`; the `UnderlineWithStyle` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 

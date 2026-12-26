@@ -636,19 +636,9 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.37 — Mouse Reporting Edge Cases
 
-**Severity: Low** | **Reference: Tasks 97, 170**
-
-- A press on chrome that opens no overlay (a toast, an empty part of the menu bar), released inside
-  the terminal, sends the application a release with no press. Candidate fix: track per pane which
-  presses were reported and report a release only for those. Needs a maintainer ruling on whether
-  that is wanted.
-- Under all-motion tracking with SGR encoding, motion with no button held is sent as
-  `CSI < 32 ; x ; y m`; xterm is believed to send `CSI < 35 ; x ; y M` (button 3 plus the motion
-  bit). Check xterm's ctlseqs and source first, then a failing test and the fix if it differs.
-- A held pane (child exited) that ignores Reset Terminal gives only a debug log. Needs a
-  maintainer ruling on whether a toast (`freminal-toast-options`) is wanted.
-
-**Trigger:** the next mouse-protocol or input task. **Scope:** Small per item.
+**Status: promoted to Task 243** (`PLAN_VERSION_130_4.md`, maintainer, 2026-12-23). Unpaired
+releases, the encoding of motion with no button held, and the held-pane Reset Terminal toast are
+tracked there, with rulings R243.1 and R243.2.
 
 ---
 
@@ -670,16 +660,9 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.39 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
 
-**Severity: Low** | **Reference: Task 145.C4 (R145.8)**
-
-The semantic-prompts proposal says `OSC 133 ; L` does a fresh-line (a `\r\n` unless the cursor is
-already in the first column), and that `A` and `N` do one before starting the prompt. freminal
-consumes `L` and does not add the fresh-line to `A` or `N`, so a prompt after output with no final
-newline starts mid-line, as it always has. Adding it moves the cursor at every prompt from every
-shell integration (freminal's own included, for example after zsh's `PROMPT_SP` mark), so it was
-kept out of Task 145. **Trigger:** a user report of a prompt starting mid-line, or the next
-shell-integration task. **Scope:** Small (handler arms, stream tests, the `osc-133-a`/`-l`
-entries), plus a manual check in all three shells.
+**Status: done in Task 237 (2026-12-24).** `OSC 133 ; L` does the fresh-line; `A` and `N`
+deliberately do not, as kitty, foot and Konsole do not. See `DESIGN_DECISIONS.md`, "The OSC 133
+marker convention", for the decision and its reason.
 
 ---
 
@@ -1090,6 +1073,81 @@ cap for both fields and both layout keys).
 
 ---
 
+### B.76 — Image Placements Whose Origin Lies Before Row 0
+
+**Severity: Low** | **Reference: Task 253 (ruling R253.1, 2026-12-24)**
+
+A placement's origin is a `RowNumber`. The primary screen's numbers start at 0 and the alternate
+screen's at `RowNumber::ALTERNATE_BASE`, and `RowNumber::checked_offset` refuses to go below
+either. kitty's image rows can be negative, so it keeps an image whose top lies above the first
+line the terminal ever had. freminal cannot, and three places handle that case differently, each
+documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference from kitty. Unscroll exists only on
+the primary screen; reflow and placement hit the limit on both screens:
+
+- **Unscroll** (`Buffer::remap_placements_by_screen` in `freminal-buffer/src/buffer/images.rs`):
+  an image straddling the window's top (or wholly below the region) keeps its screen rows by
+  moving its origin up by the rows the unscroll restored. When that origin would be before row 0
+  the image is removed, although part of it was on screen. Found by the `multicell_ops` fuzz
+  target (`fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`).
+- **Reflow** (`Buffer::remap_placements`, same file): a placement whose origin, moved back up
+  from the first row it still shows, would be before row 0 is removed.
+- **Placement** (`Buffer::make_room_for_inline_image`, same file): an image taller than the room
+  in a scroll region is aligned to the bottom margin, but when its top row would be before row 0
+  it is placed at the region's top row instead and cut at the bottom, so its top part shows
+  rather than its bottom part.
+
+**Approach (design open):** make such an origin representable, so all three keep the image where
+kitty does. Two candidates: a source-row offset on the placement (the origin stays at row 0 and
+the first rows of the image are skipped when drawn; it interacts with the row clip, the pixel
+conversion of the clip on a cell-size change, deletes by geometry and damage; it covers both
+screens at once), or namespaces that do not start at their first row (a large base for the
+primary screen and headroom above `ALTERNATE_BASE` for the alternate one, so an origin can go
+below the first row ever numbered on either; it touches every place that assumes the primary
+screen starts at `RowNumber::ZERO` or the alternate at `ALTERNATE_BASE`, and the two must stay
+disjoint). Decide at activation. The oracle in
+`fuzz/src/multicell_ops/row_holders.rs` excuses the unscroll removal only when the moved origin
+cannot be numbered; that excuse goes when this lands. **Trigger:** a report of an image vanishing
+or showing the wrong part early in a session, or other work on placement anchoring. **Scope:**
+Medium (the placement model, its three users, renderer and damage, tests for each site).
+
+---
+
+### B.77 — Chorded Drags Report the Lowest Held Button
+
+**Severity: Low** | **Reference: Task 243 (cleanup entry 243.C7)**
+
+The window keeps one held press (`PerWindowState::held_pointer_button`, a single `HeldPress`):
+the last button pressed wins, and releasing it while an earlier button is still down sets the
+state to "nothing held". Motion is then reported as a hover (`CSI < 35`) although a button is
+down. xterm keeps a mask of held buttons and reports a drag of the lowest one
+(`EditorButton`, `FirstBitN(screen->mouse_button)` in `button.c`), so a left+right chord whose
+right button comes up first still drags as button 1 (`CSI < 32`). **Approach:** make the held
+state a per-button set, each with its own press origin and Shift state, and report the lowest
+held button whose press the pane reported. **Trigger:** a report of a chorded drag in a mouse
+program, or the next change to the held-button state. **Scope:** Small to medium (the held
+state, its two readers, `next_held_pointer_button` tests).
+
+---
+
+### B.78 — Fish on Windows: the XDG_DATA_DIRS Separator
+
+**Severity: Low** | **Reference: Task 237 (cleanup entry 237.C13)**
+
+freminal's fish injection joins its resources directory to `XDG_DATA_DIRS` with `:` on every
+platform. On Windows the directory starts with a drive letter (`C:\...`), so a fish that splits the
+variable on `:` would see `C` and `\...` instead of one path. This predates Task 237 and was not
+introduced by it.
+
+**Open question:** which separator a Windows fish (MSYS2, Cygwin, native builds) expects in
+`XDG_DATA_DIRS`, and whether it converts paths.
+
+**Approach:** check on a real Windows fish, then pick the separator per platform in the injection
+and in the fish restore's fallback branch, with tests. **Why deferred:** no user report, and the
+semantics need a Windows fish to check. **Trigger:** a report of fish integration not loading on
+Windows. **Scope:** Small (the separator in the injection and the restore script, plus tests).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
@@ -1264,6 +1322,47 @@ Task 18; detail in `PLAN_18_UPDATE_MECHANISM.md`). Task 19 has published the fee
 
 **Status:** Complete (2026-12-17); no longer a backlog item. freminal.com is live and its
 freminal-side phases shipped in v0.13.2.
+
+---
+
+### C.4 — Task 105: Kitty Drag & Drop (OSC 72)
+
+**Status:** Planned, taken out of v0.13.4 on 2026-12-25 (maintainer). Blocked by the windowing
+stack: winit 0.30 has no drag-and-drop API that can carry what the protocol needs, so the work
+waits for a winit release that has one, or for platform code in `freminal-windowing`. The plan
+is in `PLAN_VERSION_130_4.md`, Task 105.
+
+---
+
+### C.5 — Task 189: Kitty Keyboard Lock-State Bits
+
+**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer). winit does not report Caps
+Lock and Num Lock state; an earlier attempt was reverted in Task 114. The stub is in
+`PLAN_VERSION_130_4.md`, Task 189.
+
+---
+
+### C.6 — Tasks 190–192: the Kitty 1.0 Watch (TENTATIVE)
+
+**Status:** Tentative, taken out of v0.13.4 on 2026-12-25 (maintainer). Input protocols (190),
+text and rendering (191) and small additions (192, which also depends on Task 105) wait for
+kitty 1.0 and stable specifications. The stubs are in `PLAN_VERSION_130_4.md`, Tasks 190–192.
+
+---
+
+### C.7 — Task 208: Nix Binary Cache (Cachix)
+
+**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
+It needs the maintainer to create the cache and add its token as a repository secret; the rest
+is a small CI change. The stub is in `PLAN_VERSION_130_4.md`, Task 208.
+
+---
+
+### C.8 — Task 212: macOS Option-as-Alt Check
+
+**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
+A hands-on check of shipped behaviour (137.C17) that needs a Mac; it is on the maintainer's
+manual checklist. The stub is in `PLAN_VERSION_130_4.md`, Task 212.
 
 ---
 

@@ -5,7 +5,7 @@ status = "done"
 summary = "Turns off blinking (both slow and rapid)."
 codes = "25"
 internal_notes = '''
-SGR.md note: "Turn blinking off." `freminal-common/src/sgr.rs:104`
+SGR.md note: "Turn blinking off." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`
 (`25 => Self::NotBlinking`); the `NotBlinking` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 

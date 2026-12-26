@@ -3,7 +3,8 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use crate::ansi::{ParserOutcome, extract_param, split_params_into_semicolon_delimited_usize};
+use super::util::parse_saturating_param;
+use crate::ansi::ParserOutcome;
 use crate::error::ParserFailures;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -15,22 +16,31 @@ pub fn ansi_parser_inner_csi_finished_cup(
     params: &[u8],
     output: &mut Vec<TerminalOutput>,
 ) -> ParserOutcome {
-    let params_parsed = split_params_into_semicolon_delimited_usize(params);
+    // Every field must be digits, as before; the first two are row and column
+    // and a count above 65535 is 65535, as in xterm.
+    let mut row = None;
+    let mut col = None;
+    for (idx, field) in params.split(|b| *b == b';').enumerate() {
+        let Ok(value) = parse_saturating_param(field) else {
+            return ParserOutcome::InvalidParserFailure(ParserFailures::UnhandledCUPCommand(
+                params.to_vec(),
+            ));
+        };
+        match idx {
+            0 => row = value,
+            1 => col = value,
+            _ => {}
+        }
+    }
 
-    let Ok(params) = params_parsed else {
-        return ParserOutcome::InvalidParserFailure(ParserFailures::UnhandledCUPCommand(
-            params.to_vec(),
-        ));
+    let x = match col {
+        Some(0 | 1) | None => 1,
+        Some(n) => usize::from(n),
     };
 
-    let x = match extract_param(1, &params) {
+    let y = match row {
         Some(0 | 1) | None => 1,
-        Some(n) => n,
-    };
-
-    let y = match extract_param(0, &params) {
-        Some(0 | 1) | None => 1,
-        Some(n) => n,
+        Some(n) => usize::from(n),
     };
 
     output.push(TerminalOutput::SetCursorPos {
@@ -80,5 +90,31 @@ mod tests {
                 y: Some(5)
             }]
         );
+    }
+
+    #[test]
+    fn cup_oversized_row_and_column_saturate_at_65535() {
+        for big in ["65536", "99999999999", &"9".repeat(25)] {
+            let params = format!("{big};{big}");
+            let mut output = Vec::new();
+            let result = ansi_parser_inner_csi_finished_cup(params.as_bytes(), &mut output);
+            assert_eq!(result, ParserOutcome::Finished, "{params}");
+            assert_eq!(
+                output,
+                vec![TerminalOutput::SetCursorPos {
+                    x: Some(65535),
+                    y: Some(65535)
+                }],
+                "{params}"
+            );
+        }
+    }
+
+    #[test]
+    fn cup_non_digit_in_an_extra_field_is_still_invalid() {
+        let mut output = Vec::new();
+        let result = ansi_parser_inner_csi_finished_cup(b"1;2;x", &mut output);
+        assert!(matches!(result, ParserOutcome::InvalidParserFailure(_)));
+        assert_eq!(output, []);
     }
 }

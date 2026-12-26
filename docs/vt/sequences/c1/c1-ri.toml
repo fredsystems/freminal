@@ -16,7 +16,7 @@ when S8C1T is active, in ANSI mode, and at a UTF-8 character boundary.
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first."""
 internal_notes = """`TerminalOutput::ReverseIndex`; 7-bit dispatch
-`standard.rs:300`, 8-bit dispatch `ansi.rs:573`. ECMA-48 titles this function
+`standard.rs` (`standard_parser_inner`), 8-bit dispatch `ansi.rs` (`ansi_parser_inner_empty`). ECMA-48 titles this function
 REVERSE LINE FEED.
 
 xterm's `RevIndex` (cursor.c) is `CursorUp` instead of a scroll while DECLRMM is on and the cursor

@@ -65,16 +65,15 @@ const TERMINFO_ONLY: &[&str] = &[
     "pairs", "acsc", "bel", "blink", "bold", "cbt", "civis", "clear", "cnorm", "cr", "csr", "cub",
     "cub1", "cud", "cud1", "cuf", "cuf1", "cup", "cuu", "cuu1", "cvvis", "dch", "dch1", "dim",
     "dl", "dl1", "dsl", "ech", "ed", "el", "el1", "flash", "fsl", "home", "hpa", "ht", "hts",
-    "ich", "il", "il1", "ind", "initc", "nel", "oc", "op", "rc", "rep", "rev", "ri", "ritm",
-    "rmacs", "rmam", "rmcup", "rmir", "rmso", "rmul", "rs1", "sc", "setab", "setaf", "sgr", "sgr0",
-    "sitm", "smacs", "smam", "smcup", "smir", "smso", "smul", "tbc", "tsl", "u6", "u7", "u8", "u9",
-    "vpa", "BD", "BE", "Cr", "Cs", "E3", "PE", "PS", "Sync", "XM", "XR", "fd", "fe", "rmxx",
-    "smxx",
+    "ich", "il", "il1", "ind", "initc", "invis", "nel", "oc", "op", "rc", "rep", "rev", "ri",
+    "ritm", "rmacs", "rmam", "rmcup", "rmir", "rmso", "rmul", "rs1", "sc", "setab", "setaf", "sgr",
+    "sgr0", "sitm", "smacs", "smam", "smcup", "smir", "smso", "smul", "tbc", "tsl", "u6", "u7",
+    "u8", "u9", "vpa", "BD", "BE", "Cr", "Cs", "E3", "PE", "PS", "Sync", "XM", "XR", "fd", "fe",
+    "rmxx", "smxx",
 ];
 
 /// Capabilities deliberately absent from the entry.
-const NOT_IN_ENTRY: [(&str, &str); 11] = [
-    ("invis", "SGR 8 conceal is parsed but not implemented"),
+const NOT_IN_ENTRY: [(&str, &str); 10] = [
     ("km", "Alt sends no 8th bit and there is no ?1034"),
     ("ich1", "no reference entry declares it"),
     ("RGB", "string form unverified"),
@@ -235,12 +234,27 @@ fn terminfo_entry_omits_unimplemented_and_unverified_capabilities() {
         assert!(!entry.contains_key(name), "{name} must stay out: {reason}");
     }
 
-    let sgr = entry.get("sgr").map_or("", String::as_str);
-    assert!(!sgr.contains("%p7"), "sgr must not set SGR 8: {sgr}");
     assert_eq!(
         entry.get("acsc").map(String::as_str),
         Some("``aaffggiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~"),
         "acsc must equal infocmp -x xterm-256color"
+    );
+}
+
+/// SGR 8 conceals text, so the entry declares `invis` and the conceal part of
+/// `sgr`, with the values xterm-256color has.
+#[test]
+fn terminfo_entry_declares_conceal() {
+    let entry = freminal_entry();
+    assert_eq!(
+        entry.get("invis").map(String::as_str),
+        Some("\x1b[8m"),
+        "invis must be SGR 8"
+    );
+    let sgr = entry.get("sgr").map_or("", String::as_str);
+    assert!(
+        sgr.ends_with("%?%p7%t;8%;m"),
+        "sgr must set SGR 8 from parameter 7, last, as xterm-256color does: {sgr}"
     );
 }
 

@@ -44,7 +44,9 @@ Freminal overwrites the file if it already exists and does not create missing fo
 cannot create the file, it logs an error and starts without recording.
 
 Quit freminal normally to finish the file: freminal waits a moment on exit for the recording to
-be completed. See [`/docs/cli/`](/docs/cli/) for the other command line options.
+be completed. Freminal also finishes the file when it has to exit because of a fatal error, such
+as the window shown when the shell cannot start. See [`/docs/cli/`](/docs/cli/) for the other
+command line options.
 
 ## Start and stop a recording while freminal runs
 
@@ -69,8 +71,16 @@ windows, tabs, panes and working directories that already exist at that moment. 
 recording that you started with `--recording-path`, pressing the shortcut again starts a new
 file in the recordings folder.
 
-To use another key, rebind the action in your config file. To silence the toasts, turn off the
-recording routing. The options are listed in the [configuration reference](/docs/config/) and the
+If freminal cannot write a running recording, for example because the disk is full, it stops the
+recording, the entry reads Start Recording again, and a "Recording failed" toast says the file is
+incomplete. For a recording started from the menu or the shortcut, the toast also shows the file
+path. Stopping a recording that has already failed shows the same toast. The decoder reads the
+file up to the last part written before the failure; a recording that failed at its very start may
+hold nothing usable.
+
+To use another key, rebind the action in your config file. To silence the started, stopped and
+failed toasts, turn off the recording routing; a failed recording still stops. The options are
+listed in the [configuration reference](/docs/config/) and the
 [keybindings reference](/docs/keybindings/); [configuration](configuration.md) explains where the
 file lives:
 

@@ -15,9 +15,7 @@ the VT52 or the DA1 reply from the DECANM mode. 7-bit ANSI dispatch: the `'Z'`
 arm in `ansi_components/standard.rs` (`Z` is in
 `is_standard_intermediate_final`); 8-bit dispatch: the `0x9A` arm of the C1
 match in `ansi.rs`; VT52 dispatch: the `b'Z'` arm of the VT52 escape match in
-`ansi.rs`. Before cleanup 183.C1 ANSI-mode `ESC Z` was invalid and `0x9A` was
-dropped, although COVERAGE and SUPPORTED_CONTROL_CODES said `done`; 183.C1
-routed both to the DA1 reply."""
+`ansi.rs`."""
 
 [[reference]]
 source = "xterm-ctlseqs"

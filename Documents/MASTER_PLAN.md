@@ -10,32 +10,32 @@ and plan document maintenance rules.
 
 ### Version Roadmap
 
-| Version | Codename                                 | Plan Document                                                         | Tasks                                                                                                                             | Status   |
-|---------|------------------------------------------|-----------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------|----------|
-| v0.2.0  | —                                        | (Tasks 1–35 below)                                                    | 35                                                                                                                                | Done     |
-| v0.3.0  | Daily Driver                             | (retired — see DESIGN_DECISIONS.md)                                   | 36–44                                                                                                                             | Complete |
-| v0.4.0  | Search & Protocol                        | (retired — see DESIGN_DECISIONS.md)                                   | 45–52                                                                                                                             | Complete |
-| v0.5.0  | Multi-Instance & Visual                  | (retired — see DESIGN_DECISIONS.md)                                   | 53–58                                                                                                                             | Complete |
-| v0.6.0  | Foundation                               | (retired — see DESIGN_DECISIONS.md)                                   | 62–67                                                                                                                             | Complete |
-| v0.7.0  | Recording & Layouts                      | (retired — see DESIGN_DECISIONS.md, FREC_FORMAT.md, LAYOUT_FORMAT.md) | 59,61,68,69                                                                                                                       | Complete |
-| v0.8.0  | Correctness & Polish                     | (retired — see DESIGN_DECISIONS.md)                                   | 70–71                                                                                                                             | Complete |
-| v0.9.0  | Modern Workflow Terminal                 | (retired — see DESIGN_DECISIONS.md)                                   | 72–77, 94–95, 98, 106–110                                                                                                         | Complete |
-| v0.10.0 | Beautification & Fonts                   | (retired — see DESIGN_DECISIONS.md)                                   | 111–113                                                                                                                           | Complete |
-| v0.11.0 | Kitty: Notifications & Graphics          | (retired — see DESIGN_DECISIONS.md)                                   | 99–101, 114                                                                                                                       | Complete |
-| v0.11.1 | Correctness Fixes                        | (retired — see DESIGN_DECISIONS.md)                                   | 115–117                                                                                                                           | Complete |
-| v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                                                                                                                           | Complete |
-| v0.13.0 | Kitty: Foundations & Safety              | (retired — see DESIGN_DECISIONS.md)                                   | 126–132, 138–140, 147–151                                                                                                         | Complete |
-| v0.13.1 | Kitty: Shipped-Protocol Conformance      | (retired — see DESIGN_DECISIONS.md)                                   | 134–137, 152–159                                                                                                                  | Complete |
-| v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                                                          | Complete |
-| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                                                           | Complete |
-| v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–221, 225, 228, 234, 237, 241, 242, 244, 245, 246, 247, 248, 249, 250, 251, 252 | Planned  |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                                                                                                                         | Stub     |
-| v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                                                                | Stub     |
-| v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                                                                | Stub     |
-| v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                                                                | Stub     |
-| v0.18.0 | AI Assist — Advisory                     | `PLAN_VERSION_180.md`                                                 | 87a                                                                                                                               | Stub     |
-| v0.19.0 | AI Assist — Generative                   | `PLAN_VERSION_190.md`                                                 | 87b                                                                                                                               | Stub     |
-| v0.20.0 | Event Hook API                           | `PLAN_VERSION_200.md`                                                 | 84                                                                                                                                | Stub     |
+| Version | Codename                                 | Plan Document                                                         | Tasks                                                                                         | Status   |
+|---------|------------------------------------------|-----------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|----------|
+| v0.2.0  | —                                        | (Tasks 1–35 below)                                                    | 35                                                                                            | Done     |
+| v0.3.0  | Daily Driver                             | (retired — see DESIGN_DECISIONS.md)                                   | 36–44                                                                                         | Complete |
+| v0.4.0  | Search & Protocol                        | (retired — see DESIGN_DECISIONS.md)                                   | 45–52                                                                                         | Complete |
+| v0.5.0  | Multi-Instance & Visual                  | (retired — see DESIGN_DECISIONS.md)                                   | 53–58                                                                                         | Complete |
+| v0.6.0  | Foundation                               | (retired — see DESIGN_DECISIONS.md)                                   | 62–67                                                                                         | Complete |
+| v0.7.0  | Recording & Layouts                      | (retired — see DESIGN_DECISIONS.md, FREC_FORMAT.md, LAYOUT_FORMAT.md) | 59,61,68,69                                                                                   | Complete |
+| v0.8.0  | Correctness & Polish                     | (retired — see DESIGN_DECISIONS.md)                                   | 70–71                                                                                         | Complete |
+| v0.9.0  | Modern Workflow Terminal                 | (retired — see DESIGN_DECISIONS.md)                                   | 72–77, 94–95, 98, 106–110                                                                     | Complete |
+| v0.10.0 | Beautification & Fonts                   | (retired — see DESIGN_DECISIONS.md)                                   | 111–113                                                                                       | Complete |
+| v0.11.0 | Kitty: Notifications & Graphics          | (retired — see DESIGN_DECISIONS.md)                                   | 99–101, 114                                                                                   | Complete |
+| v0.11.1 | Correctness Fixes                        | (retired — see DESIGN_DECISIONS.md)                                   | 115–117                                                                                       | Complete |
+| v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                                                                                       | Complete |
+| v0.13.0 | Kitty: Foundations & Safety              | (retired — see DESIGN_DECISIONS.md)                                   | 126–132, 138–140, 147–151                                                                     | Complete |
+| v0.13.1 | Kitty: Shipped-Protocol Conformance      | (retired — see DESIGN_DECISIONS.md)                                   | 134–137, 152–159                                                                              | Complete |
+| v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete |
+| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete |
+| v0.13.4 | Kitty: Protocol Completion               | `PLAN_VERSION_130_4.md`                                               | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Planned  |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                                                                                     | Stub     |
+| v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub     |
+| v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub     |
+| v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub     |
+| v0.18.0 | AI Assist — Advisory                     | `PLAN_VERSION_180.md`                                                 | 87a                                                                                           | Stub     |
+| v0.19.0 | AI Assist — Generative                   | `PLAN_VERSION_190.md`                                                 | 87b                                                                                           | Stub     |
+| v0.20.0 | Event Hook API                           | `PLAN_VERSION_200.md`                                                 | 84                                                                                            | Stub     |
 
 **v0.8.0 is a hard gate.** No work on v0.9.0 or later begins until v0.8.0 (Tasks 70 and 71)
 is complete. v0.8.0 closes every correctness and hygiene gap identified in the post-v0.7.0
@@ -115,7 +115,9 @@ seven shared foundation tasks (128–134) ahead of the protocol tasks, plus a sa
 (Task 126) for three pre-existing security/panic bugs. Issue #531 (inactive-pane cursor) is
 Task 127. The kitty **drag-and-drop** protocol (Task 105) was marked stable upstream on
 2026-06-12 (kitty #9984 closed) and moved from its deferred document into v0.13.4. It is
-still blocked locally by winit 0.30's DnD API.
+still blocked locally by winit 0.30's DnD API. On 2026-12-25 the maintainer took it out of v0.13.4, with the other tasks that
+cannot start yet (189, 190–192) and the two that do not gate a release (208, 212); all seven are
+in `FUTURE_PLANS.md` Category C.
 
 **Dropped tasks.** Task 90 (Windows Platform Quality Pass) and Task 92 (Terminfo Self-Install)
 were dropped during the post-v0.9.0 roadmap review. See the "Dropped Tasks" section below for
@@ -225,7 +227,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 102 | Kitty File Transfer (OSC 5113)              | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129, 130, 133           |
 | 103 | Multiple Cursors (CSI)                      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 127, 128, 131, 132, 141 |
 | 104 | Kitty Text Sizing (OSC 66)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 103, 129, 134           |
-| 105 | Kitty Drag & Drop (OSC 72)                  | `PLAN_VERSION_130_4.md` (Task 105)            | Planned     | Tasks 102, 133; winit DnD     |
+| 105 | Kitty Drag & Drop (OSC 72)                  | `FUTURE_PLANS.md` (C.4)                       | Planned     | Tasks 102, 133; winit DnD     |
 | 106 | Pre-0.9.0 Bug Closure (Release Gate)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.9.0 features               |
 | 107 | Build Version Embedding                     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 108 | About Modal & Attribution                   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 107                      |
@@ -286,7 +288,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 177 | Reflow and Image Review Follow-Ups          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 168                      |
 | 178 | Settings Picker: Non-Mono Nerd Fonts        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 161                      |
 | 179 | Coverage From the Live Wayland Test         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
-| 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_4.md` (Task 180)            | In progress | Task 97                       |
+| 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_4.md` (Task 180)            | Complete    | Task 97                       |
 | 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | Complete    | Task 170                      |
 | 182 | Changelog: Fragments and History            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 183 | Escape-Sequence Reference as Data           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 182                      |
@@ -295,10 +297,10 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 186 | Kitty Program Status (OSC 7501)             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 72, 129, 130, 131       |
 | 187 | Graphics `t=s` Non-Blocking Open            | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 135, 148                |
 | 188 | Kitty 0.51 Terminal Controls                | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 21, 76                  |
-| 189 | Kitty Keyboard: Lock-State Bits             | `PLAN_VERSION_130_4.md` (Task 189)            | Stub        | Task 137; winit lock state    |
-| 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 190)            | Tentative   | kitty 1.0; Tasks 128–130, 141 |
-| 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
-| 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
+| 189 | Kitty Keyboard: Lock-State Bits             | `FUTURE_PLANS.md` (C.5)                       | Stub        | Task 137; winit lock state    |
+| 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `FUTURE_PLANS.md` (C.6)                       | Tentative   | kitty 1.0; Tasks 128–130, 141 |
+| 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `FUTURE_PLANS.md` (C.6)                       | Tentative   | kitty 1.0; Task 104           |
+| 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `FUTURE_PLANS.md` (C.6)                       | Tentative   | kitty 1.0; Tasks 105, 135     |
 | 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Complete    | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Complete    | Task 104                      |
 | 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
@@ -311,11 +313,11 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
-| 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
+| 208 | Nix Binary Cache (Cachix)                   | `FUTURE_PLANS.md` (C.7)                       | Stub        | None                          |
 | 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | Complete    | Task 19                       |
 | 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | Complete    | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Complete    | Task 145                      |
-| 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
+| 212 | macOS Option-as-Alt Check (137.C17)         | `FUTURE_PLANS.md` (C.8)                       | Stub        | Tasks 137, 152; macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Complete    | Tasks 117, 177                |
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Complete    | Tasks 52, 183                 |
 | 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Complete    | Tasks 159, 177                |
@@ -329,17 +331,23 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Complete    | Task 144                      |
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 244 | Double-Click Word Characters                | `PLAN_VERSION_130_4.md` (Task 244)            | Complete    | Task 221                      |
-| 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
-| 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
-| 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Stub        | Task 219                      |
+| 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Complete    | Task 210                      |
+| 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Complete    | Task 201                      |
+| 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Complete    | Task 219                      |
 | 248 | File-Transfer Symlink mtime Panic           | `PLAN_VERSION_130_4.md` (Task 248)            | Complete    | Task 102                      |
 | 252 | Kitty Clipboard Debug Test Counter Flake    | `PLAN_VERSION_130_4.md` (Task 252)            | Complete    | Task 146                      |
 | 245 | Notification Errors Logged by Kind          | `PLAN_VERSION_130_4.md` (Task 245)            | Complete    | None                          |
 | 247 | Seeded Random Source for Clipboard Fuzz     | `PLAN_VERSION_130_4.md` (Task 247)            | Complete    | Task 241 (241.C8); B.69       |
 | 246 | Torn Text-Sizing Block's Scrollback Rows    | `PLAN_VERSION_130_4.md` (Task 246)            | Complete    | Task 142                      |
-| 250 | Fuzz: Placement Dropped at Unscroll         | `PLAN_VERSION_130_4.md` (Task 250)            | Stub        | Task 142                      |
+| 250 | Fuzz: Placement Dropped at Unscroll         | `PLAN_VERSION_130_4.md` (Task 250)            | Complete    | Task 142                      |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | `PLAN_VERSION_130_4.md` (Task 251)            | Stub        | Task 104                      |
 | 249 | Cell Edits Erase Torn Block's Scrollback    | `PLAN_VERSION_130_4.md` (Task 249)            | Stub        | Task 246                      |
+| 253 | Unscroll Drops a Straddling Image           | `PLAN_VERSION_130_4.md` (Task 253)            | Complete    | Task 142; fixes Task 250      |
+| 254 | Escape-Sequence Audit: Code Fixes           | `PLAN_VERSION_130_4.md` (Task 254)            | Complete    | None                          |
+| 255 | Escape-Sequence Audit: Reference Data       | `PLAN_VERSION_130_4.md` (Task 255)            | Complete    | None                          |
+| 256 | Presentation and Terminal State Reports     | `PLAN_VERSION_130_4.md` (Task 256)            | Stub        | Task 254                      |
+| 257 | Tab Group Line and Chip Count Legibility    | `PLAN_VERSION_130_4.md` (Task 257)            | Complete    | Task 180                      |
+| 243 | Mouse Reporting Edge Cases                  | `PLAN_VERSION_130_4.md` (Task 243)            | Complete    | Tasks 97, 170                 |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
@@ -1059,7 +1067,16 @@ Update this section as tasks complete:
 | 244  | 2026-12-23 | 2026-12-24 | R244.1-R244.5; 244.1-244.5, C1-C4 (C1 Rust 1.101 lints); PR #722 (`dd62db30`)                             |
 | 211  | 2026-12-23 | 2026-12-24 | 211.1-211.12, C1-C11 (C1 B.71, C3 to 237); PR #723 (`1fd15d4b`)                                           |
 | 246  | 2026-12-23 | 2026-12-24 | R246.1-R246.5; 246.1-246.5, C1-C5 (C1 Task 249, C2 Task 250, C4 Task 251); PR #724 (`7f8e9432`)           |
-| 180  | 2026-12-22 |            | 180.0-180.16, 180.13b-e, C1-C4 (C3 B.75); R180.1-R180.20; PR pending                                      |
+| 180  | 2026-12-22 | 2026-12-24 | 180.0-180.16, 180.13b-e, C1-C11 (C3 B.75); R180.1-R180.20; PR #725 (`b356bec9`)                           |
+| 250  | 2026-12-24 | 2026-12-24 | fixed by Task 253 (same root cause); PR #727 (`80574fb0`)                                                 |
+| 253  | 2026-12-24 | 2026-12-24 | 253.1-253.4, R253.1 (B.76); fixes Task 250 (same root cause); PR #727 (`80574fb0`)                        |
+| 254  | 2026-12-24 | 2026-12-24 | R254.1-R254.10; 254.0-254.14, C1-C20 (C4/C5 in Task 255, C7 Task 256); PR #728 (`96fca8c0`)               |
+| 255  | 2026-12-24 | 2026-12-24 | 255.1-255.7, C1-C4 (C3 ruled); 254.C4/C5 done here; PR #729                                               |
+| 243  | 2026-12-24 | 2026-12-25 | R243.1-R243.3; 243.1-243.7, C1-C20 (C2 skills, C7 B.77); PR #730 (`76df2eb7`)                             |
+| 237  | 2026-12-24 | 2026-12-25 | Q237.1-Q237.2, R237.1-R237.7; 237.1-237.7, C1-C19 (C13 B.78); PR #731 (`ff8216ef`)                        |
+| 234  | 2026-12-24 | 2026-12-25 | R234.1-R234.4; 234.1-234.6, C1-C17 (from 210.C3, 210.C15); manual run on checklist; PR #732               |
+| 228  | 2026-12-24 | 2026-12-25 | R228.1-R228.5; 228.1-228.3, C1-C2 (C2 checked on CI legs), review R2-R11; PR #733                         |
+| 257  | 2026-12-24 | 2026-12-26 | R257.1-R257.6; 257.0-257.4, C1; hands-on build confirmed; PR #736                                         |
 
 ---
 
@@ -1072,7 +1089,7 @@ Update this section as tasks complete:
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
 - `Documents/PLAN_VERSION_130.md` — v0.13.x "Kitty: Full Protocol Compliance" overview (audit, milestones, cross-milestone decisions)
-- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207–221, 225, 228, 234, 237, 241, 242, 244, 245, 246, 247, 248, 249, 250, 251, 252; kitty 1.0 watch 190–192); scope, lanes and 145 rulings 2026-12-21
+- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257); scope, lanes and 145 rulings 2026-12-21
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)

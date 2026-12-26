@@ -1,0 +1,20 @@
+family = "esc"
+name = "VT52: Erase to End of Line"
+syntax = "ESC K (VT52 mode)"
+status = "done"
+summary = "Erases from the cursor to the end of the line. Applies only in VT52 mode."
+description = '''
+Applies only in VT52 mode, which `CSI ? 2 l` enters. The cursor does not move.
+'''
+internal_notes = '''
+`handle_vt52_escape` emits `ClearLineForwards` (`ansi.rs`), the same output as `CSI K`.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-VT52-Mode:ESC-K.519"
+
+[[reference]]
+source = "vt220"
+page = "chapter4.html"
+anchor = "S4.20"

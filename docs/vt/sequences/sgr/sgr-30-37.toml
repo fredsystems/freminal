@@ -7,7 +7,7 @@ codes = "30-37"
 internal_notes = '''
 Black, red, green, yellow, blue, magenta, cyan, white respectively.
 COVERAGE: "SGR 30–37 / 90–97 follow OSC 4 overrides of 0–15
-(132.9–132.12)." `freminal-common/src/sgr.rs:109-116`;
+(132.9–132.12)." `freminal-common/src/sgr.rs`, `SelectGraphicRendition::from_usize`;
 the `Foreground` arm of `apply_sgr` (`terminal_handler/sgr.rs`) applies `Foreground`.
 '''
 

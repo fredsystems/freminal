@@ -1088,8 +1088,13 @@ maintainer on 2026-12-21:
   `FailedWithoutCode` when there is no number. Without `err=`, the number after
   `D` decides: `0` is success, another number a failure, and a missing or
   non-numeric one gives no code and an unknown status.
-- `N` and `I` are recognised. Fresh-line behaviour (`L`, and `A` starting on a
-  fresh line) is not implemented; it is in `FUTURE_PLANS.md` B.39.
+- `N` and `I` are recognised. `L` does the proposal's fresh-line from any
+  emitter (CR then LF, unless the cursor is already where a CR would put it
+  and no wrap is pending). `A` and `N` deliberately do not, though the proposal
+  says they should: kitty, foot, Konsole and Contour do none either, and a line
+  break the shell did not print would change what it drew (zsh and fish already
+  print their own omitted-newline mark). A shell that wants one sends `L` first;
+  freminal's own scripts do not. Maintainer ruling, 2026-12-24 (Task 237).
 - Program status (OSC 7501) counts a primary `A` or `N` as a prompt start.
 - **Click options on `A` and `N`.** `cl=<value>` (the proposal) asks for cursor
   keys, `click_events=1|2` (kitty) asks for an SGR click press, and
@@ -1345,9 +1350,16 @@ structures required by each shell's standard startup-file discovery:
   not have `$ZDOTDIR` set at all".
 - **fish** auto-loads files matching `<XDG_DATA_DIR>/fish/vendor_conf.d/*.fish`
   on startup. We prepend our resources dir to `$XDG_DATA_DIRS`, and fish
-  finds `freminal.fish` via standard discovery. No `$ZDOTDIR`-style
-  backup-restore needed because fish's `XDG_DATA_DIRS` discovery
-  composes naturally with the user's existing paths.
+  finds `freminal.fish` via standard discovery. Because `XDG_DATA_DIRS` is
+  an ordinary variable that every child of fish would inherit, the script
+  puts the user's value back (or erases the variable when there was none),
+  using the sentinels `__FREMINAL_FISH_DATA_DIR` and
+  `__FREMINAL_FISH_XDG_DATA_DIRS`; if an earlier snippet changed the
+  variable, only freminal's entry is removed. A nested fish therefore loads
+  no integration, as nested bash and zsh do not. For both zsh and fish a
+  `ZDOTDIR` or `XDG_DATA_DIRS` in a pane's `env` is the user's value.
+  zsh cannot honour a `ZDOTDIR` set by the global zshenv: zsh reads that
+  file first, while `ZDOTDIR` is still ours, and has no other hook.
 
 ### Search order for the resources dir
 

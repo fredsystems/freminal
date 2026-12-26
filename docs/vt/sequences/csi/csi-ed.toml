@@ -3,10 +3,15 @@ mnemonic = "ED"
 name = "Erase in Display"
 syntax = "CSI Ps J"
 status = "done"
-summary = "Erases part of the display: 0 to the end, 1 from the start, 2 the whole screen, or 3 the screen plus scrollback, or 22 moves the screen into scrollback."
+summary = "Erases part of the display: 0 to the end, 1 from the start, 2 the whole screen, 3 the saved lines (scrollback) only, or 22 moves the screen into scrollback."
 description = '''
 Erased cells take only the current background colour (BCE). An erase that
 starts or ends inside a wide character clears the whole character.
+
+`CSI 3 J` erases the saved lines (the scrollback) and leaves the visible screen as it is. It also
+removes every image placement, including images shown on the visible screen. Images kept by virtual
+placements stay. `CSI 2 J`, `CSI 3 J` and `CSI 22 J` also remove the extra cursors of the
+multiple-cursors protocol.
 
 `CSI 22 J` is a kitty extension that first moves the screen into the scrollback; see [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
 
@@ -17,11 +22,12 @@ as in xterm.
 '''
 example = 'printf "\e[2J"'
 internal_notes = '''
-COVERAGE: "0 -> end, 1 -> begin, 2 -> all, 3 -> scrollback; erased cells
+COVERAGE: "0 -> end, 1 -> begin, 2 -> all, 3 -> saved lines only; erased cells
 take only the current background colour (BCE, Task 48; background-only
 since Task 140.2)". `csi_commands/ed.rs`: `EraseDisplayMode` has variants
-`CursorToEnd` (0), `StartToCursor` (1), `All` (2), `AllWithScrollback` (3)
-and `ScreenToScrollback` (22, kitty's extension; see that entry).
+`CursorToEnd` (0), `StartToCursor` (1), `All` (2), `AllWithScrollback` (3;
+`Buffer::erase_scrollback` drops the rows above the visible window, then `drop_real_placements`
+and `free_images_without_placements`) and `ScreenToScrollback` (22, kitty's extension; see that entry).
 
 The partial row at the cursor is erased as EL: ED 0 from a continuation blanks
 the head too (xterm `ClearBelow` through `ClearRight`), and ED 1 ending on a
