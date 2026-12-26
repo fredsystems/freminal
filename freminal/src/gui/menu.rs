@@ -3583,7 +3583,15 @@ impl super::FreminalGui {
         let text = galley.size();
         let height = text.y.min(ui.spacing().interact_size.y);
         let width = 2.0_f32.mul_add(CHIP_COUNT_PADDING, text.x).max(height);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        // The digits are painted, not laid out as a label, so nothing else
+        // names the pill to a screen reader. Register it the way egui's own
+        // `Label` does (role `Label`, the text as its value), which is how the
+        // count was exposed when it was a label.
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
+        });
         let painter = ui.painter();
         painter.rect_filled(rect, egui::CornerRadius::from(height / 2.0), ink.on_fill);
         painter.galley(rect.center() - text / 2.0, galley, ink.fill);
@@ -9005,6 +9013,65 @@ mod tests {
         assert!(
             matches!(action, TabBarAction::ToggleGroupCollapsed(clicked) if clicked == id),
             "the count's pill passes the click to the chip"
+        );
+    }
+
+    /// The text of every accessibility node the tab bar exposed in one frame,
+    /// whether it is the node's label or, for a text label, its value.
+    fn accessible_texts(gui: &FreminalGui, win: &mut PerWindowState) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, SCREEN_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+        let output = ctx.run_ui(raw_input, |ui| {
+            gui.show_tab_bar(win, ui, &status_look);
+        });
+        let texts = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .flat_map(|(_, node)| {
+                        [node.label(), node.value()]
+                            .into_iter()
+                            .flatten()
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn a_collapsed_chips_count_is_exposed_to_accessibility_once() {
+        let (gui, mut win, id) = grouped_window(14, 1..13, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let texts = accessible_texts(&gui, &mut win);
+        assert_eq!(
+            texts.iter().filter(|text| text.as_str() == "12").count(),
+            1,
+            "the count is read once, not also by the size probe: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn an_expanded_chip_exposes_no_count_to_accessibility() {
+        let (gui, mut win, _id) = grouped_window(14, 1..13, Some("work"));
+        let texts = accessible_texts(&gui, &mut win);
+        assert!(
+            !texts.iter().any(|text| text == "12"),
+            "an expanded group shows no count: {texts:?}"
         );
     }
 

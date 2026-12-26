@@ -1079,7 +1079,7 @@ Update this section as tasks complete:
 | 256  | 2026-12-24 | 2026-12-26 | R254.10, R256.1-R256.4; 256.1-256.7, C1-C20; PR #734 (`eb9b0eec`)                                         |
 | 249  | 2026-12-24 | 2026-12-26 | R249.1-R249.2; 249.1-249.5, C1; fixes Task 251 (same root cause); PR #735                                 |
 | 251  | 2026-12-24 | 2026-12-26 | fixed by Task 249 (EL erases the whole block); PR #735                                                    |
-| 257  | 2026-12-24 | 2026-12-26 | R257.1-R257.6; 257.0-257.4, C1; hands-on build confirmed; PR #736                                         |
+| 257  | 2026-12-24 | 2026-12-26 | R257.1-R257.6; 257.0-257.4, C1-C4; hands-on build confirmed; PR #736                                      |
 
 ---
 

@@ -50,10 +50,10 @@ Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
 
-- v0.13.4 is every task in this document **except the kitty 1.0 watch (Tasks 190–192)**. The
-  maintainer decides those after the rest of v0.13.4 is done.
-- Kitty work not finished in v0.13.4 is pulled out afterwards and scheduled then. Today that
-  means Tasks 105 and 189, which are blocked on the windowing stack.
+- As scoped on 2026-12-21, v0.13.4 was every task in this document **except the kitty 1.0 watch
+  (Tasks 190–192)**, which the maintainer would decide once the rest was done.
+- Kitty work not finished in v0.13.4 was to be pulled out afterwards and scheduled then, which
+  meant Tasks 105 and 189, blocked on the windowing stack. The scope close below did that.
 - Unicode 18 (issue #626) and `unicode-segmentation` 1.14 stay out; see "Unicode 18 (out of
   scope)" below.
 - **Scope close (maintainer, 2026-12-25).** v0.13.4 ships without seven tasks, all moved to
@@ -18184,11 +18184,12 @@ PR #725).
 Recorded here, and shown to the maintainer on the hands-on build at `46cf97a7`. The band, the gap
 and the collapsed chip were accepted as R257.3–R257.5.
 
-- **Gap: 2 pt** (`GROUP_LINE_GAP`), with the line still 2 pt thick. At 1 pt, egui's
-  anti-aliasing feather on the pill's rounded bottom edge and on the line's own edge leaves less
-  than one physical pixel of pure bar colour at a 1.25 scale factor, so the line would still seem
-  to touch the active fill, which is the reported fault. 2 pt leaves at least two clear physical
-  pixels at 1.0 and 2.5 at 1.25.
+- **Gap: 2 pt** (`GROUP_LINE_GAP`), with the line still 2 pt thick. egui's anti-aliasing feathers
+  each edge by about half a physical pixel into the gap (epaint's 1 px feather, split across the
+  edge), the frame's rounded bottom edge and the line's own edge alike. At 1 pt that leaves only
+  about 0.25 px of pure bar colour at a 1.25 scale factor, so the line would still seem to touch
+  the active fill, which is the reported fault. 2 pt leaves about 1 px clear at 1.0 and 1.5 px at
+  1.25. (First recorded as two and 2.5 px, which counted no feather; corrected after review.)
 - **Extra height: yes, a constant band.** The bar reserves `GROUP_LINE_GAP +
   GROUP_LINE_THICKNESS` = 4 pt below the tab row under both profiles, **whether or not the window
   has groups**: `Modern` 27 → 31 pt, `Retro` 37 → 41 pt. So creating the first group or removing
@@ -18374,6 +18375,39 @@ against the base build (`c0db8bac`) before the next one starts.
       `overflow/40` −0.03%, `groups/12` +0.13%, `overflow_groups/40` −1.81%, `long_titles/8`
       +0.05%, `mid_drag/8` −0.02%; `stage_chrome_steady_frame` 515 → 518. All other gates green,
       `typos` included (suite: 20481 passed, 2 skipped).
+
+- **257.C2 — The first two Scope bullets still described the pre-close scope.**
+  - **Where found:** CodeRabbit on PR #736 (thread 5058488093).
+  - **Impact:** they said v0.13.4 is every task except 190–192 and that 105 and 189 would be
+    pulled out later, contradicting the "Scope close" bullet under them.
+  - **Scope and approach:** rewrite both in the past tense, keeping the 2026-12-21 history.
+  - **Verification:** `cargo xtask lint-markdown`.
+  - **Status: fixed** in the CodeRabbit commit.
+- **257.C3 — The gap decision still gave the uncorrected clear-gap figures.**
+  - **Where found:** CodeRabbit on PR #736 (thread 5058488095).
+  - **Impact:** "Gap: 2 pt" in the task-lead decisions said two and 2.5 clear pixels; the review
+    correction (spec R1) had reached the source comment and `DESIGN_DECISIONS.md` but not this
+    bullet.
+  - **Scope and approach:** checked against epaint 0.38.1 (the pinned egui's `epaint`): its
+    feather is 1 px (`feathering_size_in_pixels`), offset half each side of an edge, so each edge
+    takes about 0.5 px of the gap. The bullet now says about 1 px at 1.0 and 1.5 px at 1.25 (0.25
+    px for 1 pt at 1.25). The source comment and `DESIGN_DECISIONS.md` already agree; `docs/tabs.md`
+    and the changelog fragment give no figures.
+  - **Verification:** grep for the old figures across the plan, docs, fragment and source.
+  - **Status: fixed** in the CodeRabbit commit.
+- **257.C4 — A collapsed chip's count was no longer in the accessibility tree.**
+  - **Where found:** CodeRabbit on PR #736 (thread 5058488098).
+  - **Impact:** the count used to be a `ui.label`; 257.2 paints it, so a screen reader could no
+    longer read how many tabs a collapsed group holds.
+  - **Scope and approach:** `show_chip_count` registers the pill's response the way egui 0.38.1's
+    own `Label` does: `widget_info` with `WidgetInfo::labeled(Role::Label, …, text)`. Look, size
+    and the hover-only sense are unchanged, and the invisible size probe adds no node.
+  - **Verification:** `a_collapsed_chips_count_is_exposed_to_accessibility_once` (one AccessKit
+    node reads "12"; it fails with the registration removed) and
+    `an_expanded_chip_exposes_no_count_to_accessibility`. `tab_bar_bench` medians before and after
+    (µs): `few_tabs/4` 19.02 → 18.97, `overflow/40` 38.04 → 37.63, `groups/12` 48.01 → 47.61,
+    `overflow_groups/40` 45.63 → 45.42, `long_titles/8` 32.34 → 32.38, `mid_drag/8` 32.10 → 31.93.
+  - **Status: fixed** in the CodeRabbit commit.
 
 ### 257 — Review findings and dispositions
 
