@@ -636,7 +636,8 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.37 — Mouse Reporting Edge Cases
 
-**Status: promoted to Task 243** (`PLAN_VERSION_130_4.md`, maintainer, 2026-12-23). Unpaired
+**Status: promoted to Task 243** (maintainer, 2026-12-23), complete in v0.13.4; see
+`DESIGN_DECISIONS.md`, "Mouse Reporting Edge Cases". Unpaired
 releases, the encoding of motion with no button held, and the held-pane Reset Terminal toast are
 tracked there, with rulings R243.1 and R243.2.
 
@@ -789,19 +790,17 @@ the scrollback becomes a save splice (`splice_below_region`) of the deleted coun
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
 
-**Status: absorbed into Task 193 as subtask 193.7 (R193.4, 2026-12-22).** Task 220 no longer
-carries it.
+**Status: done.** Absorbed into Task 193 as subtask 193.7 (R193.4, 2026-12-22), complete in
+v0.13.4. The entry is kept for its history.
 
-The `multicell_ops` target's differential oracle follows row content and prompt marks through
-every remap a scroll splice records, but it has no operation that creates a command block or an
-image placement, so the splice's remap of those two is pinned only by the deterministic
+The `multicell_ops` target's differential oracle followed row content and prompt marks through
+every remap a scroll splice records, but had no operation that created a command block or an
+image placement, so the splice's remap of those two was pinned only by the deterministic
 equivalence test (`freminal-buffer/src/buffer/splice_remap_tests.rs`), not fuzzed.
 
-**Approach:** append extended operations (the 245 escape) that open and close a command block
-at the cursor and place a small image, and extend the oracle to check that each survivor sits
-on the content it was on. **Trigger:** the next task that adds `multicell_ops` operations
-(Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
-seeds add golden lines, existing lines unchanged).
+**What was done:** extended operations (the 245 escape) open and close a command block at the
+cursor and place a small image, and an oracle checks that each surviving block boundary and
+placement sits on the content it was on (`fuzz/src/multicell_ops/row_holders.rs`).
 
 ### B.54 — The VT420 Rectangle Set, and DA1 Feature 28
 
@@ -880,7 +879,8 @@ keep a double line double, on screen and in the scrollback. **Scope:** Small to 
 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
-**Promoted to Task 246** (maintainer, 2026-12-23). See `PLAN_VERSION_130_4.md`, Task 246.
+**Promoted to Task 246** (maintainer, 2026-12-23), complete in v0.13.4. See `DESIGN_DECISIONS.md`,
+"Erasing a Text-Sizing Block Erases It Whole, History Included".
 Cell edits and line-size changes, which the task leaves alone, are Task 249 (R246.5).
 
 ### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
@@ -939,7 +939,8 @@ conformance pass. **Scope:** Small.
 
 ### B.69 — Seeded Random Source for the Clipboard Fuzz Harness
 
-**Promoted to Task 247 (2026-12-23).** See `PLAN_VERSION_130_4.md`, Task 247, for the
+**Promoted to Task 247 (2026-12-23), complete in v0.13.4.** See `DESIGN_DECISIONS.md`, "Seeded
+Paste Password for the Clipboard Fuzz Harness", for the
 maintainer's ruling (R247.1) and the work.
 
 ---
@@ -1148,12 +1149,135 @@ Windows. **Scope:** Small (the separator in the injection and the restore script
 
 ---
 
+### B.79 — Remove the Legacy `freminal=1;fid=` OSC 133 Form
+
+**Severity: Low** | **Reference: Task 145 (cleanup entry 145.C2, ruling R145.1)**
+
+Since Task 145 freminal's shell scripts mark their OSC 133 sequences with `aid=freminal-<pid>`.
+`parse_ftcs_params` still accepts the older `freminal=1` with `fid=<id>` form, as freminal's own
+marker with `aid = fid`, so a shell that loaded the previous scripts keeps working across an
+upgrade. R145.1 limits that to one version; no script emits the old form any more.
+
+**Approach:** delete the legacy branch in `parse_ftcs_params`, its tests (reversed: the old form
+is then a foreign marker) and its mention in `DESIGN_DECISIONS.md` ("The OSC 133 marker
+convention") and the user docs. **Trigger:** as the retired plan scheduled it, "the first
+release after v0.13.4; the maintainer gives it a task number when that version is activated". **Scope:** Small.
+
+---
+
+### B.80 — Desktop Flood Parity Run Across the Wakeable PTY Reader
+
+**Severity: Low** | **Reference: Task 199 (ruling R199.5, as amended 2026-12-21)**
+
+Task 199 merged on the callgrind gate and timed runs on a quiet machine (the wait costs about
+0.5 µs per read, `pipe_io/poll_read_4x4k`). The maintainer moved the desktop parity `flood` run
+off the merge path: compare CPU per line on the commit before Task 199's merge and the one after,
+under `Documents/PROFILING.md`'s quiet-machine rules. No record shows it was run before v0.13.4
+shipped.
+
+**Approach:** the parity harness in `assets/profiling/parity/` (maintainer-run; it drives real
+windows), `flood` workload, both commits, CPU per line recorded in the Task 199 section of
+`DESIGN_DECISIONS.md`. **Trigger:** the maintainer's next parity session. **Scope:** Small (a
+measurement; a regression past the 15% threshold becomes a task).
+
+---
+
+### B.81 — Quiet-Machine Timing for `sweep_clusters/10000`
+
+**Severity: Low** | **Reference: Task 193 (cleanup entry 193.C8)**
+
+193.C8 fixed `build_reclaim_buffer` in `freminal-buffer/benches/buffer_row_bench.rs`, which had
+built about 3,100 scrollback rows instead of 10,000, so `sweep_clusters/10000` now sweeps about
+three times the rows and at last includes compact rows. No timing was recorded after the fix (the
+machine was loaded), and the benchmark has no earlier counterpart, so it has no baseline.
+
+**Approach:** one quiet-machine run of `bench_cluster_reclaim` (interleaved passes, per
+`performance-benchmarks`), recorded as the baseline in the Task 193 section of
+`DESIGN_DECISIONS.md`. **Trigger:** the next change to cluster reclamation, or any quiet-machine
+benchmark session. **Scope:** Small.
+
+---
+
+### B.82 — Pending Skill Edits From v0.13.4
+
+**Severity: Low** | **Reference: Tasks 145–256 (cleanup entries below)**
+
+Skills and `agents.md` are maintainer-owned, so v0.13.4's task leads proposed these edits instead
+of making them, and none was applied before the release. The proposed text lives in the retired
+plan: `git show 75ec9052:Documents/PLAN_VERSION_130_4.md` (line numbers below are in that file).
+
+`freminal-bench-table`, missing catalogue rows:
+
+- **193.C5:** `bench_cluster_text`, `bench_cluster_reclaim`, `cluster_clock_probe` (line 5492).
+- **200.C5:** `bench_parse_sgr_decorations`, `render_sgr_decorations` and the `instanced_bg`
+  warm-buffer note (line 7424).
+- **201.C15:** the program-status watch benchmarks (line 7877).
+- **202.C29b (and R202.12):** a section for `pty_read_channel_benches.rs` (`drain_batch64_4k`),
+  saying the micro-bench is not a gate; the flood tests are (line 8463).
+- **210.C2 (part):** a section for `recording_benches.rs` (`write_pty_output/4MiB`,
+  `write_tui_redraw/4MiB`, `write_mixed_small/10k`, `emit_accepted/4KiB`, `emit_under_load/4KiB`;
+  `write_*` measures writer-thread drain time) (line 10805).
+- **215.C2:** `bench_scrolled_back_output` (line 12512).
+- **225.C1:** `instanced_bg_indexed/build_bg_instances_transparent_colours` and
+  `bench_parse_osc_heavy/transparent_colours` (line 2325).
+- **180 (R22):** `tab_bar/groups/12` and `tab_bar/overflow_groups/40` (lines 4128 and 4486).
+
+Other skills:
+
+- **202.C29a, `freminal-trust-boundary`:** list `allow_kitty_file_transfer` as `ask`, not `off`
+  (line 8463).
+- **209.C1, `freminal-site-data`:** any change to an exported file's shape bumps
+  `SCHEMA_VERSION` (now 2), and the website accepts both versions first; today it says adding a
+  field is not breaking (line 10250).
+- **209.C2, `freminal-config-options` and `freminal-site-data`:** a new option needs its
+  `config_reference.rs` row (Settings location, `since`, the Home Manager `inherit` list); the
+  `config.json` fields `settings`, `home_manager`, `since` (line 10262).
+- **209.C3, `freminal-release`:** at the changelog fold, add the release's option count to
+  `ROWS_PER_RELEASE` in `xtask/src/site_data/config.rs`; the pinning test fails until it is added.
+  This also surfaced when v0.13.4 was cut (line 10275).
+- **210.C2, `freminal-frec-decoder`:** describe FREC v3 (compressed blocks; a footer-less file
+  decodes to its last complete block; `--summary` reports blocks, sizes and dropped events)
+  (line 10805).
+- **219.C15, `freminal-shell-integration`:** bash injection is `--posix --login` with `ENV` for a
+  login shell and `--rcfile` otherwise, not the old argv (line 13433).
+- **243.C2, `freminal-toast-options`:** eight freminal toast categories, adding `KittyFileImages`
+  and `HeldPaneReset`, not six (line 16920).
+- **228 (201.C25), `freminal-windows-crosscheck`:** the lib/bin-only pass with dev-dependency
+  features off, and what it catches (line 17529).
+- **`freminal-user-docs`:** a row for `docs/tabs.md` (Task 180, R22; line 4486).
+
+References to the retired plans:
+
+- **`agents.md:434`:** "Task 194's stub in `Documents/PLAN_VERSION_130_4.md` carries
+  `175.C10`–`175.C14`" becomes "Task 212's stub in `FUTURE_PLANS.md` C.8 carries `152.C2` and
+  `137.C17` from earlier tasks".
+- **`freminal-kitty-protocol-work`, line 10:** the cross-milestone decisions are in
+  `DESIGN_DECISIONS.md`, "Kitty Protocol Compliance: Scope and Cross-Milestone Decisions
+  (v0.13.x)".
+- **`freminal-plan-status-lifecycle`, lines 88–99:** drop the overview-table and Milestone-row
+  clauses; no v0.13.x plan remains.
+- **`freminal-changelog`, line 115:** the example plan name `PLAN_VERSION_130_4` becomes
+  `PLAN_VERSION_140`.
+- **`freminal-retire-plan`, line 29:** the example `PLAN_VERSION_130_N.md` becomes
+  `PLAN_VERSION_NNN_N.md`.
+
+For the maintainer to decide:
+
+- **256.C18:** `agents.md` says `freminal-buffer` mutations "return a structured description of
+  what changed", but the comparable `Buffer` setters (`set_cursor_pos`, `set_tab_stop` and
+  others) return `()`. Either the rule is narrowed or the setters change (line 16721).
+
+**Trigger:** the maintainer's next skill pass. **Scope:** Small (text edits; each entry's
+verification is that the skill names what the entry lists).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
 
-Promoted to Task 245 (2026-12-23). See `PLAN_VERSION_130_4.md`, "Task 245 — Notification
-Backend Errors Logged by Kind", for the rulings (R245.1–R245.3) and the work.
+Promoted to Task 245 (2026-12-23), complete in v0.13.4. See `DESIGN_DECISIONS.md`, "Notification
+Errors Are Logged by Kind", for the rulings (R245.1–R245.3).
 
 ---
 
@@ -1173,7 +1297,9 @@ record leaves the state that raised it, or when the user acknowledges it under R
 on every platform whose backend can close a notification. Toasts gain the same click and
 withdrawal. With more than one window open, "In tab N, pane M" does not say which window, and
 the toast stack is shared by every window. The tracked notification should name the window, and
-its toast should show in it (cleanup entry 201.C11). **Trigger:** a user asking to jump to the
+its toast should show in it (cleanup entry 201.C11). Confirming delivery before the
+watch records a notification as fired (`last_fire`) was declined in Task 201 (201.C24) and is
+revisited with this registry, which is the first thing able to report delivery. **Trigger:** a user asking to jump to the
 waiting program, or the next notification task. **Scope:** Medium (the notification backends'
 close and activation paths, a registry in the GUI, tests per backend).
 
@@ -1255,7 +1381,8 @@ path); Large with drag-out.
 
 ### B.56 — Double-Click Word Class
 
-**Status: Promoted to Task 244 (2026-12-23).** See `PLAN_VERSION_130_4.md`, Task 244, for the
+**Status: Promoted to Task 244 (2026-12-23), complete in v0.13.4.** See `DESIGN_DECISIONS.md`,
+"Selection Units: Logical Lines and Word Characters", for the
 rulings (kitty's model: Unicode letters and numbers plus `[selection] word_characters` and
 `word_characters_forward`). One correction to what this entry said: kitty's code does keep
 `https://` together, because it counts a `:` followed by `//` as a word character (R244.3).
@@ -1329,16 +1456,77 @@ freminal-side phases shipped in v0.13.2.
 
 **Status:** Planned, taken out of v0.13.4 on 2026-12-25 (maintainer). Blocked by the windowing
 stack: winit 0.30 has no drag-and-drop API that can carry what the protocol needs, so the work
-waits for a winit release that has one, or for platform code in `freminal-windowing`. The plan
-is in `PLAN_VERSION_130_4.md`, Task 105.
+waits for a winit release that has one, or for platform code in `freminal-windowing`. The stub
+follows.
+
+**Goal.** Implement the drag-and-drop protocol: accepting drops (including remote machines
+and remote directory reading), starting drags (including to remote machines), the `t=q`
+detection query, multiplexer behaviour and the machine-id.
+
+**Status change (2026-10-08).** The spec was marked stable upstream on 2026-06-12 (commit
+`8be4ea67`, "Mark dnd protocol as stable", kitty #9984 closed). Later edits are
+security-driven (0.49.0: data requests before a drop must fail with `EPERM`; session data
+is discarded on leave) or informational. The protocol therefore meets the "current, stable"
+criterion and it joined v0.13.4 from a separate deferred document.
+
+**Blocker (local, not spec).** winit 0.30.13 exposes only `DroppedFile`, `HoveredFile` and
+`HoveredFileCancelled`. It has no hover position, no MIME list, no drag source and no lazy
+data. Activation requires one of:
+
+- a winit upgrade (0.31 is still beta and its DnD API is unverified);
+- per-platform integration in `freminal-windowing`, which likely needs FFI. `unsafe` needs
+  explicit approval.
+
+That is an architecture decision, made at activation.
+
+**Ruling (maintainer, 2026-12-21).** Task 105 stays in v0.13.4, blocked. No FFI route is
+approved. If it is still blocked when the rest of v0.13.4 is done, it is pulled out of the
+version and rescheduled then.
+
+**Durable constraints (carried over).**
+
+- Reverse-write and consent reuse Tasks 130 and 133; no new mechanisms.
+- **Security is high-stakes.** Refuse to serve data for a drag originating in the same window
+  as the drop target. Enforce POSIX error replies (`EPERM`, `EMFILE`, `ENOMEM`, `EFBIG`)
+  during remote directory traversal. HMAC-SHA256 the machine-id.
+- The consent overlay follows `freminal-modal-input-suppression`.
+- Dual-doc update on implementation.
+
+**Re-audit additions (2026-12-18, kitty 0.51.1).**
+
+- 0.50: padded base64 must be accepted.
+- 0.51: a move event (`t=m`) carries the MIME list on the first move and afterwards only
+  when the list changes; the drop event (`t=M`) must carry the full list (mandatory).
+- 0.49.0 security fix: refuse identically named symlink and directory entries.
+- Unreleased (kitty 1.0, Task 192): the `T=` and `o=` keys and the `T=1` advertisement.
 
 ---
 
 ### C.5 — Task 189: Kitty Keyboard Lock-State Bits
 
 **Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer). winit does not report Caps
-Lock and Num Lock state; an earlier attempt was reverted in Task 114. The stub is in
-`PLAN_VERSION_130_4.md`, Task 189.
+Lock and Num Lock state; an earlier attempt was reverted in Task 114. The stub follows.
+
+**Goal.** Give the kitty keyboard protocol's `caps_lock` and `num_lock` modifier bits (and
+the lock keys' own events) an owner. Added on 2026-12-18 from the kitty re-audit: it is a
+documented deviation of Task 137 (`KITTY_PROTOCOL_REFERENCE.md`), not a regression, but no
+task tracked it.
+
+**Finding.** winit exposes no lock state, so freminal never sets the bits. ISO_LEVEL5_SHIFT
+and MEDIA_REVERSE remain undeliverable and stay documented as such.
+
+**Blocked on** winit's lock-state support (upstream PR #4244). Track it; activate when it
+ships in a winit release freminal can take (`freminal-egui-upgrade` governs the windowing
+stack's pins).
+
+**Ruling (maintainer, 2026-12-21).** Task 189 stays in v0.13.4, blocked. No FFI route is
+approved. If it is still blocked when the rest of v0.13.4 is done, it is pulled out of the
+version and rescheduled then.
+
+**Open questions (decide at activation).**
+
+- Whether a platform fallback (for example xkb state on Linux) is worth it before winit
+  ships. It may need `unsafe`, which needs explicit maintainer approval.
 
 ---
 
@@ -1346,7 +1534,46 @@ Lock and Num Lock state; an earlier attempt was reverted in Task 114. The stub i
 
 **Status:** Tentative, taken out of v0.13.4 on 2026-12-25 (maintainer). Input protocols (190),
 text and rendering (191) and small additions (192, which also depends on Task 105) wait for
-kitty 1.0 and stable specifications. The stubs are in `PLAN_VERSION_130_4.md`, Tasks 190–192.
+kitty 1.0 and stable specifications. The stubs follow.
+
+kitty's master branch (changelog section `1.0.0 [future]`, 2026-12) adds protocols and
+protocol changes that are in no tagged release. The v0.13.x goal is "current, stable", so
+these are recorded as TENTATIVE stubs (maintainer, 2026-12-18) and activated only when
+kitty tags 1.0. At that point each spec is re-read in full: master text may still change.
+Changes to protocols that already have a task are recorded on that task's stub, marked
+"unreleased".
+
+**Task 190 — Kitty 1.0 Input Protocols.**
+
+- Detailed mouse events (mode `?5523`), keyboard flag `0b100000` (event serials, a fourth
+  `CSI u` field), the open-url protocol, and smooth scrolling (`OSC 2254` regions).
+- They share event serials, so they are built together.
+- If `?5523` ships, it joins the bare XTSAVE set (R141.1).
+- Depends on Tasks 128, 129, 130, 141.
+
+**Task 191 — Kitty 1.0 Text and Rendering.**
+
+- Bidi: BDSM (`CSI 8 h`), `?2501`, SCP (`CSI Ps ; Ps SP k`). Large.
+- The glyph protocol (a third-party proposal; TENTATIVE twice over).
+- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) lands here, not in Task 104, which stays at
+  kitty v0.51.1 (R104.14). It changes the block model: a part with `x > 0` has no top-left
+  cell, which freminal's text reading, reflow and mark attachment rely on.
+- If `?2501` ships, it joins the bare XTSAVE set (R141.1).
+- Other kitty master width and text-sizing changes (from v0.13.3, entry 104.C15), each
+  re-read at activation: the rewritten IL rule, which keeps blocks partly scrolled off the
+  screen bottom (freminal erases such a block at once); spacing marks widening
+  a cell up to 4 columns (conflicts with `CellWidth`'s 2-column limit); ten precomposed
+  letters becoming width 2; a variation selector after a spacing mark having no effect; and
+  the move to Unicode 18, which goes through the `freminal-unicode-tables` watch.
+
+**Task 192 — Kitty 1.0 Small Additions.**
+
+- OSC 5524 (XDG activation tokens): on Wayland it needs a winit activation request;
+  elsewhere it replies unsupported.
+- Graphics `a=r` (read with a token): the terminal decides who gets a token, so freminal can
+  truthfully issue none and answer `EPERM`.
+- The drag-and-drop `T=` (symlink target type, advertised as `T=1` in the `t=q` reply) and
+  `o=` (action on drag finished) keys fold into Task 105.
 
 ---
 
@@ -1354,7 +1581,44 @@ kitty 1.0 and stable specifications. The stubs are in `PLAN_VERSION_130_4.md`, T
 
 **Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
 It needs the maintainer to create the cache and add its token as a repository secret; the rest
-is a small CI change. The stub is in `PLAN_VERSION_130_4.md`, Task 208.
+is a small CI change. The stub follows.
+
+**Goal.** Users who install freminal from the flake download prebuilt binaries instead of
+building it. Added on 2026-12-21 (maintainer) from issue #677.
+
+**Ruled (maintainer, 2026-12-21).**
+
+- A dedicated `freminal` Cachix cache, separate from the `fredsystems` cache the repositories
+  use today (`ci-workflow-setup`).
+- The task runs in a dedicated session with the maintainer, who creates the cache and adds
+  the `CACHIX_AUTH_TOKEN` repository secret. An agent does neither.
+
+**Facts to design against (Cachix retention).**
+
+- Garbage collection works against the **account's** storage limit, not a per-cache one, and
+  removes the least recently used paths first.
+- Pinned paths are exempt. A pin keeps its root and the root's runtime closure, and pins are
+  kept by age or by revision count.
+- A dedicated cache under the same account shares that storage limit with `fredsystems`, so
+  freminal's pushes can push `fredsystems` paths out and the reverse.
+
+**Recommendation.** Pin release builds; leave nightly builds unpinned, so least-recently-used
+collection takes old nightlies first.
+
+**Seams known now.**
+
+- The flake's package output, and the release and nightly workflows that would push to the
+  cache (`ci-workflow-setup`: SHA-pinned actions, builds through the flake).
+- The user docs that describe installing from the flake (`freminal-user-docs`), and the
+  substituter and trusted public key users add.
+
+**Open questions (decide in the session).**
+
+- Whether aarch64-linux is built and pushed, and on which runner.
+- Retention numbers: how many release pins, and for how long.
+- The secret's name and scope (the maintainer adds it).
+
+Decomposed at activation, in the session with the maintainer.
 
 ---
 
@@ -1362,7 +1626,55 @@ is a small CI change. The stub is in `PLAN_VERSION_130_4.md`, Task 208.
 
 **Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
 A hands-on check of shipped behaviour (137.C17) that needs a Mac; it is on the maintainer's
-manual checklist. The stub is in `PLAN_VERSION_130_4.md`, Task 212.
+manual checklist. The stub follows.
+
+**Goal.** Verify `[keyboard] macos_option_as_alt` on a real Mac and rule how Ctrl+Option and
+Cmd+Option encode under the kitty keyboard flags. Added on 2026-12-21 (maintainer) from v0.13.1
+entries 152.C2 and 137.C17. Not in a lane: the maintainer runs it.
+
+**Evidence.**
+
+- **152.C2 (unverified docs).** Option as Alt shipped in v0.13.1 and the coverage documents
+  describe it as shipped, but CI cannot exercise macOS key composition and the manual checklist
+  was never run. Maintainer ruling 2026-12-06: the run happens after the release, and any
+  behaviour fix it finds ships in a follow-up.
+- **137.C17 (Ctrl/Cmd+Option drops Alt).** With `macos_option_as_alt` naming the held Option
+  side, Ctrl+Option+a and Cmd+Option+b lose the Alt bit in every encoding: `CSI 97;5u` under a
+  kitty flag, not `CSI 97;7u`. The legacy half (no `ESC` prefix with Ctrl or Cmd held) is the
+  macOS Option-as-Alt rule; it is applied to the one modifier set every encoding reads. winit
+  applies the Option-as-Alt policy only with neither Control nor Command held, and then reports
+  the key with Option ignored. Documented today as a difference in `KITTY_PROTOCOL_REFERENCE.md`
+  ("macOS Option with Ctrl or Cmd held").
+
+**The checklist** (the maintainer runs it; CI cannot):
+
+- `none`, `left`, `right` and `both`, each with left and right Option + a letter;
+- Option+Shift+letter (`ESC B`) and Option+Shift+symbol on the Alt side;
+- a dead key (Option+e, then e) on the non-Alt side, and Option+e on the Alt side (`ESC e`);
+- AltGr-style Ctrl+Option, and Cmd+Option;
+- a Settings change applied without restarting.
+
+In the same session, run the macOS notification checks that v0.13.0 (Tasks 138 and 149) could
+only verify by reading the source and by the macOS CI compile: OSC 9 and the Settings "Test
+Notification" button show a system notification; an OSC 99 notification with a title, body and
+a transmitted icon (`p=icon`) shows it; and a standard icon name shows its glyph tile. The known
+platform limits (no activation or close reports on macOS) are in `docs/kitty-protocols.md`.
+
+Also in the same session (210.C16): start freminal with `--recording-path`, quit with Cmd+Q, and
+check that `sequence_decoder.py --summary` reports a complete file (a footer, no truncation).
+Then do the same with a recording started from the toggle.
+
+**Ruling needed (137.C17).** Keep the shipped behaviour (documented), or keep Alt for the kitty
+encodings when the policy names that Option side, leaving legacy unchanged. Changing it changes
+the bytes users' programs see, so it is not done without the ruling. Seams:
+`freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`, the macOS arm) and
+`freminal/src/gui/terminal/alt_text.rs`.
+
+**Verification.** The checklist result recorded here. If a fix follows: builder tests for the
+ruled shape, `KITTY_PROTOCOL_REFERENCE.md` and the `?1036` and keyboard rows of the
+escape-sequence data updated, and the macOS CI job green.
+
+Decomposed after the run, from its result.
 
 ---
 
