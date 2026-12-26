@@ -22,6 +22,20 @@ versions** as a result of the post-v0.7.0 senior-engineer audit:
 B.16 (reconcile the two key-encoding functions) was resolved by Task 137 (v0.13.1), which deleted
 both functions; every key is now encoded by `KeyEvent::encode`. Its entry is removed.
 
+### Promotion Note (v0.14.0 activation, 2026-12-26)
+
+Three further items were promoted when v0.14.0 was activated, two of them because their own
+triggers named this version (`R140.5`, `R140.2`):
+
+- **B.79 (remove the legacy `freminal=1;fid=` OSC 133 form)** → **Task 258** in v0.14.0. Its
+  trigger was "the first release after v0.13.4", and ruling R145.1 limited the compatibility
+  window to one version.
+- **B.36 (GUI-originated changes missing from recordings)** → **Task 259** in v0.14.0. Its trigger
+  was literally "v0.14.0 activation".
+- **B.13 (chrome UI font and menu-bar hover-switch)** → absorbed into **Task 261** in v0.14.0. Its
+  `UiFont` design is part of why non-tab chrome reads as generic, which Task 261 addresses; the
+  menu-bar hover-switch half may stay deferred, which is that task's `Q261.x` to settle.
+
 Their entries below are retained for historical context but the source of truth is now the
 respective version plan document.
 
@@ -271,6 +285,9 @@ interactive-only, and remain `Full`.
 ### B.13 — Chrome UI Font and Menu-Bar Hover-Switch (from Task 112)
 
 **Severity: Low** | **Reference: Task 112 (v0.10.0), subtasks 112.3b and 112.15, never delivered**
+
+**Status: the chrome-font half is absorbed into Task 261 (v0.14.0, 2026-12-26).** The menu-bar
+hover-switch half is still deferred here unless Task 261 rules otherwise.
 
 - **Chrome font.** egui chrome text uses epaint's built-in proportional font (Ubuntu Light), because
   `setup_font_files` only overrides `FontFamily::Monospace`. Intended design: a toolkit-agnostic
@@ -625,6 +642,9 @@ correct the two data entries in the same change. **Trigger:** the next parser-co
 ### B.36 — GUI-Originated Changes Are Missing From Recordings
 
 **Severity: Low** | **Reference: Task 170**
+
+**Status: promoted to Task 259 (v0.14.0, 2026-12-26).** The source of truth is now
+`PLAN_VERSION_140.md`; this entry is kept for its history.
 
 Reset Terminal and Clear Scrollback change emulator state on the PTY thread with no FREC event, so
 a recording that spans either no longer explains the screen that follows. **Approach:** a FREC event
@@ -1152,6 +1172,9 @@ Windows. **Scope:** Small (the separator in the injection and the restore script
 ### B.79 — Remove the Legacy `freminal=1;fid=` OSC 133 Form
 
 **Severity: Low** | **Reference: Task 145 (cleanup entry 145.C2, ruling R145.1)**
+
+**Status: promoted to Task 258 (v0.14.0, 2026-12-26).** The source of truth is now
+`PLAN_VERSION_140.md`; this entry is kept for its history.
 
 Since Task 145 freminal's shell scripts mark their OSC 133 sequences with `aid=freminal-<pid>`.
 `parse_ftcs_params` still accepts the older `freminal=1` with `fid=<id>` form, as freminal's own
