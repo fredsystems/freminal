@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "A reply to an OSC query now ends with BEL when the query did, as xterm does."
-details = """
-Programs that read the reply up to BEL, such as the OSC 4, 10 to 19, 21, 22, 52, 99 and 7501
-queries, no longer wait for a string terminator that never comes. A query that ends with the
-string terminator is still answered with one.
-"""

@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "freminal-buffer"
-version = "0.13.4-beta.1"
+version = "0.13.4"
 dependencies = [
  "conv2",
  "freminal-common",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "freminal-common"
-version = "0.13.4-beta.1"
+version = "0.13.4"
 dependencies = [
  "clap",
  "conv2",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "freminal-terminal-emulator"
-version = "0.13.4-beta.1"
+version = "0.13.4"
 dependencies = [
  "arc-swap",
  "conv2",

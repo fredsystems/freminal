@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "shell-integration"
-summary = "A `ZDOTDIR` or `XDG_DATA_DIRS` set in a layout pane's `env` no longer turns off zsh or fish integration."
-details = """
-Freminal treats the value as your own: zsh reads your startup files from that `ZDOTDIR`, and fish
-gets that `XDG_DATA_DIRS` back. A `ZDOTDIR` set by the global zshenv still cannot be honoured;
-the shell integration page lists the workarounds.
-"""

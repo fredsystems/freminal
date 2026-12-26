@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "Start-of-string and privacy-message strings (`ESC X`, `ESC ^`) are now consumed and ignored instead of printing their text."
-details = """
-The string ends at `ESC \\`, at the 8-bit string terminator while 8-bit controls are on, at a
-bare ESC, or at CAN or SUB. The 8-bit introducers `0x98` and `0x9E` do the same while 8-bit
-controls are on.
-"""

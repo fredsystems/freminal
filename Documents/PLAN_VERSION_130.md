@@ -7,6 +7,12 @@ extension**, using <https://sw.kovidgoyal.net/kitty/protocol-extensions/> as the
 source (kitty 0.49.2, 2026-10-01; re-audited against kitty 0.51.1 on 2026-12-18). That covers both the protocols freminal already claims to
 support and the ones it does not yet implement.
 
+**Outcome (v0.13.4, 2026-12-26): the goal is met except for two stable-spec gaps, both blocked
+by winit.** Drag and drop (Task 105) is stable upstream but needs a DnD API winit 0.30 does not
+have, and the keyboard protocol's `caps_lock` and `num_lock` modifier bits (Task 189) are never
+set because winit does not report lock state. Both were deferred at the scope close
+(`FUTURE_PLANS.md` C.4 and C.5); full compliance is not reached until they land.
+
 The version was **re-activated and re-scoped on 2026-10-08**. The previous plan
 ("Transfer, Cursors & Text Sizing", Tasks 102–104) assumed the protocols freminal already
 shipped were complete. A full code-grounded audit (summarised below) showed that the
@@ -28,7 +34,7 @@ span milestones. Each milestone's tasks live in their own document:
 | v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                                                              | (retired — see DESIGN_DECISIONS.md) | Complete |
 | v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                                                      | (retired — see DESIGN_DECISIONS.md) | Complete |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | (retired — see DESIGN_DECISIONS.md) | Complete |
-| v0.13.4   | Protocol Completion                        | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | `PLAN_VERSION_130_4.md`             | Planned  |
+| v0.13.4   | Protocol Completion                        | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | `PLAN_VERSION_130_4.md`             | Complete |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.

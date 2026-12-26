@@ -1,9 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "A file transfer that sends a symlink with an extreme modification time no longer crashes the pane."
-details = """
-A program in the terminal (or a remote host) could send a symlink whose modification time was far
-outside the range the system can store, and freminal's handling of that pane's output stopped with a
-panic. The time is now clamped or ignored when the system cannot store it, and the symlink is still
-created.
-"""

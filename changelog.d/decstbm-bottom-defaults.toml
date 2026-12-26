@@ -1,9 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "Setting a scrolling region with no bottom, a zero bottom or a bottom past the screen now runs it down to the last line."
-details = """
-`CSI 5 r`, `CSI 5;0 r` and `CSI 5;999 r` set the region from line 5 to the last line, as in xterm,
-instead of resetting to the full screen. A region whose bottom is not below its top is ignored and
-leaves the margins and the cursor where they were. Numbers too long to hold no longer drop the
-sequence, and parameters after the second are ignored, as in xterm.
-"""
