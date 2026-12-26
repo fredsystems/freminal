@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "scrollback"
+summary = "Erasing or editing a large text-sizing character no longer leaves its top rows behind in the scrollback."
+details = """
+When a multi-line character (OSC 66) has its top rows in the scrollback, erasing it with an insert,
+delete or erase of characters, an erase in line or in display, insert mode or a change of line width now
+removes the character on every row, as it does when it is entirely on the screen. An emoji widened by a
+variation selector next to the character clears it on every row too. The same holds for the prompt
+Reset Terminal puts back at the top of the screen.
+"""

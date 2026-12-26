@@ -187,8 +187,8 @@ impl Buffer {
 
         let tag = self.erase_tag();
 
-        // A block that meets the erased cells is erased whole, on the screen
-        // rows it covers; its rows in the scrollback stay.
+        // A block that meets the erased cells is erased whole, on every row it
+        // covers, rows in the scrollback included.
         self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
         self.erase_blocks_in_screen_rows(cursor_y + 1..visible_end);
 
@@ -228,8 +228,8 @@ impl Buffer {
 
         let tag = self.erase_tag();
 
-        // A block that meets the erased cells is erased whole, on the screen
-        // rows it covers; its rows in the scrollback stay.
+        // A block that meets the erased cells is erased whole, on every row it
+        // covers, rows in the scrollback included.
         self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
         self.erase_blocks_in_screen_rows(visible_start..cursor_y);
 
@@ -265,8 +265,8 @@ impl Buffer {
         self.drop_placements_from(self.rows.number_of(visible_start));
         self.free_images_without_placements();
 
-        // A block meeting the screen is erased whole on its screen rows; its
-        // rows in the scrollback stay.
+        // A block meeting the screen is erased whole, on every row it covers,
+        // rows in the scrollback included.
         self.erase_blocks_in_screen_rows(visible_start..visible_end);
 
         let tag = self.erase_tag();
