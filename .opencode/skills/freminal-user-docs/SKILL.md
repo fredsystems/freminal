@@ -71,6 +71,7 @@ maintainer rather than adding it unasked (`no-summary-documents`).
 | --------------------------- | ------- | --------------------------------------------------------- |
 | `docs/install.md`           | 10      | Packages, release assets, Nix, building from source       |
 | `docs/configuration.md`     | 20      | Config file location, layering, hot reload, Settings      |
+| `docs/tabs.md`              | 25      | Tabs, tab groups, the tab bar under each style profile    |
 | `docs/layouts.md`           | 30      | Saved layouts: writing, loading, saving, variables        |
 | `docs/shell-integration.md` | 40      | What it does, enabling it per shell, the features         |
 | `docs/terminfo.md`          | 50      | `TERM=xterm-freminal`, installing the entry, remote hosts |

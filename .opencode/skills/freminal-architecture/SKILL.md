@@ -86,7 +86,14 @@ GUI Thread (eframe update() -- pure render, NO mutation)
   - Logical vs physical rows must be explicit.
   - Cursor movement does not mutate cells -- mutations happen through
     explicit operations.
-  - All mutations return a structured description of what changed.
+  - Mutations whose effects other layers must react to (damage,
+    scrolling, reflow, eviction) produce a structured description of
+    what changed, returned or recorded for the consumer to take:
+    per-row content epochs (`visible_row_epochs`) for damage; a
+    `ReflowRemap` from `take_reflow_remap`, taken once per batch, for
+    reflow, splices and evicted rows; outcome types such as
+    `ReclaimOutcome`, `RestoreOutcome` and `AttachOutcome`. Plain state
+    setters (cursor position, tab stops and the like) may return `()`.
 
 - **`freminal-terminal-emulator`**: ANSI parser and terminal state
   machine. Owns `TerminalState` and `TerminalHandler` which drive

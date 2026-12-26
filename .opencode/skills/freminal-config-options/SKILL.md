@@ -58,10 +58,20 @@ When adding a **new field to an existing section struct** (e.g. a new key in
 5. **Mirror it in the Nix home-manager module**
    (`nix/home-manager-module.nix`) as an `mkOption`, so managed installs can
    set it. (See "The Nix home-manager module mirror" below for the three
-   edits this requires.)
-6. **Test it**: a round-trip test (`toml::to_string_pretty` → `toml::from_str`
+   edits this requires.) The site's configuration reference reads the
+   module's `inherit (s.<section>) <keys>;` lists to name the Home Manager
+   option for each key, so a key missing from its section's `inherit` list is
+   published as not settable through Home Manager.
+6. **Add its reference row** to `OPTION_REFERENCES` in
+   `freminal-common/src/config_reference.rs`: the dotted `section.key`, where
+   the Settings window edits it (`SettingsControl::Shown` with its tab and
+   heading, or `NOT_SHOWN`), and `since`, the upcoming release (the workspace
+   version without its pre-release suffix), never a neighbour's older value.
+   The `cargo xtask site-data` tests fail on an option without a row. Moving a
+   control to another Settings tab or heading updates its row too.
+7. **Test it**: a round-trip test (`toml::to_string_pretty` → `toml::from_str`
    → assert the field survived) in the section's test group.
-7. **Add a changelog fragment** naming the new key and its default, per
+8. **Add a changelog fragment** naming the new key and its default, per
    `freminal-changelog` (a renamed or removed key is a breaking change with a
    `migration`).
 

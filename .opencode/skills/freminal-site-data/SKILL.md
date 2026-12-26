@@ -31,19 +31,19 @@ website's daily sync catches up.
 
 ## What the bundle holds
 
-| File                | Shape                                                                                                                        | Source                                                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `manifest.json`     | `{schema_version, channel, version, tag, commit, commit_date}`                                                               | workspace `Cargo.toml`, `--channel`, `--tag`, git             |
-| `config.json`       | `{sections: [{key, description, options: [{key, type, default, description, values: [{value, description}], deprecated}]}]}` | `Config`'s JSON schema (doc comments) and `Config::default()` |
-| `cli.json`          | `{name, about, args: [{long, short, value_name, help, default, possible_values}]}`                                           | `freminal_common::args::Args` (clap), hidden args excluded    |
-| `themes.json`       | `[{slug, name, default, foreground, background, cursor, cursor_text, selection_bg, selection_fg, ansi}]`                     | `freminal_common::themes::all_themes()`                       |
-| `keybindings.json`  | `[{action, label, description, defaults: [{key, ctrl, shift, alt}]}]`                                                        | `KeyAction::ALL`, `BindingMap::default()`                     |
-| `changelog.json`    | `{released: [{version, date, highlights, entries}], unreleased: [entries]}`                                                  | `changelog/` and `changelog.d/`                               |
-| `vt/sequences.json` | one object per entry, sorted by id, without `internal_notes`                                                                 | `docs/vt/sequences/`                                          |
-| `vt/sources.json`   | `[{id, title, kind, url}]`                                                                                                   | `docs/vt/sources.toml`                                        |
-| `vt/concepts/*.md`  | copied byte for byte                                                                                                         | `docs/vt/concepts/`                                           |
-| `docs/*.md`         | copied byte for byte, front matter kept                                                                                      | `docs/*.md` (not `docs/vt/`)                                  |
-| `assets.json`       | `[{name, size, sha256, url}]`, only with `--assets`                                                                          | the release's files                                           |
+| File                | Shape                                                                                                                                                                                     | Source                                                                                                                                                        |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manifest.json`     | `{schema_version, channel, version, tag, commit, commit_date}`                                                                                                                            | workspace `Cargo.toml`, `--channel`, `--tag`, git                                                                                                             |
+| `config.json`       | `{sections: [{key, description, home_manager, options: [{key, type, default, description, values: [{value, description}], deprecated, settings: [{tab, group}], home_manager, since}]}]}` | `Config`'s JSON schema (doc comments), `Config::default()`, `OPTION_REFERENCES` (`freminal-common/src/config_reference.rs`) and `nix/home-manager-module.nix` |
+| `cli.json`          | `{name, about, args: [{long, short, value_name, help, default, possible_values}]}`                                                                                                        | `freminal_common::args::Args` (clap), hidden args excluded                                                                                                    |
+| `themes.json`       | `[{slug, name, default, foreground, background, cursor, cursor_text, selection_bg, selection_fg, ansi}]`                                                                                  | `freminal_common::themes::all_themes()`                                                                                                                       |
+| `keybindings.json`  | `[{action, label, description, defaults: [{key, ctrl, shift, alt}]}]`                                                                                                                     | `KeyAction::ALL`, `BindingMap::default()`                                                                                                                     |
+| `changelog.json`    | `{released: [{version, date, highlights, entries}], unreleased: [entries]}`                                                                                                               | `changelog/` and `changelog.d/`                                                                                                                               |
+| `vt/sequences.json` | one object per entry, sorted by id, without `internal_notes`                                                                                                                              | `docs/vt/sequences/`                                                                                                                                          |
+| `vt/sources.json`   | `[{id, title, kind, url}]`                                                                                                                                                                | `docs/vt/sources.toml`                                                                                                                                        |
+| `vt/concepts/*.md`  | copied byte for byte                                                                                                                                                                      | `docs/vt/concepts/`                                                                                                                                           |
+| `docs/*.md`         | copied byte for byte, front matter kept                                                                                                                                                   | `docs/*.md` (not `docs/vt/`)                                                                                                                                  |
+| `assets.json`       | `[{name, size, sha256, url}]`, only with `--assets`                                                                                                                                       | the release's files                                                                                                                                           |
 
 Changelog entries are `{kind, area, summary, details, migration, platforms, prs, issues,
 advisories}`. `assets.json` lists every release file except `site-data.tar.gz` and
@@ -88,17 +88,18 @@ order, no timestamps, no absolute paths in the output).
    `insert_json` / `bundle.insert` call in `build_bundle`.
 3. Add any free-text field to the published-text pass in `site_data/published.rs`.
 4. Test it: the mapping, determinism, and that nothing internal leaks.
-5. If the change would break a reader of the existing bundle (a renamed or removed field, a
-   changed type, a moved file), bump `SCHEMA_VERSION` in `site_data/mod.rs`. Adding a new file
-   or a new field is not breaking.
-6. Update the website's Zod schemas in the same step: the website validates the bundle at
-   build time, so a shape it does not know fails its build. Coordinate the two pull requests;
-   the freminal side merges first.
+5. Any change to the shape of an exported file (an added, renamed or removed field or file, a
+   changed type) bumps `SCHEMA_VERSION` in `site_data/mod.rs` (2 today). The website validates
+   the bundle strictly and accepts only the versions it knows, so even an added field breaks
+   its build. Write the new `shape_v<N>.txt` and add it to `SHAPE_FILES`; a published shape
+   file is frozen, and the shape tests in `mod.rs` fail until all of this is done.
+6. Update the website's Zod schemas first: the website lands a change that accepts both the
+   old and the new version, then the freminal side merges.
 7. Update the table above.
 
 ## When to stop and ask
 
-- A change would need a breaking bundle change (schema version bump); the website must move
-  in step, which is the maintainer's call to schedule.
+- A change would change the bundle's shape (schema version bump); the website must accept the
+  new version first, which is the maintainer's call to schedule.
 - Something that looks internal is needed on the site; decide with the maintainer whether it
   belongs in the published data at all.

@@ -7946,7 +7946,9 @@ Facts from xterm `button.c` (`EditorButton`, `SendMousePosition`) and the mainta
   clears), unless tracking was turned off or the program exited. xterm drops such a release (it
   rejects out-of-text-area button events), but the pane switch and overlay cases have no xterm
   counterpart and a program stuck with a held button is worse (the recommendation was no change;
-  the maintainer ruled otherwise).
+  the maintainer ruled otherwise). The synthetic release carries no modifier bits: it exists only
+  to unstick the button, the modifiers held when the press is forgotten belong to no gesture, and
+  the pane keeps none from its last report.
 - **Drag motion is reported only for a reported press** of that pane (the gate reads the pane's
   own records, so the pane-switch case needs no press-pane payload). Motion before the frame
   that reports the press is held and replayed after the press report. Every button report sent,

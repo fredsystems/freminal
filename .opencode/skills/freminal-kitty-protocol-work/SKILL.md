@@ -6,9 +6,9 @@ description: Use ONLY when working in the freminal repository AND implementing, 
 # Freminal: kitty protocol work
 
 v0.13.x aims at 1:1 compliance with every current, stable kitty protocol extension
-(<https://sw.kovidgoyal.net/kitty/protocol-extensions/>). The audit, milestones and
-cross-milestone decisions are in `Documents/PLAN_VERSION_130.md`; each task's stub or breakdown is
-in its point-release document. This skill is the set of rules every one of those tasks follows.
+(<https://sw.kovidgoyal.net/kitty/protocol-extensions/>). The audit's conclusions and the
+cross-milestone decisions are in `Documents/DESIGN_DECISIONS.md`, "Kitty Protocol Compliance: Scope
+and Cross-Milestone Decisions (v0.13.x)", beside each task's own decisions. This skill is the set of rules every one of those tasks follows.
 
 ## Source of truth
 

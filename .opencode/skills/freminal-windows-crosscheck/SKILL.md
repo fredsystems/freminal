@@ -71,6 +71,16 @@ It catches:
 - Windows-only clippy lints (e.g. `redundant_clone`, `dead_code`,
   `uninit_vec` in `#[cfg(windows)]` code).
 
+`check-windows` also runs a lib/bin-only pass with dev-dependency
+features off, the way a release package builds. It catches non-test
+code that reaches an item existing only under a crate's `test-utils`
+feature on some platforms, which the `--all-targets` passes hide
+because test targets turn those features on through dev-dependencies.
+It is the only local check of `freminal`'s library code on a non-Linux
+target with those features off, since `check-macos` excludes
+`freminal`; CI runs the same pass natively on macOS through
+`cargo xtask check`.
+
 It does **not** catch **runtime** behavior differences — a test that
 compiles fine on Windows but panics when run. Examples seen in this
 repo:

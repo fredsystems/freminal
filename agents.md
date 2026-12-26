@@ -176,8 +176,12 @@ The full architecture invariants and what-not-to-leak rules live in the
 - **`freminal-common`** -- shared types and utilities only. No business
   logic. Changes here affect every downstream crate.
 - **`freminal-buffer`** -- pure data model. No escape parsing, no
-  rendering, no UI, no OS APIs. All mutations return a structured
-  description of what changed.
+  rendering, no UI, no OS APIs. Mutations whose effects other layers
+  must react to (damage, scrolling, reflow, eviction) produce a
+  structured description of what changed: per-row content epochs
+  (`visible_row_epochs`), a `ReflowRemap` (`take_reflow_remap`), or an
+  outcome type such as `ReclaimOutcome` or `RestoreOutcome`. Plain state
+  setters (cursor position, tab stops and the like) may return `()`.
 - **`freminal-terminal-emulator`** -- ANSI parser and terminal state
   machine. Owns `TerminalState` / `TerminalHandler` / `FreminalAnsiParser`.
   Produces `TerminalSnapshot` via `build_snapshot()`. No rendering, no
@@ -431,8 +435,8 @@ was found, its impact, the scope of the fix, the approach, how it is
 verified, and a status with a home: fixed in this task (and in which
 commit), or scheduled to a named later task or a `FUTURE_PLANS.md`
 entry. Nothing is left unscheduled. An entry keeps its number when it
-moves: Task 194's stub in `Documents/PLAN_VERSION_130_4.md` carries
-`175.C10`–`175.C14` from an earlier task. This is the freminal form of
+moves: Task 212's stub in `FUTURE_PLANS.md` C.8 carries `152.C2` and
+`137.C17` from earlier tasks. This is the freminal form of
 the generic procedure in `agent-orchestration-protocol`.
 
 ---

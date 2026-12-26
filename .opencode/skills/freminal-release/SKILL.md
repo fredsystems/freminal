@@ -99,7 +99,12 @@ integration-branch version, its own plan documents).
    when it differs from `X.Y.Z` itself. This writes
    `changelog/vX.Y.Z.toml` from every current fragment, deletes the
    fragments, and re-renders `CHANGELOG.md` -- with `highlights` left
-   empty on purpose.
+   empty on purpose. The fold also makes `X.Y.Z` a released version for
+   the configuration reference, so add its entry to `ROWS_PER_RELEASE` in
+   `xtask/src/site_data/config.rs`: the number of `OPTION_REFERENCES`
+   rows whose `since` is `X.Y.Z`. The pinning test
+   (`the_number_of_options_introduced_in_each_release_is_pinned`) fails
+   until it is added, and its message says so.
 2. **Write the highlights:** two to four sentences in
    `changelog/vX.Y.Z.toml`, for a reader deciding whether to upgrade.
    `cargo xtask changelog check` fails until this is done; that failure

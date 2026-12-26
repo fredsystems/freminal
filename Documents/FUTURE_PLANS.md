@@ -1202,6 +1202,10 @@ benchmark session. **Scope:** Small.
 
 **Severity: Low** | **Reference: Tasks 145–256 (cleanup entries below)**
 
+**Status: done (2026-12-26).** Every entry below was applied to its skill or to `agents.md`, each
+checked against the code first and adjusted where the proposed text no longer matched it. The
+entry is kept for its history.
+
 Skills and `agents.md` are maintainer-owned, so v0.13.4's task leads proposed these edits instead
 of making them, and none was applied before the release. The proposed text lives in the retired
 plan: `git show 75ec9052:Documents/PLAN_VERSION_130_4.md` (line numbers below are in that file).
@@ -1261,11 +1265,20 @@ References to the retired plans:
 - **`freminal-retire-plan`, line 29:** the example `PLAN_VERSION_130_N.md` becomes
   `PLAN_VERSION_NNN_N.md`.
 
-For the maintainer to decide:
+Maintainer rulings:
 
 - **256.C18:** `agents.md` says `freminal-buffer` mutations "return a structured description of
   what changed", but the comparable `Buffer` setters (`set_cursor_pos`, `set_tab_stop` and
   others) return `()`. Either the rule is narrowed or the setters change (line 16721).
+  **Ruled (maintainer, 2026-12-26): narrow the rule.** Mutations whose effects other layers must
+  react to (damage, scrolling, reflow, eviction) produce a structured description of what
+  changed; plain state setters (cursor position, tab stops and the like) may return `()`.
+  `agents.md` and `freminal-architecture` now say so, naming what the buffer actually hands
+  over: per-row content epochs, the `ReflowRemap` from `take_reflow_remap`, and outcome types
+  such as `ReclaimOutcome`.
+- **Task 216's two open website questions** (redirect `/nightly/` URLs while the nightly is
+  hidden; a "No changes since" line in the changelog): **ruled not tracked** (maintainer,
+  2026-12-26). Neither becomes an entry.
 
 **Trigger:** the maintainer's next skill pass. **Scope:** Small (text edits; each entry's
 verification is that the skill names what the entry lists).

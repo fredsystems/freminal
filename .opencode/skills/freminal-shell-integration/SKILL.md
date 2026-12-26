@@ -56,8 +56,11 @@ script is a READ-ONLY audit first (Task 147.C4).
   `TERM_PROGRAM` and the scripts because they are coupled. Features inside the scripts are
   switched by `FREMINAL_SHELL_FEATURES` (a comma-separated list matched by whole item, e.g.
   `sudo`), set only when injection is on and removed from an inherited environment otherwise.
-- Bash injection must keep the shell as `args[0]` (`replace_default_prog([shell, "--posix"])`);
-  pushing `--posix` as the first argument makes bash unspawnable.
+- Bash injection starts the same kind of shell as without integration. A login bash (the Unix
+  default program) is `replace_default_prog([shell, "--posix", "--login"])` with `ENV` set to
+  the script, which restores the user's `ENV` and reads the login files itself; any other bash
+  gets `--rcfile <script>` and no `ENV`. Keep the shell as `args[0]`: pushing a flag as the
+  first argument of a default-program builder makes bash unspawnable.
 - **Fail graceful.** An unknown shell, an explicit command, or a failed script sync spawns the
   child normally without injection; it never fails the spawn.
 - New config keys follow `freminal-config-options`.

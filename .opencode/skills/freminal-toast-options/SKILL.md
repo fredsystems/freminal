@@ -91,8 +91,9 @@ Every freminal-derived toast flows through the same four stages. When
 adding a new one, wire all four:
 
 1. **Category** — add a variant to `FreminalToastCategory`
-   (`config.rs`). The six today are `ClipboardCopy`, `ClipboardRemote`,
-   `Layout`, `Recording`, `PasteBlocked`, `ConfigReload`.
+   (`config.rs`). The eight today are `ClipboardCopy`, `ClipboardRemote`,
+   `Layout`, `Recording`, `PasteBlocked`, `ConfigReload`,
+   `KittyFileImages`, `HeldPaneReset`.
 
 2. **Config field** — add a `routing_<cat>: FreminalToastRouting`
    field to `NotificationsConfig`, and add its arm to
