@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "Mouse mode `?1015` now answers a mode query as permanently reset, and `CSI Ps q` and `CSI Ps SP u` are ignored quietly."
-details = """
-`CSI ? 1015 $ p` used to answer "not recognised"; it now answers "permanently reset", since freminal
-never implements the urxvt mouse encoding (use `?1006`). Neither it, DECLL (`CSI Ps q`) nor DECSMBV
-(`CSI Ps SP u`) is logged as an unhandled sequence any more.
-"""

@@ -4,7 +4,7 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.4 tasks only.
 
-**Status:** Planned.
+**Status:** Complete; released as v0.13.4 on 2026-12-26.
 
 The kitty drag-and-drop protocol (OSC 72), blocked locally by winit's drag-and-drop API.
 Tasks 142–145 (unscroll, DECCARA/DECSACE, colour control and the colour stack, kitty

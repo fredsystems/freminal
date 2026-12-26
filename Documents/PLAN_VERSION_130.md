@@ -28,7 +28,7 @@ span milestones. Each milestone's tasks live in their own document:
 | v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                                                              | (retired — see DESIGN_DECISIONS.md) | Complete |
 | v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                                                      | (retired — see DESIGN_DECISIONS.md) | Complete |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | (retired — see DESIGN_DECISIONS.md) | Complete |
-| v0.13.4   | Protocol Completion                        | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | `PLAN_VERSION_130_4.md`             | Planned  |
+| v0.13.4   | Protocol Completion                        | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | `PLAN_VERSION_130_4.md`             | Complete |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.

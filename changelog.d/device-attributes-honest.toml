@@ -1,8 +1,0 @@
-kind = "changed"
-area = "terminal"
-summary = "The primary device attributes reply no longer claims a printer port or selective erase, and a secondary request with a non-zero parameter is not answered."
-details = """
-`CSI c` now answers `CSI ? 65 ; 1 ; 4 ; 17 ; 18 ; 22 c`, dropping the printer port (2) and selective
-erase (6) features freminal does not implement. `CSI > Ps c` is answered only for `Ps` 0 or
-omitted, as xterm does, and now also when parameters follow it (`CSI > 0 ; 1 c`).
-"""

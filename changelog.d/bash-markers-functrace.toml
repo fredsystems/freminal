@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "shell-integration"
-summary = "Command blocks stay correct in bash when `set -T` (functrace) or `extdebug` is on."
-details = """
-With either option on, bash ran freminal's command-start hook inside shell functions too, including
-prompt functions, so a single command could be marked as several and the blocks were wrong. A command
-now gets one start marker, at its first top-level command.
-"""

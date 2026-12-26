@@ -1,3 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "Cursor up and down (CUU, CUD, CNL, CPL) now stop at the scroll region's margins when the cursor is inside it, as in xterm."

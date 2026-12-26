@@ -1,3 +1,0 @@
-kind = "fixed"
-area = "mouse"
-summary = "Button presses in X10 mouse mode (`?9`) no longer carry Shift, Alt or Ctrl bits, matching xterm."

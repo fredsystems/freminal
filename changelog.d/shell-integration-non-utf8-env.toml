@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "shell-integration"
-summary = "A `ZDOTDIR` or `XDG_DATA_DIRS` that is not valid UTF-8 is no longer lost when zsh or fish integration starts."
-details = """
-If freminal's own environment has a `ZDOTDIR` or `XDG_DATA_DIRS` whose bytes are not valid UTF-8,
-zsh now reads your startup files from that `ZDOTDIR` instead of ignoring it, and fish keeps that
-`XDG_DATA_DIRS` instead of replacing it with the defaults.
-"""

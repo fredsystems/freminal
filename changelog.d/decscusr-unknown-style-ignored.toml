@@ -1,3 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "A cursor style request with a value above 6 (`CSI Ps SP q`) is now ignored instead of switching to a blinking block."

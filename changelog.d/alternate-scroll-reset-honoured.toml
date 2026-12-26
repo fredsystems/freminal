@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "CSI ? 1007 l now turns off mouse-wheel-to-arrow-key translation on the alternate screen."
-details = """
-The reset was ignored before, so the wheel always sent arrow keys there. The mode is on by
-default, so nothing changes for programs that never set it, and a mode query now reports it as
-set.
-"""

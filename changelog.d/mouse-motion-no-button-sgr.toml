@@ -1,9 +1,0 @@
-kind = "fixed"
-area = "mouse"
-summary = "Pointer motion with no button held is reported as xterm reports it in SGR mouse mode."
-details = """
-With all-motion tracking (`?1003`) and SGR (`?1006`) or SGR-pixel (`?1016`) coordinates, moving
-the pointer with no button held now sends `CSI < 35 ; x ; y M` (button code 3 plus the motion
-bit, with the modifier bits added) instead of a lowercase `m` report carrying the last button
-released, which programs could read as a button release.
-"""

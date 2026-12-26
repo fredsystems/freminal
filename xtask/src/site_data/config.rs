@@ -1380,7 +1380,7 @@ mod tests {
     /// release adds its entry here.
     /// The counts are pinned so that copying a neighbour's old `since` onto a
     /// new option, which the changelog cannot catch, fails this test.
-    const ROWS_PER_RELEASE: [(&str, usize); 16] = [
+    const ROWS_PER_RELEASE: [(&str, usize); 17] = [
         ("0.1.0", 10),
         ("0.1.1", 1),
         ("0.2.0", 1),
@@ -1397,6 +1397,7 @@ mod tests {
         ("0.13.1", 1),
         ("0.13.2", 3),
         ("0.13.3", 3),
+        ("0.13.4", 10),
     ];
 
     #[test]
