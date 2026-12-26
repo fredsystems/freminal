@@ -823,10 +823,13 @@ v0.7.0:       ├── Task 59 (FREC v2 Recording)
 
 ### Model Selection
 
-- **Claude Sonnet** (`github-copilot/claude-sonnet-4.6`): Use for well-scoped subtasks with clear
+- **Claude Sonnet** (`claude-agent/sonnet`): Use for well-scoped subtasks with clear
   instructions. Appropriate for most implementation work within individual tasks.
-- **Claude Opus**: Use for orchestration, architectural decisions, complex cross-cutting work,
-  and plan document creation/updates.
+- **Claude Opus** (`claude-agent/opus`): Use for orchestration, architectural decisions, complex
+  cross-cutting work, and plan document creation/updates.
+
+Both are alias tags that follow the latest model of each family; the `.opencode/agents/` pins use
+the same tags, so a new model needs no edit here.
 
 The division of labour and the just-in-time planning policy are codified in the
 `freminal-version-activation` skill (planning time) and `agent-orchestration-protocol`

@@ -1,7 +1,7 @@
 ---
 description: Runs one decomposed plan task (Opus) in its own worktree and branch. Delegates each subtask to an implementer, reviews the whole diff against the subtask contract, re-runs verification, and commits. Never pushes, merges, rebases or switches branches; escalates every undecided design question to the orchestrator.
 mode: subagent
-model: opencode/claude-opus-5-5
+model: claude-agent/opus
 color: "#3f51b5"
 permissions:
   - action: edit

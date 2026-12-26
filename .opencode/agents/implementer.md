@@ -1,7 +1,7 @@
 ---
 description: Implements exactly one plan subtask inside an assigned worktree. Edits files and runs cargo; never commits, never touches git state. Launched by a task-lead with the subtask contract.
 mode: subagent
-model: opencode/claude-sonnet-5-5
+model: claude-agent/sonnet
 color: "#4caf50"
 permissions:
   - action: edit

@@ -1,7 +1,7 @@
 ---
 description: Independent adversarial code reviewer (Opus). Reads a diff against its plan contract and reports defects in severity order. Cannot edit files or change git state; may run tests and benchmarks.
 mode: subagent
-model: opencode/claude-opus-5-5
+model: claude-agent/opus
 color: "#e91e63"
 permissions:
   - action: edit
