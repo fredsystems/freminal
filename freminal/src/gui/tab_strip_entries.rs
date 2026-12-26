@@ -268,6 +268,18 @@ impl StripEntries {
         }
     }
 
+    /// The colours group `group` is drawn in, from its chip: `None` for a
+    /// strip without that group, which includes every strip without groups.
+    pub(super) fn ink_of(&self, group: TabGroupId) -> Option<GroupInk> {
+        let Self::Grouped(buffers) = self else {
+            return None;
+        };
+        buffers.entries.iter().find_map(|entry| match entry {
+            StripEntry::Chip { group: id, ink, .. } if *id == group => Some(*ink),
+            StripEntry::Chip { .. } | StripEntry::Tab { .. } => None,
+        })
+    }
+
     /// The entry that is tab `tab`, if it is one: `None` for a tab hidden in a
     /// collapsed group.
     pub(super) fn item_of_tab(&self, tab: usize) -> Option<usize> {
@@ -619,6 +631,24 @@ mod tests {
             panic!("tab 1 follows the chip");
         };
         assert_eq!(tab, Some(chip));
+    }
+
+    #[test]
+    fn a_groups_ink_is_its_chips_even_when_collapsed_and_absent_for_other_groups() {
+        let (tabs, entries) = entries_of(&[None, Some(0), Some(1)], &[0]);
+        for (raw, at) in [(0, 1), (1, 2)] {
+            let Some(StripEntry::Chip { group, ink, .. }) = entries.entry(at) else {
+                panic!("chip {raw} is at item {at}");
+            };
+            assert_eq!(group.raw(), raw);
+            assert_eq!(entries.ink_of(group), Some(ink));
+        }
+        let missing = TabGroupId::from_raw(9);
+        assert_eq!(entries.ink_of(missing), None);
+
+        let (_tabs, plain) = entries_of(&[None, None], &[]);
+        let any = tabs.groups().first().expect("a group").id;
+        assert_eq!(plain.ink_of(any), None);
     }
 
     #[test]

@@ -55,9 +55,10 @@ together, and collapse a group to get its tabs out of the way. Groups do not cha
 does or which panes it holds.
 
 A group appears in the strip as a coloured **chip** just before its tabs, with a coloured line
-under the chip and the group's tabs. The chip shows the group's name, or only a coloured dot when
-the group has no name. A group's tabs always sit side by side: freminal never lets another tab
-come between them.
+below the chip and the group's tabs. The line runs along the tab bar's background, a small gap
+under the tabs, and is one unbroken line across the whole group. A collapsed group has no line.
+The chip shows the group's name, or only a coloured dot when the group has no name. A group's tabs
+always sit side by side: freminal never lets another tab come between them.
 
 ### Create a group
 
@@ -103,10 +104,11 @@ A group with no tabs left disappears.
 Click a group's chip to collapse it. Its tabs are hidden and only the chip stays. Click the chip
 again to expand it.
 
-A collapsed chip also shows how many tabs the group holds, followed by an attention mark when
-any of its tabs needs you. The mark is the most urgent program-status badge among them (error,
-then blocked, then done, then working; see [the kitty protocols page](kitty-protocols.md)), or
-the bell when none of them has a badge. A hidden tab's event is therefore not missed.
+A collapsed chip also shows how many tabs the group holds, in a small pill in the chip's text
+colour, followed by an attention mark when any of its tabs needs you. The mark is the most
+urgent program-status badge among them (error, then blocked, then done, then working; see
+[the kitty protocols page](kitty-protocols.md)), or the bell when none of them has a badge. A
+hidden tab's event is therefore not missed.
 
 The active tab is never inside a collapsed group:
 
@@ -144,6 +146,9 @@ Drag a tab along the strip, and where you drop it decides its group:
   group. Dropping next to a collapsed group's chip never puts the tab inside it.
 - The gap right after another group's chip is not offered to a tab that is not in that group: the
   tab goes before the chip, outside the group, or further in, between the group's tabs.
+
+While you drag, the coloured line under the tab shows the group it will be in if you drop it
+there, and it has no line when it will be outside every group.
 
 Drag a group's chip to move the whole group, with all of its tabs, as one block. It never lands
 inside another group, and a drop that would split one goes to the nearer end of that group. An
@@ -186,8 +191,9 @@ profile = "modern"
 
 - **`modern`**, the default, draws pill-shaped tabs. An idle tab has no fill and no border, a
   tab under the pointer gets a soft fill, and the active tab is a filled pill with rounded
-  corners. Tabs sit a few points apart, and the bar is shorter than the `retro` bar. The close
-  button shows only on the active tab and on the tab under the pointer; every other tab keeps
+  corners. Tabs sit a few points apart, and the bar is shorter than the `retro` bar. Both bars
+  keep a little room under the tabs for the group line, whether or not there are groups. The
+  close button shows only on the active tab and on the tab under the pointer; every other tab keeps
   the space free, so nothing shifts when the button appears.
 - **`retro`** draws square tabs with outlines and dividers, and every tab shows its close
   button.
@@ -197,5 +203,5 @@ Group chips take the shape of the profile's tabs: rounded under `modern` and squ
 
 Under both profiles, a background tab whose program rang the terminal bell keeps its usual colours
 and text. A bell icon in the text colour and a thin warm underline along the tab's bottom edge mark
-it, and both go away when you switch to the tab. On a tab in a group the underline sits just above
-the group's colour line.
+it, and both go away when you switch to the tab. On a tab in a group the underline stays inside
+the tab, so it never touches the group's colour line, which is below the tab.

@@ -44,24 +44,126 @@ pub fn gallery_tab(
 
 /// Draw a group's real chip named `name` in `color`, under `profile`'s
 /// geometry and `palette`'s colours, without the bar's interaction.
+///
+/// With `hidden` set the chip is a collapsed group's, showing that many hidden tabs.
 pub fn gallery_chip(
     ui: &mut egui::Ui,
     profile: freminal_common::gui_theme::StyleProfile,
     palette: &freminal_common::themes::ThemePalette,
     color: freminal_common::tab_group::TabGroupColor,
     name: &str,
+    hidden: Option<usize>,
 ) -> egui::Response {
     let colors = palette.tab_group_colors(color);
     let ink = super::tab_strip_entries::GroupInk {
         fill: super::colors::rgb_to_color32(colors.fill),
         on_fill: super::colors::rgb_to_color32(colors.on_fill),
     };
-    FreminalGui::gallery_chip(ui, super::tab_geometry::TabGeometry::of(profile), ink, name)
+    let summary = hidden.map(|count| super::tab_strip_entries::CollapsedSummary {
+        count,
+        attention: super::tab_strip_entries::ChipAttention::Quiet,
+    });
+    FreminalGui::gallery_chip(
+        ui,
+        super::tab_geometry::TabGeometry::of(profile),
+        ink,
+        name,
+        summary,
+    )
+}
+
+/// Draw a group as the bar does, without the bar's interaction.
+///
+/// It is the real chip named `name`, then two tabs labelled `labels` (the
+/// first active, the second at rest), with the group line under all three, in
+/// `color` under `palette` and `profile`'s geometry.
+pub fn gallery_group(
+    ui: &mut egui::Ui,
+    profile: freminal_common::gui_theme::StyleProfile,
+    palette: &freminal_common::themes::ThemePalette,
+    color: freminal_common::tab_group::TabGroupColor,
+    name: &str,
+    labels: [&str; 2],
+) -> egui::Response {
+    let colors = palette.tab_group_colors(color);
+    let ink = super::tab_strip_entries::GroupInk {
+        fill: super::colors::rgb_to_color32(colors.fill),
+        on_fill: super::colors::rgb_to_color32(colors.on_fill),
+    };
+    FreminalGui::gallery_group(
+        ui,
+        super::tab_geometry::TabGeometry::of(profile),
+        ink,
+        name,
+        labels,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gallery_draws_a_group_with_its_line_under_the_chip_and_both_tabs() {
+        use freminal_common::gui_theme::StyleProfile;
+        use freminal_common::tab_group::TabGroupColor;
+        let palette = &freminal_common::themes::CATPPUCCIN_MOCHA;
+        let fill =
+            crate::gui::colors::rgb_to_color32(palette.tab_group_colors(TabGroupColor::Blue).fill);
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let ctx = egui::Context::default();
+            let mut painted: Vec<(egui::Rect, egui::Color32, f32)> = Vec::new();
+            let mut group = egui::Rect::NOTHING;
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                group =
+                    gallery_group(ui, profile, palette, TabGroupColor::Blue, "g", ["a", "b"]).rect;
+            });
+            for clipped in &output.shapes {
+                flat_rects(&clipped.shape, &mut painted);
+            }
+            output.drop_without_applying_deltas();
+            let lines: Vec<egui::Rect> = painted
+                .iter()
+                .filter(|(_, color, stroke)| *color == fill && *stroke <= 0.0)
+                .map(|(rect, _, _)| *rect)
+                .collect();
+            assert_eq!(lines.len(), 1, "{profile:?}: one segment: {painted:?}");
+            let frames: Vec<egui::Rect> = painted
+                .iter()
+                .filter(|(_, _, stroke)| *stroke > 0.0)
+                .map(|(rect, _, _)| *rect)
+                .collect();
+            assert!(frames.len() >= 3, "{profile:?}: chip and two tabs");
+            let line = lines[0];
+            assert!(group.contains_rect(line), "{profile:?}: inside the group");
+            for frame in &frames {
+                assert!(
+                    line.top() - frame.bottom() >= crate::gui::tab_geometry::GROUP_LINE_GAP - 0.01,
+                    "{profile:?}: clear of {frame:?}"
+                );
+            }
+            let leftmost = frames.iter().map(egui::Rect::left).fold(f32::MAX, f32::min);
+            let rightmost = frames
+                .iter()
+                .map(egui::Rect::right)
+                .fold(f32::MIN, f32::max);
+            assert!((line.left() - leftmost).abs() < 0.01, "{profile:?}");
+            assert!((line.right() - rightmost).abs() < 0.01, "{profile:?}");
+        }
+    }
+
+    /// Every painted rectangle's rect, fill and stroke width.
+    fn flat_rects(shape: &egui::epaint::Shape, out: &mut Vec<(egui::Rect, egui::Color32, f32)>) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) => out.push((rect.rect, rect.fill, rect.stroke.width)),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    flat_rects(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
 
     #[test]
     fn the_gallery_draws_the_real_tab_frames_and_a_chip() {
@@ -86,6 +188,7 @@ mod tests {
                             &freminal_common::themes::CATPPUCCIN_MOCHA,
                             freminal_common::tab_group::TabGroupColor::Blue,
                             "group",
+                            None,
                         )
                         .rect
                         .height(),

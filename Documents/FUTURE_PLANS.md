@@ -1325,6 +1325,47 @@ freminal-side phases shipped in v0.13.2.
 
 ---
 
+### C.4 — Task 105: Kitty Drag & Drop (OSC 72)
+
+**Status:** Planned, taken out of v0.13.4 on 2026-12-25 (maintainer). Blocked by the windowing
+stack: winit 0.30 has no drag-and-drop API that can carry what the protocol needs, so the work
+waits for a winit release that has one, or for platform code in `freminal-windowing`. The plan
+is in `PLAN_VERSION_130_4.md`, Task 105.
+
+---
+
+### C.5 — Task 189: Kitty Keyboard Lock-State Bits
+
+**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer). winit does not report Caps
+Lock and Num Lock state; an earlier attempt was reverted in Task 114. The stub is in
+`PLAN_VERSION_130_4.md`, Task 189.
+
+---
+
+### C.6 — Tasks 190–192: the Kitty 1.0 Watch (TENTATIVE)
+
+**Status:** Tentative, taken out of v0.13.4 on 2026-12-25 (maintainer). Input protocols (190),
+text and rendering (191) and small additions (192, which also depends on Task 105) wait for
+kitty 1.0 and stable specifications. The stubs are in `PLAN_VERSION_130_4.md`, Tasks 190–192.
+
+---
+
+### C.7 — Task 208: Nix Binary Cache (Cachix)
+
+**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
+It needs the maintainer to create the cache and add its token as a repository secret; the rest
+is a small CI change. The stub is in `PLAN_VERSION_130_4.md`, Task 208.
+
+---
+
+### C.8 — Task 212: macOS Option-as-Alt Check
+
+**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
+A hands-on check of shipped behaviour (137.C17) that needs a Mac; it is on the maintainer's
+manual checklist. The stub is in `PLAN_VERSION_130_4.md`, Task 212.
+
+---
+
 ## Notes
 
 - B.1 (Remote Mux) remains deferred — local muxing is Task 58 (v0.5.0); remote mux is Task 86.

@@ -1,4 +1,4 @@
-# PLAN_VERSION_130_4.md — v0.13.4 "Drag & Drop"
+# PLAN_VERSION_130_4.md — v0.13.4 "Protocol Completion"
 
 Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-work
 analysis, reference specs and cross-milestone design decisions live in the overview,
@@ -50,12 +50,22 @@ Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
 
-- v0.13.4 is every task in this document **except the kitty 1.0 watch (Tasks 190–192)**. The
-  maintainer decides those after the rest of v0.13.4 is done.
-- Kitty work not finished in v0.13.4 is pulled out afterwards and scheduled then. Today that
-  means Tasks 105 and 189, which are blocked on the windowing stack.
+- As scoped on 2026-12-21, v0.13.4 was every task in this document **except the kitty 1.0 watch
+  (Tasks 190–192)**, which the maintainer would decide once the rest was done.
+- Kitty work not finished in v0.13.4 was to be pulled out afterwards and scheduled then, which
+  meant Tasks 105 and 189, blocked on the windowing stack. The scope close below did that.
 - Unicode 18 (issue #626) and `unicode-segmentation` 1.14 stay out; see "Unicode 18 (out of
   scope)" below.
+- **Scope close (maintainer, 2026-12-25).** v0.13.4 ships without seven tasks, all moved to
+  `FUTURE_PLANS.md` Category C with their numbers kept:
+  - Tasks 105 (drag and drop) and 189 (lock-state bits) wait on winit (C.4, C.5).
+  - Tasks 190–192, the kitty 1.0 watch, wait on kitty 1.0 (C.6).
+  - Task 208 (Cachix) needs the maintainer's cache and token and does not gate a release (C.7).
+  - Task 212 (macOS Option-as-Alt check) needs a Mac; it is on the manual checklist and does
+    not gate a release (C.8).
+
+  The codename changes from "Drag & Drop" to "Protocol Completion", since drag and drop no
+  longer ships in this release.
 
 ## Execution model (lanes)
 
@@ -125,25 +135,25 @@ Why each lane is ordered as it is:
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Complete    | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Complete    | 170                                |
-| 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
-| 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
+| 105 | Kitty Drag & Drop (OSC 72)                | deferred  | XL    | Planned     | 102, 133; windowing DnD capability |
+| 189 | Kitty Keyboard: Lock-State Bits           | deferred  | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Complete    | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
-| 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
-| 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
-| 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
+| 190 | Kitty 1.0 Input Protocols                 | deferred  | L     | Tentative   | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering              | deferred  | XL    | Tentative   | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions                 | deferred  | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Complete    | 104                                |
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
-| 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
+| 208 | Nix Binary Cache (Cachix)                 | deferred  | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Complete    | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Complete    | 145                                |
-| 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
+| 212 | macOS Option-as-Alt Check (137.C17)       | deferred  | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Complete    | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Complete    | 159, 177; R215.1 ruled             |
@@ -173,6 +183,7 @@ Why each lane is ordered as it is:
 | 256 | Presentation and Terminal State Reports   | v0.13.4   | M     | Complete    | 254; R254.10, R256.1–R256.4 ruled  |
 | 243 | Mouse Reporting Edge Cases                | v0.13.4   | S     | Complete    | 97, 170; R243.1, R243.2 ruled      |
 | 237 | zsh and fish Integration Parity           | v0.13.4   | M     | Complete    | 219; Q237.1–Q237.2 ruled           |
+| 257 | Tab Group Line and Chip Count Legibility  | v0.13.4   | S     | Complete    | 180; R257.1–R257.6 ruled           |
 
 ---
 
@@ -18119,3 +18130,313 @@ Changes to protocols that already have a task are recorded on that task's stub, 
   truthfully issue none and answer `EPERM`.
 - The drag-and-drop `T=` (symlink target type, advertised as `T=1` in the `t=q` reply) and
   `o=` (action on drag finished) keys fold into Task 105.
+
+## Task 257 — Tab Group Line and Chip Count Legibility (v0.13.4; activated 2026-12-24)
+
+**Goal.** Two legibility fixes to Task 180's tab groups, from the maintainer's use of the merged
+build. Branch `task-257/group-line-chip-count`, cut from `main` at `c0db8bac` (Task 180 merged in
+PR #725).
+
+**The maintainer's report (2026-12-24).**
+
+1. On the **active** tab the group-colour underline is close to invisible. The line is 2 pt
+   (`GROUP_LINE_THICKNESS`, `freminal/src/gui/menu.rs`), drawn inside the tab frame by
+   `group_line_rect`, so on the active tab it sits on the accent fill. The default red group
+   colour on the active blue fill has almost no contrast.
+2. The tab **count on a collapsed group chip** is too small (11 pt, against the name's 13 pt).
+
+### 257 — Rulings
+
+- **R257.1 — maintainer, 2026-12-24 (option A).** The group line moves off the tab fill. It runs
+  along the bar's background **below** the tab frames, separated from every frame (the active
+  tab's accent fill included) by a gap of bar background of 1–2 pt, chosen and justified by the
+  task lead. Adjacent tabs of one group read as one continuous line under the whole group, as in
+  Chrome, across the gaps between them. The bell underline stays inside the frame, so the two
+  never touch. The task lead decides and records the behaviour for the dragged or floating tab,
+  the hovered tab, a collapsed chip and the overflow menu; whether the bar needs extra height,
+  and if so that it does not shift the terminal area unexpectedly; damage and repaint
+  (`freminal-damage-model`); and the hover-reach hit testing of R180.20. Anything a user would
+  notice that the ruling does not settle goes to the maintainer with a recommendation.
+- **R257.2 — maintainer, 2026-12-24 (inverted pill).** A collapsed chip's count is drawn at the
+  **group name's text size**, inside a small rounded pill **filled with the chip's text colour**,
+  with the digits in the **group colour**: the chip name's own, already contrast-checked pair,
+  swapped. A contrast test covers every theme and every group colour at 3:1 (as 180.C4 used) and
+  fails if the colours are not swapped. The layout is checked: the chip's width calculation and
+  `CHIP_MIN_WIDTH`, truncation of long names, and two- and three-digit counts.
+- **Contrast for R257.1.** A test holds the group line's colour against the **bar background** to
+  3:1 for every theme and group colour. Failing combinations are reported to the maintainer, not
+  met by weakening the threshold.
+- **R257.3 — maintainer, 2026-12-24: a constant 4 pt band.** The bar keeps the band below the
+  tab row whether or not the window has groups (`Modern` 31 pt, `Retro` 41 pt), so the terminal
+  never moves when the first group appears or the last goes.
+- **R257.4 — maintainer, 2026-12-24: a 2 pt gap** between the frames and the line.
+- **R257.5 — maintainer, 2026-12-24: no line under a collapsed chip.**
+- **Hands-on check — maintainer, 2026-12-24:** the build at `46cf97a7` looks good.
+- **R257.6 — maintainer, 2026-12-24 (257.C1, as recommended).** While a tab is dragged, its line
+  takes the colour of the group it will land in, decided by the same rule the drop applies, so the
+  two cannot disagree. When it will land outside every group, it draws no line. A dragged chip is
+  unchanged.
+- **Changelog.** The maintainer accepted correcting the unreleased `changelog.d/tab-groups.toml`
+  in place rather than adding a fragment.
+
+### 257 — Task-lead decisions (R257.1's open points)
+
+Recorded here, and shown to the maintainer on the hands-on build at `46cf97a7`. The band, the gap
+and the collapsed chip were accepted as R257.3–R257.5.
+
+- **Gap: 2 pt** (`GROUP_LINE_GAP`), with the line still 2 pt thick. egui's anti-aliasing feathers
+  each edge by about half a physical pixel into the gap (epaint's 1 px feather, split across the
+  edge), the frame's rounded bottom edge and the line's own edge alike. At 1 pt that leaves only
+  about 0.25 px of pure bar colour at a 1.25 scale factor, so the line would still seem to touch
+  the active fill, which is the reported fault. 2 pt leaves about 1 px clear at 1.0 and 1.5 px at
+  1.25. (First recorded as two and 2.5 px, which counted no feather; corrected after review.)
+- **Extra height: yes, a constant band.** The bar reserves `GROUP_LINE_GAP +
+  GROUP_LINE_THICKNESS` = 4 pt below the tab row under both profiles, **whether or not the window
+  has groups**: `Modern` 27 → 31 pt, `Retro` 37 → 41 pt. So creating the first group or removing
+  the last never moves the terminal area or reflows it. The terminal moves once, by 4 pt, on the
+  upgrade, and otherwise only where it already does (the bar shown or hidden, a profile change).
+  The alternative, a band only while the window has groups, saves 4 pt in a window without groups
+  but moves and reflows every pane whenever the first group is made or the last one goes.
+- **Shape of the line.** One segment per run of consecutive drawn members of a group: from the
+  left edge of the group's expanded chip (or of its first drawn tab, when the run starts inside
+  the group) to the right edge of its last drawn tab, across the gaps between them. Ends rounded
+  by half the thickness. Ungrouped tabs have none. On a bottom bar the band and the line are
+  still below the tabs (Task 180's decision).
+- **Collapsed chip: no line.** The chip is already filled with the group colour, and the line
+  marks which tabs belong to a group; a collapsed group shows none.
+- **Hovered tab: unchanged.** The line is outside every frame, so the hover fill never meets it.
+- **Dragged tab.** The floating tab carries its own segment under it, never joined to the
+  neighbours'. The tabs that stay join as above at their animated places. A dragged chip block
+  carries one segment across the chip and its tabs. Under R257.6 the floating segment is in the
+  colour of the group the drop would give the tab, and absent when it would be ungrouped (first
+  recorded as its current group; changed by 257.C1).
+- **Overflow menu: unchanged.** Its group header rows already carry a swatch.
+- **Bell underline.** It stays inside the frame at the bottom edge. The `lift` that raised it
+  above the inner group line is no longer needed and goes.
+- **Hit testing (R180.20).** The band is part of the bar's panel, so it is inside the head rect
+  the hover reach grows from. A pointer in the band counts as over chrome, and the reach now ends
+  5 pt below the band. That only over-reports (an extra frame), which is the safe direction. The
+  line is not interactive.
+- **Damage.** No new trigger and no new sampled state. The line is a function of what
+  `TabBarSample` already samples (tab ids, the active tab, membership, group colours and collapse),
+  the drag and popup signals, and `ChromeLayoutSample`'s head rects (the bar's height). Any change
+  to the line is therefore already a chrome `Changed` frame, presented in full: the existing
+  tab-bar classification. The one-off height change is a head-rect change.
+
+### 257 — Decomposition
+
+Verification for every code subtask, each run as
+`cd /home/fred/GitHub/freminal-257 && nix develop . --command …`: `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo machete`. Each
+code subtask runs the callgrind gate on `tab_bar/*` and `damage_decision/stage_chrome_steady_frame`
+against the base build (`c0db8bac`) before the next one starts.
+
+| #     | Subtask                                                               | Status      |
+|-------|-----------------------------------------------------------------------|-------------|
+| 257.0 | Bench baseline at the base commit                                     | Done        |
+| 257.1 | Group line below the tab frames, continuous per group (R257.1)        | Done        |
+| 257.2 | Collapsed chip count in an inverted pill (R257.2)                     | Done        |
+| 257.3 | `docs/tabs.md`, `DESIGN_DECISIONS.md`, changelog fragment, site data  | Done        |
+| 257.4 | Hands-on build, gates, spec and adversarial reviews                   | Done        |
+
+- **257.0 — Baseline.** Done (2026-12-24). The `tab_bar_bench` and `render_loop_bench` binaries
+  built at `c0db8bac` are kept for the gates. Callgrind instructions per call (`--toggle-collect`
+  on `TabBarFixture::frame` and on `stage_chrome_frame`, `--profile-time 1`):
+
+  | ID                                          | Ir per call |
+  | ------------------------------------------- | ----------- |
+  | `tab_bar/few_tabs/4`                        | 280,430     |
+  | `tab_bar/overflow/40`                       | 545,248     |
+  | `tab_bar/groups/12`                         | 685,524     |
+  | `tab_bar/overflow_groups/40`                | 690,206     |
+  | `tab_bar/long_titles/8`                     | 481,143     |
+  | `tab_bar/mid_drag/8`                        | 481,277     |
+  | `damage_decision/stage_chrome_steady_frame` | 517         |
+
+- **257.1 — Group line below the frames (R257.1).**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/tab_geometry.rs`,
+    `freminal/src/gui/chrome_preview.rs`, `freminal/examples/chrome_gallery.rs`, and
+    `freminal/src/gui/app_impl/window_bench.rs` only if a bar-height constant there must follow.
+  - The line, the band and the bell underline as in the decisions above.
+  - Tests:
+    - the line is outside every tab and chip frame, at least the gap below each, and inside the
+      bar's panel; one continuous segment per group across its chip, tabs and the gaps between
+      them; separate segments for separate groups; none for ungrouped tabs or a collapsed chip;
+    - on the active tab the line never overlaps the accent fill, and hover changes no line;
+    - the bar is 31 pt (`Modern`) and 41 pt (`Retro`) tall, with and without groups;
+    - the bell underline is inside the frame and clear of the line;
+    - on a bottom bar the line is below the tabs;
+    - mid-drag, the floating tab carries its own segment, and a dragged chip block one;
+    - the line's colour against the bar background is at least 3:1 for every bundled theme and
+      group colour, under both profiles.
+  - `chrome_gallery` shows a group, its chip and two tabs, one of them active, with the line.
+  - **Done (2026-12-24).**
+    - `group_line_segments` (`tab_geometry.rs`) is a pure function over the drawn frames
+      (`LineEntry`: group and colour, frame, `LineFloat::{Placed, Floating}`). Both strips collect
+      the frames of a grouped window; `show_group_line` reserves the 4 pt band from the row's own
+      rect with `advance_cursor_after_rect` (no widget) and paints the segments.
+    - Heights: `Modern` 31 pt (frames 26, row 27, band 4), `Retro` 41 pt, with and without groups.
+    - The bell underline lost its `lift`. `TabFacts` no longer carries the group ink.
+    - The line's colour against `panel_fill` is at least 3:1 for every theme, colour and profile:
+      no combination failed.
+    - Two R180.20 hover-reach tests are re-anchored to the tab frame: egui's own reach starts at
+      the frame, the window's at the panel (band included), so the window over-reports by the
+      band, never under-reports.
+    - Review sent back: the band was reserved with a hover-sensing `allocate_rect`.
+    - Gate (callgrind Ir per call against `c0db8bac`): `few_tabs/4` +0.10%, `overflow/40` +0.15%,
+      `groups/12` −0.37%, `overflow_groups/40` −5.76%, `long_titles/8` +0.10%, `mid_drag/8`
+      +0.04%; `stage_chrome_steady_frame` 517 → 522 (+1.0%; the line is not on its path).
+- **257.2 — Collapsed chip count (R257.2).**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/tab_strip_entries.rs` (only if the
+    count's type or width calculation needs it), `freminal/src/gui/chrome_preview.rs`,
+    `freminal/examples/chrome_gallery.rs`.
+  - The count at the name's size in a rounded pill filled with `on_fill`, digits in `fill`; never
+    cut, the name cut first.
+  - Tests: drawn live for every bundled theme and group colour, the pill's fill is the chip's
+    text colour and the digits are the group colour, and both the digits on the pill and the pill
+    on the chip reach 3:1. Layout: counts of one, two and three digits, with a long name, an
+    unnamed group and an attention badge, keep the chip between `CHIP_MIN_WIDTH` and
+    `TAB_MIN_WIDTH`, the pill whole inside the chip and the digits inside the pill.
+  - `chrome_gallery` shows collapsed chips with one-, two- and three-digit counts.
+  - **Done (2026-12-24).**
+    - `show_chip_count` (`menu.rs`) lays the digits out at `CHIP_TEXT_SIZE` (13 pt, shared with the
+      name) and paints a pill `CHIP_COUNT_PADDING` (4 pt) wider than them each side, at least as
+      wide as tall, never taller than the content row, with a half-height radius. It senses only
+      hover, so a click on the digits still toggles the chip (tested).
+    - Chip widths with the name `g`: 48.78 pt (one digit), 56.09 (two), 63.44 (three), the same
+      under both profiles.
+    - The contrast test draws a collapsed chip live for every theme, colour and profile and reads
+      the painted pill fill and digit colour back. It checks the roles (pill `on_fill`, digits
+      `fill`) and both pairs at 3:1. No combination failed. With the two colours swapped in
+      production, it fails (checked by the implementer, then reverted).
+    - The layout test covers counts 1, 12 and 128, with a short name, a long name and no name, each
+      with no mark, a bell and an error badge. It checks the chip stays between `CHIP_MIN_WIDTH`
+      and `TAB_MIN_WIDTH`, the pill sits inside the chip and the digits inside the pill, and only
+      the name is cut.
+    - Gate (callgrind Ir per call against `c0db8bac`): `few_tabs/4` +0.29%, `groups/12` +0.35%,
+      `overflow_groups/40` −5.75%, `long_titles/8` −0.06%; `overflow/40` +0.37% and `mid_drag/8`
+      −0.05% on 3-second runs. The 1-second runs read +6.0% and +1.7%; the per-call figure counts
+      the fixture's warm-up frames, so a short run is skewed. `stage_chrome_steady_frame` 518
+      (+0.2%).
+- **257.3 — Docs.** `docs/tabs.md` (the line's place, the count), the Task 180 entry in
+  `DESIGN_DECISIONS.md`, the unreleased `changelog.d/tab-groups.toml` fragment (the feature has
+  not shipped in a tag, so the fragment is corrected rather than a new one added, per
+  `freminal-changelog`), and `cargo xtask site-data`.
+  - **Done (2026-12-24).** `docs/tabs.md` describes the line below the tabs (none on a collapsed
+    group), the count's pill, the room the bars keep for the line, and the bell underline inside
+    the tab. `DESIGN_DECISIONS.md` gains "The group line and the collapsed count", and its bell
+    paragraph and bar heights are corrected. `changelog.d/tab-groups.toml` mentions the line and
+    the count. `lint-markdown`, `changelog check` and `site-data` (to `/tmp/opencode`) pass. The
+    task lead rewrapped long lines and replaced a ruling number in `DESIGN_DECISIONS.md` with a
+    section reference.
+- **257.4 — Close-out.** Hands-on build for the maintainer, the full gate list, a spec review
+  and an adversarial review, with every finding fixed or recorded as a 257.C entry.
+  - **Done (2026-12-24).** The maintainer confirmed the hands-on build at `46cf97a7`. Both reviews
+    of `561168ba` are fixed in `2c23688d`, except 257.C1, which waits on a ruling. Every gate is
+    green on `2c23688d`: suite (20474 passed, 2 skipped), clippy, machete, fmt, `check-docs`,
+    `check-windows`, `check-macos`, `check-gl-pixel`, `lint-markdown`, `changelog check`,
+    `site-data` and `typos`.
+
+### 257 — Cleanup entries
+
+- **257.C1 — While dragging, the floating tab's line shows the group it was in, not the one the
+  drop will give it.**
+  - **Where found:** the adversarial review of `561168ba` (finding R2).
+  - **Impact:** the floating tab's segment takes its current group's colour (`line_member`), but
+    `drop_membership` decides the group at the drop. A tab of group A dragged between two ungrouped
+    tabs still shows A's line and is ungrouped when dropped. Dragged into the middle of group B, it
+    shows A's line over B's and joins B. An ungrouped tab over B already reads right: it has no
+    line of its own and sits over B's joined line. This follows the decision recorded at
+    activation ("its own segment in its group's colour"), which the maintainer saw on the hands-on
+    build.
+  - **Scope:** the floating entry's `LineMember` in `show_dragged_strip`, plus live drag tests.
+  - **Approach (recommended):** colour the floating segment by `drop_membership(left, right, own)`
+    at the drag's current gap, and draw none when that is `None`, so the line previews where the
+    tab lands. The alternative is to keep the current behaviour and accept it.
+  - **Verification:** drag tests for each case: into another group, between ungrouped tabs, and
+    staying at its own group's edge.
+  - **Ruling:** R257.6, as recommended.
+  - **Status: fixed.** `membership_after_move` (`tab_groups.rs`) is the one rule: the tab's new
+    neighbours in the list without it, decided by `drop_membership`. `TabManager::group_after_move`
+    wraps it, and both `move_tab` and the strip's `dragged_line_member` call it; the preview reads
+    the drag's current gap through `drop_of`, as the drop does. When `drop_of` sends nothing, the
+    tab keeps its own line, as the drop keeps its group. The target's colour comes from
+    `StripEntries::ink_of`, which has every group's chip, shown or not.
+    - Tests: A between ungrouped tabs (no line), A into the middle of B (B's line), an ungrouped
+      tab over B (B's line), A within A (A's line); each releases there and checks the tab's group
+      matches the line. An exhaustive test compares `membership_after_move` with the old
+      remove-insert-read computation for every layout of up to six tabs over two groups.
+    - One existing drag test now drags its tab to its own group's edge: the old destination leaves
+      the group, which under R257.6 has no line.
+    - Focused adversarial review: no blockers. Its four findings (the exhaustive test and a
+      leftward join, a helper's doc, a wider margin in two boundary tests, `ink_of` in place of a
+      walk) are fixed.
+    - Gate (callgrind Ir per call, 3-second runs against base `c0db8bac`): `few_tabs/4` −0.20%,
+      `overflow/40` −0.03%, `groups/12` +0.13%, `overflow_groups/40` −1.81%, `long_titles/8`
+      +0.05%, `mid_drag/8` −0.02%; `stage_chrome_steady_frame` 515 → 518. All other gates green,
+      `typos` included (suite: 20481 passed, 2 skipped).
+
+- **257.C2 — The first two Scope bullets still described the pre-close scope.**
+  - **Where found:** CodeRabbit on PR #736 (thread 5058488093).
+  - **Impact:** they said v0.13.4 is every task except 190–192 and that 105 and 189 would be
+    pulled out later, contradicting the "Scope close" bullet under them.
+  - **Scope and approach:** rewrite both in the past tense, keeping the 2026-12-21 history.
+  - **Verification:** `cargo xtask lint-markdown`.
+  - **Status: fixed** in the CodeRabbit commit.
+- **257.C3 — The gap decision still gave the uncorrected clear-gap figures.**
+  - **Where found:** CodeRabbit on PR #736 (thread 5058488095).
+  - **Impact:** "Gap: 2 pt" in the task-lead decisions said two and 2.5 clear pixels; the review
+    correction (spec R1) had reached the source comment and `DESIGN_DECISIONS.md` but not this
+    bullet.
+  - **Scope and approach:** checked against epaint 0.38.1 (the pinned egui's `epaint`): its
+    feather is 1 px (`feathering_size_in_pixels`), offset half each side of an edge, so each edge
+    takes about 0.5 px of the gap. The bullet now says about 1 px at 1.0 and 1.5 px at 1.25 (0.25
+    px for 1 pt at 1.25). The source comment and `DESIGN_DECISIONS.md` already agree; `docs/tabs.md`
+    and the changelog fragment give no figures.
+  - **Verification:** grep for the old figures across the plan, docs, fragment and source.
+  - **Status: fixed** in the CodeRabbit commit.
+- **257.C4 — A collapsed chip's count was no longer in the accessibility tree.**
+  - **Where found:** CodeRabbit on PR #736 (thread 5058488098).
+  - **Impact:** the count used to be a `ui.label`; 257.2 paints it, so a screen reader could no
+    longer read how many tabs a collapsed group holds.
+  - **Scope and approach:** `show_chip_count` registers the pill's response the way egui 0.38.1's
+    own `Label` does: `widget_info` with `WidgetInfo::labeled(Role::Label, …, text)`. Look, size
+    and the hover-only sense are unchanged, and the invisible size probe adds no node.
+  - **Verification:** `a_collapsed_chips_count_is_exposed_to_accessibility_once` (one AccessKit
+    node reads "12"; it fails with the registration removed) and
+    `an_expanded_chip_exposes_no_count_to_accessibility`. `tab_bar_bench` medians before and after
+    (µs): `few_tabs/4` 19.02 → 18.97, `overflow/40` 38.04 → 37.63, `groups/12` 48.01 → 47.61,
+    `overflow_groups/40` 45.63 → 45.42, `long_titles/8` 32.34 → 32.38, `mid_drag/8` 32.10 → 31.93.
+  - **Status: fixed** in the CodeRabbit commit.
+
+### 257 — Review findings and dispositions
+
+- **Spec review of `561168ba`:** no blockers.
+  - **R1 (should-fix):** the gap's justification counted no blur. Fixed: each edge feathers about
+    half a physical pixel into the gap, so 1 pt leaves about 0.25 px clear at 1.25, and 2 pt leaves
+    about 1 px at 1.0 and 1.5 px at 1.25 (the source comment, `DESIGN_DECISIONS.md`, and the
+    decision above).
+  - **R2:** a long line in `docs/tabs.md`, rewrapped.
+  - **R3:** the pill's doc now says it is no taller than the interaction height, as the code
+    does.
+  - **R4:** the line-contrast test notes that the drawn-line tests pin the palette fill as the
+    painted colour.
+  - **R5:** `DESIGN_DECISIONS.md` records that the overflow menu is unchanged.
+- **Adversarial review of `561168ba`:** no blockers.
+  - **R1 (should-fix):** fixed. `an_overflowing_strip_cuts_the_group_line_at_the_frames_it_drew`
+    covers a run starting inside the group (no chip) and one ending inside it. Each segment stops
+    at the drawn frames, left of the overflow button, and inside the bar.
+  - **R2 (should-fix):** 257.C1, waiting on a ruling.
+  - **R3:** the `TabBarSample` classification comment in `chrome_damage.rs` now places the line in
+    the band under the tabs.
+  - **R4:** a grouped window's line lists are kept in `PerWindowState::group_line_buffers`, and
+    `group_line_segments` fills a caller's list. A steady grouped frame allocates nothing for the
+    line (test `the_segment_list_is_cleared_and_reused_between_calls`). `app_impl.rs` gained the
+    field's one-line initialiser.
+  - **R5:** same as spec R2.
+  - **R6:** the fragment's sentence reads "A line in the group colour runs under a group's
+    tabs".
+- **Gate after the fixes** (callgrind Ir per call, 3-second runs, base `c0db8bac` and the branch
+  measured together): `few_tabs/4` +0.20%, `overflow/40` −0.01%, `groups/12` +0.28%,
+  `overflow_groups/40` −2.04%, `long_titles/8` +0.04%, `mid_drag/8` +0.01%;
+  `stage_chrome_steady_frame` 515 → 518 (+0.6%).

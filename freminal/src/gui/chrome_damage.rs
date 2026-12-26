@@ -392,10 +392,10 @@ impl PasswordIndicator {
 /// and each group's name, colour and collapse state.
 ///
 /// **Classification: BOUNDABLE-WITH-WORK**, like a title change. The group
-/// chips and the bars under grouped tabs sit inside the tab strip, but chrome
-/// damage has no bounded form (it is `Changed` or `Unchanged`), so a group
-/// change is reported through the same `tab_title_changed` row and presented
-/// in full.
+/// chips sit inside the tab strip and the group line in the band under the
+/// tabs, still inside the tab bar's panel, but chrome damage has no bounded
+/// form (it is `Changed` or `Unchanged`), so a group change is reported
+/// through the same `tab_title_changed` row and presented in full.
 ///
 /// Sampled at the moment the tab bar is drawn, **before** anything that can
 /// change those values later in the same frame (the window-command drain that
