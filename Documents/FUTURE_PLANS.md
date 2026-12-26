@@ -793,16 +793,14 @@ the scrollback becomes a save splice (`splice_below_region`) of the deleted coun
 **Status: done.** Absorbed into Task 193 as subtask 193.7 (R193.4, 2026-12-22), complete in
 v0.13.4. The entry is kept for its history.
 
-The `multicell_ops` target's differential oracle follows row content and prompt marks through
-every remap a scroll splice records, but it has no operation that creates a command block or an
-image placement, so the splice's remap of those two is pinned only by the deterministic
+The `multicell_ops` target's differential oracle followed row content and prompt marks through
+every remap a scroll splice records, but had no operation that created a command block or an
+image placement, so the splice's remap of those two was pinned only by the deterministic
 equivalence test (`freminal-buffer/src/buffer/splice_remap_tests.rs`), not fuzzed.
 
-**Approach:** append extended operations (the 245 escape) that open and close a command block
-at the cursor and place a small image, and extend the oracle to check that each survivor sits
-on the content it was on. **Trigger:** the next task that adds `multicell_ops` operations
-(Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
-seeds add golden lines, existing lines unchanged).
+**What was done:** extended operations (the 245 escape) open and close a command block at the
+cursor and place a small image, and an oracle checks that each surviving block boundary and
+placement sits on the content it was on (`fuzz/src/multicell_ops/row_holders.rs`).
 
 ### B.54 — The VT420 Rectangle Set, and DA1 Feature 28
 
@@ -1162,8 +1160,8 @@ upgrade. R145.1 limits that to one version; no script emits the old form any mor
 
 **Approach:** delete the legacy branch in `parse_ftcs_params`, its tests (reversed: the old form
 is then a foreign marker) and its mention in `DESIGN_DECISIONS.md` ("The OSC 133 marker
-convention") and the user docs. **Trigger:** the first minor release after v0.13.4; the
-maintainer gives it a task number when that version is activated. **Scope:** Small.
+convention") and the user docs. **Trigger:** as the retired plan scheduled it, "the first
+release after v0.13.4; the maintainer gives it a task number when that version is activated". **Scope:** Small.
 
 ---
 

@@ -3741,7 +3741,7 @@ the `?1045` cycle through the scroll region is reduced modulo its height.
   After a failed `?45` wrap below a region the cursor stays on the last row reached; xterm leaves it
   one row up.
 - **Entering VT52 mode saves and clears what xterm clears** (DECAWM, `?45`, `?1045`, DECLRMM and its
-  margins, DECOM, IRM, LNM including the Enter key's copy, and the SGR rendition); `ESC <` restores
+  left/right margins (the top/bottom region is kept), DECOM, IRM, LNM including the Enter key's copy, and the SGR rendition); `ESC <` restores
   them. The OSC 8 hyperlink is kept. DECSCNM is left alone: xterm clears the flag without repainting,
   so its screen stays reversed. RIS drops the save; DECSTR keeps it.
 - **Origin mode honours the left margin.** With DECOM and DECLRMM on, absolute column moves and the
@@ -6921,9 +6921,15 @@ The v0.13.x goal was 1:1 compliance with every current, stable kitty protocol ex
 code-grounded audit (2026-10-08) found that every protocol freminal already claimed had real spec
 deviations and that six protocol pages (pointer-shape stack, unscroll, colour control, DECCARA,
 clipboard OSC 5522, misc) were not on the roadmap at all. The audit treated freminal's own docs
-as claims to verify, not evidence. The goal is met except for two stable-spec gaps that winit
-blocks: drag and drop (no DnD API in winit 0.30) and the keyboard `caps_lock` / `num_lock` bits
-(winit reports no lock state). Both sit in `FUTURE_PLANS.md` C.4 and C.5.
+as claims to verify, not evidence. Two stable-spec features remain unimplemented because winit
+blocks them: drag and drop (no DnD API in winit 0.30) and the keyboard `caps_lock` / `num_lock`
+bits (winit reports no lock state); both sit in `FUTURE_PLANS.md` C.4 and C.5. Separately,
+freminal keeps documented divergences where the spec is silent or a maintainer ruling chose
+another behaviour; each is listed per protocol in `KITTY_PROTOCOL_REFERENCE.md`. Examples
+recorded here: unscroll removes an image whose origin would precede row 0, which kitty keeps
+("Unscroll Removes an Image Whose Origin Would Precede Row 0"); unscroll caps its count at the
+region height ("Unscroll and Saving From Top-Anchored Regions"); DECSACE survives DECSTR ("DECCARA and DECSACE"); a full colour stack ignores a push
+("Colour Control and the Colour Stack").
 
 ### What "stable" meant
 
@@ -7043,8 +7049,9 @@ Behaviour is in `KITTY_PROTOCOL_REFERENCE.md`; this records why it is built as i
   scrollback text saved by a margined scroll keeps no image.
 - **Known gaps, scheduled.** Plain SD, RI, IL, DL rotate in place and record no remap, so marks
   and blocks stay on their row numbers while text moves under them (B.65). A tall text-sizing
-  block torn at the window top by a plain scroll keeps its scrollback rows (B.60 became Task 246).
-  The fuzz targets create no blocks or placements through splices (B.45).
+  block torn at the window top by a plain scroll kept its scrollback rows (fixed by Task 246; see
+  "Erasing a Text-Sizing Block Erases It Whole, History Included").
+  The fuzz targets created no blocks or placements through splices (fixed by Task 193, B.45).
 - **Fuzz scheme.** `multicell_ops` tag byte 245 is a prefix: the next byte selects an extended op,
   appended and never renumbered, an out-of-range selector wraps. A test checks committed inputs
   use in-range selectors, since an appended op would silently reinterpret them. A differential
@@ -7069,7 +7076,9 @@ and each kitty difference is a documented divergence in `KITTY_PROTOCOL_REFERENC
   top, which is not copied.
 - **No side effects (VT510).** Cursor, pending wrap, current SGR, text, images and placements are
   untouched; a Unicode-placeholder cell's foreground (an image id) changes like any other.
-- **SGR 0 keeps the OSC 8 hyperlink** (xterm and kitty agree); SGR 8/28 do nothing, as for `CSI m`.
+- **SGR 0 keeps the OSC 8 hyperlink** (xterm and kitty agree). DECCARA applies its list through
+  the same SGR code as `CSI m`, so SGR 8 conceals and 28 reveals the cells in the extent (conceal
+  was a no-op when DECCARA landed; implemented by Task 200, see "SGR Decoration Completion").
 - **DECSACE** is one value per terminal, kept across screen switches; RIS resets it to stream,
   DECSTR keeps it (VT510 Table 5-9, xterm; kitty resets on DECSTR). DECRQSS `*x` replies 0 or 2.
 - **Parameter cap `MAX_DECCARA_PARAMS` = 256.** xterm keeps 30 and folds later digits into the
@@ -7269,7 +7278,10 @@ for `right + 1` was rejected: two sources of truth that can disagree.
   clamps the cursor to half the width and keeps the wrap flag, as xterm's `repaint_line`. That
   applies only when DECLRMM is off; xterm ignores the controls under margins.
 - **Visible effects.** CPR reports the last column, and the GUI draws the cursor on it (xterm
-  and kitty both do). No snapshot field carries the state: the snapshot has `CursorPos` only.
+  and kitty both do). The snapshot carries the state as `cursor_wrap: WrapState` beside
+  `cursor_pos`, since a cursor holding a pending wrap is otherwise indistinguishable from one on
+  the last column (added for click-to-move; see "Click to Move the Cursor at a Prompt: Gating and Rejected
+  Designs").
 - **Deliberate kitty-over-xterm choices:** a glyph wider than the line, arriving on a pending
   wrap, leaves the cursor where it is (xterm wraps first); an image placed at a pending wrap
   starts one column past the line (kitty, probed); xterm's CR under DECOM goes to the left
@@ -7422,9 +7434,10 @@ one column. Only a one-column word collapses on release and reaches the counter.
   the selection (translated with it through reflow), as xterm `ComputeSelect` and kitty's
   `initial_extent` do. Word lookups in a drag use the snapshot row, not the pointer row, which
   differ with a folded block in view.
-- The line is still the visual row. xterm and kitty select the soft-wrapped logical line (kitty
-  into scrollback); that needs a per-row wrap flag across the snapshot boundary and was split
-  into its own task, with the blank-trim rule decided there.
+- The line was still the visual row here. xterm and kitty select the soft-wrapped logical line
+  (kitty into scrollback); that needed a per-row wrap flag across the snapshot boundary and was
+  split into its own task (fixed by Task 221; see "Selection Units: Logical Lines and Word
+  Characters").
 
 ---
 
@@ -7702,7 +7715,8 @@ redacts string sequences, OSC 5522 included).
   ends after at most one pass per byte.
 - **The log calls on the OSC 52, 99, 5113 and 5522 paths were audited**: none formats a payload,
   MIME name, path or password. The OSC 99 `i=` id is logged as a length. Notification backend error
-  text from the daemon is the one open spot (`FUTURE_PLANS.md` B.59).
+  text from the daemon was the one open spot (fixed by Task 245; see "Notification Errors Are
+  Logged by Kind").
 
 ---
 
@@ -8139,7 +8153,9 @@ Decisions from the reference-data audit that apply to future entries:
   registry (DEC STD 070 returned once its PDF was read for DECRQPSR).
 - **VT52 has one entry per escape.** In VT52 mode `save_and_clear_modes_for_vt52` clears DECAWM,
   `?45`, `?1045` and DECLRMM, and nothing can set them again (the table ignores `ESC [`, 8-bit C1
-  is ANSI-only), so VT52 cursor motion stops at the edges. Margins are not cleared.
+  is ANSI-only), so VT52 cursor motion stops at the edges. Clearing DECLRMM resets the
+  left/right margins to full width; they are saved and `ESC <` restores them. The top/bottom
+  scroll region (DECSTBM) is left as it is.
 
 ---
 
