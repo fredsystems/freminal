@@ -44,6 +44,18 @@ impl CharacterSet {
         }
     }
 
+    /// The designator final byte that selects this set: the inverse of
+    /// [`Self::from_designator_final`]. Reports that name a designated set
+    /// (DECCIR) send it.
+    #[must_use]
+    pub const fn designator_final(self) -> u8 {
+        match self {
+            Self::Ascii => b'B',
+            Self::UnitedKingdom => b'A',
+            Self::DecSpecialGraphics => b'0',
+        }
+    }
+
     /// The character an ASCII byte becomes in this set, or `None` when the set
     /// leaves the byte unchanged.
     #[must_use]
@@ -189,6 +201,11 @@ impl CharsetState {
         self.single_shift = Some(slot);
     }
 
+    /// Drop a pending single shift without mapping a character through it.
+    pub const fn clear_single_shift(&mut self) {
+        self.single_shift = None;
+    }
+
     /// Map printable text through GL (or a pending single shift).
     ///
     /// Returns the input untouched, with no allocation, in the overwhelmingly
@@ -248,6 +265,23 @@ mod tests {
             CharacterSet::from_designator_final(b'0'),
             Some(CharacterSet::DecSpecialGraphics)
         );
+    }
+
+    #[test]
+    fn designator_final_round_trips_every_set() {
+        for set in [
+            CharacterSet::Ascii,
+            CharacterSet::UnitedKingdom,
+            CharacterSet::DecSpecialGraphics,
+        ] {
+            assert_eq!(
+                CharacterSet::from_designator_final(set.designator_final()),
+                Some(set)
+            );
+        }
+        assert_eq!(CharacterSet::Ascii.designator_final(), b'B');
+        assert_eq!(CharacterSet::UnitedKingdom.designator_final(), b'A');
+        assert_eq!(CharacterSet::DecSpecialGraphics.designator_final(), b'0');
     }
 
     #[test]
@@ -328,6 +362,14 @@ mod tests {
         state.designate(CharsetSlot::G2, CharacterSet::DecSpecialGraphics);
         state.set_single_shift(CharsetSlot::G2);
         assert_eq!(translated(&mut state, b"qqq"), "\u{2500}qq");
+        assert_eq!(state.single_shift(), None);
+    }
+
+    #[test]
+    fn clear_single_shift_drops_a_pending_shift() {
+        let mut state = CharsetState::default();
+        state.set_single_shift(CharsetSlot::G3);
+        state.clear_single_shift();
         assert_eq!(state.single_shift(), None);
     }
 

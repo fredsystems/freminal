@@ -50,6 +50,7 @@ Every sequence freminal does not fully support, most important first, then in th
 | `ESC followed by any other byte (VT52 mode)`                                                                 | VT52: Other Escape Sequences                      | esc       | stub    | not-planned | —       |
 | `CSI Ps q`                                                                                                   | DECLL — Load LEDs                                 | csi       | stub    | not-planned | —       |
 | `CSI Pt ; Pl ; Pb ; Pr ; Pm $ t`                                                                             | DECRARA — Reverse Attributes in Rectangular Area  | csi       | missing | not-planned | —       |
+| `CSI Ps $ u`                                                                                                 | DECRQTSR — Request Terminal State Report          | csi       | stub    | not-planned | —       |
 | `CSI Ps " q`                                                                                                 | DECSCA — Select Character Protection Attribute    | csi       | missing | not-planned | —       |
 | `CSI Ps SP u`                                                                                                | DECSMBV — Set Margin Bell Volume                  | csi       | stub    | not-planned | —       |
 | `CSI > Pm T`                                                                                                 | XTRMTITLE — Reset Title Mode Features             | csi       | stub    | not-planned | —       |
@@ -72,6 +73,7 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 16 ; spec ST`                                                                                           | Set or Query the Tektronix Background Color       | osc       | stub    | not-planned | —       |
 | `OSC 18 ; spec ST`                                                                                           | Set or Query the Tektronix Cursor Color           | osc       | stub    | not-planned | —       |
 | `OSC Ps ; Pt ST`                                                                                             | Unassigned OSC Numbers                            | osc       | stub    | not-planned | —       |
+| `DCS Ps $ p D...D ST`                                                                                        | DECRSTS — Restore Terminal State                  | dcs       | stub    | not-planned | —       |
 | `DCS @kitty-… ST`                                                                                            | Kitty Kitten Transport                            | dcs       | stub    | not-planned | —       |
 | `APC Pt ST`                                                                                                  | Other APC Sub-command                             | apc       | stub    | not-planned | —       |
 | `CSI ? 1001 h`                                                                                               | Hilite Mouse Tracking                             | dec-mode  | stub    | not-planned | —       |

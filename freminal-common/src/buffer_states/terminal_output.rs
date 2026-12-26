@@ -111,6 +111,20 @@ pub enum DecStatusQuery {
     MultiSession,
 }
 
+/// Which presentation state a DECRQPSR request (`CSI Ps $ w`) asks for.
+///
+/// DEC STD 070 §5.13.2 and the VT510 manual define `Ps` 1 as the cursor
+/// information report (DECCIR) and `Ps` 2 as the tab stop report (DECTABSR);
+/// `Ps` 0 is ignored, and so is every other value (xterm's `CASE_DECRQPSR`
+/// answers only 1 and 2), so neither has a variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentationStateReport {
+    /// `Ps` 1: the cursor information report, DECCIR (`DCS 1 $ u ... ST`).
+    CursorInformation,
+    /// `Ps` 2: the tab stop report, DECTABSR (`DCS 2 $ u ... ST`).
+    TabStops,
+}
+
 /// The four raw rectangle parameters of a DEC rectangle control, as sent.
 ///
 /// Values are 1-based. A field is `None` when its parameter was absent or 0,
@@ -367,6 +381,9 @@ pub enum TerminalOutput {
     },
     /// DECSACE (`CSI Ps * x`): select which cells DECCARA changes.
     SelectAttributeChangeExtent(AttributeChangeExtent),
+    /// DECRQPSR (`CSI Ps $ w`): request a presentation state report. The
+    /// handler answers with `DCS Ps $ u ... ST`.
+    RequestPresentationStateReport(PresentationStateReport),
 }
 
 // Inherently large: exhaustive `Display` impl for all `TerminalOutput` variants used in
@@ -520,6 +537,9 @@ impl std::fmt::Display for TerminalOutput {
             Self::SelectAttributeChangeExtent(extent) => {
                 write!(f, "SelectAttributeChangeExtent({extent:?})")
             }
+            Self::RequestPresentationStateReport(report) => {
+                write!(f, "RequestPresentationStateReport({report:?})")
+            }
         }
     }
 }
@@ -551,6 +571,22 @@ mod tests {
         assert_eq!(
             TerminalOutput::SingleShift(CharsetSlot::G2).to_string(),
             "SingleShift(G2)"
+        );
+    }
+
+    #[test]
+    fn display_presentation_state_report_variants() {
+        assert_eq!(
+            TerminalOutput::RequestPresentationStateReport(
+                PresentationStateReport::CursorInformation
+            )
+            .to_string(),
+            "RequestPresentationStateReport(CursorInformation)"
+        );
+        assert_eq!(
+            TerminalOutput::RequestPresentationStateReport(PresentationStateReport::TabStops)
+                .to_string(),
+            "RequestPresentationStateReport(TabStops)"
         );
     }
 
