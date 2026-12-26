@@ -7,6 +7,11 @@ extension**, using <https://sw.kovidgoyal.net/kitty/protocol-extensions/> as the
 source (kitty 0.49.2, 2026-10-01; re-audited against kitty 0.51.1 on 2026-12-18). That covers both the protocols freminal already claims to
 support and the ones it does not yet implement.
 
+**Outcome (v0.13.4, 2026-12-26): the goal is met for every stable extension except drag and
+drop.** That protocol (Task 105) is stable upstream but blocked locally by winit 0.30's DnD
+API, so it was deferred to `FUTURE_PLANS.md` C.4 at the scope close; full compliance is not
+reached until it lands.
+
 The version was **re-activated and re-scoped on 2026-10-08**. The previous plan
 ("Transfer, Cursors & Text Sizing", Tasks 102–104) assumed the protocols freminal already
 shipped were complete. A full code-grounded audit (summarised below) showed that the
