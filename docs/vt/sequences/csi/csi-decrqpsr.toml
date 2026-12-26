@@ -1,0 +1,70 @@
+family = "csi"
+mnemonic = "DECRQPSR"
+name = "Request Presentation State Report"
+syntax = "CSI Ps $ w"
+status = "done"
+summary = "Reports the cursor information (Ps 1) or the tab stops (Ps 2) in a form DECRSPS can restore."
+description = """
+`CSI 1 $ w` answers with the cursor information report (DECCIR):
+`DCS 1 $ u Pr ; Pc ; Pp ; Srend ; Satt ; Sflag ; Pgl ; Pgr ; Scss ; Sdesig ST`. A terminal with
+default state answers `ESC P 1 $ u 1;1;1;@;@;@;0;2;@;BBBB ESC \\`. The fields are:
+
+- `Pr` and `Pc`: the cursor's row and column, absolute and 1-based. Unlike CPR, origin mode (DECOM)
+  and the left and right margins do not change them. A cursor with a pending wrap reports the column
+  last written: the line's last column, which is the right margin, or the screen edge for text
+  written right of the margin.
+- `Pp`: the page, always 1, because freminal has one page.
+- `Srend`: the rendition of the next character written, as `@` plus bit 4 (8) reverse video, bit 3
+  (4) blink, bit 2 (2) underline and bit 1 (1) bold. The underline bit is set for every underline
+  style, not only for SGR 4 (xterm sets it for SGR 4 alone).
+- `Satt`: the selective-erase attribute, always `@`, because selective erase is not supported.
+- `Sflag`: `@` plus bit 4 (8) a pending wrap, bit 3 (4) a pending SS3, bit 2 (2) a pending SS2 and
+  bit 1 (1) origin mode.
+- `Pgl` and `Pgr`: the slot (0 to 3) invoked into GL and into GR.
+- `Scss`: which slots hold a 96-character set, always `@`, because every supported set has 94
+  characters.
+- `Sdesig`: the set designated in G0, G1, G2 and G3, one final character each and no separators:
+  `B` (ASCII), `A` (United Kingdom) or `0` (DEC Special Graphics).
+
+`CSI 2 $ w` answers with the tab stop report (DECTABSR): `DCS 2 $ u c / c / ... ST`, the 1-based
+column of every tab stop inside the current width, separated by `/`; with no stop set the reply is
+`DCS 2 $ u ST`. The list is never truncated (xterm stops after 26 stops).
+
+Ps 0, any other value and an omitted Ps get no reply. Only the first parameter is read; later
+`;`-separated values are ignored. The reply is framed like every other reply (7-bit or 8-bit
+controls, as S8C1T selects) and comes after any reply already written for an earlier request. A
+request the GUI answers, such as an allowed OSC 52 clipboard read, can be answered after it.
+DECRSPS restores either report.
+"""
+internal_notes = """
+Routed by `csi_commands/decrqpsr.rs` (`ansi_parser_inner_csi_finished_decrqpsr`), reached from the
+`dollar` group of `csi_dispatch.rs`, into `TerminalOutput::RequestPresentationStateReport`.
+Answered by `terminal_handler/presentation_state.rs` (`handle_presentation_state_report`), which
+builds the body from pure per-field helpers (`rendition_byte`, `state_flags`, `slot_digit`,
+`character_set_size_byte`, `designator_finals`, `tab_stop_report_body`) and sends it through
+`write_dcs_response`. Position comes from `cursor_screen_pos()`; tab stops from
+`Buffer::tab_stops`.
+
+Differences from xterm, by design: the underline bit covers every `UnderlineStyle` other than
+`None`; the DECTABSR list is not truncated at 26 stops. Concealment is never reported, as in xterm.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECRQPSR.html"
+
+[[reference]]
+source = "vt510"
+page = "DECCIR.html"
+
+[[reference]]
+source = "vt510"
+page = "DECTABSR.html"
+
+[[reference]]
+source = "dec-std-070"
+section = "5.13.2"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-$-w.1D08"

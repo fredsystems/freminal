@@ -11,9 +11,10 @@ terminal (65) that claims these features:
 
 - 1: 132 columns
 - 4: sixel graphics
-- 17: terminal state interrogation, backed today by DECRQSS and DECRQM. DECRQPSR (`CSI Ps $ w`,
-  which reports the cursor information, DECCIR, and the tab stops, DECTABSR) and DECRQTSR
-  (`CSI Ps $ u`) are not implemented yet and are planned
+- 17: terminal state interrogation, backed by DECRQM, DECRQSS, DECRQPSR (`CSI Ps $ w`, which
+  reports the cursor information and the tab stops) and DECRSPS (which restores them), the same set
+  xterm backs it with. DECRQTSR (`CSI Ps $ u`) and DECRSTS are deliberately not implemented, as in
+  xterm
 - 18: windowing capability, the DEC windowing extension that adds left and right margins (DECLRMM
   and DECSLRM)
 - 22: ANSI color
@@ -27,9 +28,10 @@ Parsed in `ansi_components/csi_commands/da.rs` and routed at none/none/c in the 
 (`terminal_handler/reports.rs`), which also answers the VT52 `ESC Z`.
 
 Feature 17 is the interrogation extension. DEC STD 070 groups DECRQSS, DECRQM, DECRQPSR and DECRQTSR
-under it, and xterm sends 17 at its VT500 level where it also has DECRQPSR. freminal has DECRQSS
-and DECRQM but neither DECRQPSR nor DECRQTSR yet. The feature stays in the reply because both are
-planned; until they land the claim is wider than the implementation. Feature 18 is DEC's windowing extension, the DECSLRM family that
+under it, and xterm sends 17 at its VT500 level. freminal backs it with DECRQSS, DECRQM, DECRQPSR
+and DECRSPS, exactly the set xterm implements; DECRQTSR (recognised, never answered) and DECRSTS
+are left out for the reason xterm leaves them out: the terminal state report has no defined format.
+Feature 18 is DEC's windowing extension, the DECSLRM family that
 freminal has, and has nothing to do with the XTWINOPS window operations.
 """
 

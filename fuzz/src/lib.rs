@@ -13,6 +13,7 @@ pub mod host_media;
 pub mod kitty_clipboard_session;
 mod log_spellings;
 pub mod multicell_ops;
+pub mod presentation_state;
 pub mod sgr_attributes;
 pub mod string_caps;
 #[cfg(test)]

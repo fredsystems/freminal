@@ -171,6 +171,28 @@ impl TerminalHandler {
         }
     }
 
+    /// Whether a reply of `len` bytes written now would be dropped by the
+    /// reply byte budget. When it would, the drop is counted exactly as
+    /// [`Self::write_bytes_to_pty`] counts it, so the caller can skip building
+    /// and sending a reply that is only ever going to be dropped.
+    ///
+    /// `false` when there is no budget to exceed (no channel, or an unbounded
+    /// sender). The queue-full case is not predicted here: it is only known at
+    /// the send.
+    pub(super) fn drop_reply_if_over_budget(&self, len: usize) -> bool {
+        let Some(budget) = &self.reply_budget else {
+            return false;
+        };
+        if self.write_tx.is_none() {
+            return false;
+        }
+        if reply_exceeds_byte_budget(budget.load(Ordering::Relaxed), len) {
+            self.note_dropped_reply("PTY reply byte budget exceeded");
+            return true;
+        }
+        false
+    }
+
     /// Count a dropped reply and log it, rate-limited.
     pub(super) fn note_dropped_reply(&self, reason: &str) {
         let dropped = self

@@ -630,3 +630,11 @@ cc_transparent_alpha_negative="@-1"
 cc_transparent_alpha_half="@0.5"
 cc_transparent_alpha_exponent="@1e-1"
 cc_query_tail="=?"
+
+# --- Presentation state reports and restore (DECRQPSR, DECRQTSR, DECRSPS) ---
+csi_decrqpsr_cursor="\x1b[1$w"
+csi_decrqpsr_tabs="\x1b[2$w"
+csi_decrqtsr="\x1b[1$u"
+dcs_decrsps_cursor="\x1bP1$t"
+dcs_decrsps_tabs="\x1bP2$t"
+decrsps_deccir_data="1;1;1;@;@;@;0;2;@;BBBB"

@@ -1,0 +1,28 @@
+family = "csi"
+mnemonic = "DECRQTSR"
+name = "Request Terminal State Report"
+syntax = "CSI Ps $ u"
+status = "stub"
+summary = "Recognised and ignored; freminal sends no reply."
+description = """
+The terminal state report this sequence requests has a device-specific format that DEC tells
+software not to rely on, so freminal does not answer it. xterm does not answer it either.
+"""
+internal_notes = """
+Routed by `csi_commands/decrqpsr.rs` (`ansi_parser_inner_csi_finished_decrqtsr`) from the `dollar`
+group of `csi_dispatch.rs`; it emits `TerminalOutput::Skipped` for every Ps and logs at debug.
+DEC STD 070 has a terminal ignore a report request it does not recognise. The related restore,
+DECRSTS (`dcs-decrsts`), is likewise recognised and ignored; the colour table report (DECCTR) is
+not implemented.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECRQTSR.html"
+
+[[reference]]
+source = "dec-std-070"
+section = "5.13.2"
+
+[gap]
+importance = "not-planned"

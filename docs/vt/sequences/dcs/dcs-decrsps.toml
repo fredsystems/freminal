@@ -1,0 +1,54 @@
+family = "dcs"
+mnemonic = "DECRSPS"
+name = "Restore Presentation State"
+syntax = "DCS Ps $ t D...D ST"
+status = "done"
+summary = "Restores the cursor information (Ps 1) or the tab stops (Ps 2) from a DECRQPSR report."
+description = """
+The data is a report from DECRQPSR with its first `u` changed to `t`: `DCS 1 $ t` takes the cursor
+information report (DECCIR) and `DCS 2 $ t` the tab stop report (DECTABSR). Any other Ps is
+ignored. A restore is never answered.
+
+A cursor information restore applies the fields in order, row and column, page, rendition,
+selective-erase attribute, flags, GL, GR, set sizes and the four designators, and stops at the
+first invalid field. Fields applied before it stay applied. The row and column must be on the
+screen and the page must be 1.
+
+- The rendition sets or clears reverse video, blink, underline and bold. A restored underline is
+  a single underline, and a clear underline bit removes every underline style. A set blink bit
+  keeps the current blink rate, or blinks slowly if text was not blinking. The invisible bit can
+  turn concealment on, but a restore never turns it off.
+- The selective-erase attribute is read and ignored.
+- The flags set the pending SS2 or SS3, and origin mode without moving the cursor. The pending
+  wrap flag is restored as xterm does, on whatever column the cursor is on.
+- A designator for a set freminal does not have becomes ASCII. This is what xterm's restore does.
+  It differs from freminal's own designating escape sequence, which leaves the slot unchanged for
+  a set it does not know.
+
+Placing the cursor settles a pending wrap, so a restore that stops at any field after the row has
+already settled one; xterm leaves its wrap flag alone until the flags field.
+
+A tab stop restore clears every tab stop, then sets each column listed. It accepts every column
+from 1 to the width of the screen, so a report from DECRQPSR restores to the same stops. xterm
+refuses column 1 and every column past 1024.
+"""
+internal_notes = """
+Dispatched from `handle_device_control_string` in `terminal_handler/dcs.rs`: the `1$t` and `2$t`
+prefixes are matched before the sixel test. Implemented in `terminal_handler/presentation_restore.rs`
+(`restore_cursor_information`, `restore_tab_stops`); the field readers follow xterm's
+`restore_DECCIR` and `restore_DECTABSR` (`misc.c`). Buffer setters used:
+`set_cursor_screen_pos_absolute`, `set_wrap_state`, `set_tab_stop_at_column`,
+`CharsetState::clear_single_shift`.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECRSPS.html"
+
+[[reference]]
+source = "dec-std-070"
+section = "5.13.2"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Device-Control-functions:DCS-Ps-$-t-Pt-ST.EE8"

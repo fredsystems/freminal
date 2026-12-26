@@ -343,7 +343,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 253 | Unscroll Drops a Straddling Image           | `PLAN_VERSION_130_4.md` (Task 253)            | Complete    | Task 142; fixes Task 250      |
 | 254 | Escape-Sequence Audit: Code Fixes           | `PLAN_VERSION_130_4.md` (Task 254)            | Complete    | None                          |
 | 255 | Escape-Sequence Audit: Reference Data       | `PLAN_VERSION_130_4.md` (Task 255)            | Complete    | None                          |
-| 256 | Presentation and Terminal State Reports     | `PLAN_VERSION_130_4.md` (Task 256)            | Stub        | Task 254                      |
+| 256 | Presentation and Terminal State Reports     | `PLAN_VERSION_130_4.md` (Task 256)            | Complete    | Task 254                      |
 | 243 | Mouse Reporting Edge Cases                  | `PLAN_VERSION_130_4.md` (Task 243)            | Complete    | Tasks 97, 170                 |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
@@ -1073,6 +1073,7 @@ Update this section as tasks complete:
 | 237  | 2026-12-24 | 2026-12-25 | Q237.1-Q237.2, R237.1-R237.7; 237.1-237.7, C1-C19 (C13 B.78); PR #731 (`ff8216ef`)                        |
 | 234  | 2026-12-24 | 2026-12-25 | R234.1-R234.4; 234.1-234.6, C1-C17 (from 210.C3, 210.C15); manual run on checklist; PR #732               |
 | 228  | 2026-12-24 | 2026-12-25 | R228.1-R228.5; 228.1-228.3, C1-C2 (C2 checked on CI legs), review R2-R11; PR #733                         |
+| 256  | 2026-12-24 | 2026-12-25 | R254.10, R256.1-R256.4; 256.1-256.7, C1-C20; PR #734                                                      |
 
 ---
 
