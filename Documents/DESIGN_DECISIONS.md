@@ -7728,8 +7728,20 @@ by unsetting `__NIXOS_SET_ENVIRONMENT_DONE` and its siblings. zsh reads `/etc/zs
 - **Host files that still run in tests are accepted** where nothing depends on them: a login
   bash's `SYS_BASH_LOGOUT` at exit, zsh's global `zshenv`.
 
-The typos gate now runs in CI through `cargo xtask lint-typos`; the pre-commit bundle runs
-codespell, not typos, so `typos.toml` was read nowhere in CI before.
+### Typos gate in CI (Task 242)
+
+`typos` had stopped `cargo xtask ci` on `main` with nobody noticing: the pre-commit bundle runs
+codespell, not typos, and no CI job ran `cargo xtask lint`, so `typos.toml` was read only by a
+local `ci`, `lint` or `lint-typos`. CI's `build-and-check` job now runs `cargo xtask lint-typos`
+inside its dev-shell step, so CI uses the same invocation and `typos.toml` as `cargo xtask lint`;
+a repo-local typos pre-commit hook was the rejected alternative.
+
+Deliberate exceptions are allowed narrowly rather than ignored wholesale: the DECID mnemonic is
+the allowed word `decid`, a clipboard test's `\x1b[31m` running into "app" is the ignored regex
+`\[31mapp` rather than a word allowed everywhere, and only the escaped text-sizing exerciser
+script is excluded as a file. Real misspellings are corrected, never allowed, so the same words
+are still reported in any other text. A broader escape-sequence regex in place of the exerciser
+exclusion was considered and not taken.
 
 ---
 
@@ -7988,9 +8000,10 @@ restore of saved screen rows. That last path is driven only by Reset Terminal pu
 prompt back at the top of the cleared screen. Not erasers: ED 3 (drops history), ED 22 (moves the
 screen into it whole) and the resize paths.
 
-- **One erase function.** `erase_tall_block_whole` starts at the block's top row and decompresses
-  each row as it goes; the older screen-only `blank_tall_block` was deleted rather than kept for
-  one caller (R249.2). A block whose top row was evicted keeps only its lower rows, and erasing it
+- **One blanking path.** Every eraser goes through `blank_tall_block_from`, which starts at the
+  block's top row (or a caller's first row) and decompresses each row as it goes;
+  `erase_tall_block_whole` is its whole-block form. The earlier blanker that covered screen rows
+  only was removed rather than kept for one caller (R249.2). A block whose top row was evicted keeps only its lower rows, and erasing it
   erases what is left. A blanked row is marked dirty so a scrolled-back view re-flattens.
 - **Erased history cells take the erase tag** (current background, BCE), as on-screen erasures do:
   one erase rule for every row of a block, not a default tag above the window (R246.4).

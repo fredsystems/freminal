@@ -1200,6 +1200,80 @@ benchmark session. **Scope:** Small.
 
 ---
 
+### B.82 — Pending Skill Edits From v0.13.4
+
+**Severity: Low** | **Reference: Tasks 145–256 (cleanup entries below)**
+
+Skills and `agents.md` are maintainer-owned, so v0.13.4's task leads proposed these edits instead
+of making them, and none was applied before the release. The proposed text lives in the retired
+plan: `git show 75ec9052:Documents/PLAN_VERSION_130_4.md` (line numbers below are in that file).
+
+`freminal-bench-table`, missing catalogue rows:
+
+- **193.C5:** `bench_cluster_text`, `bench_cluster_reclaim`, `cluster_clock_probe` (line 5492).
+- **200.C5:** `bench_parse_sgr_decorations`, `render_sgr_decorations` and the `instanced_bg`
+  warm-buffer note (line 7424).
+- **201.C15:** the program-status watch benchmarks (line 7877).
+- **202.C29b (and R202.12):** a section for `pty_read_channel_benches.rs` (`drain_batch64_4k`),
+  saying the micro-bench is not a gate; the flood tests are (line 8463).
+- **210.C2 (part):** a section for `recording_benches.rs` (`write_pty_output/4MiB`,
+  `write_tui_redraw/4MiB`, `write_mixed_small/10k`, `emit_accepted/4KiB`, `emit_under_load/4KiB`;
+  `write_*` measures writer-thread drain time) (line 10805).
+- **215.C2:** `bench_scrolled_back_output` (line 12512).
+- **225.C1:** `instanced_bg_indexed/build_bg_instances_transparent_colours` and
+  `bench_parse_osc_heavy/transparent_colours` (line 2325).
+- **180 (R22):** `tab_bar/groups/12` and `tab_bar/overflow_groups/40` (lines 4128 and 4486).
+
+Other skills:
+
+- **202.C29a, `freminal-trust-boundary`:** list `allow_kitty_file_transfer` as `ask`, not `off`
+  (line 8463).
+- **209.C1, `freminal-site-data`:** any change to an exported file's shape bumps
+  `SCHEMA_VERSION` (now 2), and the website accepts both versions first; today it says adding a
+  field is not breaking (line 10250).
+- **209.C2, `freminal-config-options` and `freminal-site-data`:** a new option needs its
+  `config_reference.rs` row (Settings location, `since`, the Home Manager `inherit` list); the
+  `config.json` fields `settings`, `home_manager`, `since` (line 10262).
+- **209.C3, `freminal-release`:** at the changelog fold, add the release's option count to
+  `ROWS_PER_RELEASE` in `xtask/src/site_data/config.rs`; the pinning test fails until it is added.
+  This also surfaced when v0.13.4 was cut (line 10275).
+- **210.C2, `freminal-frec-decoder`:** describe FREC v3 (compressed blocks; a footer-less file
+  decodes to its last complete block; `--summary` reports blocks, sizes and dropped events)
+  (line 10805).
+- **219.C15, `freminal-shell-integration`:** bash injection is `--posix --login` with `ENV` for a
+  login shell and `--rcfile` otherwise, not the old argv (line 13433).
+- **243.C2, `freminal-toast-options`:** eight freminal toast categories, adding `KittyFileImages`
+  and `HeldPaneReset`, not six (line 16920).
+- **228 (201.C25), `freminal-windows-crosscheck`:** the lib/bin-only pass with dev-dependency
+  features off, and what it catches (line 17529).
+- **`freminal-user-docs`:** a row for `docs/tabs.md` (Task 180, R22; line 4486).
+
+References to the retired plans:
+
+- **`agents.md:434`:** "Task 194's stub in `Documents/PLAN_VERSION_130_4.md` carries
+  `175.C10`–`175.C14`" becomes "Task 212's stub in `FUTURE_PLANS.md` C.8 carries `152.C2` and
+  `137.C17` from earlier tasks".
+- **`freminal-kitty-protocol-work`, line 10:** the cross-milestone decisions are in
+  `DESIGN_DECISIONS.md`, "Kitty Protocol Compliance: Scope and Cross-Milestone Decisions
+  (v0.13.x)".
+- **`freminal-plan-status-lifecycle`, lines 88–99:** drop the overview-table and Milestone-row
+  clauses; no v0.13.x plan remains.
+- **`freminal-changelog`, line 115:** the example plan name `PLAN_VERSION_130_4` becomes
+  `PLAN_VERSION_140`.
+- **`freminal-retire-plan`, line 29:** the example `PLAN_VERSION_130_N.md` becomes
+  `PLAN_VERSION_NNN_N.md`.
+
+For the maintainer to decide:
+
+- **256.C18:** `agents.md` says `freminal-buffer` mutations "return a structured description of
+  what changed", but the comparable `Buffer` setters (`set_cursor_pos`, `set_tab_stop` and
+  others) return `()`. Either the rule is narrowed or the setters change (line 16721).
+
+**Trigger:** the maintainer's next skill pass. **Scope:** Small (text edits; each entry's
+verification is that the skill names what the entry lists).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

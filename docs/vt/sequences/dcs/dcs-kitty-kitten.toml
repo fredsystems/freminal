@@ -14,13 +14,12 @@ internal_notes = """
 COVERAGE: "Not implemented and not planned (private kitten plumbing and the `@kitty-cmd`
 remote-control API are out of scope; see `Documents/DESIGN_DECISIONS.md`, section 'Kitty
 Protocol Compliance: Scope and Cross-Milestone Decisions (v0.13.x)', 'Out of scope, and why').
-Consumed silently since Task 129.14: no warn and no output; a dedicated debug line carries the
-length only (the generic, bounded `DCS received` debug line still applies)."
+Consumed silently: no warn and no output; a dedicated debug line carries the length only (the
+generic, bounded `DCS received` debug line still applies)."
 
-Finding (183.6g): the old GAPS table's Importance column for this row was literally `low` even
-though its own Notes text says "not implemented and not planned", and R183.6 directs a
-deliberately-ignored sequence to `not-planned`. This entry uses `not-planned`, correcting that
-drift.
+The old GAPS table's Importance column for this row was literally `low` even though its own Notes
+text says "not implemented and not planned"; a deliberately ignored sequence is `not-planned`, so
+this entry uses `not-planned`, correcting that drift.
 
 See freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_device_control_string`: the
 `inner.starts_with(b"@kitty-")` arm logs one bounded `debug!` line with the length only, never a
