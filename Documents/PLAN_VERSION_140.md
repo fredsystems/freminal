@@ -909,6 +909,8 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   markers. The concept page states the rule under "Which tool's markers are used" and allows for an
   `aid=`. `DESIGN_DECISIONS.md` no longer names a script version, which had gone stale. **Done.**
 - **258.4 — The kitty shell integration paragraph** (`258.C4`). **Done.**
+- **258.5 — Rename the leftover `fid` names** (`258.C5`). Names, test strings and comments only.
+  **Done.**
 
 ### Task 258 cleanup entries
 
@@ -920,12 +922,9 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   freminal's own scripts send a marker in that pane. _Fix:_ correct the "Kitty shell integration"
   paragraph. **Done** in 258.4 (`R258.5`).
 - **`258.C5` — `fid` survives as a name for the `aid`.** _Surface:_ branch review. _Impact:_ none on
-  behaviour; the name refers to an option no longer parsed. _Fix:_ rename the test and bench locals and
-  strings to `id`/`aid` in `terminal_handler/osc.rs`, `terminal_handler/shell_integration.rs`,
-  `command_block.rs`, `buffer_row_bench.rs` and the `freminal-buffer` and GUI tests that build a
-  `MarkerKey` from a `fid`. _Verification:_ the suite; `fid` is left only for OSC 5113 and the tests of
-  the old form. _Scheduled:_ proposed for this task's pull request, on the orchestrator's word, since
-  the files are outside the scope granted.
+  behaviour; the name refers to an option no longer parsed. _Fix:_ rename it to `aid` in the tests and
+  the bench that build a `MarkerKey`. **Done** in 258.5 (`R258.6`). `fid` is left only for OSC 5113 and
+  where a test or document names the old form.
 - **`258.C6` — `docs/kitty-protocols.md` still lists kitty shell integration as "Not supported".**
   _Surface:_ 258.4. _Impact:_ the summary table and the section heading, whose introduction says
   freminal does not act on the sequence, contradict the corrected paragraph below them. _Fix:_ give it

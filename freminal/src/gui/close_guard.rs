@@ -472,7 +472,7 @@ mod tests {
 
     /// A block in the `Running` state that has executed (saw `C`).
     fn running_executed() -> CommandBlock {
-        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid"));
+        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("aid"));
         b.output_start_row = Some(RowNumber::new(1));
         b.executed_at = Some(SystemTime::now());
         b
@@ -480,12 +480,12 @@ mod tests {
 
     /// A block that saw only `A` (prompt drawn, nothing executed).
     fn running_not_executed() -> CommandBlock {
-        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid"))
+        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("aid"))
     }
 
     /// A finished, successful block.
     fn finished_success() -> CommandBlock {
-        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid"));
+        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("aid"));
         b.output_start_row = Some(RowNumber::new(1));
         b.executed_at = Some(SystemTime::now());
         b.end_row = Some(RowNumber::new(2));
