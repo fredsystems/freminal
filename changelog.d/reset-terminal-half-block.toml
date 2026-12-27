@@ -1,3 +1,4 @@
 kind = "fixed"
 area = "terminal"
 summary = "Reset Terminal no longer brings back the lower half of a large character whose top had already gone."
+prs = [752]

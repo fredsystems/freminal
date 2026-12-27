@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "terminal"
 summary = "Widening the window no longer joins separate lines that were printed over an erased, wrapped line."
+prs = [752]
 details = """
 Erasing a wrapped line now ends the wrap, so text printed in its place is a line of its own: when the
 window is resized, when a line is selected or copied, and when a link is detected. Clearing the screen
