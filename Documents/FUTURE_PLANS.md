@@ -924,27 +924,36 @@ the text; check the cost against `bench_region_scroll` and the callgrind region 
 next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
 tests per scroll kind).
 
-### B.66 — Translate a Stale Search Corpus Through the Reflow Log
+### B.66 — Searches Dropped by Output That Scrolls Both Ways
 
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8)**
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8), narrowed by Task 81 (81.C14)**
 
-A search corpus reply carries the reflow generation it was cut at, and the GUI drops a reply
-older than the pane's applied generation (`step_corpus`, `freminal/src/gui/view_state.rs`), so
-stale row numbers never reach the matches. Output that renumbers rows every batch, such as a
-status-line application streaming under a scroll region whose top margin is the first row, can
-overtake each reply, and search then refreshes only when the output pauses. Correct, but less
-fresh than it could be.
+**What is left.** Results can still be dropped, or a search abandoned, while a program keeps
+renumbering rows in steps that do not merge: scrolling above a pinned line and unscrolling in turn, or
+scrolling regions with different bottom lines. (The second is read from the code, not reproduced.)
+It takes one of:
 
-**The approach first proposed here does not work.** It was to translate a stale reply's row numbers
-through `reflow_since(reply.reflow)` when every stage is a splice. The GUI acknowledges a reflow in
-the frame it applies it (`follow_reflow`), and the emulator then prunes those entries from the log
-(`ReflowLog::prune_through`). By the time a late reply arrives the log normally no longer reaches
-back to it, so `reflow_since` reports a gap and the reply is dropped as before (found by Task 81).
+- between two frames, steps times the matches in the rows they renumber passing 250,000
+  (`SEARCH_TRANSLATION_BUDGET`): 43 steps when a 124 by 50 window is full of pinned matches;
+- more than 2,048 unmerged steps during one search (`SEARCH_CHAIN_STAGE_LIMIT`).
 
-**Approach:** needs a new design. One candidate is for the GUI to keep, within a cap, the splices it
-has applied since its last corpus request, and to translate the late result through those.
-**Trigger:** search that visibly lags during a status-line application's streaming output.
-**Scope:** Small to medium (the design, the corpus reply path and its tests).
+**What a user would see:** results that appear and vanish, or "Searching…", until the output stops.
+Then the search comes back by itself.
+
+**History.** This entry was once broader: any output that renumbered rows on every batch, such as an
+application streaming under a status line, could overtake each corpus, and search refreshed only when
+the output paused. The method first proposed, translating a late corpus through
+`reflow_since(reply.reflow)`, could not work: the GUI acknowledges a reflow in the frame it applies it
+and the log then drops those entries, so by the time a late reply arrives the log no longer reaches back
+to it. Task 81 did what the entry named as the alternative. The pane keeps the splices it has followed
+since its last request and brings late corpora and results up to date through them, and an ordinary
+one-way stream merges into one step however long it runs.
+
+**Approach (design open):** merge a scroll with the unscroll that undoes it, or carry matches in more
+than one frame. **Trigger:** a report of search results flickering or not arriving during output.
+**Scope:** Small to medium.
+
+---
 
 ### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
 
@@ -998,6 +1007,9 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 ### B.74 — Refresh the Search Corpus After In-Place Edits
 
 **Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
+
+**Status: done in Task 81 (81.8, v0.14.0, 2026-12-27)**, with a generation advanced by every change of
+text. This entry is kept for its history and describes the code before that task.
 
 The GUI's search corpus is refreshed only when the buffer's extent changes
 (`freminal/src/gui/search.rs`), so while a search is open, a match on text that an in-place edit

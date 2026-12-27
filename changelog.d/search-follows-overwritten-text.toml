@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "search"
+summary = "Search results stay correct while a program rewrites the screen or keeps scrolling above a status line."
+details = """
+Text overwritten in place kept its highlight, and new matches were not found, until the scrollback
+grew. Output that kept scrolling above a status line could hold back new results until it paused.
+"""

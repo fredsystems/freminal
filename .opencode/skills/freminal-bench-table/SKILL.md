@@ -317,7 +317,8 @@ construction calls), and drops the bar's return value.
 
 Extracting the text of a whole search corpus and matching a query against it. Run this for any change
 to `gui/search_engine.rs` (`SearchText`, `CompiledQuery`), to `matches_to_highlights` in
-`gui/search.rs`, or to how `SearchState` stores its matches. The query IDs compile and scan text that is
+`gui/search.rs`, or to how `SearchState` stores its matches. Run `search_frame` for a change to
+`SearchState::step_corpus` / `advance_search`, `gui/search_worker.rs` or `gui/panes/reflow_anchors.rs`. The query IDs compile and scan text that is
 already extracted, so a first search costs `extract` plus the query. The corpus comes from a real emulator with a full scrollback of colored log text at 124
 columns, and is built outside the timed code: a change to how the corpus is **cut** is measured by
 `bench_search_corpus` in `buffer_benches.rs`, and a change to the `SearchCorpus` layout needs both.
@@ -332,6 +333,21 @@ Run it with `cargo bench -p freminal --bench search_bench`.
 | `search`      | `regex_heavy/10000`      | A counted repetition that matches nothing: the regex engine itself, which no match cap can shorten |
 | `search`      | `highlights/10000`       | `matches_to_highlights` for the last screen over the matches of `.` (100,000, the cap)             |
 | `search_100k` | the same six, `/100000`  | The 100,000-row maximum (opt-in: runs only when the filter names `100k`)                           |
+
+`search_frame` times what search leaves on the GUI thread, one frame at a time. Its numbers count
+**matches**, except `refresh`, which counts rows. Each ID asserts, outside the timing, that it reaches the
+path it names.
+
+| ID                                             | What it isolates                                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `idle`                                         | A frame with search open and nothing new: the common case                              |
+| `splice_closed`                                | Following a scroll with search closed: a control                                       |
+| `splice/{1000,100000}`                         | A scroll below every match, the usual case: nothing is carried                         |
+| `splice_all/{1000,100000}`                     | A scroll above every match, so all are carried. 100,000 needs a window 1,002 rows tall |
+| `splice_unmerged/{1000,100000}`                | Three steps that do not merge                                                          |
+| `accept/{1000,100000}`                         | Taking in an answer, with both walks of the match list run in full                     |
+| `splice_and_accept/{1000,100000}`              | Both in one frame                                                                      |
+| `refresh/{literal_hit,regex_heavy}/{10k,100k}` | Handing a new corpus to the search thread; 100k only when the filter names it          |
 
 ## freminal-windowing/benches/clipboard_routing_bench.rs
 

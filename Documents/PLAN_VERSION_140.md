@@ -1858,6 +1858,10 @@ them. Four faults were put into the reader or its call one at a time, and each w
 - **Prohibitions:** no number that was not measured on a quiet machine.
 - **Stop:** a gate is unresolved.
 
+**Done.** The figures stand in each subtask above. No gate is unresolved: 81.8's was settled by instruction
+count. `DESIGN_DECISIONS.md` has "Scrollback Search Runs Off the GUI Thread"; B.74 is marked done and B.66
+rewritten with its history; the bench-table skill gained the `search_frame` IDs, which it lacked.
+
 ### Task 81 fuzz decision
 
 **Yes for the corpus reader, no for the regex engine.**

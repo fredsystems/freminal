@@ -7068,7 +7068,8 @@ Behaviour is in `KITTY_PROTOCOL_REFERENCE.md`; this records why it is built as i
   (a region line feed with 10k marks fell from ~16.6 us to ~0.1 us). Search matches translate
   through splice-only stages inside a fixed budget, else are invalidated. A search corpus cut
   before a renumbering is dropped at the pane's applied generation: correct beats fresh, at the
-  price of search refreshing only when streaming output pauses (B.66).
+  price of search refreshing only when streaming output pauses. Task 81 lifted that for one-way
+  streams ("Scrollback Search Runs Off the GUI Thread"); what is left is B.66.
 - **Placements follow kitty's image scroll.** With margins, an image wholly inside the region
   moves and is clipped at the edge its rows leave by (deleted when nothing is left); one
   straddling the region edge or the window top stays on its screen rows; one below the region
@@ -8219,6 +8220,39 @@ half. DEC STD 070 and xterm define: Ps 1 DECCIR, Ps 2 DECTABSR, anything else ig
 - **Fuzz.** An oracle checks each reply's grammar, then restores it through DECRSPS and requires
   an identical second report (this found the pending-wrap deviation); a missing report must be
   explained by the dropped-reply counter or VT52, and DECRSPS must write nothing.
+
+---
+
+## Scrollback Search Runs Off the GUI Thread (Task 81)
+
+Search used to match on the GUI thread, so a costly pattern stopped the window (0.59 s at 100,000 rows),
+and cutting the text to search paused the terminal thread (0.21 s there).
+
+- **The text is cut by one read-only walk** (`Buffer::search_text_corpus`) that restores no compacted or
+  compressed row. The full flattens have no production caller left and are the reference it is checked
+  against, in tests and in the `multicell_ops` fuzz target.
+- **One search thread per pane with search open.** The newest query wins and an older scan stops at the next
+  row. There is no time limit: a pattern that finds nothing can never reach a match cap, so only
+  cancelling bounds the wait, and a slow pattern no longer blocks anything.
+- **Limits** (`gui/search_engine.rs`): the newest 100,000 matches, 1,024 query characters, and 10 MiB and
+  2 MiB for a compiled pattern. The 1 MiB that the OSC 99 filter uses was rejected: it refuses
+  `(?i)\w{0,60}zq`, an ordinary pattern.
+- **Matches are carried, not recomputed, when rows are renumbered.** The pane keeps the splices it has followed
+  since its last request and brings late answers up to date through them. Only matches on or after the
+  first renumbered row are visited, and only they count toward the work limit. What can still starve a
+  search is `FUTURE_PLANS.md` B.66.
+- **Refresh follows text, not size.** An `OutputGeneration` advances with each output batch and with each
+  change made without one (clear, reset, resize, an allowed image). A corpus is stale when it is
+  older than the snapshot; a newer one is not, whatever its size.
+- **A tenth of the terminal thread at most.** The next corpus waits the larger of 0.25 s and ten times what the
+  last one took to cut, also after a re-wrap, and none is asked for while one waits to be searched.
+- **Memory.** A hidden pane keeps at most one unread corpus: 21 MB at 10,000 full rows of 124 columns, 211 MB at
+  100,000. Before the search thread finishes there can be two, or three after a renumbering (63 MB and
+  633 MB). The limit is per pane, not for the application.
+- **The bar** keeps what it showed for 0.2 s after an edit before it says "Searching…", so it does not flicker on
+  every key. A refresh that finds the same matches shows nothing.
+
+Not done: matches across lines, and searching a whole tab or window.
 
 ---
 

@@ -1,0 +1,6 @@
+kind = "changed"
+area = "search"
+summary = "Search keeps the newest 100,000 matches and accepts up to 1,024 characters."
+details = """
+When there are more matches, the counter shows a plus sign, as in `1/100000+`.
+"""
