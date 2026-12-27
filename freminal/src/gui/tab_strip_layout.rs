@@ -19,6 +19,7 @@
 use std::ops::Range;
 
 use conv2::ConvUtil;
+use freminal_common::gui_theme::UiFont;
 
 /// Narrowest a tab is ever drawn, in egui points (the whole tab: margins, close
 /// button and label). Points are chrome units, scaled with the display and
@@ -62,14 +63,58 @@ pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 /// both off a live button.
 pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 412.0;
 
-const _: () = assert!(
-    OVERFLOW_MENU_MAX_WIDTH > TAB_MAX_WIDTH,
-    "the overflow menu may grow past the width of a tab"
-);
+/// The bounds on how wide a tab and the overflow menu are drawn, in egui
+/// points, for one kind of chrome typeface.
+///
+/// A monospace character is wider than the average proportional one, so the
+/// bounds are wider with it: both hold the same number of characters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TabWidths {
+    /// Narrowest a tab is ever drawn; room for about 12 characters.
+    pub(super) min: f32,
+    /// Widest a tab is ever drawn; room for about 32 characters.
+    pub(super) max: f32,
+    /// Widest the overflow menu is ever drawn; room for about 64 characters.
+    pub(super) overflow_menu_max: f32,
+}
+
+impl TabWidths {
+    /// The bounds in proportional text.
+    const PROPORTIONAL: Self = Self {
+        min: TAB_MIN_WIDTH,
+        max: TAB_MAX_WIDTH,
+        overflow_menu_max: OVERFLOW_MENU_MAX_WIDTH,
+    };
+
+    /// The bounds in monospace text, measured the same way with the bundled
+    /// `CaskaydiaCove` at 13 pt, which advances 7.62 pt per character. Only the
+    /// name's room grows: what is reserved beside it is the same, so
+    /// `142 - 53.6 = 88.4` pt is 11.6 characters, `295 - 53.6 = 241.4` pt is
+    /// 31.7, and `518 - 31.25 = 486.75` pt is 63.9, in the roomier of the two
+    /// chrome profiles.
+    const MONOSPACE: Self = Self {
+        min: 142.0,
+        max: 295.0,
+        overflow_menu_max: 518.0,
+    };
+
+    /// The bounds for chrome text in `font`.
+    pub(super) const fn of(font: UiFont) -> Self {
+        match font {
+            UiFont::Proportional => Self::PROPORTIONAL,
+            UiFont::Monospace => Self::MONOSPACE,
+        }
+    }
+
+    /// Whether the bounds are positive and in order.
+    const fn are_ordered(self) -> bool {
+        self.min > 0.0 && self.min < self.max && self.max < self.overflow_menu_max
+    }
+}
 
 const _: () = assert!(
-    TAB_MIN_WIDTH > 0.0 && TAB_MIN_WIDTH < TAB_MAX_WIDTH,
-    "the tab width bounds must be positive and ordered"
+    TabWidths::PROPORTIONAL.are_ordered() && TabWidths::MONOSPACE.are_ordered(),
+    "a tab's bounds are positive and ordered, and the overflow menu may grow past a tab"
 );
 
 /// Narrowest a group chip is ever drawn, in egui points. Scaled with the
@@ -923,12 +968,13 @@ mod tests {
         assert!(!l.has_overflow());
     }
 
-    /// Width of `text` in the 13 pt proportional chrome font, in points.
+    /// Width of `text` at 13 pt in the chrome font of the live style, in points.
     fn label_width(ui: &egui::Ui, text: &str) -> f32 {
+        let family = egui::TextStyle::Button.resolve(ui.style()).family;
         ui.painter()
             .layout_no_wrap(
                 text.to_owned(),
-                egui::FontId::proportional(13.0),
+                egui::FontId::new(13.0, family),
                 egui::Color32::WHITE,
             )
             .size()
@@ -965,9 +1011,9 @@ mod tests {
         frame + item_spacing + close_width
     }
 
-    /// Average advance of the 13 pt proportional chrome font over mixed-case
+    /// Average advance of the 13 pt chrome font of `profile` over mixed-case
     /// English text, in points per character.
-    fn average_advance() -> f32 {
+    fn average_advance(profile: StyleProfile) -> f32 {
         const TEXT: &str = "The quick brown fox jumps over the lazy dog";
         let ctx = egui::Context::default();
         let _ = setup_font_files(
@@ -978,6 +1024,7 @@ mod tests {
                 enable_system_last_resort: false,
             },
         );
+        ctx.global_style_mut(|style| apply_chrome_spacing(style, &profile.defaults()));
         let mut width = 0.0;
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             width = label_width(ui, TEXT);
@@ -1018,7 +1065,10 @@ mod tests {
             // for a name wider than the maximum so it is never cut.
             let room = egui::Rect::from_min_size(
                 ui.next_widget_position(),
-                egui::vec2(2.0 * OVERFLOW_MENU_MAX_WIDTH, ui.spacing().interact_size.y),
+                egui::vec2(
+                    2.0 * TabWidths::of(theme.ui_font).overflow_menu_max,
+                    ui.spacing().interact_size.y,
+                ),
             );
             let builder = egui::UiBuilder::new()
                 .id_salt("menu_entry_guard_probe")
@@ -1079,7 +1129,8 @@ mod tests {
     fn menu_maximum_holds_the_intended_number_of_characters_of_the_menu_font() {
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
             let (reserved, advance) = menu_entry_metrics(profile);
-            let chars = (OVERFLOW_MENU_MAX_WIDTH - reserved) / advance;
+            let widths = TabWidths::of(profile.defaults().ui_font);
+            let chars = (widths.overflow_menu_max - reserved) / advance;
             assert!(
                 (62.0..=66.0).contains(&chars),
                 "{profile:?}: the menu maximum holds {chars} characters \
@@ -1093,11 +1144,12 @@ mod tests {
     /// silently leave tabs that show half the title they were meant to.
     #[test]
     fn bounds_hold_the_intended_number_of_characters_of_the_chrome_font() {
-        let advance = average_advance();
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let advance = average_advance(profile);
+            let widths = TabWidths::of(profile.defaults().ui_font);
             let label_area = |width: f32| width - reserved_width(profile);
-            let min_chars = label_area(TAB_MIN_WIDTH) / advance;
-            let max_chars = label_area(TAB_MAX_WIDTH) / advance;
+            let min_chars = label_area(widths.min) / advance;
+            let max_chars = label_area(widths.max) / advance;
             assert!(
                 (11.0..=13.0).contains(&min_chars),
                 "{profile:?}: minimum holds {min_chars} characters"

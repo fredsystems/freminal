@@ -13,6 +13,7 @@
 //!
 //! - [`StyleProfile`] — a named preset (`Modern` or `Retro`) that seeds a
 //!   [`GuiTheme`].
+//! - [`UiFont`] — the kind of typeface a profile's chrome text is drawn in.
 //! - [`GuiTheme`] — a flat bag of geometry values consumed by the GUI's
 //!   chrome styling to produce the actual egui `Visuals`.
 //!
@@ -73,6 +74,8 @@ impl StyleProfile {
     ///   existing layout code does not shift.
     /// - `menu_corner_radius = 4` — menus are nested UI so a slightly
     ///   smaller radius keeps the visual hierarchy clear.
+    /// - `ui_font = Proportional` — the easiest to read at interface sizes,
+    ///   as modern applications have it.
     /// - `widget_hover_expansion = 2.0` — gentle grow-on-hover; keeps
     ///   interactive elements crisp without jarring motion.
     ///
@@ -85,6 +88,7 @@ impl StyleProfile {
     ///   density, closer to old-school TUI conventions.
     /// - `window_padding = 4.0` — minimal breathing room.
     /// - `menu_corner_radius = 0` — consistent with no rounding elsewhere.
+    /// - `ui_font = Monospace` — the interface reads as part of the terminal.
     /// - `widget_hover_expansion = 0.0` — no expansion; hover is expressed
     ///   through colour change only (handled in the palette layer).
     #[must_use]
@@ -92,6 +96,7 @@ impl StyleProfile {
         match self {
             Self::Modern => GuiTheme {
                 profile: Self::Modern,
+                ui_font: UiFont::Proportional,
                 corner_radius: 6,
                 stroke_width: 1.0,
                 item_spacing: (8.0, 6.0),
@@ -104,6 +109,7 @@ impl StyleProfile {
             },
             Self::Retro => GuiTheme {
                 profile: Self::Retro,
+                ui_font: UiFont::Monospace,
                 corner_radius: 0,
                 stroke_width: 1.5,
                 item_spacing: (6.0, 4.0),
@@ -116,6 +122,24 @@ impl StyleProfile {
             },
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+//  UiFont
+// ---------------------------------------------------------------------------
+
+/// The kind of typeface the chrome's own text is drawn in.
+///
+/// It follows from the [`StyleProfile`]; it is not an option of its own. It
+/// says nothing about the terminal's text, which is always monospace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiFont {
+    /// Each character as wide as it needs to be.
+    Proportional,
+
+    /// Every character the same width, in the terminal's own face.
+    Monospace,
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +172,10 @@ pub struct GuiTheme {
     /// Stored so serialized themes are self-describing; also used for
     /// display in a future settings UI.
     pub profile: StyleProfile,
+
+    /// The kind of typeface menus, tabs, dialogs and every other piece of
+    /// chrome text is drawn in.
+    pub ui_font: UiFont,
 
     /// Uniform corner radius applied to most widgets (buttons, text fields,
     /// panels), in logical pixels.
@@ -263,6 +291,7 @@ mod tests {
     #[test]
     fn modern_defaults_have_expected_baseline_values() {
         let t = StyleProfile::Modern.defaults();
+        assert_eq!(t.ui_font, UiFont::Proportional);
         assert_eq!(t.corner_radius, 6);
         assert_eq!(t.stroke_width, 1.0_f32);
         assert_eq!(t.item_spacing, (8.0_f32, 6.0_f32));
@@ -277,6 +306,7 @@ mod tests {
     #[test]
     fn retro_defaults_have_expected_baseline_values() {
         let t = StyleProfile::Retro.defaults();
+        assert_eq!(t.ui_font, UiFont::Monospace);
         assert_eq!(t.corner_radius, 0);
         assert_eq!(t.stroke_width, 1.5_f32);
         assert_eq!(t.item_spacing, (6.0_f32, 4.0_f32));

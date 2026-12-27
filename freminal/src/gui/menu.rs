@@ -21,6 +21,7 @@ use super::chrome_paint::badge::{BadgeInk, count_badge};
 use super::chrome_paint::close_button::{CloseInk, Reveal, close_button};
 use super::chrome_paint::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
 use super::chrome_preview::GalleryTabState;
+use super::chrome_style::ui_font_of;
 use super::colors::rgb_to_color32;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
@@ -38,9 +39,7 @@ use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
     ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
 };
-use super::tab_strip_layout::{
-    OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout,
-};
+use super::tab_strip_layout::{TAB_MAX_WIDTH, TabStripLayout, TabWidths};
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
@@ -2047,8 +2046,8 @@ impl super::FreminalGui {
     ///
     /// Each entry shows the tab's name as its label does (a placeholder for
     /// an empty one). The menu is as wide as its widest entry, but never
-    /// narrower than a tab ([`TAB_MAX_WIDTH`]), never wider than
-    /// [`OVERFLOW_MENU_MAX_WIDTH`] and never wider than the screen. Every
+    /// narrower than a tab at its widest, never wider than the menu's own
+    /// maximum (both from [`TabWidths`]) and never wider than the screen. Every
     /// entry fills that width, and a name is cut at its end only when it does
     /// not fit in it; the full name of a cut entry shows on hover. The active
     /// tab's entry is drawn selected, and a background tab with an
@@ -2072,13 +2071,14 @@ impl super::FreminalGui {
     ) -> (TabBarAction, TabBarTooltip) {
         let natural = Self::overflow_entry_widths(ui, tabs, policy, separator, status_look);
         let widest = natural.iter().copied().fold(0.0, f32::max);
+        let widths = TabWidths::of(ui_font_of(ui.style()));
         // What the menu's frame takes of the screen beside its entries.
         let stroke = ui.visuals().window_stroke.width;
         let frame_width = ui.spacing().menu_margin.sum().x + stroke + stroke;
         let on_screen = (ui.ctx().content_rect().width() - frame_width).max(0.0);
         ui.set_width(
             widest
-                .clamp(TAB_MAX_WIDTH, OVERFLOW_MENU_MAX_WIDTH)
+                .clamp(widths.max, widths.overflow_menu_max)
                 .min(on_screen),
         );
         // The entries scroll when they do not all fit on the screen, so every
@@ -2242,9 +2242,10 @@ impl super::FreminalGui {
         let active = tabs.active_index();
         // The probe has room for an entry twice the menu's maximum, so that an
         // entry the maximum cuts still measures wider than the maximum.
+        let widest = TabWidths::of(ui_font_of(ui.style())).overflow_menu_max;
         let room = egui::Rect::from_min_size(
             ui.next_widget_position(),
-            egui::vec2(2.0 * OVERFLOW_MENU_MAX_WIDTH, ui.spacing().interact_size.y),
+            egui::vec2(2.0 * widest, ui.spacing().interact_size.y),
         );
         let builder = egui::UiBuilder::new()
             .id_salt("tab_overflow_entry_probe")
@@ -2445,12 +2446,13 @@ impl super::FreminalGui {
     ) -> TabStripPlan {
         let gap = geometry.gap(ui);
         let strip = ui.available_width() - Self::plus_button_width(ui) - reserve;
+        let widths = TabWidths::of(ui_font_of(ui.style()));
         let layout = entries.layout(
             strip,
             active_item,
             start_hint,
-            TAB_MIN_WIDTH + gap,
-            TAB_MAX_WIDTH + gap,
+            widths.min + gap,
+            widths.max + gap,
         );
         let tab_width = layout.tab_width() - gap;
         TabStripPlan {
@@ -3453,6 +3455,7 @@ mod tests {
     use crate::gui::TabBarAction;
     use crate::gui::chrome_damage::{TabBarDragState, TabBarPopup, TabBarTooltip, TabBellDot};
     use crate::gui::chrome_paint::surface::ChromeShape;
+    use crate::gui::chrome_style::ui_font_of;
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
     use crate::gui::program_status_badge::ProgramStatusBadge;
@@ -3460,7 +3463,7 @@ mod tests {
     use crate::gui::tab_geometry::TabGeometry;
     use crate::gui::tab_strip_entries::{ChipAttention, CollapsedSummary, GroupInk, chip_width};
     use crate::gui::tab_strip_layout::{
-        CHIP_MIN_WIDTH, OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH,
+        CHIP_MIN_WIDTH, OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabWidths,
     };
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
@@ -3736,16 +3739,20 @@ mod tests {
     }
 
     /// Which of the stroked `rects` are tab frames: the ones inside the bar's
-    /// height `band` and as wide as a tab can be, leaving out one that lies
+    /// height `band` and as wide as a tab can be in the style of `ctx`, leaving out one that lies
     /// well inside another (the rename editor's well inside its tab). A tab
     /// drawn exactly over another is still a tab. Anything outside the band,
     /// such as an open menu, is not a tab.
-    fn tab_frames_of(rects: &[StrokedRect], band: egui::Rangef) -> Vec<StrokedRect> {
+    fn tab_frames_of(
+        ctx: &egui::Context,
+        rects: &[StrokedRect],
+        band: egui::Rangef,
+    ) -> Vec<StrokedRect> {
+        let widths = TabWidths::of(ui_font_of(&ctx.global_style()));
         let mut frames: Vec<StrokedRect> = Vec::new();
         for painted in rects {
             let rect = painted.0;
-            let tab_wide =
-                rect.width() >= TAB_MIN_WIDTH - EPS && rect.width() <= TAB_MAX_WIDTH + EPS;
+            let tab_wide = rect.width() >= widths.min - EPS && rect.width() <= widths.max + EPS;
             let in_bar = rect.top() >= band.min - EPS && rect.bottom() <= band.max + EPS;
             let inside_a_frame = frames
                 .iter()
@@ -3923,7 +3930,7 @@ mod tests {
         frame.shapes = shapes;
         frame.cursor = cursor;
         frame.repaint_at_once = repaint_at_once;
-        let tabs = tab_frames_of(&stroked, band);
+        let tabs = tab_frames_of(ctx, &stroked, band);
         frame.tab_frames = tabs.iter().map(|tab| tab.0).collect();
         frame.tab_looks = tabs.iter().map(|tab| (tab.1, tab.2)).collect();
         frame.texts = texts;
@@ -7989,6 +7996,46 @@ mod tests {
             win.tabs.ungroup(id).expect("ungroup");
             let after = panel_height(&ctx, &gui, &mut win);
             assert!((after - without).abs() < EPS, "{profile:?}: {after}");
+        }
+    }
+
+    #[test]
+    fn the_bundled_typefaces_leave_the_height_of_the_bar_alone() {
+        for (profile, expected) in [(StyleProfile::Modern, 31.0), (StyleProfile::Retro, 41.0)] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+            let id = win.tabs.create_group_from_tab(1).expect("group");
+            win.tabs.toggle_group_collapse(id).expect("collapse");
+            let height = panel_height(&ctx, &gui, &mut win);
+            assert!(
+                (height - expected).abs() < 0.6,
+                "{profile:?}: the bar is {height} tall, not {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tab_of_the_retro_bar_is_wider_to_hold_as_much_of_its_title() {
+        // (tab width with room to spare, and with none)
+        for (profile, widest, narrowest) in [
+            (StyleProfile::Modern, TAB_MAX_WIDTH, TAB_MIN_WIDTH),
+            (StyleProfile::Retro, 295.0, 142.0),
+        ] {
+            let (gui, mut win, ctx) = profile_bar(2, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let width = frame.tab_frames[0].width();
+            assert!((width - widest).abs() < EPS, "{profile:?}: {width}");
+
+            let (gui, mut win, ctx) = profile_bar(40, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let width = frame.tab_frames[0].width();
+            // The shown tabs share what is left of the strip.
+            assert!(
+                width >= narrowest - EPS && width < narrowest * 1.25,
+                "{profile:?}: {width}"
+            );
         }
     }
 

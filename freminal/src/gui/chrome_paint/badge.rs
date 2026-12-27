@@ -17,21 +17,23 @@ pub(in crate::gui) struct BadgeInk {
     pub(in crate::gui) text: egui::Color32,
 }
 
-/// Draw `text` at `size` in a round pill, and return the pill's response.
+/// Draw `text` at `size` in a round pill, and return the pill's response. The
+/// text is in the typeface of the style's button text, as the name beside it is.
 ///
 /// The pill is no taller than the interaction height (`interact_size.y`), so
 /// it never makes its row taller, is at least as wide as it is tall (one digit
-/// reads as a circle, or nearly), and senses nothing, so a click or drag on it belongs to
-/// what it sits on.
+/// reads as a circle, or nearly), and senses nothing, so a click or drag on it
+/// belongs to what it sits on.
 pub(in crate::gui) fn count_badge(
     ui: &mut egui::Ui,
     text: String,
     size: f32,
     ink: BadgeInk,
 ) -> egui::Response {
+    let family = egui::TextStyle::Button.resolve(ui.style()).family;
     let galley = ui
         .painter()
-        .layout_no_wrap(text, egui::FontId::proportional(size), ink.text);
+        .layout_no_wrap(text, egui::FontId::new(size, family), ink.text);
     let text_size = galley.size();
     let height = text_size.y.min(ui.spacing().interact_size.y);
     let width = 2.0_f32.mul_add(PADDING_X, text_size.x).max(height);
@@ -89,6 +91,34 @@ mod tests {
         let (rect, row, output) = badge("7", 40.0);
         output.drop_without_applying_deltas();
         assert!(rect.height() <= row + 1e-3, "{} over {row}", rect.height());
+    }
+
+    #[test]
+    fn a_badges_digits_are_in_the_typeface_of_the_style() {
+        use freminal_common::gui_theme::StyleProfile;
+        for (profile, family) in [
+            (StyleProfile::Modern, egui::FontFamily::Proportional),
+            (StyleProfile::Retro, egui::FontFamily::Monospace),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|style| {
+                crate::gui::chrome_style::apply_chrome_spacing(style, &profile.defaults());
+            });
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                count_badge(ui, "12".to_owned(), 13.0, INK);
+            });
+            let drawn: Vec<egui::FontId> = std::mem::take(&mut output.shapes)
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text) => {
+                        Some(text.galley.job.sections[0].format.font_id.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            assert_eq!(drawn, [egui::FontId::new(13.0, family)], "{profile:?}");
+        }
     }
 
     #[test]

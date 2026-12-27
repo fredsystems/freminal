@@ -473,6 +473,14 @@ Every subtask runs the version's three verification commands, referred to below 
 - **Verification:** the suite; `cargo xtask changelog check`; the `tab_bar` benches. The record
   changes **only** for Retro, and is re-recorded in this commit.
 - **Prohibitions / stop:** no new user config option. Stop if Modern's record changes.
+- **Done (2026-12-27).** All 108 Modern scenarios are identical. The 108 Retro ones were compared shape
+  by shape before re-recording: the same shapes in the same order, with no fill, border, radius or
+  text colour changed. Text changed face, shapes moved along the bar, and nothing moved vertically
+  except while renaming, by at most 0.125 pt. Retro tabs are 142 to 295 pt wide and its overflow menu
+  up to 518 pt; Modern's 125, 245 and 412 are untouched. A chip keeps its 125 pt limit in both, which
+  is about 14 monospace characters. `groups/12` -0.5%, `overflow_groups/40` -0.5% against 261.1. The
+  bench group draws Modern only. The Settings window has no chrome fonts (`R261.9`), so in Retro it
+  uses egui's own monospace face until Task 262.
 
 #### 261.7 — The bundled proportional face
 
@@ -658,6 +666,7 @@ Each is scheduled to the place in its last column.
 | `261.C4` | `menu.rs:3406`: a pill's close button is painted by hand with no `widget_info`, so a screen reader finds an unnamed control                                                         | Name it "Close tab" as a button when shown; accessibility-tree test  | 261.10                                                   |
 | `261.C5` | `app_impl.rs:4336` on: the resize readout uses hard-coded white and black, so it ignores the theme                                                                                  | Draw it with `card_frame` and theme text; per-theme contrast test    | Task 262, which adopts the painters on existing surfaces |
 | `261.C6` | `app_impl.rs:4315`: the broadcast label is painted text with no accessible name                                                                                                     | Name it as part of its rewrite; accessibility-tree test              | 261.8                                                    |
+| `261.C7` | `docs/tabs.md:194`, `config_example.toml:214`, `nix/home-manager-module.nix:643`: describe `retro` without its typeface                                                             | Add it to each; `cargo xtask site-data`, lint-markdown               | 261.10 (needs the three files granted)                   |
 
 ---
 
