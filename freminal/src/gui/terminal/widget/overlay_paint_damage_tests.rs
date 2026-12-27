@@ -72,7 +72,7 @@ fn a_progress_bar_that_appears_moves_and_goes_is_always_damaged() {
 fn a_gutter_strip_that_changes_without_any_cell_changing_is_damaged() {
     let mut harness = ShowHarness::new();
     harness.gutter_inset = 12.0;
-    let mark = "freminal=1;fid=t1";
+    let mark = "aid=freminal-t1";
     let start =
         format!("$ ls\x1b]133;A;{mark}\x07\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n");
     shown(&mut harness, start.as_bytes());
@@ -92,7 +92,7 @@ fn a_duration_label_that_appears_and_goes_is_damaged() {
     harness.gutter_inset = 12.0;
     harness.command_blocks.show_duration = true;
     harness.command_blocks.duration_threshold_secs = 0.0;
-    let mark = "freminal=1;fid=t1";
+    let mark = "aid=freminal-t1";
     let start =
         format!("\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n");
     shown(&mut harness, start.as_bytes());
@@ -131,7 +131,7 @@ fn a_duration_label_that_only_changes_colour_is_damaged() {
     harness.gutter_inset = 12.0;
     harness.command_blocks.show_duration = true;
     harness.command_blocks.duration_threshold_secs = 0.0;
-    let mark = "freminal=1;fid=t1";
+    let mark = "aid=freminal-t1";
     let script = format!(
         "\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n\x1b]133;D;0;{mark}\x07"
     );
@@ -162,7 +162,7 @@ fn a_duration_label_that_only_changes_colour_is_damaged() {
 fn turning_the_gutter_off_is_a_region_not_a_full_repaint() {
     let mut harness = ShowHarness::new();
     harness.gutter_inset = 12.0;
-    let mark = "freminal=1;fid=t1";
+    let mark = "aid=freminal-t1";
     let script =
         format!("\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n");
     shown(&mut harness, script.as_bytes());

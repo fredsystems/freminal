@@ -311,13 +311,13 @@ mod tests {
         let block = CommandBlock::new_running(
             RowNumber::new(7),
             Some("/home/user".to_string()),
-            MarkerKey::freminal("test-fid"),
+            MarkerKey::freminal("test-aid"),
         );
         let after = SystemTime::now();
 
         assert_eq!(block.prompt_start_row, RowNumber::new(7));
         assert_eq!(block.cwd.as_deref(), Some("/home/user"));
-        assert_eq!(block.key, MarkerKey::freminal("test-fid"));
+        assert_eq!(block.key, MarkerKey::freminal("test-aid"));
         assert!(
             block.started_at >= before && block.started_at <= after,
             "started_at should be recent"
@@ -331,14 +331,14 @@ mod tests {
 
     #[test]
     fn new_running_allocates_unique_ids() {
-        let b1 = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid-a"));
-        let b2 = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid-b"));
+        let b1 = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("aid-a"));
+        let b2 = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("aid-b"));
         assert_ne!(b1.id, b2.id, "each block must get a unique id");
     }
 
     #[test]
     fn new_running_preserves_cwd_none() {
-        let block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid-c"));
+        let block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("aid-c"));
         assert!(block.cwd.is_none());
     }
 

@@ -324,7 +324,7 @@ fn cursor_only_frame_with_overlay_damage(first: u32, largest: u32) -> Result<(),
     harness.command_blocks.show_duration = true;
     harness.command_blocks.duration_threshold_secs = 0.0;
     let mut gpu = GpuModel::new();
-    let mark = "freminal=1;fid=t1";
+    let mark = "aid=freminal-t1";
     let mut snap = harness.feed(b"");
     frame(&mut harness, &mut gpu, &snap)?;
     snap = harness.feed(&first_page());

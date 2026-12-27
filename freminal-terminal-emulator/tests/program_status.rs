@@ -167,7 +167,7 @@ fn a_tagged_prompt_start_drops_working_and_blocked_only() {
     let mut rig = Rig::new();
     rig.report_every_state();
 
-    rig.feed(b"\x1b]133;A;freminal=1;fid=p1\x1b\\");
+    rig.feed(b"\x1b]133;A;aid=freminal-p1\x1b\\");
 
     rig.assert_only_resting_records_remain("tagged OSC 133 A");
 }
@@ -237,7 +237,7 @@ fn other_osc_133_markers_do_not_drop_anything() {
         &b"\x1b]133;B\x1b\\"[..],
         b"\x1b]133;C\x1b\\",
         b"\x1b]133;D;0\x1b\\",
-        b"\x1b]133;B;freminal=1;fid=x\x1b\\",
+        b"\x1b]133;B;aid=freminal-x\x1b\\",
         b"\x1b]133;P;k=i\x1b\\",
     ] {
         rig.feed(marker);
@@ -262,7 +262,7 @@ fn an_untagged_prompt_start_opens_a_command_block_until_freminal_is_seen() {
 fn a_tagged_prompt_start_still_opens_a_command_block() {
     let mut rig = Rig::new();
 
-    rig.feed(b"\x1b]133;A;freminal=1;fid=p1\x1b\\");
+    rig.feed(b"\x1b]133;A;aid=freminal-p1\x1b\\");
 
     let handler = &rig.emu.internal.handler;
     assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
