@@ -400,6 +400,7 @@ pub(super) struct ShowHarness {
     /// Receives what the pane's input path sends to the PTY.
     pub(super) input_rx: Receiver<InputEvent>,
     input_tx: crossbeam_channel::Sender<InputEvent>,
+    search_reply_tx: super::search_reply::SearchReplySender,
     search_buffer_rx: Receiver<SearchCorpus>,
     present_region: Arc<Mutex<freminal_windowing::PresentRegion>>,
     binding_map: freminal_common::keybindings::BindingMap,
@@ -447,7 +448,7 @@ impl ShowHarness {
         );
 
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded(1);
+        let (search_reply_tx, search_buffer_rx) = super::search_reply::search_reply_channel();
         let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
 
         Self {
@@ -464,6 +465,7 @@ impl ShowHarness {
             text_paints: Vec::new(),
             input_rx,
             input_tx,
+            search_reply_tx,
             search_buffer_rx,
             present_region: Arc::new(Mutex::new(freminal_windowing::PresentRegion::Full)),
             binding_map: freminal_common::keybindings::BindingMap::default(),
@@ -485,6 +487,18 @@ impl ShowHarness {
     pub(super) fn scroll_to(&mut self, offset: usize) -> TerminalSnapshot {
         self.emulator.set_requested_scroll_offset(offset);
         self.emulator.build_snapshot()
+    }
+
+    /// Answer a search request from the harness's buffer, as the PTY thread
+    /// does.
+    pub(super) fn send_search_reply(&mut self) {
+        let corpus = self.emulator.internal.handler.search_corpus(0);
+        self.search_reply_tx.send(corpus);
+    }
+
+    /// How many search replies the pane has not taken yet.
+    pub(super) fn unread_search_replies(&self) -> usize {
+        self.search_buffer_rx.len()
     }
 
     /// Feed `bytes` to the harness's emulator and snapshot the result.

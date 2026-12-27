@@ -977,11 +977,14 @@ not redraw.
   every frame it is shown** (`paste_guard.rs:191`, `settings.rs:2979`). These are the user's own
   configuration, so this is waste rather than a hole. **Home: `FUTURE_PLANS.md`
   B.86.** Task 79 owns the Theme tab of `settings.rs`, not this one.
-- **`81.C7` — nothing tests the widget's own handling of a late reply.** `take_reply` is tested by
-  itself, but moving its call back inside the open-search branch of `widget.rs` would pass every test
-  and leave the corpus in memory again. The test needs `ShowHarness` (`gui/test_support.rs`) to keep
-  its reply sender, and that file is not in this task's list. **Home: 81.6**, which rewrites that
-  wiring, if the file is granted.
+- **`81.C7` — nothing tested the widget's own handling of a late reply.** `take_reply` was tested by
+  itself, but moving its call back inside the open-search branch of `widget.rs` would have passed
+  every test and left the corpus in memory again. `ShowHarness` now keeps its reply sender (`R81.8`),
+  and a whole-frame test covers it. **Fixed.** Still uncovered: a pane that is hidden when the reply
+  arrives keeps that one corpus until it is next drawn, because only a drawn frame reads the channel.
+  81.6 decides where the text lives and settles that.
+
+`FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
 ### Task 81 rulings
 
@@ -1010,6 +1013,7 @@ Taken by the orchestrator on 2026-12-27.
   query limit counts characters, not bytes, and its boundary tests include multi-byte text.
 - **`R81.7` (`Q81.6`, skill part, maintainer)** — this task adds the `bench_search_corpus` and
   `search` rows to the `freminal-bench-table` skill itself, reviewed on the pull request.
+- **`R81.8`** — `gui/test_support.rs` is granted, for what `81.C7` needs and no more.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

@@ -3,9 +3,10 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! What the search bar says, read from what whole frames paint. The search
-//! runs on one frame and the bar is drawn on every frame, so a label built
-//! from anything but lasting state shows once and is gone.
+//! Search as whole frames show it: what the bar says, and what becomes of the
+//! PTY thread's replies. The search runs on one frame and the bar is drawn on
+//! every frame, so a label built from anything but lasting state shows once and
+//! is gone.
 
 use std::sync::Arc;
 
@@ -62,4 +63,34 @@ fn a_search_that_finds_nothing_says_so_on_every_frame() {
         harness.show_frame(&snap, Vec::new());
         assert!(painted(&harness, "No matches"), "frame {frame}");
     }
+}
+
+#[test]
+fn a_frame_with_search_open_searches_the_reply_it_takes() {
+    let mut harness = ShowHarness::new();
+    let snap = harness.feed(b"hello");
+    harness.view_state.search_state.is_open = true;
+    harness.view_state.search_state.query = "ell".to_owned();
+
+    harness.send_search_reply();
+    harness.show_frame(&snap, Vec::new());
+
+    assert_eq!(harness.unread_search_replies(), 0);
+    assert_eq!(harness.view_state.search_state.matches.len(), 1);
+}
+
+/// A reply left in the channel would keep a copy of the whole scrollback alive
+/// until search was next opened.
+#[test]
+fn a_frame_with_search_closed_throws_a_late_reply_away() {
+    let mut harness = ShowHarness::new();
+    let snap = harness.feed(b"hello");
+    assert!(!harness.view_state.search_state.is_open);
+
+    harness.send_search_reply();
+    assert_eq!(harness.unread_search_replies(), 1);
+    harness.show_frame(&snap, Vec::new());
+
+    assert_eq!(harness.unread_search_replies(), 0);
+    assert!(harness.view_state.search_state.cached_full_buffer.is_none());
 }

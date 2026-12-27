@@ -9417,7 +9417,7 @@ mod overlay_paint_damage_tests;
 mod password_lock_damage_tests;
 
 #[cfg(test)]
-mod search_label_tests;
+mod search_frame_tests;
 
 #[cfg(test)]
 mod text_sizing_page_damage_tests;
