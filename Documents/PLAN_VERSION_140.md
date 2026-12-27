@@ -299,8 +299,8 @@ between painters and tab-only geometry should not.
 | `Reveal::{Shown, Reserved}`              | Whether a hover-revealed control is drawn, or only its room is kept                                                         | `CloseButton`                                           |
 | `close_button(ui, shape, reveal, ink)`   | The round-target button, with the rule that a press which began before it appeared belongs to its parent                    | `show_close_button`, `allocate_close_hit`, `CloseDrawn` |
 | `count_badge(ui, text, size, ink)`       | A count in a round pill, with its `widget_info`                                                                             | `show_chip_count`                                       |
-| `item_row(ui, shape, state, contents)`   | **New.** A full-width selectable list row built on `item_frame` and `clipped_row`, exposed as a selectable label            | None                                                    |
-| `card_frame(ui, shape)`                  | **New.** The frame of a floating panel: window fill, border, radius, shadow                                                 | None                                                    |
+| `item_row(ui, shape, state, label, ...)` | **New.** A full-width selectable list row built on `item_frame` and `clipped_row`, exposed as a selectable label            | None                                                    |
+| `card_frame(ui)`                         | **New.** The frame of a floating panel: window fill, border, radius, shadow                                                 | None                                                    |
 | `PaneBorderInk::of(palette, broadcast)`  | Focused and unfocused border colours, and the broadcast label's pair; takes the palette because `Visuals` has no equivalent | `app_impl.rs:4196-4211`, `:4315-4316`                   |
 
 `TabGeometry` keeps what only a tab strip has: the gap, dividers, bar spacing, panel frame, group
@@ -448,6 +448,13 @@ Every subtask runs the version's three verification commands, referred to below 
 - **Verification:** the suite. Then checkpoint `V1`.
 - **Prohibitions / stop:** no product surface adopts them here (Tasks 79, 83 and 262 do). No
   `#[allow(dead_code)]`. Stop if a theme cannot clear 4.5:1 without a new colour.
+- **Done (2026-12-26).** Every bundled theme clears 4.5:1 in both profiles for the selected, idle and
+  hovered looks, label and trailing text alike. The signature is
+  `item_row(ui, shape, state, label, trailing)`: the label is text rather than a closure, so the row
+  itself names it once for accessibility and cuts it before the trailing content. Hover comes from
+  the pointer or the keyboard focus, so a caller passes only selected, idle or disabled.
+  `card_frame(ui)` takes no shape, because the border, radius and shadow already come from the live
+  style. The gallery shows a card of five rows. Checkpoint `V1` is open.
 
 #### 261.6 — `UiFont` on `GuiTheme`
 

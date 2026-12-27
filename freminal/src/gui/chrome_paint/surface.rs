@@ -108,6 +108,15 @@ pub(in crate::gui) fn item_stroke_width(ui: &egui::Ui) -> f32 {
     ui.visuals().widgets.inactive.bg_stroke.width.max(1.0)
 }
 
+/// The frame of a card: a panel that floats over the terminal or the chrome.
+///
+/// Its fill is opaque whatever the background opacity is, so what is on it
+/// stays legible, and its border, corners, shadow and margin are the live
+/// style's, so a card looks like the windows beside it under both profiles.
+pub(in crate::gui) fn card_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::window(ui.style())
+}
+
 /// Lay `add_contents` out in the room `ui` has left, and keep it inside that
 /// room: what does not fit across the row is clipped, and the row takes no
 /// more width than it was given.
@@ -140,7 +149,7 @@ mod tests {
     use freminal_common::gui_theme::StyleProfile;
     use freminal_common::themes::{ChromeRole, all_themes};
 
-    use super::{ChromeShape, SurfaceLook, clipped_row};
+    use super::{ChromeShape, SurfaceLook, card_frame, clipped_row};
     use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
     use crate::gui::colors::rgb_to_color32;
 
@@ -230,6 +239,41 @@ mod tests {
                 let rooms = LOOKS.map(|look| shape.item_frame(ui, look).total_margin());
                 assert_eq!(rooms, [rooms[0]; 3], "{profile:?}");
             });
+        }
+    }
+
+    #[test]
+    fn a_card_is_opaque_and_bordered_over_a_see_through_background() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let gui_theme = profile.defaults();
+            for theme in all_themes() {
+                let ctx = egui::Context::default();
+                ctx.global_style_mut(|style| {
+                    style.visuals = build_visuals(&gui_theme, theme, 0.3);
+                    apply_chrome_spacing(style, &gui_theme);
+                });
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let card = card_frame(ui);
+                    let border = rgb_to_color32(theme.chrome_role(ChromeRole::Border));
+                    assert_eq!(
+                        card.fill,
+                        rgb_to_color32(theme.background),
+                        "{}",
+                        theme.slug
+                    );
+                    assert_eq!(
+                        card.stroke,
+                        egui::Stroke::new(gui_theme.stroke_width, border),
+                        "{}",
+                        theme.slug
+                    );
+                    assert_eq!(
+                        card.corner_radius,
+                        egui::CornerRadius::same(gui_theme.corner_radius)
+                    );
+                })
+                .drop_without_applying_deltas();
+            }
         }
     }
 

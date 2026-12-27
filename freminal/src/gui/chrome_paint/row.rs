@@ -1,0 +1,375 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! A full-width row of a list the user picks from.
+
+use crate::gui::hover_cursor::HoverAffordance;
+
+use super::surface::{ChromeShape, SurfaceLook, clipped_row};
+
+/// What a row is, apart from where the pointer is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum RowState {
+    /// The chosen row.
+    Selected,
+    /// A row that can be chosen.
+    Idle,
+    /// A row that is listed but cannot be chosen now.
+    Disabled,
+}
+
+/// The text colour of a row drawn in `look`.
+fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color32 {
+    let v = ui.visuals();
+    match (look, shape) {
+        (SurfaceLook::Selected, _) => v.selection.stroke.color,
+        (SurfaceLook::Hovered, _) => v.widgets.hovered.fg_stroke.color,
+        // A hard row is filled at rest; a soft one sits on what is behind it,
+        // as a plain label does.
+        (SurfaceLook::Idle, ChromeShape::Hard) => v.widgets.inactive.fg_stroke.color,
+        (SurfaceLook::Idle, ChromeShape::Soft) => v.widgets.noninteractive.fg_stroke.color,
+    }
+}
+
+/// Draw one row of a list, as wide as `ui` has room for, and return its
+/// response.
+///
+/// The row is one line tall in every state, so a list never moves as the
+/// pointer or the selection goes through it. `label` is cut with an ellipsis
+/// where it does not fit. `trailing` is laid out from the row's right edge
+/// inwards, in the row's text colour, and `label` has the room it leaves; a
+/// row with nothing there passes `|_| {}`.
+///
+/// Under the pointer, or with the keyboard focus, an idle row takes the hover
+/// fill; a selected one stays as it is. A disabled row is faded and never
+/// reports a click.
+pub(in crate::gui) fn item_row(
+    ui: &mut egui::Ui,
+    shape: ChromeShape,
+    state: RowState,
+    label: impl Into<egui::WidgetText>,
+    trailing: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let label = label.into();
+    let enabled = state != RowState::Disabled;
+    ui.add_enabled_ui(enabled, |ui| {
+        let font = egui::TextStyle::Button;
+        let line = ui
+            .text_style_height(&font)
+            .max(ui.spacing().interact_size.y);
+        let margin = shape.item_frame(ui, SurfaceLook::Idle).total_margin();
+        let size = egui::vec2(ui.available_width(), line + margin.sum().y);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                ui.is_enabled(),
+                state == RowState::Selected,
+                label.text(),
+            )
+        });
+        if !ui.is_rect_visible(rect) {
+            return response.clickable_when(enabled);
+        }
+
+        let look = if state == RowState::Selected {
+            SurfaceLook::Selected
+        } else if response.hovered() || response.has_focus() {
+            SurfaceLook::Hovered
+        } else {
+            SurfaceLook::Idle
+        };
+        let ink = row_ink(ui, shape, look);
+        let content = rect - margin;
+        ui.painter().add(shape.item_frame(ui, look).paint(content));
+
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(content));
+        let style = inside.style_mut();
+        style.visuals.override_text_color = Some(ink);
+        // Text that can be selected would take the row's clicks.
+        style.interaction.selectable_labels = false;
+        let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+        clipped_row(&mut inside, right_to_left, |row| {
+            trailing(row);
+            let room = row.available_rect_before_wrap();
+            let galley = label.into_galley(
+                row,
+                Some(egui::TextWrapMode::Truncate),
+                room.width().max(0.0),
+                font,
+            );
+            let top = room.center().y - galley.size().y / 2.0;
+            row.painter()
+                .galley(egui::pos2(content.left(), top), galley, ink);
+        });
+        response.clickable_when(enabled)
+    })
+    .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::epaint::{RectShape, Shape, TextShape};
+    use freminal_common::gui_theme::StyleProfile;
+    use freminal_common::themes::{CATPPUCCIN_MOCHA, ThemePalette, all_themes};
+
+    use super::{RowState, item_row};
+    use crate::gui::chrome_paint::surface::ChromeShape;
+    use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
+
+    const PROFILES: [StyleProfile; 2] = [StyleProfile::Modern, StyleProfile::Retro];
+    const STATES: [RowState; 3] = [RowState::Selected, RowState::Idle, RowState::Disabled];
+    const WIDTH: f32 = 300.0;
+
+    /// What one frame holding one row gave.
+    struct Drawn {
+        response: egui::Response,
+        rects: Vec<RectShape>,
+        texts: Vec<TextShape>,
+        cursor: egui::CursorIcon,
+        /// Every accessible node's name or value, with its selected state.
+        nodes: Vec<(String, Option<bool>, bool)>,
+    }
+
+    fn styled(profile: StyleProfile, theme: &ThemePalette) -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let gui_theme = profile.defaults();
+        ctx.global_style_mut(|style| {
+            style.visuals = build_visuals(&gui_theme, theme, 1.0);
+            apply_chrome_spacing(style, &gui_theme);
+        });
+        ctx
+    }
+
+    fn flatten(shape: Shape, drawn: &mut Drawn) {
+        match shape {
+            Shape::Rect(rect) => drawn.rects.push(rect),
+            Shape::Text(text) => drawn.texts.push(text),
+            Shape::Vec(shapes) => {
+                for shape in shapes {
+                    flatten(shape, drawn);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Draw one row reading `label`, with `trailing` as text at its right.
+    fn row(
+        ctx: &egui::Context,
+        (profile, state): (StyleProfile, RowState),
+        (label, trailing): (&str, Option<&str>),
+        events: Vec<egui::Event>,
+    ) -> Drawn {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH, 200.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut response = None;
+        let mut output = ctx.run_ui(raw, |ui| {
+            response = Some(item_row(ui, ChromeShape::of(profile), state, label, |ui| {
+                if let Some(text) = trailing {
+                    ui.label(text);
+                }
+            }));
+        });
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .take()
+            .expect("an accessibility tree")
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                let name = node.label().or_else(|| node.value())?.to_owned();
+                let pressed = node
+                    .toggled()
+                    .map(|on| on == egui::accesskit::Toggled::True);
+                Some((name, pressed, node.is_disabled()))
+            })
+            .collect();
+        let mut drawn = Drawn {
+            response: response.expect("the frame ran"),
+            rects: Vec::new(),
+            texts: Vec::new(),
+            cursor: output.platform_output.cursor_icon,
+            nodes,
+        };
+        for clipped in std::mem::take(&mut output.shapes) {
+            flatten(clipped.shape, &mut drawn);
+        }
+        output.drop_without_applying_deltas();
+        drawn
+    }
+
+    fn pointer_at(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![egui::Event::PointerMoved(pos)]
+    }
+
+    fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    /// The WCAG contrast of two opaque colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let luminance = |c: egui::Color32| {
+            let linear = egui::Rgba::from(c);
+            0.0722_f32.mul_add(
+                linear.b(),
+                0.2126_f32.mul_add(linear.r(), 0.7152 * linear.g()),
+            )
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn a_row_is_as_wide_as_its_list_and_as_tall_in_every_state() {
+        for profile in PROFILES {
+            let ctx = styled(profile, &CATPPUCCIN_MOCHA);
+            let idle = row(&ctx, (profile, RowState::Idle), ("a", None), Vec::new());
+            let rect = idle.response.rect;
+            assert!((rect.width() - WIDTH).abs() < 1e-3, "{rect:?}");
+            for state in STATES {
+                let events = pointer_at(rect.center());
+                row(&ctx, (profile, state), ("a", None), events);
+                let on = row(&ctx, (profile, state), ("a", Some("Ctrl+A")), Vec::new());
+                assert_eq!(on.response.rect, rect, "{profile:?} {state:?}, hovered");
+                let events = pointer_at(egui::pos2(10.0, 190.0));
+                row(&ctx, (profile, state), ("a", None), events);
+                let off = row(&ctx, (profile, state), ("a", None), Vec::new());
+                assert_eq!(off.response.rect, rect, "{profile:?} {state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rows_text_is_legible_on_a_card_in_every_theme_unless_it_is_disabled() {
+        for profile in PROFILES {
+            for theme in all_themes() {
+                let ctx = styled(profile, theme);
+                let card = ctx.global_style().visuals.window_fill;
+                for (state, over) in [
+                    (RowState::Selected, false),
+                    (RowState::Idle, false),
+                    (RowState::Idle, true),
+                ] {
+                    let rest = row(&ctx, (profile, state), ("name", None), Vec::new());
+                    let at = if over {
+                        rest.response.rect.center()
+                    } else {
+                        egui::pos2(10.0, 190.0)
+                    };
+                    row(&ctx, (profile, state), ("name", None), pointer_at(at));
+                    let drawn = row(&ctx, (profile, state), ("name", Some("key")), Vec::new());
+                    assert_eq!(drawn.response.hovered(), over, "setup");
+                    let fill = drawn.rects[0].fill;
+                    let under = if fill == egui::Color32::TRANSPARENT {
+                        card
+                    } else {
+                        fill
+                    };
+                    assert_eq!(drawn.texts.len(), 2, "the label and the key");
+                    for text in &drawn.texts {
+                        let ink = text.override_text_color.unwrap_or(text.fallback_color);
+                        let ratio = contrast(ink, under);
+                        assert!(
+                            ratio >= 4.5,
+                            "{} {profile:?} {state:?} hovered {over}: {ratio:.2}",
+                            theme.slug
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_hovered_look_is_neither_the_idle_nor_the_selected_one() {
+        for profile in PROFILES {
+            let ctx = styled(profile, &CATPPUCCIN_MOCHA);
+            let idle = row(&ctx, (profile, RowState::Idle), ("a", None), Vec::new());
+            let selected = row(&ctx, (profile, RowState::Selected), ("a", None), Vec::new());
+            let on = pointer_at(idle.response.rect.center());
+            row(&ctx, (profile, RowState::Idle), ("a", None), on);
+            let hovered = row(&ctx, (profile, RowState::Idle), ("a", None), Vec::new());
+            assert_ne!(hovered.rects[0].fill, idle.rects[0].fill);
+            assert_ne!(hovered.rects[0].fill, selected.rects[0].fill);
+            assert_eq!(hovered.cursor, egui::CursorIcon::PointingHand);
+            let still = row(&ctx, (profile, RowState::Selected), ("a", None), Vec::new());
+            assert_eq!(still.rects[0].fill, selected.rects[0].fill);
+        }
+    }
+
+    #[test]
+    fn a_click_anywhere_on_a_row_is_the_rows_unless_it_is_disabled() {
+        for state in STATES {
+            let ctx = styled(StyleProfile::Modern, &CATPPUCCIN_MOCHA);
+            let of = (StyleProfile::Modern, state);
+            let rect = row(&ctx, of, ("a", Some("key")), Vec::new()).response.rect;
+            // The label, the bare middle and the trailing text.
+            for x in [rect.left() + 12.0, rect.center().x, rect.right() - 14.0] {
+                let at = egui::pos2(x, rect.center().y);
+                let clicked = row(&ctx, of, ("a", Some("key")), click_at(at));
+                assert_eq!(
+                    clicked.response.clicked(),
+                    state != RowState::Disabled,
+                    "{state:?} at {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_too_long_for_the_row_is_cut_before_the_trailing_text() {
+        let ctx = styled(StyleProfile::Modern, &CATPPUCCIN_MOCHA);
+        let of = (StyleProfile::Modern, RowState::Idle);
+        let long = "a name far longer than the row it is shown in ".repeat(4);
+        let drawn = row(&ctx, of, (&long, Some("Ctrl+A")), Vec::new());
+        let find = |wanted: fn(&str) -> bool| {
+            drawn
+                .texts
+                .iter()
+                .find(|text| wanted(text.galley.text()))
+                .expect("the text is painted")
+        };
+        let key = find(|text| text == "Ctrl+A");
+        let label = find(|text| text != "Ctrl+A");
+        assert!(label.galley.elided);
+        assert!(label.visual_bounding_rect().right() <= key.pos.x);
+        assert!(key.visual_bounding_rect().right() <= drawn.response.rect.right());
+    }
+
+    #[test]
+    fn a_row_is_exposed_to_accessibility_once_with_its_state() {
+        let ctx = styled(StyleProfile::Modern, &CATPPUCCIN_MOCHA);
+        for state in STATES {
+            let drawn = row(
+                &ctx,
+                (StyleProfile::Modern, state),
+                ("name", None),
+                Vec::new(),
+            );
+            let named: Vec<_> = drawn.nodes.iter().filter(|node| node.0 == "name").collect();
+            let expected = (
+                "name".to_owned(),
+                Some(state == RowState::Selected),
+                state == RowState::Disabled,
+            );
+            assert_eq!(named, [&expected], "{state:?}");
+        }
+    }
+}
