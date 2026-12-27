@@ -1753,9 +1753,14 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   output stops, with no key or other input, on both routes, and tests confirm it. After dropped results
   the pane asks again within the 0.25 s throttle; past the step limit it asks at once. Then it takes one
   search. **While the output lasts,** results that land between two batches show until the next one, so a
-  user can see them flash. The tests play the PTY thread's wake and the window's wake themselves.
+  user can see them flash, and will report flickering search results rather than starvation. The tests play the PTY thread's wake and the window's wake themselves.
   **Home: B.66**, rewritten in 81.10 to show that it was
   once broader, that its first method could not be built (`R81.4`), what 81.6b shipped, and what is left.
+- **`81.C15` — each refreshed text leaves a marker behind.** `SpliceHistory::boundary` keeps one for every
+  text the pane accepts, and dead ones were cleared only when the pane followed a row change. With search
+  open over ordinary output they pile up, up to four a second, until search closes or the pane resizes.
+  Introduced by 81.6b and found while writing its benchmark, before any timing. Estimated at about 0.5 MB
+  an hour per searching pane, not measured. **Home: fixed in this task, straight after the benchmark.**
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -1820,6 +1825,7 @@ Taken by the orchestrator on 2026-12-27.
   surprise, 81.6 is measured alone to attribute the cost. That the stall leaves the GUI thread is proved
   by the frame tests (frames return while the worker is held mid-scan), never by a table of times; the
   pull request must rest that claim on the tests and use the benchmarks for cost only.
+  **Superseded in part by `R81.21`:** the search benchmark cannot show this cost.
 - **`R81.18`** — `reflow_log.rs` and `search_corpus` in `terminal_handler/mod.rs` are granted for 81.6b:
   a fix that fails under a flood fails when it matters most. The claim must be reproduced, or recorded as
   unreproduced; the test that fails without the fix is the deliverable; the log must not grow.
@@ -1829,6 +1835,17 @@ Taken by the orchestrator on 2026-12-27.
   trade in the same place; the entry must say whether a starved search recovers without the user; and
   B.66's rewrite must keep its history. In the pull request, keep "the loss is possible" (`R81.18`) apart
   from any claim about how often it happens.
+- **`R81.21`** — supersedes `R81.17` in part. `search_bench` times the search engine, whose production
+  scanning code 81.6 and 81.6b did not change, so a flat result would have looked like "no cost" while
+  measuring nothing. A measurement that never reaches the change is worse than none, because it reads as
+  evidence. A `search_frame` group times the GUI thread's work instead.
+  - **Before and after exists** for the frame in which fresh text arrives. Before 81.6 that frame
+    extracted and searched the whole text; now it hands it over, and a later frame takes in the answer.
+    The frame that scrolled never searched, in either version: it only moved the matches. The pull
+    request must describe it that way and give both new costs, the hand-over and the taking in.
+  - **The other figures have no baseline** and are judged against 1 ms, this repository's frame target:
+    6% of a 60 Hz frame (16.7 ms) and 14% of a 144 Hz frame (6.9 ms). If 100,000 matches exceed it, that
+    is a finding, and the bar stays.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

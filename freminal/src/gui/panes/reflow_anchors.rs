@@ -201,7 +201,7 @@ fn drop_anchors(view_state: &mut ViewState) {
 /// Bring `view_state`'s row anchors up to the reflows published in `snap`.
 ///
 /// Idempotent per generation: once it has run for a snapshot, running it again
-/// for that snapshot (or an older one) is [`ReflowFollow::Current`] and does
+/// for that snapshot (or an older one) is `ReflowFollow::Current` and does
 /// nothing. In every other case the pane's `applied_reflow` becomes the
 /// snapshot's latest generation and that generation is acknowledged on
 /// `input_tx`. A failed send means the pane is closing and is only logged.
@@ -210,7 +210,7 @@ fn drop_anchors(view_state: &mut ViewState) {
 /// (rows renumbered or removed, none re-wrapped). A match is a single-row span
 /// and keeps its columns, so each is translated, a match on a removed row is
 /// dropped, and the focused match stays focused
-/// ([`SearchState::translate_matches`]); past [`SEARCH_TRANSLATION_BUDGET`],
+/// ([`SearchState::translate_matches`]); past `SEARCH_TRANSLATION_BUDGET`,
 /// counted after merging the stages, they are dropped instead. The splices are also kept for the corpora and
 /// results still on their way ([`SearchState::follow_splices`]), so that
 /// output which splices on every frame does not stop a search from finishing.

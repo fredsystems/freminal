@@ -27,25 +27,50 @@
 //! Each query ID compiles the query and scans the text, which is what a newly
 //! typed query costs.
 //!
+//! The `search_frame` group times what search leaves on the GUI thread. The
+//! search thread's scan is never inside a timed part.
+//!
+//! - `idle`: a frame with search open, results shown and nothing new: following
+//!   reflows, the corpus exchange and taking in the search thread's work.
+//! - `splice`: following one published scroll above a pinned last line, which
+//!   carries every shown match to its new row.
+//! - `splice_unmerged`: following three stages that do not merge. At 100,000
+//!   matches that is past the translation budget, so this times dropping the
+//!   matches instead.
+//! - `accept`: taking in a finished answer that is one splice behind the pane:
+//!   translating it and putting it in place of a different set of matches,
+//!   which frees the old set and looks for the focused match in the new one.
+//! - `refresh`: the frame in which a newer corpus arrives while results are
+//!   shown: taking it and posting it to the search thread. **This is not the
+//!   whole cost of a refresh**: the answer is taken in on a later frame, which
+//!   `accept` times.
+//!
 //! The 100,000-row variants cost seconds of setup, so they run only when the
 //! Criterion filter names `100k`.
 
 // Benchmark harness, not production code: unwrap on setup is acceptable.
 #![allow(clippy::unwrap_used)]
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::hint::black_box;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
+use crossbeam_channel::{Receiver, Sender};
+use freminal::gui::panes::follow_reflow_for_bench;
 use freminal::gui::search::matches_to_highlights;
 use freminal::gui::search_engine::{
     CaseMatching, CompiledQuery, MATCH_CAP, QuerySyntax, ScanOutcome, SearchQuery, SearchResults,
     SearchText, Uninterrupted,
 };
-use freminal::gui::view_state::SearchState;
+use freminal::gui::view_state::{
+    BufferRequestState, CorpusRequest, SearchState, SearchStatus, ViewState,
+};
 use freminal_terminal_emulator::interface::TerminalEmulator;
-use freminal_terminal_emulator::io::SearchCorpus;
+use freminal_terminal_emulator::io::{InputEvent, SearchCorpus};
+use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+use freminal_terminal_emulator::{ReflowGeneration, ReflowRemap, ReflowSince};
 
 const COLUMNS: usize = 124;
 const SCREEN_ROWS: usize = 50;
@@ -177,20 +202,333 @@ fn bench_search(c: &mut Criterion) {
     run_group(c, "search", 10_000);
 }
 
-fn bench_search_100k(c: &mut Criterion) {
-    let wanted = std::env::args()
+/// Whether the Criterion filter asks for the 100,000-row variants.
+fn wants_100k() -> bool {
+    std::env::args()
         .skip(1)
         .filter(|a| !a.starts_with('-'))
-        .any(|f| f.contains("100k"));
-    if wanted {
+        .any(|f| f.contains("100k"))
+}
+
+fn bench_search_100k(c: &mut Criterion) {
+    if wants_100k() {
         run_group(c, "search_100k", 100_000);
+    }
+}
+
+/// The match counts of the `search_frame` IDs: a common search, and the most a
+/// search keeps.
+const SHOWN: [usize; 2] = [1_000, MATCH_CAP];
+
+/// Matches on each row of the frame fixture that has any.
+const PER_ROW: usize = 100;
+
+/// Rows of scrollback in the frame fixture, whatever its match count.
+const FRAME_ROWS: usize = 1_000;
+
+/// A pane with search open, and the emulator behind it.
+struct Pane {
+    emulator: TerminalEmulator,
+    view: ViewState,
+    input_tx: Sender<InputEvent>,
+    input_rx: Receiver<InputEvent>,
+}
+
+impl Pane {
+    /// A pane whose buffer holds `matches` matches of the query, above a region
+    /// that scrolls over a pinned last line, with its corpus cut and posted to
+    /// the search thread.
+    fn new(matches: usize) -> Self {
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(Some(10_000));
+        let _ = emulator.set_win_size(COLUMNS, SCREEN_ROWS, 8, 16);
+        let found = format!("{}\r\n", "x".repeat(PER_ROW));
+        emulator.handle_incoming_data(found.repeat(matches / PER_ROW).as_bytes());
+        emulator.handle_incoming_data("\r\n".repeat(FRAME_ROWS - matches / PER_ROW).as_bytes());
+        // Pin the last line, and scroll once so that the corpus is cut after a
+        // reflow generation.
+        emulator.handle_incoming_data(b"\x1b[50;1Hpinned\x1b[1;49r\x1b[49;1H\n");
+
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let corpus = emulator.internal.handler.search_corpus(0);
+        let mut view = ViewState::new();
+        view.applied_reflow = corpus.reflow;
+        view.search_state.is_open = true;
+        "x".clone_into(&mut view.search_state.query);
+        let extent = corpus.extent;
+        let _ = view
+            .search_state
+            .step_corpus(Some(corpus), extent, view.applied_reflow, 0.0);
+        Self {
+            emulator,
+            view,
+            input_tx,
+            input_rx,
+        }
+    }
+
+    /// Run frames of the search thread's side until `done`, as if `applied`
+    /// were the generation the pane had followed.
+    fn wait(&mut self, applied: ReflowGeneration, done: impl Fn(&SearchState) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(&self.view.search_state) {
+            assert!(Instant::now() < deadline, "the search never finished");
+            self.view.search_state.advance_search(applied);
+            std::thread::yield_now();
+        }
+    }
+
+    /// Publish each of `batches`, returning the last snapshot.
+    fn publish(&mut self, batches: &[&[u8]]) -> TerminalSnapshot {
+        let mut snap = self.emulator.build_snapshot();
+        for batch in batches {
+            self.emulator.handle_incoming_data(batch);
+            snap = self.emulator.build_snapshot();
+        }
+        snap
+    }
+
+    fn follow(&mut self, snap: &TerminalSnapshot) -> String {
+        let followed = follow_reflow_for_bench(&mut self.view, snap, &self.input_tx);
+        format!("{followed:?}")
+    }
+
+    /// The search calls of one frame.
+    fn frame(&mut self, snap: &TerminalSnapshot) -> CorpusRequest {
+        let _ = follow_reflow_for_bench(&mut self.view, snap, &self.input_tx);
+        let applied = self.view.applied_reflow;
+        let request = self
+            .view
+            .search_state
+            .step_corpus(None, snap.extent(), applied, 1.0);
+        self.view.search_state.advance_search(applied);
+        request
+    }
+}
+
+fn bench_idle(c: &mut Criterion) {
+    let mut pane = Pane::new(SHOWN[0]);
+    let applied = pane.view.applied_reflow;
+    pane.wait(applied, |search| search.status == SearchStatus::Complete);
+    let snap = pane.publish(&[]);
+    assert_eq!(pane.follow(&snap), "Current");
+    assert_eq!(pane.frame(&snap), CorpusRequest::NotNeeded);
+    assert_eq!(pane.view.search_state.matches.len(), SHOWN[0]);
+
+    c.benchmark_group("search_frame")
+        .bench_function("idle", |b| b.iter(|| black_box(pane.frame(&snap))));
+}
+
+/// Time following `batches` of output with `matches` matches shown, leaving
+/// `left` of them.
+fn bench_follow(c: &mut Criterion, id: &str, matches: usize, batches: &[&[u8]], left: usize) {
+    let mut pane = Pane::new(matches);
+    let applied = pane.view.applied_reflow;
+    pane.wait(applied, |search| search.status == SearchStatus::Complete);
+    let shown = pane.view.search_state.matches.clone();
+    assert_eq!(shown.len(), matches);
+    let snap = pane.publish(batches);
+    let ReflowSince::Stages(stages) = snap.reflow_since(applied) else {
+        unreachable!("the log reaches back to the pane");
+    };
+    let mut merged = ReflowRemap::default();
+    for stage in stages {
+        merged.chain(stage.clone());
+    }
+    assert_eq!(merged.stage_count(), batches.len(), "stages after merging");
+
+    // Put the pane back where it was before it followed, with a corpus request
+    // in flight, as under a flood.
+    let rewind = |pane: &mut Pane| {
+        pane.view.applied_reflow = applied;
+        let search = &mut pane.view.search_state;
+        search.matches.clone_from(&shown);
+        search.status = SearchStatus::Complete;
+        // Its type cannot be named from here.
+        drop(std::mem::take(&mut search.splices));
+        search.buffer_request_state = BufferRequestState::Pending;
+        search.requested_reflow = applied;
+        while pane.input_rx.try_recv().is_ok() {}
+    };
+    rewind(&mut pane);
+    assert_eq!(pane.follow(&snap), "Followed");
+    assert_eq!(pane.view.search_state.matches.len(), left);
+
+    let pane = RefCell::new(pane);
+    c.benchmark_group("search_frame")
+        .bench_function(BenchmarkId::new(id, matches), |b| {
+            b.iter_batched(
+                || rewind(&mut pane.borrow_mut()),
+                |()| black_box(pane.borrow_mut().follow(&snap)),
+                BatchSize::PerIteration,
+            );
+        });
+}
+
+fn bench_splice(c: &mut Criterion) {
+    const SCROLL: &[u8] = b"\n";
+    const UNSCROLL: &[u8] = b"\x1b[1+T";
+    for matches in SHOWN {
+        bench_follow(c, "splice", matches, &[SCROLL], matches);
+    }
+    // Three stages a match: the larger count is past the translation budget of
+    // 250,000 steps, so it takes the path that drops the matches.
+    let unmerged = [SCROLL, UNSCROLL, SCROLL];
+    bench_follow(c, "splice_unmerged", SHOWN[0], &unmerged, SHOWN[0]);
+    bench_follow(c, "splice_unmerged", SHOWN[1], &unmerged, 0);
+}
+
+fn bench_accept(c: &mut Criterion) {
+    for matches in SHOWN {
+        let mut pane = Pane::new(matches);
+        // An answer numbered after the generation the pane is said to have
+        // followed waits instead of being shown.
+        pane.wait(ReflowGeneration::ZERO, |search| {
+            search.waiting_answer.is_some()
+        });
+        let snap = pane.publish(&[b"\n"]);
+        assert_eq!(pane.follow(&snap), "Followed");
+        let applied = pane.view.applied_reflow;
+        let answer = pane.view.search_state.waiting_answer.clone();
+        assert!(
+            answer.as_ref().is_some_and(|a| *a.reflow < applied),
+            "one splice behind"
+        );
+        pane.view.search_state.advance_search(applied);
+        let found = pane.view.search_state.matches.clone();
+        assert_eq!(found.len(), matches, "translated and accepted");
+        // Older matches, none of them in the answer.
+        let older: Vec<_> = found
+            .iter()
+            .map(|&span| {
+                let mut older = span;
+                older.col_start += 1;
+                older.col_end += 1;
+                older
+            })
+            .collect();
+
+        let rewind = |pane: &mut Pane| {
+            let search = &mut pane.view.search_state;
+            search.matches.clone_from(&older);
+            search.current_match = 0;
+            search.waiting_answer.clone_from(&answer);
+        };
+        rewind(&mut pane);
+        pane.view.search_state.advance_search(applied);
+        assert!(pane.view.search_state.waiting_answer.is_none());
+        assert_eq!(pane.view.search_state.matches, found);
+
+        let pane = RefCell::new(pane);
+        c.benchmark_group("search_frame").bench_function(
+            BenchmarkId::new("accept", matches),
+            |b| {
+                b.iter_batched(
+                    || rewind(&mut pane.borrow_mut()),
+                    |()| pane.borrow_mut().view.search_state.advance_search(applied),
+                    BatchSize::PerIteration,
+                );
+            },
+        );
+    }
+}
+
+/// The queries of the `refresh` IDs: an ordinary search, and the slowest to
+/// scan.
+const REFRESHED: [&str; 2] = ["literal_hit", "regex_heavy"];
+
+/// The GUI thread's work in the frame a corpus arrives.
+fn refresh_frame(search: &mut SearchState, reply: SearchCorpus, applied: ReflowGeneration) {
+    let live = reply.extent;
+    let _ = black_box(search.step_corpus(Some(reply), live, applied, 1.0));
+    search.advance_search(applied);
+}
+
+/// Wait, outside any timing, until the search of the last corpus has been
+/// taken in and the search thread is idle.
+fn refresh_finish(search: &mut SearchState, applied: ReflowGeneration) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while search.needs_refresh() {
+        assert!(Instant::now() < deadline, "the search never finished");
+        search.advance_search(applied);
+        std::thread::yield_now();
+    }
+}
+
+/// Check what [`refresh_frame`] left behind: the corpus is on its way through
+/// the search thread.
+fn refresh_check(search: &SearchState) {
+    assert!(search.needs_refresh(), "posted, not yet answered");
+}
+
+/// `rows` names the size in the IDs, so that the filter `100k` selects them.
+fn run_refresh(c: &mut Criterion, limit: usize, rows: &str) {
+    let first = corpus(limit);
+    let applied = first.reflow;
+    // The same rows as a buffer of another size, so that each arrival is news.
+    let mut second = first.clone();
+    second.extent.total_rows += 1;
+
+    let mut group = c.benchmark_group("search_frame");
+    group.sampling_mode(SamplingMode::Flat);
+    for query in QUERIES.iter().filter(|q| REFRESHED.contains(&q.id)) {
+        let mut search = SearchState {
+            is_open: true,
+            query: query.text.to_owned(),
+            regex_mode: matches!(query.syntax, QuerySyntax::Regex),
+            ..SearchState::default()
+        };
+        // Answered once, so that the query is compiled.
+        refresh_frame(&mut search, first.clone(), applied);
+        refresh_finish(&mut search, applied);
+
+        refresh_frame(&mut search, second.clone(), applied);
+        refresh_check(&search);
+        refresh_finish(&mut search, applied);
+        assert_eq!(search.last_known_extent, Some(second.extent));
+        assert_eq!(search.status, SearchStatus::Complete);
+        assert_eq!(search.matches.is_empty(), query.id == "regex_heavy");
+
+        let search = RefCell::new(search);
+        let mut arrivals = [&first, &second].into_iter().cycle();
+        group.bench_function(
+            BenchmarkId::new(format!("refresh/{}", query.id), rows),
+            |b| {
+                b.iter_batched(
+                    || {
+                        let mut search = search.borrow_mut();
+                        refresh_finish(&mut search, applied);
+                        // The one that differs from what was searched last.
+                        arrivals
+                            .find(|c| search.last_known_extent != Some(c.extent))
+                            .unwrap()
+                            .clone()
+                    },
+                    |reply| refresh_frame(&mut search.borrow_mut(), reply, applied),
+                    BatchSize::PerIteration,
+                );
+            },
+        );
+        // Not left scanning into the next ID.
+        refresh_finish(&mut search.borrow_mut(), applied);
+    }
+    group.finish();
+}
+
+fn bench_refresh(c: &mut Criterion) {
+    run_refresh(c, 10_000, "10k");
+}
+
+fn bench_refresh_100k(c: &mut Criterion) {
+    if wants_100k() {
+        run_refresh(c, 100_000, "100k");
     }
 }
 
 criterion_group!(
     name = benches;
     config = configure();
-    targets = bench_search, bench_search_100k,
+    targets = bench_search, bench_search_100k, bench_idle, bench_splice, bench_accept,
+        bench_refresh, bench_refresh_100k,
 );
 
 criterion_main!(benches);
