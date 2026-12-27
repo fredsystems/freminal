@@ -65,6 +65,7 @@ use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
+use super::window_overlay::OverlayPresence;
 use super::{FreminalGui, PaneBorderDrag};
 
 #[doc(hidden)]
@@ -2972,9 +2973,9 @@ impl freminal_windowing::App for FreminalGui {
             // Drain pending menu actions (Edit menu clicks: Copy, Paste,
             // Select All, Find...).  These were queued during
             // `show_menu_bar` above, which does not have mutable access to
-            // the active pane's ViewState / input_tx.  Menu-local actions
-            // (Copy, Paste, Select All) are applied directly to the active
-            // pane; others are routed through the deferred-action pipeline.
+            // the active pane's ViewState / input_tx.  Actions local to the
+            // active pane are applied directly; the others, Paste included,
+            // go through the deferred-action pipeline.
             for action in std::mem::take(&mut win.pending_menu_actions) {
                 Self::dispatch_menu_action(&mut win, action, &mut all_deferred_actions);
             }
@@ -5291,30 +5292,6 @@ impl FreminalGui {
         );
     }
 
-    /// Whether any dialog or in-window text editor other than the layout
-    /// picker is open: the Save Layout prompt, About, Welcome, the tab rename
-    /// editor, and a consent prompt (paste, broadcast, close or protocol).
-    ///
-    /// The picker yields to these (it is not drawn while one is open). A
-    /// pane's search bar and command-history palette are not listed: they are
-    /// per-pane overlays the terminal widget gates itself, and the picker
-    /// yields to them separately (`FreminalGui::picker_cover`).
-    pub(super) fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
-        self.pending_save_layout.is_some()
-            || self.about_window_open
-            || self.welcome.is_open()
-            || win.renaming_tab.is_some()
-            || win.group_editor.is_some()
-            || win.consent.is_open()
-    }
-
-    /// Whether any dialog or in-window text editor is open, the layout picker
-    /// included. While true the terminal must release keyboard focus and
-    /// ignore input (`ui_overlay_open`).
-    fn modal_open(&self, win: &PerWindowState) -> bool {
-        self.modal_other_than_layout_picker_open(win) || win.layout_picker.is_open()
-    }
-
     /// Sample the presence of every dismissible chrome element.
     ///
     /// Called twice per `update()` for the window being rendered — once as
@@ -5329,11 +5306,8 @@ impl FreminalGui {
         win: &PerWindowState,
     ) -> chrome_damage::DismissiblePresence {
         chrome_damage::DismissiblePresence {
-            about: self.about_window_open,
-            welcome: self.welcome.is_open(),
+            overlays: OverlayPresence::sample(|overlay| self.overlay_state(win, overlay)),
             consent_prompt: win.consent.shown_id(),
-            layout_picker: win.layout_picker.is_open(),
-            save_layout_prompt: self.pending_save_layout.is_some(),
             any_toast: self
                 .toasts
                 .try_borrow()
@@ -7350,6 +7324,7 @@ mod tab_label_damage_tests {
     use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
+    use crate::gui::window_overlay::OverlayPresence;
     use freminal_common::config::{Config, TabTitlePolicy};
     use freminal_windowing::{ChromeDamage, FrameDamage, WindowId};
 
@@ -7488,15 +7463,16 @@ mod tab_label_damage_tests {
 
     #[test]
     fn the_layout_picker_opening_and_closing_is_a_dismissible_presence_transition() {
-        let (gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let _ = gui.welcome.dismiss();
         let mut win = window(1);
 
         let closed = gui.sample_dismissible_presence(&win);
-        assert!(!closed.layout_picker);
+        assert_eq!(closed.overlays, OverlayPresence::default());
 
         win.layout_picker.open();
         let open = gui.sample_dismissible_presence(&win);
-        assert!(open.layout_picker);
+        assert_ne!(open.overlays, closed.overlays);
         assert!(chrome_damage::dismissible_presence_transitioned(
             closed, open
         ));

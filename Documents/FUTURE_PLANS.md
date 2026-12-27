@@ -1308,6 +1308,27 @@ verification is that the skill names what the entry lists).
 
 ---
 
+### B.83 — Command-History Palette: Stale Filter and Selection Out of View
+
+**Severity: Low** | **Reference: Task 260 (cleanup entry 260.C1, ruling R260.7)**
+
+`show_command_history_palette` (`freminal/src/gui/command_history.rs`) filters the list before its
+text field takes the frame's typing, then applies the keys to that older list. Text and Enter
+arriving in one frame therefore recall an entry of the list as it was before the typing. Moving the
+selection past the visible rows with the arrows does not scroll it into view. Both were found by
+reading the code; neither has been reproduced. The palette also accepts Enter and the arrows with
+modifiers held, which the layout picker does not.
+
+**Approach:** move the palette onto the shared list decisions Task 260 extracted from the layout
+picker (`freminal/src/gui/select_list.rs`): take the keys before the text field, re-filter after it,
+then apply the keys, and scroll the selected row into view when a key moved it. Decide deliberately
+whether modified keys stay accepted, since that is a visible change. Tests: typed text and Enter in
+one frame pick from the narrowed list; a key-driven move scrolls and a click does not.
+**Trigger:** the next change to the command-history palette, or a user report of a wrong recall.
+**Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

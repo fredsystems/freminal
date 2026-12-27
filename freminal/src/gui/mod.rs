@@ -43,6 +43,7 @@ pub mod terminal;
 pub mod title_stack;
 pub mod view_state;
 
+mod action_applicability;
 mod actions;
 mod app_icon;
 mod app_impl;
@@ -90,6 +91,7 @@ mod published_frame_state;
 pub mod recording;
 mod rendering;
 mod run;
+mod select_list;
 mod selection_unit;
 mod session;
 mod settings_dispatch;
@@ -111,6 +113,7 @@ mod visual_preview;
 mod welcome;
 pub(crate) mod window;
 mod window_lifecycle;
+mod window_overlay;
 
 use tracing::error;
 
