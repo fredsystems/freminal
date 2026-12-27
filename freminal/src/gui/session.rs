@@ -89,13 +89,36 @@ pub(super) fn startup_source<'a>(
 /// `last_session_fingerprint`.
 pub(super) const SESSION_AUTOSAVE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
 
+/// The name of the session file in the layout library directory.
+const LAST_SESSION_FILE: &str = "last_session.toml";
+
+/// Whether a layout saved by the user may be called `file_name`.
+///
+/// Not the session file's name: the save would replace the last session, and
+/// the next auto-save would replace the layout. Case is ignored because some
+/// file systems ignore it.
+pub(super) const fn layout_file_name(file_name: &str) -> LayoutFileName {
+    if file_name.eq_ignore_ascii_case(LAST_SESSION_FILE) {
+        LayoutFileName::UsedByAutoSave
+    } else {
+        LayoutFileName::Free
+    }
+}
+
+/// See [`layout_file_name`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LayoutFileName {
+    Free,
+    UsedByAutoSave,
+}
+
 impl FreminalGui {
     /// Return the path used for auto-save/restore of the last session: a
     /// file in the layout library directory, `None` when there is none.
     pub(super) fn last_session_path(&self) -> Option<std::path::PathBuf> {
         self.layout_library_dir
             .as_deref()
-            .map(|d| d.join("last_session.toml"))
+            .map(|d| d.join(LAST_SESSION_FILE))
     }
 
     /// Write the current ephemeral UI window state (currently just the
@@ -236,6 +259,11 @@ impl FreminalGui {
             return;
         }
 
+        // Asked here rather than as it happens: if every restored pane goes, no
+        // save follows and nothing needs copying.
+        if self.restored_session.take_unused_ends() + self.take_waiting_session_windows() > 0 {
+            self.request_session_copy();
+        }
         if self.copy_session_if_needed() == SessionFile::MustStay {
             return;
         }
@@ -777,13 +805,16 @@ mod protection_tests {
     use std::time::Instant;
 
     use freminal_common::config::Config;
+    use freminal_common::layout::{Layout, LayoutSummary};
     use freminal_notify::PlainSink;
     use freminal_windowing::{App as _, WindowId};
 
     use crate::gui::FreminalGui;
     use crate::gui::frame_drain::DeadPaneOutcome;
+    use crate::gui::layout_ops::PendingLayoutWindow;
     use crate::gui::pane_exit::ChildInput;
     use crate::gui::panes::{PaneId, PaneLife};
+    use crate::gui::restored_session::LayoutSource;
     use crate::gui::test_support::{RecordingSink, gui_with_layout_library, pane_mut};
 
     const SAVED: &str = "bad = = but the user's";
@@ -869,6 +900,7 @@ mod protection_tests {
         }
         assert!(gui.windows.is_empty(), "both windows closed");
         assert_eq!(read(&session_in(&dir)), SAVED);
+        assert_eq!(copies(&dir).len(), 0, "nothing was replaced");
     }
 
     #[test]
@@ -890,7 +922,8 @@ mod protection_tests {
     }
 
     /// One window's shell dies unused while the other window lives on. The
-    /// healthy window is saved, whether the user closes it or exits its shell.
+    /// healthy window is saved, whether the user closes it or exits its shell,
+    /// and a copy keeps the dead one.
     #[test]
     fn a_healthy_window_is_saved_after_another_died() {
         for exits in [None, Some(ChildInput::Received)] {
@@ -910,6 +943,7 @@ mod protection_tests {
             }
             assert!(gui.windows.is_empty());
             assert_ne!(read(&session_in(&dir)), SAVED, "{exits:?}");
+            assert_eq!(read(&copies(&dir)[0]), SAVED, "{exits:?}");
         }
     }
 
@@ -939,12 +973,10 @@ mod protection_tests {
         let copies = copies(&dir);
         assert_eq!(copies.len(), 1);
         assert_eq!(read(&copies[0]), SAVED);
-        let toasts = gui.toasts.borrow();
-        let (_, detail) = toasts.last_text().expect("a toast");
-        assert!(
-            detail.is_some_and(|d| d.contains(&copies[0].display().to_string())),
-            "the toast names the copy itself: {detail:?}"
-        );
+        let (title, detail) = gui.toasts.borrow().last_drawn_text();
+        assert_eq!(title, "Error: Last session is incomplete");
+        let name = copies[0].file_name().unwrap().to_str().unwrap();
+        assert!(detail.contains(name), "the whole name is drawn: {detail:?}");
     }
 
     /// The user is told at the first frame, not a minute later.
@@ -967,25 +999,147 @@ mod protection_tests {
 
     /// While the copy cannot be made, no save replaces the file, and the user
     /// is told once rather than every minute.
+    ///
+    /// The file is a link to a folder: it cannot be read, so not copied, but
+    /// saving over it would succeed, so only the failed copy holds a save back.
+    #[cfg(unix)]
     #[test]
     fn a_session_that_cannot_be_copied_is_not_replaced() {
         let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
-        // A directory in the file's place cannot be read on any platform.
-        std::fs::create_dir(session_in(&dir)).expect("create the directory");
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        std::os::unix::fs::symlink(elsewhere.path(), session_in(&dir)).expect("link");
         gui.request_session_copy();
         gui.poll_session_copy();
         gui.poll_session_copy();
         gui.maybe_auto_save_session(None);
-        assert!(session_in(&dir).is_dir());
+        assert!(session_in(&dir).is_symlink(), "the file was not replaced");
         assert_eq!(gui.last_session_fingerprint, None);
         assert_eq!(gui.toasts.borrow().len(), 1, "told once");
+        let (title, detail) = gui.toasts.borrow().last_drawn_text();
+        assert_eq!(title, "Error: Session is not being saved");
+        assert!(detail.contains("last_session.toml"), "{detail:?}");
 
         // Once it can be copied, the next save does both.
-        std::fs::remove_dir(session_in(&dir)).expect("remove the directory");
+        std::fs::remove_file(session_in(&dir)).expect("remove the link");
         std::fs::write(session_in(&dir), SAVED).expect("write the session");
         gui.maybe_auto_save_session(None);
         assert_eq!(copies(&dir).len(), 1);
         assert_ne!(read(&session_in(&dir)), SAVED);
+    }
+
+    /// The session opened from the Layouts menu, by a relative path or through
+    /// a link is still the file auto-save replaces.
+    #[test]
+    fn the_session_file_is_recognised_however_it_is_reached() {
+        let (gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        std::fs::write(dir.path().join("dev.toml"), SAVED).expect("write a layout");
+        std::fs::create_dir(dir.path().join("sub")).expect("create a folder");
+        let same = [
+            session_in(&dir),
+            dir.path().join("sub").join("..").join("last_session.toml"),
+        ];
+        for path in same {
+            assert_eq!(gui.layout_source(&path), LayoutSource::LastSession);
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.toml");
+            std::os::unix::fs::symlink(session_in(&dir), &link).expect("link");
+            assert_eq!(gui.layout_source(&link), LayoutSource::LastSession);
+        }
+        for other in ["dev.toml", "missing.toml"] {
+            let path = dir.path().join(other);
+            assert_eq!(gui.layout_source(&path), LayoutSource::Library, "{other}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_session_opened_from_the_menu_is_copied() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        gui.queue_layout_load(&LayoutSummary {
+            path: session_in(&dir),
+            name: "Last Session".to_owned(),
+            description: None,
+        });
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 1);
+        assert_eq!(read(&copies(&dir)[0]), SAVED);
+    }
+
+    /// Some restored panes end unused while others live on: the save goes
+    /// ahead without them, after a copy that still has them.
+    #[test]
+    fn restored_panes_that_ended_unused_are_kept_in_a_copy() {
+        let (mut gui, ids, dir) = restored(&[2]);
+        end(&mut gui, 1, ids[0][0], ChildInput::Never);
+        pass(&mut gui, 1);
+        gui.poll_session_copy();
+        assert_eq!(copies(&dir).len(), 0, "only a save makes the copy");
+
+        gui.maybe_auto_save_session(None);
+        assert_ne!(read(&session_in(&dir)), SAVED, "the save went ahead");
+        assert_eq!(copies(&dir).len(), 1);
+        assert_eq!(read(&copies(&dir)[0]), SAVED);
+
+        // Later saves lose nothing more, so they copy nothing.
+        gui.last_session_fingerprint = None;
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 1);
+    }
+
+    /// The same for a pane held open after its shell exited: it is saved
+    /// without the folder its shell was in.
+    #[test]
+    fn a_restored_pane_held_open_after_its_shell_exited_makes_a_copy() {
+        let (mut gui, ids, dir) = restored(&[1]);
+        let pane = pane_mut(&mut gui, WindowId::for_test(1), ids[0][0]);
+        pane.ended = Some(ChildInput::Never);
+        pane.life = PaneLife::Held;
+        pass(&mut gui, 1);
+        pass(&mut gui, 1);
+        assert_eq!(gui.windows.len(), 1, "held open");
+        gui.maybe_auto_save_session(None);
+        assert_eq!(read(&copies(&dir)[0]), SAVED);
+    }
+
+    #[test]
+    fn a_restored_pane_that_ended_after_use_makes_no_copy() {
+        let (mut gui, ids, dir) = restored(&[2]);
+        end(&mut gui, 1, ids[0][0], ChildInput::Received);
+        pass(&mut gui, 1);
+        gui.maybe_auto_save_session(None);
+        assert_ne!(read(&session_in(&dir)), SAVED, "the save went ahead");
+        assert_eq!(copies(&dir).len(), 0);
+    }
+
+    /// The system refused to open a restored window, so it still waits when the
+    /// session is saved without it.
+    #[test]
+    fn a_restored_window_that_never_opened_is_kept_in_a_copy() {
+        for (source, expected) in [(LayoutSource::LastSession, 1), (LayoutSource::Library, 0)] {
+            let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+            std::fs::write(session_in(&dir), SAVED).expect("write the session");
+            let layout = "[[windows]]\n[[windows.tabs]]\n[[windows.tabs.panes]]\nid = \"a\"\n";
+            let resolved = Layout::from_str_content(Path::new("test.toml"), layout)
+                .and_then(|layout| layout.resolve())
+                .expect("resolves");
+            gui.pending_layout_windows
+                .push_back(PendingLayoutWindow::new(
+                    resolved.windows[0].clone(),
+                    source,
+                ));
+
+            gui.maybe_auto_save_session(None);
+            assert_ne!(read(&session_in(&dir)), SAVED, "the save went ahead");
+            assert_eq!(copies(&dir).len(), expected, "{source:?}");
+
+            // It goes on waiting, and later saves copy nothing more.
+            gui.last_session_fingerprint = None;
+            gui.maybe_auto_save_session(None);
+            assert_eq!(copies(&dir).len(), expected, "{source:?}");
+        }
     }
 
     #[test]
@@ -1007,7 +1161,6 @@ mod protection_tests {
         use freminal_common::buffer_states::modes::theme::ColorScheme;
 
         use super::*;
-        use crate::gui::layout_ops::PendingLayoutWindow;
         use crate::gui::renderer::WindowPostRenderer;
 
         /// A session of two panes side by side, the second running `shell`.
@@ -1043,10 +1196,8 @@ shell = "{shell}"
                 .resolve_startup_layout_or_session()
                 .expect("the session resolves");
             for window in &resolved.layout.windows {
-                gui.pending_layout_windows.push_back(PendingLayoutWindow {
-                    window: window.clone(),
-                    source: resolved.source,
-                });
+                gui.pending_layout_windows
+                    .push_back(PendingLayoutWindow::new(window.clone(), resolved.source));
             }
             gui.build_window_from_pending_layout(
                 WindowId::for_test(1),
@@ -1071,6 +1222,29 @@ shell = "{shell}"
             assert_eq!(copies.len(), 1);
             assert_eq!(read(&copies[0]), session);
             assert_ne!(read(&session_in(&dir)), session, "the save went ahead");
+        }
+
+        /// The same session opened from the Layouts menu into a window that is
+        /// already open.
+        #[test]
+        fn a_pane_that_cannot_start_from_the_menu_keeps_a_copy() {
+            for (shell, expected) in [("/nonexistent/freminal-test-shell", 1), ("/bin/sh", 0)] {
+                let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+                std::fs::write(session_in(&dir), two_panes(shell)).expect("write the session");
+                gui.queue_layout_load(&LayoutSummary {
+                    path: session_in(&dir),
+                    name: "Last Session".to_owned(),
+                    description: None,
+                });
+                let queued = gui.pending_load_layout.take().expect("it is queued");
+                gui.apply_layout_to_window(
+                    &queued.layout.windows[0],
+                    queued.source,
+                    WindowId::for_test(1),
+                );
+                gui.maybe_auto_save_session(None);
+                assert_eq!(copies(&dir).len(), expected, "{shell}");
+            }
         }
 
         #[test]

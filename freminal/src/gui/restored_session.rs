@@ -10,6 +10,9 @@
 //! closes every restored pane, then the window. Saving at that moment would
 //! replace the user's whole arrangement with the one pane that closed last.
 //! See [`RestoredSession::closing_save`] for exactly when that save is skipped.
+//!
+//! When some of them go this way and a save does go ahead, the file is copied
+//! first; see [`RestoredSession::take_unused_ends`].
 
 use std::collections::HashSet;
 
@@ -43,6 +46,9 @@ pub(super) struct RestoredSession {
     not_ended: Option<HashSet<PaneId>>,
     /// Whether any pane whose program has ended ever received input.
     input: ChildInput,
+    /// How many restored panes ended without input since the last call to
+    /// [`Self::take_unused_ends`].
+    unused_ends: usize,
 }
 
 impl RestoredSession {
@@ -50,6 +56,7 @@ impl RestoredSession {
         Self {
             not_ended: None,
             input: ChildInput::Never,
+            unused_ends: 0,
         }
     }
 
@@ -62,14 +69,25 @@ impl RestoredSession {
     }
 
     /// Record that the program of `pane`, restored or not, ended by itself,
-    /// having received `input`.
+    /// having received `input`. Recording the same pane again changes nothing.
     pub(super) fn note_ended(&mut self, pane: PaneId, input: ChildInput) {
-        if let Some(not_ended) = &mut self.not_ended {
-            not_ended.remove(&pane);
+        let first_time = self
+            .not_ended
+            .as_mut()
+            .is_some_and(|not_ended| not_ended.remove(&pane));
+        match input {
+            ChildInput::Received => self.input = ChildInput::Received,
+            ChildInput::Never if first_time => self.unused_ends += 1,
+            ChildInput::Never => {}
         }
-        if input == ChildInput::Received {
-            self.input = ChildInput::Received;
-        }
+    }
+
+    /// How many restored panes ended without input since the last call.
+    ///
+    /// The next save leaves these panes out, or saves them without their
+    /// folder if they are held open, though the user did not close them.
+    pub(super) const fn take_unused_ends(&mut self) -> usize {
+        std::mem::replace(&mut self.unused_ends, 0)
     }
 
     /// Whether to save the session as the last window closes, given the panes
@@ -152,6 +170,18 @@ mod tests {
             restored(&[a]).closing_save([(a, Some(ChildInput::Received))]),
             ClosingSave::Write
         );
+    }
+
+    #[test]
+    fn only_restored_panes_that_ended_unused_are_counted_and_once() {
+        let [a, b, new] = ids();
+        let mut session = restored(&[a, b]);
+        session.note_ended(a, ChildInput::Never);
+        session.note_ended(a, ChildInput::Never);
+        session.note_ended(b, ChildInput::Received);
+        session.note_ended(new, ChildInput::Never);
+        assert_eq!(session.take_unused_ends(), 1);
+        assert_eq!(session.take_unused_ends(), 0, "taken");
     }
 
     #[test]

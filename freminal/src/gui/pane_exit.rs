@@ -27,7 +27,7 @@ pub enum PaneExitPolicy {
 ///
 /// Input is what the user gives the program: bytes from a key, a paste, a
 /// recalled or startup command, or the mouse. Its own output, window focus,
-/// resizes and the terminal's replies to it are not input.
+/// resizes and the terminal's replies to its queries are not input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildInput {
     /// The program ended without having been sent any.

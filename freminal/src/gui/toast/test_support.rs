@@ -7,8 +7,53 @@
 
 use super::input::{ToastButtonInput, ToastLayoutInput};
 use super::layout::{ToastGeometry, ToastLayoutOutput, layout_toasts};
-use super::{SCALE_IN, SLIDE_IN_PTS, ToastAnim, ToastKind, ToastPosition};
-use crate::gui::renderer::ToastTextMetrics;
+use super::{
+    SCALE_IN, SLIDE_IN_PTS, ToastAnim, ToastKind, ToastMeasureSizes, ToastPosition, ToastStack,
+};
+use crate::gui::font_manager::FontManager;
+use crate::gui::renderer::{ToastRenderState, ToastTextMetrics};
+
+impl ToastStack {
+    /// The title and detail of the newest toast as they are drawn, shaped with
+    /// the real fonts, with the detail's lines joined. Text cut to fit ends in
+    /// an ellipsis, unlike [`ToastStack::last_text`].
+    pub(in crate::gui) fn last_drawn_text(&self) -> (String, String) {
+        let mut fonts =
+            FontManager::new_for_tests(&freminal_common::config::Config::default(), 1.0).unwrap();
+        let sizes = ToastMeasureSizes {
+            label_size_px: Self::LABEL_SIZE_PTS,
+            detail_size_px: Self::DETAIL_SIZE_PTS,
+            icon_size_px: Self::LABEL_SIZE_PTS,
+            ppp: 1.0,
+        };
+        let (inputs, _) = self.measure_inputs(
+            &ToastRenderState::default(),
+            &mut fonts,
+            sizes,
+            std::time::Instant::now(),
+        );
+        let geom = ToastGeometry {
+            content_rect: test_window_rect(),
+            active_pane_rect: None,
+        };
+        let newest = &inputs[inputs.len() - 1..];
+        let drawn = layout_toasts(
+            newest,
+            ToastPosition::TopRightStack,
+            geom,
+            &egui::Visuals::dark(),
+            1.0,
+        )
+        .remove(0);
+        let details = newest[0].detail_lines.len();
+        // The runs are the icon, the title, the detail's lines, then the rest.
+        let detail = drawn.runs[2..2 + details]
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect();
+        (drawn.runs[1].text.clone(), detail)
+    }
+}
 
 pub(super) const SETTLED_ANIM: ToastAnim = ToastAnim {
     opacity: 1.0,
@@ -39,7 +84,6 @@ pub(super) fn test_input(
     detail_line: DetailLine,
     anim: ToastAnim,
 ) -> ToastLayoutInput {
-    let has_detail = detail_line == DetailLine::Present;
     ToastLayoutInput {
         id,
         kind: ToastKind::Info,
@@ -51,10 +95,9 @@ pub(super) fn test_input(
             height: 20.0,
             ascent: 15.0,
         },
-        detail_text: if has_detail {
-            "detail line".to_owned()
-        } else {
-            String::new()
+        detail_lines: match detail_line {
+            DetailLine::Present => vec!["detail line".to_owned()],
+            DetailLine::Absent => Vec::new(),
         },
         detail_size_px: 13.0,
         detail: ToastTextMetrics {
@@ -62,7 +105,6 @@ pub(super) fn test_input(
             height: 16.0,
             ascent: 12.0,
         },
-        has_detail,
         icon_size_px: 16.0,
         icon: ToastTextMetrics {
             width: 16.0,

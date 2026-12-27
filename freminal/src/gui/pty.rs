@@ -2764,6 +2764,11 @@ fn spawn_pty_consumer_thread(
                             // application's S8C1T mode. Deliberately not recorded
                             // to FREC: the recording captures user input
                             // (`PtyInput`), not terminal-to-application replies.
+                            if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                                // The user's paste, in the form the program
+                                // asked for.
+                                child_input.set(ChildInput::Received);
+                            }
                             deliver_gui_reply(emulator, &window_cmd_budget, &reply);
                         }
                         InputEvent::AutoDetectUrls(enabled) => {
@@ -4900,13 +4905,14 @@ mod tests {
     }
 
     /// The end of the program is reported with whether it was ever sent input.
-    /// Focus, resizes, replies and its own output are not input.
+    /// Focus, resizes, its own output and replies other than a paste are not.
     #[test]
     fn a_death_says_whether_the_program_received_input() {
         let inputs = [
             InputEvent::Key(b"x".to_vec()),
             InputEvent::KeyReport(b"x".to_vec()),
             InputEvent::PointerInput(b"x".to_vec()),
+            InputEvent::Reply(paste_event_reply()),
         ];
         let not_input = || {
             [

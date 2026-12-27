@@ -5939,10 +5939,8 @@ impl FreminalGui {
         // `on_window_created` callbacks that will pop and build their
         // own `PerWindowState`.
         for w in &resolved.layout.windows {
-            self.pending_layout_windows.push_back(PendingLayoutWindow {
-                window: w.clone(),
-                source: resolved.source,
-            });
+            self.pending_layout_windows
+                .push_back(PendingLayoutWindow::new(w.clone(), resolved.source));
         }
 
         // The layout's panes carry the clipboard backend's answers, so ask
@@ -5967,7 +5965,7 @@ impl FreminalGui {
         let remaining: Vec<_> = self
             .pending_layout_windows
             .iter()
-            .map(|pending| pending.window.clone())
+            .map(|pending| pending.window().clone())
             .collect();
         for extra_window in remaining {
             handle.create_window(freminal_windowing::WindowConfig {

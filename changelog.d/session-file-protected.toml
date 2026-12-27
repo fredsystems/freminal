@@ -5,11 +5,17 @@ details = """
 Freminal restores your windows, tabs and splits from the same file it saves them to. If they did not
 all come back, the next save replaced the file, and the rest of the arrangement was gone.
 
-- If the file is damaged, or some panes do not start, freminal now copies it first and shows a
-  message naming the copy. The newest five copies are kept in the layouts folder.
+- If the file is damaged, some panes or windows do not open, or some restored shells exit by
+  themselves before receiving any input, freminal now copies the file before replacing it and shows a
+  message naming the copy.
 - If no pane starts, for example because the configured shell no longer exists, nothing is saved.
 - If every restored shell exits by itself before receiving any input, closing the last window does
   not save.
+- Saving a layout under the name "last session" is refused. It replaced the saved session, and the
+  next automatic save then replaced the layout.
 
-Sessions lost before this change cannot be recovered.
+Only the five most recent copies are kept, in the layouts folder, so recover a missing arrangement
+soon. Sessions lost before this change cannot be recovered.
+
+Error messages now wrap onto several lines instead of being cut off after one.
 """

@@ -329,21 +329,43 @@ The file also appears in the Layouts menu as "Last Session".
 
 ### If your last session does not come back
 
-Freminal keeps your saved session when it cannot restore it:
+Freminal keeps your saved session when it cannot restore all of it:
 
-- **The file is damaged, or some panes do not start.** Freminal copies the file before saving over
-  it, and a message names the copy. Copies are in the layouts folder, with names such as
-  `last_session-backup-2026-12-27_14-03-22-UTC.toml.bak`; the time is in UTC. The newest five are
-  kept.
+- **The file is damaged, or some panes or windows do not open.** Freminal copies the file before
+  saving over it, and a message names the copy.
+- **Some shells exit by themselves before you type anything**, for example because of an error in a
+  startup file, while others keep running. The next save leaves those panes out, so freminal copies
+  the file first. With `--hold`, a pane that stays open after its shell exited is saved without its
+  folder, so freminal makes a copy then too.
+- **Every shell exits by itself before you type anything.** Closing the last window then does not
+  save, so the file keeps what was last saved.
 - **No pane starts**, for example because the shell set in your configuration no longer exists. The
   file is left alone. Fix the shell and start freminal again.
-- **Every shell starts but exits by itself before you type anything**, for example because of an
-  error in its startup file. Closing the last window then does not save, so the file keeps what was
-  last saved. A shell that keeps running for a minute or more may have been saved in that time.
 
-To use a copy, rename it so that it ends in `.toml`, for example `recovered.toml`. It is then
-listed in the Layouts menu the next time you start freminal, or you can open it with
-`freminal --layout recovered`. If the file was damaged, correct it first.
+If freminal closes as it makes a copy, you will not see the message. Look in the layouts folder if
+something is missing. Copies have names such as `last_session-backup-2026-12-27_14-03-22-UTC.toml.bak`,
+with the time in UTC.
+
+**Only the five most recent copies are kept.** Each new one replaces the oldest, so after five more,
+the copy you need is gone. If something is missing, recover it now rather than after a few more
+launches.
+
+To use a copy:
+
+1. Rename it so that it ends in `.toml`, for example `recovered.toml`. This also keeps it from being
+   replaced.
+2. If the file was damaged, correct it.
+3. Run `freminal --layout recovered`.
+
+The Layouts menu lists it too, the next time you start freminal, but as "Last Session": the menu
+shows the `name` written in the file, so change that to tell the two apart.
+
+If a message says "Session is not being saved", freminal could not make the copy, so it leaves the
+file alone and saves no session until it can. The message gives the reason, such as a file that
+freminal is not allowed to read. Fix that, or move `last_session.toml` out of the folder.
+
+You cannot save a layout of your own under the name "last session", because freminal would replace
+it with the next automatic save.
 
 ## Manage the library
 

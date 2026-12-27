@@ -348,8 +348,8 @@ pub(super) fn drain_command_finished_events(
 /// processing further dead panes — the caller owns `self.windows` and
 /// `ctx`, so it performs the reinsert-and-close dance itself.
 ///
-/// Each dead pane whose program ended by itself is recorded in
-/// `restored_session`, which decides whether the closing save goes ahead.
+/// Each pane whose program ended by itself, closed or held open, is recorded
+/// in `restored_session`, which decides what a save may do.
 ///
 /// Extracted from `App::update` as a zero-egui, zero-`self.windows`
 /// helper: it never calls `ctx.send_viewport_cmd` and never
@@ -369,10 +369,11 @@ pub(super) fn process_dead_panes(
                 // and marks it, and a held pane the user asked to close (by
                 // sending it input) closes here too, so there is one close
                 // path for both.
-                if pane.poll_exit() == panes::PaneExit::Close {
-                    if let Some(input) = pane.ended {
-                        restored_session.note_ended(pane.id, input);
-                    }
+                let exit = pane.poll_exit();
+                if let Some(input) = pane.ended {
+                    restored_session.note_ended(pane.id, input);
+                }
+                if exit == panes::PaneExit::Close {
                     dead_panes.push((tab_idx, pane.id));
                 }
             }

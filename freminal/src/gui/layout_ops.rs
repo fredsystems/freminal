@@ -103,8 +103,34 @@ pub(super) struct SourcedLayout {
 /// from.
 #[derive(Clone)]
 pub(super) struct PendingLayoutWindow {
-    pub(super) window: freminal_common::layout::ResolvedWindow,
-    pub(super) source: LayoutSource,
+    window: freminal_common::layout::ResolvedWindow,
+    source: LayoutSource,
+    copy: WaitingWindowCopy,
+}
+
+/// Whether a copy of the session file was asked for because this window was
+/// still waiting when a save was about to leave it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitingWindowCopy {
+    NotAsked,
+    Asked,
+}
+
+impl PendingLayoutWindow {
+    pub(super) const fn new(
+        window: freminal_common::layout::ResolvedWindow,
+        source: LayoutSource,
+    ) -> Self {
+        Self {
+            window,
+            source,
+            copy: WaitingWindowCopy::NotAsked,
+        }
+    }
+
+    pub(super) const fn window(&self) -> &freminal_common::layout::ResolvedWindow {
+        &self.window
+    }
 }
 
 /// The tab groups of a window as a layout writes them, and the group each tab
@@ -643,10 +669,11 @@ impl FreminalGui {
 
         // Queue remaining windows for creation.
         for extra_window in windows {
-            self.pending_layout_windows.push_back(PendingLayoutWindow {
-                window: extra_window.clone(),
-                source: resolved.source,
-            });
+            self.pending_layout_windows
+                .push_back(PendingLayoutWindow::new(
+                    extra_window.clone(),
+                    resolved.source,
+                ));
             handle.create_window(freminal_windowing::WindowConfig {
                 title: "Freminal".to_owned(),
                 inner_size: extra_window.size.map(<[u32; 2]>::into),
@@ -735,7 +762,7 @@ impl FreminalGui {
     /// panes ([`PaneSpawnSite::LayoutPane`]): a layout loaded at runtime is
     /// never the startup layout, so none of its panes is held. Returns the
     /// `(pane_id, command)` pairs to inject after shell startup.
-    fn apply_layout_to_window(
+    pub(super) fn apply_layout_to_window(
         &mut self,
         first_window: &freminal_common::layout::ResolvedWindow,
         source: LayoutSource,
@@ -861,9 +888,34 @@ impl FreminalGui {
         (Some(tab_mgr), commands)
     }
 
+    /// How many windows of the session file are waiting to open and have not
+    /// been counted before. A window the system refused to open waits until
+    /// another window is opened, and a save made meanwhile leaves it out.
+    pub(super) fn take_waiting_session_windows(&mut self) -> usize {
+        let mut count = 0;
+        for pending in &mut self.pending_layout_windows {
+            if pending.source == LayoutSource::LastSession
+                && pending.copy == WaitingWindowCopy::NotAsked
+            {
+                pending.copy = WaitingWindowCopy::Asked;
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Where the layout file at `path` stands: auto-save writes to one file only.
+    ///
+    /// A relative path or a link to that file is still that file.
     pub(super) fn layout_source(&self, path: &std::path::Path) -> LayoutSource {
-        if self.last_session_path().as_deref() == Some(path) {
+        let Some(session) = self.last_session_path() else {
+            return LayoutSource::Library;
+        };
+        let same_file = path == session
+            || path
+                .canonicalize()
+                .is_ok_and(|path| session.canonicalize().is_ok_and(|session| path == session));
+        if same_file {
             LayoutSource::LastSession
         } else {
             LayoutSource::Library
@@ -928,6 +980,7 @@ impl FreminalGui {
         let PendingLayoutWindow {
             window: resolved_window,
             source,
+            copy: _,
         } = self.pending_layout_windows.pop_front()?;
 
         let effective = self.layout_theme(os_color_scheme);
@@ -1385,10 +1438,7 @@ mod spawn_site_tests {
 
     /// `window` waiting for its OS window, from a layout that is not the session.
     const fn from_library(window: ResolvedWindow) -> PendingLayoutWindow {
-        PendingLayoutWindow {
-            window,
-            source: LayoutSource::Library,
-        }
+        PendingLayoutWindow::new(window, LayoutSource::Library)
     }
 
     const fn window_of(tabs: Vec<ResolvedTab>) -> ResolvedWindow {

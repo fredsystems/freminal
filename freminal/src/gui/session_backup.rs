@@ -71,7 +71,8 @@ enum KeptCopy {
 ///
 /// A file that holds no windows is not copied, and neither is one identical to
 /// the newest copy: a failure that repeats at every launch would otherwise push
-/// the copies worth having out.
+/// the copies worth having out. An older copy with the same bytes is replaced
+/// by the new one for the same reason.
 fn keep_copy(session: &Path, now: SystemTime) -> std::io::Result<KeptCopy> {
     let contents = match std::fs::read(session) {
         Ok(contents) => contents,
@@ -83,13 +84,19 @@ fn keep_copy(session: &Path, now: SystemTime) -> std::io::Result<KeptCopy> {
     }
 
     let dir = session.parent().unwrap_or_else(|| Path::new(""));
-    if let Some(newest) = existing_copies(dir)?.pop()
-        && std::fs::read(&newest).is_ok_and(|kept| kept == contents)
+    let mut identical = existing_copies(dir)?;
+    let newest = identical.last().cloned();
+    identical.retain(|copy| std::fs::read(copy).is_ok_and(|kept| kept == contents));
+    if let Some(newest) = newest
+        && identical.contains(&newest)
     {
         return Ok(KeptCopy::AlreadyKept(newest));
     }
 
     let copy = write_new_copy(dir, now, &contents)?;
+    for older in &identical {
+        remove_copy(older);
+    }
     remove_oldest_copies(dir, &copy);
     Ok(KeptCopy::Written(copy))
 }
@@ -184,9 +191,22 @@ fn remove_oldest_copies(dir: &Path, just_written: &Path) {
     others.retain(|copy| copy != just_written);
     let excess = others.len().saturating_sub(COPIES_KEPT - 1);
     for copy in others.iter().take(excess) {
-        if let Err(e) = std::fs::remove_file(copy) {
-            warn!("cannot delete the session copy {}: {e}", copy.display());
-        }
+        remove_copy(copy);
+    }
+}
+
+fn remove_copy(copy: &Path) {
+    if let Err(e) = std::fs::remove_file(copy) {
+        warn!("cannot delete the session copy {}: {e}", copy.display());
+    }
+}
+
+/// `path` for a message, with the file name first: a message that is cut short
+/// loses the folder rather than the name.
+fn name_first(path: &Path) -> String {
+    match (path.file_name(), path.parent()) {
+        (Some(name), Some(dir)) => format!("{} in {}", name.display(), dir.display()),
+        _ => path.display().to_string(),
     }
 }
 
@@ -194,7 +214,9 @@ impl FreminalGui {
     /// Record that the session file holds more than this run could open, so it
     /// is copied before a save replaces it.
     pub(super) fn request_session_copy(&self) {
-        self.session_copy.set(SessionCopyNeed::Needed);
+        if self.session_copy.get() == SessionCopyNeed::NotNeeded {
+            self.session_copy.set(SessionCopyNeed::Needed);
+        }
     }
 
     /// Make a needed copy as soon as a window can show the message about it.
@@ -210,8 +232,6 @@ impl FreminalGui {
     /// Copy the session file if that is needed, tell the user where the copy
     /// is, and say whether a save may now replace the file.
     pub(super) fn copy_session_if_needed(&self) -> SessionFile {
-        const TITLE: &str = "Last session was not fully restored";
-
         let need = self.session_copy.get();
         if need == SessionCopyNeed::NotNeeded {
             return SessionFile::Replaceable;
@@ -225,8 +245,8 @@ impl FreminalGui {
                 if let KeptCopy::Written(copy) | KeptCopy::AlreadyKept(copy) = kept {
                     info!("The last session is kept in {}", copy.display());
                     self.push_error_toast(
-                        TITLE,
-                        Some(format!("A copy of it is kept in {}", copy.display())),
+                        "Last session is incomplete",
+                        Some(format!("A copy is kept: {}", name_first(&copy))),
                     );
                 }
                 SessionFile::Replaceable
@@ -236,11 +256,10 @@ impl FreminalGui {
                 self.session_copy.set(SessionCopyNeed::RetryAtSave);
                 if need == SessionCopyNeed::Needed {
                     self.push_error_toast(
-                        TITLE,
+                        "Session is not being saved",
                         Some(format!(
-                            "{} could not be copied ({e}). Freminal will not save this session \
-                             over it until it can be.",
-                            session.display()
+                            "The last one cannot be copied first: {e}. It is {}",
+                            name_first(&session)
                         )),
                     );
                 }
@@ -370,6 +389,22 @@ mod tests {
         for name in others {
             assert!(dir.path().join(name).is_file(), "{name} is not a copy");
         }
+    }
+
+    /// With the clock set back, a copy dated in the future stays the newest by
+    /// name; launches that keep failing must still not fill the folder.
+    #[test]
+    fn repeated_copies_after_the_clock_was_set_back_take_one_place() {
+        let (dir, session) = folder_with("bad = = later");
+        keep_copy(&session, at(1000)).expect("copy");
+        std::fs::write(&session, ONE_PANE).unwrap();
+        for launch in 0..8 {
+            let KeptCopy::Written(copy) = keep_copy(&session, at(launch)).expect("copy") else {
+                panic!("the newest by name differs, so a copy is written");
+            };
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), ONE_PANE);
+        }
+        assert_eq!(copies(&dir), [copy_name(at(7)), copy_name(at(1000))]);
     }
 
     /// With the clock set back, the new copy has the oldest name; it is still
