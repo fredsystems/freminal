@@ -888,6 +888,10 @@ convention") and the user docs. Governed by `freminal-shell-integration`.
   marker is not bumped. The reason is stated in the scripts.
 - **`R258.3`** (orchestrator) — the changelog entry is `removed` in `shell-integration`, with a
   migration note, and says exactly what the old form loses.
+- **`R258.4`** (maintainer) — `258.C3` is authorised.
+- **`R258.5`** (orchestrator) — `258.C4` is fixed in this task's pull request, that paragraph only.
+- **`R258.6`** (orchestrator) — `258.C5` is done as its own commit, for names that refer to the removed
+  OSC 133 `fid=` only. The file-transfer `fid` (OSC 5113) is not touched.
 
 ### Task 258 subtasks
 
@@ -904,20 +908,17 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   keeps themselves, the case a restart does not fix, instead of tmux, which does not forward these
   markers. The concept page states the rule under "Which tool's markers are used" and allows for an
   `aid=`. `DESIGN_DECISIONS.md` no longer names a script version, which had gone stale. **Done.**
+- **258.4 — The kitty shell integration paragraph** (`258.C4`). **Done.**
 
 ### Task 258 cleanup entries
 
 - **`258.C3` — The skill and `agents.md` describe the old form as accepted.** _Surface:_
-  activation pass. _Impact:_ an agent following them would expect the parser to accept it. _Fix:_ step
-  3 and the matching stop condition in `freminal-shell-integration`, and its row in `agents.md`.
-  _Verification:_ no text there says the form is accepted. _Scheduled:_ this task's pull request,
-  awaiting the maintainer's ruling, since both files are maintainer-owned.
+  activation pass. _Fix:_ step 3 and the matching stop condition in `freminal-shell-integration`, and
+  its row in `agents.md`. **Done** in `cd83d5b9` (`R258.4`).
 - **`258.C4` — `docs/kitty-protocols.md` says kitty's prompt markers are ignored.** _Surface:_ 258.2.
   _Impact:_ users read that kitty's markers never build command blocks; since Task 145 they do, until
   freminal's own scripts send a marker in that pane. _Fix:_ correct the "Kitty shell integration"
-  paragraph. _Verification:_ it agrees with `docs/vt/concepts/osc-133-freminal.md`. _Scheduled:_
-  proposed for this task's pull request; the file is outside the scope granted, so it needs the
-  orchestrator's word.
+  paragraph. **Done** in 258.4 (`R258.5`).
 - **`258.C5` — `fid` survives as a name for the `aid`.** _Surface:_ branch review. _Impact:_ none on
   behaviour; the name refers to an option no longer parsed. _Fix:_ rename the test and bench locals and
   strings to `id`/`aid` in `terminal_handler/osc.rs`, `terminal_handler/shell_integration.rs`,
@@ -925,6 +926,12 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   `MarkerKey` from a `fid`. _Verification:_ the suite; `fid` is left only for OSC 5113 and the tests of
   the old form. _Scheduled:_ proposed for this task's pull request, on the orchestrator's word, since
   the files are outside the scope granted.
+- **`258.C6` — `docs/kitty-protocols.md` still lists kitty shell integration as "Not supported".**
+  _Surface:_ 258.4. _Impact:_ the summary table and the section heading, whose introduction says
+  freminal does not act on the sequence, contradict the corrected paragraph below them. _Fix:_ give it
+  the status "Works with limits" in the table and move the paragraph out of "Not supported".
+  _Verification:_ the page agrees with the `osc-133-*` entries. _Scheduled:_ proposed for this task's
+  pull request, on the orchestrator's word, since `R258.5` covers one paragraph.
 
 ---
 

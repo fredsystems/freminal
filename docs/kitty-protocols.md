@@ -382,7 +382,7 @@ Programs cannot accept files dropped on the terminal or start a drag. See [OSC 7
 
 ### Kitty shell integration
 
-Freminal does not implement kitty's shell integration protocol. The prompt markers that kitty's shell scripts emit are deliberately ignored, so they cannot create duplicate command blocks next to freminal's own. Freminal has its own shell integration, which provides command blocks and more. See [OSC 133](/docs/vt/osc-133-a/) and the shell integration guide at [shell integration](shell-integration.md).
+Freminal does not load kitty's own shell scripts; it has its own [shell integration](shell-integration.md). If kitty's scripts run in a pane anyway, the prompt markers they send build command blocks there, as any other tool's do. Once freminal's own scripts have sent a marker in that pane, kitty's markers are ignored, so you do not get duplicate blocks. See [how freminal treats OSC 133](vt/concepts/osc-133-freminal.md) and [OSC 133 A](/docs/vt/osc-133-a/).
 
 ## How the status of each protocol was decided
 
