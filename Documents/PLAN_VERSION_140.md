@@ -1776,6 +1776,20 @@ no benchmark times the drop any more.
 - **Prohibitions:** no per-row or per-cell work on the output path.
 - **Stop:** the counter shows in `flood_pipeline` or `bench_build_snapshot`.
 
+**First part done (`81.C8`).** The two full flattens are reference implementations, kept to check the fast
+paths. Nothing in production calls any of the four methods:
+
+| Method (`Buffer`)                          | Called by                                                       |
+| ------------------------------------------ | --------------------------------------------------------------- |
+| `visible_as_tchars_and_tags_full_merge`    | tests, among them the incremental flatten's oracle              |
+| `visible_as_tchars_tags_widths_full_merge` | the one above; tests; the `multicell_ops` fuzz oracle           |
+| `scrollback_as_tchars_and_tags`            | `data_and_format_data_for_gui`; tests, benches, one fuzz target |
+| `scrollback_as_tchars_tags_widths`         | the one above; tests; `multicell_ops`                           |
+
+`data_and_format_data_for_gui` said that the GUI should call it; only tests and benchmarks do. A search
+request no longer arms the idle tick, because cutting a corpus restores no row; a test runs the real idle
+pass after one and finds nothing to do.
+
 **Second and third parts done.** Decided while building:
 
 - A corpus is stale when it is _older_ than the snapshot, not when it differs: one cut after the snapshot
@@ -1886,7 +1900,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   to release. The first misleads a reader; the second costs one needless idle scan per request. The
   full flattens also have no production caller left: they stay, as the oracle the tests and fuzz
   targets compare against, unless 81.8 finds otherwise. They cannot be gated behind `cfg(test)`, since
-  benchmarks and fuzz targets are separate builds. **Home: 81.8**, which states their status.
+  benchmarks and fuzz targets are separate builds. **Fixed in 81.8**, which states their status.
 
 - **`81.C9` — results can be dropped for as long as output keeps renumbering rows.** Since 81.6 a result
   lands at least one frame after its search was submitted. The affected case is output scrolling above a
@@ -1996,8 +2010,8 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   has new row numbers under the old generation, so its matches are moved twice. **Fixed in 81.8**, with
   a test for each of the two routes.
 - **`81.C20` — a doc comment in `reflow_log.rs` is out of date.** It says a generation is published when it
-  is handed to a snapshot; since 81.8 cutting a corpus publishes it too. Comment only. **Home: 81.8's
-  comments commit** (`R81.36`).
+  is handed to a snapshot; since 81.8 cutting a corpus publishes it too. Comment only. **Fixed**
+  with 81.8's first part (`R81.36`).
 - **`81.C21` — a corpus newer than the drawn snapshot could still be called stale** when its size differed,
   which cut one more corpus for nothing. **Fixed in 81.8.**
 

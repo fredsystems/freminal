@@ -108,7 +108,8 @@ impl ReflowGeneration {
     }
 }
 
-/// The newest generation that has been handed to a snapshot.
+/// The newest generation that a consumer may have seen: it has been handed to
+/// a snapshot, or a search corpus has been cut at it.
 ///
 /// It lives inside the log, behind an atomic, because the log is shared with
 /// snapshots through an `Arc` and marking a generation published must not
@@ -251,9 +252,11 @@ impl ReflowLog {
         self.entries.iter()
     }
 
-    /// Note that the newest generation has been handed to a snapshot, so a
-    /// consumer may have applied it. Takes `&self`: the log is shared with
-    /// snapshots and must stay shared.
+    /// Note that the newest generation has been handed to a snapshot, or that
+    /// a search corpus has been cut at it, so that no later translation may
+    /// join it: a consumer may have applied it, or may hold rows numbered in
+    /// it. Takes `&self`: the log is shared with snapshots and must stay
+    /// shared.
     pub fn mark_published(&self) {
         self.published.set(self.latest);
     }
@@ -302,8 +305,8 @@ impl ReflowLog {
 
     /// Record a row translation that follows everything recorded so far.
     ///
-    /// If the newest entry has not been handed to a snapshot yet
-    /// ([`Self::mark_published`]), no consumer can have applied it, so the
+    /// If the newest entry has not been published yet
+    /// ([`Self::mark_published`]), no consumer can have seen it, so the
     /// translation is chained onto it and the generation does not change.
     /// This keeps a burst of translations within one batch of output to one
     /// entry. Otherwise, and when chaining would take the entry past

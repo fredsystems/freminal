@@ -1159,7 +1159,9 @@ fn forward_window_command(
 /// What an input event did to the scrollback rows the idle tick maintains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollbackTouch {
-    /// The event neither changed nor read any scrollback row.
+    /// The event left every scrollback row as it was. A search corpus is
+    /// such an event: it reads compacted and compressed rows without
+    /// restoring them.
     Untouched,
     /// The event resized the window or erased the scrollback. A resize can
     /// rebuild every scrollback row as uncompacted (a reflow) and moves the
@@ -1191,6 +1193,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::WordCharactersChange(_)
         | InputEvent::Consent { .. }
+        | InputEvent::RequestSearchBuffer
         | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
         // A reset clears the screen and can discard scrollback, like an
         // erase, so the tick must look again.
@@ -1198,7 +1201,6 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
             ScrollbackTouch::Reshaped
         }
         InputEvent::ScrollView { .. }
-        | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. } => ScrollbackTouch::Read,
     }
@@ -1218,8 +1220,8 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
 /// - the event resized the window, erased scrollback or read it
 ///   ([`ScrollbackTouch`]).
 ///
-/// Only a scroll offset change, a search-buffer request and a selection
-/// extraction count as reads of scrollback. A snapshot build while the view is
+/// Only a scroll offset change and a selection extraction or lookup count as
+/// reads of scrollback. A search corpus restores nothing. A snapshot build while the view is
 /// scrolled back, and output that rewrites rows already in view, also read
 /// scrollback rows (decompacting them and warming their caches) but arm
 /// nothing. The cost is bounded by the window height: at most one window's
@@ -8092,7 +8094,6 @@ mod tests {
                 target: ScrollTarget::LiveBottom,
                 extra_rows: 0,
             },
-            InputEvent::RequestSearchBuffer,
             InputEvent::ExtractSelection {
                 start_row: RowNumber::ZERO,
                 start_col: 0,
@@ -8119,6 +8120,24 @@ mod tests {
         }
     }
 
+    /// Why a search request need not arm the tick: there is nothing to tidy
+    /// up after it, whichever form the rows are stored in.
+    #[test]
+    fn cutting_a_search_corpus_leaves_the_idle_tick_nothing_to_do() {
+        let (mut emu, _arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 2000);
+        let buffer = emu.internal.handler.buffer_mut();
+        assert!(buffer.compact_idle_scrollback(usize::MAX) > 0, "fixture");
+        assert!(buffer.compress_idle_scrollback(usize::MAX) > 0, "fixture");
+
+        let corpus = emu.internal.handler.search_corpus(0);
+        assert!(corpus.extent.total_rows >= 2000, "fixture: all rows read");
+
+        let buffer = emu.internal.handler.buffer_mut();
+        assert_eq!(buffer.compact_idle_scrollback(usize::MAX), 0);
+        assert_eq!(buffer.compress_idle_scrollback(usize::MAX), 0);
+    }
+
     #[test]
     fn input_events_that_leave_scrollback_alone_do_not_arm_the_tick() {
         use freminal_common::cursor::CursorVisualStyle;
@@ -8137,6 +8156,7 @@ mod tests {
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::AutoDetectUrls(true),
             InputEvent::WordCharactersChange(Arc::default()),
+            InputEvent::RequestSearchBuffer,
             InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
         ] {
             assert_eq!(

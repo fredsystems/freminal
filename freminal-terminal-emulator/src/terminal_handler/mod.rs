@@ -1753,15 +1753,16 @@ impl TerminalHandler {
         self.kitty_keyboard_stack.get(self.buffer.kind()).current()
     }
 
-    /// Return the complete GUI data set: visible and scrollback content as
+    /// Return the visible and scrollback content as
     /// `(TerminalSections<Vec<TChar>>, TerminalSections<Vec<FormatTag>>)`.
     ///
     /// `scroll_offset` is the number of rows scrolled back from the live
     /// bottom (0 = live view).  The visible window is shifted upward by this
     /// many rows so the user sees historical output.
     ///
-    /// This is the primary method the GUI layer should call to obtain all data
-    /// needed to render the terminal.
+    /// For tests and benchmarks: the GUI renders from the snapshot, which
+    /// holds the visible window only. This flattens the whole scrollback and
+    /// restores every compressed row to do it.
     #[must_use]
     pub fn data_and_format_data_for_gui(
         &mut self,

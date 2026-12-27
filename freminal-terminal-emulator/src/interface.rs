@@ -1705,8 +1705,8 @@ impl TerminalEmulator {
         // new, unstable set of epochs — indefinitely, with no second search
         // required — until a genuinely dirty row drove a fresh
         // `visible_as_tchars_and_tags_extended*` call for the correct window
-        // and repaired `merge_cache`. `search_corpus` now calls
-        // `visible_as_tchars_and_tags_full_merge`, which never reads or
+        // and repaired `merge_cache`. `search_corpus` now reads
+        // the rows directly (`Buffer::search_text_corpus`) and never reads or
         // writes `merge_cache`, so it no longer participates in this hazard
         // at all. The warning still stands for any *other* future caller: a
         // per-frame (or otherwise differently-windowed) caller of the
