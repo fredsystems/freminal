@@ -975,6 +975,11 @@ The wiring is in files this task does not own and overlaps B.21. Recommendation:
 - **`R261.8` (orchestrator, Q261.8) — no changes to `build_visuals`.**
 - **`R261.9` (orchestrator, Q261.9) — the Settings window's font goes to Task 262 as a blocking
   v0.14.0 requirement.** Recorded in that task's section.
+- **`R261.10` (orchestrator) — fix `261.C11` before 261.8**, by keeping the rename field inside the
+  tab's row. The field may look slightly different, which the gate 3 instructions must say. Stop if
+  it needs a taller row at rest.
+- **`R261.11` (orchestrator) — `docs/tabs.md`, `config_example.toml` and
+  `nix/home-manager-module.nix` are granted** for `261.C7`.
 
 **`261.C3` is moved forward** (lead's choice, invited by the orchestrator): it lands on its own
 directly after 261.1. The lifts then run under a legibility test that exercises both profiles, and
@@ -983,6 +988,12 @@ the Retro font claim in 261.6 rests on it.
 #### Cleanup entries
 
 Each is scheduled to the place in its last column.
+
+`261.C11` is done. The field pads its text with only what the row leaves, so the bar is as tall while
+a tab is renamed as at rest in both profiles, at scale factors 1 to 2. In the look record only the 18
+renaming scenarios changed, and only vertically: no x position and no colour did. The field is now
+drawn 24 pt tall in Modern and 20 pt in Retro. `261.C7` is done too; `261.C10` is also recorded in
+Task 88's section.
 
 | Entry     | Found in, and impact                                                                                                                                                                                               | Fix and verification                                                                                          | Home                                                     |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
@@ -996,7 +1007,7 @@ Each is scheduled to the place in its last column.
 | `261.C8`  | `menu.rs`, `show_chip_content`: a collapsed chip with a bell can cut a name that fits (`wo…` for `work`), by up to a pixel of rounding                                                                             | Allow the name that pixel; test over names, scales and profiles                                               | Fixed on its own, directly before 261.7                  |
 | `261.C9`  | `fonts.rs`: proportional text has no Nerd Font icon or braille pattern, so titles that programs set show missing-glyph boxes in Modern                                                                             | Put the bundled terminal face behind egui's own; glyph test                                                   | 261.7                                                    |
 | `261.C10` | `fonts.rs`: no chrome family has a Chinese, Japanese or Korean face, so such tab titles show missing-glyph boxes                                                                                                   | Add the system fallback face the terminal grid uses; glyph test                                               | Task 88, which owns CJK support and its testing          |
-| `261.C11` | `menu.rs`, the tab rename field: it is taller than a tab's row, so the bar and the terminal below it move while a tab is renamed. Existing in both profiles (3 pt); the taller chrome face makes it 5 pt in Modern | Keep the field inside the row in both profiles; panel-height test while renaming; seen at the next checkpoint | Directly before 261.8, once the orchestrator agrees      |
+| `261.C11` | `menu.rs`, the tab rename field: it is taller than a tab's row, so the bar and the terminal below it move while a tab is renamed. Existing in both profiles (3 pt); the taller chrome face makes it 5 pt in Modern | Keep the field inside the row in both profiles; panel-height test while renaming; seen at the next checkpoint | Directly before 261.8 (`R261.10`)                        |
 
 ---
 

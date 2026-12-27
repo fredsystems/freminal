@@ -2706,8 +2706,9 @@ impl super::FreminalGui {
     /// Render the inline rename editor for a tab and return the resulting
     /// [`TabBarAction`].  Commit on Enter, cancel on Escape or focus loss.
     ///
-    /// The editor is `width` wide, the room the tab gives its content, so the
-    /// tab keeps its width while it is renamed.
+    /// The editor is `width` wide, the room the tab gives its content, and no
+    /// taller than the tab's row, so the tab, the bar and the terminal below
+    /// it keep their size while a tab is renamed.
     fn show_tab_rename_editor(
         ui: &mut egui::Ui,
         tab_id: super::tabs::TabId,
@@ -2715,6 +2716,14 @@ impl super::FreminalGui {
         rename_buffer: &mut String,
         width: f32,
     ) -> TabBarAction {
+        // The editor pads its text as a button does, which is more than the row
+        // has room for: take only what is left above and below the text. Whole
+        // points, because egui rounds the padding of a frame to them.
+        let text_height = ui.text_style_height(&egui::TextStyle::Body);
+        let spare = (ui.spacing().interact_size.y - text_height) / 2.0;
+        let padding = &mut ui.spacing_mut().button_padding.y;
+        *padding = padding.min(spare.floor()).max(0.0);
+
         let edit_id = egui::Id::unique(("tab_rename", tab_id));
         let edit = egui::TextEdit::singleline(rename_buffer)
             .id(edit_id)
@@ -8028,6 +8037,50 @@ mod tests {
             assert!(
                 (height - expected).abs() < 0.6,
                 "{profile:?}: the bar is {height} tall, not {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn renaming_a_tab_leaves_the_height_of_the_bar_alone() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for pixels_per_point in [1.0_f32, 1.25, 1.5, 2.0] {
+                let (gui, mut win, ctx) = profile_bar(3, profile);
+                let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+                ctx.set_pixels_per_point(pixels_per_point);
+                let resting = panel_height(&ctx, &gui, &mut win);
+
+                win.renaming_tab = win.tabs.iter().nth(1).map(|tab| tab.id);
+                "renamed".clone_into(&mut win.rename_buffer);
+                let renaming = panel_height(&ctx, &gui, &mut win);
+
+                assert!(win.renaming_tab.is_some(), "setup: the tab is renamed");
+                assert!(
+                    (renaming - resting).abs() < EPS,
+                    "{profile:?} at {pixels_per_point}: {resting} resting, {renaming} renaming"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_being_typed_sits_level_with_the_other_tabs_titles() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+            win.renaming_tab = win.tabs.iter().nth(1).map(|tab| tab.id);
+            "renamed".clone_into(&mut win.rename_buffer);
+            panel_height(&ctx, &gui, &mut win);
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+
+            let top_of = |wanted: &str| {
+                let found = frame.text_rects.iter().find(|(text, _)| text == wanted);
+                found.expect("setup: the text is drawn").1.top()
+            };
+            let (typed, title) = (top_of("renamed"), top_of("tab-02"));
+            assert!(
+                (typed - title).abs() < 1.0,
+                "{profile:?}: the typed name is at {typed}, a title at {title}"
             );
         }
     }
