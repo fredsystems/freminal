@@ -8,9 +8,11 @@
 
 use std::path::{Path, PathBuf};
 
+use freminal_buffer::cell::Cell;
+
 use super::{
     driver::Session,
-    ops::{Op, decode_input},
+    ops::{Header, Op, decode_input},
     test_support::noise,
 };
 
@@ -371,6 +373,57 @@ fn the_seeds_reach_every_operation_family() {
     }
     // 49 families: `Block` is one of them whichever of its three tags makes it.
     assert_eq!(seen.len(), 49, "{seen:?}");
+}
+
+/// The scrollback limit drops the top row of a block whose lower rows are
+/// packed, and an unscroll then brings them back below a blank row. The block
+/// is partial by eviction, which the rows never showed while they could be
+/// read.
+#[test]
+fn a_block_whose_packed_top_row_is_evicted_stays_excused_when_unscrolled() {
+    use freminal_common::buffer_states::text_sizing::{
+        ExplicitWidth, TextScale, TextSizing, VerticalAlign,
+    };
+
+    let block = |scale, width, text: &str| Op::Block {
+        sizing: TextSizing {
+            scale: TextScale::clamped(scale),
+            width: ExplicitWidth::clamped(width),
+            vertical: VerticalAlign::Centre,
+            ..TextSizing::default()
+        },
+        text: text.to_owned(),
+    };
+    let header = Header {
+        columns: 10,
+        rows: 5,
+        scrollback_limit: 4,
+        snapshot_spacing: 2,
+    };
+    let ops = [
+        block(4, 0, "\u{e33}Z"),
+        Op::Text("mmmmmmmmmmmmmmmmmmmmmmmmmmmmmm ".to_owned()),
+        Op::LineFeed,
+        Op::LineFeed,
+        Op::CompactIdle(300),
+        Op::CompressIdle(300),
+        Op::CursorPosition { x: 0, y: 0 },
+        Op::LongClusters(
+            "a\u{308}\u{309}\u{30a}\u{30b}\u{30c}\u{30d}\u{30e}\
+             b\u{309}\u{30a}\u{30b}\u{30c}\u{30d}\u{30e}\u{30f}\u{300}"
+                .to_owned(),
+        ),
+        block(5, 2, " \u{6587}\u{4e2d}"),
+        Op::Unscroll(8),
+    ];
+    let mut session = Session::new(header);
+    assert_eq!(session.run(&ops, header.snapshot_spacing), Ok(()));
+    let buffer = session.buffer();
+    let top = buffer.rows()[1].cells().iter().find_map(Cell::multicell);
+    assert!(
+        top.is_some_and(|cell| cell.dy() > 0),
+        "a lower row of the evicted block came back below a blank row"
+    );
 }
 
 /// What every committed input decodes to, one line each. A change to how
