@@ -1830,12 +1830,20 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   alive, and that a pane with search closed gains none.
 - **`81.C16` — at the match cap, one frame can pass 1 ms.** A frame can both carry the shown matches through
   a scroll (0.644 ms at 100,000) and take in an answer (0.585 ms). Timed as one frame in 81.7 it is
-  1.223 ms, over the 1 ms bar: 7% of a 60 Hz frame and 18% of a 144 Hz frame. It needs output above a pinned line, about 80,000 matches or more, and an answer landing in
-  that frame. All three must
-  hold at once. **For scale:** with the same 100,000 matches, the frame in which text arrived took 51 ms
+  1.223 ms, over the 1 ms bar: 7% of a 60 Hz frame and 18% of a 144 Hz frame. It needs
+  output above a pinned line, about 80,000 matches or more, and an answer landing in that frame. All three
+  must hold at once. **For scale:** with the same 100,000 matches, the frame in which text arrived took 51 ms
   before 81.6, so this is about 40 times less. The 591 ms figure is not the one to compare with: the
   heavy regex finds nothing, so that frame never held matches to move. **Home: 81.7** (`R81.24`): measure
   the combined frame first, then bring it under 1 ms, or report that it cannot be and leave the bar.
+  **Fix (`R81.26`):** matches stay in row order and rows above a splice keep their numbers, so a binary
+  search finds the first match that can change and only the rest are carried. **Predicted before
+  measuring:** most of the 0.64 ms goes, leaving the frame at about 0.6 ms.
+  **Added after the code review, still before measuring:** the fix also carries less of the arriving
+  answer, which that prediction left out, so `accept` should fall too and the frame should land below
+  0.6 ms, at about the new `accept` figure. `accept` is therefore no control for this run; the controls
+  are `highlights` and `splice_closed`. Taking in an answer still compares both lists and looks for the
+  focused match.
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -1941,6 +1949,14 @@ Taken by the orchestrator on 2026-12-27.
   search open with nothing happening is the common case.
 - **`R81.25`** — the files above are granted for 81.7 only. In the pull request, compare `81.C16`'s frame
   with 51 ms (about 40 times less), and keep that apart from the heavy regex's 591 ms to 5.2 µs.
+- **`R81.26`** — build the first-affected-row fix, not the skipped move. The full carry stays as the test
+  oracle over random chains. One attempt: if the frame stays over 1 ms, `81.C16` closes as a measured miss
+  with its three conditions.
+- **`R81.27`** — `freminal-buffer/src/buffer/reflow_remap.rs` granted for one read-only method giving the
+  first row a change can affect.
+- **For the pull request:** the highlight result is one measurement, -88%. That the cost does not depend on
+  the number of matches is reasoning, not evidence. Of two runs of the same protocol, the control leaned
+  0.7% in one and not at all in the other; state both.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

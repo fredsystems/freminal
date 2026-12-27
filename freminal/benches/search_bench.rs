@@ -32,15 +32,15 @@
 //!
 //! - `idle`: a frame with search open, results shown and nothing new: following
 //!   reflows, the corpus exchange and taking in the search thread's work.
-//! - `splice`: following one published scroll above a pinned last line, which
-//!   carries every shown match through the splice. Those in scrollback, as here,
-//!   keep their row numbers.
+//! - `splice`: following one published scroll above a pinned last line. Every
+//!   shown match is in scrollback, above the splice, so this times finding that
+//!   none of them needs carrying.
 //! - `splice_and_accept`: the frame that does both that and `accept`, with some
 //!   matches on the pinned line, which the scroll renumbers.
 //! - `splice_closed`: the same scroll followed with search closed.
-//! - `splice_unmerged`: following three stages that do not merge. At 100,000
-//!   matches that is past the translation budget, so this times dropping the
-//!   matches instead.
+//! - `splice_unmerged`: following three stages that do not merge, with the
+//!   matches placed as for `splice`. At 100,000 matches that is past the
+//!   translation budget, so this times dropping the matches instead.
 //! - `accept`: taking in a finished answer that is one splice behind the pane:
 //!   translating it and putting it in place of a different set of matches,
 //!   which frees the old set and looks for the focused match in the new one.
@@ -387,8 +387,8 @@ fn bench_splice(c: &mut Criterion) {
     for matches in SHOWN {
         bench_follow(c, "splice", matches, &[SCROLL], matches);
     }
-    // Three stages a match: the larger count is past the translation budget of
-    // 250,000 steps, so it takes the path that drops the matches.
+    // The translation budget of 250,000 steps counts three for each match,
+    // carried or not: the larger count takes the path that drops them.
     let unmerged = [SCROLL, UNSCROLL, SCROLL];
     bench_follow(c, "splice_unmerged", SHOWN[0], &unmerged, SHOWN[0]);
     bench_follow(c, "splice_unmerged", SHOWN[1], &unmerged, 0);

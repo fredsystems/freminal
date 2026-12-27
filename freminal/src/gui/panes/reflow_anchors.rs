@@ -47,7 +47,6 @@ use freminal_terminal_emulator::{
 };
 use tracing::debug;
 
-use crate::gui::search_worker::carry_span;
 use crate::gui::selection_unit::settle_resolved_units;
 use crate::gui::tabs::TabManager;
 use crate::gui::view_state::{LogicalCell, PrimaryOffer, SelectionState, SelectionUnit, ViewState};
@@ -59,19 +58,17 @@ use freminal_common::buffer_states::row_number::RowNumber;
 ///
 /// It also bounds bringing an answer from the search thread up to date.
 ///
-/// Translating costs one step per match per stage, on the GUI thread, in the
-/// frame the stages arrive. The stages are merged first
+/// Translating costs at most one step per match per stage, on the GUI thread, in
+/// the frame the stages arrive: matches before the first row the stages can
+/// affect are left where they are, so output that scrolls below the matches, or
+/// above only a few of them, costs little. The budget counts every match, the
+/// worst case. The stages are merged first
 /// ([`merged_within_budget`]), so consecutive scrolls count once, but those
 /// that do not merge can number up to 2048 in a pane that fell behind, while a
-/// search on a common word can hold tens of thousands of matches.
-///
-/// Most of the cost is per match, not per stage: carrying 100 000 matches, the
-/// most a search keeps, through one stage takes about 0.65 ms on a desktop CPU,
-/// and at 1000 matches three stages take a quarter longer than one
-/// (`search_frame/splice` and `splice_unmerged` in `benches/search_bench.rs`).
-/// Sustained scrolling output can afford that every frame. Taking in an answer
-/// of that size costs about as much again, in the frame it lands. Re-running
-/// the search instead costs one corpus request, paid once.
+/// search on a common word can hold tens of thousands of matches. An answer from
+/// the search thread taken in during the same frame is translated on its own,
+/// within the same budget. Re-running the search instead costs one corpus
+/// request, paid once.
 const SEARCH_TRANSLATION_BUDGET: usize = 250_000;
 
 /// Whether translating `matches` search matches through `stages` stages fits
@@ -214,11 +211,11 @@ fn drop_anchors(view_state: &mut ViewState) {
 ///
 /// Search matches follow their text when every missed stage is splice-only
 /// (rows renumbered or removed, none re-wrapped). A match is a single-row span
-/// and keeps its columns, so each is translated, a match on a removed row is
-/// dropped, and the focused match stays focused
+/// and keeps its columns, so each the splices can affect is translated, a match
+/// on a removed row is dropped, and the focused match stays focused
 /// ([`SearchState::translate_matches`]); past `SEARCH_TRANSLATION_BUDGET`,
-/// counted after merging the stages, they are dropped instead. The splices are also kept for the corpora and
-/// results still on their way ([`SearchState::follow_splices`]), so that
+/// counted after merging the stages, they are dropped instead. The splices are
+/// also kept for the corpora and results still on their way ([`SearchState::follow_splices`]), so that
 /// output which splices on every frame does not stop a search from finishing.
 /// After a re-wrap a match can be split across rows or joined with another, so
 /// there is nothing sound to translate it to: the matches are dropped and the
@@ -257,7 +254,7 @@ pub fn follow_reflow(
                 if search.is_open && !search.matches.is_empty() {
                     match merged_within_budget(search.matches.len(), stages.iter().copied()) {
                         Some(merged) => {
-                            search.translate_matches(|span| carry_span([&merged], span));
+                            search.translate_matches(&merged);
                         }
                         None => search.drop_matches(),
                     }
@@ -328,7 +325,7 @@ pub fn follow_reflows_in_tabs(tabs: &mut TabManager) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use crossbeam_channel::Receiver;
     use freminal_common::buffer_states::row_number::RowNumber;
@@ -1776,6 +1773,80 @@ mod tests {
             search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.3),
             crate::gui::view_state::CorpusRequest::Send
         ));
+    }
+
+    /// [`world_with_matches_around_a_region`] with a finished answer, holding a
+    /// third match, numbered before a scroll the pane has not followed yet.
+    fn world_with_an_answer_about_to_be_overtaken() -> World {
+        let mut world = world_with_matches_around_a_region();
+        world.emu.handle_incoming_data(b"\x1b[3;1HSTATB\x1b[9;1H\n");
+        world.follow_and_acknowledge();
+
+        let snap = world.snapshot();
+        let corpus = world.emu.internal.handler.search_corpus(0);
+        let applied = world.view.applied_reflow;
+        let search = &mut world.view.search_state;
+        let _ = search.step_corpus(Some(corpus), snap.extent(), applied, 11.0);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while search.waiting_answer.is_none() {
+            assert!(Instant::now() < deadline, "no answer");
+            // Behind the answer's generation, so that it is taken in and left.
+            search.advance_search(ReflowGeneration::ZERO);
+            std::thread::yield_now();
+        }
+        assert_eq!(search.matches.len(), 2, "the answer is not in yet");
+        world
+    }
+
+    /// Scroll twice more, follow, and check the shown matches moved with their
+    /// text.
+    fn scroll_and_follow_the_shown_matches(world: &mut World) -> TerminalSnapshot {
+        let before = world.view.search_state.matches.clone();
+        world.emu.handle_incoming_data(b"\n\n");
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+        assert_ne!(
+            world.view.search_state.matches[1].row, before[1].row,
+            "fixture: the status line was renumbered"
+        );
+        assert_eq!(match_texts(world), vec!["STAT", "STAT"]);
+        snap
+    }
+
+    #[test]
+    fn a_late_answer_is_brought_to_where_the_shown_matches_moved() {
+        let mut world = world_with_an_answer_about_to_be_overtaken();
+        let snap = scroll_and_follow_the_shown_matches(&mut world);
+        let shown = world.view.search_state.matches.clone();
+
+        world.view.search_state.advance_search(snap.reflow_latest);
+
+        assert!(world.view.search_state.waiting_answer.is_none());
+        assert_eq!(match_texts(&world), vec!["STAT", "STAT", "STAT"]);
+        let matches = &world.view.search_state.matches;
+        assert_eq!((matches[0], matches[2]), (shown[0], shown[1]));
+    }
+
+    #[test]
+    fn a_dropped_answer_leaves_the_shown_matches_moved() {
+        let mut world = world_with_an_answer_about_to_be_overtaken();
+        // Too many to translate, so it is dropped whole.
+        if let Some(Ok(results)) = world
+            .view
+            .search_state
+            .waiting_answer
+            .as_mut()
+            .map(|answer| answer.outcome.as_mut())
+        {
+            results.matches = vec![results.matches[0]; SEARCH_TRANSLATION_BUDGET + 1];
+        }
+        let snap = scroll_and_follow_the_shown_matches(&mut world);
+        let shown = world.view.search_state.matches.clone();
+
+        world.view.search_state.advance_search(snap.reflow_latest);
+
+        assert!(world.view.search_state.waiting_answer.is_none());
+        assert_eq!(world.view.search_state.matches, shown);
     }
 
     #[test]

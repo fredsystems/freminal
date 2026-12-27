@@ -24,7 +24,8 @@ use freminal_common::buffer_states::{
     buffer_type::BufferType, command_block::CommandBlockId, row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
-    AnimationControl, AnimationRunMode, InlineImage, ReflowEntry, ReflowGeneration, UnitText,
+    AnimationControl, AnimationRunMode, InlineImage, ReflowEntry, ReflowGeneration, ReflowRemap,
+    UnitText,
     io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
@@ -871,6 +872,76 @@ pub struct BarHold {
     pub unanswered_since: Option<f64>,
 }
 
+/// Whether carrying matches left the list different.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchesChange {
+    Changed,
+    Unchanged,
+}
+
+/// What [`carry_matches`] did.
+#[derive(Debug, Clone, Copy)]
+struct CarriedMatches {
+    /// Matches handed to the translation.
+    visited: usize,
+    /// Where the focus is now.
+    focused: usize,
+    change: MatchesChange,
+}
+
+/// Carry through `translate` the matches on or after the row `first`, in place,
+/// dropping those it has no position for. Those before are not touched.
+///
+/// `matches` must be in row order, as a search returns them and as splices keep
+/// them. `focused` is the index of the focused match; it follows that match,
+/// or the next survivor, or the last one.
+fn carry_matches(
+    matches: &mut Vec<MatchSpan>,
+    focused: usize,
+    first: RowNumber,
+    mut translate: impl FnMut(MatchSpan) -> Option<MatchSpan>,
+) -> CarriedMatches {
+    let len = matches.len();
+    let start = matches.partition_point(|span| span.row < first);
+    // With the match before the cut, which is as far as this may look.
+    debug_assert!(
+        matches
+            .iter()
+            .skip(start.saturating_sub(1))
+            .is_sorted_by_key(|span| span.row),
+        "search matches are in row order"
+    );
+    let mut index = start;
+    let mut dropped_before_focus = 0;
+    let mut change = MatchesChange::Unchanged;
+    matches
+        .extract_if(start.., |span| {
+            let moved = translate(*span);
+            let dropped = moved.is_none();
+            if moved != Some(*span) {
+                change = MatchesChange::Changed;
+            }
+            if let Some(moved) = moved {
+                *span = moved;
+            } else if index < focused {
+                dropped_before_focus += 1;
+            }
+            index += 1;
+            dropped
+        })
+        .for_each(drop);
+    let focused = if focused < len {
+        focused - dropped_before_focus
+    } else {
+        0
+    };
+    CarriedMatches {
+        visited: index - start,
+        focused: focused.min(matches.len().saturating_sub(1)),
+        change,
+    }
+}
+
 /// State owned by the GUI for the search-in-scrollback overlay.
 ///
 /// All fields are private-to-GUI — the PTY thread never reads them.
@@ -1246,11 +1317,11 @@ impl SearchState {
                     let Some(merged) = merged_within_budget(results.matches.len(), stages) else {
                         return;
                     };
-                    results.matches = results
-                        .matches
-                        .into_iter()
-                        .filter_map(|span| carry_span([&merged], span))
-                        .collect();
+                    if let Some(first) = merged.first_affected_row() {
+                        carry_matches(&mut results.matches, 0, first, |span| {
+                            carry_span([&merged], span)
+                        });
+                    }
                 }
                 self.accept_results(results);
             }
@@ -1432,15 +1503,44 @@ impl SearchState {
 
     /// Rows were renumbered or removed without any text being re-wrapped (a
     /// scroll region at the top of the screen scrolled, or an unscroll):
-    /// follow each match to where its text is now.
+    /// follow each match to where `splices`, which must hold nothing else, took
+    /// its text. A match whose text is gone is dropped. The focused match stays
+    /// focused; when it was dropped, focus moves to the nearest surviving match
+    /// after it (the last one if none follows).
     ///
-    /// `translate` maps a match to its new position, or `None` when its text is
-    /// gone; such a match is dropped. The focused match stays focused; when it
-    /// was dropped, focus moves to the nearest surviving match after it (the
-    /// last one if none follows).
+    /// Matches before the first row the splices can affect are not visited, so
+    /// a scroll above a pinned line costs what is on and after that line.
+    /// Returns how many matches were carried.
     ///
     /// Does nothing while the overlay is closed.
-    pub fn translate_matches(&mut self, translate: impl Fn(MatchSpan) -> Option<MatchSpan>) {
+    pub fn translate_matches(&mut self, splices: &ReflowRemap) -> usize {
+        splices.first_affected_row().map_or(0, |first| {
+            self.translate_matches_from(first, |span| carry_span([splices], span))
+        })
+    }
+
+    /// [`Self::translate_matches`] for a translation that leaves every match
+    /// before the row `first` as it is.
+    fn translate_matches_from(
+        &mut self,
+        first: RowNumber,
+        translate: impl FnMut(MatchSpan) -> Option<MatchSpan>,
+    ) -> usize {
+        if !self.is_open {
+            return 0;
+        }
+        let carried = carry_matches(&mut self.matches, self.current_match, first, translate);
+        self.current_match = carried.focused;
+        if carried.change == MatchesChange::Changed {
+            self.matches_generation = self.matches_generation.wrapping_add(1);
+        }
+        carried.visited
+    }
+
+    /// [`Self::translate_matches`] by carrying every match and comparing the
+    /// whole list: what carrying only the affected ones is checked against.
+    #[cfg(test)]
+    fn translate_matches_by_walking(&mut self, splices: &ReflowRemap) {
         if !self.is_open {
             return;
         }
@@ -1451,7 +1551,7 @@ impl SearchState {
             if index == focused {
                 new_current = kept.len();
             }
-            if let Some(moved) = translate(*span) {
+            if let Some(moved) = carry_span([splices], *span) {
                 kept.push(moved);
             }
         }
@@ -2916,6 +3016,8 @@ mod tests {
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
+    use proptest::prelude::*;
+    use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
     fn paste(text: &str, guard_mode: PasteGuardMode) -> PendingPaste {
         PendingPaste {
@@ -5020,7 +5122,7 @@ mod tests {
         let mut st = open_search_with(vec![span(10), span(20), span(30)], 2);
         st.last_corpus_request_at = Some(5.0);
 
-        st.translate_matches(shift_down(u64::MAX));
+        st.translate_matches_from(RowNumber::ZERO, shift_down(u64::MAX));
 
         assert_eq!(st.matches, vec![span(11), span(21), span(31)]);
         assert_eq!(st.current(), Some(span(31)));
@@ -5031,7 +5133,7 @@ mod tests {
     fn a_dropped_focused_match_focuses_the_next_survivor() {
         let mut st = open_search_with(vec![span(10), span(20), span(30)], 1);
 
-        st.translate_matches(shift_down(20));
+        st.translate_matches_from(RowNumber::ZERO, shift_down(20));
 
         assert_eq!(st.matches, vec![span(11), span(31)]);
         assert_eq!(st.current(), Some(span(31)));
@@ -5041,7 +5143,7 @@ mod tests {
     fn a_dropped_last_focused_match_focuses_the_last_survivor() {
         let mut st = open_search_with(vec![span(10), span(20), span(30)], 2);
 
-        st.translate_matches(shift_down(30));
+        st.translate_matches_from(RowNumber::ZERO, shift_down(30));
 
         assert_eq!(st.current(), Some(span(21)));
     }
@@ -5050,7 +5152,7 @@ mod tests {
     fn dropping_every_match_leaves_none_focused() {
         let mut st = open_search_with(vec![span(10)], 0);
 
-        st.translate_matches(shift_down(10));
+        st.translate_matches_from(RowNumber::ZERO, shift_down(10));
 
         assert_eq!(st.matches, Vec::new());
         assert_eq!(st.current_match, 0);
@@ -5070,7 +5172,7 @@ mod tests {
         );
         st.replace_matches(vec![span(1)]);
 
-        st.translate_matches(shift_down(u64::MAX));
+        st.translate_matches_from(RowNumber::ZERO, shift_down(u64::MAX));
 
         assert_eq!(st.last_known_extent, Some(extent(0, 5)));
         assert_eq!(
@@ -5078,6 +5180,191 @@ mod tests {
             vec![span(2)],
             "matches kept until the next corpus"
         );
+    }
+
+    /// The first row number of the alternate screen.
+    const ALTERNATE: u64 = 1 << 63;
+
+    /// Matches in row order, several often on one row; `gaps` are the rows
+    /// from one match to the next.
+    fn spans_on(first: u64, gaps: &[usize]) -> Vec<MatchSpan> {
+        gaps.iter()
+            .enumerate()
+            .scan(RowNumber::new(first), |row, (col, &gap)| {
+                *row = row.saturating_add(gap);
+                Some(MatchSpan {
+                    row: *row,
+                    col_start: col,
+                    col_end: col,
+                })
+            })
+            .collect()
+    }
+
+    /// One generated splice.
+    #[derive(Debug, Clone)]
+    struct Splice {
+        screen: u64,
+        at: u64,
+        removed: usize,
+        inserted: usize,
+        /// Insert where the splice before this one ended its own insert, so
+        /// that the two merge.
+        continues: bool,
+    }
+
+    fn splices_strategy() -> impl Strategy<Value = Vec<Splice>> {
+        let splice = (
+            prop_oneof![4 => Just(0_u64), 1 => Just(ALTERNATE)],
+            0..70_u64,
+            0..5_usize,
+            0..5_usize,
+            prop::bool::weighted(0.3),
+        )
+            .prop_map(|(screen, at, removed, inserted, continues)| Splice {
+                screen,
+                at,
+                removed,
+                inserted,
+                continues,
+            });
+        prop::collection::vec(splice, 0..8)
+    }
+
+    /// The splices as one remap, and how many were given to it.
+    fn remap_of(splices: &[Splice]) -> (ReflowRemap, usize) {
+        let mut remap = ReflowRemap::default();
+        let mut inserted_up_to = None;
+        for splice in splices {
+            let old_end = RowNumber::new(splice.screen + 100);
+            let (at, removed, old_end) = match inserted_up_to {
+                Some((at, end)) if splice.continues => (at, 0, end),
+                _ => (
+                    RowNumber::new(splice.screen + splice.at),
+                    splice.removed,
+                    old_end,
+                ),
+            };
+            remap.chain(ReflowRemap::splice(at, removed, splice.inserted, old_end));
+            inserted_up_to = (removed == 0 && splice.inserted > 0).then(|| {
+                (
+                    at.saturating_add(splice.inserted),
+                    old_end.saturating_add(splice.inserted),
+                )
+            });
+        }
+        (remap, splices.len())
+    }
+
+    #[test]
+    fn carrying_only_the_affected_matches_matches_carrying_every_one() {
+        const SEEN: [&str; 11] = [
+            "no matches",
+            "every match dropped",
+            "focus before the affected rows",
+            "focused match dropped",
+            "focus past a dropped match",
+            "matches changed",
+            "matches unchanged",
+            "stages merged",
+            "stages left apart",
+            "as many removed as inserted",
+            "both screens",
+        ];
+        let strategy = (
+            prop_oneof![
+                3 => prop::collection::vec(0..4_usize, 0..40),
+                1 => prop::collection::vec(0..4_usize, 0..3),
+            ],
+            prop::option::weighted(0.3, prop::collection::vec(0..4_usize, 1..20)),
+            splices_strategy(),
+            any::<prop::sample::Index>(),
+        );
+        let seen = std::cell::RefCell::new([0_usize; SEEN.len()]);
+        TestRunner::new_with_rng(
+            ProptestConfig::with_cases(20_000),
+            TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+        )
+        .run(&strategy, |(primary, alternate, splices, focus)| {
+            let mut spans = spans_on(0, &primary);
+            if let Some(alternate) = &alternate {
+                spans.extend(spans_on(ALTERNATE, alternate));
+            }
+            let focused = if spans.is_empty() {
+                0
+            } else {
+                focus.index(spans.len())
+            };
+            let (remap, given) = remap_of(&splices);
+
+            let mut walked = open_search_with(spans.clone(), focused);
+            let mut carried = open_search_with(spans.clone(), focused);
+            let before = carried.matches_generation;
+            walked.translate_matches_by_walking(&remap);
+            let visited = carried.translate_matches(&remap);
+
+            prop_assert_eq!(&carried.matches, &walked.matches);
+            prop_assert_eq!(carried.current_match, walked.current_match);
+            prop_assert_eq!(carried.matches_generation, walked.matches_generation);
+            let changed = carried.matches_generation != before;
+            prop_assert_eq!(changed, carried.matches != spans);
+
+            let first = remap.first_affected_row();
+            let unaffected = spans
+                .iter()
+                .take_while(|span| first.is_none_or(|first| span.row < first))
+                .count();
+            prop_assert_eq!(visited, spans.len() - unaffected);
+
+            let dropped = |span: &MatchSpan| carry_span([&remap], *span).is_none();
+            let situations = [
+                spans.is_empty(),
+                !spans.is_empty() && carried.matches.is_empty(),
+                visited > 0 && focused < unaffected,
+                spans.get(focused).is_some_and(dropped),
+                spans.iter().take(focused).any(dropped)
+                    && spans.get(focused).is_some_and(|span| !dropped(span)),
+                changed,
+                !changed && visited > 0,
+                remap.stage_count() < given,
+                remap.stage_count() > 1,
+                splices
+                    .iter()
+                    .any(|s| s.removed > 0 && s.removed == s.inserted),
+                alternate.is_some() && splices.iter().any(|s| s.screen == ALTERNATE),
+            ];
+            for (count, happened) in seen.borrow_mut().iter_mut().zip(situations) {
+                *count += usize::from(happened);
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        for (name, count) in SEEN.iter().zip(seen.into_inner()) {
+            assert!(count > 100, "{name}: {count}");
+        }
+    }
+
+    /// A flood under a pinned line renumbers that line alone, so it is the only
+    /// thing the search may look at, however much it holds.
+    #[test]
+    fn a_scroll_above_a_pinned_line_visits_only_its_matches() {
+        let mut matches: Vec<_> = (0..100_000).map(span).collect();
+        matches.push(span(200_000));
+        let mut st = open_search_with(matches, 7);
+        let before = st.matches_generation;
+
+        let visited = st.translate_matches(&ReflowRemap::splice(
+            RowNumber::new(150_000),
+            0,
+            1,
+            RowNumber::new(200_001),
+        ));
+
+        assert_eq!(visited, 1);
+        assert_eq!(st.matches.last(), Some(&span(200_001)));
+        assert_eq!(st.matches[99_999], span(99_999));
+        assert_eq!(st.current_match, 7);
+        assert_ne!(st.matches_generation, before);
     }
 
     #[test]
@@ -6486,7 +6773,7 @@ mod tests {
         };
         let mut st = searched("foo", vec![at(4)]);
         let before = st.render_epoch();
-        st.translate_matches(|_| Some(at(5)));
+        st.translate_matches_from(RowNumber::ZERO, |_| Some(at(5)));
         let translated = st.render_epoch();
         assert_ne!(before, translated);
 
@@ -6562,7 +6849,7 @@ mod tests {
     fn a_splice_that_moves_no_match_keeps_the_render_epoch() {
         let mut st = searched("foo", vec![]);
         let before = st.render_epoch();
-        st.translate_matches(Some);
+        st.translate_matches_from(RowNumber::ZERO, Some);
         assert_eq!(before, st.render_epoch());
     }
 
