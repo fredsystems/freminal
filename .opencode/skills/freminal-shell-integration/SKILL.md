@@ -23,12 +23,16 @@ and Fold". This skill is the procedure for changing it.
    freminal's own, and there is no per-command counter. The scripts build the markers once
    (`__FREMINAL_AID`, the `__FREMINAL_MARK_A` / `__FREMINAL_MARK_B` strings, and the
    `__freminal_mark_prompt_start` function) and strip any earlier wrap, including the old
-   `freminal=1;fid=` one, before re-wrapping the prompt. freminal does not ignore other
+   `freminal=1;fid=` one, before re-wrapping the prompt. That strip is about a prompt inherited
+   from a shell started under older scripts, not about the parser, so it stays now that the
+   parser has stopped accepting the old form. freminal does not ignore other
    emitters' OSC 133: they drive command blocks in a pane until the first `freminal-` marker
    is seen there (a per-pane latch), after which only freminal's markers act. A `D` closes the
    innermost open block with its `aid` and every newer one; a foreign `B`, `I`, `C` or `D` with no
    `aid` acts on the innermost open foreign block instead. The old `freminal=1;fid=<id>`
-   form is still accepted for one release and no script may emit it. `HISTFILE` is reported
+   form is no longer accepted: a marker in that form is a foreign marker like any other, so it
+   drives blocks only until a `freminal-` marker is seen in that pane, never latches the pane
+   itself, and carries no identity. No script may emit it. `HISTFILE` is reported
    with OSC 1338 after the rc files ran. Changing any of this is a parser change too: update
    the handler, its tests and the escape-sequence docs (`freminal-escape-sequence-docs`), and
    `Documents/DESIGN_DECISIONS.md`, "Shell Integration Architecture".
@@ -78,7 +82,8 @@ case table extended in all three shells. Terminfo context is in `freminal-termin
 - A change would alter the latch (foreign markers acting after freminal's own are seen), the
   `aid=freminal-` identity, or the D / implicit-close rules; they are recorded maintainer
   decisions in `Documents/DESIGN_DECISIONS.md`.
-- A change would keep the legacy `freminal=1;fid=` form past the release it is scheduled for
-  removal in (the next minor release), or emit it from a script.
+- A change would emit the legacy `freminal=1;fid=` form from a script, or re-accept it in the
+  parser. It was removed after one release of compatibility; a marker in that form is now
+  foreign.
 - A fix seems to need code from a GPL script.
 - One shell cannot express the behaviour the others have.

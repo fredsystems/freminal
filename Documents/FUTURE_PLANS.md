@@ -1173,8 +1173,9 @@ Windows. **Scope:** Small (the separator in the injection and the restore script
 
 **Severity: Low** | **Reference: Task 145 (cleanup entry 145.C2, ruling R145.1)**
 
-**Status: promoted to Task 258 (v0.14.0, 2026-12-26).** The source of truth is now
-`PLAN_VERSION_140.md`; this entry is kept for its history.
+**Status: promoted to Task 258 (v0.14.0, 2026-12-26), which removed the form.** The source of truth
+is now `PLAN_VERSION_140.md`; this entry is kept for its history and describes the code before that
+task.
 
 Since Task 145 freminal's shell scripts mark their OSC 133 sequences with `aid=freminal-<pid>`.
 `parse_ftcs_params` still accepts the older `freminal=1` with `fid=<id>` form, as freminal's own

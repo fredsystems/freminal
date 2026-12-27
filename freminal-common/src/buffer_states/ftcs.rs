@@ -21,8 +21,7 @@
 //! Markers from any emitter are parsed by [`parse_ftcs_params`]. Each `A`, `N`,
 //! `B`, `I`, `C` and `D` carries a [`MarkerKey`] whose [`MarkerOrigin`] says
 //! whether freminal's own shell integration emitted it: an `aid=` starting with
-//! `freminal-` marks freminal's markers. The older form
-//! `freminal=1;fid=<id>` is still accepted as freminal's, for one version.
+//! `freminal-` marks freminal's markers, and nothing else does.
 //! Unknown options are ignored.
 
 use std::fmt;
@@ -31,8 +30,8 @@ use crate::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
 
 use super::prompt_click::{ClickEventRows, CursorKeySet, PromptClickRequest};
 
-/// Longest program-supplied identifier (`aid=` or `fid=` value) a marker may
-/// carry, in bytes.
+/// Longest program-supplied identifier (`aid=` value) a marker may carry, in
+/// bytes.
 ///
 /// The identifier is stored in every command block, so it is capped: a marker
 /// whose identifier is longer is dropped whole.
@@ -106,7 +105,7 @@ pub enum ShellIntegrationPresence {
 pub struct MarkerKey {
     /// Whether freminal's own shell integration emitted the marker.
     pub origin: MarkerOrigin,
-    /// The application identifier (`aid=`, or the legacy `fid=`), if any.
+    /// The application identifier (`aid=`), if any.
     /// Always `Some` for [`MarkerOrigin::Freminal`]. At most
     /// [`MAX_FTCS_AID_LEN`] bytes.
     pub aid: Option<String>,
@@ -344,10 +343,6 @@ pub const MAX_FTCS_ITEMS: usize = 64;
 struct FtcsFields<'a> {
     /// Item 0, when it is a bare, UTF-8 segment.
     marker: Option<&'a str>,
-    /// Value of the last `freminal=` pair with a UTF-8 value.
-    freminal_tag: Option<&'a str>,
-    /// Value of the last `fid=` pair with a UTF-8 value.
-    fid: Option<&'a str>,
     /// Raw value of the last `aid=` pair, UTF-8 or not.
     aid: Option<&'a [u8]>,
     /// Value of the last `err=` pair with a UTF-8 value.
@@ -368,11 +363,10 @@ struct FtcsFields<'a> {
 ///
 /// Positions count every non-empty item, so item 0 is the marker and item 1 is
 /// the candidate exit code. Key-value items may appear in any order; unknown
-/// pairs and bare items past position 1 are ignored. A `fid`, `freminal`, `k`
-/// or `err` value that is not valid UTF-8 behaves like a missing value: the
-/// item is skipped. The `aid` value is kept raw so the caller can reject a
-/// marker whose identifier is not UTF-8. Items past [`MAX_FTCS_ITEMS`] are
-/// ignored.
+/// pairs and bare items past position 1 are ignored. A `k` or `err` value that
+/// is not valid UTF-8 behaves like a missing value: the item is skipped. The
+/// `aid` value is kept raw so the caller can reject a marker whose identifier
+/// is not UTF-8. Items past [`MAX_FTCS_ITEMS`] are ignored.
 fn scan_ftcs_body(body: &[u8]) -> FtcsFields<'_> {
     let mut fields = FtcsFields::default();
 
@@ -393,8 +387,6 @@ fn scan_ftcs_body(body: &[u8]) -> FtcsFields<'_> {
                     continue;
                 };
                 match key {
-                    b"freminal" => fields.freminal_tag = Some(value),
-                    b"fid" => fields.fid = Some(value),
                     b"err" => fields.err = Some(value),
                     b"k" => fields.prompt_kind = Some(PromptKind::from_value(value)),
                     b"cl" if !value.is_empty() => {
@@ -430,8 +422,8 @@ fn scan_ftcs_body(body: &[u8]) -> FtcsFields<'_> {
 
 /// Derive the [`MarkerKey`] of an `A`/`N`/`B`/`I`/`C`/`D` marker.
 ///
-/// Returns `None` when the marker must be dropped: an `aid=` or legacy `fid=`
-/// value that is not UTF-8 (`aid` only) or longer than [`MAX_FTCS_AID_LEN`].
+/// Returns `None` when the marker must be dropped: an `aid=` value that is not
+/// UTF-8 or is longer than [`MAX_FTCS_AID_LEN`].
 fn marker_key(fields: &FtcsFields<'_>) -> Option<MarkerKey> {
     let aid = match fields.aid {
         Some(raw) => {
@@ -448,16 +440,6 @@ fn marker_key(fields: &FtcsFields<'_>) -> Option<MarkerKey> {
         && aid.starts_with(FREMINAL_AID_PREFIX)
     {
         return Some(MarkerKey::freminal(aid));
-    }
-
-    // The older form, accepted for one version: `freminal=1` plus a `fid=`.
-    if fields.freminal_tag == Some("1")
-        && let Some(fid) = fields.fid
-    {
-        if fid.len() > MAX_FTCS_AID_LEN {
-            return None;
-        }
-        return Some(MarkerKey::freminal(fid));
     }
 
     Some(MarkerKey::foreign(
@@ -499,11 +481,10 @@ fn finish_status(fields: &FtcsFields<'_>) -> FinishStatus {
 /// item 0 and must be a bare item.
 ///
 /// For `A`, `N`, `B`, `I`, `C` and `D` the marker's [`MarkerKey`] is derived
-/// from the options: an `aid=` starting with `freminal-` is freminal's own; so
-/// is the older `freminal=1` plus `fid=<id>` form, which is accepted for one
-/// version (the `aid=` wins when both are present); anything else is foreign,
-/// keeping its `aid` if it had one. A `D` takes its status from `err=` when
-/// present (any non-empty value is a failure), otherwise from item 1.
+/// from the options: an `aid=` starting with `freminal-` is freminal's own;
+/// anything else is foreign, keeping its `aid` if it had one. A `D` takes its
+/// status from `err=` when present (any non-empty value is a failure),
+/// otherwise from item 1.
 ///
 /// Returns `None` for unrecognised markers, empty bodies, and markers whose
 /// `aid=` is not UTF-8 or whose identifier is longer than [`MAX_FTCS_AID_LEN`].
@@ -830,20 +811,67 @@ mod tests {
         );
     }
 
+    /// The scripts once tagged their markers `freminal=1;fid=<id>`.  Those are
+    /// unknown options now, so such a marker is foreign and has no identifier.
     #[test]
-    fn parse_old_form_is_freminal_with_the_fid() {
+    fn parse_the_retired_tag_form_is_foreign_without_an_aid() {
+        for options in [
+            "freminal=1;fid=9-1",
+            "fid=9-1;freminal=1",
+            "freminal=1",
+            "fid=9-1",
+            "freminal=2;fid=9-1",
+        ] {
+            for (body, expected) in [
+                (format!("A;{options}"), start(foreign(None))),
+                (
+                    format!("N;{options}"),
+                    FtcsMarker::NewCommand {
+                        key: foreign(None),
+                        kind: PromptKind::Initial,
+                        click: None,
+                    },
+                ),
+                (
+                    format!("B;{options}"),
+                    FtcsMarker::CommandStart { key: foreign(None) },
+                ),
+                (
+                    format!("C;{options}"),
+                    FtcsMarker::OutputStart { key: foreign(None) },
+                ),
+                (
+                    format!("D;3;{options}"),
+                    finished(foreign(None), FinishStatus::Code(3)),
+                ),
+            ] {
+                assert_eq!(parse_ftcs_params(body.as_bytes()), Some(expected), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_an_over_long_fid_does_not_drop_the_marker() {
+        // Only the `aid=` is stored, so only the `aid=` is capped.
+        let over = "f".repeat(MAX_FTCS_AID_LEN + 1);
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=9-1"),
-            Some(start(fk("9-1")))
+            parse_ftcs_params(format!("A;freminal=1;fid={over}").as_bytes()),
+            Some(start(foreign(None)))
         );
     }
 
     #[test]
-    fn parse_both_forms_prefers_the_aid() {
+    fn parse_the_aid_alone_decides_beside_the_retired_tag() {
         assert_eq!(
             parse_ftcs_params(b"B;freminal=1;fid=old;aid=freminal-new"),
             Some(FtcsMarker::CommandStart {
                 key: fk("freminal-new")
+            })
+        );
+        assert_eq!(
+            parse_ftcs_params(b"B;freminal=1;fid=old;aid=12345"),
+            Some(FtcsMarker::CommandStart {
+                key: foreign(Some("12345"))
             })
         );
     }
@@ -854,34 +882,6 @@ mod tests {
         assert_eq!(
             parse_ftcs_params(b"A;aid=12345"),
             Some(start(foreign(Some("12345"))))
-        );
-    }
-
-    #[test]
-    fn parse_a_with_wrong_freminal_value_is_foreign() {
-        assert_eq!(
-            parse_ftcs_params(b"A;freminal=2;fid=foo"),
-            Some(start(foreign(None)))
-        );
-    }
-
-    #[test]
-    fn parse_without_fid_is_foreign() {
-        assert_eq!(
-            parse_ftcs_params(b"A;freminal=1"),
-            Some(start(foreign(None)))
-        );
-        assert_eq!(
-            parse_ftcs_params(b"B;freminal=1"),
-            Some(FtcsMarker::CommandStart { key: foreign(None) })
-        );
-        assert_eq!(
-            parse_ftcs_params(b"C;freminal=1"),
-            Some(FtcsMarker::OutputStart { key: foreign(None) })
-        );
-        assert_eq!(
-            parse_ftcs_params(b"D;0;freminal=1"),
-            Some(finished(foreign(None), FinishStatus::Code(0)))
         );
     }
 
@@ -1067,44 +1067,44 @@ mod tests {
             Some(finished(fk("freminal-1"), FinishStatus::Code(127)))
         );
         assert_eq!(
-            parse_ftcs_params(b"D;freminal=1;fid=foo"),
-            Some(finished(fk("foo"), FinishStatus::NoCode))
+            parse_ftcs_params(b"D;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::NoCode))
         );
     }
 
     #[test]
     fn parse_d_exit_code_forms() {
         assert_eq!(
-            parse_ftcs_params(b"D;007;freminal=1;fid=foo"),
-            Some(finished(fk("foo"), FinishStatus::Code(7)))
+            parse_ftcs_params(b"D;007;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::Code(7)))
         );
         assert_eq!(
-            parse_ftcs_params(b"D;+5;freminal=1;fid=foo"),
-            Some(finished(fk("foo"), FinishStatus::Code(5)))
+            parse_ftcs_params(b"D;+5;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::Code(5)))
         );
         assert_eq!(
-            parse_ftcs_params(b"D;-1;freminal=1;fid=foo"),
-            Some(finished(fk("foo"), FinishStatus::Code(-1)))
+            parse_ftcs_params(b"D;-1;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::Code(-1)))
         );
         assert_eq!(
-            parse_ftcs_params(b"D;abc;freminal=1;fid=foo"),
-            Some(finished(fk("foo"), FinishStatus::NoCode))
+            parse_ftcs_params(b"D;abc;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::NoCode))
         );
     }
 
     #[test]
     fn parse_exit_code_only_taken_from_item_one() {
         assert_eq!(
-            parse_ftcs_params(b"D;freminal=1;0;fid=x"),
-            Some(finished(fk("x"), FinishStatus::NoCode))
+            parse_ftcs_params(b"D;aid=freminal-1;0"),
+            Some(finished(fk("freminal-1"), FinishStatus::NoCode))
         );
     }
 
     #[test]
     fn parse_d_empty_field_before_exit_code_keeps_position() {
         assert_eq!(
-            parse_ftcs_params(b"D;;7;freminal=1;fid=x"),
-            Some(finished(fk("x"), FinishStatus::Code(7)))
+            parse_ftcs_params(b"D;;7;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::Code(7)))
         );
     }
 
@@ -1166,23 +1166,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_fid_over_the_cap_is_dropped() {
-        let over = "f".repeat(MAX_FTCS_AID_LEN + 1);
-        assert_eq!(
-            parse_ftcs_params(format!("A;freminal=1;fid={over}").as_bytes()),
-            None
-        );
-        let at_cap = "f".repeat(MAX_FTCS_AID_LEN);
-        assert_eq!(
-            parse_ftcs_params(format!("A;freminal=1;fid={at_cap}").as_bytes()),
-            Some(start(fk(&at_cap)))
-        );
-    }
-
-    #[test]
     fn parse_non_utf8_aid_drops_the_marker() {
         assert_eq!(parse_ftcs_params(b"A;aid=\xe9"), None);
-        assert_eq!(parse_ftcs_params(b"A;aid=\xe9;freminal=1;fid=x"), None);
         for marker in ["A", "B", "C", "D", "N", "I"] {
             let mut body = format!("{marker};aid=").into_bytes();
             body.push(0xe9);
@@ -1191,26 +1176,26 @@ mod tests {
     }
 
     #[test]
-    fn parse_non_utf8_fid_counts_as_missing() {
+    fn parse_non_utf8_option_value_counts_as_missing() {
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=\xe9"),
-            Some(start(foreign(None)))
+            parse_ftcs_params(b"D;3;err=\xe9"),
+            Some(finished(foreign(None), FinishStatus::Code(3)))
         );
     }
 
     #[test]
     fn parse_non_utf8_duplicate_value_keeps_the_earlier_valid_one() {
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=ok;fid=\xff"),
-            Some(start(fk("ok")))
+            parse_ftcs_params(b"P;k=r;k=\xff"),
+            Some(FtcsMarker::PromptProperty(PromptKind::Right))
         );
     }
 
     #[test]
     fn parse_duplicate_keys_last_wins() {
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=one;fid=two"),
-            Some(start(fk("two")))
+            parse_ftcs_params(b"A;aid=freminal-1;aid=freminal-2"),
+            Some(start(fk("freminal-2")))
         );
         assert_eq!(
             parse_ftcs_params(b"P;k=c;k=r"),
@@ -1235,12 +1220,12 @@ mod tests {
     #[test]
     fn parse_unknown_options_are_ignored() {
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=x;zzz=99"),
-            Some(start(fk("x")))
+            parse_ftcs_params(b"A;aid=freminal-1;zzz=99"),
+            Some(start(fk("freminal-1")))
         );
         assert_eq!(
-            parse_ftcs_params(b"A;cl=m;freminal=1;fid=x;zzz=99"),
-            Some(start_click(fk("x"), KEYS))
+            parse_ftcs_params(b"A;cl=m;aid=freminal-1;zzz=99"),
+            Some(start_click(fk("freminal-1"), KEYS))
         );
     }
 
@@ -1379,8 +1364,8 @@ mod tests {
             Some(start_click(fk("freminal-1"), EVENTS_REL))
         );
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=7;cl=line"),
-            Some(start_click(fk("7"), KEYS))
+            parse_ftcs_params(b"A;aid=freminal-1;cl=line"),
+            Some(start_click(fk("freminal-1"), KEYS))
         );
     }
 
@@ -1397,11 +1382,6 @@ mod tests {
                 "{body}"
             );
         }
-        // The older identity form counts as freminal's too.
-        assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=7;cl=line;freminal_move_keys=1"),
-            Some(start_click(fk("7"), PRIVATE))
-        );
         assert_eq!(
             parse_ftcs_params(b"N;aid=freminal-2;cl=line;freminal_move_keys=1"),
             Some(new_command(fk("freminal-2"), Some(PRIVATE)))
@@ -1418,9 +1398,9 @@ mod tests {
             parse_ftcs_params(b"A;aid=x;cl=line;freminal_move_keys=1"),
             Some(start_click(foreign(Some("x")), KEYS))
         );
-        // `freminal=1` without a `fid=` is not freminal's identity.
+        // The retired tag is not freminal's identity.
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;cl=line;freminal_move_keys=1"),
+            parse_ftcs_params(b"A;freminal=1;fid=7;cl=line;freminal_move_keys=1"),
             Some(start_click(foreign(None), KEYS))
         );
         assert_eq!(
@@ -1619,12 +1599,12 @@ mod tests {
     #[test]
     fn parse_a_with_empty_fields_between_items() {
         assert_eq!(
-            parse_ftcs_params(b"A;;freminal=1;;fid=x"),
-            Some(start(fk("x")))
+            parse_ftcs_params(b"A;;zzz=1;;aid=freminal-1"),
+            Some(start(fk("freminal-1")))
         );
         assert_eq!(
-            parse_ftcs_params(b";A;freminal=1;fid=x;"),
-            Some(start(fk("x")))
+            parse_ftcs_params(b";A;aid=freminal-1;"),
+            Some(start(fk("freminal-1")))
         );
     }
 
@@ -1659,8 +1639,8 @@ mod tests {
         assert_eq!(parse_ftcs_params(b"E"), None);
         assert_eq!(parse_ftcs_params(b"a"), None);
         assert_eq!(parse_ftcs_params(b"K"), None);
-        assert_eq!(parse_ftcs_params(b"\xe9;freminal=1;fid=x"), None);
-        assert_eq!(parse_ftcs_params(b"A=1;freminal=1;fid=x"), None);
+        assert_eq!(parse_ftcs_params(b"\xe9;aid=freminal-1"), None);
+        assert_eq!(parse_ftcs_params(b"A=1;aid=freminal-1"), None);
     }
 
     // ── is_primary_prompt_start ─────────────────────────────────────────
@@ -1733,15 +1713,15 @@ mod tests {
         for _ in 0..(MAX_FTCS_ITEMS - 1) {
             body.extend_from_slice(b";x=1");
         }
-        body.extend_from_slice(b";freminal=1;fid=x");
+        body.extend_from_slice(b";aid=freminal-1");
         assert_eq!(parse_ftcs_params(&body), Some(start(foreign(None))));
 
-        // Two fewer junk items: both pairs are within the cap.
+        // One junk item fewer: the identifier is the last item within the cap.
         let mut body = b"A".to_vec();
-        for _ in 0..(MAX_FTCS_ITEMS - 3) {
+        for _ in 0..(MAX_FTCS_ITEMS - 2) {
             body.extend_from_slice(b";x=1");
         }
-        body.extend_from_slice(b";freminal=1;fid=x");
-        assert_eq!(parse_ftcs_params(&body), Some(start(fk("x"))));
+        body.extend_from_slice(b";aid=freminal-1");
+        assert_eq!(parse_ftcs_params(&body), Some(start(fk("freminal-1"))));
     }
 }

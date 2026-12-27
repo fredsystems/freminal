@@ -1597,8 +1597,8 @@ mod tests {
     // ── OSC 133 (FTCS) ──────────────────────────────────────────────────────
     #[test]
     fn osc133_ftcs_prompt_start() {
-        // OSC 133 ; A ; freminal=1 ; fid=t1 BEL — FTCS prompt start (freminal format)
-        let output = feed_osc(b"133;A;freminal=1;fid=t1\x07");
+        // OSC 133 ; A ; aid=freminal-t1 BEL — FTCS prompt start (freminal format)
+        let output = feed_osc(b"133;A;aid=freminal-t1\x07");
         assert_eq!(output.len(), 2);
         assert_eq!(output[0], prompt_start_seen());
         assert!(matches!(
@@ -1619,7 +1619,7 @@ mod tests {
             &b"133;A\x07"[..],
             b"133;A;aid=1\x07",
             b"133;;A\x07",
-            b"133;A;freminal=1;fid=x\x07",
+            b"133;A;aid=freminal-x\x07",
         ] {
             assert_eq!(feed_osc(seq).first(), Some(&prompt_start_seen()), "{seq:?}");
         }
@@ -1633,7 +1633,7 @@ mod tests {
             b"133;a\x07",
             b"133;x;A\x07",
             b"133;A=1\x07",
-            b"133;B;freminal=1;fid=x\x07",
+            b"133;B;aid=freminal-x\x07",
             b"133\x07",
         ] {
             assert!(
@@ -1657,8 +1657,8 @@ mod tests {
 
     #[test]
     fn osc133_ftcs_command_start() {
-        // OSC 133 ; B ; freminal=1 ; fid=t1 BEL — FTCS command start (freminal format)
-        let output = feed_osc(b"133;B;freminal=1;fid=t1\x07");
+        // OSC 133 ; B ; aid=freminal-t1 BEL — FTCS command start (freminal format)
+        let output = feed_osc(b"133;B;aid=freminal-t1\x07");
         assert_eq!(output.len(), 1);
         assert!(matches!(
             &output[0],
@@ -1668,8 +1668,8 @@ mod tests {
 
     #[test]
     fn osc133_ftcs_command_output_start() {
-        // OSC 133 ; C ; freminal=1 ; fid=t1 BEL — FTCS output start (freminal format)
-        let output = feed_osc(b"133;C;freminal=1;fid=t1\x07");
+        // OSC 133 ; C ; aid=freminal-t1 BEL — FTCS output start (freminal format)
+        let output = feed_osc(b"133;C;aid=freminal-t1\x07");
         assert_eq!(output.len(), 1);
         assert!(matches!(
             &output[0],
@@ -1679,8 +1679,8 @@ mod tests {
 
     #[test]
     fn osc133_ftcs_command_done_with_exit_code() {
-        // OSC 133 ; D ; 0 ; freminal=1 ; fid=t1 BEL — FTCS done (freminal format)
-        let output = feed_osc(b"133;D;0;freminal=1;fid=t1\x07");
+        // OSC 133 ; D ; 0 ; aid=freminal-t1 BEL — FTCS done (freminal format)
+        let output = feed_osc(b"133;D;0;aid=freminal-t1\x07");
         assert_eq!(output.len(), 1);
         assert!(matches!(
             &output[0],
@@ -2407,7 +2407,7 @@ mod tests {
     fn osc133_non_utf8_aid_drops_the_marker_without_invalid() {
         // A non-UTF-8 identifier drops the marker, but does not make the
         // sequence Invalid.
-        let (output, outcome) = feed_osc_with_outcome(b"133;A;aid=\xe9;freminal=1;fid=x\x07");
+        let (output, outcome) = feed_osc_with_outcome(b"133;A;aid=\xe9\x07");
         assert_no_invalid(&output, &outcome);
         assert_eq!(
             output,
@@ -2417,8 +2417,8 @@ mod tests {
     }
 
     #[test]
-    fn osc133_non_utf8_fid_is_a_foreign_marker_without_invalid() {
-        let (output, outcome) = feed_osc_with_outcome(b"133;A;freminal=1;fid=\xe9\x07");
+    fn osc133_non_utf8_option_value_is_ignored_without_invalid() {
+        let (output, outcome) = feed_osc_with_outcome(b"133;A;zzz=\xe9\x07");
         assert_no_invalid(&output, &outcome);
         assert_eq!(
             ftcs_marker(&output),
@@ -2432,11 +2432,11 @@ mod tests {
 
     #[test]
     fn osc133_exit_code_with_leading_zeros_and_empty_fields() {
-        let output = feed_osc(b"133;D;;007;;freminal=1;fid=t1\x07");
+        let output = feed_osc(b"133;D;;007;;aid=freminal-t1\x07");
         assert_eq!(
             ftcs_marker(&output),
             &FtcsMarker::CommandFinished {
-                key: MarkerKey::freminal("t1"),
+                key: MarkerKey::freminal("freminal-t1"),
                 status: FinishStatus::Code(7),
             }
         );

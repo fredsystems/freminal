@@ -24,8 +24,8 @@ use freminal_common::host_capabilities::{CommandEndModeReset, HostCapabilities};
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
-/// The `fid` of the block the shell integration opens.
-const FID: &str = "blk1";
+/// The `aid` of the block the shell integration opens, after `freminal-`.
+const AID: &str = "blk1";
 
 /// A scrollback small enough that [`FLOOD_LINES`] lines evict the whole of it.
 const SMALL_SCROLLBACK: usize = 10;
@@ -37,18 +37,18 @@ const FLOOD_LINES: usize = 100;
 const SET_MODES: &[u8] =
     b"\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[>1u\x1b[>4;2m\x1b[?2048h\x1b[?7727h\x1b[?2004h\x1b[?1h";
 
-/// `OSC 133 ; <marker> ; freminal=1 ; fid=<fid> ST`, the way the shell
+/// `OSC 133 ; <marker> ; aid=freminal-<id> ST`, the way the shell
 /// integration emits it.
-fn marker(letter: &str, fid: &str) -> Vec<u8> {
-    format!("\x1b]133;{letter};freminal=1;fid={fid}\x1b\\").into_bytes()
+fn marker(letter: &str, id: &str) -> Vec<u8> {
+    format!("\x1b]133;{letter};aid=freminal-{id}\x1b\\").into_bytes()
 }
 
 /// A trusted `D` carrying exit code 0.
-fn trusted_d(fid: &str) -> Vec<u8> {
-    format!("\x1b]133;D;0;freminal=1;fid={fid}\x1b\\").into_bytes()
+fn trusted_d(id: &str) -> Vec<u8> {
+    format!("\x1b]133;D;0;aid=freminal-{id}\x1b\\").into_bytes()
 }
 
-/// A `D` without freminal's tag, as a foreign shell integration emits it.
+/// A `D` without freminal's `aid`, as a foreign shell integration emits it.
 const UNTAGGED_D: &[u8] = b"\x1b]133;D;0\x1b\\";
 
 /// Wrap `inner` exactly as tmux does: `ESC P tmux; <ESC-doubled inner> ESC \`.
@@ -88,7 +88,7 @@ impl Rig {
         Self { state, rx }
     }
 
-    /// A rig with the reset enabled, a block open under [`FID`] and the modes
+    /// A rig with the reset enabled, a block open under [`AID`] and the modes
     /// set, with the setup replies drained.
     fn ready() -> Self {
         let mut rig = Self::new(CommandEndModeReset::Enabled);
@@ -104,7 +104,7 @@ impl Rig {
     /// Prompt, command input and command output: the block is open.
     fn open_block(&mut self) {
         for letter in ["A", "B", "C"] {
-            self.feed(&marker(letter, FID));
+            self.feed(&marker(letter, AID));
         }
     }
 
@@ -195,7 +195,7 @@ impl Rig {
 fn a_trusted_d_that_closes_a_block_resets_the_input_reporting_set() {
     let mut rig = Rig::ready();
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_reset(), "every mode of the set must be off");
     assert!(
@@ -208,7 +208,7 @@ fn a_trusted_d_that_closes_a_block_resets_the_input_reporting_set() {
 fn the_reset_writes_nothing_to_the_pty() {
     let mut rig = Rig::ready();
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(
         rig.drain().is_empty(),
@@ -242,13 +242,13 @@ fn an_untagged_d_that_closes_a_foreign_block_resets_the_set() {
 }
 
 #[test]
-fn a_d_with_an_unknown_fid_resets_nothing_and_leaves_the_block_open() {
+fn a_d_with_an_unknown_aid_resets_nothing_and_leaves_the_block_open() {
     let mut rig = Rig::ready();
 
     rig.feed(&trusted_d("someone-else"));
     assert!(rig.all_set(), "a D for a block that is not open is ignored");
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
     assert!(
         rig.all_reset(),
         "the block is still open: its own D still resets"
@@ -261,7 +261,7 @@ fn a_d_with_no_open_block_resets_nothing() {
     let mut rig = Rig::new(CommandEndModeReset::Enabled);
     rig.set_modes();
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_set());
 }
@@ -269,13 +269,13 @@ fn a_d_with_no_open_block_resets_nothing() {
 #[test]
 fn a_second_d_for_a_closed_block_resets_nothing() {
     let mut rig = Rig::ready();
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
     assert!(rig.all_reset());
 
     // A program that starts afterwards turns the modes on again; the shell
     // repeating the D for the already-closed block must not undo that.
     rig.set_modes();
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_set());
 }
@@ -286,7 +286,7 @@ fn with_the_capability_disabled_nothing_resets() {
     rig.open_block();
     rig.set_modes();
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_set());
     assert!(rig.outside_modes_survive());
@@ -296,7 +296,7 @@ fn with_the_capability_disabled_nothing_resets() {
 fn a_d_through_tmux_passthrough_resets_the_set() {
     let mut rig = Rig::ready();
 
-    rig.feed(&tmux_wrap(&trusted_d(FID)));
+    rig.feed(&tmux_wrap(&trusted_d(AID)));
 
     assert!(rig.all_reset());
     assert!(rig.outside_modes_survive());
@@ -306,11 +306,11 @@ fn a_d_through_tmux_passthrough_resets_the_set() {
 fn a_block_opened_and_closed_through_nested_tmux_passthrough_resets_the_set() {
     let mut rig = Rig::new(CommandEndModeReset::Enabled);
     for letter in ["A", "B", "C"] {
-        rig.feed(&tmux_wrap(&tmux_wrap(&marker(letter, FID))));
+        rig.feed(&tmux_wrap(&tmux_wrap(&marker(letter, AID))));
     }
     rig.set_modes();
 
-    rig.feed(&tmux_wrap(&tmux_wrap(&trusted_d(FID))));
+    rig.feed(&tmux_wrap(&tmux_wrap(&trusted_d(AID))));
 
     assert!(rig.all_reset());
 }
@@ -328,7 +328,7 @@ fn an_untagged_d_through_tmux_passthrough_that_closes_no_block_resets_nothing() 
 fn a_d_does_not_undo_a_mode_set_after_it_in_the_same_read() {
     let mut rig = Rig::ready();
 
-    let mut read = trusted_d(FID);
+    let mut read = trusted_d(AID);
     read.extend_from_slice(b"\x1b[?1000h\x1b[?1004h");
     rig.feed(&read);
 
@@ -353,7 +353,7 @@ fn a_mode_set_before_the_d_in_the_same_read_is_reset() {
     rig.drain();
 
     let mut read = SET_MODES.to_vec();
-    read.extend_from_slice(&trusted_d(FID));
+    read.extend_from_slice(&trusted_d(AID));
     rig.feed(&read);
 
     assert_eq!(rig.state.modes.mouse_tracking, MouseTrack::NoTracking);
@@ -362,7 +362,7 @@ fn a_mode_set_before_the_d_in_the_same_read_is_reset() {
 }
 
 /// A rig with a small scrollback, the reset enabled and the modes set, whose
-/// command (`C` under [`FID`]) has produced enough output that eviction
+/// command (`C` under [`AID`]) has produced enough output that eviction
 /// pruned its block.
 fn a_running_command_whose_block_was_evicted() -> Rig {
     let mut rig = Rig::with_scrollback(CommandEndModeReset::Enabled, Some(SMALL_SCROLLBACK));
@@ -380,20 +380,20 @@ fn a_running_command_whose_block_was_evicted() -> Rig {
 fn a_d_for_a_running_command_whose_block_was_evicted_still_resets() {
     let mut rig = a_running_command_whose_block_was_evicted();
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_reset(), "the command ended: its modes are stale");
     assert!(rig.outside_modes_survive());
 }
 
 #[test]
-fn a_d_with_another_fid_after_an_evicted_block_resets_nothing() {
+fn a_d_with_another_aid_after_an_evicted_block_resets_nothing() {
     let mut rig = a_running_command_whose_block_was_evicted();
 
     rig.feed(&trusted_d("someone-else"));
     assert!(rig.all_set(), "a D for a command that is not running");
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
     assert!(
         rig.all_reset(),
         "the running command's own D still resets afterwards"
@@ -403,11 +403,11 @@ fn a_d_with_another_fid_after_an_evicted_block_resets_nothing() {
 #[test]
 fn a_second_d_for_an_evicted_command_resets_nothing() {
     let mut rig = a_running_command_whose_block_was_evicted();
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
     assert!(rig.all_reset());
 
     rig.set_modes();
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_set(), "the command already ended");
 }
@@ -417,12 +417,12 @@ fn a_new_prompt_with_the_running_commands_key_ends_it() {
     let mut rig = a_running_command_whose_block_was_evicted();
 
     // The next prompt of the same shell ends the command, which closes it.
-    rig.feed(&marker("A", FID));
+    rig.feed(&marker("A", AID));
     assert!(rig.all_reset(), "the new prompt closed the running command");
 
     // The claim is gone: a repeated prompt starts no new close.
     rig.set_modes();
-    rig.feed(&marker("A", FID));
+    rig.feed(&marker("A", AID));
     assert!(rig.all_set());
 }
 
@@ -432,7 +432,7 @@ fn ris_forgets_the_running_command() {
 
     rig.feed(b"\x1bc");
     rig.set_modes();
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_set(), "a full reset leaves no command running");
 }
@@ -445,7 +445,7 @@ fn with_the_capability_disabled_an_evicted_command_resets_nothing() {
     rig.flood();
     assert!(!rig.has_command_blocks());
 
-    rig.feed(&trusted_d(FID));
+    rig.feed(&trusted_d(AID));
 
     assert!(rig.all_set());
     assert!(rig.outside_modes_survive());
