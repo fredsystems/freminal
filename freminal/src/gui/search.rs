@@ -630,6 +630,7 @@ mod tests {
     };
     use crate::gui::test_support::natural_widths;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use proptest::prelude::*;
     use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
@@ -643,7 +644,9 @@ mod tests {
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
     use freminal_terminal_emulator::{
-        ReflowGeneration, ReflowRemap, io::SearchCorpus, snapshot::BufferExtent,
+        ReflowGeneration, ReflowRemap,
+        io::SearchCorpus,
+        snapshot::{BufferExtent, OutputGeneration},
     };
 
     fn literal(text: &str) -> SearchQuery {
@@ -706,12 +709,20 @@ mod tests {
         let chars = make_chars(&[row]);
         let corpus = SearchCorpus {
             extent: ONE_ROW,
+            output_generation: OutputGeneration::ZERO,
+            cut_cost: Duration::ZERO,
             reflow: ReflowGeneration::ZERO,
             widths: natural_widths(&chars),
             chars,
             clusters: ClusterTableView::default(),
         };
-        let _ = search.step_corpus(Some(corpus), ONE_ROW, ReflowGeneration::ZERO, 0.0);
+        let _ = search.step_corpus(
+            Some(corpus),
+            ONE_ROW,
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.0,
+        );
         search.settle(ReflowGeneration::ZERO);
     }
 
@@ -1991,7 +2002,7 @@ mod tests {
         );
         assert!(snap.row_base > RowNumber::ZERO, "setup: rows were evicted");
         assert!(
-            state.corpus_is_stale(snap.extent()),
+            state.corpus_is_stale(snap.extent(), OutputGeneration::ZERO),
             "the corpus must be reported stale at capacity"
         );
 
@@ -2014,7 +2025,7 @@ mod tests {
             index_a.and_then(|i| i.checked_sub(2))
         );
         state.last_known_extent = Some(corpus_b.extent);
-        assert!(!state.corpus_is_stale(snap.extent()));
+        assert!(!state.corpus_is_stale(snap.extent(), OutputGeneration::ZERO));
     }
 
     // ── expand_by_shadow_margin ──────────────────────────────

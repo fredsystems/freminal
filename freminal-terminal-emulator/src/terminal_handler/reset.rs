@@ -336,6 +336,7 @@ impl TerminalHandler {
             allow_alt_screen: _, // xterm does not reset it: survives both
             pre_deccolm_width,
             reflow_log: _, // consumers' anchor history: `full_reset` invalidates it, soft keeps it
+            output_generation: _, // only advances: rewound, an old corpus looks current and its stale matches stay on screen
             host_capabilities: _, // host facts (config + platform), not terminal state: survives both
             file_transfer_password: _, // configuration, not terminal state: survives both
             term_name: _,         // the spawned child's TERM, not terminal state: survives both

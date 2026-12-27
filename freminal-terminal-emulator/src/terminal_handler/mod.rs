@@ -7,7 +7,7 @@ use crate::ansi_components::csi_commands::ed::EraseDisplayMode;
 use crate::ansi_components::csi_commands::el::EraseLineMode;
 use crate::io::SearchCorpus;
 use crate::reflow_log::{ReflowGeneration, ReflowLog};
-use crate::snapshot::BufferExtent;
+use crate::snapshot::{BufferExtent, OutputGeneration};
 use arc_swap::ArcSwapOption;
 use crossbeam_channel::Sender;
 use cursor_ops::SavedDecscState;
@@ -483,6 +483,9 @@ pub struct TerminalHandler {
     /// `Arc::make_mut`, so a snapshot that still holds the previous log keeps
     /// it unchanged.
     reflow_log: Arc<ReflowLog>,
+
+    /// See [`OutputGeneration`].
+    output_generation: OutputGeneration,
     /// Host-dependent capability facts (configuration and platform) the GUI
     /// supplies; see [`HostCapabilities`]. Default is everything unsupported.
     host_capabilities: HostCapabilities,
@@ -813,6 +816,7 @@ impl TerminalHandler {
             allow_alt_screen: AllowAltScreen::Allow,
             pre_deccolm_width: None,
             reflow_log: Arc::default(),
+            output_generation: OutputGeneration::ZERO,
             host_capabilities: HostCapabilities::default(),
             file_transfer_password: None,
             term_name: TermName::default(),
@@ -927,6 +931,13 @@ impl TerminalHandler {
         // A change of the image-file policy clears the pane's grant and denial
         // and settles a request that is waiting.
         self.image_consent_policy_changed(image_policy_was);
+        // Settling one can run the image command it waited for. No batch ends
+        // here to record the rows that renumbered, and a corpus cut before
+        // they are recorded would have the new numbers under the old reflow
+        // generation.
+        if image_policy_was != host_capabilities.kitty_file_transmission {
+            self.record_scroll_reflow_remap();
+        }
     }
 
     /// Set the file-transfer bypass password (`None` clears it).
@@ -1799,6 +1810,7 @@ impl TerminalHandler {
     /// disagree.
     #[must_use]
     pub fn search_corpus(&mut self, scroll_offset: usize) -> SearchCorpus {
+        let started = Instant::now();
         let (mut chars, mut widths) = self.buffer.search_text_corpus();
 
         // A scrolled-back window leaves this many rows below it, each starting
@@ -1823,15 +1835,22 @@ impl TerminalHandler {
         // Its consumer has to carry these rows through whatever is recorded
         // from here on.
         self.reflow_log.mark_corpus();
+        // And it holds this generation's numbers, as a consumer of a snapshot
+        // does: a later translation must be a new generation, not folded into
+        // this one. Not every change is followed by a snapshot.
+        self.reflow_log.mark_published();
         SearchCorpus {
             extent: BufferExtent {
                 row_base: self.buffer.row_base(),
                 total_rows: self.buffer.rows().len(),
             },
+            output_generation: self.output_generation,
             reflow: self.reflow_log.latest(),
             chars,
             widths,
             clusters: self.buffer.clusters().view(),
+            // Last, so that it covers the whole cut.
+            cut_cost: started.elapsed(),
         }
     }
 
@@ -1955,10 +1974,24 @@ impl TerminalHandler {
     /// it; see [`ReflowLog::record`]). Does nothing when the buffer has no
     /// translation pending.
     pub(crate) fn record_scroll_reflow_remap(&mut self) {
+        // Every batch of output ends here, read or resumed, as does a change
+        // made to the buffer outside one.
+        self.advance_output_generation();
         if let Some(remap) = self.buffer.take_reflow_remap() {
             self.remap_prompt_click(&remap);
             Arc::make_mut(&mut self.reflow_log).record(remap);
         }
+    }
+
+    /// The buffer's text may have changed: see [`OutputGeneration`].
+    pub(crate) const fn advance_output_generation(&mut self) {
+        self.output_generation = self.output_generation.next();
+    }
+
+    /// The generation snapshots and search corpora are tagged with.
+    #[must_use]
+    pub const fn output_generation(&self) -> OutputGeneration {
+        self.output_generation
     }
 
     /// The recent reflows and drops of blank rows, shared with every snapshot

@@ -855,13 +855,27 @@ impl TerminalEmulator {
         id: ConsentId,
         answer: ConsentAnswer,
     ) -> ConsentReceipt {
-        self.internal.deliver_consent(id, answer)
+        let receipt = self.internal.deliver_consent(id, answer);
+        // The answer may have run the command that waited for it, and with
+        // nothing held behind that command no batch ends to record the rows it
+        // renumbered. A corpus cut before they are recorded would have the new
+        // numbers under the old reflow generation.
+        self.internal.handler.record_scroll_reflow_remap();
+        receipt
     }
 
     /// The GUI has translated its row anchors through every reflow up to and
     /// including `generation`: drop those entries from the reflow log.
     pub fn acknowledge_reflow(&mut self, generation: ReflowGeneration) {
         self.internal.handler.acknowledge_reflow(generation);
+    }
+
+    /// Drop every scrollback row, for the user's "clear scrollback", and return
+    /// the view to the live bottom. The visible screen is unaffected.
+    pub fn clear_scrollback(&mut self) {
+        self.internal.handler.buffer_mut().erase_scrollback();
+        self.set_requested_scroll_offset(0);
+        self.internal.handler.advance_output_generation();
     }
 
     /// Process a chunk of raw PTY bytes.
@@ -1007,6 +1021,8 @@ impl TerminalEmulator {
     /// See [`TerminalHandler::restore_prompt_after_reset`](crate::terminal_handler::TerminalHandler::restore_prompt_after_reset).
     pub fn restore_prompt_after_reset(&mut self, restore: PromptRestore) {
         self.internal.handler.restore_prompt_after_reset(restore);
+        // Written outside the parser, after the reset's own batch ended.
+        self.internal.handler.advance_output_generation();
     }
 
     pub const fn win_size(&mut self) -> (usize, usize) {
@@ -1037,6 +1053,8 @@ impl TerminalEmulator {
         );
 
         if old_width != width_chars || old_height != height_chars {
+            // A resize can clip or re-wrap text.
+            self.internal.handler.advance_output_generation();
             // TIOCGWINSZ expects total window pixel dimensions, not per-cell.
             // Routed through the pending-resize slot so it stays ordered with
             // DECCOLM resizes (see `route_pty_resize`).
@@ -1082,6 +1100,11 @@ impl TerminalEmulator {
         // number, and find it again once the resize has been applied. A view
         // at the live bottom (and the alternate screen) has nothing to keep.
         let view_top = self.note_scrolled_view_top();
+
+        // A resize can clip or re-wrap text.
+        if self.internal.win_size() != (width_chars, height_chars) {
+            self.internal.handler.advance_output_generation();
+        }
 
         self.internal.set_win_size(
             width_chars,
@@ -1727,6 +1750,7 @@ impl TerminalEmulator {
             visible_tags,
             clusters,
             word_characters,
+            output_generation: self.internal.handler.output_generation(),
             scroll_offset,
             max_scroll_offset,
             window_extra_rows: extra_rows,
@@ -2775,6 +2799,146 @@ mod tests {
             !emu.has_deferred_output(),
             "{how:?}: the held output was acted on"
         );
+    }
+
+    /// Output waiting behind a consent is a batch when it is resumed, with no
+    /// answer to advance the generation for it.
+    #[test]
+    fn a_batch_resumed_after_a_hold_advances_the_output_generation() {
+        let (mut emu, _id) = emulator_holding_output_behind_a_consent(b"tail");
+        let before = emu.internal.handler.output_generation();
+        emu.finish_deferred_output();
+        assert!(emu.internal.handler.output_generation() > before);
+    }
+
+    /// A refusal writes no text of its own: what makes a corpus stale is the
+    /// output it releases.
+    #[test]
+    fn output_released_by_an_expired_consent_makes_a_corpus_stale() {
+        let (mut emu, _id) = emulator_holding_output_behind_a_consent(b"tail");
+        let corpus = emu.internal.handler.search_corpus(0);
+
+        emu.expire_image_consent_at(Instant::now() + Duration::from_secs(3600));
+
+        assert!(!emu.has_deferred_output(), "fixture: the output is applied");
+        assert!(emu.build_snapshot().output_generation > corpus.output_generation);
+    }
+
+    /// A 20x5 terminal with an image request waiting for the user, asked for
+    /// from the bottom row of a region that starts at the top, over a pinned
+    /// line, with nothing held behind it. Running it scrolls the region.
+    fn emulator_waiting_on_an_image_over_a_pinned_line() -> (
+        TerminalEmulator,
+        freminal_common::buffer_states::consent::ConsentId,
+        tempfile::TempDir,
+    ) {
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let dir = tempfile::tempdir().expect("create a temp dir");
+        let image = dir.path().join("pixel.rgba");
+        std::fs::write(&image, [255, 0, 0, 255]).expect("write the pixel file");
+
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 5, 8, 16);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+        emu.handle_incoming_data(
+            format!(
+                "\x1b[5;1Hpinned\x1b[1;4r\x1b[4;1H\x1b_Ga=T,t=f,f=32,s=1,v=1,c=1,r=3,i=7;{}\x1b\\",
+                freminal_common::base64::encode(image.to_string_lossy().as_bytes())
+            )
+            .as_bytes(),
+        );
+        assert!(!emu.has_deferred_output(), "setup: nothing waits behind");
+        let id = std::mem::take(&mut emu.internal.window_commands)
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("setup: the request is waiting for the user");
+        (emu, id, dir)
+    }
+
+    /// How the waiting image command comes to be run.
+    #[derive(Debug, Clone, Copy)]
+    enum Allow {
+        Answer,
+        PolicyChange,
+    }
+
+    /// An image request held on the bottom row of a region that starts at the
+    /// top, over a pinned line, with nothing held behind it. Running it
+    /// scrolls the region, which inserts rows above the pinned line and so
+    /// renumbers it, with no batch of output to end.
+    fn an_allowed_image_records_the_rows_it_renumbers(how: Allow) {
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let (mut emu, id, _dir) = emulator_waiting_on_an_image_over_a_pinned_line();
+        let policy = |kitty_file_transmission| HostCapabilities {
+            kitty_file_transmission,
+            ..HostCapabilities::default()
+        };
+
+        let pinned_row = |emu: &mut TerminalEmulator| {
+            let corpus = emu.internal.handler.search_corpus(0);
+            let index = corpus
+                .chars
+                .split(|c| matches!(c, TChar::NewLine))
+                .position(|row| row.starts_with(&[TChar::from('p'), TChar::from('i')]))
+                .expect("the pinned line");
+            (corpus.extent.row_base.saturating_add(index), corpus)
+        };
+        let (row_before, before) = pinned_row(&mut emu);
+
+        match how {
+            Allow::Answer => {
+                let _ = emu
+                    .receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+            }
+            Allow::PolicyChange => emu
+                .internal
+                .handler
+                .set_host_capabilities(policy(KittyFileTransmission::Allowed)),
+        }
+
+        // Cut before any snapshot, as a request handled straight after the
+        // answer is.
+        let (row, corpus) = pinned_row(&mut emu);
+        let snap = emu.build_snapshot();
+        assert!(
+            row > row_before,
+            "{how:?}: fixture: the line was renumbered"
+        );
+        assert!(snap.reflow_latest > before.reflow, "{how:?}");
+        assert_eq!(corpus.reflow, snap.reflow_latest, "{how:?}");
+        assert!(
+            corpus.output_generation > before.output_generation,
+            "{how:?}"
+        );
+
+        // Nothing is left to be recorded by the next batch, which would carry
+        // the corpus's rows a second time.
+        emu.handle_incoming_data(b"x");
+        let after = emu.build_snapshot();
+        assert_eq!(after.reflow_latest, corpus.reflow, "{how:?}");
+        assert_eq!(pinned_row(&mut emu).0, row, "{how:?}");
+    }
+
+    #[test]
+    fn an_allowed_consent_records_the_rows_its_image_renumbers() {
+        an_allowed_image_records_the_rows_it_renumbers(Allow::Answer);
+    }
+
+    #[test]
+    fn an_allowing_policy_records_the_rows_its_image_renumbers() {
+        an_allowed_image_records_the_rows_it_renumbers(Allow::PolicyChange);
     }
 
     #[test]

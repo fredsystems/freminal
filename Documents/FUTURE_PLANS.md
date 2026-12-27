@@ -1583,6 +1583,25 @@ from iTerm2, WezTerm, or Windows Terminal.
 
 ---
 
+### B.92 — Output Can Stall After a Dropped Consent Request
+
+**Severity: Medium if confirmed** | **Reference: Task 81 (cleanup entry 81.C18)**
+
+**What a user would see:** the terminal appears to hang. Output stops part-way and carries on only when
+something unrelated happens, such as a key press or a focus change.
+
+**Read from the code, not reproduced.** A program's image-file request can hold back the output that follows
+it until the user answers. When the queue to the GUI is full, the request is refused instead
+(`refuse_dropped_command`, `freminal/src/gui/pty.rs`), after the point where that batch resumes held output.
+Nothing was found that arms a timer afterwards, so the held output waits for the next event of any kind.
+
+**Approach:** first a test that fills the queue, sends an image-file request with output behind it, and
+shows that the output does not arrive with no further event. If it does arrive, close this entry with what
+delivers it. If it does not, resume held output after a refusal. **Trigger:** the next change to consent or
+to the PTY thread's loop. **Scope:** Small.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

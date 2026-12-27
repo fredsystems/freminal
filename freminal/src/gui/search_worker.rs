@@ -49,8 +49,9 @@ use std::sync::{
 use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam_channel::{Receiver, Sender};
 use freminal_terminal_emulator::{
-    MappedCell, ReflowEntry, ReflowGeneration, ReflowRemap, io::SearchCorpus,
-    snapshot::BufferExtent,
+    MappedCell, ReflowEntry, ReflowGeneration, ReflowRemap,
+    io::SearchCorpus,
+    snapshot::{BufferExtent, OutputGeneration},
 };
 
 use super::search_engine::{
@@ -270,6 +271,8 @@ pub struct SearchAnswer {
     pub query: Arc<SearchQuery>,
     /// The extent of the corpus it was searched in.
     pub extent: BufferExtent,
+    /// The output generation of that corpus.
+    pub output_generation: OutputGeneration,
     /// The reflow generation the matches' rows are numbered in.
     pub reflow: Boundary,
     /// The matches, or why the query could not be searched for.
@@ -306,6 +309,8 @@ struct PostedCorpus {
     reflow: Boundary,
     /// [`Order::era`] when the GUI handed it over.
     era: u64,
+    /// Counts the corpora posted to this worker.
+    serial: u64,
 }
 
 /// The slots the two threads share.
@@ -316,6 +321,12 @@ struct Shared {
     /// the worker. A scan reads it before each row.
     revision: AtomicU64,
     corpus: ArcSwapOption<PostedCorpus>,
+    /// The [`PostedCorpus::serial`] of the newest corpus the worker has taken,
+    /// to search it or to throw it away.
+    taken: AtomicU64,
+    /// The serial of the corpus the GUI is holding a request back for: taking
+    /// it, or a later one, has to wake the window.
+    awaited: AtomicU64,
     message: ArcSwapOption<WorkerMessage>,
 }
 
@@ -330,6 +341,10 @@ pub struct SearchWorker {
     era: u64,
     revision: u64,
     chain: Arc<SpliceChain>,
+    /// The serial of the last corpus posted.
+    posted: u64,
+    /// Corpora up to this serial will never be searched.
+    abandoned: u64,
     /// One item for each answer published, for a test to wait on.
     #[cfg(test)]
     answered: Receiver<()>,
@@ -373,6 +388,8 @@ impl SearchWorker {
             era: 0,
             revision: 0,
             chain: Arc::default(),
+            posted: 0,
+            abandoned: 0,
             #[cfg(test)]
             answered,
         })
@@ -399,6 +416,8 @@ impl SearchWorker {
     /// scan, and forget the text and every corpus handed over so far.
     pub fn renumbered(&mut self) {
         self.era += 1;
+        // A corpus still waiting is thrown away, so it holds no request back.
+        self.abandoned = self.posted;
         self.chain = Arc::default();
         self.publish_order();
     }
@@ -412,13 +431,37 @@ impl SearchWorker {
 
     /// Hand over a corpus, cut at `reflow`, to be searched, replacing one
     /// still waiting.
-    pub fn post_corpus(&self, corpus: SearchCorpus, reflow: Boundary) {
+    pub fn post_corpus(&mut self, corpus: SearchCorpus, reflow: Boundary) {
+        self.posted += 1;
         self.shared.corpus.store(Some(Arc::new(PostedCorpus {
             corpus,
             reflow,
             era: self.era,
+            serial: self.posted,
         })));
         self.ring();
+    }
+
+    /// Whether a posted corpus is still to be searched: the worker has not yet
+    /// taken it.
+    #[must_use]
+    pub fn corpus_is_waiting(&self) -> bool {
+        self.posted > self.abandoned && self.shared.taken.load(Ordering::SeqCst) < self.posted
+    }
+
+    /// [`Self::corpus_is_waiting`], for a caller that holds something back
+    /// while it is: when this returns `true` the worker wakes the window once
+    /// it takes the corpus.
+    #[must_use]
+    pub fn hold_for_waiting_corpus(&self) -> bool {
+        if !self.corpus_is_waiting() {
+            return false;
+        }
+        self.shared.awaited.store(self.posted, Ordering::SeqCst);
+        // Looked at again: it may have been taken before the worker could see
+        // that the window has to be told. Both sides store and then load, in
+        // one order for both, so at least one sees the other.
+        self.corpus_is_waiting()
     }
 
     /// Take what the worker has left since the last call.
@@ -489,6 +532,7 @@ pub enum WorkerSlot {
 struct Extracted {
     text: SearchText,
     extent: BufferExtent,
+    output_generation: OutputGeneration,
     reflow: Boundary,
     era: u64,
     /// Counts extractions, to tell one corpus from the next.
@@ -587,15 +631,31 @@ fn receive_corpus(shared: &Shared, waiting: &mut Option<Arc<PostedCorpus>>) {
 
 impl Searcher {
     /// Do the next piece of work for the newest order.
-    fn step(&mut self, shared: &Shared, #[cfg(test)] probe: &tests::WorkerProbe) -> Step {
+    fn step(
+        &mut self,
+        shared: &Shared,
+        wake: &WindowWake,
+        #[cfg(test)] probe: &tests::WorkerProbe,
+    ) -> Step {
         // The corpus before the order: the GUI stores an order before it posts
         // a corpus of that era.
         receive_corpus(shared, &mut self.waiting);
         let order = shared.order.load_full();
-        self.waiting = self.waiting.take().filter(|posted| posted.era >= order.era);
+        // Told to the GUI before the corpus is worked on: it may be waiting
+        // to ask for the next one, and nothing else need wake it.
+        let take = |serial: u64| {
+            shared.taken.store(serial, Ordering::SeqCst);
+            if shared.awaited.load(Ordering::SeqCst) >= serial {
+                wake.wake();
+            }
+        };
+        if let Some(stale) = self.waiting.take_if(|posted| posted.era < order.era) {
+            take(stale.serial);
+        }
         self.text = self.text.take().filter(|text| text.era >= order.era);
 
         if let Some(posted) = self.waiting.take() {
+            take(posted.serial);
             // Dropped first, so that the old text is not held alongside the
             // new corpus and the text extracted from it.
             self.text = None;
@@ -610,6 +670,7 @@ impl Searcher {
                     corpus.extent.row_base,
                 ),
                 extent: corpus.extent,
+                output_generation: corpus.output_generation,
                 reflow: Arc::clone(&posted.reflow),
                 era: posted.era,
                 serial: self.extractions,
@@ -672,6 +733,7 @@ impl Searcher {
         Step::Worked(numbered.map(|(outcome, reflow)| SearchAnswer {
             query,
             extent: text.extent,
+            output_generation: text.output_generation,
             reflow,
             outcome,
         }))
@@ -717,6 +779,7 @@ impl Worker {
         while self.shared.revision.load(Ordering::Acquire) != CLOSED {
             let step = self.searcher.step(
                 &self.shared,
+                &self.wake,
                 #[cfg(test)]
                 &self.probe,
             );
@@ -924,6 +987,8 @@ pub(super) mod tests {
         }
         SearchCorpus {
             extent: extent(rows.len()),
+            output_generation: OutputGeneration::ZERO,
+            cut_cost: Duration::ZERO,
             reflow,
             widths: crate::gui::test_support::natural_widths(&chars),
             chars,
@@ -957,6 +1022,7 @@ pub(super) mod tests {
         let _ = search.step_corpus(
             Some(corpus(rows)),
             extent(rows.len()),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             0.0,
         );
@@ -1235,7 +1301,13 @@ pub(super) mod tests {
         let applied = ReflowGeneration::ZERO.next();
         for (cut, matches) in [(ReflowGeneration::ZERO, 0), (applied, 1)] {
             let mut search = open_search("x", WorkerProbe::default());
-            let _ = search.step_corpus(Some(corpus_at(&["x"], cut)), extent(1), cut, 0.0);
+            let _ = search.step_corpus(
+                Some(corpus_at(&["x"], cut)),
+                extent(1),
+                OutputGeneration::ZERO,
+                cut,
+                0.0,
+            );
             search.advance_search(cut);
             worker(&search).wait_for_answer();
 
@@ -1485,9 +1557,13 @@ pub(super) mod tests {
             let mut drawn = Vec::new();
             let mut delay = self.harness.cache.take_pending_repaint_delay();
             while drawn.len() < 200 {
-                // Long enough for any scan while nothing is shown. With
-                // results up, only a wake already on its way is waited for.
-                let patience = if self.matches().is_empty() {
+                // Long enough for any scan while one is owed. Otherwise only a
+                // wake already on its way is waited for.
+                let search = &self.harness.view_state.search_state;
+                let owed = search.status != SearchStatus::Unavailable
+                    && (matches!(search.status, SearchStatus::Searching { .. })
+                        || search.needs_refresh());
+                let patience = if owed {
                     GUARD
                 } else {
                     Duration::from_millis(200)
@@ -1649,6 +1725,7 @@ pub(super) mod tests {
         let _ = search.step_corpus(
             Some(corpus_at(&rows, log.latest())),
             extent(rows.len()),
+            OutputGeneration::ZERO,
             log.latest(),
             0.0,
         );
@@ -1970,10 +2047,11 @@ pub(super) mod tests {
     fn a_splice_that_keeps_the_extent_still_makes_the_corpus_stale() {
         let mut search = open_search("x", WorkerProbe::default());
         give(&mut search, &["x"]);
+        search.wait_until_corpus_taken();
 
         let spliced = ReflowGeneration::ZERO.next();
         assert_eq!(
-            search.step_corpus(None, extent(1), spliced, 10.0),
+            search.step_corpus(None, extent(1), OutputGeneration::ZERO, spliced, 10.0),
             CorpusRequest::Send
         );
     }
@@ -2002,18 +2080,32 @@ pub(super) mod tests {
         let applied = log.latest();
         for (cut, accepted) in [(inside, false), (inside.next(), true)] {
             let mut search = open_search("x", WorkerProbe::default());
-            let request = search.step_corpus(None, extent(1), ReflowGeneration::ZERO, 0.0);
+            let request = search.step_corpus(
+                None,
+                extent(1),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.0,
+            );
             assert_eq!(request, CorpusRequest::Send);
             search.follow_splices(log.entries(), applied);
 
-            let request = search.step_corpus(Some(corpus_at(&["x"], cut)), extent(1), applied, 1.0);
+            let _ = search.step_corpus(
+                Some(corpus_at(&["x"], cut)),
+                extent(1),
+                OutputGeneration::ZERO,
+                applied,
+                1.0,
+            );
+            search.wait_until_corpus_taken();
+            let _ = search.step_corpus(None, extent(1), OutputGeneration::ZERO, applied, 1.0);
             assert_eq!(
                 search.last_known_extent.is_some(),
                 accepted,
                 "cut at {cut:?}"
             );
             // Stale either way, so another is asked for.
-            assert_eq!(request, CorpusRequest::Send);
+            assert_eq!(search.buffer_request_state, BufferRequestState::Pending);
         }
     }
 
@@ -2023,7 +2115,13 @@ pub(super) mod tests {
     #[test]
     fn an_answer_is_carried_through_separately_held_scrolls_as_one_stage() {
         let mut search = open_search("x", WorkerProbe::default());
-        let _ = search.step_corpus(None, extent(1), ReflowGeneration::ZERO, 0.0);
+        let _ = search.step_corpus(
+            None,
+            extent(1),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.0,
+        );
         let mut log = ReflowLog::default();
         for n in 0..3 {
             log.push(ReflowRemap::splice(
@@ -2048,6 +2146,7 @@ pub(super) mod tests {
                 case: CaseMatching::Insensitive,
             }),
             extent: extent(20),
+            output_generation: OutputGeneration::ZERO,
             reflow: Arc::default(),
             outcome: Ok(SearchResults {
                 matches: vec![below; MATCH_CAP],
@@ -2069,7 +2168,13 @@ pub(super) mod tests {
         ] {
             let mut search = open_search("x", WorkerProbe::default());
             // A request in flight keeps every boundary after it.
-            let _ = search.step_corpus(None, extent(1), ReflowGeneration::ZERO, 0.0);
+            let _ = search.step_corpus(
+                None,
+                extent(1),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.0,
+            );
             let mut log = ReflowLog::default();
             for _ in 0..stages {
                 let applied = log.latest();
@@ -2291,7 +2396,7 @@ pub(super) mod tests {
     fn run(searcher: &mut Searcher, shared: &Shared) -> Vec<SearchAnswer> {
         let mut answers = Vec::new();
         loop {
-            match searcher.step(shared, &WorkerProbe::default()) {
+            match searcher.step(shared, &WindowWake::default(), &WorkerProbe::default()) {
                 Step::Worked(answer) => answers.extend(answer),
                 Step::Idle => return answers,
             }
@@ -2322,6 +2427,7 @@ pub(super) mod tests {
                 corpus: corpus(&["x"]),
                 reflow: Arc::default(),
                 era: 0,
+                serial: 1,
             })));
         };
         let compilations = || COMPILATIONS.with(std::cell::Cell::get);
@@ -2358,5 +2464,297 @@ pub(super) mod tests {
         advance(&mut search);
         let printed = format!("{:?}", search.worker);
         assert!(!printed.contains("secret"), "{printed}");
+    }
+
+    // ── Text that changes in place ──────────────────────────────────────────
+
+    #[test]
+    fn overwriting_a_match_removes_it_and_writing_one_adds_it() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\nhay\r\n");
+        let extent = window.harness.feed(b"").extent();
+        for (output, rows) in [
+            (b"\x1b[1;1Ha thread".as_slice(), 0),
+            (b"\x1b[2;1Ha needle", 1),
+            (b"\x1b[1;1Ha needle", 2),
+        ] {
+            window.now += 1.0;
+            let snap = window.frame(&[output]);
+            assert_eq!(snap.extent(), extent, "fixture: written in place");
+            let drawn = window.idle();
+            assert_eq!(window.matches().len(), rows, "{drawn:?}");
+        }
+    }
+
+    /// A line that lands after the snapshot was drawn and before the corpus
+    /// was cut is in the reply already, though the reply's extent is not the
+    /// drawn one's.
+    #[test]
+    fn a_reply_newer_than_the_drawn_snapshot_is_not_asked_for_again() {
+        let setup = [b"a needle\r\n".as_slice(), &b"hay\r\n".repeat(60)].concat();
+        let mut window = IdleWindow::searched("needle", &setup);
+        window.now += 1.0;
+        let drawn = window.frame(&[b"b needle\r\n"]);
+        assert_eq!(window.requests, 1, "one for the change");
+
+        let live = window.harness.feed(b"c needle\r\n");
+        assert_ne!(live.extent(), drawn.extent(), "fixture: the line scrolled");
+        window.serve();
+        window.now += 1.0;
+        window.draw(&drawn);
+        window
+            .harness
+            .view_state
+            .search_state
+            .wait_until_corpus_taken();
+        window.now += 1.0;
+        window.draw(&drawn);
+        assert_eq!(window.requests, 0, "none for a reply ahead of the screen");
+
+        window.now += 1.0;
+        window.draw(&live);
+        assert_eq!(window.requests, 0, "nor once the screen catches up");
+        let frames = window.idle();
+        assert!(
+            frames.iter().all(|(_, by, _)| *by != "corpus"),
+            "{frames:?}"
+        );
+        assert_eq!(window.matches().len(), 3, "{frames:?}");
+        let newest = window.harness.row_starting_with(&live, "c needle");
+        assert!(window.matches().iter().any(|m| m.row == newest));
+    }
+
+    #[test]
+    fn an_idle_terminal_asks_for_nothing() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        for _ in 0..600 {
+            window.now += FRAME;
+            window.frame(&[]);
+            assert_eq!(window.requests, 0);
+        }
+    }
+
+    /// Output on every frame that changes no match: the corpus is refreshed
+    /// again and again and nothing shows it.
+    #[test]
+    fn a_refresh_that_finds_the_same_matches_is_not_seen() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\nb needle\r\n\x1b[5;1Hclock");
+        window.harness.view_state.search_state.current_match = 1;
+        let shown = window.matches().to_vec();
+        let epoch = window.harness.view_state.search_state.render_epoch();
+        let mut corpora = 0;
+        let deadline = std::time::Instant::now() + GUARD;
+        for frame in 0..240 {
+            window.now += FRAME;
+            corpora += window.requests;
+            window.serve();
+            let tick = format!("\x1b[5;1Htick {frame}");
+            window.frame(&[tick.as_bytes()]);
+            // Let the search of a posted corpus finish, drawing as it goes.
+            loop {
+                let search = &window.harness.view_state.search_state;
+                assert_eq!(search.status, SearchStatus::Complete, "frame {frame}");
+                assert_eq!(search.current_match, 1, "frame {frame}");
+                assert_eq!(search.render_epoch(), epoch, "frame {frame}");
+                assert_eq!(search.matches, shown, "frame {frame}");
+                if search.searched_output == search.corpus_output {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "never searched");
+                std::thread::yield_now();
+                window.frame(&[]);
+            }
+        }
+        assert!(corpora >= 10, "fixture: refreshed {corpora} times");
+    }
+
+    /// The text of a search held up by the hook, and the corpus after it
+    /// waiting.
+    fn window_with_a_waiting_corpus(
+        hook: Arc<dyn Fn() + Send + Sync>,
+        wake: WindowWake,
+        wakes: Receiver<()>,
+        held: &Receiver<()>,
+        armed: &AtomicBool,
+    ) -> IdleWindow {
+        let mut harness = ShowHarness::new();
+        harness.view_state.search_state = SearchState {
+            wake,
+            ..open_search(
+                "needle",
+                WorkerProbe {
+                    before_row: Some(hook),
+                    ..WorkerProbe::default()
+                },
+            )
+        };
+        let _ = harness.feed(b"a needle\r\n");
+        let mut window = IdleWindow {
+            harness,
+            wakes,
+            now: 1.0,
+            requests: 0,
+        };
+        window.frame(&[]);
+        let _ = window.idle();
+        assert_eq!(window.matches().len(), 1, "fixture: searched");
+
+        armed.store(true, Ordering::SeqCst);
+        for (row, expected) in [(2, 1), (3, 1)] {
+            window.now += 1.0;
+            let line = format!("\x1b[{row};1Hb needle");
+            window.frame(&[line.as_bytes()]);
+            assert_eq!(window.requests, expected, "fixture: row {row}");
+            window.serve();
+            window.now += FRAME;
+            window.frame(&[]);
+            if row == 2 {
+                held.recv_timeout(GUARD).expect("the scan is held");
+            }
+        }
+        // Text changes once more: stale, but the corpus before still waits.
+        window.now += 1.0;
+        window.frame(&[b"\x1b[4;1Hc needle"]);
+        assert_eq!(window.requests, 0, "no request while a corpus waits");
+        let _ = window.harness.cache.take_pending_repaint_delay();
+        while window.wakes.try_recv().is_ok() {}
+        window
+    }
+
+    /// A hook that holds the worker at the first row it scans once `armed`,
+    /// until the sender is used, then does `after`.
+    fn hold_once(
+        armed: Arc<AtomicBool>,
+        after: fn(),
+    ) -> (Arc<dyn Fn() + Send + Sync>, Receiver<()>, Sender<()>) {
+        let (entered_tx, entered) = crossbeam_channel::unbounded();
+        let (release, release_rx) = crossbeam_channel::unbounded::<()>();
+        let hook = Arc::new(move || {
+            if armed.swap(false, Ordering::SeqCst) {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv_timeout(GUARD);
+                after();
+            }
+        });
+        (hook, entered, release)
+    }
+
+    /// The thread dies holding one corpus back while the pane waits for it to
+    /// take another. Nothing but the thread's last wake can tell the pane.
+    #[test]
+    fn a_thread_that_dies_with_a_corpus_waiting_leaves_search_unavailable() {
+        let armed = Arc::new(AtomicBool::new(false));
+        let (hook, held, release) =
+            hold_once(Arc::clone(&armed), || panic!("the search thread dies here"));
+        let (wake, wakes) = wake_channel();
+        let mut window = window_with_a_waiting_corpus(hook, wake, wakes, &held, &armed);
+
+        release.send(()).expect("the worker is held");
+        window
+            .wakes
+            .recv_timeout(GUARD)
+            .expect("the dead thread wakes the window");
+        window.now += FRAME;
+        window.frame(&[]);
+
+        let search = &window.harness.view_state.search_state;
+        assert_eq!(search.status, SearchStatus::Unavailable);
+        assert_eq!(window.requests, 0);
+        assert_eq!(window.idle(), [], "and nothing is left waiting");
+    }
+
+    /// An idle terminal with a request held back for a waiting corpus: the
+    /// wake the thread makes on taking it is what draws the frame that asks.
+    /// Each wake holds the thread until the frame it asked for is drawn, so no
+    /// later wake can draw that frame for it.
+    #[test]
+    fn taking_the_waiting_corpus_wakes_the_window_that_was_held_back() {
+        let armed = Arc::new(AtomicBool::new(false));
+        let (hook, held, release) = hold_once(Arc::clone(&armed), || {});
+        let (woke_tx, wakes) = crossbeam_channel::unbounded();
+        let (resume, resume_rx) = crossbeam_channel::unbounded::<()>();
+        let stepping = Arc::new(AtomicBool::new(false));
+        let wake = {
+            let stepping = Arc::clone(&stepping);
+            let wake: SearchWake = Arc::new(move || {
+                let _ = woke_tx.send(());
+                if stepping.load(Ordering::SeqCst) {
+                    let _ = resume_rx.recv_timeout(GUARD);
+                }
+            });
+            WindowWake(Some(wake))
+        };
+        let mut window = window_with_a_waiting_corpus(hook, wake, wakes, &held, &armed);
+        stepping.store(true, Ordering::SeqCst);
+
+        // The held scan answers, with the other corpus still not taken.
+        release.send(()).expect("the worker is held");
+        window.wakes.recv_timeout(GUARD).expect("the answer's wake");
+        window.now += 1.0;
+        window.frame(&[]);
+        assert_eq!(window.requests, 0, "the corpus still waits");
+        assert_eq!(window.harness.cache.take_pending_repaint_delay(), None);
+        resume.send(()).expect("the worker is held in its wake");
+
+        window
+            .wakes
+            .recv_timeout(GUARD)
+            .expect("the wake on taking");
+        window.now += FRAME;
+        window.frame(&[]);
+        assert_eq!(window.requests, 1, "asked from the wake on taking");
+        let search = &window.harness.view_state.search_state;
+        assert!(
+            search.searched_output < search.corpus_output,
+            "fixture: that corpus has not been answered yet"
+        );
+        stepping.store(false, Ordering::SeqCst);
+        resume.send(()).expect("the worker is held in its wake");
+    }
+
+    /// A corpus posted before a renumbering will be thrown away, not searched,
+    /// so it holds nothing back.
+    #[test]
+    fn a_corpus_posted_before_a_renumbering_holds_no_request_back() {
+        let (hold, probe) = Hold::at_row(1);
+        let mut search = open_search("x", probe);
+        give(&mut search, &["x", "x"]);
+        advance(&mut search);
+        hold.wait_until_held();
+        give(&mut search, &["x"]);
+        assert!(worker(&search).corpus_is_waiting(), "fixture");
+
+        search.invalidate_for_reflow();
+
+        assert!(!worker(&search).corpus_is_waiting());
+        assert_eq!(
+            search.step_corpus(
+                None,
+                extent(1),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                1.0
+            ),
+            CorpusRequest::Send
+        );
+        hold.release();
+    }
+
+    /// The last cut's cost still counts after a re-wrap, and the pane asks for
+    /// the frame that will make the request.
+    #[test]
+    fn a_re_wrap_after_a_costly_cut_wakes_the_pane_when_the_cost_allows() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        window.harness.view_state.search_state.last_cut_cost = Duration::from_secs(1);
+        let narrow = window.harness.resize_to_cols(20);
+        window.harness.follow_reflow(&narrow);
+        window.now += FRAME;
+        window.draw(&narrow);
+        assert_eq!(window.requests, 0, "the cost is not yet paid off");
+
+        let drawn = window.idle();
+        assert_eq!(window.matches().len(), 1, "{drawn:?}");
+        let (at, asked_by, _) = drawn[0];
+        assert_eq!(asked_by, "timer", "{drawn:?}");
+        assert!(at > 8.0 && at < 10.5, "{drawn:?}");
     }
 }

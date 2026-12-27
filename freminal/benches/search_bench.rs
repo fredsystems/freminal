@@ -301,9 +301,10 @@ impl Pane {
         view.search_state.is_open = true;
         "x".clone_into(&mut view.search_state.query);
         let extent = corpus.extent;
-        let _ = view
-            .search_state
-            .step_corpus(Some(corpus), extent, view.applied_reflow, 0.0);
+        let output = corpus.output_generation;
+        let _ =
+            view.search_state
+                .step_corpus(Some(corpus), extent, output, view.applied_reflow, 0.0);
         Self {
             emulator,
             view,
@@ -347,10 +348,13 @@ impl Pane {
     fn frame_at(&mut self, snap: &TerminalSnapshot, now: f64) -> CorpusRequest {
         let _ = follow_reflow_for_bench(&mut self.view, snap, &self.input_tx);
         let applied = self.view.applied_reflow;
-        let request = self
-            .view
-            .search_state
-            .step_corpus(None, snap.extent(), applied, now);
+        let request = self.view.search_state.step_corpus(
+            None,
+            snap.extent(),
+            snap.output_generation,
+            applied,
+            now,
+        );
         self.view.search_state.advance_search(applied);
         request
     }
@@ -582,10 +586,13 @@ fn bench_splice_and_accept(c: &mut Criterion) {
         assert_eq!(pane.view.search_state.current_match, matches - 1);
         assert_walks_everything(&pane.view.search_state, &translated);
         let applied = pane.view.applied_reflow;
-        let _ = pane
-            .view
-            .search_state
-            .step_corpus(None, snap.extent(), applied, 1.01);
+        let _ = pane.view.search_state.step_corpus(
+            None,
+            snap.extent(),
+            snap.output_generation,
+            applied,
+            1.01,
+        );
         pane.view.search_state.advance_search(applied);
         assert!(pane.view.search_state.waiting_answer.is_none(), "accepted");
         let shown = pane.view.search_state.matches.clone();
@@ -676,7 +683,8 @@ const REFRESHED: [&str; 2] = ["literal_hit", "regex_heavy"];
 /// The GUI thread's work in the frame a corpus arrives.
 fn refresh_frame(search: &mut SearchState, reply: SearchCorpus, applied: ReflowGeneration) {
     let live = reply.extent;
-    let _ = black_box(search.step_corpus(Some(reply), live, applied, 1.0));
+    let output = reply.output_generation;
+    let _ = black_box(search.step_corpus(Some(reply), live, output, applied, 1.0));
     search.advance_search(applied);
 }
 

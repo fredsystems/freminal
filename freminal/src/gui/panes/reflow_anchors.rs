@@ -1173,7 +1173,13 @@ mod tests {
         let corpus = emu.internal.handler.search_corpus(0);
         // The pane has followed as far as the buffer the corpus is cut from.
         let applied = snap.reflow_latest;
-        let _ = search.step_corpus(Some(corpus), snap.extent(), applied, 10.0);
+        let _ = search.step_corpus(
+            Some(corpus),
+            snap.extent(),
+            snap.output_generation,
+            applied,
+            10.0,
+        );
         assert!(
             search.needs_refresh(),
             "a new corpus makes the search re-run"
@@ -1200,6 +1206,8 @@ mod tests {
         let found = matches_for(&mut world.emu, &mut world.view.search_state, &snap);
         assert_eq!(found.len(), 1, "fixture");
         world.view.search_state.last_corpus_request_at = Some(10.0);
+        // The real cut's time would decide what a re-wrap has to wait.
+        world.view.search_state.last_cut_cost = Duration::ZERO;
         world
     }
 
@@ -1224,7 +1232,13 @@ mod tests {
         );
         assert_eq!(search.matches, Vec::new());
         assert_eq!(
-            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
+            search.step_corpus(
+                None,
+                snap.extent(),
+                snap.output_generation,
+                ReflowGeneration::ZERO,
+                10.01
+            ),
             crate::gui::view_state::CorpusRequest::Send,
             "a request goes out inside the throttle that follows the last one"
         );
@@ -1257,10 +1271,13 @@ mod tests {
         let snap = world.snapshot();
         let applied = world.view.applied_reflow;
         assert_eq!(
-            world
-                .view
-                .search_state
-                .step_corpus(None, snap.extent(), applied, 11.0),
+            world.view.search_state.step_corpus(
+                None,
+                snap.extent(),
+                snap.output_generation,
+                applied,
+                11.0
+            ),
             CorpusRequest::Send,
             "fixture: a request is in flight"
         );
@@ -1276,10 +1293,13 @@ mod tests {
         assert_eq!(world.follow(&snap), ReflowFollow::Followed);
         let applied = world.view.applied_reflow;
 
-        let first = world
-            .view
-            .search_state
-            .step_corpus(Some(stale), snap.extent(), applied, 11.01);
+        let first = world.view.search_state.step_corpus(
+            Some(stale),
+            snap.extent(),
+            snap.output_generation,
+            applied,
+            11.01,
+        );
         if expected == LateCorpus::CarriedForward {
             assert_eq!(
                 world.view.search_state.last_known_extent,
@@ -1305,22 +1325,26 @@ mod tests {
             "the reply predates the followed renumbering and is not accepted"
         );
         let request = match first {
-            CorpusRequest::RetryAfter(_) => {
-                world
-                    .view
-                    .search_state
-                    .step_corpus(None, snap.extent(), applied, 11.3)
-            }
+            CorpusRequest::RetryAfter(_) => world.view.search_state.step_corpus(
+                None,
+                snap.extent(),
+                snap.output_generation,
+                applied,
+                11.3,
+            ),
             other => other,
         };
         assert_eq!(request, CorpusRequest::Send, "a fresh request goes out");
 
         let fresh = world.emu.internal.handler.search_corpus(0);
         let extent = fresh.extent;
-        let _ = world
-            .view
-            .search_state
-            .step_corpus(Some(fresh), snap.extent(), applied, 11.31);
+        let _ = world.view.search_state.step_corpus(
+            Some(fresh),
+            snap.extent(),
+            snap.output_generation,
+            applied,
+            11.31,
+        );
         assert_eq!(world.view.search_state.last_known_extent, Some(extent));
     }
 
@@ -1388,11 +1412,17 @@ mod tests {
         emu.handle_resize_event(20, 10, 8, 16);
         let after = emu.build_snapshot();
         assert!(
-            search.corpus_is_stale(after.extent()),
+            search.corpus_is_stale(after.extent(), after.output_generation),
             "the reflow alone makes the cached corpus stale"
         );
         assert!(matches!(
-            search.step_corpus(None, after.extent(), ReflowGeneration::ZERO, 10.0),
+            search.step_corpus(
+                None,
+                after.extent(),
+                after.output_generation,
+                ReflowGeneration::ZERO,
+                10.0
+            ),
             crate::gui::view_state::CorpusRequest::Send
         ));
 
@@ -1652,7 +1682,13 @@ mod tests {
             "the refresh throttle is kept"
         );
         assert_eq!(
-            search.step_corpus(None, snap.extent(), snap.reflow_latest, 10.3),
+            search.step_corpus(
+                None,
+                snap.extent(),
+                snap.output_generation,
+                snap.reflow_latest,
+                10.3
+            ),
             crate::gui::view_state::CorpusRequest::Send,
             "a fresh search follows"
         );
@@ -1847,13 +1883,25 @@ mod tests {
         assert_eq!(search.last_corpus_request_at, Some(10.0));
         assert!(
             matches!(
-                search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
+                search.step_corpus(
+                    None,
+                    snap.extent(),
+                    snap.output_generation,
+                    ReflowGeneration::ZERO,
+                    10.01
+                ),
                 crate::gui::view_state::CorpusRequest::RetryAfter(_)
             ),
             "a request inside the throttle is held back"
         );
         assert!(matches!(
-            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.3),
+            search.step_corpus(
+                None,
+                snap.extent(),
+                snap.output_generation,
+                ReflowGeneration::ZERO,
+                10.3
+            ),
             crate::gui::view_state::CorpusRequest::Send
         ));
     }
@@ -1869,7 +1917,13 @@ mod tests {
         let corpus = world.emu.internal.handler.search_corpus(0);
         let applied = world.view.applied_reflow;
         let search = &mut world.view.search_state;
-        let _ = search.step_corpus(Some(corpus), snap.extent(), applied, 11.0);
+        let _ = search.step_corpus(
+            Some(corpus),
+            snap.extent(),
+            snap.output_generation,
+            applied,
+            11.0,
+        );
         let deadline = Instant::now() + Duration::from_secs(30);
         while search.waiting_answer.is_none() {
             assert!(Instant::now() < deadline, "no answer");
@@ -1966,9 +2020,19 @@ mod tests {
         let search = &mut world.view.search_state;
         assert_eq!(search.matches, Vec::new());
         assert_eq!(search.current_match, 0);
-        assert_eq!(search.last_corpus_request_at, None);
         assert_eq!(
-            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
+            search.last_corpus_request_at,
+            Some(10.0),
+            "the cost spacing still counts from the last request"
+        );
+        assert_eq!(
+            search.step_corpus(
+                None,
+                snap.extent(),
+                snap.output_generation,
+                ReflowGeneration::ZERO,
+                10.01
+            ),
             crate::gui::view_state::CorpusRequest::Send
         );
     }
@@ -2002,10 +2066,13 @@ mod tests {
         assert_eq!(world.follow(&snap), ReflowFollow::Followed);
         let applied = world.view.applied_reflow;
         let extent = corpus.extent;
-        let _ = world
-            .view
-            .search_state
-            .step_corpus(Some(corpus), snap.extent(), applied, 11.01);
+        let _ = world.view.search_state.step_corpus(
+            Some(corpus),
+            snap.extent(),
+            snap.output_generation,
+            applied,
+            11.01,
+        );
         assert_eq!(
             world.view.search_state.last_known_extent,
             Some(extent),

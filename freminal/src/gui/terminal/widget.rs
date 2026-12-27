@@ -4247,13 +4247,14 @@ impl FreminalTerminalWidget {
             // Corpus exchange. `step_corpus` accepts whatever the PTY thread
             // has sent (matches are stable row numbers, so a slightly old
             // corpus is correct for the rows it holds) and asks for a fresh one
-            // only when the buffer extent has moved on and the last request is
+            // only when the buffer has changed since and the last request is
             // old enough. At scrollback capacity the extent advances with every
             // evicted row, so a reply that must equal the live extent is never
             // accepted.
             match view_state.search_state.step_corpus(
                 reply,
                 snap.extent(),
+                snap.output_generation,
                 view_state.applied_reflow,
                 time,
             ) {

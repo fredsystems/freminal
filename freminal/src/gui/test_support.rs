@@ -534,7 +534,11 @@ impl ShowHarness {
 
     /// Feed `bytes` to the harness's emulator and snapshot the result.
     pub(super) fn feed(&mut self, bytes: &[u8]) -> TerminalSnapshot {
-        self.emulator.handle_incoming_data(bytes);
+        // Nothing is read for nothing: a batch, even an empty one, would mark
+        // every search corpus stale.
+        if !bytes.is_empty() {
+            self.emulator.handle_incoming_data(bytes);
+        }
         self.emulator.build_snapshot()
     }
 

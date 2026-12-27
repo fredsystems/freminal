@@ -1758,7 +1758,7 @@ no benchmark times the drop any more.
 
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
-- **Scope:** `freminal-terminal-emulator/src/interface.rs`, `src/snapshot.rs`, `src/io/mod.rs`,
+- **Scope** (widened by `R81.30`): `freminal-terminal-emulator/src/interface.rs`, `src/snapshot.rs`, `src/io/mod.rs`,
   `src/terminal_handler/mod.rs`; `pty.rs`; `view_state.rs`; `freminal-buffer/src/buffer/flatten.rs`
   (comments only, `R81.9`).
 - **Deliverable, first part (`81.C8`):** decide what the two full flattens are now that no production
@@ -1769,10 +1769,46 @@ no benchmark times the drop any more.
   GUI's clear and reset. The snapshot and the corpus both carry it, and a corpus is stale when it
   differs. The reply also carries how long it took to cut, and the next request waits for the larger
   of 0.25 s and ten times that, which holds search under about a tenth of the PTY thread.
-- **Tests:** overwriting a match in place makes the corpus stale and removes the match; an idle
+- **Deliverable, third part (`81.C11`, `81.C12`):** no request while a corpus waits to be searched; and the
+  bound on what a hidden pane keeps, one unread corpus, stated in the code and here with its size.
+- **Tests:** a hidden pane can never hold two unread corpora; overwriting a match in place makes the corpus stale and removes the match; an idle
   terminal asks for nothing; the wait is checked as a pure function of the reported cost.
 - **Prohibitions:** no per-row or per-cell work on the output path.
 - **Stop:** the counter shows in `flood_pipeline` or `bench_build_snapshot`.
+
+**Second and third parts done.** Decided while building:
+
+- A corpus is stale when it is _older_ than the snapshot, not when it differs: one cut after the snapshot
+  being drawn holds everything that snapshot does.
+- The wait is the larger of 0.25 s and ten times the last cut. After a re-wrap the 0.25 s is waived and the
+  ten times is not, or a window being dragged would escape the limit.
+- No request goes out while a posted corpus waits. The search thread says when it takes one, and wakes the
+  window if a request is held for it. If the thread dies instead, its last wake reports search unavailable.
+  A corpus posted before a renumbering does not count as waiting.
+- Cutting a corpus also closes the current entry of the reflow log. Without that a later renumbering could
+  join a generation the corpus already claims.
+- **The bound for `81.C11`:** one unread reply per hidden pane, about 21 MB and 211 MB, for as long as it is
+  hidden. Until the search thread finishes there can be two corpora, or three after a renumbering (about
+  63 MB and 633 MB), plus the extracted text and the matches. `search_reply.rs` lists every holder.
+- **The blind enumeration** found 12 ways text changes without a new output batch. All reach the counter;
+  one was handled wrongly (`81.C19`). It also found `81.C17` and `81.C18`.
+- **Deliberate breakages:** 23 of 24 were caught. The one that was not removed the recording step on an
+  expired consent. A refusal writes no text and renumbers no rows, so the step was dead code and is gone.
+
+**The stop condition is not met.** Callgrind, before `1cf3ae64`, two runs of each of four benchmarks
+(`seq_batch64`, `seq_batch1`, `build_snapshot_80x24_dirty` and `_clean`), instructions per call:
+
+| Function                       | Before             | After              |
+| ------------------------------ | ------------------ | ------------------ |
+| `record_scroll_reflow_remap`   | 30.3 to 30.4       | 35.3 to 35.5       |
+| `process_outputs`              | same as after      | same as before     |
+| `build_snapshot`               | 254,714 to 255,038 | 254,837 to 255,071 |
+
+- That is 5 instructions for each batch. `build_snapshot` differs by under 0.07% in every pairing of one
+  benchmark's runs, and two runs of one build differ by up to 0.02%.
+- Only counts per function can be used. The whole process counts about 6.6 billion whichever benchmark is
+  named, because all the fixtures are built, and it moves by up to 1% between two runs.
+- Nothing was timed, so this is a count of work and not a time.
 
 #### 81.9 — Fuzz the corpus reader
 
@@ -1871,10 +1907,10 @@ from generated documentation. With the work staged, undoing a fault is `git rest
 - **`81.C11` — a hidden pane keeps an unread corpus** (left open by `81.C7`). Only a drawn frame reads
   the reply, so a pane hidden with a request in flight holds one corpus, 17 bytes per cell, until it is shown:
   about 21 MB for each such pane at 10,000 full rows of 124 columns, and about 211 MB at the
-  100,000-row maximum. 81.8 must state a bound for it. 81.6 did not settle it. **Home: 81.8.**
+  100,000-row maximum. 81.6 did not settle it. **Closed in 81.8**, which states the bound.
 - **`81.C12` — corpora are cut that nobody will read.** During a scan longer than 0.25 s the pane keeps
   requesting, and each new corpus replaces one never searched, at the PTY thread's cost. A request
-  should wait while a corpus is still waiting. **Home: 81.8**, with the request pacing.
+  should wait while a corpus is still waiting. **Fixed in 81.8.**
 - **`81.C13` — the bar changes for a frame on every key.** A search now finishes a frame or more after
   the edit, so an ordinary one shows "Searching…", and drops the red tint, for a moment per key typed.
   **Home: 81.6b (`R81.19`).**
@@ -1896,6 +1932,12 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   frames, times the matches in the rows they renumber, past 250,000 (43 steps when a 124 by 50 window is
   full of 5,952 pinned matches, 2,017 with one full pinned line of 124); or more than 2,048 unmerged steps
   during one search.
+  **Which output does this** (the second kind is
+  read from the code, not reproduced): unscroll is the only operation that takes rows out,
+  so a scroll and an unscroll in turn never merge; and two scrolls merge only where the second carries on
+  from the first, so scrolls of regions with different bottom lines do not merge either. That second kind
+  needs no kitty sequence. 43 such steps in a frame is a number a program can reach, not an extreme one;
+  whether real programs do it with that many matches pinned is not known.
 
 - **`81.C15` — each refreshed text leaves a marker behind.** `SpliceHistory::boundary` keeps one for every
   text the pane accepts, and dead ones were cleared only when the pane followed a row change. With search
@@ -1929,6 +1971,31 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   0.6 ms, at about the new `accept` figure. `accept` is therefore no control for this run; the controls
   are `highlights` and `splice_closed`. Taking in an answer still compares both lists and looks for the
   focused match.
+
+- **`81.C17` — a pane 0 columns wide loses its whole history. Older than this task.** Found by the 81.8
+  enumeration.
+  - **Reproduced in the emulator:** 100 lines of text, a resize to 0 columns, and nothing is left after
+    returning to 80; going through 1 column loses nothing. The reflow does nothing at width 0 and the
+    clipping that follows empties every row, scrollback included.
+  - **Read from the code, not reproduced in a window:** that a pane reaches 0 columns. `pane_grid` keeps at
+    least 1 row and not at least 1 column, and nothing records why. A split may take 10% of its parent, with
+    no least width in cells, so in an 800-pixel window two nested ones leave about 8 pixels.
+  - **Fix (`R81.33`):** at least 1 column in `pane_grid`, as its own commit. **Home: this task.**
+- **`81.C17b` — `Buffer::set_size` itself accepts a width of 0.** The guard behind `81.C17`, for any other
+  caller. **Blocked:** `freminal-buffer/src/buffer/resize_and_alt.rs` is being changed by Task 263. **Home:**
+  this task's cleanup after 263 merges, with a new grant.
+- **`81.C18` — output can stall after a dropped consent request. Older than this task.** Read from the
+  code, not reproduced. **Home: `FUTURE_PLANS.md` B.92** (`R81.34`).
+- **`81.C19` — an allowed image can renumber rows without recording it.** Same enumeration. With a scroll
+  region from the first row, an image command run by a consent answer or a policy change splices rows in,
+  and with no output waiting the translation is recorded only at the next event. A corpus cut in between
+  has new row numbers under the old generation, so its matches are moved twice. **Fixed in 81.8**, with
+  a test for each of the two routes.
+- **`81.C20` — a doc comment in `reflow_log.rs` is out of date.** It says a generation is published when it
+  is handed to a snapshot; since 81.8 cutting a corpus publishes it too. Comment only. **Home: 81.8's
+  comments commit** (`R81.36`).
+- **`81.C21` — a corpus newer than the drawn snapshot could still be called stale** when its size differed,
+  which cut one more corpus for nothing. **Fixed in 81.8.**
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -2061,10 +2128,41 @@ Taken by the orchestrator on 2026-12-27.
   (81.7b). A limit bounds work done, not work considered. A test must show it still fires when much is
   carried, and another that results stay where they flashed. `81.C14` stays open, narrowed.
 - **`R81.29`** — 81.8 may start. State a bound for `81.C11`; check in before the first build.
-- **For the pull request:** comparing two builds cannot judge about 2%: two builds of the same product code
-  differed by that much. The run discarded for the broken hold gave nearly the same figures as the clean
+- **For the pull request, on what the build alone can move:** the bound belongs to a benchmark, not to the
+  repository. Two builds of the same product code differed by 2.0% here (`search_100k/highlights`). Task 263
+  measured 5.7% on a snapshot benchmark, faster in every round, with identical instruction counts. So it is
+  at least 6% in some families, and the only way to know it for one benchmark is to time two builds with
+  identical product code.
+- **For the pull request:** the run discarded for the broken hold gave nearly the same figures as the clean
   one, and discarding it was still right: that could not be known beforehand, and a set kept because its
   numbers look plausible is not a measurement.
+- **`R81.35`** — figures inside 6% cannot be told from the build, so claim nothing from them:
+  - `regex_heavy` in 81.5: first search -1% and -4%, repeat -6%. Its -11% repeat at 100,000 rows is above
+    the largest shift measured so far, but this benchmark's own was never measured.
+  - `splice_unmerged/100000` at -1.5%, and the guards that were not to move: `seq_pinned_batch1` -0.5%,
+    `splice_closed` -2.4%, and 81.4's flood, flatten and snapshot IDs, -1.5 to +2.8%. They show that nothing
+    larger happened. Only `partial_dirty` was also settled by instruction count.
+  - The controls: they show no more than that either. This replaces the "about 1%" of `R81.23`.
+  - Every gain reported as a gain is 23.9% or more.
+- **For the pull request, on spread:** `splice_closed` had single rounds at +11.9% and -6.8% on about 48 ns.
+  It says "no large change seen" and no more.
+- **For the pull request, on destructors:** no figure needs measuring again. The panes outlive the timing.
+  What is freed inside it is what the real frame frees, and in 81.5 the result list on both sides, longer
+  before the cap than after. How much of the combined frame's drop is freeing lists was not measured.
+- **`R81.30`** — granted for 81.8: `terminal/widget.rs`, `search_worker.rs`, `search_reply.rs`, `search.rs`,
+  `reflow_anchors.rs`, `test_support.rs`, `tests/search_corpus_seam.rs`, `search_bench.rs` and
+  `buffer_benches.rs`. The stop condition is checked with Callgrind if it can run those benchmarks.
+- **`R81.31`** — no new benchmark for dropping the matches: it is the give-up path, and tests cover it.
+- **`R81.32`** — `terminal_handler/reset.rs` granted for the line that classifies the counter, which stays in
+  the handler so that a corpus is stamped where it is cut. A reset must not rewind it: an old corpus would
+  look current and stale matches would stay. Before the commit, a reviewer lists from the source, without
+  being shown the known ones, every way displayed text can change without a new output batch.
+- **`R81.33`** — `pane_grid.rs` granted for `81.C17`, with a test over split ratios and window widths. An
+  emulator test of the text loss goes in a new file. The buffer guard is `81.C17b`, after 263 merges.
+- **`R81.34`** — `81.C18` becomes B.92, reproduction first.
+- **`R81.36`** — `reflow_log.rs` granted for the comment of `81.C20`, in the commit for 81.8's first part.
+- **For the pull request, on 81.8:** `81.C20` and `81.C21` share a cause: a comment stated something the code
+  did not, or no longer, maintain. For memory, give the lasting bound and the peak together.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

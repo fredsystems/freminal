@@ -2846,13 +2846,11 @@ fn spawn_pty_consumer_thread(
                             search_buffer_tx.send(corpus);
                         }
                         InputEvent::ClearScrollback => {
-                            // Drop every scrollback row; the visible display
-                            // is unaffected. Also reset the PTY-side
-                            // requested_scroll_offset so snapshots immediately render
-                            // from the live view (the GUI resets its local
-                            // ViewState::scroll_offset in parallel).
-                            emulator.internal.handler.buffer_mut().erase_scrollback();
-                            emulator.set_requested_scroll_offset(0);
+                            // Also resets the PTY-side scroll offset, so
+                            // snapshots render the live view at once (the GUI
+                            // resets its local `ViewState::scroll_offset` in
+                            // parallel).
+                            emulator.clear_scrollback();
                         }
                         InputEvent::ResetTerminal => reset_terminal(emulator, child_life),
                     }
@@ -4926,6 +4924,47 @@ mod tests {
         drop(pty_read_tx);
         assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
         assert!(reader_shutdown.load(Ordering::Acquire));
+    }
+
+    /// Ask the consumer for a corpus and wait for it.
+    fn corpus_from(h: &ExitHarness) -> SearchCorpus {
+        h.input_tx.send(InputEvent::RequestSearchBuffer).unwrap();
+        h.search_buffer_rx
+            .recv_timeout(EXIT_WAIT)
+            .expect("a corpus")
+    }
+
+    /// The GUI's own changes to the buffer make a corpus cut before them
+    /// stale, though no output arrives.
+    #[test]
+    fn clearing_the_scrollback_and_resetting_advance_the_output_generation() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        let before = corpus_from(&h).output_generation;
+
+        h.input_tx.send(InputEvent::ClearScrollback).unwrap();
+        let cleared = corpus_from(&h).output_generation;
+        assert!(cleared > before);
+
+        h.input_tx.send(InputEvent::ResetTerminal).unwrap();
+        assert!(corpus_from(&h).output_generation > cleared);
+    }
+
+    #[test]
+    fn the_exit_message_of_a_held_pane_advances_the_output_generation() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        let before = corpus_from(&h).output_generation;
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        let after = corpus_from(&h);
+        assert!(after.output_generation > before);
+        assert!(
+            after
+                .chars
+                .contains(&freminal_common::buffer_states::tchar::TChar::from('[')),
+            "fixture: the message is on the screen"
+        );
     }
 
     /// Closing search and opening it again before the first reply arrives

@@ -27,7 +27,7 @@ use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage, ReflowEntry, ReflowGeneration, ReflowRemap,
     UnitText,
     io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
-    snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
+    snapshot::{BufferExtent, ImageKey, OutputGeneration, TerminalSnapshot},
 };
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, warn};
@@ -794,6 +794,18 @@ pub enum BufferRequestState {
     Pending,
 }
 
+/// How long [`SearchState::step_corpus`] holds a request back after the last.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RequestThrottle {
+    /// For [`SearchState::request_interval`].
+    #[default]
+    Full,
+    /// Only for [`SearchState::cost_spacing`]: the rows were renumbered, so
+    /// the matches are gone and worth asking for sooner. The cost still
+    /// counts, or re-wrapping on every frame would cut on every frame.
+    CostOnly,
+}
+
 /// What [`SearchState::step_corpus`] wants the caller to do this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorpusRequest {
@@ -1022,6 +1034,16 @@ pub struct SearchState {
     /// until a search has run. It differs from [`Self::last_known_extent`]
     /// while a newer corpus is waiting to be searched.
     pub searched_extent: Option<BufferExtent>,
+    /// The output generation of the newest accepted corpus, and of the one
+    /// [`Self::matches`] was computed from. Each says nothing while its extent
+    /// is `None`.
+    pub corpus_output: OutputGeneration,
+    pub searched_output: OutputGeneration,
+    /// How long the PTY thread took to cut the last corpus it sent, which
+    /// spaces the requests: see [`Self::request_interval`].
+    pub last_cut_cost: Duration,
+    /// How long the next request waits after [`Self::last_corpus_request_at`].
+    pub throttle: RequestThrottle,
     /// Frame time (egui seconds) of the last `RequestSearchBuffer`; `None`
     /// until one has been sent. Rate-limits refreshes, see
     /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`].
@@ -1052,6 +1074,24 @@ impl SearchState {
     /// resolving.
     pub const CORPUS_REFRESH_INTERVAL_SECONDS: f64 = 0.25;
 
+    /// How many times as long as the last cut took the next request waits, so
+    /// that cutting corpora takes at most about a tenth of the PTY thread.
+    const CUT_COST_SPACING: u32 = 10;
+
+    /// The shortest time from one corpus request to the next, when the last
+    /// corpus took `cut_cost` to cut.
+    #[must_use]
+    pub fn request_interval(cut_cost: Duration) -> Duration {
+        Duration::from_secs_f64(Self::CORPUS_REFRESH_INTERVAL_SECONDS)
+            .max(Self::cost_spacing(cut_cost))
+    }
+
+    /// The part of [`Self::request_interval`] that nothing waives.
+    #[must_use]
+    pub const fn cost_spacing(cut_cost: Duration) -> Duration {
+        cut_cost.saturating_mul(Self::CUT_COST_SPACING)
+    }
+
     /// Returns `true` if a search is still owed (query or mode changed since
     /// the last finished one, a different corpus has been accepted since, or
     /// no corpus has been accepted yet).
@@ -1060,28 +1100,41 @@ impl SearchState {
         self.last_known_extent.is_none()
             || !self.matches_are_for_this_query()
             || self.searched_extent != self.last_known_extent
+            || self.searched_output != self.corpus_output
     }
 
     /// Whether the cached corpus no longer describes the live buffer, i.e. a
     /// fresh [`InputEvent::RequestSearchBuffer`] would find something new.
     ///
-    /// `live` is the current snapshot's [`TerminalSnapshot::extent`]. True when
-    /// no corpus has been accepted yet or when its extent differs. See
-    /// [`Self::last_known_extent`] for why this compares `row_base` as well as
-    /// `total_rows`: at scrollback capacity `total_rows` is frozen, so a
-    /// row-count comparison alone never reports the corpus stale again.
+    /// `live` and `output` are the current snapshot's
+    /// [`TerminalSnapshot::extent`] and
+    /// [`TerminalSnapshot::output_generation`]. True when no corpus has been
+    /// accepted yet, or when output has changed the buffer since it was cut.
+    /// A corpus cut *after* the snapshot being drawn is not stale, whatever
+    /// its extent: it holds everything that snapshot does. One of the same
+    /// generation is stale if its extent differs, which catches a change that
+    /// failed to advance the generation. See [`Self::last_known_extent`] for
+    /// why the extent compares `row_base` as well as `total_rows`.
     ///
     /// [`InputEvent::RequestSearchBuffer`]: freminal_terminal_emulator::io::InputEvent::RequestSearchBuffer
     #[must_use]
-    pub fn corpus_is_stale(&self, live: BufferExtent) -> bool {
-        self.last_known_extent != Some(live)
+    pub fn corpus_is_stale(&self, live: BufferExtent, output: OutputGeneration) -> bool {
+        let Some(cut) = self.last_known_extent else {
+            return true;
+        };
+        match self.corpus_output.cmp(&output) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Equal => cut != live,
+            std::cmp::Ordering::Greater => false,
+        }
     }
 
     /// Advance the corpus exchange by one frame.
     ///
     /// `reply` is the newest corpus the PTY thread has sent since the last
-    /// frame, `live` the current snapshot's extent, `applied` the newest reflow
-    /// generation the pane has followed and `now` the frame time in seconds.
+    /// frame, `live` and `output` the current snapshot's extent and output
+    /// generation, `applied` the newest reflow generation the pane has
+    /// followed and `now` the frame time in seconds.
     /// A reply cut at an older generation than `applied` is accepted when the
     /// splices followed since lead on from it, and dropped otherwise. Either
     /// way the corpus is then stale, so a fresh one is asked for (held by the
@@ -1092,26 +1145,33 @@ impl SearchState {
     /// correct for every row it contains. (Discarding replies that no longer
     /// match the live extent, as this once did, starved the search at
     /// scrollback capacity: the live extent advances with every evicted row, so
-    /// no reply ever matched.) A new request is made only when the live extent
-    /// has moved past the accepted one *and* the last request is at least
-    /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`] old; the very first request is
+    /// no reply ever matched.) A new request is made only when the accepted
+    /// corpus is stale (see [`Self::corpus_is_stale`]) *and* the last request
+    /// is at least [`Self::request_interval`] old; the very first request is
     /// not delayed. A request that is due but held back by the throttle is
     /// reported as [`CorpusRequest::RetryAfter`] with the time still to run.
+    ///
+    /// No request is made while the search thread has yet to take the last
+    /// corpus, which the next one would only replace. The thread then asks for
+    /// a frame when it takes it.
     #[must_use]
     pub fn step_corpus(
         &mut self,
         reply: Option<SearchCorpus>,
         live: BufferExtent,
+        output: OutputGeneration,
         applied: ReflowGeneration,
         now: f64,
     ) -> CorpusRequest {
         if let Some(reply) = reply {
+            self.last_cut_cost = reply.cut_cost;
             if reply.reflow >= applied || self.splices.since(reply.reflow, applied).is_some() {
                 self.last_known_extent = Some(reply.extent);
                 self.corpus_reflow = reply.reflow;
+                self.corpus_output = reply.output_generation;
                 self.buffer_request_state = BufferRequestState::Idle;
                 self.start_worker();
-                if let WorkerSlot::Running(worker) = &self.worker {
+                if let WorkerSlot::Running(worker) = &mut self.worker {
                     let cut_at = self.splices.boundary(reply.reflow);
                     worker.post_corpus(reply, cut_at);
                 }
@@ -1126,26 +1186,31 @@ impl SearchState {
         if matches!(self.worker, WorkerSlot::Failed) {
             return CorpusRequest::NotNeeded;
         }
-        let stale = self.corpus_is_stale(live) || self.corpus_reflow < applied;
+        let stale = self.corpus_is_stale(live, output) || self.corpus_reflow < applied;
         if self.buffer_request_state != BufferRequestState::Idle || !stale {
             return CorpusRequest::NotNeeded;
         }
-        let elapsed = self.last_corpus_request_at.map(|at| now - at);
-        match elapsed {
-            Some(elapsed) if elapsed < Self::CORPUS_REFRESH_INTERVAL_SECONDS => {
-                let remaining = Self::CORPUS_REFRESH_INTERVAL_SECONDS - elapsed;
-                CorpusRequest::RetryAfter(
-                    std::time::Duration::try_from_secs_f64(remaining)
-                        .unwrap_or(std::time::Duration::ZERO),
-                )
-            }
-            _ => {
-                self.buffer_request_state = BufferRequestState::Pending;
-                self.last_corpus_request_at = Some(now);
-                self.requested_reflow = applied;
-                CorpusRequest::Send
-            }
+        if let WorkerSlot::Running(worker) = &self.worker
+            && worker.hold_for_waiting_corpus()
+        {
+            return CorpusRequest::NotNeeded;
         }
+        let remaining = self.last_corpus_request_at.map_or(Duration::ZERO, |at| {
+            let elapsed = Duration::try_from_secs_f64(now - at).unwrap_or(Duration::ZERO);
+            let interval = match self.throttle {
+                RequestThrottle::Full => Self::request_interval(self.last_cut_cost),
+                RequestThrottle::CostOnly => Self::cost_spacing(self.last_cut_cost),
+            };
+            interval.saturating_sub(elapsed)
+        });
+        if !remaining.is_zero() {
+            return CorpusRequest::RetryAfter(remaining);
+        }
+        self.buffer_request_state = BufferRequestState::Pending;
+        self.last_corpus_request_at = Some(now);
+        self.throttle = RequestThrottle::Full;
+        self.requested_reflow = applied;
+        CorpusRequest::Send
     }
 
     /// The PTY thread could not be reached: the request promised by
@@ -1336,6 +1401,7 @@ impl SearchState {
         }
         // Not the newest corpus's extent: one may be waiting to be searched.
         self.searched_extent = Some(answer.extent);
+        self.searched_output = answer.output_generation;
     }
 
     /// Advance until no search is owed, waiting for the thread.
@@ -1354,6 +1420,23 @@ impl SearchState {
                 }
                 _ => return,
             }
+        }
+    }
+
+    /// Wait for the search thread to have taken the corpus last posted to it,
+    /// which holds further requests back until then.
+    ///
+    /// # Panics
+    ///
+    /// When it is not taken in time.
+    #[cfg(test)]
+    pub fn wait_until_corpus_taken(&self) {
+        let deadline = Instant::now() + super::search_worker::tests::GUARD;
+        while let WorkerSlot::Running(worker) = &self.worker
+            && worker.corpus_is_waiting()
+        {
+            assert!(Instant::now() < deadline, "the corpus was never taken");
+            std::thread::yield_now();
         }
     }
 
@@ -1425,6 +1508,7 @@ impl SearchState {
         self.last_searched_regex = self.regex_mode;
         self.last_searched_case_sensitive = self.case_sensitive;
         self.searched_extent = self.last_known_extent;
+        self.searched_output = self.corpus_output;
     }
 
     /// A cheap fingerprint of everything that determines how the search
@@ -1470,11 +1554,11 @@ impl SearchState {
     ///
     /// Drops the matches, which are single-row spans and cannot be translated
     /// when a match re-wraps, and the search thread's text, whose rows are
-    /// numbered from before the reflow, stopping any scan of it. Forgets the
-    /// throttle and any request in flight
-    /// (it may have been cut from the buffer before the reflow), so the next
-    /// [`Self::step_corpus`] sends a fresh request and the search re-runs from
-    /// the reply. The query and the toggles are kept. The focused match cannot
+    /// numbered from before the reflow, stopping any scan of it. Forgets any
+    /// request in flight (it may have been cut from the buffer before the
+    /// reflow) and waives the minimum interval between requests, so the next
+    /// [`Self::step_corpus`] that the last cut's cost allows sends a fresh
+    /// request and the search re-runs from the reply. The query and the toggles are kept. The focused match cannot
     /// be kept: it is recognised by its row number, which the reflow changed.
     ///
     /// Does nothing while the overlay is closed, which holds none of this.
@@ -1490,7 +1574,7 @@ impl SearchState {
         self.waiting_answer = None;
         self.last_known_extent = None;
         self.searched_extent = None;
-        self.last_corpus_request_at = None;
+        self.throttle = RequestThrottle::CostOnly;
         self.buffer_request_state = BufferRequestState::Idle;
     }
 
@@ -4588,10 +4672,13 @@ mod tests {
     #[test]
     fn corpus_is_stale_until_one_has_been_accepted() {
         let st = SearchState::default();
-        assert!(st.corpus_is_stale(BufferExtent {
-            row_base: RowNumber::ZERO,
-            total_rows: 0,
-        }));
+        assert!(st.corpus_is_stale(
+            BufferExtent {
+                row_base: RowNumber::ZERO,
+                total_rows: 0,
+            },
+            OutputGeneration::ZERO
+        ));
     }
 
     #[test]
@@ -4604,7 +4691,7 @@ mod tests {
             last_known_extent: Some(extent),
             ..SearchState::default()
         };
-        assert!(!st.corpus_is_stale(extent));
+        assert!(!st.corpus_is_stale(extent, OutputGeneration::ZERO));
     }
 
     /// The bug: at scrollback capacity `total_rows` is frozen, so keying
@@ -4619,10 +4706,13 @@ mod tests {
             }),
             ..SearchState::default()
         };
-        assert!(st.corpus_is_stale(BufferExtent {
-            row_base: RowNumber::new(41),
-            total_rows: 100,
-        }));
+        assert!(st.corpus_is_stale(
+            BufferExtent {
+                row_base: RowNumber::new(41),
+                total_rows: 100,
+            },
+            OutputGeneration::ZERO
+        ));
     }
 
     #[test]
@@ -4634,10 +4724,13 @@ mod tests {
             }),
             ..SearchState::default()
         };
-        assert!(st.corpus_is_stale(BufferExtent {
-            row_base: RowNumber::ZERO,
-            total_rows: 51,
-        }));
+        assert!(st.corpus_is_stale(
+            BufferExtent {
+                row_base: RowNumber::ZERO,
+                total_rows: 51,
+            },
+            OutputGeneration::ZERO
+        ));
     }
 
     // ── Corpus exchange ─────────────────────────────
@@ -4652,6 +4745,8 @@ mod tests {
     fn corpus(extent: BufferExtent) -> SearchCorpus {
         SearchCorpus {
             extent,
+            output_generation: OutputGeneration::ZERO,
+            cut_cost: Duration::ZERO,
             reflow: ReflowGeneration::ZERO,
             chars: Vec::new(),
             widths: Vec::new(),
@@ -4670,12 +4765,20 @@ mod tests {
         };
         let reply = SearchCorpus {
             extent: extent(0, 1),
+            output_generation: OutputGeneration::ZERO,
+            cut_cost: Duration::ZERO,
             reflow: ReflowGeneration::ZERO,
             chars: vec![TChar::from('中'), TChar::from('x')],
             widths: vec![2, 1],
             clusters: ClusterTableView::default(),
         };
-        let _ = st.step_corpus(Some(reply), extent(0, 1), ReflowGeneration::ZERO, 0.0);
+        let _ = st.step_corpus(
+            Some(reply),
+            extent(0, 1),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.0,
+        );
         st.settle(ReflowGeneration::ZERO);
         assert_eq!(
             st.matches.iter().map(|m| m.col_start).collect::<Vec<_>>(),
@@ -4698,6 +4801,7 @@ mod tests {
         let _ = st.step_corpus(
             Some(corpus(extent(0, 1))),
             extent(0, 1),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             0.0,
         );
@@ -4721,13 +4825,19 @@ mod tests {
         let mut st = SearchState::default();
         let applied = ReflowGeneration::ZERO.next().next();
         assert_eq!(
-            st.step_corpus(None, extent(0, 5), applied, 0.0),
+            st.step_corpus(None, extent(0, 5), OutputGeneration::ZERO, applied, 0.0),
             CorpusRequest::Send
         );
 
         let stale = corpus_at(extent(0, 5), ReflowGeneration::ZERO.next());
         assert_eq!(
-            st.step_corpus(Some(stale), extent(0, 5), applied, 0.01),
+            st.step_corpus(
+                Some(stale),
+                extent(0, 5),
+                OutputGeneration::ZERO,
+                applied,
+                0.01
+            ),
             CorpusRequest::NotNeeded,
             "the request that is in flight is still owed its reply"
         );
@@ -4736,15 +4846,21 @@ mod tests {
 
         st.corpus_request_failed();
         assert!(matches!(
-            st.step_corpus(None, extent(0, 5), applied, 0.02),
+            st.step_corpus(None, extent(0, 5), OutputGeneration::ZERO, applied, 0.02),
             CorpusRequest::RetryAfter(_)
         ));
         assert_eq!(
-            st.step_corpus(None, extent(0, 5), applied, 0.5),
+            st.step_corpus(None, extent(0, 5), OutputGeneration::ZERO, applied, 0.5),
             CorpusRequest::Send
         );
         let fresh = corpus_at(extent(0, 5), applied);
-        let _ = st.step_corpus(Some(fresh), extent(0, 5), applied, 0.51);
+        let _ = st.step_corpus(
+            Some(fresh),
+            extent(0, 5),
+            OutputGeneration::ZERO,
+            applied,
+            0.51,
+        );
         assert!(st.last_known_extent.is_some());
     }
 
@@ -4762,6 +4878,7 @@ mod tests {
             let _ = st.step_corpus(
                 Some(corpus_at(extent(0, 5), cut)),
                 extent(0, 5),
+                OutputGeneration::ZERO,
                 applied,
                 0.0,
             );
@@ -4782,16 +4899,24 @@ mod tests {
         let _ = st.step_corpus(
             Some(corpus(extent(0, 50))),
             extent(0, 50),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             1.0,
         );
+        st.wait_until_corpus_taken();
         st.replace_matches(vec![MatchSpan {
             row: RowNumber::new(3),
             col_start: 0,
             col_end: 5,
         }]);
         assert_eq!(
-            st.step_corpus(None, extent(1, 50), ReflowGeneration::ZERO, 2.0),
+            st.step_corpus(
+                None,
+                extent(1, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                2.0
+            ),
             CorpusRequest::Send,
             "fixture: a request is in flight"
         );
@@ -4819,7 +4944,13 @@ mod tests {
     fn a_reflow_makes_the_next_corpus_request_immediate() {
         let mut st = search_with_matches_and_a_pending_request();
         assert_eq!(
-            st.step_corpus(None, extent(1, 50), ReflowGeneration::ZERO, 2.01),
+            st.step_corpus(
+                None,
+                extent(1, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                2.01
+            ),
             CorpusRequest::NotNeeded,
             "fixture: the pending request holds a new one back"
         );
@@ -4827,7 +4958,13 @@ mod tests {
         st.invalidate_for_reflow();
 
         assert_eq!(
-            st.step_corpus(None, extent(1, 50), ReflowGeneration::ZERO, 2.01),
+            st.step_corpus(
+                None,
+                extent(1, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                2.01
+            ),
             CorpusRequest::Send,
             "inside the throttle, with a request already in flight"
         );
@@ -4851,13 +4988,25 @@ mod tests {
     fn the_first_corpus_request_is_immediate() {
         let mut st = SearchState::default();
         assert_eq!(
-            st.step_corpus(None, extent(0, 50), ReflowGeneration::ZERO, 0.0),
+            st.step_corpus(
+                None,
+                extent(0, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.0
+            ),
             CorpusRequest::Send
         );
         assert_eq!(st.buffer_request_state, BufferRequestState::Pending);
         // Nothing more while that request is in flight, however long it takes.
         assert_eq!(
-            st.step_corpus(None, extent(0, 50), ReflowGeneration::ZERO, 10.0),
+            st.step_corpus(
+                None,
+                extent(0, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                10.0
+            ),
             CorpusRequest::NotNeeded
         );
     }
@@ -4868,13 +5017,20 @@ mod tests {
     fn a_reply_older_than_the_live_extent_is_accepted() {
         let mut st = SearchState::default();
         assert_eq!(
-            st.step_corpus(None, extent(100, 1000), ReflowGeneration::ZERO, 0.0),
+            st.step_corpus(
+                None,
+                extent(100, 1000),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.0
+            ),
             CorpusRequest::Send
         );
         // Three rows were evicted before the reply arrived.
         let _ = st.step_corpus(
             Some(corpus(extent(100, 1000))),
             extent(103, 1000),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             0.016,
         );
@@ -4894,13 +5050,28 @@ mod tests {
     #[test]
     fn accepting_a_corpus_does_not_re_request_within_the_interval() {
         let mut st = SearchState::default();
-        let _ = st.step_corpus(None, extent(100, 1000), ReflowGeneration::ZERO, 0.0);
+        let _ = st.step_corpus(
+            None,
+            extent(100, 1000),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.0,
+        );
         // Reply accepted at once, but the live extent has already moved on.
+        let _ = st.step_corpus(
+            Some(corpus(extent(100, 1000))),
+            extent(101, 1000),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.016,
+        );
+        st.wait_until_corpus_taken();
         assert!(
             matches!(
                 st.step_corpus(
-                    Some(corpus(extent(100, 1000))),
+                    None,
                     extent(101, 1000),
+                    OutputGeneration::ZERO,
                     ReflowGeneration::ZERO,
                     0.016
                 ),
@@ -4910,11 +5081,23 @@ mod tests {
         );
         let due = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS;
         assert!(matches!(
-            st.step_corpus(None, extent(120, 1000), ReflowGeneration::ZERO, due - 0.001),
+            st.step_corpus(
+                None,
+                extent(120, 1000),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                due - 0.001
+            ),
             CorpusRequest::RetryAfter(_)
         ));
         assert_eq!(
-            st.step_corpus(None, extent(120, 1000), ReflowGeneration::ZERO, due),
+            st.step_corpus(
+                None,
+                extent(120, 1000),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                due
+            ),
             CorpusRequest::Send,
             "the interval has elapsed and the extent advanced"
         );
@@ -4928,19 +5111,32 @@ mod tests {
     fn a_throttled_request_reports_the_time_remaining() {
         let mut st = SearchState::default();
         assert_eq!(
-            st.step_corpus(None, extent(100, 1000), ReflowGeneration::ZERO, 1.0),
+            st.step_corpus(
+                None,
+                extent(100, 1000),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                1.0
+            ),
             CorpusRequest::Send
         );
         let _ = st.step_corpus(
             Some(corpus(extent(100, 1000))),
             extent(100, 1000),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             1.01,
         );
 
-        let CorpusRequest::RetryAfter(remaining) =
-            st.step_corpus(None, extent(105, 1000), ReflowGeneration::ZERO, 1.1)
-        else {
+        st.wait_until_corpus_taken();
+
+        let CorpusRequest::RetryAfter(remaining) = st.step_corpus(
+            None,
+            extent(105, 1000),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            1.1,
+        ) else {
             panic!("a stale corpus inside the throttle must report the wait");
         };
         let expected = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS - 0.1;
@@ -4954,6 +5150,7 @@ mod tests {
             st.step_corpus(
                 None,
                 extent(105, 1000),
+                OutputGeneration::ZERO,
                 ReflowGeneration::ZERO,
                 1.0 + SearchState::CORPUS_REFRESH_INTERVAL_SECONDS
             ),
@@ -4967,22 +5164,41 @@ mod tests {
     fn no_wake_is_owed_when_nothing_is_stale_or_a_request_is_in_flight() {
         let mut st = SearchState::default();
         assert_eq!(
-            st.step_corpus(None, extent(0, 50), ReflowGeneration::ZERO, 0.0),
+            st.step_corpus(
+                None,
+                extent(0, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.0
+            ),
             CorpusRequest::Send
         );
         assert_eq!(
-            st.step_corpus(None, extent(9, 50), ReflowGeneration::ZERO, 0.01),
+            st.step_corpus(
+                None,
+                extent(9, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.01
+            ),
             CorpusRequest::NotNeeded,
             "in flight: the reply is what wakes the window"
         );
         let _ = st.step_corpus(
             Some(corpus(extent(9, 50))),
             extent(9, 50),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             0.02,
         );
         assert_eq!(
-            st.step_corpus(None, extent(9, 50), ReflowGeneration::ZERO, 0.03),
+            st.step_corpus(
+                None,
+                extent(9, 50),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.03
+            ),
             CorpusRequest::NotNeeded,
             "current corpus: nothing to catch up"
         );
@@ -4991,17 +5207,30 @@ mod tests {
     #[test]
     fn an_unchanged_extent_is_never_re_requested() {
         let mut st = SearchState::default();
-        let _ = st.step_corpus(None, extent(0, 50), ReflowGeneration::ZERO, 0.0);
+        let _ = st.step_corpus(
+            None,
+            extent(0, 50),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.0,
+        );
         let _ = st.step_corpus(
             Some(corpus(extent(0, 50))),
             extent(0, 50),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             0.01,
         );
         for frame in 0..100 {
             let now = 1.0 + f64::from(frame);
             assert_eq!(
-                st.step_corpus(None, extent(0, 50), ReflowGeneration::ZERO, now),
+                st.step_corpus(
+                    None,
+                    extent(0, 50),
+                    OutputGeneration::ZERO,
+                    ReflowGeneration::ZERO,
+                    now
+                ),
                 CorpusRequest::NotNeeded
             );
         }
@@ -5024,10 +5253,18 @@ mod tests {
             let live = extent(u64::from(frame), 10_000);
             let reply = in_flight.take().map(corpus);
             let had_reply = reply.is_some();
-            if st.step_corpus(reply, live, ReflowGeneration::ZERO, now) == CorpusRequest::Send {
+            if st.step_corpus(
+                reply,
+                live,
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                now,
+            ) == CorpusRequest::Send
+            {
                 requests += 1;
                 in_flight = Some(live);
             }
+            st.wait_until_corpus_taken();
             if had_reply {
                 accepted += 1;
                 assert!(st.last_known_extent.is_some());
@@ -5044,18 +5281,36 @@ mod tests {
     fn a_failed_send_releases_the_pending_request() {
         let mut st = SearchState::default();
         assert_eq!(
-            st.step_corpus(None, extent(0, 5), ReflowGeneration::ZERO, 0.0),
+            st.step_corpus(
+                None,
+                extent(0, 5),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.0
+            ),
             CorpusRequest::Send
         );
         st.corpus_request_failed();
         assert_eq!(st.buffer_request_state, BufferRequestState::Idle);
         // The failed attempt still counts against the rate limit.
         assert!(matches!(
-            st.step_corpus(None, extent(0, 5), ReflowGeneration::ZERO, 0.01),
+            st.step_corpus(
+                None,
+                extent(0, 5),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                0.01
+            ),
             CorpusRequest::RetryAfter(_)
         ));
         assert_eq!(
-            st.step_corpus(None, extent(0, 5), ReflowGeneration::ZERO, 1.0),
+            st.step_corpus(
+                None,
+                extent(0, 5),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                1.0
+            ),
             CorpusRequest::Send
         );
     }
@@ -5063,10 +5318,17 @@ mod tests {
     #[test]
     fn closing_search_resets_the_corpus_exchange() {
         let mut st = SearchState::default();
-        let _ = st.step_corpus(None, extent(0, 5), ReflowGeneration::ZERO, 3.0);
+        let _ = st.step_corpus(
+            None,
+            extent(0, 5),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            3.0,
+        );
         let _ = st.step_corpus(
             Some(corpus(extent(0, 5))),
             extent(0, 5),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             3.1,
         );
@@ -5074,7 +5336,13 @@ mod tests {
         assert_eq!(st.last_corpus_request_at, None);
         assert_eq!(st.searched_extent, None);
         assert_eq!(
-            st.step_corpus(None, extent(0, 5), ReflowGeneration::ZERO, 3.2),
+            st.step_corpus(
+                None,
+                extent(0, 5),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                3.2
+            ),
             CorpusRequest::Send,
             "reopening is not delayed by the previous session's rate limit"
         );
@@ -5175,6 +5443,7 @@ mod tests {
         let _ = st.step_corpus(
             Some(corpus(extent(0, 5))),
             extent(0, 5),
+            OutputGeneration::ZERO,
             ReflowGeneration::ZERO,
             1.0,
         );
@@ -7014,5 +7283,149 @@ mod tests {
                 "{modifiers:?}"
             );
         }
+    }
+
+    // ── Pacing by what a corpus costs to cut ────────────────
+
+    #[test]
+    fn the_request_interval_is_the_minimum_or_ten_times_the_cost() {
+        let minimum = Duration::from_millis(250);
+        let at = SearchState::request_interval;
+        assert_eq!(at(Duration::ZERO), minimum);
+        assert_eq!(
+            at(Duration::from_millis(25) - Duration::from_nanos(1)),
+            minimum
+        );
+        assert_eq!(at(Duration::from_millis(25)), minimum);
+        assert_eq!(
+            at(Duration::from_millis(25) + Duration::from_nanos(1)),
+            minimum + Duration::from_nanos(10)
+        );
+        assert_eq!(at(Duration::from_secs(3)), Duration::from_secs(30));
+        assert_eq!(at(Duration::MAX), Duration::MAX, "saturates");
+    }
+
+    /// Accept a corpus that took `cut_cost`, requested at time 0, and report
+    /// what a stale frame at `now` is told.
+    fn request_after_a_cut_of(cut_cost: Duration, now: f64) -> CorpusRequest {
+        let mut st = SearchState::default();
+        let step = |st: &mut SearchState, reply, live, at| {
+            st.step_corpus(
+                reply,
+                extent(0, live),
+                OutputGeneration::ZERO,
+                ReflowGeneration::ZERO,
+                at,
+            )
+        };
+        assert_eq!(step(&mut st, None, 1, 0.0), CorpusRequest::Send);
+        let reply = SearchCorpus {
+            cut_cost,
+            ..corpus(extent(0, 1))
+        };
+        let _ = step(&mut st, Some(reply), 1, 0.0);
+        st.wait_until_corpus_taken();
+        step(&mut st, None, 2, now)
+    }
+
+    #[test]
+    fn a_costly_cut_holds_the_next_request_back_for_ten_times_as_long() {
+        let cost = Duration::from_secs(1);
+        assert_eq!(
+            request_after_a_cut_of(cost, 4.0),
+            CorpusRequest::RetryAfter(Duration::from_secs(6))
+        );
+        assert_eq!(request_after_a_cut_of(cost, 10.0), CorpusRequest::Send);
+        assert_eq!(
+            request_after_a_cut_of(Duration::MAX, 4.0),
+            CorpusRequest::RetryAfter(Duration::MAX.saturating_sub(Duration::from_secs(4))),
+            "a wait no clock reaches, not an immediate retry"
+        );
+    }
+
+    /// Rows re-wrapping on every frame drop the matches every frame. The next
+    /// request skips the minimum interval but still pays for the last cut.
+    #[test]
+    fn re_wrapping_on_every_frame_cuts_for_a_tenth_of_the_time_at_most() {
+        let cost = Duration::from_millis(50);
+        let mut st = SearchState {
+            is_open: true,
+            ..SearchState::default()
+        };
+        let frames = 600_u32;
+        let mut cuts = 0_u32;
+        let mut in_flight = false;
+        for frame in 0..frames {
+            let reply = std::mem::take(&mut in_flight).then(|| SearchCorpus {
+                cut_cost: cost,
+                ..corpus(extent(0, 1))
+            });
+            st.invalidate_for_reflow();
+            let step = |st: &mut SearchState, reply| {
+                st.step_corpus(
+                    reply,
+                    extent(0, 2),
+                    OutputGeneration::ZERO,
+                    ReflowGeneration::ZERO,
+                    f64::from(frame) / 60.0,
+                )
+            };
+            // The reply is taken in first; it is well inside the interval.
+            if reply.is_some() {
+                let _ = step(&mut st, reply);
+                st.wait_until_corpus_taken();
+            }
+            let request = step(&mut st, None);
+            match request {
+                CorpusRequest::Send => {
+                    cuts += 1;
+                    in_flight = true;
+                }
+                CorpusRequest::RetryAfter(wait) => assert!(wait <= cost * 10, "{wait:?}"),
+                CorpusRequest::NotNeeded => assert!(in_flight, "frame {frame}: nothing owed"),
+            }
+        }
+        let elapsed = Duration::from_secs(10);
+        assert!(
+            cost * cuts <= elapsed / 10 + cost,
+            "{cuts} cuts of {cost:?} in {elapsed:?}"
+        );
+        assert!(cuts >= 18, "and the search is still refreshed: {cuts}");
+    }
+
+    #[test]
+    fn staleness_goes_by_the_output_generation_and_then_by_the_extent() {
+        let one = OutputGeneration::ZERO.next();
+        let st = SearchState {
+            last_known_extent: Some(extent(0, 5)),
+            corpus_output: one,
+            ..SearchState::default()
+        };
+        let other = extent(0, 6);
+
+        // Older than the snapshot.
+        assert!(st.corpus_is_stale(extent(0, 5), one.next()));
+        assert!(st.corpus_is_stale(other, one.next()));
+        // The same generation.
+        assert!(!st.corpus_is_stale(extent(0, 5), one));
+        assert!(st.corpus_is_stale(other, one), "a missed advance");
+        // Cut after the snapshot being drawn.
+        assert!(!st.corpus_is_stale(extent(0, 5), OutputGeneration::ZERO));
+        assert!(!st.corpus_is_stale(other, OutputGeneration::ZERO));
+    }
+
+    /// The extent is unchanged, so only the output generation says that the
+    /// accepted corpus has still to be searched.
+    #[test]
+    fn a_newer_corpus_of_the_same_extent_is_owed_a_search() {
+        let extent = extent(0, 5);
+        let mut st = SearchState {
+            last_known_extent: Some(extent),
+            ..SearchState::default()
+        };
+        st.mark_fresh();
+        assert!(!st.needs_refresh());
+        st.corpus_output = st.corpus_output.next();
+        assert!(st.needs_refresh());
     }
 }
