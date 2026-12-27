@@ -6,6 +6,8 @@ For example, a tab with two stacked panes on the left and one on the right came 
 lower left pane. Two columns of two panes lost a pane the same way. In deeper layouts, a pane could
 come back inside one of its neighbors instead of next to all of them.
 
+A pane that cannot start also no longer keeps panes further out in the layout from loading.
+
 A restored session was then saved without the lost panes, so panes already lost from a saved session
 stay lost.
 """

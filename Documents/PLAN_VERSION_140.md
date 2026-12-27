@@ -68,7 +68,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 81  | Search Cost, Caps and Benchmark      | Medium | Planned   | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned   | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Planned   | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Planned   | Tasks 58, 261         |
+| 96  | Per-Pane Title Bar                   | Medium | Planned   | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
@@ -1474,15 +1474,16 @@ Task 265 adds no event of its own. Its recon found these gaps, by reading the co
 
 - `PaneSplit`, `FocusChange` and `ZoomToggle`, and the tab events, are defined in `recording.rs` but
   never written. For panes only `PaneClose` and `PaneResize` are.
-- `PaneClose` is written only when a pane's child has ended (`frame_drain.rs`). Closing a pane with
+- `PaneClose` is written only when a pane's child has ended and the pane was not the last in its tab
+  (`frame_drain.rs`). Closing a pane with
   the key or the menu (`close_focused_pane`) writes nothing.
 - Whether the starting tree is known depends on how the recording was started. One started from the
   GUI stores the whole window, tab and pane tree, with split directions and ratios
   (`build_topology_snapshot`). One started with `--recording-path` begins before any window exists,
   so its topology is empty.
-- So with a GUI-started recording a reader knows the tree until the first split, which is not
-  recorded; with `--recording-path` it never does. A move event is only useful once splits, and every
-  kind of close, are recorded too.
+- So with a GUI-started recording a reader knows the tree only until the first change that is not
+  recorded: a split, a pane closed by key or menu, or a tab opened or closed. With `--recording-path`
+  it never does. A move event is only useful once those are recorded too.
 
 Task 265 adds a second kind of change to cover besides the four moves: "stack with neighbor".
 
@@ -1640,16 +1641,17 @@ Only `265.C1` is authorized so far.
 All are older than this task. The first three were found by its recon, by reading; the others while
 fixing the first, also by reading.
 
-- **`265.C1` — The layout loader loses and misplaces panes** (`layout_ops.rs`). _Impact:_ if the first
-  side of a tab's root split is itself split, only that side's first pane is loaded: `H(V(A,B),C)`
-  loads as `H(A,C)`. Deeper, a second side is attached to one pane of the first side instead of to all
-  of it. Session restore uses the same code. _Fix:_ build each second side as its own tree and join it
-  to the whole first side (`PaneTree::join_second`). Panes still start in the order the file lists
-  them. _Tests:_ `H(V(A,B),C)` keeps B; left-nested and 2x2 trees load and save back unchanged, ratios
-  and active pane included; start order; `--hold` holds the first pane when the first side is split.
-  Five of the new tests fail on the old loader, each for the dropped or misplaced pane; the start-order
-  test on a layout the old loader built correctly passes on both. **Done**, in its own pull request
-  (`R265.5`), branch `task-265/layout-loader`.
+- **`265.C1` — The layout loader loses and misplaces panes** (`layout_ops.rs`). _Impact:_ if the
+  first side of a tab's root split is itself split, only that side's first pane is loaded:
+  `H(V(A,B),C)` loads as `H(A,C)`. Deeper, a second side is attached to one pane of the first side
+  instead of to all of it. Session restore uses the same code. _Fix:_ build each second side as its
+  own tree and join it to the whole first side (`PaneTree::join_second`). Panes still start in tree
+  order, a split's first side before its second. A pane that cannot start no longer stops panes
+  further out. _Tests:_ `H(V(A,B),C)` keeps B; left-nested and 2x2 trees load and save back
+  unchanged, ratios and active pane included; start order; `--hold` holds the first pane when the
+  first side is split. Six of the new tests fail on the old loader, each for a dropped or misplaced
+  pane; the start-order test on a layout the old loader built correctly passes on both. **Done**, in
+  its own pull request (`R265.5`), branch `task-265/layout-loader`.
 - **`265.C2` — Dragging a divider can resize the wrong split** (`panes/mod.rs`, `SplitBorder`).
   _Impact:_ a divider is identified by the first pane of its first side, and the resize picks the
   nearest split in that direction above that pane, so the outer divider of `H(H(A,B),C)` moves the
@@ -1666,18 +1668,19 @@ fixing the first, also by reading.
 - **`265.C5` — An incomplete session restore is saved over the complete session** (`session.rs`,
   `maybe_auto_save_session`). _Impact:_ permanent loss of the saved arrangement. The session is
   restored from `last_session.toml` and saved back to the same file, about a minute later or on
-  closing, with no backup. Restore is on by default and saving cannot be turned off. Nothing records
-  that a restore was incomplete, so a side or tab left out by a failed spawn (`265.C4`) is gone from
-  the file. A file that cannot be read is replaced the same way, by the default shell opened instead.
-  A layout the user saved under another name is never written by auto-save. The loader bug (`265.C1`)
-  causes the same loss with no failure at all, on every restore of an affected tab, and its fix ends
-  that. What is left needs a failed spawn, which for a saved session, whose panes all run the default
-  shell and fall back from an unusable directory, means running out of a system resource, or an
-  unreadable file. _Proposed fix:_ when a restore was incomplete or failed, keep a copy of the file
-  before the first save replaces it, and name the copy in the toast. _Tests:_ each case keeps the
-  original; a complete restore makes no copy. An unreadable file gets the
-  same copy as an incomplete restore. _Home:_ its own pull request straight after `265.C1`
-  (`R265.13`); not started.
+  closing, with no backup. Restore is on by default, and saving has no setting: only a launch with a
+  command skips it. Nothing records that a restore was incomplete, so a side or tab left out by a
+  failed spawn (`265.C4`) is gone from the file. A file that cannot be read is replaced the same
+  way, by the default shell opened instead. A layout the user saved under another name is never
+  written by auto-save. The loader bug (`265.C1`) causes the same loss with no failure at all, on
+  every restore of an affected tab, and its fix ends that. What is left needs an unreadable file or
+  a failed spawn. A saved session's panes all run the default shell and fall back from an unusable
+  directory, so a spawn fails when a system resource runs out, or when the shell set in the
+  configuration or with `--shell` no longer exists. The second fails every pane at once. _Proposed
+  fix:_ when a restore was incomplete or failed, keep a copy of the file before the first save
+  replaces it, and name the copy in the toast. _Tests:_ each case keeps the original; a complete
+  restore makes no copy. An unreadable file gets the same copy as an incomplete restore. _Home:_ its
+  own pull request straight after `265.C1` (`R265.13`); not started.
 
 ### `265.C5` design: keep the session file a bad restore would replace
 
@@ -1696,12 +1699,15 @@ Written from reading the code; not started (`R265.13`).
   or deleted.
 - **If the copy fails.** Auto-save tries it again first, and does not replace the file until a copy
   exists.
-- **What the user sees.** An error toast with the full path of the copy just written. `docs/layouts.md` says how to load it.
+- **What the user sees.** An error toast with the full path of the copy just written. `docs/layouts.md`
+  will say how to load it.
 - **Tests.** With an injected layout library: an unreadable file, a pane that cannot start and a tab
   that cannot start each leave a copy equal to the original after a save; a complete restore, an empty
   file and another layout leave none; a failed copy leaves the original in place; a sixth copy
   removes the oldest and nothing else; the toast holds the path of the new file.
-- **To check first.** What is saved when every pane of the session fails to start has not been traced.
+- **First step, before any code.** Trace what is saved when every pane of the session fails to start,
+  as when the configured shell has been removed. It is the likeliest spawn failure and has not been
+  traced; the design above must cover it.
 
 ---
 

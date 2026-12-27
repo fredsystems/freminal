@@ -219,8 +219,8 @@ impl FreminalGui {
     /// everything on the first side at once. Splitting a single pane of a
     /// finished first side instead would put the second side inside it.
     ///
-    /// Panes are spawned in the order the layout lists them: all of a split's
-    /// first side, then its second. If the first pane of a second side cannot
+    /// Panes are spawned in tree order, whatever order the file lists them in:
+    /// all of a split's first side, then its second. If the first pane of a second side cannot
     /// be spawned, that side is left out and its split is not made.
     fn add_second_sides(
         &self,
@@ -260,8 +260,9 @@ impl FreminalGui {
         }
     }
 
-    /// Build a tab from a `ResolvedTab`, returning the tab and a list of
-    /// `(pane_id, command)` pairs for deferred command injection.
+    /// Build a tab from a `ResolvedTab`, returning the tab and the pane the
+    /// layout marks active, if any. The panes' startup commands are appended to
+    /// `commands`, to be injected once the tab is in a window.
     ///
     /// Returns `None` if the tab has no panes or its first pane fails to spawn.
     pub(super) fn build_tab_from_resolved(
@@ -786,8 +787,8 @@ impl FreminalGui {
                 tabs::TabId::offset(u64::try_from(i).unwrap_or(u64::MAX))
             };
             // Only the first pane of the first tab has the startup site. If
-            // that tab fails to build (every pane spawn failed), the later tabs
-            // are ordinary layout panes and nothing is held.
+            // that tab fails to build (its first pane did not spawn), the later
+            // tabs are ordinary layout panes and nothing is held.
             let spec = NewTabSpec {
                 id: tab_id,
                 first_pane_site: if i == 0 {
@@ -1747,10 +1748,10 @@ mod spawn_site_tests {
         commands.into_iter().map(|(_, name)| name).collect()
     }
 
-    /// Panes start, and their commands are queued, in the order the layout
-    /// lists them when only second sides are split.
+    /// Panes start, and their commands are queued, first side before second,
+    /// when only second sides are split.
     #[test]
-    fn layout_panes_split_on_second_sides_start_in_the_order_they_are_listed() {
+    fn layout_panes_split_on_second_sides_start_first_side_first() {
         let root = beside(
             0.5,
             running("A"),
@@ -1762,7 +1763,7 @@ mod spawn_site_tests {
 
     /// The same order holds when a first side is split.
     #[test]
-    fn layout_panes_split_on_first_sides_start_in_the_order_they_are_listed() {
+    fn layout_panes_split_on_first_sides_start_first_side_first() {
         let root = beside(
             0.5,
             above(0.5, running("A"), running("B")),
@@ -1770,6 +1771,67 @@ mod spawn_site_tests {
         );
 
         assert_eq!(start_order(root), ["A", "B", "C", "D"]);
+    }
+
+    /// A leaf with a startup command that cannot start: its shell does not
+    /// exist.
+    fn broken() -> ResolvedNode {
+        ResolvedNode::Leaf(ResolvedLeaf {
+            shell: Some("/nonexistent/freminal-test-shell".to_owned()),
+            command: Some("broken".to_owned()),
+            ..leaf("broken")
+        })
+    }
+
+    /// A pane that cannot start leaves out its own split only: `D`, further out
+    /// in the tree, still loads where it belongs. The loader used to leave it
+    /// out too.
+    #[test]
+    fn a_layout_pane_that_cannot_start_does_not_stop_panes_further_out() {
+        let root = beside(
+            0.3,
+            named_active("A"),
+            beside(0.6, above(0.7, named("B"), broken()), named("D")),
+        );
+        let expected = beside(0.3, named_active("A"), beside(0.6, named("B"), named("D")));
+
+        assert_eq!(shape(&load_and_save(root)), shape(&expected));
+    }
+
+    /// When the first pane of a second side cannot start, that whole side is
+    /// left out, and none of its startup commands is queued.
+    #[test]
+    fn a_layout_second_side_whose_first_pane_cannot_start_is_left_out() {
+        let root = beside(0.5, running("A"), above(0.5, broken(), running("C")));
+
+        assert_eq!(start_order(root), ["A"]);
+    }
+
+    /// A tab whose first pane cannot start is not built; the other tabs are.
+    #[test]
+    fn a_layout_tab_whose_first_pane_cannot_start_is_not_built() {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let tab = |root| ResolvedTab {
+            root: Some(root),
+            ..single_tab("t")
+        };
+
+        let tabs = build_tabs(
+            &gui,
+            &window_of(vec![
+                tab(beside(0.5, broken(), named("B"))),
+                tab(named("C")),
+            ]),
+        );
+
+        assert_eq!(tabs.tab_count(), 1);
+        let panes = tabs
+            .active_tab()
+            .pane_tree
+            .iter_panes()
+            .expect("the tab has panes");
+        let titles: Vec<&str> = panes.iter().map(|pane| pane.title.as_str()).collect();
+        assert_eq!(titles, ["C"]);
     }
 
     /// The spawn of a shell pane that is held when its child exits.

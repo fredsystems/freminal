@@ -1980,7 +1980,13 @@ mod tests {
     /// number splits evenly, so neither side of a join is ever invisible.
     #[test]
     fn join_second_keeps_both_sides_visible() {
-        for (ratio, divider) in [(0.0, 10.0), (1.0, 90.0), (f32::NAN, 50.0)] {
+        for (ratio, divider) in [
+            (0.0, 10.0),
+            (1.0, 90.0),
+            (f32::NEG_INFINITY, 10.0),
+            (f32::INFINITY, 90.0),
+            (f32::NAN, 50.0),
+        ] {
             let mut tree = PaneTree::new(make_dummy(PaneId(1)));
             tree.join_second(
                 SplitDirection::Horizontal,
@@ -1998,6 +2004,31 @@ mod tests {
                 "ratio {ratio}"
             );
         }
+    }
+
+    /// Joining an empty tree, which should never exist, fails and leaves this
+    /// tree as it was; joining to an empty tree fails too.
+    #[test]
+    fn join_second_refuses_an_empty_tree() {
+        let mut tree = PaneTree::new(make_dummy(PaneId(1)));
+        tree.split_with_id(PaneId(1), SplitDirection::Vertical, make_dummy(PaneId(2)))
+            .unwrap();
+        let area = Rect::from_min_max(point(0.0, 0.0), point(100.0, 100.0));
+        let before = tree.layout(area).unwrap();
+
+        let joined = tree.join_second(SplitDirection::Horizontal, 0.5, PaneTree { root: None });
+
+        assert!(matches!(joined, Err(PaneError::InvalidState)));
+        assert_eq!(tree.layout(area).unwrap(), before);
+
+        let mut empty = PaneTree { root: None };
+        let joined = empty.join_second(
+            SplitDirection::Horizontal,
+            0.5,
+            PaneTree::new(make_dummy(PaneId(3))),
+        );
+        assert!(matches!(joined, Err(PaneError::InvalidState)));
+        assert!(empty.root.is_none());
     }
 
     /// A dummy pane whose resize events can be read back.
