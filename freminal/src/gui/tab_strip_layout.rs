@@ -26,15 +26,13 @@ use freminal_common::gui_theme::UiFont;
 /// untouched by terminal zoom.
 ///
 /// Chosen so the label area holds about 12 average characters. Measured with
-/// the egui proportional face the chrome uses (egui's built-in Ubuntu-Light;
-/// freminal only changes the monospace family), 13 pt: the pangram "The quick
-/// brown fox jumps over the lazy dog" is 256.9 pt for 43 characters, an
-/// average advance of 5.97 pt; file-path and prompt-like titles measure 5.86 to
-/// 5.97 pt. Reserved beside the label, with no status icons: tab frame 18 pt
+/// the proportional face the chrome uses (the bundled IBM Plex Sans), 13 pt:
+/// the pangram "The quick brown fox jumps over the lazy dog" is 257.75 pt for
+/// 43 characters, an average advance of 5.99 pt. Reserved beside the label, with no status icons: tab frame 18 pt
 /// (8 pt margin plus a 1 pt stroke on each side), 8 pt item spacing and the
 /// close button at 27.6 pt (its glyph plus 10 pt padding on each side), 53.6 pt
 /// in the roomier of the two chrome profiles. `125 - 53.6 = 71.4` pt, which is
-/// 11.96 characters.
+/// 11.9 characters.
 pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 
 /// Widest a tab is ever drawn, in egui points (the whole tab: margins, close
@@ -42,8 +40,8 @@ pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 ///
 /// Chosen so the label area holds about 32 average characters, so a long title
 /// cannot take more than this much of the bar. Measured as for
-/// [`TAB_MIN_WIDTH`]: 5.97 pt per character and 53.6 pt reserved beside the
-/// label, so `245 - 53.6 = 191.4` pt, which is 32.1 characters.
+/// [`TAB_MIN_WIDTH`]: 5.99 pt per character and 53.6 pt reserved beside the
+/// label, so `245 - 53.6 = 191.4` pt, which is 31.9 characters.
 pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 
 /// Widest the overflow menu is ever drawn, in egui points (the whole entry:
@@ -57,9 +55,9 @@ pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 /// share the room with. Measured as for [`TAB_MIN_WIDTH`], on the entry the menu
 /// lays out (a selectable button of the bell icon, the widest badge icon, the
 /// name and the grow atom, in the menu popup's style) with the font of a menu
-/// entry, which advances 5.97 pt per average character like the tab label: the
+/// entry, which advances 5.99 pt per average character like the tab label: the
 /// padding, the two icons and the gaps beside them take 31.25 pt, so
-/// `412 - 31.25 = 380.75` pt, which is 63.7 characters. The guard test reads
+/// `412 - 31.25 = 380.75` pt, which is 63.5 characters. The guard test reads
 /// both off a live button.
 pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 412.0;
 

@@ -11,7 +11,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 //
 //  Fallback order:
 //
-//      1. Bundled Primary Monospace Font (CaskaydiaCove Nerd Font)
+//      1. Bundled Primary Monospace Font (CaskaydiaCove Nerd Font), and the
+//         bundled proportional font of the chrome (IBM Plex Sans)
 //      2. Bundled Nerd Symbols Fallback (same bundle or separate)
 //      3. User-Selected Primary Font (from config; optional)
 //      4. Emoji Fallback Font (best available from system)
@@ -28,6 +29,9 @@ const PRIMARY_REGULAR: &str = "freminal-primary-regular";
 const PRIMARY_BOLD: &str = "freminal-primary-bold";
 const PRIMARY_ITALIC: &str = "freminal-primary-italic";
 const PRIMARY_BOLD_ITALIC: &str = "freminal-primary-bold-italic";
+
+/// The bundled proportional face the chrome's own text is drawn in.
+const CHROME_REGULAR: &str = "freminal-chrome-regular";
 
 /// Shared, immutable bytes of one font file.
 ///
@@ -136,6 +140,7 @@ fn build_font_files(
 
     // 1. Load bundled primary font family (CaskaydiaCove Nerd)
     load_bundled_primary_fonts(&mut defs);
+    load_bundled_chrome_font(&mut defs);
 
     // 2. Load bundled Nerd symbols fallback
     load_bundled_nerd_symbols(&mut defs);
@@ -485,6 +490,22 @@ fn load_bundled_primary_fonts(defs: &mut FontDefinitions) {
     info!("Loaded bundled Freminal primary monospace font");
 }
 
+/// Put the bundled proportional face first in the proportional family.
+///
+/// Behind it, for the characters it does not have, are egui's own faces and
+/// then the bundled terminal face, which has the Nerd Font icons and braille
+/// patterns that programs put in their titles. The user's terminal font is
+/// never put in this family: the chrome's proportional text does not follow it.
+fn load_bundled_chrome_font(defs: &mut FontDefinitions) {
+    defs.font_data.insert(
+        CHROME_REGULAR.to_owned(),
+        FontData::from_static(include_bytes!("../../../res/IBMPlexSans-Regular.ttf")).into(),
+    );
+    let faces = defs.families.entry(FontFamily::Proportional).or_default();
+    faces.insert(0, CHROME_REGULAR.to_owned());
+    faces.push(PRIMARY_REGULAR.to_owned());
+}
+
 // The bundled Noto Color Emoji floor is applied on the terminal
 // (swash) side in `font_manager::discover_emoji_face`, not here — egui's
 // grayscale atlas cannot render its CBDT/CBLC bitmap glyphs. See the note in
@@ -506,8 +527,8 @@ const fn load_bundled_nerd_symbols(_defs: &mut FontDefinitions) {
     //     FontData::from_static(include_bytes!("../../../res/NerdSymbols-Regular.ttf")).into(),
     //);
 
-    // Add fallback for all terminal families
-    // add_fallback_to_terminal_families(defs, NERD_SYMBOLS);
+    // Add fallback for all families
+    // add_fallback_to_every_family(defs, NERD_SYMBOLS);
 
     //info!("Added bundled Nerd symbols fallback");
 }
@@ -641,8 +662,11 @@ fn insert_user_primary_into_families(defs: &mut FontDefinitions, name: &str) {
 // Shared fallback insertion
 // -------------------------------------------------------------------------------------------------
 
-fn add_fallback_to_terminal_families(defs: &mut FontDefinitions, name: &str) {
+/// Put the font `name` last in every family: the terminal's, and the
+/// proportional one of the chrome.
+fn add_fallback_to_every_family(defs: &mut FontDefinitions, name: &str) {
     let families = [
+        FontFamily::Proportional,
         FontFamily::Monospace,
         FontFamily::Name(PRIMARY_REGULAR.into()),
         FontFamily::Name(PRIMARY_BOLD.into()),
@@ -707,7 +731,7 @@ mod emoji_fonts {
 
         if let Some((name, font)) = CHOICE.get_or_init(|| choose_emoji_font(&SYSTEM_FONT_DB)) {
             defs.font_data.insert(name.clone(), font.font_data().into());
-            super::add_fallback_to_terminal_families(defs, name);
+            super::add_fallback_to_every_family(defs, name);
             info!("Emoji fallback: using {}", name);
         } else {
             warn!("Emoji fallback: no suitable emoji font found");
@@ -833,7 +857,7 @@ mod system_fallback {
         for (key, bytes) in FONTS.get_or_init(read_last_resort_fonts) {
             defs.font_data
                 .insert(key.clone(), FontData::from_blob(bytes.clone(), 0).into());
-            super::add_fallback_to_terminal_families(defs, key);
+            super::add_fallback_to_every_family(defs, key);
         }
 
         tracing::info!("Added safe fallback fonts");
@@ -868,7 +892,10 @@ mod system_fallback {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChromeFonts, FamilyCache, FamilyLookup, ResolvedFont, UserFontOutcome};
+    use super::{
+        CHROME_REGULAR, ChromeFonts, FamilyCache, FamilyLookup, PRIMARY_REGULAR, ResolvedFont,
+        UserFontOutcome, add_fallback_to_every_family,
+    };
     use std::sync::Arc;
 
     const BUNDLED_REGULAR: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
@@ -1097,6 +1124,74 @@ mod tests {
         );
         ctx.set_fonts(defs);
         assert!(registered_fonts(ctx).font_data.contains_key("marker"));
+    }
+
+    #[test]
+    fn proportional_text_is_drawn_in_the_bundled_chrome_face_with_fallbacks_behind_it() {
+        let ctx = egui::Context::default();
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
+        let defs = registered_fonts(&ctx);
+
+        let faces = &defs.families[&egui::FontFamily::Proportional];
+        assert_eq!(faces[0], CHROME_REGULAR);
+        let eguis = &egui::FontDefinitions::default().families[&egui::FontFamily::Proportional];
+        assert_eq!(&faces[1..=eguis.len()], eguis.as_slice());
+        assert_eq!(&faces[eguis.len() + 1..], [PRIMARY_REGULAR]);
+
+        // The first face with a character is the one it is drawn in, and this
+        // one has all of printable ASCII.
+        let data = &defs.font_data[CHROME_REGULAR];
+        let face = swash::FontRef::from_index(data.font.as_ref().as_ref(), 0).expect("a font");
+        for character in ' '..='~' {
+            assert_ne!(face.charmap().map(character), 0, "{character:?}");
+        }
+    }
+
+    #[test]
+    fn icons_and_spinners_a_program_puts_in_its_title_have_a_glyph_in_both_families() {
+        let ctx = egui::Context::default();
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
+        registered_fonts(&ctx);
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let font = egui::FontId::new(13.0, family);
+            // A folder, a branch, a braille spinner frame and a check mark.
+            for character in ['\u{f07b}', '\u{e0a0}', '\u{280b}', '\u{2713}'] {
+                assert!(
+                    ctx.fonts_mut(|fonts| fonts.has_glyph(&font, character)),
+                    "{:?} has no {character:?}",
+                    font.family
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_users_terminal_font_is_never_a_proportional_face() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(&path, BUNDLED_REGULAR).expect("write temp font");
+
+        let ctx = egui::Context::default();
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, path.to_str());
+        let defs = registered_fonts(&ctx);
+        let user = "user-primary".to_owned();
+        assert_eq!(defs.families[&egui::FontFamily::Monospace][0], user);
+        assert!(!defs.families[&egui::FontFamily::Proportional].contains(&user));
+    }
+
+    #[test]
+    fn a_fallback_font_is_the_last_face_of_every_family_and_is_there_once() {
+        let ctx = egui::Context::default();
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
+        let mut defs = registered_fonts(&ctx);
+        add_fallback_to_every_family(&mut defs, "fallback");
+        add_fallback_to_every_family(&mut defs, "fallback");
+        assert_eq!(defs.families.len(), 6);
+        for (family, faces) in &defs.families {
+            assert_eq!(faces.last().map(String::as_str), Some("fallback"));
+            let count = faces.iter().filter(|face| *face == "fallback").count();
+            assert_eq!(count, 1, "{family:?}");
+        }
     }
 
     #[test]

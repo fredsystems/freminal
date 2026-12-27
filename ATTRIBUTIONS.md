@@ -80,6 +80,16 @@ full upstream license texts are bundled under [`res/fonts/`](res/fonts/).
   [`res/fonts/CaskaydiaCove-NerdFont-LICENSE.md`](res/fonts/CaskaydiaCove-NerdFont-LICENSE.md)
 - **Files:** `res/CaskaydiaCoveNerdFont-{Regular,Bold,Italic,BoldItalic}.ttf`
 
+### IBM Plex Sans
+
+- **Upstream:** IBM Plex — <https://github.com/IBM/plex>, release
+  [`@ibm/plex-sans@1.3.6`](https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-sans%401.3.6)
+- **License:** SIL Open Font License 1.1 — Copyright © 2017 IBM Corp. with
+  Reserved Font Name "Plex". The bundled file is the upstream one, unmodified.
+- **License text:**
+  [`res/fonts/IBMPlexSans-LICENSE.txt`](res/fonts/IBMPlexSans-LICENSE.txt)
+- **Files:** `res/IBMPlexSans-Regular.ttf`
+
 ### Noto Color Emoji
 
 - **Upstream:** Google Noto Fonts —
