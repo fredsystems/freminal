@@ -33,8 +33,8 @@ triggers named this version (`R140.5`, `R140.2`):
 - **B.36 (GUI-originated changes missing from recordings)** → **Task 259** in v0.14.0. Its trigger
   was literally "v0.14.0 activation".
 - **B.13 (chrome UI font and menu-bar hover-switch)** → absorbed into **Task 261** in v0.14.0. Its
-  `UiFont` design is part of why non-tab chrome reads as generic, which Task 261 addresses; the
-  menu-bar hover-switch half may stay deferred, which is that task's `Q261.x` to settle.
+  `UiFont` design is part of why non-tab chrome reads as generic, which Task 261 addressed; the
+  menu-bar hover-switch needed no code. Closed.
 
 Their entries below are retained for historical context but the source of truth is now the
 respective version plan document.
@@ -286,8 +286,11 @@ interactive-only, and remain `Full`.
 
 **Severity: Low** | **Reference: Task 112 (v0.10.0), subtasks 112.3b and 112.15, never delivered**
 
-**Status: the chrome-font half is absorbed into Task 261 (v0.14.0, 2026-12-26).** The menu-bar
-hover-switch half is still deferred here unless Task 261 rules otherwise.
+**Status: closed by Task 261 (v0.14.0, 2026-12-27).** The chrome font is delivered: IBM Plex Sans in
+Modern and the terminal's own font in Retro (the Settings window follows in Task 262). The menu-bar
+half needed no code: on the current egui, hovering a sibling while a menu is open switches to it, and
+hovering with none open opens nothing. A headless test over the real menu bar pins both
+(`hovering_a_menu_opens_it_only_while_another_menu_is_open`). The original findings, for history:
 
 - **Chrome font.** egui chrome text uses epaint's built-in proportional font (Ubuntu Light), because
   `setup_font_files` only overrides `FontFamily::Monospace`. Intended design: a toolkit-agnostic

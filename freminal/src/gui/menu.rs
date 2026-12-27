@@ -10231,6 +10231,79 @@ mod tests {
         );
     }
 
+    // ---- the menu bar ----
+
+    /// Draw the real menu bar for one frame and return every text painted, with
+    /// the place it was painted at.
+    fn menu_bar_frame(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, SCREEN_HEIGHT),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            egui::Panel::top("menu_bar").show(ui, |ui| gui.show_menu_bar(ui, win, window_id()));
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in std::mem::take(&mut output.shapes) {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        shown
+    }
+
+    /// Give the menu bar `events`, let it settle, and return what it shows.
+    fn menu_bar_after(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        menu_bar_frame(ctx, gui, win, events);
+        menu_bar_frame(ctx, gui, win, Vec::new());
+        menu_bar_frame(ctx, gui, win, Vec::new())
+    }
+
+    #[test]
+    fn hovering_a_menu_opens_it_only_while_another_menu_is_open() {
+        let (mut gui, mut win) = numbered_window(2);
+        let ctx = egui::Context::default();
+        let bar = menu_bar_after(&ctx, &mut gui, &mut win, Vec::new());
+        let title = |name: &str| {
+            let found = bar.iter().find(|(text, _)| text == name);
+            found.expect("the menu is on the bar").1.center()
+        };
+        let (edit, tab) = (title("Edit"), title("Tab"));
+        // An entry of the Edit menu, and one of the Tab menu.
+        let open = |shown: &[(String, egui::Rect)]| {
+            ["Select All", "New Tab"].map(|entry| shown.iter().any(|(text, _)| text == entry))
+        };
+
+        let moved = |to| vec![egui::Event::PointerMoved(to)];
+        for at in [edit, tab] {
+            let hovered = menu_bar_after(&ctx, &mut gui, &mut win, moved(at));
+            assert_eq!(open(&hovered), [false, false], "no menu is open yet");
+        }
+
+        menu_bar_after(&ctx, &mut gui, &mut win, moved(edit));
+        menu_bar_frame(&ctx, &mut gui, &mut win, vec![pointer_button(edit, true)]);
+        let clicked = menu_bar_after(&ctx, &mut gui, &mut win, vec![pointer_button(edit, false)]);
+        assert_eq!(open(&clicked), [true, false], "a click opens Edit");
+
+        let switched = menu_bar_after(&ctx, &mut gui, &mut win, moved(tab));
+        assert_eq!(open(&switched), [false, true], "the hover moves on to Tab");
+        let back = menu_bar_after(&ctx, &mut gui, &mut win, moved(edit));
+        assert_eq!(open(&back), [true, false], "and back to Edit");
+    }
+
     // ---- the recorded look of the bar ----
 
     /// The states of the bar whose look is recorded.

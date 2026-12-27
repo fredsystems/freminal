@@ -866,6 +866,8 @@ Every subtask runs the version's three verification commands, referred to below 
 - **Deliverable:** the test, and B.13 updated per `R261.7`.
 - **Verification:** the suite.
 - **Prohibitions / stop:** no production change. If the real bar does not switch, stop and report.
+- **Done (2026-12-27).** The real bar switches, in both directions, and opens nothing on a hover with no
+  menu open. B.13 is closed.
 
 #### 261.10 — Close-out
 
