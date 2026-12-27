@@ -3842,6 +3842,7 @@ mod follow_up_tests {
             let outcome = process_dead_panes(
                 &mut win,
                 &freminal_terminal_emulator::recording::empty_recording_swap(),
+                &mut crate::gui::restored_session::RestoredSession::new(),
             );
 
             assert_eq!(outcome, DeadPaneOutcome::Continue, "visible {visible}");
@@ -3921,6 +3922,7 @@ mod follow_up_tests {
         let outcome = process_dead_panes(
             &mut win,
             &freminal_terminal_emulator::recording::empty_recording_swap(),
+            &mut crate::gui::restored_session::RestoredSession::new(),
         );
 
         assert_eq!(outcome, DeadPaneOutcome::Continue);
@@ -3967,6 +3969,7 @@ mod follow_up_tests {
         let outcome = process_dead_panes(
             &mut win,
             &freminal_terminal_emulator::recording::empty_recording_swap(),
+            &mut crate::gui::restored_session::RestoredSession::new(),
         );
 
         assert_eq!(outcome, DeadPaneOutcome::Continue);

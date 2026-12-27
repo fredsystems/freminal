@@ -1,0 +1,204 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! What became of the panes restored from the last session, and whether the
+//! save made as the last window closes may replace the session file.
+//!
+//! A shell that starts and exits at once (a broken startup file, for example)
+//! closes every restored pane, then the window. Saving at that moment would
+//! replace the user's whole arrangement with the one pane that closed last.
+//! See [`RestoredSession::closing_save`] for exactly when that save is skipped.
+
+use std::collections::HashSet;
+
+use super::pane_exit::ChildInput;
+use super::panes::PaneId;
+
+/// Where a layout being opened was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LayoutSource {
+    /// The auto-saved session file, which auto-save writes back to.
+    LastSession,
+    /// Any other layout file; auto-save never writes to it.
+    Library,
+}
+
+/// Whether the save made as the last window closes goes ahead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClosingSave {
+    /// Save the session.
+    Write,
+    /// Leave the session file as it is.
+    Skip,
+}
+
+/// The panes restored from the last session during this run.
+#[derive(Debug)]
+pub(super) struct RestoredSession {
+    /// Whether any pane was restored, and the restored panes whose program has
+    /// not ended by itself. A pane the user closed stays in the set for good.
+    /// `None` until a pane is restored.
+    not_ended: Option<HashSet<PaneId>>,
+    /// Whether any pane whose program has ended ever received input.
+    input: ChildInput,
+}
+
+impl RestoredSession {
+    pub(super) const fn new() -> Self {
+        Self {
+            not_ended: None,
+            input: ChildInput::Never,
+        }
+    }
+
+    /// Record panes restored from the session file.
+    pub(super) fn add_panes(&mut self, panes: impl IntoIterator<Item = PaneId>) {
+        let mut panes = panes.into_iter().peekable();
+        if panes.peek().is_some() {
+            self.not_ended.get_or_insert_default().extend(panes);
+        }
+    }
+
+    /// Record that the program of `pane`, restored or not, ended by itself,
+    /// having received `input`.
+    pub(super) fn note_ended(&mut self, pane: PaneId, input: ChildInput) {
+        if let Some(not_ended) = &mut self.not_ended {
+            not_ended.remove(&pane);
+        }
+        if input == ChildInput::Received {
+            self.input = ChildInput::Received;
+        }
+    }
+
+    /// Whether to save the session as the last window closes, given the panes
+    /// still in it and, for each whose program has ended, its input.
+    ///
+    /// The save is skipped only when all of these hold:
+    ///
+    /// - a pane was restored from the session file during this run;
+    /// - the program of every restored pane, and of every pane still open,
+    ///   ended by itself, rather than the user closing the pane;
+    /// - no pane whose program ended ever received input ([`ChildInput`]).
+    ///
+    /// Skipping wrongly costs the changes since the last timed save. Saving
+    /// wrongly costs the session.
+    pub(super) fn closing_save(
+        &self,
+        open: impl IntoIterator<Item = (PaneId, Option<ChildInput>)>,
+    ) -> ClosingSave {
+        let Some(not_ended) = &self.not_ended else {
+            return ClosingSave::Write;
+        };
+        if self.input == ChildInput::Received {
+            return ClosingSave::Write;
+        }
+        let mut waiting = not_ended.clone();
+        for (pane, ended) in open {
+            if ended != Some(ChildInput::Never) {
+                return ClosingSave::Write;
+            }
+            waiting.remove(&pane);
+        }
+        if waiting.is_empty() {
+            ClosingSave::Skip
+        } else {
+            ClosingSave::Write
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gui::panes::PaneIdGenerator;
+
+    /// Two panes to restore and one opened later.
+    fn ids() -> [PaneId; 3] {
+        let mut ids = PaneIdGenerator::new(1);
+        [ids.next_id(), ids.next_id(), ids.next_id()]
+    }
+
+    fn restored(panes: &[PaneId]) -> RestoredSession {
+        let mut session = RestoredSession::new();
+        session.add_panes(panes.iter().copied());
+        session
+    }
+
+    #[test]
+    fn every_restored_pane_ending_unused_skips_the_save() {
+        let [a, b, ..] = ids();
+        let mut session = restored(&[a, b]);
+        session.note_ended(b, ChildInput::Never);
+        session.note_ended(a, ChildInput::Never);
+        // The last pane is still in its window as the window closes.
+        assert_eq!(
+            session.closing_save([(a, Some(ChildInput::Never))]),
+            ClosingSave::Skip
+        );
+    }
+
+    /// A pane held open after its program ended is judged by how it ended,
+    /// whether or not its end was recorded yet.
+    #[test]
+    fn an_open_pane_that_ended_counts_as_ended() {
+        let [a, ..] = ids();
+        assert_eq!(
+            restored(&[a]).closing_save([(a, Some(ChildInput::Never))]),
+            ClosingSave::Skip
+        );
+        assert_eq!(
+            restored(&[a]).closing_save([(a, Some(ChildInput::Received))]),
+            ClosingSave::Write
+        );
+    }
+
+    #[test]
+    fn a_run_that_restored_nothing_always_saves() {
+        let [a, ..] = ids();
+        let mut session = restored(&[]);
+        session.note_ended(a, ChildInput::Never);
+        assert_eq!(
+            session.closing_save([(a, Some(ChildInput::Never))]),
+            ClosingSave::Write
+        );
+    }
+
+    #[test]
+    fn a_pane_that_received_input_saves() {
+        let [a, b, new] = ids();
+        for used in [a, b, new] {
+            let mut session = restored(&[a, b]);
+            for pane in [a, b, new] {
+                let input = if pane == used {
+                    ChildInput::Received
+                } else {
+                    ChildInput::Never
+                };
+                session.note_ended(pane, input);
+            }
+            assert_eq!(session.closing_save([]), ClosingSave::Write, "{used:?}");
+        }
+    }
+
+    #[test]
+    fn a_restored_pane_the_user_closed_saves() {
+        let [a, b, ..] = ids();
+        let mut session = restored(&[a, b]);
+        session.note_ended(a, ChildInput::Never);
+        assert_eq!(
+            session.closing_save([(a, Some(ChildInput::Never))]),
+            ClosingSave::Write
+        );
+    }
+
+    #[test]
+    fn a_pane_still_running_as_the_window_closes_saves() {
+        let [a, _, new] = ids();
+        let mut session = restored(&[a]);
+        session.note_ended(a, ChildInput::Never);
+        assert_eq!(session.closing_save([(new, None)]), ClosingSave::Write);
+        assert_eq!(restored(&[a]).closing_save([(a, None)]), ClosingSave::Write);
+    }
+}

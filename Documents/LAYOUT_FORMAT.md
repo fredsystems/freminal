@@ -411,6 +411,13 @@ file is restored. On next launch (if no `--layout` flag or `startup.layout` is
 given), it restores from this file. Topology, geometry, and CWDs are restored;
 running programs are not (they have exited).
 
+Three cases do not replace the file outright. A session with no open window is
+never saved. The save made as the last window closes is skipped when every
+restored pane ended by itself without receiving input. A file that could not be
+read, or some of whose panes did not start, is first copied to
+`last_session-backup-<UTC time>-UTC.toml.bak` beside it; the newest five copies
+are kept.
+
 ---
 
 ## Layout Library

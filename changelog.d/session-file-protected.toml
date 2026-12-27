@@ -1,0 +1,15 @@
+kind = "fixed"
+area = "layouts"
+summary = "A last session that cannot be fully restored is no longer lost when freminal next saves."
+details = """
+Freminal restores your windows, tabs and splits from the same file it saves them to. If they did not
+all come back, the next save replaced the file, and the rest of the arrangement was gone.
+
+- If the file is damaged, or some panes do not start, freminal now copies it first and shows a
+  message naming the copy. The newest five copies are kept in the layouts folder.
+- If no pane starts, for example because the configured shell no longer exists, nothing is saved.
+- If every restored shell exits by itself before receiving any input, closing the last window does
+  not save.
+
+Sessions lost before this change cannot be recovered.
+"""

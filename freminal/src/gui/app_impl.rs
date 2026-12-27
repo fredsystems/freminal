@@ -31,6 +31,7 @@ use super::frame_drain::{
 };
 use super::geometry_interop;
 use super::hidden_sizing;
+use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;
@@ -49,6 +50,7 @@ use super::program_status_watch::{
 use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
+use super::restored_session::{ClosingSave, LayoutSource, RestoredSession};
 use super::session::{StartupSource, startup_source};
 use super::settings_dispatch::option_as_alt_for;
 use super::tabs::{Tab, TabManager};
@@ -121,8 +123,9 @@ fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneI
 fn close_dead_panes_and_record_visibility(
     win: &mut PerWindowState,
     recording_swap: &RecordingSwap,
+    restored_session: &mut RestoredSession,
 ) -> DeadPaneOutcome {
-    let outcome = process_dead_panes(win, recording_swap);
+    let outcome = process_dead_panes(win, recording_swap, restored_session);
     if outcome == DeadPaneOutcome::Continue {
         pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
     }
@@ -1554,7 +1557,10 @@ impl freminal_windowing::App for FreminalGui {
             .keys()
             .filter(|&&wid| Some(wid) != self.settings_window_id)
             .count();
-        if remaining_terminal_windows == 1 && !in_quit_all_batch {
+        if remaining_terminal_windows == 1
+            && !in_quit_all_batch
+            && self.closing_save() == ClosingSave::Write
+        {
             self.maybe_auto_save_session(None);
         }
 
@@ -2076,6 +2082,10 @@ impl freminal_windowing::App for FreminalGui {
         // window returned above).  Cheap no-op when not due.
         self.poll_session_autosave();
 
+        // A session file that could not be opened whole is copied, and the user
+        // told where, before a save replaces it.
+        self.poll_session_copy();
+
         // ── Focus or create settings window (deferred from menu/keybind) ─────
         if self.pending_focus_settings {
             self.pending_focus_settings = false;
@@ -2388,7 +2398,11 @@ impl freminal_windowing::App for FreminalGui {
         // Closing the active tab reveals a hidden one, so the same helper records
         // which panes are shown before any snapshot is loaded for drawing (see
         // `close_dead_panes_and_record_visibility`).
-        match close_dead_panes_and_record_visibility(&mut win, &self.recording_swap) {
+        match close_dead_panes_and_record_visibility(
+            &mut win,
+            &self.recording_swap,
+            &mut self.restored_session,
+        ) {
             DeadPaneOutcome::Continue => {}
             DeadPaneOutcome::CloseWindow => {
                 // Reinserts without draining `win.lifecycle_requests`.
@@ -5527,7 +5541,11 @@ impl FreminalGui {
             host.request_user_attention(window_id, egui::UserAttentionType::Informational);
         }
 
-        let outcome = close_dead_panes_and_record_visibility(&mut win, &self.recording_swap);
+        let outcome = close_dead_panes_and_record_visibility(
+            &mut win,
+            &self.recording_swap,
+            &mut self.restored_session,
+        );
         if outcome == DeadPaneOutcome::Continue {
             if let Some(facts) = win.last_viewport_facts.as_mut() {
                 let (cell_w, cell_h) = win.terminal_widget.cell_size();
@@ -5920,8 +5938,11 @@ impl FreminalGui {
         // this window; subsequent ones trigger fresh
         // `on_window_created` callbacks that will pop and build their
         // own `PerWindowState`.
-        for w in &resolved.windows {
-            self.pending_layout_windows.push_back(w.clone());
+        for w in &resolved.layout.windows {
+            self.pending_layout_windows.push_back(PendingLayoutWindow {
+                window: w.clone(),
+                source: resolved.source,
+            });
         }
 
         // The layout's panes carry the clipboard backend's answers, so ask
@@ -5943,7 +5964,11 @@ impl FreminalGui {
 
         // Create OS windows for any remaining pending layout windows.
         // Their sizes/positions are taken from the layout.
-        let remaining: Vec<_> = self.pending_layout_windows.iter().cloned().collect();
+        let remaining: Vec<_> = self
+            .pending_layout_windows
+            .iter()
+            .map(|pending| pending.window.clone())
+            .collect();
         for extra_window in remaining {
             handle.create_window(freminal_windowing::WindowConfig {
                 title: "Freminal".to_owned(),
@@ -6001,7 +6026,7 @@ impl FreminalGui {
     /// Returns `None` if no source applies or if loading/resolution
     /// fails.  On failure, pushes an error toast so the caller can fall
     /// back to a default PTY.
-    fn resolve_startup_layout_or_session(&self) -> Option<freminal_common::layout::ResolvedLayout> {
+    pub(super) fn resolve_startup_layout_or_session(&self) -> Option<SourcedLayout> {
         let saved_session = self.saved_session_path();
         match startup_source(&self.args, &self.config.startup, saved_session.as_deref()) {
             StartupSource::ExplicitLayout { name, positionals } => {
@@ -6023,7 +6048,7 @@ impl FreminalGui {
         &self,
         name_or_path: &str,
         positionals: &[String],
-    ) -> Option<freminal_common::layout::ResolvedLayout> {
+    ) -> Option<SourcedLayout> {
         let path = self.resolve_startup_layout_path(name_or_path);
         let var_map = self.args.layout_var_map();
         match freminal_common::layout::Layout::from_file(&path) {
@@ -6046,10 +6071,14 @@ impl FreminalGui {
                 }
                 Ok(mut resolved) => {
                     self.apply_cli_working_directory(&mut resolved);
-                    Some(resolved)
+                    Some(SourcedLayout {
+                        layout: resolved,
+                        source: self.layout_source(&path),
+                    })
                 }
                 Err(e) => {
                     error!("Failed to resolve layout '{}': {e}", path.display());
+                    self.note_unreadable_layout(&path);
                     self.push_error_toast(
                         "Failed to resolve layout",
                         Some(format!("{}: {e}", path.display())),
@@ -6059,6 +6088,7 @@ impl FreminalGui {
             },
             Err(e) => {
                 error!("Failed to load layout '{}': {e}", path.display());
+                self.note_unreadable_layout(&path);
                 self.push_error_toast(
                     "Failed to load layout",
                     Some(format!("{}: {e}", path.display())),
@@ -6072,10 +6102,7 @@ impl FreminalGui {
     ///
     /// Returns `None` after pushing an error toast if the file cannot be
     /// applied or holds no windows.
-    fn resolve_saved_session(
-        &self,
-        path: &std::path::Path,
-    ) -> Option<freminal_common::layout::ResolvedLayout> {
+    fn resolve_saved_session(&self, path: &std::path::Path) -> Option<SourcedLayout> {
         match freminal_common::layout::Layout::from_file(path).and_then(|l| {
             l.apply_variables(&[], &std::collections::HashMap::new())
                 .resolve()
@@ -6103,12 +6130,16 @@ impl FreminalGui {
                 );
                 None
             }
-            Ok(resolved) => Some(resolved),
+            Ok(resolved) => Some(SourcedLayout {
+                layout: resolved,
+                source: LayoutSource::LastSession,
+            }),
             Err(e) => {
                 error!(
                     "restore_last_session: failed to apply {}: {e}",
                     path.display()
                 );
+                self.request_session_copy();
                 self.push_error_toast(
                     "Failed to restore last session",
                     Some(format!("{}: {e}", path.display())),

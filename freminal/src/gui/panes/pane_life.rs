@@ -103,12 +103,16 @@ impl Pane {
     ///
     /// [`PaneDeath::Closed`] closes it.  [`PaneDeath::Held`] marks it held and
     /// keeps it, unless the user already asked to close it, and forgets the
-    /// reaped child's pid.  A pane marked
+    /// reaped child's pid.  Either is recorded in [`Pane::ended`].  A pane marked
     /// [`PaneLife::CloseRequested`] closes.
     pub fn poll_exit(&mut self) -> PaneExit {
         match self.pty_dead_rx.try_recv() {
-            Ok(PaneDeath::Closed) => return PaneExit::Close,
-            Ok(PaneDeath::Held) => {
+            Ok(PaneDeath::Closed(input)) => {
+                self.ended = Some(input);
+                return PaneExit::Close;
+            }
+            Ok(PaneDeath::Held(input)) => {
+                self.ended = Some(input);
                 if self.life == PaneLife::Running {
                     self.life = PaneLife::Held;
                 }
@@ -138,6 +142,7 @@ mod tests {
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
     use super::*;
+    use crate::gui::pane_exit::ChildInput;
     use crate::gui::pane_visibility::PaneVisibilityHandle;
     use crate::gui::panes::PaneId;
     use crate::gui::pty::{TabChannels, WindowCommandBudget};
@@ -197,8 +202,23 @@ mod tests {
     fn a_closed_death_closes_the_pane() {
         let (mut pane, tx) = pane_with_death_sender();
         assert_eq!(pane.poll_exit(), PaneExit::Keep);
-        tx.send(PaneDeath::Closed).unwrap();
+        tx.send(PaneDeath::Closed(ChildInput::Never)).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Close);
+    }
+
+    #[test]
+    fn a_death_records_whether_the_child_received_input() {
+        for (death, expected) in [
+            (PaneDeath::Closed(ChildInput::Never), ChildInput::Never),
+            (PaneDeath::Held(ChildInput::Received), ChildInput::Received),
+        ] {
+            let (mut pane, tx) = pane_with_death_sender();
+            pane.poll_exit();
+            assert_eq!(pane.ended, None, "a running child has not ended");
+            tx.send(death).unwrap();
+            pane.poll_exit();
+            assert_eq!(pane.ended, Some(expected));
+        }
     }
 
     #[test]
@@ -208,7 +228,7 @@ mod tests {
         assert_eq!(pane.poll_exit(), PaneExit::Keep);
         assert_eq!(pane.child_pid, Some(4242), "a running pane keeps its pid");
 
-        tx.send(PaneDeath::Held).unwrap();
+        tx.send(PaneDeath::Held(ChildInput::Never)).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Keep);
         assert_eq!(pane.child_pid, None, "a held pane has no child to look up");
     }
@@ -216,7 +236,7 @@ mod tests {
     #[test]
     fn a_held_death_marks_the_pane_held_and_keeps_it() {
         let (mut pane, tx) = pane_with_death_sender();
-        tx.send(PaneDeath::Held).unwrap();
+        tx.send(PaneDeath::Held(ChildInput::Never)).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Keep);
         assert_eq!(pane.life, PaneLife::Held);
         assert!(!pane.life.accepts_reports());
@@ -228,7 +248,7 @@ mod tests {
     #[test]
     fn input_to_a_held_pane_closes_it_and_sends_nothing() {
         let (mut pane, tx) = pane_with_death_sender();
-        tx.send(PaneDeath::Held).unwrap();
+        tx.send(PaneDeath::Held(ChildInput::Never)).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Keep);
 
         assert_eq!(pane.gate_input(), PaneInputGate::CloseHeldPane);
@@ -240,7 +260,7 @@ mod tests {
     #[test]
     fn further_input_while_a_close_is_pending_still_sends_nothing() {
         let (mut pane, tx) = pane_with_death_sender();
-        tx.send(PaneDeath::Held).unwrap();
+        tx.send(PaneDeath::Held(ChildInput::Never)).unwrap();
         pane.poll_exit();
         assert_eq!(pane.gate_input(), PaneInputGate::CloseHeldPane);
         assert_eq!(pane.gate_input(), PaneInputGate::CloseHeldPane);
@@ -251,7 +271,7 @@ mod tests {
     fn a_pending_close_is_not_undone_by_a_late_held_death() {
         let (mut pane, tx) = pane_with_death_sender();
         pane.life = PaneLife::CloseRequested;
-        tx.send(PaneDeath::Held).unwrap();
+        tx.send(PaneDeath::Held(ChildInput::Never)).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Close);
         assert_eq!(pane.life, PaneLife::CloseRequested);
     }
@@ -259,7 +279,7 @@ mod tests {
     #[test]
     fn reports_are_dropped_for_a_held_pane_without_closing_it() {
         let (mut pane, tx) = pane_with_death_sender();
-        tx.send(PaneDeath::Held).unwrap();
+        tx.send(PaneDeath::Held(ChildInput::Never)).unwrap();
         pane.poll_exit();
 
         assert!(!pane.life.accepts_reports());

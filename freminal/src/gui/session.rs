@@ -10,6 +10,8 @@ use freminal_common::config::StartupConfig;
 use tracing::{error, warn};
 
 use super::FreminalGui;
+use super::restored_session::ClosingSave;
+use super::session_backup::SessionFile;
 use super::window;
 
 /// Where the first window's tabs come from.
@@ -175,6 +177,9 @@ impl FreminalGui {
     /// makes the shutdown write non-load-bearing — the resilience win is that
     /// we no longer depend on a synchronous write surviving a hostile teardown.
     ///
+    /// Never writes a session without windows, nor over a session file that
+    /// needs a copy and could not be copied.
+    ///
     /// Skips saving when the user launched with an ad-hoc command
     /// (`freminal -- vim foo`; see [`session_autosave_applies`]): those panes
     /// run a one-shot program and are not meaningfully restorable.  Failures
@@ -200,6 +205,12 @@ impl FreminalGui {
         // fingerprint the exact bytes we would write.  No disk read-back: the
         // fingerprint compares against the last value *we* wrote this run.
         let layout = self.build_layout("Last Session", extra_win);
+        if layout.windows.is_empty() {
+            // No window could be opened. A session without windows restores
+            // nothing, so saving it would only destroy the one on disk.
+            tracing::debug!("no open window to save; keeping the saved session");
+            return;
+        }
         let toml_str = match layout.to_toml_string() {
             Ok(s) => s,
             Err(e) => {
@@ -225,6 +236,10 @@ impl FreminalGui {
             return;
         }
 
+        if self.copy_session_if_needed() == SessionFile::MustStay {
+            return;
+        }
+
         match Self::atomic_write(&path, &toml_str) {
             Ok(()) => {
                 self.last_session_fingerprint = Some(fingerprint);
@@ -237,6 +252,23 @@ impl FreminalGui {
                 );
             }
         }
+    }
+
+    /// Whether the save made as the last window closes goes ahead; see
+    /// [`RestoredSession::closing_save`](super::restored_session::RestoredSession::closing_save).
+    pub(super) fn closing_save(&self) -> ClosingSave {
+        let open = self
+            .windows
+            .values()
+            .flat_map(|win| win.tabs.iter())
+            .filter_map(|tab| tab.pane_tree.iter_panes().ok())
+            .flatten()
+            .map(|pane| (pane.id, pane.ended));
+        let save = self.restored_session.closing_save(open);
+        if save == ClosingSave::Skip {
+            tracing::info!("every restored pane ended without input; keeping the saved session");
+        }
+        save
     }
 
     /// Spawn the background thread that periodically asks `update()` to
@@ -735,5 +767,351 @@ name = "Two"
         assert!(session_autosave_applies(&parsed_args(&[
             "freminal", "--layout", "dev", "a", "b"
         ])));
+    }
+}
+
+/// What protects the saved session from being replaced by less than it held.
+#[cfg(test)]
+mod protection_tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    use freminal_common::config::Config;
+    use freminal_notify::PlainSink;
+    use freminal_windowing::{App as _, WindowId};
+
+    use crate::gui::FreminalGui;
+    use crate::gui::frame_drain::DeadPaneOutcome;
+    use crate::gui::pane_exit::ChildInput;
+    use crate::gui::panes::{PaneId, PaneLife};
+    use crate::gui::test_support::{RecordingSink, gui_with_layout_library, pane_mut};
+
+    const SAVED: &str = "bad = = but the user's";
+
+    fn session_in(dir: &tempfile::TempDir) -> PathBuf {
+        dir.path().join("last_session.toml")
+    }
+
+    fn copies(dir: &tempfile::TempDir) -> Vec<PathBuf> {
+        std::fs::read_dir(dir.path())
+            .expect("list the library")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.extension().is_some_and(|e| e == "bak"))
+            .collect()
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).expect("read the file")
+    }
+
+    /// An app with a session file on disk and `tab_counts` windows, every pane
+    /// of which was restored from it.
+    fn restored(tab_counts: &[u64]) -> (FreminalGui, Vec<Vec<PaneId>>, tempfile::TempDir) {
+        let (mut gui, panes, dir) = gui_with_layout_library(&Config::default(), tab_counts);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        let ids: Vec<Vec<PaneId>> = panes
+            .iter()
+            .map(|window| window.iter().map(|(id, _)| *id).collect())
+            .collect();
+        gui.restored_session
+            .add_panes(ids.iter().flatten().copied());
+        (gui, ids, dir)
+    }
+
+    /// End the program of `pane` in window `window`, which closes the pane at
+    /// the next pass.
+    fn end(gui: &mut FreminalGui, window: u64, pane: PaneId, input: ChildInput) {
+        let pane = pane_mut(gui, WindowId::for_test(window), pane);
+        pane.ended = Some(input);
+        pane.life = PaneLife::CloseRequested;
+    }
+
+    /// Run a pass of window `window` and, if it asks to be closed, close it.
+    fn pass(gui: &mut FreminalGui, window: u64) {
+        let id = WindowId::for_test(window);
+        let sink = RecordingSink::default();
+        let outcome =
+            gui.run_frameless_pass(id, None, &sink, Instant::now(), |_| PlainSink::nowhere());
+        if outcome == DeadPaneOutcome::CloseWindow {
+            assert!(gui.on_close_requested(id), "the window closes");
+        }
+    }
+
+    #[test]
+    fn a_session_without_windows_is_never_saved() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[]);
+        gui.maybe_auto_save_session(None);
+        assert!(!session_in(&dir).exists(), "nothing is written");
+
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        gui.maybe_auto_save_session(None);
+        assert_eq!(read(&session_in(&dir)), SAVED);
+        assert_eq!(gui.last_session_fingerprint, None);
+    }
+
+    #[test]
+    fn restored_shells_that_all_exit_at_once_leave_the_session_alone() {
+        let (mut gui, ids, dir) = restored(&[3]);
+        for id in &ids[0] {
+            end(&mut gui, 1, *id, ChildInput::Never);
+        }
+        pass(&mut gui, 1);
+        assert!(gui.windows.is_empty(), "the window closed");
+        assert_eq!(read(&session_in(&dir)), SAVED);
+    }
+
+    #[test]
+    fn restored_shells_that_exit_one_by_one_leave_the_session_alone() {
+        let (mut gui, ids, dir) = restored(&[2, 1]);
+        for (window, id) in [(1, ids[0][1]), (2, ids[1][0]), (1, ids[0][0])] {
+            end(&mut gui, window, id, ChildInput::Never);
+            pass(&mut gui, window);
+        }
+        assert!(gui.windows.is_empty(), "both windows closed");
+        assert_eq!(read(&session_in(&dir)), SAVED);
+    }
+
+    #[test]
+    fn a_restored_pane_that_was_used_then_exited_is_saved() {
+        for used in 0..2 {
+            let (mut gui, ids, dir) = restored(&[2]);
+            for (n, id) in ids[0].iter().enumerate() {
+                let input = if n == used {
+                    ChildInput::Received
+                } else {
+                    ChildInput::Never
+                };
+                end(&mut gui, 1, *id, input);
+            }
+            pass(&mut gui, 1);
+            assert!(gui.windows.is_empty(), "the window closed");
+            assert_ne!(read(&session_in(&dir)), SAVED, "pane {used} was used");
+        }
+    }
+
+    /// One window's shell dies unused while the other window lives on. The
+    /// healthy window is saved, whether the user closes it or exits its shell.
+    #[test]
+    fn a_healthy_window_is_saved_after_another_died() {
+        for exits in [None, Some(ChildInput::Received)] {
+            let (mut gui, ids, dir) = restored(&[1, 2]);
+            end(&mut gui, 1, ids[0][0], ChildInput::Never);
+            pass(&mut gui, 1);
+            assert_eq!(gui.windows.len(), 1, "the healthy window stays");
+            assert_eq!(read(&session_in(&dir)), SAVED, "nothing is saved yet");
+
+            if let Some(input) = exits {
+                for id in &ids[1] {
+                    end(&mut gui, 2, *id, input);
+                }
+                pass(&mut gui, 2);
+            } else {
+                assert!(gui.on_close_requested(WindowId::for_test(2)));
+            }
+            assert!(gui.windows.is_empty());
+            assert_ne!(read(&session_in(&dir)), SAVED, "{exits:?}");
+        }
+    }
+
+    /// Panes of a layout opened by name are not restored panes, so a layout
+    /// whose programs all end by design is saved.
+    #[test]
+    fn a_layout_whose_programs_all_end_is_saved() {
+        let (mut gui, panes, dir) = gui_with_layout_library(&Config::default(), &[2]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        for (id, _) in &panes[0] {
+            end(&mut gui, 1, *id, ChildInput::Never);
+        }
+        pass(&mut gui, 1);
+        assert_ne!(read(&session_in(&dir)), SAVED);
+    }
+
+    #[test]
+    fn an_unreadable_session_is_copied_before_the_save_replaces_it() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        assert!(gui.resolve_startup_layout_or_session().is_none());
+        assert!(copies(&dir).is_empty(), "nothing to replace it yet");
+
+        gui.maybe_auto_save_session(None);
+
+        assert_ne!(read(&session_in(&dir)), SAVED, "the save went ahead");
+        let copies = copies(&dir);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(read(&copies[0]), SAVED);
+        let toasts = gui.toasts.borrow();
+        let (_, detail) = toasts.last_text().expect("a toast");
+        assert!(
+            detail.is_some_and(|d| d.contains(&copies[0].display().to_string())),
+            "the toast names the copy itself: {detail:?}"
+        );
+    }
+
+    /// The user is told at the first frame, not a minute later.
+    #[test]
+    fn the_next_frame_with_a_window_makes_the_copy() {
+        let (gui, _, dir) = gui_with_layout_library(&Config::default(), &[]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        gui.request_session_copy();
+        gui.poll_session_copy();
+        assert!(copies(&dir).is_empty(), "no window, so no save to come");
+
+        let (gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        gui.request_session_copy();
+        gui.poll_session_copy();
+        gui.poll_session_copy();
+        assert_eq!(copies(&dir).len(), 1);
+        assert_eq!(gui.toasts.borrow().len(), 1, "told once");
+    }
+
+    /// While the copy cannot be made, no save replaces the file, and the user
+    /// is told once rather than every minute.
+    #[test]
+    fn a_session_that_cannot_be_copied_is_not_replaced() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        // A directory in the file's place cannot be read on any platform.
+        std::fs::create_dir(session_in(&dir)).expect("create the directory");
+        gui.request_session_copy();
+        gui.poll_session_copy();
+        gui.poll_session_copy();
+        gui.maybe_auto_save_session(None);
+        assert!(session_in(&dir).is_dir());
+        assert_eq!(gui.last_session_fingerprint, None);
+        assert_eq!(gui.toasts.borrow().len(), 1, "told once");
+
+        // Once it can be copied, the next save does both.
+        std::fs::remove_dir(session_in(&dir)).expect("remove the directory");
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 1);
+        assert_ne!(read(&session_in(&dir)), SAVED);
+    }
+
+    #[test]
+    fn another_layout_that_cannot_be_read_makes_no_copy() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        std::fs::write(dir.path().join("dev.toml"), "bad = =").expect("write a layout");
+        gui.args.layout = Some("dev".to_owned());
+        assert!(gui.resolve_startup_layout_or_session().is_none());
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 0);
+    }
+
+    /// Restores that start real shells, so Unix only.
+    #[cfg(unix)]
+    mod restores {
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        use freminal_common::buffer_states::modes::theme::ColorScheme;
+
+        use super::*;
+        use crate::gui::layout_ops::PendingLayoutWindow;
+        use crate::gui::renderer::WindowPostRenderer;
+
+        /// A session of two panes side by side, the second running `shell`.
+        fn two_panes(shell: &str) -> String {
+            format!(
+                r#"
+[[windows]]
+[[windows.tabs]]
+[[windows.tabs.panes]]
+id = "root"
+split = "vertical"
+[[windows.tabs.panes]]
+id = "a"
+parent = "root"
+position = "first"
+directory = "/"
+shell = "/bin/sh"
+[[windows.tabs.panes]]
+id = "b"
+parent = "root"
+position = "second"
+directory = "/"
+shell = "{shell}"
+"#
+            )
+        }
+
+        /// Start with `session` as the saved session, restore it, and save.
+        fn restore_and_save(session: &str) -> (FreminalGui, tempfile::TempDir) {
+            let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[]);
+            std::fs::write(session_in(&dir), session).expect("write the session");
+            let resolved = gui
+                .resolve_startup_layout_or_session()
+                .expect("the session resolves");
+            for window in &resolved.layout.windows {
+                gui.pending_layout_windows.push_back(PendingLayoutWindow {
+                    window: window.clone(),
+                    source: resolved.source,
+                });
+            }
+            gui.build_window_from_pending_layout(
+                WindowId::for_test(1),
+                &egui::Context::default(),
+                None,
+                (800, 600),
+                ColorScheme::Dark,
+                Some((
+                    Arc::new(OnceLock::new()),
+                    Arc::new(Mutex::new(WindowPostRenderer::new())),
+                )),
+            );
+            gui.maybe_auto_save_session(None);
+            (gui, dir)
+        }
+
+        #[test]
+        fn a_pane_that_cannot_start_keeps_a_copy_of_the_session() {
+            let session = two_panes("/nonexistent/freminal-test-shell");
+            let (_gui, dir) = restore_and_save(&session);
+            let copies = copies(&dir);
+            assert_eq!(copies.len(), 1);
+            assert_eq!(read(&copies[0]), session);
+            assert_ne!(read(&session_in(&dir)), session, "the save went ahead");
+        }
+
+        #[test]
+        fn a_complete_restore_makes_no_copy() {
+            let session = two_panes("/bin/sh");
+            let (_gui, dir) = restore_and_save(&session);
+            assert_eq!(copies(&dir).len(), 0);
+            assert_ne!(read(&session_in(&dir)), session, "the save went ahead");
+        }
+
+        #[test]
+        fn a_session_none_of_whose_panes_start_is_left_alone() {
+            let session = two_panes("/nonexistent/freminal-test-shell")
+                .replace("/bin/sh", "/nonexistent/freminal-test-shell");
+            let (gui, dir) = restore_and_save(&session);
+            assert!(gui.windows.is_empty(), "no window opened");
+            assert_eq!(read(&session_in(&dir)), session);
+            assert!(copies(&dir).is_empty(), "nothing replaces it");
+        }
+
+        /// The panes a restore builds are the ones the closing save asks about.
+        #[test]
+        fn the_panes_a_restore_builds_are_the_restored_ones() {
+            let (mut gui, dir) = restore_and_save(&two_panes("/bin/sh"));
+            std::fs::write(session_in(&dir), SAVED).expect("rewrite the session");
+            let ids: Vec<PaneId> = gui.windows[&WindowId::for_test(1)]
+                .tabs
+                .active_tab()
+                .pane_tree
+                .iter_panes()
+                .expect("panes")
+                .iter()
+                .map(|pane| pane.id)
+                .collect();
+            assert_eq!(ids.len(), 2);
+            for id in ids {
+                end(&mut gui, 1, id, ChildInput::Never);
+            }
+            pass(&mut gui, 1);
+            assert!(gui.windows.is_empty(), "the window closed");
+            assert_eq!(read(&session_in(&dir)), SAVED);
+        }
     }
 }

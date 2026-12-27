@@ -327,6 +327,24 @@ restoring.
 If `last_session.toml` is empty or damaged, freminal shows a message and opens a normal shell.
 The file also appears in the Layouts menu as "Last Session".
 
+### If your last session does not come back
+
+Freminal keeps your saved session when it cannot restore it:
+
+- **The file is damaged, or some panes do not start.** Freminal copies the file before saving over
+  it, and a message names the copy. Copies are in the layouts folder, with names such as
+  `last_session-backup-2026-12-27_14-03-22-UTC.toml.bak`; the time is in UTC. The newest five are
+  kept.
+- **No pane starts**, for example because the shell set in your configuration no longer exists. The
+  file is left alone. Fix the shell and start freminal again.
+- **Every shell starts but exits by itself before you type anything**, for example because of an
+  error in its startup file. Closing the last window then does not save, so the file keeps what was
+  last saved. A shell that keeps running for a minute or more may have been saved in that time.
+
+To use a copy, rename it so that it ends in `.toml`, for example `recovered.toml`. It is then
+listed in the Layouts menu the next time you start freminal, or you can open it with
+`freminal --layout recovered`. If the file was damaged, correct it first.
+
 ## Manage the library
 
 Every `.toml` file in the layouts folder shows up in the Layouts menu and in the Startup tab of
