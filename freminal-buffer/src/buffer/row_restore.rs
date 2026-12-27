@@ -19,7 +19,9 @@
 //! refers to a table: a hyperlink is an `Arc<Url>` and travels with the
 //! cell's format tag.
 
-use freminal_common::buffer_states::{cluster_table::ClusterTable, tchar::TChar};
+use freminal_common::buffer_states::{
+    cluster_table::ClusterTable, tchar::TChar, text_sizing::MulticellGeometry,
+};
 
 use crate::{
     cell::{Cell, CellRole},
@@ -81,26 +83,57 @@ pub enum RestoreOutcome {
     WidthChanged,
 }
 
-/// Blank every cell of a text sizing block that does not lie wholly within
-/// `rows`, keeping each blanked cell's format tag.
+/// Blank every cell of a text sizing block that `rows` does not hold the
+/// top-left cell and all the rows of, keeping each blanked cell's format tag.
 ///
 /// A block is stored whole or not at all, and a cut at the top or bottom of a
-/// captured range would leave part of one.
+/// captured range would leave part of one. So would copying the part of a block
+/// that is left on the screen after its top rows have gone, however much room
+/// there is above it.
 fn blank_cut_blocks(rows: &mut [Vec<Cell>]) {
-    let count = rows.len();
-    for (index, cells) in rows.iter_mut().enumerate() {
-        for cell in cells.iter_mut() {
-            let Some(geometry) = cell.multicell() else {
-                continue;
-            };
-            let whole = index
-                .checked_sub(usize::from(geometry.dy()))
-                .is_some_and(|top| top + geometry.rows() <= count);
-            if !whole {
-                *cell = Cell::blank_with_tag(cell.tag().clone());
-            }
-        }
+    // Decided from the rows as copied, before any cell is blanked.
+    let cut: Vec<(usize, usize)> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(row, cells)| {
+            let rows = &*rows;
+            cells.iter().enumerate().filter_map(move |(col, cell)| {
+                let geometry = cell.multicell()?;
+                (!holds_whole_block(rows, row, col, geometry)).then_some((row, col))
+            })
+        })
+        .collect();
+    for (row, col) in cut {
+        let cell = &mut rows[row][col];
+        *cell = Cell::blank_with_tag(cell.tag().clone());
     }
+}
+
+/// Whether `rows` holds the whole height of the block the cell at `row`,
+/// `col` belongs to: its top-left cell is where `geometry` puts it, and its
+/// last row is among `rows`.
+///
+/// The shape is enough to know the block, and its text need not match. A block
+/// loses only its top rows (history eviction, or the alternate screen dropping
+/// them), so one whose top row is here is whole, and the cell at `row`, `col`
+/// is then its own.
+fn holds_whole_block(
+    rows: &[Vec<Cell>],
+    row: usize,
+    col: usize,
+    geometry: MulticellGeometry,
+) -> bool {
+    let (Some(top), Some(left)) = (
+        row.checked_sub(usize::from(geometry.dy())),
+        col.checked_sub(usize::from(geometry.dx())),
+    ) else {
+        return false;
+    };
+    top + geometry.rows() <= rows.len()
+        && rows[top]
+            .get(left)
+            .and_then(Cell::multicell)
+            .is_some_and(|origin| geometry.with_offset(0, 0) == Some(origin))
 }
 
 /// The cell for `captured`, with its text interned in `table`.
@@ -154,7 +187,10 @@ impl Buffer {
     /// (`first > last`), or when a row of it is past the screen height or has
     /// not been created yet.
     ///
-    /// Text sizing blocks that the range cuts are blanked in the copy.
+    /// A text sizing block is copied only when the range holds its top-left
+    /// cell and all its rows. The cells of any other, such as one the range
+    /// cuts or what is left of one whose top rows have gone, are blanked in
+    /// the copy.
     #[must_use]
     pub fn capture_visible_rows(&self, first: usize, last: usize) -> Option<CapturedRows> {
         if first > last || last >= self.height {
