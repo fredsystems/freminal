@@ -640,8 +640,9 @@ in
           description = ''
             Visual style profile for the non-terminal chrome (menu bar, tabs,
             modals, dialogs, toasts). "modern" uses rounded corners, soft
-            borders, and roomier spacing; "retro" uses square corners, crisp
-            borders, and denser spacing. Both are fully theme-driven.
+            borders, roomier spacing, and sans-serif text; "retro" uses
+            square corners, crisp borders, denser spacing, and text in the
+            terminal font. Both are fully theme-driven.
             Null uses the default ("modern").
           '';
         };

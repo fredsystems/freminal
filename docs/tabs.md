@@ -194,9 +194,10 @@ profile = "modern"
   corners. Tabs sit a few points apart, and the bar is shorter than the `retro` bar. Both bars
   keep a little room under the tabs for the group line, whether or not there are groups. The
   close button shows only on the active tab and on the tab under the pointer; every other tab keeps
-  the space free, so nothing shifts when the button appears.
+  the space free, so nothing shifts when the button appears. Text is in IBM Plex Sans, which comes
+  with freminal.
 - **`retro`** draws square tabs with outlines and dividers, and every tab shows its close
-  button.
+  button. Text is in your terminal font, and tabs are a little wider to hold as much of a title.
 
 Group chips take the shape of the profile's tabs: rounded under `modern` and square under
 `retro`.

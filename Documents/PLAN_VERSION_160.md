@@ -66,6 +66,11 @@ cells correctly in the buffer.
 Open questions (decide at activation): pre-edit rendering (inline vs overlay popup); cell
 width for composing text; testing strategy (requires CJK testers — plan manual QA cycles).
 
+Also absorbs v0.14.0 entry 261.C10: no font family of the chrome has a Chinese, Japanese or Korean
+face, so tab titles, menus and dialogs show missing-glyph boxes for such text in both chrome
+profiles, while the terminal grid finds a system face. Approach: add the system fallback face the
+grid uses to both chrome families (`freminal/src/gui/fonts.rs`), with a glyph test.
+
 Also absorbs Task 137's K13 (IME key encoding; maintainer ruling 2026-12-06). The terminal
 widget never enables IME today, so no `Event::Ime` reaches it. Task 137 ships the encoder's
 pure-text path (`CSI 0;;<cps>u` under kitty flags 8 and 16, raw UTF-8 under flag 8 alone or
