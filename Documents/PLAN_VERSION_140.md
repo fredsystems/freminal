@@ -74,7 +74,6 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Planned   | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Stub      | Task 263              |
-| 265 | Alternate-Screen Block Oracle        | Small  | Stub      | Task 263              |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -1547,6 +1546,17 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
   earlier decision is marked superseded where it is recorded, and its tests change with it.
 - **`R263.4`** (orchestrator) — full rows overwritten without an erase stay joined; logged as
   `FUTURE_PLANS.md` B.89.
+- **`R263.5`** and **`R263.6`** (orchestrator) — on the measurements; see below.
+- **`R263.7`** (orchestrator) — EL 0 keeps the wrap when the gap it erases is too small for the wide glyph or
+  block that starts the next row. This narrows `R263.3`: copying after such an EL 0 still gives one line.
+- **`R263.8`** (orchestrator) — Task 265 is withdrawn. It was a defect in the fuzz driver, not in the buffer,
+  and is fixed here as 263.C4.
+- **`R263.9`** (orchestrator) — the corrected fuzz driver lands before the gate run, and no run on the old one
+  counts. A longer campaign, if one is warranted, is not part of this task.
+- **`R263.10`** (orchestrator) — at the end of each input the fuzz target decompresses the remaining history and
+  judges it. When an input ends on the alternate screen, the primary behind it is always judged, compressed or
+  not. Executions per second are measured before and after; a drop of more than 20% goes back to the
+  orchestrator with both figures, with and without the check of the hidden primary.
 
 ### Task 263: which rows an erase affects
 
@@ -1598,7 +1608,8 @@ names.
   keep: text typed in insert mode opened its columns through ICH, which ended the wrap of a tall block it
   tore. Both insert paths now share one primitive that tears blocks without ending a wrap, and the fuzz
   target checks that writing never ends one. EL 1 and ED 1 judge how far they reach only when there is a wrap
-  to end.
+  to end. The re-review led to `R263.7` and to the corrected fuzz driver (263.C4, 263.C5). Criterion and the
+  five-minute fuzz run are still to come.
 
 ### Task 263 cleanup entries
 
@@ -1616,8 +1627,19 @@ names.
 - **263.C3 — Text typed in insert mode never wraps.** Found by the re-review; older than this task.
   **Scheduled:** Task 264.
 - **263.C4 — The fuzz target fails after a resize with a partial block on the alternate screen.** Found by the
-  re-review; older than this task. First reported as a buffer bug, which the trace refuted. **Scheduled:**
-  Task 265.
+  re-review; older than this task. First reported as a buffer bug, which the trace refuted. A width change on
+  the primary screen made the driver forget the known partial blocks of both screens, though only the primary
+  reflows. A fuzzer reached it in under four minutes. **Fixed here** (`R263.8`).
+- **263.C5 — The fuzz target could excuse a torn block.** Found by checking every event that moves, tears or
+  packs rows against what the driver remembers, after 263.C2 and 263.C4. It had blind spots, all needing a whole
+  block with the same size, text and column as a partial one: a reflow of the primary screen behind the
+  alternate one; an alternate-screen height shrink (introduced by the fix for 263.C2); and a block erased in the
+  same operation that evicts its top row. The old driver accepts a torn block in the first two and the
+  corrected one reports it. **Fixed here:** each screen's memory follows that screen's row numbers. Compressed
+  history is judged at the end of each input (`R263.10`). What is still not judged: damage in rows dropped
+  before the input ends, and the matching-block case while any row is compressed.
+  - The check also no longer reads a compressed row below a readable top-left cell. That is a guard: the layout
+    has not been observed, and its test is made by hand.
 
 ### Task 263 measurements
 
@@ -1670,6 +1692,18 @@ fixed it:
 ICH is +0.05%, SU and SD are unchanged, and every measured `build_snapshot()` call is unchanged to within two
 instructions. What is left buys the wrap check on each erased row.
 
+The check at the end of each fuzz input, replaying the same 8,398 inputs (Callgrind, two runs each, on a replay
+program built without the sanitizer):
+
+| Variant                                  | Instructions (billions) | Change | Inputs judged again |
+| ---------------------------------------- | ----------------------- | ------ | ------------------- |
+| No final check                           | 24.326 / 24.337         |        | 0                   |
+| Hidden primary judged only if compressed | 24.474 / 24.476         | +0.59% | 418                 |
+| Hidden primary always judged (kept)      | 24.443 / 24.439         | +0.45% | 1,495               |
+
+The middle variant scans the rows after every checked operation to know whether they are compressed. The others
+do not, so the inversion belongs to how it was written and not to the rule.
+
 ### Task 263: the EL 0 rule and fish
 
 The re-review found that fish loses a real wrap when a character is inserted into the first row of a wrapped
@@ -1687,7 +1721,8 @@ line of wide characters. The last one no longer fits, so fish sends EL 0 for the
 
 The last column keeps the wrap only when EL 0 starts past column 0 and the columns it blanks are fewer than
 the wide glyph or block starting the next row needs, which is the test `wrap_gap_joins` already makes for copy
-and word selection. Awaiting a ruling.
+and word selection. **Adopted (`R263.7`).** The one test it fails erased exactly such a gap, so it pinned the old
+rule. The last row but one is what the rule still gets wrong, and is recorded as a known limit.
 
 ### Task 263 verification
 
@@ -1720,39 +1755,6 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
-
----
-
-## Task 265 — Alternate-Screen Block Oracle
-
-**Stub.** Allocated by the maintainer from 263.C4 as a buffer bug: a resize on the primary screen breaking a
-tall block on the alternate screen. **The trace refuted that premise.** The buffer is right and the fuzz driver
-is wrong, so this is a small test fix.
-
-- **A fuzzer reaches it in under four minutes** (`multicell_ops`, 240-second run), so it can stop any clean run
-  of that target, the nightly one included.
-- **Reproduction,** as `multicell_ops` operations, on a buffer that starts at 4 columns, 40 rows and a
-  scrollback limit of 1. It fails at `d337e475` with `OrphanCell { row: 3, col: 0 }` after operation 7:
-  1. `Resize { columns: 10, rows: 5 }`
-  2. `EnterAlternate(Plain)`
-  3. `Block`, scale 4, natural width, text `U+1F1F8 U+200D U+1F600`
-  4. `ScrollDown(4)`
-  5. `LeaveAlternate`
-  6. `Resize { columns: 132, rows: 4 }`
-  7. `EnterAlternate(Plain)`
-- **What happens:** operation 3 draws two blocks. The second does not fit beside the first and wraps, which
-  scrolls the first one's top three rows off the alternate screen. Its last row stays, which the oracle
-  accepts. Operation 4 moves that row to row 4, and the resize to four rows leaves it on row 3, intact.
-- **Cause:** a width change on the primary screen makes the driver call `Oracles::forget_rows`, which drops the
-  known partial blocks of **both** screens. Only the primary reflows: `Buffer::resize_parked_alternate` clips the
-  alternate and never reflows it. Back on the alternate screen, the oracle no longer knows the block was
-  already partial.
-- **Fix, tried on a copy:** forget only the primary's partial blocks after a reflow. The seven operations and
-  the 89-operation input they came from then both pass. Commit the input as a regression.
-- **Reference terminals:** nothing to compare. No terminal's behaviour is in question, only the test's
-  bookkeeping. Of those consulted, kitty has these blocks; its resize was not examined.
-- **Why it was kept out of Task 263:** it was believed to be a defect in an unrelated resize path, which would
-  have made a focused change to erases harder to review.
 
 ---
 
