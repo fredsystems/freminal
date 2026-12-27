@@ -63,9 +63,15 @@ use freminal_common::buffer_states::row_number::RowNumber;
 /// frame the stages arrive. The stages are merged first
 /// ([`merged_within_budget`]), so consecutive scrolls count once, but those
 /// that do not merge can number up to 2048 in a pane that fell behind, while a
-/// search on a common word can hold tens of thousands of matches. At a few tens of nanoseconds a step, 250 000 steps stay well under
-/// a millisecond, which sustained scrolling output can afford every frame;
-/// re-running the search costs one corpus request, paid once.
+/// search on a common word can hold tens of thousands of matches.
+///
+/// Most of the cost is per match, not per stage: carrying 100 000 matches, the
+/// most a search keeps, through one stage takes about 0.65 ms on a desktop CPU,
+/// and at 1000 matches three stages take a quarter longer than one
+/// (`search_frame/splice` and `splice_unmerged` in `benches/search_bench.rs`).
+/// Sustained scrolling output can afford that every frame. Taking in an answer
+/// of that size costs about as much again, in the frame it lands. Re-running
+/// the search instead costs one corpus request, paid once.
 const SEARCH_TRANSLATION_BUDGET: usize = 250_000;
 
 /// Whether translating `matches` search matches through `stages` stages fits

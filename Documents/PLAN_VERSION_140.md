@@ -1612,6 +1612,28 @@ review found that matches already shown were not merged before their budget chec
 more than about 31,000 of them on every frame. Fixed here, with a test that failed first (0 of 100,000
 matches kept). `81.C9`, `81.C10` and `81.C13` are fixed; `81.C14` is what remains.
 
+**Figures** (2026-12-27, six rounds, order swapped each round; medians; before is `2df03ad3`, after is
+`056389d5`, which also contains Task 261's GUI changes). One run was discarded as disturbed and repeated.
+
+| Benchmark                              | Before   | After    | Change  | Expected       |
+| -------------------------------------- | -------- | -------- | ------- | -------------- |
+| `refresh/literal_hit/10k`              | 5.165 ms | 1.3 µs   | -99.98% | large drop     |
+| `refresh/literal_hit/100k`             | 51.35 ms | 3.4 µs   | -99.99% | large drop     |
+| `refresh/regex_heavy/10k`              | 60.25 ms | 1.9 µs   | -99.99% | large drop     |
+| `refresh/regex_heavy/100k`             | 591.4 ms | 5.2 µs   | -99.99% | large drop     |
+| `flood_pipeline/seq_pinned_batch1`     | 125.1 µs | 124.4 µs | -0.5%   | little or none |
+| `splice_closed`                        | 49.7 ns  | 48.5 ns  | -2.4%   | little or none |
+| `flood_pipeline/seq_batch1` (control)  | 80.42 µs | 81.01 µs | +0.7%   | none           |
+
+- **The control leaned.** Five of six rounds were slower by 0.5 to 0.9% and one was faster by 1.7%. Task
+  261 is excluded by reading: the benchmark runs only the emulator and the buffer, and in the crates they
+  use 261 added new functions and types that neither calls. The cause is unknown and below what this run
+  resolves. Differences of about 1% are therefore not resolved by this run, and the two "little
+  or none" rows say only that nothing larger was seen. `splice_closed` had one round at +11.9%.
+- **New code only, against 1 ms:** idle 34.5 ns; one scroll with 1,000 matches 6.7 µs and with 100,000
+  0.644 ms; three stages that do not merge 8.3 µs at 1,000, and 0.57 µs at 100,000, where the matches are
+  dropped; taking in an answer 5.9 µs and 0.585 ms. `refresh` leaves out the taking in.
+
 #### 81.7 — Highlights cost what is visible
 
 - **Scope:** `search.rs`.
@@ -1769,6 +1791,15 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   are dropped as each text arrives, so at most eight are kept, one for each thing that can still need
   one. The same 2,000,000 texts now add 4 KiB. Tests prove that closing search and a re-wrap leave none
   alive, and that a pane with search closed gains none.
+- **`81.C16` — at the match cap, one frame can pass 1 ms.** A frame can both move the shown matches after a
+  scroll (0.644 ms at 100,000) and take in an answer (0.585 ms). Together that is about 1.2 ms, over the
+  1 ms bar: 7% of a 60 Hz frame and 18% of a 144 Hz frame. Added from two measurements, not measured as
+  one frame. It needs output above a pinned line, about 80,000 matches or more, and an answer landing in
+  that frame. All three must
+  hold at once. **For scale:** with the same 100,000 matches, the frame in which text arrived took 51 ms
+  before 81.6, so this is about 40 times less. The 591 ms figure is not the one to compare with: the
+  heavy regex finds nothing, so that frame never held matches to move. **Home: 81.7** (`R81.24`): measure
+  the combined frame first, then bring it under 1 ms, or report that it cannot be and leave the bar.
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -1866,6 +1897,12 @@ Taken by the orchestrator on 2026-12-27.
     measured. Label it so.
   - Each new benchmark asserts that it reaches its path, and each path was broken once to show that the
     assertion fires.
+- **`R81.23`** — the control's lean is accepted, with the run's resolution of about 1% stated beside the
+  two guards it limits.
+- **`R81.24`** — `81.C16` goes to 81.7: measured as one frame, never shipped as a sum, and the bar stays.
+- **Also for the pull request:** put the hand-over figure and the taking-in figure side by side; mention
+  the one run in 55 that the script discarded and repeated; and state the idle frame, 34.5 ns, since
+  search open with nothing happening is the common case.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions
