@@ -16,7 +16,7 @@ Insert-mode text shifting via the `Irm` enum; `TerminalHandler::insert_clusters_
 `ESC <`.
 
 Text and text-sizing blocks written in insert mode open their columns with
-`Buffer::insert_spaces`, so they follow ICH: with DECLRMM on and the cursor
+`Buffer::open_columns_for_write`, so they follow ICH: with DECLRMM on and the cursor
 outside the margins that returns before shifting, and the write overwrites.
 This is what xterm does: `WriteText` calls `InsertChar` when the insert flag is
 set, and `InsertChar` returns at once unless `ScrnIsColInMargins`. The VT510

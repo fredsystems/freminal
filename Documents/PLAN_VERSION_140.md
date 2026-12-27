@@ -73,6 +73,8 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Planned   | None                  |
+| 264 | Insert-Mode Text Never Wraps         | Small  | Stub      | Task 263              |
+| 265 | Alternate-Screen Block Oracle        | Small  | Stub      | Task 263              |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -1606,6 +1608,16 @@ names.
   `abcdefghijtwo`. It predates this task and matches xterm; Ghostty resets the flag and says VTE and iTerm2 do
   too. **Scheduled:** `FUTURE_PLANS.md` B.90, because departing from xterm there needs a maintainer ruling
   of its own, as `R263.1` was for EL 2.
+- **263.C2 — The fuzz target called an evicted block torn.** Found by this task's fuzz run; it fails on `main`
+  too. The trace shows a false alarm. A four-row block was packed whole, the scrollback limit dropped its top
+  row while the others could not be read, and an unscroll brought those back under a blank row. The buffer
+  never tore it. **Fixed here:** the oracle remembers each tall block's top row number and excuses the block
+  only once that row has left the buffer. The input is kept as a regression.
+- **263.C3 — Text typed in insert mode never wraps.** Found by the re-review; older than this task.
+  **Scheduled:** Task 264.
+- **263.C4 — The fuzz target fails after a resize with a partial block on the alternate screen.** Found by the
+  re-review; older than this task. First reported as a buffer bug, which the trace refuted. **Scheduled:**
+  Task 265.
 
 ### Task 263 measurements
 
@@ -1639,6 +1651,44 @@ did move. Only `build_snapshot()` held. First pass, instructions, `d337e475` aga
   both numbers are reported.
 - The full clears are the worst case: every row in them really is wrapped, at about 70 instructions a row.
 
+Final figures, on the committed code. The case that starts from home showed that ED 0 did cost something
+(+6.01%), so `R263.6` was not stretched to cover it. A single row lookup in the shared helper barely helped
+and took ECH to +7.50%, so it was dropped. Starting the new line in the loop that already clears each row
+fixed it:
+
+| Benchmark                                 | Before  | After   | Change |
+| ----------------------------------------- | ------- | ------- | ------ |
+| `erase_to_end_of_display_from_home_80x24` | 30,313  | 30,565  | +0.83% |
+| `erase_to_end_of_display_80x24`           | 395     | 421     | +6.58% |
+| `erase_display_200x50`                    | 94,294  | 94,559  | +0.28% |
+| `erase_display_80x24_bce`                 | 68,722  | 68,857  | +0.20% |
+| `el1_to_head`                             | 37,440  | 39,229  | +4.78% |
+| `ech_from_continuation`                   | 21,280  | 22,073  | +3.73% |
+| `dch_on_continuation`                     | 47,000  | 47,793  | +1.69% |
+| `el0_from_continuation`                   | 460,240 | 460,873 | +0.14% |
+
+ICH is +0.05%, SU and SD are unchanged, and every measured `build_snapshot()` call is unchanged to within two
+instructions. What is left buys the wrap check on each erased row.
+
+### Task 263: the EL 0 rule and fish
+
+The re-review found that fish loses a real wrap when a character is inserted into the first row of a wrapped
+line of wide characters. The last one no longer fits, so fish sends EL 0 for the one column left over, then
+`CR LF`. The orchestrator asked whether the EL 0 rule could go. Measured on a copy of the code:
+
+| Case, at 20 columns                               | EL 0 ends the wrap | Never  | Only from column 0 | Kept for a wide character's gap |
+| ------------------------------------------------- | ------------------ | ------ | ------------------ | ------------------------------- |
+| `one` / `two` after EL 2                          | Apart              | Apart  | Apart              | Apart                           |
+| `one` / `two`, EL 0 before the text               | Apart              | Joined | Apart              | Apart                           |
+| `one` / `two`, EL 0 after the text                | Apart              | Joined | Joined             | Apart                           |
+| fish, wide characters                             | Lost               | Kept   | Kept               | Kept                            |
+| 19 columns of text over a line of wide characters | Apart              | Joined | Joined             | Joined                          |
+| Tests that fail                                   | 0                  | 6      | 6                  | 1                               |
+
+The last column keeps the wrap only when EL 0 starts past column 0 and the columns it blanks are fewer than
+the wide glyph or block starting the next row needs, which is the test `wrap_gap_joins` already makes for copy
+and word selection. Awaiting a ruling.
+
 ### Task 263 verification
 
 The version's three commands, `cargo xtask vt check`, `cargo xtask changelog check`,
@@ -1646,6 +1696,63 @@ The version's three commands, `cargo xtask vt check`, `cargo xtask changelog che
 first and must fail there, except those for behaviour that stays. The buffer and `terminal_state` fuzz
 targets replay clean. Erase and `build_snapshot()` benchmarks run before and after, once the maintainer
 agrees to share the machine.
+
+---
+
+## Task 264 — Insert-Mode Text Never Wraps
+
+**Stub.** Allocated by the maintainer from 263.C3. Decomposed when activated.
+
+Text typed in insert mode (IRM) past the last column is lost instead of wrapping.
+
+- **Reproduction:** on a 10x5 screen, `ESC [ 4 h` then `abcdefghijklmn`
+  (`1b 5b 34 68 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e`). freminal shows one row, `abcdefghin`: each
+  character after the tenth overwrites the last column, so `jklm` is lost. Expected: `abcdefghij`, wrapped onto
+  `klmn`. The same at `d337e475`, before Task 263.
+- **Cause:** the columns for each character are opened before it is written, and `Buffer::open_columns` calls
+  `settle_wrap`, which drops the pending wrap. That is right for ICH (`CSI @`) and wrong for a write.
+  `ColumnOpening::Write` already tells the two apart.
+- **Reference terminals, from source:** xterm (`dotext`) resolves the pending wrap with `WrapLine` before the
+  write that calls `InsertChar`. Ghostty (`print`) also wraps first, and then inserts only when not at the end of
+  the line. tmux (`screen_write_cell`) opens the columns first, but that leaves its cursor past the last
+  column, so it still wraps. kitty's draw loop inserts after its own wrap check; confirm that at activation.
+- **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
+  deferred `R263.4`, and it needs its own insert benchmarks.
+- **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
+  right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
+
+---
+
+## Task 265 — Alternate-Screen Block Oracle
+
+**Stub.** Allocated by the maintainer from 263.C4 as a buffer bug: a resize on the primary screen breaking a
+tall block on the alternate screen. **The trace refuted that premise.** The buffer is right and the fuzz driver
+is wrong, so this is a small test fix.
+
+- **A fuzzer reaches it in under four minutes** (`multicell_ops`, 240-second run), so it can stop any clean run
+  of that target, the nightly one included.
+- **Reproduction,** as `multicell_ops` operations, on a buffer that starts at 4 columns, 40 rows and a
+  scrollback limit of 1. It fails at `d337e475` with `OrphanCell { row: 3, col: 0 }` after operation 7:
+  1. `Resize { columns: 10, rows: 5 }`
+  2. `EnterAlternate(Plain)`
+  3. `Block`, scale 4, natural width, text `U+1F1F8 U+200D U+1F600`
+  4. `ScrollDown(4)`
+  5. `LeaveAlternate`
+  6. `Resize { columns: 132, rows: 4 }`
+  7. `EnterAlternate(Plain)`
+- **What happens:** operation 3 draws two blocks. The second does not fit beside the first and wraps, which
+  scrolls the first one's top three rows off the alternate screen. Its last row stays, which the oracle
+  accepts. Operation 4 moves that row to row 4, and the resize to four rows leaves it on row 3, intact.
+- **Cause:** a width change on the primary screen makes the driver call `Oracles::forget_rows`, which drops the
+  known partial blocks of **both** screens. Only the primary reflows: `Buffer::resize_parked_alternate` clips the
+  alternate and never reflows it. Back on the alternate screen, the oracle no longer knows the block was
+  already partial.
+- **Fix, tried on a copy:** forget only the primary's partial blocks after a reflow. The seven operations and
+  the 89-operation input they came from then both pass. Commit the input as a regression.
+- **Reference terminals:** nothing to compare. No terminal's behaviour is in question, only the test's
+  bookkeeping. Of those consulted, kitty has these blocks; its resize was not examined.
+- **Why it was kept out of Task 263:** it was believed to be a defect in an unrelated resize path, which would
+  have made a focused change to erases harder to review.
 
 ---
 

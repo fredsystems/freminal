@@ -3773,8 +3773,8 @@ line selection, copy and URL detection joined them too.
 
 - **The three differences are deliberate. Do not "fix" them back to xterm.** xterm's rule predates
   reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45`, selection, printing and
-  `dabbrev-expand`, and keeping it across EL 2 costs xterm nothing. A terminal that reflows pastes unrelated lines together.
-  The terminals that do reflow end the wrap at EL 2:
+  `dabbrev-expand`, and keeping it across EL 2 costs xterm nothing. A terminal that reflows pastes
+  unrelated lines together. The terminals that do reflow end the wrap at EL 2:
   - **Ghostty** (`Terminal.zig`, `eraseLine`) resets it and says why in a comment: xterm preserves the
     flag for EL 2, but does not reflow.
   - **kitty** (0.51.1) keeps the flag in the row's last cell, so any erase that covers that cell clears
@@ -3821,8 +3821,8 @@ the `?1045` cycle through the scroll region is reduced modulo its height.
   After a failed `?45` wrap below a region the cursor stays on the last row reached; xterm leaves it
   one row up.
 - **Later deviation, also deliberate (Task 263): `?45` does not step back onto a row that EL 2, or an EL 1
-  or ED 1 covering the last column of the cursor row, erased.** xterm keeps its wrap flag there. freminal ends the wrap because it
-  reflows and xterm does not; see "An Erase Ends a Soft Wrap".
+  or ED 1 covering the last column of the cursor row, erased.** xterm keeps its wrap flag there. freminal
+  ends the wrap because it reflows and xterm does not; see "An Erase Ends a Soft Wrap".
 - **Entering VT52 mode saves and clears what xterm clears** (DECAWM, `?45`, `?1045`, DECLRMM and its
   left/right margins (the top/bottom region is kept), DECOM, IRM, LNM including the Enter key's copy, and the SGR rendition); `ESC <` restores
   them. The OSC 8 hyperlink is kept. DECSCNM is left alone: xterm clears the flag without repainting,
