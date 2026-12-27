@@ -72,6 +72,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
+| 263 | Stale Soft-Wrap Marks After an Erase | Small  | Planned   | None                  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -1487,6 +1488,92 @@ the wrong face for the same reason.
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
 Open for the lead (`Q262.x`): how far to go on the menu bar.
+
+---
+
+## Task 263 — Stale Soft-Wrap Marks After an Erase
+
+A row that continues the row above it is marked `RowJoin::ContinueLogicalLine`. No erase changes that
+mark. A program that wraps a line, erases it and prints separate lines in its place leaves the second
+line marked as a continuation of the first, so widening the window joins them: `one` and `two` become
+`onetwo`. Line selection, copy and URL detection read the same mark and join them too.
+
+Goal: an erase that ends a wrap also ends the mark, for every reader of it. Rows that really wrapped
+still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`.
+
+### Task 263 activation pass
+
+- **The mark sits one row lower than in other terminals.** xterm, kitty, Ghostty and tmux flag the row
+  that wraps; freminal marks the row it wraps onto. Ending the wrap of row R means giving row R+1
+  `NewLogicalLine`. `Buffer::set_slot_join` already does that, with the origin, the wrap column and
+  the row cache.
+- **No specification covers this.** ECMA-48 and the DEC manuals define what an erase does to cells and
+  do not mention a stored wrap, so xterm's source (patch 415) is matched instead:
+
+  | Operation            | xterm's wrap flag on the erased row                          |
+  | -------------------- | ------------------------------------------------------------ |
+  | EL 0, ECH, DCH       | Cleared, whatever the count                                  |
+  | EL 1, EL 2, ICH      | Kept                                                         |
+  | ED 0                 | Cleared on the cursor row and every row below                |
+  | ED 1                 | Cleared on the rows above; kept on the cursor row            |
+  | ED 2                 | Cleared on every screen row; kept on the last scrollback row |
+  | DECALN, overwriting  | Kept                                                         |
+  | Blank from scrolling | Clear, as freminal already does (`set_slot_join`)            |
+
+- **EL 2 is where matching xterm does not fix the bug.** The reproduction uses EL 2. xterm keeps the
+  flag, but it does not reflow. Ghostty clears it and gives that as the reason. kitty keeps the flag in
+  the last cell, so erasing that cell clears it. tmux clears it, and the flag of the row above. The
+  orchestrator replayed the reproduction through kitty 0.51.1: `one` and `two` stay apart. Replaying the
+  original recording at 250 columns, kitty breaks it at the same places as freminal.
+- **RIS is already correct.** It drops the rows.
+- **Narrowing garbles padded, autowrapped rows too.** At 20 columns, `alpha`, `bravo` and `charlie`
+  narrowed to 15 come out shifted and split (`charl` / `ie`). Those wraps are real, so that is reflow
+  working as designed and not part of this task. Returning to 20 columns restores them. Rows ended by
+  `\r\n` stay separate at every width tried.
+- **Existing tests hold the mark across EL 0.** The erased-tail fixtures in `flatten.rs`,
+  `selection_unit.rs` and the GUI's `selection_unit.rs` erase with EL 0 and expect the wrap to remain.
+  `DESIGN_DECISIONS.md` ("A word crosses a wrap only where copy would not pad") describes the same
+  state.
+
+### Task 263 rulings
+
+- **`R263.1`** (maintainer) — EL 2, and EL 1 covering the last column, end the wrap. xterm's rule was
+  written for a terminal that never reflows. The `?45` difference is recorded in `DESIGN_DECISIONS.md`,
+  beside Task 175's section too.
+- **`R263.2`** (orchestrator) — the first screen row starts a new line after ED 2, and after ED 0 from home.
+- **`R263.3`** (maintainer) — copying a wrapped line whose tail EL 0 erased may now give two lines. The
+  earlier decision is marked superseded where it is recorded, and its tests change with it.
+- **`R263.4`** (orchestrator) — full rows overwritten without an erase stay joined; logged as
+  `FUTURE_PLANS.md` B.89.
+
+### Task 263 subtasks
+
+- **263.1 — ECH, EL and DCH end the wrap of the cursor row.** One helper beside `set_slot_join`, called by
+  `erase_chars`, `erase_line_to_end`, `erase_line`, `erase_line_to_beginning` (last column only) and
+  `delete_chars`. An operation that returns early changes nothing. Tests: each operation clears the
+  mark; EL 1 elsewhere and ICH keep it; the row's own mark about the row above is untouched; `?45` and
+  line selection after each. The erased-tail fixtures are reworked in the same commit, keeping the
+  padding rule covered where a wrap can still have a gap (a wide glyph or block that wrapped whole and was
+  then overwritten by something narrower).
+- **263.2 — ED ends the wrap of every row it clears.** ED 0, ED 1 and ED 2, including the row below the
+  last cleared one and, per `R263.2`, the first screen row. Tests on both screens, with scrollback above,
+  and for ED 1 on the last column of the last row, which is ED 2. The `multicell_ops` fuzz target asserts the rule after every erase.
+- **263.3 — End-to-end reflow tests.** The file becomes `freminal-terminal-emulator/tests/reflow_wrap_marks.rs`:
+  wrapped rows join on widening, `\r\n` rows do not, erased and rewritten rows do not, and narrowing then
+  widening restores both kinds. The test that reads a recording is dropped, and the printing tests become
+  assertions. Lands with 263.1, whose fix the third needs.
+- **263.4 — Documents.** `docs/vt/` entries for EL, ED, ECH, DCH and ICH, each saying where xterm is matched and
+  where it is not; a `fixed` changelog fragment. The
+  `DESIGN_DECISIONS.md` record and B.89 were written before the code, as the orchestrator asked.
+- **263.5 — Branch review and fixes.**
+
+### Task 263 verification
+
+The version's three commands, `cargo xtask vt check`, `cargo xtask changelog check`,
+`cargo xtask lint-markdown` and `cargo xtask check-windows`. Every new test is run against the unfixed code
+first and must fail there, except those for behaviour that stays. The buffer and `terminal_state` fuzz
+targets replay clean. Erase and `build_snapshot()` benchmarks run before and after, once the maintainer
+agrees to share the machine.
 
 ---
 

@@ -1390,6 +1390,29 @@ or the goldens. **Scope:** Small (one workflow trigger, one reordered comparison
 
 ---
 
+### B.89 — Full Rows Overwritten Without an Erase Stay Joined
+
+**Severity: Low** | **Reference: Task 263 (ruling R263.4)**
+
+An erase ends a soft wrap; writing over the row does not. A program that goes back to a wrapped line and
+prints full-width rows over it, each ended by a newline and with no erase first, leaves the second row
+marked as a continuation of the first, and widening the window joins them. xterm and Ghostty keep the
+wrap here too. kitty does not: its flag lives in the last cell, so writing that cell clears it.
+
+**Why it is deferred:** the fix is a check on the text write path, whenever a write covers the row's last
+column without wrapping. That is the hottest path in the buffer, and the change would affect
+every program that repaints a wrapped line in place, not only those that erase.
+
+**Approach:** end the wrap when a line feed or cursor move leaves a row whose last column was rewritten
+since the row last wrapped, which keeps the check off the per-cell path. Measure the parser and insert
+benchmarks before and after. Tests: rewritten full rows stay apart on widening, and a line repainted in
+place keeps its wrap.
+**Trigger:** a report of lines joined on widening where the recording shows no erase, or other work that
+already tracks writes to the last column.
+**Scope:** Medium.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
