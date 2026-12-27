@@ -12,7 +12,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 //  Fallback order:
 //
 //      1. Bundled Primary Monospace Font (CaskaydiaCove Nerd Font), and the
-//         bundled proportional font of the chrome (IBM Plex Sans)
+//         bundled proportional fonts of the chrome (IBM Plex Sans, and
+//         CaskaydiaCove Nerd Font Propo for its icons)
 //      2. Bundled Nerd Symbols Fallback (same bundle or separate)
 //      3. User-Selected Primary Font (from config; optional)
 //      4. Emoji Fallback Font (best available from system)
@@ -32,6 +33,9 @@ const PRIMARY_BOLD_ITALIC: &str = "freminal-primary-bold-italic";
 
 /// The bundled proportional face the chrome's own text is drawn in.
 const CHROME_REGULAR: &str = "freminal-chrome-regular";
+
+/// The bundled face the chrome's proportional text takes its icons from.
+const CHROME_ICONS: &str = "freminal-chrome-icons";
 
 /// Shared, immutable bytes of one font file.
 ///
@@ -493,17 +497,31 @@ fn load_bundled_primary_fonts(defs: &mut FontDefinitions) {
 /// Put the bundled proportional face first in the proportional family.
 ///
 /// Behind it, for the characters it does not have, are egui's own faces and
-/// then the bundled terminal face, which has the Nerd Font icons and braille
-/// patterns that programs put in their titles. The user's terminal font is
-/// never put in this family: the chrome's proportional text does not follow it.
+/// then the proportional variant of the bundled terminal face, which has the
+/// Nerd Font icons and braille patterns that programs put in their titles. The
+/// user's terminal font is never put in this family: the chrome's proportional
+/// text does not follow it.
+///
+/// The terminal face itself will not do for the icons. It advances every
+/// character by one cell, and most of its icons are drawn wider than that, so
+/// they cover the space after them. The proportional variant advances an icon
+/// by its own width. The monospace family has the same overhang, and only looks
+/// right because its space is a whole cell wide.
 fn load_bundled_chrome_font(defs: &mut FontDefinitions) {
     defs.font_data.insert(
         CHROME_REGULAR.to_owned(),
         FontData::from_static(include_bytes!("../../../res/IBMPlexSans-Regular.ttf")).into(),
     );
+    defs.font_data.insert(
+        CHROME_ICONS.to_owned(),
+        FontData::from_static(include_bytes!(
+            "../../../res/CaskaydiaCoveNerdFontPropo-Regular.ttf"
+        ))
+        .into(),
+    );
     let faces = defs.families.entry(FontFamily::Proportional).or_default();
     faces.insert(0, CHROME_REGULAR.to_owned());
-    faces.push(PRIMARY_REGULAR.to_owned());
+    faces.push(CHROME_ICONS.to_owned());
 }
 
 // The bundled Noto Color Emoji floor is applied on the terminal
@@ -893,7 +911,7 @@ mod system_fallback {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHROME_REGULAR, ChromeFonts, FamilyCache, FamilyLookup, PRIMARY_REGULAR, ResolvedFont,
+        CHROME_ICONS, CHROME_REGULAR, ChromeFonts, FamilyCache, FamilyLookup, ResolvedFont,
         UserFontOutcome, add_fallback_to_every_family,
     };
     use std::sync::Arc;
@@ -1136,7 +1154,7 @@ mod tests {
         assert_eq!(faces[0], CHROME_REGULAR);
         let eguis = &egui::FontDefinitions::default().families[&egui::FontFamily::Proportional];
         assert_eq!(&faces[1..=eguis.len()], eguis.as_slice());
-        assert_eq!(&faces[eguis.len() + 1..], [PRIMARY_REGULAR]);
+        assert_eq!(&faces[eguis.len() + 1..], [CHROME_ICONS]);
 
         // The first face with a character is the one it is drawn in, and this
         // one has all of printable ASCII.
@@ -1162,6 +1180,55 @@ mod tests {
                     font.family
                 );
             }
+        }
+    }
+
+    /// The room between what is drawn of `icon` and what is drawn of the word
+    /// after it, in points, with one space between them. `None` if the face
+    /// draws nothing for the icon.
+    fn room_after(ctx: &egui::Context, font: &egui::FontId, icon: char) -> Option<f32> {
+        let galley = ctx.fonts_mut(|fonts| {
+            fonts.has_glyph(font, icon).then(|| {
+                fonts.layout_no_wrap(format!("{icon} src"), font.clone(), egui::Color32::WHITE)
+            })
+        })?;
+        let glyphs = &galley.rows.first()?.glyphs;
+        let (icon, word) = (glyphs.first()?, glyphs.get(2)?);
+        let icon_end = icon.pos.x + icon.uv_rect.offset.x + icon.uv_rect.size.x;
+        (icon.uv_rect.size.x > 0.0).then_some(word.pos.x + word.uv_rect.offset.x - icon_end)
+    }
+
+    #[test]
+    fn no_icon_is_drawn_over_the_space_after_it() {
+        // The private-use ranges Nerd Fonts puts its icons in.
+        let icons = || (0xe000..=0xf8ff_u32).chain(0xf_0000..=0xf_2000);
+        // Most icons of the monospace family are wider than their cell too, but
+        // the space after them is a whole cell: the widest just touch the word.
+        for (family, least_room) in [
+            (egui::FontFamily::Proportional, 1.0),
+            (egui::FontFamily::Monospace, 0.0),
+        ] {
+            let ctx = egui::Context::default();
+            let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
+            registered_fonts(&ctx);
+            let font = egui::FontId::new(13.0, family.clone());
+
+            let rooms: Vec<(char, f32)> = icons()
+                .filter_map(char::from_u32)
+                .filter_map(|icon| Some((icon, room_after(&ctx, &font, icon)?)))
+                .collect();
+            assert!(rooms.len() > 9000, "setup: {} icons", rooms.len());
+            let covered: Vec<_> = rooms
+                .iter()
+                .filter(|(_, room)| *room < least_room)
+                .collect();
+            assert!(
+                covered.is_empty(),
+                "{family:?}: {} of {} icons reach the next word: {:?}",
+                covered.len(),
+                rooms.len(),
+                covered.iter().take(5).collect::<Vec<_>>()
+            );
         }
     }
 

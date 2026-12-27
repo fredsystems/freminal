@@ -993,6 +993,9 @@ The wiring is in files this task does not own and overlaps B.21. Recommendation:
   it needs a taller row at rest.
 - **`R261.11` (orchestrator) — `docs/tabs.md`, `config_example.toml` and
   `nix/home-manager-module.nix` are granted** for `261.C7`.
+- **`R261.12` (maintainer) — bundle CaskaydiaCove Nerd Font Propo as the last fallback for Modern
+  text**, unmodified and from the release of the faces already bundled. `res/` and `ATTRIBUTIONS.md`
+  are granted for it. Retro does not take it: `R261.6` made its chrome monospace on purpose.
 
 **`261.C3` is moved forward** (lead's choice, invited by the orchestrator): it lands on its own
 directly after 261.1. The lifts then run under a legibility test that exercises both profiles, and
@@ -1008,6 +1011,28 @@ renaming scenarios changed, and only vertically: no x position and no colour did
 drawn 24 pt tall in Modern and 20 pt in Retro. `261.C7` is done too; `261.C10` is also recorded in
 Task 88's section.
 
+`261.C12` is done. The space after an icon was never lost: the icon was drawn over it. The terminal
+face advances each icon by one cell and draws most of them wider. Measured for the folder icon
+(U+F07B) at 13 pt:
+
+| Face, and where it is used   | Icon advance | Icon drawn | Overhang | Space after it |
+| ---------------------------- | ------------ | ---------- | -------- | -------------- |
+| Terminal face, Modern before | 7.62 pt      | 12 pt      | 4.38 pt  | 3.07 pt        |
+| Terminal face, Retro         | 7.62 pt      | 12 pt      | 4.38 pt  | 7.62 pt        |
+| Propo variant, Modern now    | 12.00 pt     | 12 pt      | 0.00 pt  | 3.07 pt        |
+
+- In Modern, 7,058 of 10,429 icons left under 1 pt before the next word at scale factor 1; none of the
+  variant's 10,538 does. A space before an icon was never affected.
+- **Retro is only right by accident.** It has the same overhang, hidden because its space is a whole
+  cell. Even so, 57 of its 10,426 icons just touch the next word. A narrower space or another face in
+  Retro would bring the overlap back; `no_icon_is_drawn_over_the_space_after_it` fails if it does with
+  the bundled face. A user's own terminal font is not covered by the test.
+- The file is from Nerd Fonts `v3.4.0`. The archive's published checksum was verified, and the four
+  faces already bundled are byte-identical to the ones in it. The release binary grew by 2,892,784
+  bytes (58.63 to 61.53 MB).
+- No changelog fragment of its own: no release had the overlap, and the Plex fragment says that icons
+  now show.
+
 | Entry     | Found in, and impact                                                                                                                                                                                               | Fix and verification                                                                                          | Home                                                     |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | `261.C1`  | `menu.rs` docs of `show_single_tab`, `close_ink` and `tab_frame` describe amber text, a bell tint and an accent-coloured border that the code does not draw, which misleads readers                                | Rewrite to match the code; by review                                                                          | 261.2                                                    |
@@ -1021,7 +1046,7 @@ Task 88's section.
 | `261.C9`  | `fonts.rs`: proportional text has no Nerd Font icon or braille pattern, so titles that programs set show missing-glyph boxes in Modern                                                                             | Put the bundled terminal face behind egui's own; glyph test                                                   | 261.7                                                    |
 | `261.C10` | `fonts.rs`: no chrome family has a Chinese, Japanese or Korean face, so such tab titles show missing-glyph boxes                                                                                                   | Add the system fallback face the terminal grid uses; glyph test                                               | Task 88, which owns CJK support and its testing          |
 | `261.C11` | `menu.rs`, the tab rename field: it is taller than a tab's row, so the bar and the terminal below it move while a tab is renamed. Existing in both profiles (3 pt); the taller chrome face makes it 5 pt in Modern | Keep the field inside the row in both profiles; panel-height test while renaming; seen at the next checkpoint | Directly before 261.8 (`R261.10`)                        |
-| `261.C12` | `fonts.rs`, seen at gate 2: Modern text takes Nerd Font icons from the terminal face, whose icons are wider than the one cell they advance, so an icon covers the narrower space after it                          | Awaiting a ruling on the icon face; test that no icon reaches the next word                                   | Before 261.8                                             |
+| `261.C12` | `fonts.rs`, seen at gate 2: Modern text takes Nerd Font icons from the terminal face, whose icons are wider than the one cell they advance, so an icon covers the narrower space after it                          | Proportional variant of the same face (`R261.12`); test over every icon                                       | Before 261.8                                             |
 
 ---
 

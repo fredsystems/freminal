@@ -79,6 +79,11 @@ full upstream license texts are bundled under [`res/fonts/`](res/fonts/).
 - **License text:**
   [`res/fonts/CaskaydiaCove-NerdFont-LICENSE.md`](res/fonts/CaskaydiaCove-NerdFont-LICENSE.md)
 - **Files:** `res/CaskaydiaCoveNerdFont-{Regular,Bold,Italic,BoldItalic}.ttf`
+  and `res/CaskaydiaCoveNerdFontPropo-Regular.ttf`, the variant whose icons
+  advance by their own width, which menus and tab titles use. All five are the
+  upstream files of release
+  [`v3.4.0`](https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.4.0),
+  unmodified.
 
 ### IBM Plex Sans
 
