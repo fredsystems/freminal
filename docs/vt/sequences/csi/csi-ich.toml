@@ -21,7 +21,9 @@ Clears a pending wrap: the next printed character is written where the cursor is
 first. While the cursor is outside the left and right margins nothing happens, and a pending wrap
 stays.
 
-A line that had wrapped onto the next row still does after an insert.
+A line that had wrapped onto the next row still does after an insert, unless the insert takes apart a large
+character (text sizing) more than one row tall. That character is erased whole, which ends the wrap of each
+row whose last column it covered.
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''

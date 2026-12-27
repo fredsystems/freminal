@@ -1106,6 +1106,8 @@ fn bench_erase_display(c: &mut Criterion) {
             },
             |mut buf| {
                 buf.erase_to_end_of_display();
+                // Returned, so that dropping it is not timed.
+                std::hint::black_box(buf)
             },
             BatchSize::SmallInput,
         );

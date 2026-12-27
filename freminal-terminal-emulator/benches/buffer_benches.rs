@@ -1456,15 +1456,15 @@ fn bench_snapshot_after_el2(
         );
 
         group.bench_function(id, |b| {
-            b.iter_batched(
+            // The emulator is borrowed and the snapshot returned, so that
+            // dropping them is not timed.
+            b.iter_batched_ref(
                 || {
                     let (mut emulator, _) = build();
                     emulator.internal.handle_incoming_data(erase);
                     emulator
                 },
-                |mut emulator| {
-                    std::hint::black_box(emulator.build_snapshot());
-                },
+                |emulator| std::hint::black_box(emulator.build_snapshot()),
                 criterion::BatchSize::PerIteration,
             );
         });
