@@ -158,7 +158,23 @@ impl SpliceHistory {
     }
 
     /// A boundary for something cut at `generation`.
+    ///
+    /// Markers no longer held by anyone are dropped first. A pane whose output
+    /// only appends never splices, so never prunes, and would otherwise keep
+    /// one for every corpus it ever accepted.
+    ///
+    /// At most seven are kept besides `end`, because each is held by one of
+    /// these, and each of these holds one:
+    ///
+    /// - the corpus waiting in the slot for the search thread;
+    /// - the corpus the thread has taken and not yet extracted;
+    /// - the text the thread holds;
+    /// - the order, or the answer made from it, that the thread is working on;
+    /// - the answer waiting in the slot for the pane;
+    /// - the answer the pane holds until it has followed that far;
+    /// - the marker made here, for the corpus about to be posted.
     pub fn boundary(&mut self, generation: ReflowGeneration) -> Boundary {
+        self.pins.retain(|pin| Arc::strong_count(pin) > 1);
         let boundary = Arc::new(generation);
         self.pins.push(Arc::clone(&boundary));
         boundary
@@ -738,6 +754,8 @@ pub(super) mod tests {
     use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
+
+    use conv2::ValueFrom;
 
     use crate::gui::search_engine::{COMPILATIONS, EXTRACTIONS, MATCH_CAP, MatchTotal, SCANS};
     use crate::gui::test_support::ShowHarness;
@@ -1602,6 +1620,207 @@ pub(super) mod tests {
         assert!(window.requests > 0, "a fresh search was asked for");
 
         window.assert_recovers(all, "needle pinned");
+    }
+
+    // ── The markers kept stay bounded ───────────────────────────────────────
+
+    /// The most pins the history holds, as [`SpliceHistory::boundary`]
+    /// documents.
+    const MOST_PINS: usize = 7;
+
+    /// Rows with a "needle" on the eleventh.
+    fn needle_on_row_ten() -> Vec<&'static str> {
+        let mut rows = vec!["-"; 10];
+        rows.push("needle");
+        rows
+    }
+
+    /// Accept a corpus cut at the newest generation of `log`, as a frame does.
+    fn arrive(search: &mut SearchState, log: &ReflowLog) {
+        let rows = needle_on_row_ten();
+        let _ = search.step_corpus(
+            Some(corpus_at(&rows, log.latest())),
+            extent(rows.len()),
+            log.latest(),
+            0.0,
+        );
+        assert!(
+            search.splices.pins.len() <= MOST_PINS,
+            "{} markers kept",
+            search.splices.pins.len()
+        );
+    }
+
+    /// Splice one row in below the fifth, and follow it.
+    fn splice_and_follow(search: &mut SearchState, log: &mut ReflowLog, n: u64) {
+        let followed = log.latest();
+        log.push(ReflowRemap::splice(
+            RowNumber::ZERO.saturating_add(5),
+            0,
+            1,
+            RowNumber::ZERO.saturating_add(20 + usize::value_from(n).unwrap_or(0)),
+        ));
+        search.follow_splices(
+            log.entries().filter(|entry| entry.generation() > followed),
+            log.latest(),
+        );
+    }
+
+    #[test]
+    fn corpora_arriving_with_no_splice_leave_a_bounded_number_of_markers() {
+        let mut search = open_search("needle", WorkerProbe::default());
+        let log = ReflowLog::default();
+        for _ in 0..5_000 {
+            arrive(&mut search, &log);
+            search.advance_search(log.latest());
+        }
+    }
+
+    #[test]
+    fn corpora_replaced_under_a_held_scan_leave_a_bounded_number_of_markers() {
+        let (hold, probe) = Hold::at_row(2);
+        let mut search = open_search("needle", probe);
+        let mut log = ReflowLog::default();
+        arrive(&mut search, &log);
+        search.advance_search(log.latest());
+        hold.wait_until_held();
+
+        for n in 0..3_000u64 {
+            if n % 100 == 0 {
+                splice_and_follow(&mut search, &mut log, n / 100);
+            }
+            arrive(&mut search, &log);
+            search.advance_search(log.latest());
+        }
+        hold.release();
+        for n in 0..3_000u64 {
+            if n % 100 == 0 {
+                splice_and_follow(&mut search, &mut log, 30 + n / 100);
+            }
+            arrive(&mut search, &log);
+            search.advance_search(log.latest());
+        }
+    }
+
+    /// The scan in hand and the corpus waiting behind it each need their
+    /// generation kept, however many corpora came and went between them.
+    #[test]
+    fn markers_in_use_survive_thousands_of_replaced_corpora() {
+        let (hold, probe) = Hold::at_row(2);
+        let mut search = open_search("needle", probe);
+        let mut log = ReflowLog::default();
+        arrive(&mut search, &log);
+        search.advance_search(log.latest());
+        hold.wait_until_held();
+
+        splice_and_follow(&mut search, &mut log, 0);
+        for _ in 0..5_000 {
+            arrive(&mut search, &log);
+        }
+        splice_and_follow(&mut search, &mut log, 1);
+        splice_and_follow(&mut search, &mut log, 2);
+        hold.release();
+        // The held scan's answer, which only its own generation can carry
+        // forward, then the waiting corpus's.
+        worker(&search).wait_for_answer();
+        worker(&search).wait_for_answer();
+        search.advance_search(log.latest());
+
+        let rows: Vec<_> = search.matches.iter().map(|m| m.row).collect();
+        assert_eq!(rows, [RowNumber::ZERO.saturating_add(12)]);
+    }
+
+    // ── What ends the markers ───────────────────────────────────────────────
+
+    /// A weak handle on every marker a search has made while its thread was
+    /// held scanning the first corpus, with splices followed now and then.
+    fn markers_made(
+        search: &mut SearchState,
+        hold: &Hold,
+    ) -> Vec<std::sync::Weak<ReflowGeneration>> {
+        let mut log = ReflowLog::default();
+        arrive(search, &log);
+        search.advance_search(log.latest());
+        hold.wait_until_held();
+        // The first is the one the text being scanned holds.
+        let mut markers: Vec<_> = search.splices.pins.iter().map(Arc::downgrade).collect();
+        assert_eq!(markers.len(), 1, "fixture");
+        for n in 0..1_000u64 {
+            if n % 100 == 0 {
+                splice_and_follow(search, &mut log, n / 100);
+                markers.push(Arc::downgrade(&search.splices.end));
+            }
+            arrive(search, &log);
+            markers.extend(search.splices.pins.last().map(Arc::downgrade));
+        }
+        assert!(markers[0].upgrade().is_some(), "fixture: still in use");
+        markers
+    }
+
+    /// Wait for every one of `markers` to be dropped.
+    fn assert_all_die(markers: &[std::sync::Weak<ReflowGeneration>]) {
+        let deadline = std::time::Instant::now() + GUARD;
+        loop {
+            let alive = markers.iter().filter(|m| m.strong_count() > 0).count();
+            if alive == 0 {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{alive} of {} markers are still alive",
+                markers.len()
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn closing_search_leaves_no_marker_alive() {
+        let (hold, mut probe) = Hold::at_row(2);
+        let (ended_tx, ended) = crossbeam_channel::unbounded();
+        probe.ended = Some(ended_tx);
+        let mut search = open_search("needle", probe);
+        let markers = markers_made(&mut search, &hold);
+
+        search.close();
+        hold.release();
+        ended.recv_timeout(GUARD).expect("the thread ends");
+
+        assert_all_die(&markers);
+    }
+
+    /// The thread lives on through a re-wrap, so the markers go once it has
+    /// read the new order and a frame has emptied the answer slot.
+    #[test]
+    fn a_re_wrap_leaves_no_marker_alive() {
+        let (hold, probe) = Hold::at_row(2);
+        let mut search = open_search("needle", probe);
+        let markers = markers_made(&mut search, &hold);
+        let applied = search.corpus_reflow;
+
+        search.invalidate_for_reflow();
+        hold.release();
+        search.advance_search(applied);
+
+        assert_all_die(&markers);
+        assert!(matches!(search.worker, WorkerSlot::Running(_)));
+    }
+
+    #[test]
+    fn a_closed_search_gains_no_markers_from_corpora_or_splices() {
+        let (mut harness, mut snap) = pinned_pane(WorkerProbe::default());
+        harness.view_state.search_state.close();
+        for _ in 0..20 {
+            harness.send_search_reply();
+            harness.show_frame(&snap, Vec::new());
+            snap = scroll(&mut harness);
+        }
+
+        let search = &harness.view_state.search_state;
+        assert_eq!(harness.unread_search_replies(), 0, "fixture: replies taken");
+        assert!(matches!(search.worker, WorkerSlot::NotStarted));
+        assert_eq!(search.splices.pins.len(), 0);
+        assert_eq!(search.splices.links.len(), 0);
     }
 
     #[test]

@@ -1759,8 +1759,16 @@ from generated documentation. With the work staged, undoing a fault is `git rest
 - **`81.C15` — each refreshed text leaves a marker behind.** `SpliceHistory::boundary` keeps one for every
   text the pane accepts, and dead ones were cleared only when the pane followed a row change. With search
   open over ordinary output they pile up, up to four a second, until search closes or the pane resizes.
-  Introduced by 81.6b and found while writing its benchmark, before any timing. Estimated at about 0.5 MB
-  an hour per searching pane, not measured. **Home: fixed in this task, straight after the benchmark.**
+  Introduced by 81.6b and found while writing its benchmark, before any timing. The review of 81.6b missed it.
+  **Measured** at `e3fffbe4`: 81,512 KiB for 2,000,000 texts accepted, growing in a straight line, so
+  about 42 bytes each. At the highest rate the pane asks for, four a second, that extrapolates to about
+  0.6 MB an hour for each searching pane. **What ends it:** nothing limited it while search stayed open.
+  Closing search drops every marker. The process keeps the freed memory for reuse, and three further
+  sessions of the same size did not raise it (78,988 KiB each time). **81.6 is not affected:** the
+  markers do not exist before 81.6b. **Fixed:** dead markers
+  are dropped as each text arrives, so at most eight are kept, one for each thing that can still need
+  one. The same 2,000,000 texts now add 4 KiB. Tests prove that closing search and a re-wrap leave none
+  alive, and that a pane with search closed gains none.
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -1846,6 +1854,9 @@ Taken by the orchestrator on 2026-12-27.
   - **The other figures have no baseline** and are judged against 1 ms, this repository's frame target:
     6% of a 60 Hz frame (16.7 ms) and 14% of a 144 Hz frame (6.9 ms). If 100,000 matches exceed it, that
     is a finding, and the bar stays.
+- **`R81.22`** — `81.C15` is fixed before anything is timed, with its growth measured, what ends it
+  stated, and 81.6 and 81.6b told apart. The pull request should also recommend the pattern of
+  `search_frame`: a benchmark that asserts, outside the timing, that it reaches the path it names.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions
