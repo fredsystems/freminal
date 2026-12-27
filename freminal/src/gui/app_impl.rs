@@ -5960,8 +5960,8 @@ impl FreminalGui {
         if let Some(cmds) = cmds_opt {
             self.inject_layout_commands(&cmds);
         } else if !self.has_live_window() {
-            // The first window's tabs could not be built (every pane spawn
-            // failed) and no other window holds a live pane.  Without this
+            // The first window's tabs could not be built (no tab's first pane
+            // spawned) and no other window holds a live pane.  Without this
             // the window would be left blank and unrecoverable.  Record a
             // fatal error so the next frame renders the Exit panel.  A more
             // specific per-pane spawn error has already been surfaced as a
