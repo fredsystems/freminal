@@ -1775,7 +1775,7 @@ fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
 //
 // `build_snapshot` copies the buffer's command blocks into the snapshot's
 // `Arc<[CommandBlock]>` on every call; each `CommandBlock` owns heap `String`s
-// (`key`, `cwd`), so the copy is O(blocks) allocations whether or not any
+// (`key.aid`, `cwd`), so the copy is O(blocks) allocations whether or not any
 // block changed. This group measures that cost with 0 / 500 / 10 000 blocks
 // (10 000 is the retained-block cap at the default scrollback limit):
 //

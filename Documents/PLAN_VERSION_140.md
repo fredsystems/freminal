@@ -915,6 +915,11 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   **Done.**
 - **258.6 — The kitty page's status for shell integration** (`258.C6`). "Not supported" keeps one entry,
   drag and drop. **Done.**
+- **258.7 — Second review's fixes.** The changelog says what a user sees when `fid` identity goes: a
+  shell started inside another, both sending the old form, ends the outer command's block early. It
+  also names the lost `freminal_move_keys=1`. The kitty page's limits are completed against kitty's
+  documentation, and `move-keys=`, which kitty does not document, is dropped from them. One assertion
+  that could not fail is removed. **Done.**
 
 ### Task 258 cleanup entries
 

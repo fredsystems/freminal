@@ -376,7 +376,7 @@ Limits: Kitty's own window-chrome keys such as `url_color` are answered as unkno
 
 Freminal does not load kitty's own shell scripts; it has its own [shell integration](shell-integration.md). If kitty's scripts run in a pane anyway, the prompt markers they send build command blocks there, as any other tool's do. Once freminal's own scripts have sent a marker in that pane, kitty's markers are ignored, so you do not get duplicate blocks. See [how freminal treats OSC 133](vt/concepts/osc-133-freminal.md) and [OSC 133 A](/docs/vt/osc-133-a/).
 
-Limits: Freminal moves the cursor on a click only at a prompt that asks for it, while kitty also does so at prompts that do not ask. The `move-keys=` and `special_key=` options are ignored, and so is kitty's own `k` prompt mark.
+Limits: Freminal moves the cursor on a click only at a prompt that asks for it, while kitty also does so at prompts that do not ask. The `redraw=` and `special_key=` options are ignored, and so is kitty's own `k` prompt mark. The command line that kitty's scripts report when a command starts (`cmdline=` or `cmdline_url=`) is ignored too.
 
 ## Not supported
 

@@ -1178,10 +1178,6 @@ mod tests {
     #[test]
     fn parse_non_utf8_option_value_counts_as_missing() {
         assert_eq!(
-            parse_ftcs_params(b"P;k=\xe9"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Initial))
-        );
-        assert_eq!(
             parse_ftcs_params(b"D;3;err=\xe9"),
             Some(finished(foreign(None), FinishStatus::Code(3)))
         );
