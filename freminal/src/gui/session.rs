@@ -224,6 +224,8 @@ impl FreminalGui {
             return;
         };
 
+        self.note_ended_panes();
+
         // Build the session layout and serialize it in memory so we can
         // fingerprint the exact bytes we would write.  No disk read-back: the
         // fingerprint compares against the last value *we* wrote this run.
@@ -278,6 +280,26 @@ impl FreminalGui {
                     "maybe_auto_save_session: failed to write {}: {e}",
                     path.display()
                 );
+            }
+        }
+    }
+
+    /// Record the panes whose program has just ended. A hidden window, or one
+    /// drawn after this save, has not been polled yet, and its dead pane would
+    /// be saved without its folder before a copy was asked for.
+    fn note_ended_panes(&mut self) {
+        for win in self.windows.values_mut() {
+            for tab in win.tabs.iter_mut() {
+                let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
+                    continue;
+                };
+                for pane in panes {
+                    // Its window closes the pane at its next pass.
+                    let _ = pane.poll_exit();
+                    if let Some(input) = pane.ended {
+                        self.restored_session.note_ended(pane.id, input);
+                    }
+                }
             }
         }
     }
@@ -812,7 +834,7 @@ mod protection_tests {
     use crate::gui::FreminalGui;
     use crate::gui::frame_drain::DeadPaneOutcome;
     use crate::gui::layout_ops::PendingLayoutWindow;
-    use crate::gui::pane_exit::ChildInput;
+    use crate::gui::pane_exit::{ChildInput, PaneDeath};
     use crate::gui::panes::{PaneId, PaneLife};
     use crate::gui::restored_session::LayoutSource;
     use crate::gui::test_support::{RecordingSink, gui_with_layout_library, pane_mut};
@@ -982,13 +1004,13 @@ mod protection_tests {
     /// The user is told at the first frame, not a minute later.
     #[test]
     fn the_next_frame_with_a_window_makes_the_copy() {
-        let (gui, _, dir) = gui_with_layout_library(&Config::default(), &[]);
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[]);
         std::fs::write(session_in(&dir), SAVED).expect("write the session");
         gui.request_session_copy();
         gui.poll_session_copy();
         assert!(copies(&dir).is_empty(), "no window, so no save to come");
 
-        let (gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
         std::fs::write(session_in(&dir), SAVED).expect("write the session");
         gui.request_session_copy();
         gui.poll_session_copy();
@@ -1087,6 +1109,39 @@ mod protection_tests {
         gui.last_session_fingerprint = None;
         gui.maybe_auto_save_session(None);
         assert_eq!(copies(&dir).len(), 1);
+    }
+
+    /// Shells that exit in different minutes, with a save after each, use one
+    /// copy: the first, which holds them all.
+    #[test]
+    fn panes_that_end_one_after_another_make_one_copy() {
+        let (mut gui, ids, dir) = restored(&[8]);
+        for id in &ids[0][..7] {
+            end(&mut gui, 1, *id, ChildInput::Never);
+            pass(&mut gui, 1);
+            gui.last_session_fingerprint = None;
+            gui.maybe_auto_save_session(None);
+        }
+        assert_eq!(copies(&dir).len(), 1);
+        assert_eq!(read(&copies(&dir)[0]), SAVED);
+    }
+
+    /// The program ended but its window has not run since, as when it is
+    /// hidden. The copy is made by the very save that finds out.
+    #[test]
+    fn a_save_notices_a_pane_that_has_just_ended() {
+        let (mut gui, ids, dir) = restored(&[2]);
+        let (death_tx, death_rx) = crossbeam_channel::bounded(1);
+        pane_mut(&mut gui, WindowId::for_test(1), ids[0][0]).pty_dead_rx = death_rx;
+        death_tx
+            .send(PaneDeath::Closed(ChildInput::Never))
+            .expect("send the death");
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 1);
+
+        // The pane still closes when its window next runs.
+        pass(&mut gui, 1);
+        assert_eq!(gui.windows[&WindowId::for_test(1)].tabs.tab_count(), 1);
     }
 
     /// The same for a pane held open after its shell exited: it is saved

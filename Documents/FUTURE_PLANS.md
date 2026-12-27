@@ -1413,6 +1413,20 @@ layouts spawn panes.
 
 ---
 
+### B.92 — Measure a Toast's Text Once
+
+A toast's text is measured again on every frame while it is on screen, though it changes only when a
+program updates the notification. Task 265 (`265.C7`) limited how much is measured, so the cost is
+bounded; this would remove it for a toast that has not changed. Key the fitted lines by toast, scale
+and width, and drop them when `replace_keyed` changes the text.
+
+Measured after that limit, for one error toast: 50 chars a frame for a 40-char detail, 1,602 for 200
+chars, and 2,211 for anything from 1,024 chars up. That took about 2, 31 and 44 µs in a release
+build on a shared machine, so the times are approximate. Judge from that whether it is worth doing.
+**Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

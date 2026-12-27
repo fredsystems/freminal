@@ -223,7 +223,7 @@ impl FreminalGui {
     ///
     /// Called every frame, so a copy that failed is left for the next save to
     /// try again. With no live window nothing is saved either.
-    pub(super) fn poll_session_copy(&self) {
+    pub(super) fn poll_session_copy(&mut self) {
         if self.session_copy.get() == SessionCopyNeed::Needed && self.has_live_window() {
             self.copy_session_if_needed();
         }
@@ -231,7 +231,7 @@ impl FreminalGui {
 
     /// Copy the session file if that is needed, tell the user where the copy
     /// is, and say whether a save may now replace the file.
-    pub(super) fn copy_session_if_needed(&self) -> SessionFile {
+    pub(super) fn copy_session_if_needed(&mut self) -> SessionFile {
         let need = self.session_copy.get();
         if need == SessionCopyNeed::NotNeeded {
             return SessionFile::Replaceable;
@@ -242,6 +242,8 @@ impl FreminalGui {
         match keep_copy(&session, SystemTime::now()) {
             Ok(kept) => {
                 self.session_copy.set(SessionCopyNeed::NotNeeded);
+                self.restored_session.note_copied();
+                self.take_waiting_session_windows();
                 if let KeptCopy::Written(copy) | KeptCopy::AlreadyKept(copy) = kept {
                     info!("The last session is kept in {}", copy.display());
                     self.push_error_toast(

@@ -109,7 +109,9 @@ impl Pane {
         match self.pty_dead_rx.try_recv() {
             Ok(PaneDeath::Closed(input)) => {
                 self.ended = Some(input);
-                return PaneExit::Close;
+                // Kept, so a later poll says the same: the first one may be
+                // made by a caller that does not close panes.
+                self.life = PaneLife::CloseRequested;
             }
             Ok(PaneDeath::Held(input)) => {
                 self.ended = Some(input);
@@ -204,6 +206,15 @@ mod tests {
         assert_eq!(pane.poll_exit(), PaneExit::Keep);
         tx.send(PaneDeath::Closed(ChildInput::Never)).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Close);
+    }
+
+    #[test]
+    fn a_closed_death_is_reported_by_every_later_poll() {
+        let (mut pane, tx) = pane_with_death_sender();
+        tx.send(PaneDeath::Closed(ChildInput::Never)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(pane.poll_exit(), PaneExit::Close);
+        }
     }
 
     #[test]

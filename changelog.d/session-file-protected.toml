@@ -16,6 +16,4 @@ all come back, the next save replaced the file, and the rest of the arrangement 
 
 Only the five most recent copies are kept, in the layouts folder, so recover a missing arrangement
 soon. Sessions lost before this change cannot be recovered.
-
-Error messages now wrap onto several lines instead of being cut off after one.
 """

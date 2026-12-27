@@ -1576,6 +1576,8 @@ sampled starts, all with the same counts.
 - **`R265.19`** (orchestrator) — the copy also covers restored panes that ended by themselves without
   input while others live on, and restored windows that never opened. This closes `265.C6` in this
   pull request, and subtask 265.6b is dropped. The limit of five copies is stated plainly to users.
+- **`R265.20`** (orchestrator) — the text a toast measures is limited per line, not cached: a cache
+  misses on the first frame and whenever a program changes the text. `265.C7` records the fault.
 
 ### Task 265 semantics
 
@@ -1622,7 +1624,7 @@ which side of it a move right or down lands on.
 
 Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
 commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
-Only `265.C1` and `265.C5` are authorized so far.
+Only `265.C1` and `265.C5` to `265.C7` are authorized so far.
 
 - **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
   position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
@@ -1688,13 +1690,37 @@ fixing the first, also by reading.
   directory, so a spawn fails when a system resource runs out, or when the shell set in the
   configuration or with `--shell` no longer exists. The second fails every pane at once. _Fix:_ see
   the design below. _Home:_ its own pull request straight after `265.C1` (`R265.13`), with `R265.16`
-  to `R265.18`, branch `task-265/session-backup`.
+  to `R265.20`, branch `task-265/session-backup`.
 - **`265.C6` — Part of a restored session can still be dropped without a copy** (`session.rs`,
   `restored_session.rs`). _Impact:_ rare. Two cases, both found by reading. A restored shell that
   exits by itself while others keep running leaves its pane out of the next save. A restored window
   the system refuses to open is logged and never built, so its panes are left out too. _Proposed
   fix:_ mark a copy as needed in both cases, as for a pane that cannot start. _Tests:_ one per case.
   _Fixed_ with `265.C5` (`R265.19`).
+- **`265.C7` — A program could set the cost of every frame with a long notification**
+  (`toast/layout.rs`, `fit_text`). Found while costing wrapped error messages; it predates this
+  branch. A toast's whole text was measured again on every frame, about twice over, to show one line
+  of it. A notification can carry 1 MB, and a critical one stays until dismissed. _Impact:_
+  untrusted output, including a remote host's, set unbounded work on the GUI thread. _Measured:_ see
+  the table below. _Fix:_ at most 128 chars are measured for each line a text may take, for titles,
+  details and button labels. _Tests:_ a counter of chars measured has a fixed maximum at 1 MB and
+  does not change at 2 MB; both sides of the limit; the narrowest letters overflow a line before it.
+  _Fixed_ here (`R265.20`). Caching the measurement is `FUTURE_PLANS.md` B.92.
+
+  Chars measured per frame for one error toast, which do not depend on the machine's load. The times
+  are approximate: release build, shared machine. "Before" is `89c98b3d`.
+
+  | Detail       | Chars before | Chars now | Time before | Time now |
+  | ------------ | ------------ | --------- | ----------- | -------- |
+  | 40 chars     | 50           | 50        | 2 µs        | 2 µs     |
+  | 200 chars    | 554          | 1,602     | 11 µs       | 31 µs    |
+  | 1,024 chars  | 2,237        | 2,211     | 27 µs       | 44 µs    |
+  | 65,536 chars | 131,265      | 2,211     | 1.6 ms      | 44 µs    |
+  | 1 MB         | 2,097,345    | 2,211     | 32 ms       | 44 µs    |
+
+  A message that fits one line costs the same. A medium-length error costs more than before, about
+  three times the chars at 200, because it is drawn on several lines instead of being cut. The cost
+  no longer grows past about 2,200 chars for such text, and a test holds it under a fixed maximum.
 
 ### `265.C5` design: the ways a session file is destroyed
 
@@ -1722,7 +1748,9 @@ save runs only while one window is left, and Quit All passes its own window in.
 - _When, later on._ A restored pane ended by itself without input, or a restored window is still
   waiting to open. The save itself checks for these: when every pane goes, nothing is saved and
   nothing needs copying. The file still lists the pane at that point, because no save has dropped
-  it yet.
+  it yet. A pane counts only until a copy holds it: panes that go one by one would otherwise each add
+  a copy with fewer panes, and push the complete one out. A save first polls every pane, because one
+  that has just ended in a hidden window would be saved without its folder.
 - _Order._ The problem only marks a copy as needed. The next frame with a live window makes it, and
   every save makes it first if it is still needed. With no live window nothing is saved, so nothing
   is copied. If the copy fails, no save replaces the file until a copy succeeds.

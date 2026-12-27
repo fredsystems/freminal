@@ -1,0 +1,7 @@
+kind = "changed"
+area = "ui"
+summary = "Error messages that were cut off after one line now wrap, up to six lines."
+details = """
+Messages that already fit look the same as before. This includes notifications that a program marks
+as critical, which are shown as errors.
+"""

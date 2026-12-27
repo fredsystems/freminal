@@ -20,6 +20,15 @@ impl ToastStack {
     pub(in crate::gui) fn last_drawn_text(&self) -> (String, String) {
         let mut fonts =
             FontManager::new_for_tests(&freminal_common::config::Config::default(), 1.0).unwrap();
+        let (title, detail) = self.last_drawn_lines(&mut fonts);
+        (title, detail.concat())
+    }
+
+    /// The title and the detail lines of the newest toast as they are drawn.
+    pub(in crate::gui) fn last_drawn_lines(
+        &self,
+        fonts: &mut FontManager,
+    ) -> (String, Vec<String>) {
         let sizes = ToastMeasureSizes {
             label_size_px: Self::LABEL_SIZE_PTS,
             detail_size_px: Self::DETAIL_SIZE_PTS,
@@ -28,7 +37,7 @@ impl ToastStack {
         };
         let (inputs, _) = self.measure_inputs(
             &ToastRenderState::default(),
-            &mut fonts,
+            fonts,
             sizes,
             std::time::Instant::now(),
         );
@@ -49,7 +58,7 @@ impl ToastStack {
         // The runs are the icon, the title, the detail's lines, then the rest.
         let detail = drawn.runs[2..2 + details]
             .iter()
-            .map(|run| run.text.as_str())
+            .map(|run| run.text.clone())
             .collect();
         (drawn.runs[1].text.clone(), detail)
     }

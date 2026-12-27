@@ -46,43 +46,55 @@ pub(super) struct RestoredSession {
     not_ended: Option<HashSet<PaneId>>,
     /// Whether any pane whose program has ended ever received input.
     input: ChildInput,
-    /// How many restored panes ended without input since the last call to
-    /// [`Self::take_unused_ends`].
+    /// The restored panes that no copy of the session file made since holds.
+    uncopied: HashSet<PaneId>,
+    /// How many of [`Self::uncopied`] ended without input since the last call
+    /// to [`Self::take_unused_ends`].
     unused_ends: usize,
 }
 
 impl RestoredSession {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             not_ended: None,
             input: ChildInput::Never,
+            uncopied: HashSet::new(),
             unused_ends: 0,
         }
     }
 
     /// Record panes restored from the session file.
     pub(super) fn add_panes(&mut self, panes: impl IntoIterator<Item = PaneId>) {
-        let mut panes = panes.into_iter().peekable();
-        if panes.peek().is_some() {
-            self.not_ended.get_or_insert_default().extend(panes);
+        for pane in panes {
+            self.not_ended.get_or_insert_default().insert(pane);
+            self.uncopied.insert(pane);
         }
     }
 
     /// Record that the program of `pane`, restored or not, ended by itself,
     /// having received `input`. Recording the same pane again changes nothing.
     pub(super) fn note_ended(&mut self, pane: PaneId, input: ChildInput) {
-        let first_time = self
-            .not_ended
-            .as_mut()
-            .is_some_and(|not_ended| not_ended.remove(&pane));
+        if let Some(not_ended) = &mut self.not_ended {
+            not_ended.remove(&pane);
+        }
+        let uncopied = self.uncopied.remove(&pane);
         match input {
             ChildInput::Received => self.input = ChildInput::Received,
-            ChildInput::Never if first_time => self.unused_ends += 1,
+            ChildInput::Never if uncopied => self.unused_ends += 1,
             ChildInput::Never => {}
         }
     }
 
-    /// How many restored panes ended without input since the last call.
+    /// Record that the session file was copied, so its copy holds every pane
+    /// restored so far. Copying again as they end one by one would only add
+    /// copies with fewer panes, and push the complete one out.
+    pub(super) fn note_copied(&mut self) {
+        self.uncopied.clear();
+        self.unused_ends = 0;
+    }
+
+    /// How many restored panes that no copy holds ended without input since the
+    /// last call.
     ///
     /// The next save leaves these panes out, or saves them without their
     /// folder if they are held open, though the user did not close them.
@@ -182,6 +194,18 @@ mod tests {
         session.note_ended(new, ChildInput::Never);
         assert_eq!(session.take_unused_ends(), 1);
         assert_eq!(session.take_unused_ends(), 0, "taken");
+    }
+
+    #[test]
+    fn panes_held_by_a_copy_are_not_counted_until_restored_again() {
+        let [a, b, new] = ids();
+        let mut session = restored(&[a, b]);
+        session.note_copied();
+        session.note_ended(a, ChildInput::Never);
+        assert_eq!(session.take_unused_ends(), 0);
+        session.add_panes([new]);
+        session.note_ended(new, ChildInput::Never);
+        assert_eq!(session.take_unused_ends(), 1);
     }
 
     #[test]
