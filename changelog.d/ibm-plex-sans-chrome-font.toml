@@ -1,0 +1,7 @@
+kind = "changed"
+area = "fonts"
+summary = "Menus, tabs and dialogs in the `modern` interface style are now drawn in IBM Plex Sans, which is built in."
+details = """
+Terminal text is not affected. Tab titles and menus can now also show Nerd Font icons, braille
+spinners and symbols that only an installed fallback font has.
+"""

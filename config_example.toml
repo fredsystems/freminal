@@ -210,10 +210,12 @@ limit = 10000
 [chrome]
 # Visual style profile for the non-terminal chrome (menu bar, tabs, modals,
 # dialogs, toasts). The terminal buffer itself is unaffected. One of:
-#   "modern" - rounded corners, soft borders, roomier spacing
-#   "retro"  - square corners, crisp borders, denser spacing
+#   "modern" - rounded corners, soft borders, roomier spacing, sans-serif text
+#   "retro"  - square corners, crisp borders, denser spacing, text in the
+#              terminal font
+# Toasts are drawn in the terminal font under both.
 # Both profiles are fully theme-driven (colors come from the active theme);
-# they differ only in geometry and spacing.
+# they differ only in geometry, spacing and typeface.
 # Default: "modern".
 # profile = "modern"
 

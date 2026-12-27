@@ -8,29 +8,18 @@
 //! corners are.
 //!
 //! The `Modern` profile draws pills: tabs sit [`PILL_GAP`] apart with no
-//! divider, a frame is [`PILL_CORNER_RADIUS`] round, and the frame and the
+//! divider, a frame is [`SOFT_ITEM_RADIUS`] round, and the frame and the
 //! panel are trimmed so the bar is shorter. The `Retro` profile keeps square
 //! tabs with dividers between them. Colours are not decided here: this is the
 //! geometry only, and it is the same in every state of a tab.
 
 use freminal_common::gui_theme::StyleProfile;
 
+use super::chrome_paint::surface::{ChromeShape, SOFT_ITEM_RADIUS};
 use super::tab_groups::TabGroupId;
 
 /// The gap between neighbouring pills, in points.
 pub(super) const PILL_GAP: f32 = 4.0;
-
-/// The corner radius of a pill and of a group chip beside it, in points.
-pub(super) const PILL_CORNER_RADIUS: u8 = 8;
-
-/// The vertical margin of a pill's frame, per side, in points.
-const PILL_FRAME_MARGIN_Y: i8 = 2;
-
-/// The vertical margin of a square tab's frame, per side, in points.
-const SQUARE_FRAME_MARGIN_Y: i8 = 4;
-
-/// The horizontal margin of every tab's frame, per side, in points.
-const FRAME_MARGIN_X: i8 = 8;
 
 /// The vertical padding of the bar's buttons under pills, in points: the
 /// "+" and overflow buttons are no taller than a pill, so they do not set the
@@ -39,83 +28,6 @@ const PILL_BUTTON_PADDING_Y: f32 = 4.0;
 
 /// The vertical margin of the bar's panel under pills, per side, in points.
 const PILL_PANEL_MARGIN_Y: i8 = 0;
-
-/// The width of a pill's close button, in points: the room kept for it on
-/// every tab, and the width of its hit area.
-pub(super) const CLOSE_HIT_WIDTH: f32 = 22.0;
-
-/// How far a pill's close button's hit area reaches above and below the room
-/// kept for it, into the frame's own margin and stroke, in points. The room
-/// is an interaction row tall (18 points), so the hit area is that plus twice
-/// this, 24 points, without the layout growing. Not more than the pill
-/// frame's vertical margin plus its stroke.
-pub(super) const CLOSE_HIT_OVERHANG_Y: f32 = 3.0;
-
-/// The diameter of the round fill under a pill's close button while the
-/// pointer is on it, in points.
-pub(super) const CLOSE_CIRCLE_DIAMETER: f32 = 18.0;
-
-/// How far each arm of a pill's close cross reaches from its centre along
-/// each axis, in points.
-pub(super) const CLOSE_CROSS_ARM: f32 = 3.5;
-
-/// The stroke width of a pill's close cross, in points, before it is rounded
-/// to whole physical pixels.
-pub(super) const CLOSE_CROSS_STROKE: f32 = 1.5;
-
-/// Where a pill's close cross, and the round fill behind it, are drawn.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct CloseMark {
-    /// The one centre of the cross and the circle, on the physical pixel grid
-    /// (or half-way between lines, for an odd stroke), in points.
-    pub(super) centre: egui::Pos2,
-    /// The stroke width, a whole number of physical pixels, in points.
-    pub(super) stroke_width: f32,
-}
-
-impl CloseMark {
-    /// The mark for the close button whose room is `slot`, at
-    /// `pixels_per_point`.
-    ///
-    /// The centre is the slot's centre (the pill's own vertical centre, and
-    /// the room's horizontal one). The stroke is rounded to whole physical
-    /// pixels, at least one, and the centre is snapped to the pixel grid for
-    /// an even stroke width and to the middle of a pixel for an odd one, so
-    /// the lines cover whole pixels and stay crisp at any scale factor. The
-    /// snap moves the centre by at most half a physical pixel.
-    pub(super) fn of(slot: egui::Rect, pixels_per_point: f32) -> Self {
-        let pixels = (CLOSE_CROSS_STROKE * pixels_per_point).round().max(1.0);
-        let odd = pixels.rem_euclid(2.0) > 0.5;
-        let snap = |value: f32| {
-            let on_grid = value * pixels_per_point;
-            let snapped = if odd {
-                (on_grid - 0.5).round() + 0.5
-            } else {
-                on_grid.round()
-            };
-            snapped / pixels_per_point
-        };
-        let centre = slot.center();
-        Self {
-            centre: egui::pos2(snap(centre.x), snap(centre.y)),
-            stroke_width: pixels / pixels_per_point,
-        }
-    }
-
-    /// The two segments of the cross.
-    pub(super) fn arms(self) -> [[egui::Pos2; 2]; 2] {
-        let arm = egui::vec2(CLOSE_CROSS_ARM, CLOSE_CROSS_ARM);
-        let flipped = egui::vec2(CLOSE_CROSS_ARM, -CLOSE_CROSS_ARM);
-        [
-            [self.centre - arm, self.centre + arm],
-            [self.centre - flipped, self.centre + flipped],
-        ]
-    }
-}
-
-/// How much of the tab's text colour a pill's close glyph is drawn with while
-/// the pointer is not on the button.
-pub(super) const CLOSE_RESTING_GLYPH_STRENGTH: f32 = 0.85;
 
 /// The thickness of the underline that marks an unseen bell, in points.
 pub(super) const BELL_UNDERLINE_THICKNESS: f32 = 2.0;
@@ -260,46 +172,24 @@ pub(super) struct GroupLineBuffers {
     pub(super) segments: Vec<GroupLineSegment>,
 }
 
-/// Whether a tab's close button is drawn, or its room is only kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CloseButton {
-    /// The button is drawn and can be clicked.
-    Shown,
-    /// Nothing is drawn, but the button's room is kept so the label does not
-    /// move when the button appears.
-    Reserved,
-}
-
-/// How tabs are drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TabShape {
-    /// Unfilled tabs with a hover fill, a filled active tab with round
-    /// corners, no dividers and a short bar.
-    Pill,
-    /// Outlined square tabs with a divider between them.
-    Square,
-}
-
 /// The geometry of the tab bar under one style profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabGeometry {
-    /// How the tabs are drawn.
-    shape: TabShape,
+    /// The shape the tabs are drawn in: pills set close together on a short
+    /// bar, or square tabs with a divider between them.
+    shape: ChromeShape,
 }
 
 impl TabGeometry {
     /// The geometry `profile` draws the tab bar with.
     pub(super) const fn of(profile: StyleProfile) -> Self {
         Self {
-            shape: match profile {
-                StyleProfile::Modern => TabShape::Pill,
-                StyleProfile::Retro => TabShape::Square,
-            },
+            shape: ChromeShape::of(profile),
         }
     }
 
-    /// How the tabs are drawn.
-    pub(super) const fn shape(self) -> TabShape {
+    /// The shape the tabs are drawn in.
+    pub(super) const fn shape(self) -> ChromeShape {
         self.shape
     }
 
@@ -309,8 +199,8 @@ impl TabGeometry {
     /// have [`PILL_GAP`].
     pub(super) fn gap(self, ui: &egui::Ui) -> f32 {
         match self.shape {
-            TabShape::Pill => PILL_GAP,
-            TabShape::Square => 3.0 * ui.spacing().item_spacing.x,
+            ChromeShape::Soft => PILL_GAP,
+            ChromeShape::Hard => 3.0 * ui.spacing().item_spacing.x,
         }
     }
 
@@ -319,29 +209,11 @@ impl TabGeometry {
     /// the bar's buttons are trimmed to a pill's height.
     pub(super) fn apply_spacing(self, ui: &mut egui::Ui) {
         match self.shape {
-            TabShape::Pill => {
+            ChromeShape::Soft => {
                 ui.spacing_mut().item_spacing.x = PILL_GAP;
                 ui.spacing_mut().button_padding.y = PILL_BUTTON_PADDING_Y;
             }
-            TabShape::Square => {}
-        }
-    }
-
-    /// The padding inside a tab's frame, the same in every state.
-    pub(super) const fn frame_margin(self) -> egui::Margin {
-        let vertical = match self.shape {
-            TabShape::Pill => PILL_FRAME_MARGIN_Y,
-            TabShape::Square => SQUARE_FRAME_MARGIN_Y,
-        };
-        egui::Margin::symmetric(FRAME_MARGIN_X, vertical)
-    }
-
-    /// The corner radius of a tab's frame: a pill's own, or the square tab's
-    /// menu radius from the live visuals.
-    pub(super) fn corner_radius(self, ui: &egui::Ui) -> egui::CornerRadius {
-        match self.shape {
-            TabShape::Pill => egui::CornerRadius::same(PILL_CORNER_RADIUS),
-            TabShape::Square => ui.visuals().menu_corner_radius,
+            ChromeShape::Hard => {}
         }
     }
 
@@ -349,8 +221,8 @@ impl TabGeometry {
     /// that it stays inside round corners.
     pub(super) fn line_inset(self) -> f32 {
         match self.shape {
-            TabShape::Pill => f32::from(PILL_CORNER_RADIUS),
-            TabShape::Square => 0.0,
+            ChromeShape::Soft => f32::from(SOFT_ITEM_RADIUS),
+            ChromeShape::Hard => 0.0,
         }
     }
 
@@ -372,12 +244,12 @@ impl TabGeometry {
     pub(super) fn panel_frame(self, style: &egui::Style) -> egui::Frame {
         let frame = egui::Frame::side_top_panel(style);
         match self.shape {
-            TabShape::Pill => frame.inner_margin(egui::Margin {
+            ChromeShape::Soft => frame.inner_margin(egui::Margin {
                 top: PILL_PANEL_MARGIN_Y,
                 bottom: PILL_PANEL_MARGIN_Y,
                 ..frame.inner_margin
             }),
-            TabShape::Square => frame,
+            ChromeShape::Hard => frame,
         }
     }
 }
@@ -385,8 +257,9 @@ impl TabGeometry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::chrome_style::build_visuals;
-    use freminal_common::gui_theme::GuiTheme;
+    use crate::gui::chrome_paint::close_button::RESTING_GLYPH_STRENGTH;
+    use crate::gui::chrome_paint::surface::SurfaceLook;
+    use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
     use freminal_common::themes::all_themes;
 
     /// The segments `group_line_segments` draws for `entries`.
@@ -435,48 +308,6 @@ mod tests {
         [0, 1, 2].map(|i| top[i].mul_add(strength, under[i] * (1.0 - strength)))
     }
 
-    #[test]
-    fn the_close_mark_is_whole_pixel_lines_about_the_slots_centre_at_every_scale_factor() {
-        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
-            let slot = egui::Rect::from_min_size(egui::pos2(213.3, 3.1), egui::vec2(22.0, 20.0));
-            let mark = CloseMark::of(slot, ppp);
-            let half_pixel = 0.5 / ppp + 1e-3;
-            assert!(
-                (mark.centre.x - slot.center().x).abs() <= half_pixel,
-                "{ppp}"
-            );
-            assert!(
-                (mark.centre.y - slot.center().y).abs() <= half_pixel,
-                "{ppp}"
-            );
-            // The stroke covers a whole number of physical pixels, and the
-            // centre sits on a pixel line (even) or a pixel middle (odd).
-            let pixels = mark.stroke_width * ppp;
-            assert!((pixels - pixels.round()).abs() < 1e-3, "{ppp}: {pixels}");
-            let odd = pixels.round().rem_euclid(2.0) > 0.5;
-            for centre in [mark.centre.x, mark.centre.y] {
-                let on_grid = centre * ppp;
-                let fraction = on_grid - on_grid.floor();
-                let want = if odd { 0.5 } else { 0.0 };
-                assert!(
-                    (fraction - want).abs() < 1e-3 || (fraction - 1.0 - want).abs() < 1e-3,
-                    "{ppp}: {on_grid}"
-                );
-            }
-            for arm in mark.arms() {
-                let middle = (arm[0].to_vec2() + arm[1].to_vec2()) * 0.5;
-                assert!((middle.x - mark.centre.x).abs() < 1e-3, "{ppp}");
-                assert!((middle.y - mark.centre.y).abs() < 1e-3, "{ppp}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_close_hit_area_stays_inside_the_pill_frames_margin_and_stroke() {
-        // The frame's stroke is one point wide.
-        assert!(CLOSE_HIT_OVERHANG_Y <= f32::from(PILL_FRAME_MARGIN_Y) + 1.0);
-    }
-
     /// `fill` drawn over the opaque `under` with the fill's own alpha. A
     /// `Color32` is premultiplied, so its channels are already scaled by it.
     fn composite(fill: egui::Color32, under: Rgb) -> Rgb {
@@ -498,24 +329,27 @@ mod tests {
     fn text_close_button_and_bell_icon_are_legible_on_every_fill_in_every_theme() {
         use crate::gui::FreminalGui;
         use crate::gui::chrome_damage::TabActivity;
-        use crate::gui::menu::TabLook;
 
         let states = [
-            ("active", TabActivity::Active, TabLook::Active),
-            ("hovered", TabActivity::Background, TabLook::Hovered),
-            ("resting", TabActivity::Background, TabLook::Idle),
+            ("active", TabActivity::Active, SurfaceLook::Selected),
+            ("hovered", TabActivity::Background, SurfaceLook::Hovered),
+            ("resting", TabActivity::Background, SurfaceLook::Idle),
         ];
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let gui_theme = profile.defaults();
             for theme in all_themes() {
-                let v = build_visuals(&GuiTheme::default(), theme, 1.0);
+                let v = build_visuals(&gui_theme, theme, 1.0);
                 let bar = rgb(v.panel_fill);
                 let ctx = egui::Context::default();
-                ctx.global_style_mut(|style| style.visuals = v);
-                let geometry = TabGeometry::of(profile);
+                ctx.global_style_mut(|style| {
+                    style.visuals = v;
+                    apply_chrome_spacing(style, &gui_theme);
+                });
+                let shape = ChromeShape::of(profile);
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     for (what, activity, look) in states {
                         let text = rgb(FreminalGui::tab_text_color(ui, activity));
-                        let fill = composite(FreminalGui::tab_frame(ui, geometry, look).fill, bar);
+                        let fill = composite(shape.item_frame(ui, look).fill, bar);
                         let name = format!("{} {profile:?} {what}", theme.slug);
                         // The label, the bell icon (the same colour), and under
                         // the pointer the close button's circle in the text
@@ -529,8 +363,8 @@ mod tests {
                         // The close glyph at rest, where it is drawn: pills
                         // draw the button on the active and hovered tab only,
                         // square tabs on every tab.
-                        let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
-                        if profile == StyleProfile::Retro || look != TabLook::Idle {
+                        let resting = over(text, RESTING_GLYPH_STRENGTH, fill);
+                        if profile == StyleProfile::Retro || look != SurfaceLook::Idle {
                             assert!(
                                 contrast(resting, fill) >= COMPONENT_CONTRAST,
                                 "{name}: resting glyph {}",
@@ -557,7 +391,7 @@ mod tests {
             assert!((line.left() - frame.left() - inset).abs() < 1e-4);
             assert!((frame.right() - line.right() - inset).abs() < 1e-4);
             if profile == StyleProfile::Modern {
-                assert!(line.left() - frame.left() >= f32::from(PILL_CORNER_RADIUS));
+                assert!(line.left() - frame.left() >= f32::from(SOFT_ITEM_RADIUS));
             }
         }
     }

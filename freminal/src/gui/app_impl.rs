@@ -21,6 +21,7 @@ use tracing::{debug, error, trace, warn};
 
 use super::actions::PendingClosePane;
 use super::chrome_damage;
+use super::chrome_paint::pane_border::{KeyboardAudience, PaneBorderInk, broadcast_label};
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
 use super::frame_drain::{
@@ -4188,32 +4189,14 @@ impl freminal_windowing::App for FreminalGui {
             // same line and the focused pane is indistinguishable. In that
             // case the divider is half-filled on the active pane's side
             // (the classic tmux behaviour).
-            let broadcast_active = win.tabs.active_tab().broadcast_input;
+            let keyboard_audience = if win.tabs.active_tab().broadcast_input {
+                KeyboardAudience::EveryPane
+            } else {
+                KeyboardAudience::FocusedPane
+            };
             if has_multiple_panes && zoomed_pane.is_none() {
                 let painter = ui.painter();
-                // Broadcast mode tints every split border yellow so
-                // the user has a constant visual reminder that keystrokes are
-                // fanning out to every pane.  Otherwise the active pane's
-                // edges use the theme's bright-blue (ansi[12]) — the themed
-                // equivalent of the original hardcoded blue, distinct from the
-                // command-block status-gutter colors (green/red/yellow) — and
-                // the rest are gray.
-                let (inactive_color, active_color) = if broadcast_active {
-                    (
-                        egui::Color32::from_rgb(180, 150, 40),
-                        egui::Color32::from_rgb(240, 200, 60),
-                    )
-                } else {
-                    let theme = freminal_common::themes::by_slug(
-                        self.config.theme.active_slug(win.os_color_scheme),
-                    )
-                    .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
-                    let (br, bg, bb) = theme.ansi[12];
-                    (
-                        egui::Color32::from_gray(80),
-                        egui::Color32::from_rgb(br, bg, bb),
-                    )
-                };
+                let ink = PaneBorderInk::of(self.chrome_palette(&win), keyboard_audience);
 
                 // Rect of the currently focused pane; used to decide which
                 // divider segments border it. Converted once here (rather
@@ -4260,9 +4243,9 @@ impl freminal_windowing::App for FreminalGui {
                         // the first child (top for a vertical line, left for
                         // a horizontal line).
                         let (first_color, second_color) = match border.active_subtree {
-                            panes::ActiveSubtree::First => (active_color, inactive_color),
-                            panes::ActiveSubtree::Second => (inactive_color, active_color),
-                            panes::ActiveSubtree::Neither => (inactive_color, inactive_color),
+                            panes::ActiveSubtree::First => (ink.focused, ink.unfocused),
+                            panes::ActiveSubtree::Second => (ink.unfocused, ink.focused),
+                            panes::ActiveSubtree::Neither => (ink.unfocused, ink.unfocused),
                         };
                         match border.direction {
                             panes::SplitDirection::Horizontal => {
@@ -4285,10 +4268,10 @@ impl freminal_windowing::App for FreminalGui {
                     // first…
                     match border.direction {
                         panes::SplitDirection::Horizontal => {
-                            stroke(r.left_top(), r.left_bottom(), inactive_color);
+                            stroke(r.left_top(), r.left_bottom(), ink.unfocused);
                         }
                         panes::SplitDirection::Vertical => {
-                            stroke(r.left_top(), r.right_top(), inactive_color);
+                            stroke(r.left_top(), r.right_top(), ink.unfocused);
                         }
                     }
 
@@ -4300,10 +4283,10 @@ impl freminal_windowing::App for FreminalGui {
                         let seg = geometry_interop::rect_to_egui(seg);
                         match border.direction {
                             panes::SplitDirection::Horizontal => {
-                                stroke(seg.left_top(), seg.left_bottom(), active_color);
+                                stroke(seg.left_top(), seg.left_bottom(), ink.focused);
                             }
                             panes::SplitDirection::Vertical => {
-                                stroke(seg.left_top(), seg.right_top(), active_color);
+                                stroke(seg.left_top(), seg.right_top(), ink.focused);
                             }
                         }
                     }
@@ -4315,26 +4298,10 @@ impl freminal_windowing::App for FreminalGui {
             // pane.  Top-right is chosen so it never collides with the
             // password-prompt lock icon (which lives in the tab/menu bar, not
             // the pane area).  Drawn for the zoomed pane too.
-            if broadcast_active {
-                let painter = ui.painter();
-                let label_color = egui::Color32::from_rgb(240, 200, 60);
-                let bg = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 160);
-                for (_pane_id, pane_rect) in &pane_layout {
-                    let anchor = egui::pos2(pane_rect.max.x - 4.0, pane_rect.min.y + 4.0);
-                    let galley = painter.layout_no_wrap(
-                        "BROADCAST".to_owned(),
-                        egui::FontId::monospace(10.0),
-                        label_color,
-                    );
-                    let text_rect = egui::Align2::RIGHT_TOP
-                        .anchor_size(anchor, galley.size())
-                        .expand(2.0);
-                    painter.rect_filled(text_rect, 2.0, bg);
-                    painter.galley(
-                        text_rect.left_top() + egui::vec2(2.0, 2.0),
-                        galley,
-                        label_color,
-                    );
+            if keyboard_audience == KeyboardAudience::EveryPane {
+                for (pane_id, pane_rect) in &pane_layout {
+                    let label_id = egui::Id::unique(("broadcast_label", *pane_id));
+                    broadcast_label(ui, label_id, *pane_rect);
                 }
             }
 

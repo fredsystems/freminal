@@ -1,0 +1,8 @@
+kind = "changed"
+area = "ui"
+summary = "The `retro` interface style now draws menus, tabs and dialogs in a monospace font."
+details = """
+Terminal windows use the terminal's own font, including one set with `family` under `[font]`. Tabs
+are wider in this style, so they still show about as much of each title as before. The `modern`
+style keeps its proportional font.
+"""

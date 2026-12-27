@@ -18,7 +18,11 @@ use super::chrome_damage::{
     PasswordIndicator, RecordingDot, TabActivity, TabBarDragState, TabBarPopup, TabBarSample,
     TabBarTooltip, TabBellDot,
 };
+use super::chrome_paint::badge::{BadgeInk, count_badge};
+use super::chrome_paint::close_button::{CloseInk, Reveal, close_button};
+use super::chrome_paint::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
 use super::chrome_preview::GalleryTabState;
+use super::chrome_style::ui_font_of;
 use super::colors::rgb_to_color32;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
@@ -29,17 +33,14 @@ use super::tab_drag::{
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
 };
 use super::tab_geometry::{
-    CLOSE_CIRCLE_DIAMETER, CLOSE_HIT_OVERHANG_Y, CLOSE_HIT_WIDTH, CLOSE_RESTING_GLYPH_STRENGTH,
-    CloseButton, CloseMark, GROUP_LINE_BAND, GROUP_LINE_RADIUS, GroupLineBuffers, GroupLineSegment,
-    LineEntry, LineFloat, LineMember, TabGeometry, TabShape, group_line_segments,
+    GROUP_LINE_BAND, GROUP_LINE_RADIUS, GroupLineBuffers, GroupLineSegment, LineEntry, LineFloat,
+    LineMember, TabGeometry, group_line_segments,
 };
 use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
     ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
 };
-use super::tab_strip_layout::{
-    OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout,
-};
+use super::tab_strip_layout::{TAB_MAX_WIDTH, TabStripLayout, TabWidths};
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
@@ -176,26 +177,11 @@ impl StripOutcome {
     }
 }
 
-/// How a tab's frame is coloured. Decided by the caller; the frame has the same
-/// geometry in all three.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TabLook {
-    /// The active tab: the accent fill and border.
-    Active,
-    /// A background tab under the pointer, or the one being dragged: the hover
-    /// fill.
-    Hovered,
-    /// A background tab at rest.
-    Idle,
-}
-
-impl TabLook {
-    /// The look of a tab at rest: active, or idle.
-    const fn resting(activity: TabActivity) -> Self {
-        match activity {
-            TabActivity::Active => Self::Active,
-            TabActivity::Background => Self::Idle,
-        }
+/// The look of a tab at rest: selected if it is the active one, else idle.
+const fn resting_look(activity: TabActivity) -> SurfaceLook {
+    match activity {
+        TabActivity::Active => SurfaceLook::Selected,
+        TabActivity::Background => SurfaceLook::Idle,
     }
 }
 
@@ -217,77 +203,6 @@ struct TabFacts<'a> {
     status_look: &'a ProgramStatusLook,
     /// What the tab's right-click menu offers about groups.
     menu: TabMenuFacts<'a>,
-}
-
-/// The pill close buttons that were drawn, and the pass each was last drawn
-/// in, kept in the context's temporary data under one key.
-///
-/// A button counts as drawn in an earlier frame once it has an entry made on
-/// a frame with no pointer button down. An entry is refreshed on every pass
-/// the button is drawn in and dropped when it was not drawn in the pass
-/// before, so the table holds the buttons on screen and nothing of a tab that
-/// has since closed.
-#[derive(Clone, Default)]
-struct CloseDrawn(std::collections::HashMap<egui::Id, u64>);
-
-impl CloseDrawn {
-    /// The key the table is stored under.
-    fn key() -> egui::Id {
-        egui::Id::NULL.with("tab_close_drawn")
-    }
-
-    /// Whether the button `id` was drawn in an earlier frame: an entry counts
-    /// only if it was refreshed in the pass before this one, as
-    /// [`Self::note_drawn`] drops older ones.
-    fn was_drawn(ui: &egui::Ui, id: egui::Id) -> bool {
-        let pass = ui.ctx().cumulative_pass_nr();
-        ui.data(|data| {
-            data.get_temp::<Self>(Self::key()).is_some_and(|table| {
-                table
-                    .0
-                    .get(&id)
-                    .is_some_and(|last| last.saturating_add(1) >= pass)
-            })
-        })
-    }
-
-    /// Note that the button `id` is drawn in this pass. A button not yet in
-    /// the table is added only on a frame with no pointer button down.
-    fn note_drawn(ui: &egui::Ui, id: egui::Id) {
-        let pass = ui.ctx().cumulative_pass_nr();
-        let button_down = ui.input(|i| i.pointer.any_down());
-        ui.data_mut(|data| {
-            let mut table = data.get_temp::<Self>(Self::key()).unwrap_or_default();
-            table.0.retain(|_, last| last.saturating_add(1) >= pass);
-            if let Some(last) = table.0.get_mut(&id) {
-                *last = pass;
-            } else if !button_down {
-                table.0.insert(id, pass);
-            }
-            data.insert_temp(Self::key(), table);
-        });
-    }
-
-    /// Forget the button `id`: it is not drawn, only its room is kept.
-    fn forget(ui: &egui::Ui, id: egui::Id) {
-        ui.data_mut(|data| {
-            if let Some(mut table) = data.get_temp::<Self>(Self::key()) {
-                table.0.remove(&id);
-                data.insert_temp(Self::key(), table);
-            }
-        });
-    }
-}
-
-/// The two colours a pill's close button is drawn with.
-#[derive(Debug, Clone, Copy)]
-struct CloseInk {
-    /// The tab's resolved text colour: the glyph at rest, and the round fill
-    /// under the pointer.
-    text: egui::Color32,
-    /// The tab's resolved fill under the button: the glyph's colour under the
-    /// pointer.
-    under: egui::Color32,
 }
 
 /// What the user did to a group's chip this frame.
@@ -417,9 +332,12 @@ struct TabPosition {
 /// collapsed group, which share it so that they cannot drift apart.
 const CHIP_TEXT_SIZE: f32 = 13.0;
 
-/// The room, in points, either side of the digits of a collapsed chip's count
-/// inside its pill.
-const CHIP_COUNT_PADDING: f32 = 4.0;
+/// The name of a tab's close button for screen readers.
+const CLOSE_TAB: &str = "Close tab";
+
+/// What rounding the places of a chip's items to egui's 1/32 point grid can
+/// take from its name's room, in points. See [`super::FreminalGui::show_chip_name`].
+const CHIP_NAME_ROUNDING: f32 = 3.0 / 32.0;
 
 /// What a group's chip is drawn from, besides its width.
 struct ChipFacts<'a> {
@@ -1323,10 +1241,7 @@ impl super::FreminalGui {
             StripEntries::build(
                 &win.tabs,
                 status_look,
-                || {
-                    self.preview_theme
-                        .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
-                },
+                || self.chrome_palette(win),
                 || std::mem::take(&mut spare),
             )
         };
@@ -1385,10 +1300,7 @@ impl super::FreminalGui {
         outcome.take_line_buffer(win, entries);
         // The theme the groups' swatches in a tab's menu are drawn in, read
         // only when the window has groups.
-        let menu_palette = (!win.tabs.groups().is_empty()).then(|| {
-            self.preview_theme
-                .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
-        });
+        let menu_palette = (!win.tabs.groups().is_empty()).then(|| self.chrome_palette(win));
         // After a cancelled drag the bar owns the pointer until the button
         // comes up, and no tab is hovered by it.
         let hover = match win.cancelled_press {
@@ -1707,7 +1619,7 @@ impl super::FreminalGui {
         run_len: usize,
     ) {
         // Pills have no dividers.
-        if geometry.shape() == TabShape::Pill {
+        if geometry.shape() == ChromeShape::Soft {
             return;
         }
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -1961,7 +1873,7 @@ impl super::FreminalGui {
     /// [`TabGeometry::gap`] is exact. (egui's own separator width is a fixed
     /// constant that does not follow the spacing.) Pills have no divider.
     fn tab_separator(ui: &mut egui::Ui, geometry: TabGeometry) {
-        if geometry.shape() == TabShape::Pill {
+        if geometry.shape() == ChromeShape::Soft {
             return;
         }
         let width = ui.spacing().item_spacing.x;
@@ -2054,6 +1966,13 @@ impl super::FreminalGui {
         output
     }
 
+    /// The theme `win`'s chrome is drawn in: the one the Settings window is
+    /// previewing, or else the configured one.
+    pub(super) fn chrome_palette(&self, win: &PerWindowState) -> &'static ThemePalette {
+        self.preview_theme
+            .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
+    }
+
     /// The theme the overflow menu draws its group headers' swatches in: only
     /// a window with groups and an overflowing strip needs one.
     fn overflow_palette(
@@ -2061,10 +1980,7 @@ impl super::FreminalGui {
         win: &PerWindowState,
         layout: &TabStripLayout,
     ) -> Option<&'static ThemePalette> {
-        (layout.has_overflow() && !win.tabs.groups().is_empty()).then(|| {
-            self.preview_theme
-                .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
-        })
+        (layout.has_overflow() && !win.tabs.groups().is_empty()).then(|| self.chrome_palette(win))
     }
 
     /// Draw the overflow button and, while it is open, its menu: one entry for
@@ -2126,8 +2042,8 @@ impl super::FreminalGui {
     ///
     /// Each entry shows the tab's name as its label does (a placeholder for
     /// an empty one). The menu is as wide as its widest entry, but never
-    /// narrower than a tab ([`TAB_MAX_WIDTH`]), never wider than
-    /// [`OVERFLOW_MENU_MAX_WIDTH`] and never wider than the screen. Every
+    /// narrower than a tab at its widest, never wider than the menu's own
+    /// maximum (both from [`TabWidths`]) and never wider than the screen. Every
     /// entry fills that width, and a name is cut at its end only when it does
     /// not fit in it; the full name of a cut entry shows on hover. The active
     /// tab's entry is drawn selected, and a background tab with an
@@ -2151,13 +2067,14 @@ impl super::FreminalGui {
     ) -> (TabBarAction, TabBarTooltip) {
         let natural = Self::overflow_entry_widths(ui, tabs, policy, separator, status_look);
         let widest = natural.iter().copied().fold(0.0, f32::max);
+        let widths = TabWidths::of(ui_font_of(ui.style()));
         // What the menu's frame takes of the screen beside its entries.
         let stroke = ui.visuals().window_stroke.width;
         let frame_width = ui.spacing().menu_margin.sum().x + stroke + stroke;
         let on_screen = (ui.ctx().content_rect().width() - frame_width).max(0.0);
         ui.set_width(
             widest
-                .clamp(TAB_MAX_WIDTH, OVERFLOW_MENU_MAX_WIDTH)
+                .clamp(widths.max, widths.overflow_menu_max)
                 .min(on_screen),
         );
         // The entries scroll when they do not all fit on the screen, so every
@@ -2321,9 +2238,10 @@ impl super::FreminalGui {
         let active = tabs.active_index();
         // The probe has room for an entry twice the menu's maximum, so that an
         // entry the maximum cuts still measures wider than the maximum.
+        let widest = TabWidths::of(ui_font_of(ui.style())).overflow_menu_max;
         let room = egui::Rect::from_min_size(
             ui.next_widget_position(),
-            egui::vec2(2.0 * OVERFLOW_MENU_MAX_WIDTH, ui.spacing().interact_size.y),
+            egui::vec2(2.0 * widest, ui.spacing().interact_size.y),
         );
         let builder = egui::UiBuilder::new()
             .id_salt("tab_overflow_entry_probe")
@@ -2524,12 +2442,13 @@ impl super::FreminalGui {
     ) -> TabStripPlan {
         let gap = geometry.gap(ui);
         let strip = ui.available_width() - Self::plus_button_width(ui) - reserve;
+        let widths = TabWidths::of(ui_font_of(ui.style()));
         let layout = entries.layout(
             strip,
             active_item,
             start_hint,
-            TAB_MIN_WIDTH + gap,
-            TAB_MAX_WIDTH + gap,
+            widths.min + gap,
+            widths.max + gap,
         );
         let tab_width = layout.tab_width() - gap;
         TabStripPlan {
@@ -2537,79 +2456,6 @@ impl super::FreminalGui {
             tab_width,
             geometry,
         }
-    }
-
-    /// Build the [`egui::Frame`] for a single tab.
-    ///
-    /// The frame owns the tab's entire visual (fill, border, corner radius) and
-    /// — critically — has **constant geometry across every state**. Every tab,
-    /// whether active, inactive, hovered, or dragged, uses the same
-    /// `inner_margin` and the same `stroke` width, so hovering or activating a
-    /// tab never changes its size and therefore never reflows the tab bar (or
-    /// the terminal buffer below it). Only the *colors* change between states.
-    ///
-    /// Colors come from the active theme's [`ChromeRole`] palette so the tab
-    /// bar follows the selected theme + profile — no hard-coded hues. Square
-    /// tabs (`geometry` is [`TabShape::Square`]):
-    ///
-    /// - **active**: the saturated `Accent` fill with an `Accent`-colored
-    ///   border, so the focused tab pops.
-    /// - **hovered (inactive)**: the `SurfaceHover` fill with a `Border` stroke.
-    /// - **inactive**: the `SurfaceVariant` fill with a `Border` stroke, so
-    ///   non-active tabs always carry a visible outline in every theme.
-    ///
-    /// Pills ([`TabShape::Pill`]) have no border in any state; the stroke keeps
-    /// its width but is transparent. The active pill is the `Accent` fill, a
-    /// hovered one the `SurfaceHover` fill, and an inactive one has no fill, so
-    /// its label sits on the bar.
-    ///
-    /// In both shapes:
-    ///
-    /// - **dragged**: the floating tab is fully opaque and keeps the look it had
-    ///   under the pointer for the whole drag: the hovered look for a
-    ///   background tab (the caller passes [`TabLook::Hovered`]), the active
-    ///   look for the active tab.
-    /// - **bell-active (inactive)**: no change of fill. The bell is shown by
-    ///   its icon and by the underline [`Self::bell_underline_shape`] draws
-    ///   over the frame, so the fill keeps the contrast the text was chosen
-    ///   against.
-    pub(super) fn tab_frame(ui: &egui::Ui, geometry: TabGeometry, look: TabLook) -> egui::Frame {
-        let v = ui.visuals();
-        let stroke_width = Self::tab_stroke_width(ui);
-
-        // Fill + border colors per state, read from the themed `Visuals`
-        // (built from the active palette's `ChromeRole`s in `chrome_style.rs`):
-        //   Accent          = selection.bg_fill
-        //   OnAccent border = selection.stroke.color
-        //   SurfaceVariant  = widgets.inactive.bg_fill
-        //   SurfaceHover    = widgets.hovered.bg_fill
-        //   Border          = widgets.inactive.bg_stroke.color
-        // Geometry is identical in all cases — only colors change.
-        let (fill, border) = match (geometry.shape(), look) {
-            (TabShape::Square, TabLook::Active) => (v.selection.bg_fill, v.selection.stroke.color),
-            (TabShape::Square, TabLook::Hovered) => (
-                v.widgets.hovered.bg_fill,
-                v.widgets.inactive.bg_stroke.color,
-            ),
-            (TabShape::Square, TabLook::Idle) => (
-                v.widgets.inactive.bg_fill,
-                v.widgets.inactive.bg_stroke.color,
-            ),
-            (TabShape::Pill, TabLook::Active) => (v.selection.bg_fill, egui::Color32::TRANSPARENT),
-            (TabShape::Pill, TabLook::Hovered) => {
-                (v.widgets.hovered.bg_fill, egui::Color32::TRANSPARENT)
-            }
-            (TabShape::Pill, TabLook::Idle) => {
-                (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT)
-            }
-        };
-        egui::Frame::NONE
-            .fill(fill)
-            .stroke(egui::Stroke::new(stroke_width, border))
-            .corner_radius(geometry.corner_radius(ui))
-            // Uniform padding for every state keeps the tab a constant height,
-            // so the label is vertically centered and hover never reflows.
-            .inner_margin(geometry.frame_margin())
     }
 
     /// Draw a tab's frame around `label` in `state`, as the bar does, without
@@ -2621,10 +2467,10 @@ impl super::FreminalGui {
         label: &str,
     ) -> egui::Response {
         let (look, bell) = match state {
-            GalleryTabState::Active => (TabLook::Active, TabBellDot::Hidden),
-            GalleryTabState::Hovered => (TabLook::Hovered, TabBellDot::Hidden),
-            GalleryTabState::Idle => (TabLook::Idle, TabBellDot::Hidden),
-            GalleryTabState::Belled => (TabLook::Idle, TabBellDot::Shown),
+            GalleryTabState::Active => (SurfaceLook::Selected, TabBellDot::Hidden),
+            GalleryTabState::Hovered => (SurfaceLook::Hovered, TabBellDot::Hidden),
+            GalleryTabState::Idle => (SurfaceLook::Idle, TabBellDot::Hidden),
+            GalleryTabState::Belled => (SurfaceLook::Idle, TabBellDot::Shown),
         };
         let v = ui.visuals();
         let text = match state {
@@ -2634,10 +2480,10 @@ impl super::FreminalGui {
             }
         };
         let close = match state {
-            GalleryTabState::Active | GalleryTabState::Hovered => CloseButton::Shown,
-            GalleryTabState::Idle | GalleryTabState::Belled => CloseButton::Reserved,
+            GalleryTabState::Active | GalleryTabState::Hovered => Reveal::Shown,
+            GalleryTabState::Idle | GalleryTabState::Belled => Reveal::Reserved,
         };
-        let frame = Self::tab_frame(ui, geometry, look);
+        let frame = geometry.shape().item_frame(ui, look);
         let ink = CloseInk {
             text,
             under: frame.fill,
@@ -2652,7 +2498,7 @@ impl super::FreminalGui {
                     }
                     // The bar's own button: the round target on pills, kept
                     // empty where the tab is not active or hovered.
-                    let _ = Self::show_close_button(ui, geometry, close, ink);
+                    let _ = close_button(ui, geometry.shape(), close, ink, CLOSE_TAB);
                 });
             })
             .response;
@@ -2723,11 +2569,6 @@ impl super::FreminalGui {
         .response
     }
 
-    /// The stroke width of a tab's frame, the same in every state.
-    fn tab_stroke_width(ui: &egui::Ui) -> f32 {
-        ui.visuals().widgets.inactive.bg_stroke.width.max(1.0)
-    }
-
     /// The underline that marks an unseen bell on a background tab whose
     /// frame is `outer`, or `None` for the active tab and a tab without a
     /// bell. The bar's size does not change: the line is inside the tab's
@@ -2738,12 +2579,12 @@ impl super::FreminalGui {
         ui: &egui::Ui,
         geometry: TabGeometry,
         outer: egui::Rect,
-        (look, bell): (TabLook, TabBellDot),
+        (look, bell): (SurfaceLook, TabBellDot),
     ) -> Option<egui::Shape> {
-        if bell != TabBellDot::Shown || look == TabLook::Active {
+        if bell != TabBellDot::Shown || look == SurfaceLook::Selected {
             return None;
         }
-        let line = geometry.bell_underline(outer, Self::tab_stroke_width(ui));
+        let line = geometry.bell_underline(outer, item_stroke_width(ui));
         Some(egui::Shape::rect_filled(
             line,
             0.0,
@@ -2866,8 +2707,9 @@ impl super::FreminalGui {
     /// Render the inline rename editor for a tab and return the resulting
     /// [`TabBarAction`].  Commit on Enter, cancel on Escape or focus loss.
     ///
-    /// The editor is `width` wide, the room the tab gives its content, so the
-    /// tab keeps its width while it is renamed.
+    /// The editor is `width` wide, the room the tab gives its content, and no
+    /// taller than the tab's row, so the tab, the bar and the terminal below
+    /// it keep their size while a tab is renamed.
     fn show_tab_rename_editor(
         ui: &mut egui::Ui,
         tab_id: super::tabs::TabId,
@@ -2875,6 +2717,14 @@ impl super::FreminalGui {
         rename_buffer: &mut String,
         width: f32,
     ) -> TabBarAction {
+        // The editor pads its text as a button does, which is more than the row
+        // has room for: take only what is left above and below the text. Whole
+        // points, because egui rounds the padding of a frame to them.
+        let text_height = ui.text_style_height(&egui::TextStyle::Body);
+        let spare = (ui.spacing().interact_size.y - text_height) / 2.0;
+        let padding = &mut ui.spacing_mut().button_padding.y;
+        *padding = padding.min(spare.floor()).max(0.0);
+
         let edit_id = egui::Id::unique(("tab_rename", tab_id));
         let edit = egui::TextEdit::singleline(rename_buffer)
             .id(edit_id)
@@ -3026,36 +2876,6 @@ impl super::FreminalGui {
         chosen
     }
 
-    /// Lay `add_contents` out in the room `ui` has left, and keep it inside
-    /// that room: what does not fit across the row is clipped, and the row
-    /// takes no more width than it was given.
-    ///
-    /// A tab uses this so that a tab full of icons stays exactly as wide as
-    /// the strip plan says, however little room its label has left.
-    fn show_clipped_row<R>(
-        ui: &mut egui::Ui,
-        layout: egui::Layout,
-        add_contents: impl FnOnce(&mut egui::Ui) -> R,
-    ) -> R {
-        let room = ui.available_rect_before_wrap();
-        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout));
-        let clip = ui.clip_rect();
-        row.set_clip_rect(egui::Rect::from_x_y_ranges(
-            room.x_range().intersection(clip.x_range()),
-            clip.y_range(),
-        ));
-        let inner = add_contents(&mut row);
-        let used = row.min_rect();
-        ui.allocate_rect(
-            egui::Rect::from_x_y_ranges(
-                used.x_range().intersection(room.x_range()),
-                used.y_range(),
-            ),
-            egui::Sense::hover(),
-        );
-        inner
-    }
-
     /// Render a single tab element with label, optional close button,
     /// and a distinct background color for the active tab.
     ///
@@ -3067,8 +2887,9 @@ impl super::FreminalGui {
     /// leave the label no room, they are clipped to the tab instead of
     /// widening it.
     ///
-    /// Inactive tabs with an unacknowledged bell are drawn with an amber
-    /// text color and a warm-tinted background to make them more prominent.
+    /// An inactive tab with an unacknowledged bell shows the bell icon in its
+    /// text colour and a thin underline in the warning colour; its fill and
+    /// text colour do not change.
     ///
     /// A lock icon is prepended to the label when `facts.echo` is
     /// [`EchoState::EchoOff`], indicating that the foreground process has
@@ -3086,7 +2907,7 @@ impl super::FreminalGui {
     /// caller (`show_tab_bar`) owns the drag and decides the drop. While the
     /// tab is the one being dragged (`edit.dragged`), it is rendered fully
     /// opaque, in the look it had under the pointer: hovered for a background
-    /// tab, active for the active one, with no bell tint.
+    /// tab, selected for the active one, with no bell underline.
     ///
     /// Returns what the user did plus the screen rect of the tab.
     fn show_single_tab(
@@ -3127,7 +2948,10 @@ impl super::FreminalGui {
         // tab bar (bug: tab bar grew on hover) and the label stays vertically
         // centered. The frame is begun in its final geometry so the content
         // starts where the painted frame will put it.
-        let frame = Self::tab_frame(ui, style.geometry, TabLook::resting(activity));
+        let frame = style
+            .geometry
+            .shape()
+            .item_frame(ui, resting_look(activity));
         let content_width = (style.width - frame.total_margin().sum().x).max(0.0);
         let (mut prepared, underline_slot) = Self::begin_with_underline_slot(ui, frame);
 
@@ -3155,7 +2979,7 @@ impl super::FreminalGui {
             // the row is laid out in the room it leaves. The row is centered
             // vertically within the constant-height frame so the label sits
             // in the middle regardless of active/inactive state.
-            Self::show_clipped_row(ui, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            clipped_row(ui, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if is_renaming {
                     interaction.action = Self::show_tab_rename_editor(
                         ui,
@@ -3173,57 +2997,48 @@ impl super::FreminalGui {
                     (close, index, count),
                     &mut interaction.action,
                 );
-                Self::show_clipped_row(
-                    ui,
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        // The badge's tooltip is attached below, once it is known
-                        // whether the label is being dragged.
-                        let badge_response = Self::show_status_icons(
-                            ui,
-                            tab,
-                            (echo, bell, program_status),
-                            ink.text,
-                        );
+                clipped_row(ui, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // The badge's tooltip is attached below, once it is known
+                    // whether the label is being dragged.
+                    let badge_response =
+                        Self::show_status_icons(ui, tab, (echo, bell, program_status), ink.text);
 
-                        // The status indicators are separate icon glyphs, not
-                        // embedded in the label string: the label uses the
-                        // proportional UI font, which carries no Nerd Font icon
-                        // glyphs.
-                        let label_facts = TabLabelFacts::new(index, activity, menu, slot);
-                        let rich_label = egui::RichText::new(label).size(13.0).color(ink.text);
-                        let (label_interaction, response) =
-                            Self::show_tab_label(ui, tab, rich_label, label_facts);
-                        if !matches!(label_interaction.action, TabBarAction::None) {
-                            interaction.action = label_interaction.action;
-                        }
-                        interaction.popup = interaction.popup.either(label_interaction.popup);
-                        interaction.pickup = label_interaction.pickup;
-                        // A label being dragged, or whose drag ended this frame,
-                        // carries no tooltip: egui keeps a tooltip that is already
-                        // up open while the pointer is inside the widget's rect,
-                        // and the rect follows the floating tab. egui draws a
-                        // tooltip only on the frames it is asked for, so leaving
-                        // the call out closes it.
-                        let dragged = response.dragged() || response.drag_stopped();
-                        let badge_hovered =
-                            badge_response.as_ref().is_some_and(egui::Response::hovered);
-                        if response.hovered() || badge_hovered {
-                            tab_hovered = true;
-                            if !dragged {
-                                // The label and the badge carry tooltips,
-                                // shown once the pointer has rested on them.
-                                interaction.tooltip = TabBarTooltip::MayShow;
-                            }
-                        }
+                    // The status indicators are separate icon glyphs, not
+                    // embedded in the label string: each has its own colour and
+                    // tooltip, and stays whole when the label is cut.
+                    let label_facts = TabLabelFacts::new(index, activity, menu, slot);
+                    let rich_label = egui::RichText::new(label).size(13.0).color(ink.text);
+                    let (label_interaction, response) =
+                        Self::show_tab_label(ui, tab, rich_label, label_facts);
+                    if !matches!(label_interaction.action, TabBarAction::None) {
+                        interaction.action = label_interaction.action;
+                    }
+                    interaction.popup = interaction.popup.either(label_interaction.popup);
+                    interaction.pickup = label_interaction.pickup;
+                    // A label being dragged, or whose drag ended this frame,
+                    // carries no tooltip: egui keeps a tooltip that is already
+                    // up open while the pointer is inside the widget's rect,
+                    // and the rect follows the floating tab. egui draws a
+                    // tooltip only on the frames it is asked for, so leaving
+                    // the call out closes it.
+                    let dragged = response.dragged() || response.drag_stopped();
+                    let badge_hovered =
+                        badge_response.as_ref().is_some_and(egui::Response::hovered);
+                    if response.hovered() || badge_hovered {
+                        tab_hovered = true;
                         if !dragged {
-                            Self::attach_program_status_tooltip(tab, badge_response, status_look);
-                            // The full name, for both title kinds, whether or not
-                            // the label was cut.
-                            response.on_hover_text(label);
+                            // The label and the badge carry tooltips,
+                            // shown once the pointer has rested on them.
+                            interaction.tooltip = TabBarTooltip::MayShow;
                         }
-                    },
-                );
+                    }
+                    if !dragged {
+                        Self::attach_program_status_tooltip(tab, badge_response, status_look);
+                        // The full name, for both title kinds, whether or not
+                        // the label was cut.
+                        response.on_hover_text(label);
+                    }
+                });
             });
         }
 
@@ -3240,7 +3055,9 @@ impl super::FreminalGui {
         // or not the pointer is over it.
         // A tab the floating tab passes over is not hovered by it (`edit.hover`).
         let look = match rest_look {
-            TabLook::Idle if tab_hovered && edit.hover == TabHover::Allowed => TabLook::Hovered,
+            SurfaceLook::Idle if tab_hovered && edit.hover == TabHover::Allowed => {
+                SurfaceLook::Hovered
+            }
             resting => resting,
         };
         let slotted = (prepared, underline_slot);
@@ -3261,9 +3078,9 @@ impl super::FreminalGui {
 
     /// The look tab `index` rests in: its activity's, except that the floating
     /// tab (`dragged`) keeps the hovered look for the whole drag.
-    fn rest_look(activity: TabActivity, dragged: Option<usize>, index: usize) -> TabLook {
-        match TabLook::resting(activity) {
-            TabLook::Idle if dragged == Some(index) => TabLook::Hovered,
+    fn rest_look(activity: TabActivity, dragged: Option<usize>, index: usize) -> SurfaceLook {
+        match resting_look(activity) {
+            SurfaceLook::Idle if dragged == Some(index) => SurfaceLook::Hovered,
             resting => resting,
         }
     }
@@ -3287,8 +3104,8 @@ impl super::FreminalGui {
 
     /// The text colour of a tab: legible `OnAccent` over the active tab's accent
     /// fill; otherwise the normal inactive colour. A belled tab keeps it: the
-    /// warning colour is not legible on the tint that marks the bell, which
-    /// the tab's fill and the bell icon carry instead.
+    /// bell is marked by its icon and the underline, because in some themes the
+    /// warning colour is not legible as text.
     pub(super) fn tab_text_color(ui: &egui::Ui, activity: TabActivity) -> egui::Color32 {
         if activity == TabActivity::Active {
             ui.visuals().selection.stroke.color
@@ -3298,16 +3115,16 @@ impl super::FreminalGui {
     }
 
     /// The colours of a tab's close button: its text colour, and the fill the
-    /// button sits on, which is the active fill on the active tab and the hover
-    /// fill (bell tint included) on any other tab that shows the button.
+    /// button sits on, which is the selected fill on the active tab and the
+    /// hover fill on any other tab that shows the button.
     fn close_ink(ui: &egui::Ui, style: &TabLabelStyle<'_>, activity: TabActivity) -> CloseInk {
         let look = match activity {
-            TabActivity::Active => TabLook::Active,
-            TabActivity::Background => TabLook::Hovered,
+            TabActivity::Active => SurfaceLook::Selected,
+            TabActivity::Background => SurfaceLook::Hovered,
         };
         CloseInk {
             text: Self::tab_text_color(ui, activity),
-            under: Self::tab_frame(ui, style.geometry, look).fill,
+            under: style.geometry.shape().item_frame(ui, look).fill,
         }
     }
 
@@ -3318,20 +3135,20 @@ impl super::FreminalGui {
     fn close_button_of(
         ui: &egui::Ui,
         style: &TabLabelStyle<'_>,
-        resting: (TabLook, TabHover),
+        resting: (SurfaceLook, TabHover),
         tab_at: (&egui::containers::frame::Prepared, f32),
-    ) -> CloseButton {
+    ) -> Reveal {
         let (resting, hover) = resting;
         let outer = Self::coming_frame(ui, tab_at.0, tab_at.1);
         match style.geometry.shape() {
-            TabShape::Square => CloseButton::Shown,
-            TabShape::Pill => {
-                if resting != TabLook::Idle
+            ChromeShape::Hard => Reveal::Shown,
+            ChromeShape::Soft => {
+                if resting != SurfaceLook::Idle
                     || (hover == TabHover::Allowed && ui.rect_contains_pointer(outer))
                 {
-                    CloseButton::Shown
+                    Reveal::Shown
                 } else {
-                    CloseButton::Reserved
+                    Reveal::Reserved
                 }
             }
         }
@@ -3343,7 +3160,7 @@ impl super::FreminalGui {
     fn show_tab_close(
         ui: &mut egui::Ui,
         (style, ink): (&TabLabelStyle<'_>, CloseInk),
-        (close, index, count): (CloseButton, usize, usize),
+        (close, index, count): (Reveal, usize, usize),
         action: &mut TabBarAction,
     ) -> Option<egui::Response> {
         let geometry = style.geometry;
@@ -3351,97 +3168,14 @@ impl super::FreminalGui {
         if count <= 1 {
             return None;
         }
-        let (button, acts_as) = Self::show_close_button(ui, geometry, close, ink);
+        let (button, acts_as) = close_button(ui, geometry.shape(), close, ink, CLOSE_TAB);
         match acts_as {
-            CloseButton::Reserved => Some(button),
-            CloseButton::Shown => {
+            Reveal::Reserved => Some(button),
+            Reveal::Shown => {
                 if button.clicked() {
                     *action = TabBarAction::Close(index);
                 }
                 None
-            }
-        }
-    }
-
-    /// Take a pill's close button's room, as wide as the button and as tall as
-    /// the tab's content, and return the rect to draw in with the response of
-    /// its hit area. The hit area reaches [`CLOSE_HIT_OVERHANG_Y`] above and
-    /// below the room, into the frame's margin, so it is taller than the room
-    /// without the layout growing.
-    fn allocate_close_hit(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
-        let size = egui::vec2(CLOSE_HIT_WIDTH, ui.spacing().interact_size.y);
-        let (rect, room) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let overhang = egui::vec2(0.0, CLOSE_HIT_OVERHANG_Y);
-        // The row is clipped to the tab's content, which would cut the
-        // overhang off the hit area; widen the clip for the one call.
-        let clip = ui.clip_rect();
-        ui.set_clip_rect(clip.expand2(overhang));
-        let hit = ui.interact(
-            rect.expand2(overhang),
-            room.id.with("hit"),
-            egui::Sense::click_and_drag(),
-        );
-        ui.set_clip_rect(clip);
-        (rect, hit)
-    }
-
-    /// Draw a tab's close button, or keep its room, and return its response
-    /// and whether it acts as a close button.
-    ///
-    /// Square tabs have egui's small button; pills have a round target with a
-    /// small glyph in a muted shade of the tab's text colour and a round fill
-    /// while the pointer is on it. A pill's button closes only once it has
-    /// been drawn for a frame: a press that began on the kept room, before the
-    /// button appeared, belongs to the tab (the caller joins the response to
-    /// the label's), however the button looks when the press is released.
-    fn show_close_button(
-        ui: &mut egui::Ui,
-        geometry: TabGeometry,
-        close: CloseButton,
-        ink: CloseInk,
-    ) -> (egui::Response, CloseButton) {
-        match (geometry.shape(), close) {
-            (TabShape::Square, _) => (
-                ui.small_button(ChromeIcon::Close.rich_text()),
-                CloseButton::Shown,
-            ),
-            // The kept room answers the pointer like the rest of the tab (the
-            // caller joins it to the label's response), and shows no hand.
-            (TabShape::Pill, CloseButton::Reserved) => {
-                let (_, response) = Self::allocate_close_hit(ui);
-                CloseDrawn::forget(ui, response.id);
-                (response, CloseButton::Reserved)
-            }
-            (TabShape::Pill, CloseButton::Shown) => {
-                let (rect, response) = Self::allocate_close_hit(ui);
-                let was_drawn = CloseDrawn::was_drawn(ui, response.id);
-                // Only frames with no button down count: a press that began in
-                // the frame the button first appeared is the tab's.
-                CloseDrawn::note_drawn(ui, response.id);
-                let hovered = response.hovered();
-                // Under the pointer the colours swap: a circle in the text
-                // colour, and the glyph in the fill that was under it.
-                let mark = CloseMark::of(rect, ui.ctx().pixels_per_point());
-                let ink_colour = if hovered {
-                    ui.painter()
-                        .circle_filled(mark.centre, CLOSE_CIRCLE_DIAMETER / 2.0, ink.text);
-                    ink.under
-                } else {
-                    ink.text.gamma_multiply(CLOSE_RESTING_GLYPH_STRENGTH)
-                };
-                let stroke = egui::Stroke::new(mark.stroke_width, ink_colour);
-                for arm in mark.arms() {
-                    ui.painter().line_segment(arm, stroke);
-                }
-                // A hand-built target: the hand comes from the affordance
-                // vocabulary, as for any widget made with `ui.interact`.
-                let response = response.clickable();
-                let acts_as = if was_drawn {
-                    CloseButton::Shown
-                } else {
-                    CloseButton::Reserved
-                };
-                (response, acts_as)
             }
         }
     }
@@ -3453,10 +3187,10 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         geometry: TabGeometry,
         (mut prepared, underline_slot): (egui::containers::frame::Prepared, egui::layers::ShapeIdx),
-        (look, bell): (TabLook, TabBellDot),
+        (look, bell): (SurfaceLook, TabBellDot),
     ) -> egui::Response {
         let outer = prepared.frame.widget_rect(prepared.content_ui.min_rect());
-        prepared.frame = Self::tab_frame(ui, geometry, look);
+        prepared.frame = geometry.shape().item_frame(ui, look);
         prepared.paint(ui);
         if let Some(line) = Self::bell_underline_shape(ui, geometry, outer, (look, bell)) {
             ui.painter().set(underline_slot, line);
@@ -3542,14 +3276,17 @@ impl super::FreminalGui {
                 }
                 ChipAttention::Quiet => {}
             }
-            Self::show_chip_count(ui, summary.count, facts.ink);
+            // The badge takes the chip's own contrast-checked pair, swapped, so
+            // the count stands out from the name beside it.
+            let ink = BadgeInk {
+                fill: on_fill,
+                text: facts.ink.fill,
+            };
+            count_badge(ui, summary.count.to_string(), CHIP_TEXT_SIZE, ink);
         }
         match facts.name {
             Some(name) => {
-                let text = egui::RichText::new(name)
-                    .size(CHIP_TEXT_SIZE)
-                    .color(on_fill);
-                ui.add(egui::Label::new(text).truncate().selectable(false));
+                Self::show_chip_name(ui, name, on_fill);
             }
             None => {
                 ui.label(ChromeIcon::RecordDot.rich_text_colored(on_fill));
@@ -3557,41 +3294,40 @@ impl super::FreminalGui {
         }
     }
 
-    /// Draw the count of a collapsed group: its digits at the name's size in a
-    /// round pill. The pill is filled with the chip's text colour and the
-    /// digits take the chip's fill, so the pair is the name's own
-    /// contrast-checked pair swapped, and the count stands out from the name.
+    /// Draw a chip's name in `color`, cut at its end if the chip is too narrow
+    /// for it.
     ///
-    /// The pill is no taller than the interaction height (`interact_size.y`),
-    /// is at least as wide as it is tall (one digit reads as a circle), and
-    /// senses nothing, so a click or drag on it belongs to the chip.
-    fn show_chip_count(ui: &mut egui::Ui, count: usize, ink: GroupInk) {
-        let galley = ui.painter().layout_no_wrap(
-            count.to_string(),
-            egui::FontId::proportional(CHIP_TEXT_SIZE),
-            ink.fill,
+    /// A chip is drawn at the width its content measured, but it is measured
+    /// from left to right and drawn from right to left, where egui aligns the
+    /// icon beside the name to whole pixels. That can leave the name up to a
+    /// pixel, and a little rounding, less than it measured, which must not
+    /// cost it a letter: only a name short of more than that is cut.
+    fn show_chip_name(ui: &mut egui::Ui, name: &str, color: egui::Color32) {
+        let text = egui::RichText::new(name).size(CHIP_TEXT_SIZE).color(color);
+        let pixel = 1.0 / ui.pixels_per_point();
+        let mut job =
+            std::sync::Arc::unwrap_or_clone(egui::WidgetText::from(text).into_layout_job(
+                ui.style(),
+                egui::FontSelection::Default,
+                ui.text_valign(),
+            ));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            ui.available_width() + pixel + CHIP_NAME_ROUNDING,
         );
-        let text = galley.size();
-        let height = text.y.min(ui.spacing().interact_size.y);
-        let width = 2.0_f32.mul_add(CHIP_COUNT_PADDING, text.x).max(height);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-        // The digits are painted, not laid out as a label, so nothing else
-        // names the pill to a screen reader. Register it the way egui's own
-        // `Label` does (role `Label`, the text as its value), which is how the
-        // count was exposed when it was a label.
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
-        });
-        let painter = ui.painter();
-        painter.rect_filled(rect, egui::CornerRadius::from(height / 2.0), ink.on_fill);
-        painter.galley(rect.center() - text / 2.0, galley, ink.fill);
+        // Aligned as a label in this row aligns its own text.
+        job.halign = ui.layout().horizontal_placement();
+        let galley = ui.painter().layout_job(job);
+        ui.add(egui::Label::new(galley).selectable(false));
     }
 
     /// Draw a group's chip: a frame of a tab's geometry filled in the group's
     /// colour, holding its content. Returns the frame's response.
     fn paint_group_chip(ui: &mut egui::Ui, facts: &ChipFacts<'_>, fit: ChipFit) -> egui::Response {
-        let frame = Self::tab_frame(ui, facts.geometry, TabLook::Idle).fill(facts.ink.fill);
+        let frame = facts
+            .geometry
+            .shape()
+            .item_frame(ui, SurfaceLook::Idle)
+            .fill(facts.ink.fill);
         let margin = frame.total_margin().sum().x;
         let mut prepared = frame.begin(ui);
         {
@@ -3604,7 +3340,7 @@ impl super::FreminalGui {
                 }
             };
             content.set_min_height(content.spacing().interact_size.y);
-            Self::show_clipped_row(content, layout, |ui| Self::show_chip_content(ui, facts));
+            clipped_row(content, layout, |ui| Self::show_chip_content(ui, facts));
         }
         prepared.paint(ui);
         prepared.allocate_space(ui)
@@ -3745,15 +3481,16 @@ mod tests {
     use crate::gui::FreminalGui;
     use crate::gui::TabBarAction;
     use crate::gui::chrome_damage::{TabBarDragState, TabBarPopup, TabBarTooltip, TabBellDot};
+    use crate::gui::chrome_paint::surface::ChromeShape;
+    use crate::gui::chrome_style::ui_font_of;
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
     use crate::gui::program_status_badge::ProgramStatusBadge;
     use crate::gui::tab_drag::{DragGeometry, Slots, TabDrag};
     use crate::gui::tab_geometry::TabGeometry;
-    use crate::gui::tab_geometry::TabShape;
     use crate::gui::tab_strip_entries::{ChipAttention, CollapsedSummary, GroupInk, chip_width};
     use crate::gui::tab_strip_layout::{
-        CHIP_MIN_WIDTH, OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH,
+        CHIP_MIN_WIDTH, OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabWidths,
     };
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
@@ -3949,7 +3686,7 @@ mod tests {
         match shape {
             egui::epaint::Shape::LineSegment { points, stroke } => {
                 let span = points[1] - points[0];
-                let arm = 2.0 * crate::gui::tab_geometry::CLOSE_CROSS_ARM;
+                let arm = 2.0 * crate::gui::chrome_paint::close_button::CROSS_ARM;
                 if (span.x.abs() - arm).abs() < 1e-3 && (span.y.abs() - arm).abs() < 1e-3 {
                     out.push((*points, stroke.color));
                 }
@@ -4027,16 +3764,20 @@ mod tests {
     }
 
     /// Which of the stroked `rects` are tab frames: the ones inside the bar's
-    /// height `band` and as wide as a tab can be, leaving out one that lies
-    /// well inside another (the rename editor's well inside its tab). A tab
-    /// drawn exactly over another is still a tab. Anything outside the band,
-    /// such as an open menu, is not a tab.
-    fn tab_frames_of(rects: &[StrokedRect], band: egui::Rangef) -> Vec<StrokedRect> {
+    /// height `band` and as wide as a tab can be in the style of `ctx`, leaving
+    /// out one that lies well inside another (the rename editor's well inside
+    /// its tab). A tab drawn exactly over another is still a tab. Anything
+    /// outside the band, such as an open menu, is not a tab.
+    fn tab_frames_of(
+        ctx: &egui::Context,
+        rects: &[StrokedRect],
+        band: egui::Rangef,
+    ) -> Vec<StrokedRect> {
+        let widths = TabWidths::of(ui_font_of(&ctx.global_style()));
         let mut frames: Vec<StrokedRect> = Vec::new();
         for painted in rects {
             let rect = painted.0;
-            let tab_wide =
-                rect.width() >= TAB_MIN_WIDTH - EPS && rect.width() <= TAB_MAX_WIDTH + EPS;
+            let tab_wide = rect.width() >= widths.min - EPS && rect.width() <= widths.max + EPS;
             let in_bar = rect.top() >= band.min - EPS && rect.bottom() <= band.max + EPS;
             let inside_a_frame = frames
                 .iter()
@@ -4206,7 +3947,7 @@ mod tests {
         let mut frame = frame.expect("the frame ran");
         frame.cursor = cursor;
         frame.repaint_at_once = repaint_at_once;
-        let tabs = tab_frames_of(&stroked, band);
+        let tabs = tab_frames_of(ctx, &stroked, band);
         frame.tab_frames = tabs.iter().map(|tab| tab.0).collect();
         frame.tab_looks = tabs.iter().map(|tab| (tab.1, tab.2)).collect();
         frame.texts = texts;
@@ -5919,7 +5660,7 @@ mod tests {
     /// tab's right edge, inside the frame margin.
     fn close_button_centre(tab: egui::Rect) -> egui::Pos2 {
         egui::pos2(
-            tab.right() - 9.0 - crate::gui::tab_geometry::CLOSE_HIT_WIDTH / 2.0,
+            tab.right() - 9.0 - crate::gui::chrome_paint::close_button::HIT_WIDTH / 2.0,
             tab.center().y,
         )
     }
@@ -6392,7 +6133,8 @@ mod tests {
         );
         assert_eq!(on_body.circles, []);
         let text = ctx.global_style().visuals.widgets.inactive.fg_stroke.color;
-        let muted = text.gamma_multiply(crate::gui::tab_geometry::CLOSE_RESTING_GLYPH_STRENGTH);
+        let muted =
+            text.gamma_multiply(crate::gui::chrome_paint::close_button::RESTING_GLYPH_STRENGTH);
         assert!(
             on_body
                 .close_glyphs
@@ -6413,32 +6155,7 @@ mod tests {
 
     /// How many close buttons the context remembers as drawn.
     fn remembered_close_buttons(ctx: &egui::Context) -> usize {
-        ctx.data(|data| {
-            data.get_temp::<super::CloseDrawn>(super::CloseDrawn::key())
-                .map_or(0, |table| table.0.len())
-        })
-    }
-
-    #[test]
-    fn a_close_button_not_drawn_in_the_previous_pass_does_not_count_as_drawn() {
-        use super::CloseDrawn;
-
-        let ctx = egui::Context::default();
-        for _ in 0..5 {
-            ctx.run_ui(egui::RawInput::default(), |_| {})
-                .drop_without_applying_deltas();
-        }
-        let (fresh, stale) = (egui::Id::NULL.with("fresh"), egui::Id::NULL.with("stale"));
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            let pass = ui.ctx().cumulative_pass_nr();
-            let mut table = CloseDrawn::default();
-            table.0.insert(fresh, pass - 1);
-            table.0.insert(stale, pass - 3);
-            ui.data_mut(|data| data.insert_temp(CloseDrawn::key(), table));
-            assert!(CloseDrawn::was_drawn(ui, fresh), "refreshed last pass");
-            assert!(!CloseDrawn::was_drawn(ui, stale), "an old entry is stale");
-        })
-        .drop_without_applying_deltas();
+        crate::gui::chrome_paint::close_button::remembered(ctx)
     }
 
     #[test]
@@ -7356,7 +7073,7 @@ mod tests {
         let style = ctx.global_style();
         let v = &style.visuals;
         match gui.tab_geometry().shape() {
-            TabShape::Square => TabLooks {
+            ChromeShape::Hard => TabLooks {
                 active: (v.selection.bg_fill, v.selection.stroke.color),
                 hovered: (
                     v.widgets.hovered.bg_fill,
@@ -7367,7 +7084,7 @@ mod tests {
                     v.widgets.inactive.bg_stroke.color,
                 ),
             },
-            TabShape::Pill => TabLooks {
+            ChromeShape::Soft => TabLooks {
                 active: (v.selection.bg_fill, egui::Color32::TRANSPARENT),
                 hovered: (v.widgets.hovered.bg_fill, egui::Color32::TRANSPARENT),
                 idle: (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT),
@@ -8300,6 +8017,161 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_typefaces_leave_the_height_of_the_bar_alone() {
+        for (profile, expected) in [(StyleProfile::Modern, 31.0), (StyleProfile::Retro, 41.0)] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+            let id = win.tabs.create_group_from_tab(1).expect("group");
+            win.tabs.toggle_group_collapse(id).expect("collapse");
+            let height = panel_height(&ctx, &gui, &mut win);
+            assert!(
+                (height - expected).abs() < 0.6,
+                "{profile:?}: the bar is {height} tall, not {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn renaming_a_tab_leaves_the_height_of_the_bar_alone() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for pixels_per_point in [1.0_f32, 1.25, 1.5, 2.0] {
+                let (gui, mut win, ctx) = profile_bar(3, profile);
+                let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+                ctx.set_pixels_per_point(pixels_per_point);
+                let resting = panel_height(&ctx, &gui, &mut win);
+
+                win.renaming_tab = win.tabs.iter().nth(1).map(|tab| tab.id);
+                "renamed".clone_into(&mut win.rename_buffer);
+                let renaming = panel_height(&ctx, &gui, &mut win);
+
+                assert!(win.renaming_tab.is_some(), "setup: the tab is renamed");
+                assert!(
+                    (renaming - resting).abs() < EPS,
+                    "{profile:?} at {pixels_per_point}: {resting} resting, {renaming} renaming"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_being_typed_sits_level_with_the_other_tabs_titles() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+            win.renaming_tab = win.tabs.iter().nth(1).map(|tab| tab.id);
+            "renamed".clone_into(&mut win.rename_buffer);
+            panel_height(&ctx, &gui, &mut win);
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+
+            let top_of = |wanted: &str| {
+                let found = frame.text_rects.iter().find(|(text, _)| text == wanted);
+                found.expect("setup: the text is drawn").1.top()
+            };
+            let (typed, title) = (top_of("renamed"), top_of("tab-02"));
+            assert!(
+                (typed - title).abs() < 1.0,
+                "{profile:?}: the typed name is at {typed}, a title at {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tab_of_the_retro_bar_is_wider_to_hold_as_much_of_its_title() {
+        // (tab width with room to spare, and with none)
+        for (profile, widest, narrowest) in [
+            (StyleProfile::Modern, TAB_MAX_WIDTH, TAB_MIN_WIDTH),
+            (StyleProfile::Retro, 295.0, 142.0),
+        ] {
+            let (gui, mut win, ctx) = profile_bar(2, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let width = frame.tab_frames[0].width();
+            assert!((width - widest).abs() < EPS, "{profile:?}: {width}");
+
+            let (gui, mut win, ctx) = profile_bar(40, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let width = frame.tab_frames[0].width();
+            // The shown tabs share what is left of the strip.
+            assert!(
+                width >= narrowest - EPS && width < narrowest * 1.25,
+                "{profile:?}: {width}"
+            );
+        }
+    }
+
+    /// The texts of a chip drawn at the width its content measures, `x` points
+    /// into a row.
+    fn texts_of_a_fitted_chip(ctx: &egui::Context, facts: &ChipFacts<'_>, x: f32) -> Vec<String> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 300.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(x);
+                let probe = egui::UiBuilder::new()
+                    .id_salt("chip_width_probe")
+                    .max_rect(egui::Rect::from_min_size(
+                        ui.next_widget_position(),
+                        egui::vec2(490.0, ui.spacing().interact_size.y),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .sizing_pass()
+                    .invisible();
+                let mut probe = ui.new_child(probe);
+                let natural = FreminalGui::paint_group_chip(&mut probe, facts, ChipFit::Natural);
+                let width = natural.rect.width();
+                assert!(width < TAB_MIN_WIDTH, "setup: the chip is not held back");
+                let _ = FreminalGui::paint_group_chip(ui, facts, ChipFit::Fixed(width));
+            });
+        });
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn a_chip_as_wide_as_its_content_never_cuts_its_name() {
+        let ink = GroupInk {
+            fill: egui::Color32::RED,
+            on_fill: egui::Color32::WHITE,
+        };
+        let summaries = [
+            None,
+            Some((2, ChipAttention::Quiet)),
+            Some((3, ChipAttention::Bell)),
+            Some((3, ChipAttention::Badge(ProgramStatusBadge::Error))),
+        ];
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for pixels_per_point in [1.0_f32, 1.25, 1.5, 2.0] {
+                let (_, _, ctx) = profile_bar(1, profile);
+                let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+                ctx.set_pixels_per_point(pixels_per_point);
+                for name in ["a", "ops", "work", "docs", "Tests", "infra", "build"] {
+                    for (summary, x) in summaries.into_iter().flat_map(|s| [(s, 0.0), (s, 250.4)]) {
+                        let facts = ChipFacts {
+                            name: Some(name),
+                            ink,
+                            summary: summary.map(|(count, kind)| collapsed_summary(count, kind)),
+                            geometry: TabGeometry::of(profile),
+                        };
+                        let texts = texts_of_a_fitted_chip(&ctx, &facts, x);
+                        assert!(
+                            texts.iter().any(|text| text == name),
+                            "{profile:?} at {pixels_per_point}, {summary:?}: {texts:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tabs_are_four_points_apart_under_modern_and_three_item_spacings_under_retro() {
         for (profile, expected) in [(StyleProfile::Modern, 4.0), (StyleProfile::Retro, 18.0)] {
             let (gui, mut win, ctx) = profile_bar(3, profile);
@@ -9007,9 +8879,8 @@ mod tests {
         );
     }
 
-    /// The text of every accessibility node the tab bar exposed in one frame,
-    /// whether it is the node's label or, for a text label, its value.
-    fn accessible_texts(gui: &FreminalGui, win: &mut PerWindowState) -> Vec<String> {
+    /// Every accessibility node the tab bar exposed in one frame.
+    fn accessible_nodes(gui: &FreminalGui, win: &mut PerWindowState) -> Vec<egui::accesskit::Node> {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let raw_input = egui::RawInput {
@@ -9023,25 +8894,65 @@ mod tests {
         let output = ctx.run_ui(raw_input, |ui| {
             gui.show_tab_bar(win, ui, &status_look);
         });
-        let texts = output
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .map(|update| {
-                update
-                    .nodes
-                    .iter()
-                    .flat_map(|(_, node)| {
-                        [node.label(), node.value()]
-                            .into_iter()
-                            .flatten()
-                            .map(str::to_owned)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let update = output.platform_output.accesskit_update.clone();
         output.drop_without_applying_deltas();
-        texts
+        let nodes = update.expect("accesskit is enabled").nodes;
+        nodes.into_iter().map(|(_, node)| node).collect()
+    }
+
+    /// The text of every accessibility node the tab bar exposed in one frame,
+    /// whether it is the node's label or, for a text label, its value.
+    fn accessible_texts(gui: &FreminalGui, win: &mut PerWindowState) -> Vec<String> {
+        accessible_nodes(gui, win)
+            .iter()
+            .flat_map(|node| [node.label(), node.value()])
+            .flatten()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_chrome_is_drawn_in_the_previewed_theme_while_there_is_one() {
+        let (mut gui, win) = numbered_window(1);
+        gui.config.theme.mode = freminal_common::config::ThemeMode::Dark;
+        "nord".clone_into(&mut gui.config.theme.dark_name);
+        assert_eq!(gui.chrome_palette(&win).slug, "nord");
+        gui.preview_theme = freminal_common::themes::by_slug("ayu-light");
+        assert_eq!(gui.chrome_palette(&win).slug, "ayu-light");
+    }
+
+    #[test]
+    fn a_screen_reader_finds_a_named_button_for_every_close_button_drawn() {
+        // The pointer is on no tab, so pills draw the active tab's button only.
+        for (profile, drawn) in [(StyleProfile::Modern, 1), (StyleProfile::Retro, 3)] {
+            let (mut gui, mut win) = numbered_window(3);
+            gui.gui_theme = profile.defaults();
+            let texts = accessible_texts(&gui, &mut win);
+            let named = |name: &str| texts.iter().filter(|text| *text == name).count();
+            assert_eq!(named("Close tab"), drawn, "{profile:?}: {texts:?}");
+            assert_eq!(
+                named(&ChromeIcon::Close.glyph()),
+                0,
+                "{profile:?}: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_control_of_the_bar_the_keyboard_can_reach_has_a_name() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (mut gui, mut win) = numbered_window(3);
+            gui.gui_theme = profile.defaults();
+            let nodes = accessible_nodes(&gui, &mut win);
+            let reachable: Vec<_> = nodes
+                .iter()
+                .filter(|node| node.supports_action(egui::accesskit::Action::Focus))
+                .collect();
+            assert!(reachable.len() >= 4, "setup: three tabs and the + button");
+            for node in reachable {
+                assert!(node.label().is_some(), "{profile:?}: no name: {node:?}");
+            }
+        }
     }
 
     #[test]
@@ -10347,6 +10258,79 @@ mod tests {
             matches!(action, TabBarAction::RemoveFromGroup(1)),
             "the wrong action"
         );
+    }
+
+    // ---- the menu bar ----
+
+    /// Draw the real menu bar for one frame and return every text painted, with
+    /// the place it was painted at.
+    fn menu_bar_frame(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, SCREEN_HEIGHT),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            egui::Panel::top("menu_bar").show(ui, |ui| gui.show_menu_bar(ui, win, window_id()));
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in std::mem::take(&mut output.shapes) {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        shown
+    }
+
+    /// Give the menu bar `events`, let it settle, and return what it shows.
+    fn menu_bar_after(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        menu_bar_frame(ctx, gui, win, events);
+        menu_bar_frame(ctx, gui, win, Vec::new());
+        menu_bar_frame(ctx, gui, win, Vec::new())
+    }
+
+    #[test]
+    fn hovering_a_menu_opens_it_only_while_another_menu_is_open() {
+        let (mut gui, mut win) = numbered_window(2);
+        let ctx = egui::Context::default();
+        let bar = menu_bar_after(&ctx, &mut gui, &mut win, Vec::new());
+        let title = |name: &str| {
+            let found = bar.iter().find(|(text, _)| text == name);
+            found.expect("the menu is on the bar").1.center()
+        };
+        let (edit, tab) = (title("Edit"), title("Tab"));
+        // An entry of the Edit menu, and one of the Tab menu.
+        let open = |shown: &[(String, egui::Rect)]| {
+            ["Select All", "New Tab"].map(|entry| shown.iter().any(|(text, _)| text == entry))
+        };
+
+        let moved = |to| vec![egui::Event::PointerMoved(to)];
+        for at in [edit, tab] {
+            let hovered = menu_bar_after(&ctx, &mut gui, &mut win, moved(at));
+            assert_eq!(open(&hovered), [false, false], "no menu is open yet");
+        }
+
+        menu_bar_after(&ctx, &mut gui, &mut win, moved(edit));
+        menu_bar_frame(&ctx, &mut gui, &mut win, vec![pointer_button(edit, true)]);
+        let clicked = menu_bar_after(&ctx, &mut gui, &mut win, vec![pointer_button(edit, false)]);
+        assert_eq!(open(&clicked), [true, false], "a click opens Edit");
+
+        let switched = menu_bar_after(&ctx, &mut gui, &mut win, moved(tab));
+        assert_eq!(open(&switched), [false, true], "the hover moves on to Tab");
+        let back = menu_bar_after(&ctx, &mut gui, &mut win, moved(edit));
+        assert_eq!(open(&back), [true, false], "and back to Edit");
     }
 }
 

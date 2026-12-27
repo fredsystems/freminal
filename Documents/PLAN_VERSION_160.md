@@ -66,6 +66,11 @@ cells correctly in the buffer.
 Open questions (decide at activation): pre-edit rendering (inline vs overlay popup); cell
 width for composing text; testing strategy (requires CJK testers — plan manual QA cycles).
 
+Also absorbs v0.14.0 entry 261.C10: no font family of the chrome has a Chinese, Japanese or Korean
+face, so tab titles, menus and dialogs show missing-glyph boxes for such text in both chrome
+profiles, while the terminal grid finds a system face. Approach: add the system fallback face the
+grid uses to both chrome families (`freminal/src/gui/fonts.rs`), with a glyph test.
+
 Also absorbs Task 137's K13 (IME key encoding; maintainer ruling 2026-12-06). The terminal
 widget never enables IME today, so no `Event::Ime` reaches it. Task 137 ships the encoder's
 pure-text path (`CSI 0;;<cps>u` under kitty flags 8 and 16, raw UTF-8 under flag 8 alone or
@@ -94,6 +99,12 @@ AT-SPI on Linux and NSAccessibility on macOS so screen readers can surface termi
 content to blind and low-vision users; Windows UI Automation if scope allows. None of the
 GPU-accelerated terminals do this well today — a modest investment is a genuine
 differentiator and an inclusivity win.
+
+Accessible names already wait for this task. The chrome gives egui a name for the tab close button
+("Close tab"), the broadcast label and the count badge. Nothing reads them today, because
+freminal does not enable AccessKit or pass egui's accessibility tree to the system. Tests check the
+names in that tree, so connecting it should be enough to expose them; confirm with a real screen
+reader, since none has ever read them.
 
 Open questions (decide at activation): which surfaces are exposed (live region for new
 output, focusable cells, menu chrome); performance cost of continuous emission; testing
