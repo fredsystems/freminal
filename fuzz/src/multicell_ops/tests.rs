@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use freminal_buffer::cell::Cell;
 
 use super::{
-    driver::Session,
-    ops::{Header, Op, decode_input},
+    driver::{HistoryJudgement, Session},
+    ops::{AlternateEntry, Header, Op, decode_input},
     test_support::noise,
 };
 
@@ -115,10 +115,27 @@ fn corpus_dir(kind: &str) -> PathBuf {
 }
 
 fn run_bytes(bytes: &[u8]) -> Result<(), String> {
+    judge_bytes(bytes).map(drop)
+}
+
+/// Run an input as the fuzz target does.
+fn judge_bytes(bytes: &[u8]) -> Result<HistoryJudgement, String> {
     let input = decode_input(bytes);
-    Session::new(input.header)
+    let mut session = Session::new(input.header);
+    session
         .run(&input.ops, input.header.snapshot_spacing)
+        .map_err(|failure| format!("{failure:?}"))?;
+    session
+        .judge_history()
         .map_err(|failure| format!("{failure:?}"))
+}
+
+#[test]
+fn a_committed_input_ending_with_packed_history_is_judged_again() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("attribute_change_over_packed_scrollback"),
+    );
+    assert_eq!(judge_bytes(&bytes), Ok(HistoryJudgement::Judged));
 }
 
 #[test]
@@ -424,6 +441,38 @@ fn a_block_whose_packed_top_row_is_evicted_stays_excused_when_unscrolled() {
         top.is_some_and(|cell| cell.dy() > 0),
         "a lower row of the evicted block came back below a blank row"
     );
+}
+
+/// The primary screen reflows while a block on the parked alternate screen is
+/// partial. The alternate screen never reflows, so its block stays excused.
+#[test]
+fn a_primary_reflow_keeps_the_alternate_screens_partial_blocks() {
+    use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+    let header = Header {
+        columns: 4,
+        rows: 40,
+        scrollback_limit: 1,
+        snapshot_spacing: 1,
+    };
+    let enter = || Op::EnterAlternate(AlternateEntry::Plain);
+    let resize = |columns, rows| Op::Resize { columns, rows };
+    let ops = [
+        resize(10, 5),
+        enter(),
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(4),
+                ..TextSizing::default()
+            },
+            text: "\u{1f1f8}\u{200d}\u{1f600}".to_owned(),
+        },
+        Op::ScrollDown(4),
+        Op::LeaveAlternate,
+        resize(132, 4),
+        enter(),
+    ];
+    assert_eq!(Session::new(header).run(&ops, 1), Ok(()));
 }
 
 /// What every committed input decodes to, one line each. A change to how

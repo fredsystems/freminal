@@ -22,8 +22,11 @@
 //! the flatten carries equal the ones rebuilt from the visible rows, there is
 //! one epoch per visible row and a row that renders differently has a new one,
 //! and the incremental flatten equals the full merge. The buffer's own debug
-//! checks run throughout. A failure prints the kind of oracle failure and the
-//! operation index. The target touches no files.
+//! checks run throughout. After the last operation the block and row rules are
+//! run over the primary screen once more, its compressed history unpacked, if
+//! any of it is packed or the input ends on the alternate screen. A failure
+//! prints the kind of oracle failure and the operation index. The target
+//! touches no files.
 
 #![no_main]
 
@@ -37,4 +40,5 @@ fuzz_target!(|data: &[u8]| {
         session.run(&input.ops, input.header.snapshot_spacing),
         Ok(())
     );
+    assert_eq!(session.judge_history().err(), None);
 });

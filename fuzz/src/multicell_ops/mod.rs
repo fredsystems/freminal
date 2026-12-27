@@ -31,12 +31,24 @@
 //!   One case is not checked, the place the buffer is documented to leave a
 //!   partial block: a block whose top rows have left the retained rows
 //!   (scrollback eviction, or the alternate screen dropping top rows), and the
-//!   lower rows that are left of it as they move. While any retained row is
-//!   packed into a compressed block, the partial blocks remembered from
-//!   earlier checks are kept even when no cell of them is seen: a block whose
-//!   top row is packed is invisible to the scan, and an unscroll can restore
-//!   the top row on its own. The memory is dropped again once no row is
-//!   packed.
+//!   lower rows that are left of it as they move. Each screen's memory of them
+//!   is forgotten when that screen's rows are replaced, by a reflow (the
+//!   parked primary's too), a reset or a cleared alternate screen. While any
+//!   retained row is packed into a compressed block, the partial blocks
+//!   remembered from earlier checks are kept even when no cell of them is
+//!   seen: a block whose top row is packed is invisible to the scan, and an
+//!   unscroll can restore the top row on its own. The memory is dropped again
+//!   once no row is packed.
+//!
+//!   Compressed history is not read while the input runs, nor is the primary
+//!   screen while the alternate one shows. After the last operation the
+//!   history is unpacked and these structure rules are run over the primary
+//!   screen once more ([`Session::judge_history`]): when it has packed rows,
+//!   and always when the input ends on the alternate screen. Two things stay
+//!   unjudged: damage in rows dropped before the input ends, and, while any
+//!   row is packed, a torn block with the size, sizing, text and column of a
+//!   partial one remembered from earlier, including one remembered into that
+//!   last check.
 //! - **Row marks cover the cells**: a row's block mark is at least what its
 //!   cells need.
 //! - **Wide glyphs are whole**: every filler cell directly follows a head,
@@ -171,7 +183,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub use driver::{RunFailure, Session};
+pub use driver::{HistoryJudgement, RunFailure, Session};
 pub use ops::{
     AlternateEntry, AttributeChoice, EraseDisplay, EraseLine, Header, Input, MAX_OPS, Op,
     SCROLLBACK_LIMITS, SNAPSHOT_SPACINGS, decode_input,
