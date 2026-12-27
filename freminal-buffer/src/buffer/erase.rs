@@ -12,9 +12,13 @@
 //! are touched only by ED 2, ED 3 and ED 22 (which moves those on the screen
 //! into the scrollback rather than deleting them).
 //!
-//! ECH and the line erases also end the soft wrap of the cursor row (EL 1 only
-//! when it reaches the last column): the row below starts a new logical line
-//! (`Buffer::end_wrap_of`).
+//! ECH, the line erases and the display erases also end the soft wrap of the
+//! rows they erase: the row below each starts a new logical line
+//! (`Buffer::end_wrap_of`). The cursor row of EL 1 and ED 1 is the exception:
+//! its wrap ends only when the erase reaches the last column. An erase of the
+//! whole screen (ED 2, ED 0 from the top left, ED 1 from the bottom right) also
+//! starts a new line on the first screen row. See `DESIGN_DECISIONS.md`, "An
+//! Erase Ends a Soft Wrap".
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType, cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
@@ -176,6 +180,11 @@ impl Buffer {
 
     /// Erase from cursor to end of display (ED 0). Settles a pending wrap (xterm
     /// `ClearBelow` starts with `ClearRight`).
+    ///
+    /// Ends the soft wrap of the cursor row and of every screen row below. With
+    /// the cursor at the top left of the screen this clears the whole screen
+    /// (xterm's `do_erase_display` turns it into ED 2), so the first screen row
+    /// also starts a new line, as [`Self::erase_display`] explains.
     pub fn erase_to_end_of_display(&mut self) {
         self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
@@ -210,6 +219,13 @@ impl Buffer {
             self.rows[i].clear_with_tag(&tag);
         }
 
+        if cursor_y == visible_start && cursor_x == 0 {
+            self.start_new_line_at(visible_start);
+        }
+        for i in cursor_y..visible_end {
+            self.end_wrap_of(i);
+        }
+
         self.debug_assert_invariants();
     }
 
@@ -219,10 +235,17 @@ impl Buffer {
     /// with the cursor on the screen's last column of its last row, where
     /// xterm's `do_erase_display` turns ED 1 into ED 2 (`ClearScreen`), which
     /// settles it.
+    ///
+    /// Ends the soft wrap of every screen row above the cursor, so the cursor
+    /// row starts a new line when a cleared row is above it. The cursor row's
+    /// own wrap follows EL 1 ([`Self::erase_line_to_beginning`]). In the ED 2
+    /// case the first screen row also starts a new line, as
+    /// [`Self::erase_display`] explains.
     pub fn erase_to_beginning_of_display(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
-        if self.is_cursor_on_last_screen_row() && cursor_x + 1 >= self.width {
+        let clears_screen = self.is_cursor_on_last_screen_row() && cursor_x + 1 >= self.width;
+        if clears_screen {
             self.settle_wrap();
         }
 
@@ -233,6 +256,11 @@ impl Buffer {
         // erased. The cursor row is erased only up to the cursor, but a
         // placement is deleted whole, so every row up to it counts entirely.
         self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..cursor_y + 1));
+
+        // Judged before erasing, while the cells still say how far the glyph or
+        // block under the cursor extends.
+        let reaches_last_column = cursor_y < self.rows.len()
+            && self.end_of_erase_to_beginning(cursor_y, cursor_x) >= self.wrap_width(cursor_y);
 
         let tag = self.erase_tag();
 
@@ -251,11 +279,28 @@ impl Buffer {
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
         }
 
+        if clears_screen {
+            self.start_new_line_at(visible_start);
+        }
+        for i in visible_start..cursor_y {
+            self.end_wrap_of(i);
+        }
+        if reaches_last_column {
+            self.end_wrap_of(cursor_y);
+        }
+
         self.debug_assert_invariants();
     }
 
     /// Erase entire display (ED 2). Settles a pending wrap (xterm
     /// `ClearScreen` calls `ResetWrap`).
+    ///
+    /// Ends the soft wrap of every screen row, and the first screen row starts
+    /// a new line. On the primary screen that ends the wrap of the last
+    /// scrollback row, which xterm does not do: a prompt printed after a clear
+    /// would otherwise continue old output, and widening would join them. tmux
+    /// ends that wrap too. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft
+    /// Wrap".
     pub fn erase_display(&mut self) {
         self.settle_wrap();
         // PTY always operates at live bottom (scroll_offset = 0)
@@ -280,6 +325,10 @@ impl Buffer {
         let tag = self.erase_tag();
         for i in visible_start..visible_end.min(self.rows.len()) {
             self.rows[i].clear_with_tag(&tag);
+        }
+        self.start_new_line_at(visible_start);
+        for i in visible_start..visible_end {
+            self.end_wrap_of(i);
         }
         // Drop OSC 133 command blocks anchored on the rows we just blanked
         // so the duration overlay and gutters don't point at empty rows

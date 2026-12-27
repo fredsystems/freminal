@@ -44,6 +44,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("erase_display", "EraseDisplay"),
     ("erase_display_scrollback", "EraseDisplay"),
     ("erase_display_to_scrollback", "EraseDisplay"),
+    ("erase_ends_wrap_of_tall_block", "EraseLine"),
     ("erase_line", "EraseLine"),
     ("full_reset", "FullReset"),
     ("insert_chars", "InsertChars"),
@@ -602,6 +603,21 @@ fn the_save_seed_clips_a_placement_inside_the_region_at_the_top_and_then_deletes
         placement_trace("save_splice_placement_inside", 2),
         [(1, 1), (0, 0)]
     );
+}
+
+/// The seed wraps a row ending in a tall block and erases the block from its
+/// lower row.
+#[test]
+fn the_tall_block_wrap_seed_reaches_the_erased_wrap_oracle() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("erase_ends_wrap_of_tall_block"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(session.blanked_wraps_checked(), 1);
 }
 
 /// Whether the buffer holds a block whose top row is in the scrollback and

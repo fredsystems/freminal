@@ -130,6 +130,12 @@
 //!   translation sends its top row, or gone: no lower-row cell of it is left in
 //!   any retained row. A block that cannot be told from another (same size,
 //!   text and left column), or that has a packed row, is not followed.
+//! - **No soft wrap outlives a blanked last column** (`erased_wrap`): after an
+//!   erase of characters, DCH, EL or ED 0 to 2, a row that wrapped with
+//!   something on its last column, and whose column is now blank, no longer
+//!   wraps. Insert characters, scrolls and writes are not held to it: they may
+//!   move or draw blanks into the last column of a row that rightly still
+//!   wraps.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -153,6 +159,7 @@
 mod attribute_change;
 mod cluster_identity;
 mod driver;
+mod erased_wrap;
 mod ops;
 mod oracles;
 mod reclaim_text;

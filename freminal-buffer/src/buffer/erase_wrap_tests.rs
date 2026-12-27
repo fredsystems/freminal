@@ -527,3 +527,241 @@ fn ending_a_wrap_without_changing_a_cell_still_updates_the_window() {
         vec!["http://ab".to_string()]
     );
 }
+
+/// Which screen a case runs on.
+#[derive(Clone, Copy, Debug)]
+enum Screen {
+    Primary,
+    Alternate,
+}
+
+const SCREENS: [Screen; 2] = [Screen::Primary, Screen::Alternate];
+
+/// A 10x4 `screen` holding one line that wraps over its first three rows.
+fn three_rows(screen: Screen) -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 4).with_scrollback_limit(100);
+    if matches!(screen, Screen::Alternate) {
+        buf.enter_fresh_alternate();
+    }
+    cursor(&mut buf, 0, 0);
+    buf.insert_text(&text("abcdefghijklmnopqrstuvwxy"));
+    assert_eq!(joins(&buf)[..3], [NEW, CONT, CONT], "setup");
+    buf
+}
+
+const NEW: RowJoin = RowJoin::NewLogicalLine;
+const CONT: RowJoin = RowJoin::ContinueLogicalLine;
+
+/// The join of every retained row.
+fn joins(buf: &Buffer) -> Vec<RowJoin> {
+    (0..buf.rows().len()).map(|i| buf.rows()[i].join).collect()
+}
+
+#[test]
+fn ed_ends_the_wrap_of_each_row_it_clears() {
+    // (case, column, screen row, erase, joins of the first three rows)
+    let cases: [(&str, usize, usize, Erase, [RowJoin; 3]); 8] = [
+        (
+            "ED 0 from the middle row",
+            4,
+            1,
+            Buffer::erase_to_end_of_display,
+            [NEW, CONT, NEW],
+        ),
+        (
+            "ED 0 from column 0 of the middle row",
+            0,
+            1,
+            Buffer::erase_to_end_of_display,
+            [NEW, CONT, NEW],
+        ),
+        (
+            "ED 0 from mid first row",
+            4,
+            0,
+            Buffer::erase_to_end_of_display,
+            [NEW, NEW, NEW],
+        ),
+        (
+            "ED 0 from home",
+            0,
+            0,
+            Buffer::erase_to_end_of_display,
+            [NEW, NEW, NEW],
+        ),
+        (
+            "ED 1 short of the last column",
+            4,
+            1,
+            Buffer::erase_to_beginning_of_display,
+            [NEW, NEW, CONT],
+        ),
+        (
+            "ED 1 on the column before the last",
+            8,
+            1,
+            Buffer::erase_to_beginning_of_display,
+            [NEW, NEW, CONT],
+        ),
+        (
+            "ED 1 on the last column",
+            9,
+            1,
+            Buffer::erase_to_beginning_of_display,
+            [NEW, NEW, NEW],
+        ),
+        ("ED 2", 4, 1, Buffer::erase_display, [NEW, NEW, NEW]),
+    ];
+    for screen in SCREENS {
+        for (case, column, row, erase, expected) in cases {
+            let mut buf = three_rows(screen);
+            cursor(&mut buf, column, row);
+            erase(&mut buf);
+            assert_eq!(joins(&buf)[..3], expected, "{screen:?}: {case}");
+        }
+    }
+}
+
+/// What holds the scrollback row above the screen.
+#[derive(Clone, Copy, Debug)]
+enum Storage {
+    Live,
+    Compact,
+    Compressed,
+}
+
+/// A primary buffer whose first screen row continues the last scrollback row,
+/// which is stored as `storage` says.
+fn continuing_from_scrollback(storage: Storage) -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 4).with_scrollback_limit(100);
+    buf.insert_text(&text("abcdefghijklm"));
+    cursor(&mut buf, 0, 3);
+    buf.handle_lf();
+    assert_eq!(buf.visible_window_start(0), 1, "setup");
+    assert_eq!(buf.rows()[1].join, CONT, "setup");
+    assert!(buf.rows()[0].wrap_column().is_some(), "setup");
+    match storage {
+        Storage::Live => {}
+        Storage::Compact => {
+            assert_eq!(buf.compact_idle_scrollback(10), 1, "setup");
+        }
+        Storage::Compressed => {
+            assert_eq!(buf.compact_idle_scrollback(10), 1, "setup");
+            assert_eq!(buf.compress_idle_scrollback(10), 1, "setup");
+            assert!(buf.rows()[0].is_evicted(), "setup");
+        }
+    }
+    buf
+}
+
+#[test]
+fn a_full_clear_ends_the_wrap_of_the_last_scrollback_row() {
+    let cases: [(&str, usize, usize, Erase); 3] = [
+        ("ED 2", 4, 1, Buffer::erase_display),
+        ("ED 0 from home", 0, 0, Buffer::erase_to_end_of_display),
+        (
+            "ED 1 on the last cell",
+            9,
+            3,
+            Buffer::erase_to_beginning_of_display,
+        ),
+    ];
+    for storage in [Storage::Live, Storage::Compact, Storage::Compressed] {
+        for (case, column, row, erase) in cases {
+            let case = format!("{case}, {storage:?}");
+            let mut buf = continuing_from_scrollback(storage);
+            cursor(&mut buf, column, row);
+            erase(&mut buf);
+            assert_wrap_ended(&buf, 0, &case);
+
+            // The scrollback row is intact once read back.
+            assert_eq!(
+                buf.extract_text(buf.row_number_at(0), 0, buf.row_number_at(0), WIDTH - 1),
+                "abcdefghij",
+                "{case}"
+            );
+            assert_eq!(buf.rows()[0].wrap_column(), None, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_partial_ed_keeps_the_first_screen_rows_mark() {
+    let cases: [(&str, usize, usize, Erase); 4] = [
+        (
+            "ED 0 from column 1 of the first row",
+            1,
+            0,
+            Buffer::erase_to_end_of_display,
+        ),
+        (
+            "ED 0 from the second row",
+            0,
+            1,
+            Buffer::erase_to_end_of_display,
+        ),
+        (
+            "ED 1 from the second row",
+            9,
+            1,
+            Buffer::erase_to_beginning_of_display,
+        ),
+        (
+            "ED 1 short of the last cell",
+            8,
+            3,
+            Buffer::erase_to_beginning_of_display,
+        ),
+    ];
+    for (case, column, row, erase) in cases {
+        let mut buf = continuing_from_scrollback(Storage::Live);
+        cursor(&mut buf, column, row);
+        erase(&mut buf);
+        assert_wrap_kept(&buf, 0, case);
+    }
+}
+
+#[test]
+fn a_full_clear_starts_a_new_line_on_a_first_row_with_nothing_above() {
+    // ED 3 takes the row that wrapped, and leaves the mark on the row below.
+    let mut buf = continuing_from_scrollback(Storage::Live);
+    buf.erase_scrollback();
+    assert_eq!(buf.visible_window_start(0), 0, "setup");
+    assert_eq!(buf.rows()[0].join, CONT, "setup");
+
+    cursor(&mut buf, 4, 1);
+    buf.erase_display();
+
+    assert_eq!(buf.rows()[0].join, NEW);
+    assert_eq!(buf.rows()[0].origin, RowOrigin::HardBreak);
+}
+
+#[test]
+fn pushing_the_screen_to_the_scrollback_leaves_no_stale_mark() {
+    let mut buf = three_rows(Screen::Primary);
+    buf.erase_display_to_scrollback();
+
+    let start = buf.visible_window_start(0);
+    assert_eq!(joins(&buf)[start..], [NEW; 4]);
+    // The old line moved whole, so it is still one line.
+    assert_eq!(joins(&buf)[..3], [NEW, CONT, CONT]);
+}
+
+#[test]
+fn clearing_the_alternate_screen_leaves_no_stale_mark() {
+    let mut buf = three_rows(Screen::Alternate);
+    buf.clear_alternate_screen();
+    assert_eq!(joins(&buf), [NEW; 4]);
+}
+
+#[test]
+fn making_a_row_double_width_ends_the_wrap_of_a_torn_blocks_other_row() {
+    // The block fills columns 8 and 9 of rows 0 and 1; a double-width row 1
+    // has no room for it, and row 0 loses it too.
+    let mut buf = wrapped_with_block("abcdefgh", 2, 1, "");
+    cursor(&mut buf, 0, 1);
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+
+    assert_eq!(buf.rows()[0].resolve_cell(9).multicell(), None, "torn");
+    assert_wrap_ended(&buf, 0, "DECDWL under a tall block");
+}

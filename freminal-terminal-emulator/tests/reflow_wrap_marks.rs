@@ -149,7 +149,7 @@ fn lines_printed_over_an_erased_wrap_stay_apart_when_widened() {
 
 #[test]
 fn an_erase_of_a_wrapped_row_decides_the_join_of_the_next() {
-    let cases: [(&str, &str, RowJoin); 8] = [
+    let cases: [(&str, &str, RowJoin); 13] = [
         ("EL 0 from column 0", "\r\x1b[K", NEW),
         ("EL 0 from mid-row", "\x1b[6G\x1b[K", NEW),
         ("EL 1 on the last column", "\x1b[20G\x1b[1K", NEW),
@@ -158,6 +158,11 @@ fn an_erase_of_a_wrapped_row_decides_the_join_of_the_next() {
         ("DCH", "\x1b[6G\x1b[3P", NEW),
         ("EL 1 mid-row", "\x1b[6G\x1b[1K", CONT),
         ("ICH", "\x1b[6G\x1b[3@", CONT),
+        ("ED 0 from home", "\x1b[J", NEW),
+        ("ED 0 mid-row", "\x1b[6G\x1b[J", NEW),
+        ("ED 1 from the row below", "\x1b[2;1H\x1b[1J", NEW),
+        ("ED 2", "\x1b[2J", NEW),
+        ("DECALN", "\x1b#8", CONT),
     ];
     for (case, erase, join) in cases {
         let (mut emu, _rx) = emulator(20, 8);
@@ -166,6 +171,33 @@ fn an_erase_of_a_wrapped_row_decides_the_join_of_the_next() {
 
         emu.handle_incoming_data(erase.as_bytes());
 
-        assert_eq!(rows(&emu)[1].0, join, "{case}");
+        // Not `rows`, which leaves out the blank rows an erase can leave.
+        assert_eq!(emu.internal.handler.buffer().rows()[1].join, join, "{case}");
+    }
+}
+
+/// A wrapped line whose first row is the last scrollback row, then a full
+/// clear and a prompt.
+#[test]
+fn output_after_a_full_clear_does_not_join_the_scrollback() {
+    for (case, clear) in [("ED 2", "\x1b[H\x1b[2J"), ("ED 0", "\x1b[H\x1b[J")] {
+        let (mut emu, _rx) = emulator(20, 4);
+        emu.handle_incoming_data(&[b'x'; 30]);
+        emu.handle_incoming_data(b"\r\n\r\n\r\n");
+        assert_eq!(
+            rows(&emu),
+            expected(&[(NEW, &"x".repeat(20)), (CONT, &"x".repeat(10))]),
+            "{case}: setup"
+        );
+
+        emu.handle_incoming_data(clear.as_bytes());
+        emu.handle_incoming_data(b"$ new");
+        resize(&mut emu, 50, 4);
+
+        assert_eq!(
+            rows(&emu),
+            expected(&[(NEW, &"x".repeat(20)), (NEW, "$ new")]),
+            "{case}"
+        );
     }
 }

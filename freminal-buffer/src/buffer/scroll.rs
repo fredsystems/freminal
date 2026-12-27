@@ -681,19 +681,28 @@ impl Buffer {
     /// "An Erase Ends a Soft Wrap". The row's own mark, its statement about
     /// the row above it, is not touched.
     pub(in crate::buffer) fn end_wrap_of(&mut self, row: usize) {
-        let below = row.saturating_add(1);
+        self.start_new_line_at(row.saturating_add(1));
+    }
+
+    /// Make the row in slot `slot`, if there is one, start a new logical line,
+    /// ending the wrap of the row above it.
+    ///
+    /// Unlike [`Self::end_wrap_of`] this also reaches slot 0, which has no row
+    /// above it but can still be marked as a continuation once eviction or ED 3
+    /// has taken the row that wrapped onto it.
+    pub(in crate::buffer) fn start_new_line_at(&mut self, slot: usize) {
         if self
             .rows
-            .get(below)
-            .is_none_or(|next| next.join == RowJoin::NewLogicalLine)
+            .get(slot)
+            .is_none_or(|row| row.join == RowJoin::NewLogicalLine)
         {
             return;
         }
-        self.set_slot_join(below, RowJoin::NewLogicalLine);
+        self.set_slot_join(slot, RowJoin::NewLogicalLine);
         // The erase may have changed no cell (it can fall wholly in columns
         // nobody wrote), and the snapshot only flattens again when a row is
         // dirty, so wrapped-URL grouping would keep the old line.
-        self.rows[below].mark_dirty();
+        self.rows[slot].mark_dirty();
     }
 
     /// Give the top slot of a scrolled slice back the join it had before the

@@ -7872,8 +7872,9 @@ order of authority: the VT510 manual, then xterm's code (`doublechr.c`, `charpro
 - **XTRESTORE of `?3` is xterm's, not a DECCOLM** (R220.9): with `?40` set it clears and homes, and
   only a width change resizes, which resets every margin and origin mode. At the same width margins,
   double lines, DECLRMM and DECOM survive. A width-changing restore resizes before clearing,
-  because clearing first leaves a row joined to scrollback and the reflow pastes the history tail
-  back onto the screen (xterm clears first only because it does not reflow).
+  because the reflow can bring scrollback rows into the window, so only a clear after it leaves the
+  screen blank (xterm clears first only because it does not reflow). The original reason, a cleared row
+  still joined to scrollback, no longer arises: see "An Erase Ends a Soft Wrap" (Task 263).
 - **`CSI s` follows DECLRMM, not its parameter count.** With DECLRMM set, `CSI s` with any
   parameters, including none, is DECSLRM (right defaults to the width; margins set and cursor
   homed only when right > left); with it reset only a bare `CSI s` saves the cursor (xterm

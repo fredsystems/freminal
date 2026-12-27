@@ -121,6 +121,9 @@ pub enum OracleFailure {
     /// or a non-deterministic buffer operation, not a finding about the
     /// cluster table.
     ReplayDiverged,
+    /// An erase blanked the last column of a wrapping row and the row below
+    /// still continues it.
+    WrapOutlivedBlankedColumn { row_number: u64, column: usize },
     /// The visible window is not the last `height` retained rows (all of them
     /// while the store holds fewer than that).
     VisibleWindowWrongSize { visible: usize, expected: usize },
