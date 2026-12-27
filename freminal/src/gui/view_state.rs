@@ -14,7 +14,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -28,15 +28,16 @@ use freminal_terminal_emulator::{
     io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
-use tracing::debug;
+use freminal_windowing::{RepaintProxy, WindowId};
+use tracing::{debug, warn};
 
 use super::mouse::ImmediateMouseReportState;
 use super::panes::PaneId;
 use super::panes::copy_request::CopyTracker;
 use super::search_engine::{
-    CaseMatching, CompiledQuery, MatchSpan, MatchTotal, QueryError, QuerySyntax, ScanOutcome,
-    SearchQuery, SearchResults, SearchText, Uninterrupted,
+    CaseMatching, MatchSpan, MatchTotal, QueryError, QuerySyntax, SearchResults,
 };
+use super::search_worker::{SearchAnswer, SearchWorker, WindowWake, WorkerMessage, WorkerSlot};
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -811,11 +812,21 @@ pub enum SearchStatus {
     /// No search has run since search was opened.
     #[default]
     Idle,
+    /// The query is being searched for. [`SearchState::matches`] still holds
+    /// what the last finished search found.
+    Searching {
+        /// Why the query before this one was rejected, if it was. It is still
+        /// reported, so that the label does not blink while a pattern is
+        /// typed.
+        previous_error: Option<QueryError>,
+    },
     /// The query was searched for, and [`SearchState::matches`] holds what was
     /// found.
     Complete,
     /// The query could not be searched for.
     Rejected(QueryError),
+    /// There is no search thread to search with.
+    Unavailable,
 }
 
 /// State owned by the GUI for the search-in-scrollback overlay.
@@ -865,15 +876,17 @@ pub struct SearchState {
     /// Advances whenever [`Self::matches`] changes. It stands for the matches
     /// in [`Self::render_epoch`], which cannot afford to hash them.
     pub matches_generation: u64,
-    /// The text of the newest corpus fetched from the PTY thread, `None`
-    /// until one has arrived. The corpus itself is not kept.
-    pub cached_text: Option<SearchText>,
-    /// The last query compiled, reused until the query or a toggle changes.
-    pub compiled_query: Option<CompiledQuery>,
-    /// The buffer extent the cached corpus was cut from; `None` until one has
-    /// been accepted.
+    /// The thread that holds the corpus text and searches it.
+    pub worker: WorkerSlot,
+    /// How the thread asks for a frame when it has finished.
+    pub wake: WindowWake,
+    /// What a test does to the thread it starts.
+    #[cfg(test)]
+    pub probe: super::search_worker::tests::WorkerProbe,
+    /// The buffer extent the newest accepted corpus was cut from; `None` until
+    /// one has been accepted.
     ///
-    /// When the snapshot's [`TerminalSnapshot::extent`] differs, the cached
+    /// When the snapshot's [`TerminalSnapshot::extent`] differs, that
     /// corpus is stale and a new `RequestSearchBuffer` should be sent to the
     /// PTY thread. The extent is the pair `(row_base, total_rows)` rather than
     /// `total_rows` alone: at scrollback capacity `total_rows` freezes while
@@ -885,8 +898,8 @@ pub struct SearchState {
     /// still pending.  Prevents sending duplicate requests.
     pub buffer_request_state: BufferRequestState,
     /// The corpus extent [`Self::matches`] was last computed from; `None`
-    /// until a search has run. A newly accepted corpus differs from it, which
-    /// is what makes the matches re-run when the buffer (not the query) moved.
+    /// until a search has run. It differs from [`Self::last_known_extent`]
+    /// while a newer corpus is waiting to be searched.
     pub searched_extent: Option<BufferExtent>,
     /// Frame time (egui seconds) of the last `RequestSearchBuffer`; `None`
     /// until one has been sent. Rate-limits refreshes, see
@@ -905,12 +918,12 @@ impl SearchState {
     /// resolving.
     pub const CORPUS_REFRESH_INTERVAL_SECONDS: f64 = 0.25;
 
-    /// Returns `true` if a re-search is needed (query or mode changed since
-    /// the last search, a different corpus has been accepted since, or no
-    /// cached buffer is available yet).
+    /// Returns `true` if a search is still owed (query or mode changed since
+    /// the last finished one, a different corpus has been accepted since, or
+    /// no corpus has been accepted yet).
     #[must_use]
     pub fn needs_refresh(&self) -> bool {
-        self.cached_text.is_none()
+        self.last_known_extent.is_none()
             || !self.matches_are_for_this_query()
             || self.searched_extent != self.last_known_extent
     }
@@ -966,18 +979,16 @@ impl SearchState {
         // forgot, so a newer request may be the one still pending.
         let reply = reply.filter(|reply| reply.reflow >= applied);
         if let Some(reply) = reply {
-            // Dropped first, so that the old text is not held alongside the
-            // new corpus and the text extracted from it.
-            self.cached_text = None;
-            // Corpus row `i` is buffer row `extent.row_base + i`.
-            self.cached_text = Some(SearchText::extract(
-                &reply.chars,
-                &reply.widths,
-                &reply.clusters,
-                reply.extent.row_base,
-            ));
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
+            self.start_worker();
+            if let WorkerSlot::Running(worker) = &self.worker {
+                worker.post_corpus(reply);
+            }
+        }
+        // A corpus is of no use to a search that cannot run.
+        if matches!(self.worker, WorkerSlot::Failed) {
+            return CorpusRequest::NotNeeded;
         }
         if self.buffer_request_state != BufferRequestState::Idle || !self.corpus_is_stale(live) {
             return CorpusRequest::NotNeeded;
@@ -1030,20 +1041,72 @@ impl SearchState {
         self.match_total = results.total;
     }
 
-    /// Search [`Self::cached_text`] for the query as it is now, and record the
-    /// matches or why there can be none.
+    /// Ask for a frame through `repaint_handle` when a search finishes.
+    pub fn set_repaint_handle(&mut self, repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>) {
+        if self.wake.0.is_none() {
+            let handle = Arc::clone(repaint_handle);
+            self.wake = WindowWake(Some(Arc::new(move || {
+                super::shell_history::repaint_wake(Arc::clone(&handle))();
+            })));
+        }
+    }
+
+    /// Advance the search by one frame: take in what the search thread has
+    /// finished and tell it what to search for now. Never waits for it.
     ///
-    /// Does nothing while there is no text.
-    pub fn search_cached_text(&mut self) {
-        if self.cached_text.is_none() {
+    /// `applied` is the newest reflow generation the pane has followed. An
+    /// answer numbered before it, or for another query, is ignored.
+    pub fn advance_search(&mut self, applied: ReflowGeneration) {
+        if !self.is_open {
             return;
         }
-        // A query already refused is refused again by every new corpus;
-        // compiling it again could only cost time.
-        if self.matches_are_for_this_query() && self.query_error().is_some() {
-            self.mark_fresh();
+        let message = match &self.worker {
+            WorkerSlot::Running(worker) => worker.take_message(),
+            WorkerSlot::NotStarted | WorkerSlot::Failed => None,
+        };
+        match message {
+            Some(WorkerMessage::Answered(answer)) => self.accept_answer(answer, applied),
+            Some(WorkerMessage::Died) => {
+                warn!("The search thread ended unexpectedly");
+                self.fail_search();
+            }
+            None => {}
+        }
+        self.submit_query();
+        // There is nothing to look for, so the answer is known without asking.
+        if self.query.is_empty()
+            && !matches!(self.worker, WorkerSlot::Failed)
+            && self.needs_refresh()
+        {
+            self.replace_matches(Vec::new());
+        }
+    }
+
+    /// Tell the search thread what to search for, if that has changed. An
+    /// empty query only stops whatever it was searching for.
+    pub fn submit_query(&mut self) {
+        if !self.is_open || matches!(self.worker, WorkerSlot::Failed) {
             return;
         }
+        let (syntax, case) = self.query_modes();
+        if !self.query.is_empty() {
+            self.start_worker();
+        }
+        let WorkerSlot::Running(worker) = &mut self.worker else {
+            return;
+        };
+        worker.submit(&self.query, syntax, case);
+        if !self.query.is_empty()
+            && !self.matches_are_for_this_query()
+            && !matches!(self.status, SearchStatus::Searching { .. })
+        {
+            self.status = SearchStatus::Searching {
+                previous_error: self.query_error().cloned(),
+            };
+        }
+    }
+
+    const fn query_modes(&self) -> (QuerySyntax, CaseMatching) {
         let syntax = if self.regex_mode {
             QuerySyntax::Regex
         } else {
@@ -1054,31 +1117,66 @@ impl SearchState {
         } else {
             CaseMatching::Insensitive
         };
-        let compiled = match self
-            .compiled_query
-            .take()
-            .filter(|compiled| compiled.is_for(&self.query, syntax, case))
-        {
-            Some(compiled) => compiled,
-            None => match CompiledQuery::new(SearchQuery {
-                text: self.query.clone(),
-                syntax,
-                case,
-            }) {
-                Ok(compiled) => compiled,
-                Err(error) => {
-                    self.reject_query(error);
-                    return;
-                }
-            },
-        };
-        let outcome = self
-            .cached_text
-            .as_ref()
-            .map(|text| text.scan(&compiled, &mut Uninterrupted));
-        self.compiled_query = Some(compiled);
-        if let Some(ScanOutcome::Finished(results)) = outcome {
-            self.accept_results(results);
+        (syntax, case)
+    }
+
+    /// Start the search thread unless it has been started, or has failed.
+    fn start_worker(&mut self) {
+        if !matches!(self.worker, WorkerSlot::NotStarted) {
+            return;
+        }
+        match SearchWorker::spawn(
+            self.wake.clone(),
+            #[cfg(test)]
+            self.probe.clone(),
+        ) {
+            Ok(worker) => self.worker = WorkerSlot::Running(worker),
+            Err(e) => {
+                warn!("Could not start the search thread: {e}");
+                self.fail_search();
+            }
+        }
+    }
+
+    fn fail_search(&mut self) {
+        self.worker = WorkerSlot::Failed;
+        self.set_matches(Vec::new());
+        self.match_total = MatchTotal::Exact;
+        self.current_match = 0;
+        self.status = SearchStatus::Unavailable;
+    }
+
+    fn accept_answer(&mut self, answer: SearchAnswer, applied: ReflowGeneration) {
+        let (syntax, case) = self.query_modes();
+        let current = answer.query.text == self.query
+            && answer.query.syntax == syntax
+            && answer.query.case == case;
+        // An answer can be waiting, unread, from before a renumbering the pane
+        // has since followed: its rows are numbered the old way.
+        if !current || answer.reflow < applied {
+            return;
+        }
+        match answer.outcome {
+            Ok(results) => self.accept_results(results),
+            Err(error) => self.reject_query(error),
+        }
+        // Not the newest corpus's extent: one may be waiting to be searched.
+        self.searched_extent = Some(answer.extent);
+    }
+
+    /// Advance until no search is owed, waiting for the thread.
+    #[cfg(test)]
+    pub fn settle(&mut self, applied: ReflowGeneration) {
+        loop {
+            self.advance_search(applied);
+            let owed = matches!(self.status, SearchStatus::Searching { .. })
+                || (!self.query.is_empty()
+                    && self.last_known_extent.is_some()
+                    && self.needs_refresh());
+            match &self.worker {
+                WorkerSlot::Running(worker) if owed => worker.wait_for_answer(),
+                _ => return,
+            }
         }
     }
 
@@ -1091,14 +1189,15 @@ impl SearchState {
 
     /// Why the last query was rejected, if it was.
     ///
-    /// An edited query keeps the old error until it has been tried itself.
+    /// An edited query keeps the old error until its own search has finished.
     /// Clearing the error at the edit would make the label blink on every key
     /// typed into a pattern that is not finished yet.
     #[must_use]
     pub const fn query_error(&self) -> Option<&QueryError> {
         match &self.status {
             SearchStatus::Rejected(error) => Some(error),
-            SearchStatus::Idle | SearchStatus::Complete => None,
+            SearchStatus::Searching { previous_error } => previous_error.as_ref(),
+            SearchStatus::Idle | SearchStatus::Complete | SearchStatus::Unavailable => None,
         }
     }
 
@@ -1181,8 +1280,9 @@ impl SearchState {
     /// any more.
     ///
     /// Drops the matches, which are single-row spans and cannot be translated
-    /// when a match re-wraps, and the cached corpus, whose rows are numbered
-    /// from before the reflow. Forgets the throttle and any request in flight
+    /// when a match re-wraps, and the search thread's text, whose rows are
+    /// numbered from before the reflow, stopping any scan of it. Forgets the
+    /// throttle and any request in flight
     /// (it may have been cut from the buffer before the reflow), so the next
     /// [`Self::step_corpus`] sends a fresh request and the search re-runs from
     /// the reply. The query and the toggles are kept. The focused match cannot
@@ -1201,7 +1301,9 @@ impl SearchState {
         }
         self.match_total = MatchTotal::Exact;
         self.current_match = 0;
-        self.cached_text = None;
+        if let WorkerSlot::Running(worker) = &mut self.worker {
+            worker.renumbered();
+        }
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
@@ -1217,9 +1319,9 @@ impl SearchState {
     /// it was dropped, focus moves to the nearest surviving match after it
     /// (the last one if none follows).
     ///
-    /// The cached corpus is numbered from before the change, so it is dropped
-    /// and the next [`Self::step_corpus`] fetches a new one; the matches are
-    /// not re-run until it arrives. Unlike [`Self::invalidate_for_reflow`] the
+    /// The search thread's text is numbered from before the change, so it is
+    /// dropped, any scan of it stops, and the next [`Self::step_corpus`]
+    /// fetches a new one; the matches are not re-run until it arrives. Unlike [`Self::invalidate_for_reflow`] the
     /// refresh throttle is kept: this happens on every frame of sustained
     /// scrolling output, and a request per frame would defeat it.
     ///
@@ -1241,7 +1343,9 @@ impl SearchState {
         }
         self.current_match = new_current.min(kept.len().saturating_sub(1));
         self.set_matches(kept);
-        self.cached_text = None;
+        if let WorkerSlot::Running(worker) = &mut self.worker {
+            worker.renumbered();
+        }
         self.last_known_extent = None;
         self.searched_extent = None;
         self.buffer_request_state = BufferRequestState::Idle;
@@ -1293,8 +1397,8 @@ impl SearchState {
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
         self.match_total = MatchTotal::Exact;
-        self.compiled_query = None;
-        self.cached_text = None;
+        // Ends the thread, without waiting for it.
+        self.worker = WorkerSlot::NotStarted;
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
@@ -4303,6 +4407,7 @@ mod tests {
     #[test]
     fn an_accepted_corpus_keeps_its_column_widths_until_the_search_closes() {
         let mut st = SearchState {
+            is_open: true,
             query: "x".to_owned(),
             ..SearchState::default()
         };
@@ -4314,43 +4419,14 @@ mod tests {
             clusters: ClusterTableView::default(),
         };
         let _ = st.step_corpus(Some(reply), extent(0, 1), ReflowGeneration::ZERO, 0.0);
-        st.search_cached_text();
+        st.settle(ReflowGeneration::ZERO);
         assert_eq!(
             st.matches.iter().map(|m| m.col_start).collect::<Vec<_>>(),
             vec![2]
         );
-        assert!(st.compiled_query.is_some());
+        assert!(matches!(st.worker, WorkerSlot::Running(_)));
         st.close();
-        assert!(st.cached_text.is_none());
-        assert!(st.compiled_query.is_none());
-    }
-
-    /// The query is compiled again only when it or a toggle changes.
-    #[test]
-    fn a_compiled_query_is_reused_until_the_query_changes() {
-        let compilations = || crate::gui::search_engine::COMPILATIONS.with(std::cell::Cell::get);
-        let mut st = SearchState {
-            query: "x".to_owned(),
-            ..SearchState::default()
-        };
-        let _ = st.step_corpus(
-            Some(corpus(extent(0, 1))),
-            extent(0, 1),
-            ReflowGeneration::ZERO,
-            0.0,
-        );
-        let before = compilations();
-        st.search_cached_text();
-        st.search_cached_text();
-        assert_eq!(compilations() - before, 1);
-
-        st.query.push('y');
-        st.search_cached_text();
-        st.regex_mode = true;
-        st.search_cached_text();
-        st.case_sensitive = true;
-        st.search_cached_text();
-        assert_eq!(compilations() - before, 4);
+        assert!(matches!(st.worker, WorkerSlot::NotStarted));
     }
 
     /// A query set by other means than the field, which stops at the limit,
@@ -4358,6 +4434,7 @@ mod tests {
     #[test]
     fn an_over_long_query_is_rejected() {
         let mut st = SearchState {
+            is_open: true,
             query: "é".repeat(crate::gui::search_engine::QUERY_CHAR_LIMIT + 1),
             ..SearchState::default()
         };
@@ -4367,7 +4444,7 @@ mod tests {
             ReflowGeneration::ZERO,
             0.0,
         );
-        st.search_cached_text();
+        st.settle(ReflowGeneration::ZERO);
         assert_eq!(st.query_error(), Some(&QueryError::QueryTooLong));
         assert!(!st.needs_refresh());
     }
@@ -4397,7 +4474,7 @@ mod tests {
             CorpusRequest::NotNeeded,
             "the request that is in flight is still owed its reply"
         );
-        assert!(st.cached_text.is_none());
+        assert!(st.last_known_extent.is_none());
         assert_eq!(st.buffer_request_state, BufferRequestState::Pending);
 
         st.corpus_request_failed();
@@ -4411,7 +4488,7 @@ mod tests {
         );
         let fresh = corpus_at(extent(0, 5), applied);
         let _ = st.step_corpus(Some(fresh), extent(0, 5), applied, 0.51);
-        assert!(st.cached_text.is_some());
+        assert!(st.last_known_extent.is_some());
     }
 
     /// A reply cut at the applied generation, or at a newer one the pane has
@@ -4431,7 +4508,7 @@ mod tests {
                 applied,
                 0.0,
             );
-            assert!(st.cached_text.is_some(), "cut at {cut:?}");
+            assert!(st.last_known_extent.is_some(), "cut at {cut:?}");
         }
     }
 
@@ -4472,7 +4549,7 @@ mod tests {
 
         assert_eq!(st.matches, Vec::new());
         assert_eq!(st.current(), None);
-        assert!(st.cached_text.is_none());
+        assert!(st.last_known_extent.is_none());
         assert_eq!(st.last_known_extent, None);
         assert_eq!(st.searched_extent, None);
         assert_eq!(st.query, "needle");
@@ -4544,7 +4621,7 @@ mod tests {
             ReflowGeneration::ZERO,
             0.016,
         );
-        assert!(st.cached_text.is_some(), "the reply must be kept");
+        assert!(st.last_known_extent.is_some(), "the reply must be kept");
         assert_eq!(st.last_known_extent, Some(extent(100, 1000)));
         assert_eq!(
             st.buffer_request_state,
@@ -4696,7 +4773,7 @@ mod tests {
             }
             if had_reply {
                 accepted += 1;
-                assert!(st.cached_text.is_some());
+                assert!(st.last_known_extent.is_some());
             }
         }
         assert_eq!(accepted, requests - u32::from(in_flight.is_some()));
@@ -4848,7 +4925,7 @@ mod tests {
 
         st.translate_matches(shift_down(u64::MAX));
 
-        assert!(st.cached_text.is_none());
+        assert!(st.last_known_extent.is_none());
         assert_eq!(st.last_known_extent, None);
         assert_eq!(
             st.matches,
@@ -6280,12 +6357,10 @@ mod tests {
             is_open: true,
             query: "(foo".to_owned(),
             regex_mode: true,
-            cached_text: Some(SearchText::extract(
-                &[],
-                &[],
-                &ClusterTableView::default(),
-                RowNumber::ZERO,
-            )),
+            last_known_extent: Some(BufferExtent {
+                row_base: RowNumber::ZERO,
+                total_rows: 1,
+            }),
             ..SearchState::default()
         };
         assert_eq!(st.query_error(), None);

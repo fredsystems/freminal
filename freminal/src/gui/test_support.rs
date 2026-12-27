@@ -496,6 +496,14 @@ impl ShowHarness {
         self.search_reply_tx.send(corpus);
     }
 
+    /// Wait for the pane's search thread to finish what it has been given,
+    /// and take in what it found, as a later frame does.
+    pub(super) fn settle_search(&mut self) {
+        self.view_state
+            .search_state
+            .settle(self.view_state.applied_reflow);
+    }
+
     /// How many search replies the pane has not taken yet.
     pub(super) fn unread_search_replies(&self) -> usize {
         self.search_buffer_rx.len()

@@ -150,6 +150,10 @@ thread_local! {
     /// How many queries this thread has compiled, so that a test can tell a
     /// reused compilation from a repeated one.
     pub(super) static COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many corpora this thread has extracted, and how many scans it has
+    /// begun, so that a test can tell which thread does the work.
+    pub(super) static EXTRACTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A [`SearchQuery`] ready to be matched.
@@ -190,12 +194,6 @@ impl CompiledQuery {
                 .build()?
         };
         Ok(Self { query, regex })
-    }
-
-    /// Whether this is the compilation of a query with these parts.
-    #[must_use]
-    pub fn is_for(&self, text: &str, syntax: QuerySyntax, case: CaseMatching) -> bool {
-        self.query.text == text && self.query.syntax == syntax && self.query.case == case
     }
 }
 
@@ -371,6 +369,8 @@ impl SearchText {
             widths.len(),
             "corpus widths must be parallel to corpus chars"
         );
+        #[cfg(test)]
+        EXTRACTIONS.with(|count| count.set(count.get() + 1));
         let mut extracted = Self {
             first_row,
             text: String::with_capacity(chars.len()),
@@ -449,6 +449,8 @@ impl SearchText {
     /// are the start and end of a row. Empty matches are skipped. At most
     /// [`MATCH_CAP`] matches are returned, the newest ones.
     pub fn scan(&self, query: &CompiledQuery, control: &mut impl ScanControl) -> ScanOutcome {
+        #[cfg(test)]
+        SCANS.with(|count| count.set(count.get() + 1));
         let mut results = SearchResults::default();
         if query.query.text.is_empty() {
             return ScanOutcome::Finished(results);

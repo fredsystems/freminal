@@ -4,12 +4,12 @@
 // https://opensource.org/licenses/MIT.
 
 //! Search-in-scrollback: the overlay UI, and what the view does with matches.
-//! Matching itself is in [`super::search_engine`].
+//! Matching itself is in [`super::search_engine`], and runs on the pane's
+//! search thread (`search_worker`).
 //!
-//! The search runs on the GUI thread against a full-buffer corpus
-//! (scrollback + visible) fetched on demand from the PTY thread via
-//! `InputEvent::RequestSearchBuffer`.  Its text is extracted once, stored in
-//! `SearchState::cached_text` and refreshed whenever the buffer's
+//! The search runs against a full-buffer corpus (scrollback + visible)
+//! fetched on demand from the PTY thread via
+//! `InputEvent::RequestSearchBuffer`, and refreshed whenever the buffer's
 //! extent (`row_base` + `total_rows`) changes, which at scrollback capacity
 //! happens on every evicted row even though `total_rows` itself is frozen.
 //!
@@ -19,10 +19,10 @@
 //! 2. The overlay is rendered as an `egui::Area` on top of the terminal area.
 //! 3. The widget sends `InputEvent::RequestSearchBuffer` to the PTY thread,
 //!    which responds with the concatenated scrollback + visible `TChar` data.
-//! 4. On each frame where `SearchState::needs_refresh()` is true,
-//!    `SearchState::search_cached_text()` scans that text and stores the
-//!    results in `SearchState::matches`.  Match rows are stable logical row
-//!    numbers (`RowNumber`), numbered from the corpus's `row_base`.
+//! 4. The corpus and the query go to the search thread, and a later frame's
+//!    `SearchState::advance_search()` stores what it found in
+//!    `SearchState::matches`.  Match rows are stable logical row numbers
+//!    (`RowNumber`), numbered from the corpus's `row_base`.
 //! 5. `matches_to_highlights()` filters to the visible window and converts
 //!    rows to screen-relative for the renderer vertex builder.
 //! 6. The current match scroll offset is updated by `scroll_to_match()`,
@@ -38,7 +38,7 @@ use super::{
     panes::PaneId,
     renderer::MatchHighlight,
     search_engine::{MatchTotal, QUERY_CHAR_LIMIT},
-    view_state::{SearchState, ViewState},
+    view_state::{SearchState, SearchStatus, ViewState},
 };
 
 // ---------------------------------------------------------------------------
@@ -309,12 +309,16 @@ pub fn jump_to_next_command(view_state: &mut ViewState, snap: &TerminalSnapshot)
 
 /// The text of the search bar's match counter.
 ///
-/// "No matches" is said only of a search that ran. A query that was rejected or
-/// has not been tried yet leaves the counter empty. A `+` after the total means
-/// there are more matches than the search keeps.
+/// "No matches" is said only of a search that finished. A query that was
+/// rejected or has not been tried yet leaves the counter empty. A `+` after the
+/// total means there are more matches than the search keeps.
 fn match_counter(search: &SearchState) -> String {
-    if search.query.is_empty() {
+    if search.status == SearchStatus::Unavailable {
+        "Search unavailable".to_owned()
+    } else if search.query.is_empty() {
         String::new()
+    } else if matches!(search.status, SearchStatus::Searching { .. }) {
+        "Searching\u{2026}".to_owned()
     } else if !search.matches.is_empty() {
         let more = match search.match_total {
             MatchTotal::Exact => "",
@@ -352,8 +356,10 @@ fn show_search_bar_row_1(
         // background red so that state is visible even without reading the
         // labels.
         let search = &view_state.search_state;
-        let no_matches =
-            !search.query.is_empty() && (search.found_nothing() || search.query_error().is_some());
+        // Only a finished search tints the field; `query_error` also reports
+        // the previous query's error while the next is being searched for.
+        let no_matches = !search.query.is_empty()
+            && (search.found_nothing() || matches!(search.status, SearchStatus::Rejected(_)));
         // Tint from the palette error color so the no-match
         // state follows the theme (no hard-coded red).
         let error_color = ui.visuals().error_fg_color;
@@ -529,12 +535,13 @@ mod tests {
     use crate::gui::test_support::natural_widths;
     use std::sync::Arc;
 
+    use crate::gui::search_worker::WorkerSlot;
     use freminal_common::buffer_states::cluster_table::{
         ClusterLookup, ClusterTable, ClusterTableView,
     };
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
-    use freminal_terminal_emulator::snapshot::BufferExtent;
+    use freminal_terminal_emulator::{ReflowGeneration, io::SearchCorpus, snapshot::BufferExtent};
 
     fn literal(text: &str) -> SearchQuery {
         SearchQuery {
@@ -584,15 +591,25 @@ mod tests {
         }
     }
 
-    /// The text of one row reading `row`, as a search state caches it.
-    fn cached(row: &str) -> SearchText {
+    /// The extent of a one-row buffer.
+    const ONE_ROW: BufferExtent = BufferExtent {
+        row_base: RowNumber::ZERO,
+        total_rows: 1,
+    };
+
+    /// Hand `search` a corpus of one row reading `row`, and wait for it to be
+    /// searched.
+    fn search_row(search: &mut SearchState, row: &str) {
         let chars = make_chars(&[row]);
-        SearchText::extract(
-            &chars,
-            &natural_widths(&chars),
-            &ClusterTable::new(),
-            RowNumber::ZERO,
-        )
+        let corpus = SearchCorpus {
+            extent: ONE_ROW,
+            reflow: ReflowGeneration::ZERO,
+            widths: natural_widths(&chars),
+            chars,
+            clusters: ClusterTableView::default(),
+        };
+        let _ = search.step_corpus(Some(corpus), ONE_ROW, ReflowGeneration::ZERO, 0.0);
+        search.settle(ReflowGeneration::ZERO);
     }
 
     /// Build a `Vec<TChar>` from a slice of row strings.
@@ -663,17 +680,17 @@ mod tests {
 
     #[test]
     fn the_counter_marks_a_capped_total_with_a_plus() {
-        let mut search = SearchState {
+        let open = || SearchState {
             is_open: true,
             query: "a".to_owned(),
-            cached_text: Some(cached(&"a".repeat(MATCH_CAP))),
             ..SearchState::default()
         };
-        search.search_cached_text();
+        let mut search = open();
+        search_row(&mut search, &"a".repeat(MATCH_CAP));
         assert_eq!(match_counter(&search), "1/100000");
 
-        search.cached_text = Some(cached(&"a".repeat(MATCH_CAP + 1)));
-        search.search_cached_text();
+        let mut search = open();
+        search_row(&mut search, &"a".repeat(MATCH_CAP + 1));
         assert_eq!(match_counter(&search), "1/100000+");
 
         search.close();
@@ -1017,7 +1034,7 @@ mod tests {
     fn needs_refresh_true_when_query_changed() {
         let state = SearchState {
             query: "foo".to_string(),
-            cached_text: Some(cached("hello")),
+            last_known_extent: Some(ONE_ROW),
             ..SearchState::default()
         };
         assert!(state.needs_refresh());
@@ -1027,7 +1044,7 @@ mod tests {
     fn needs_refresh_false_after_mark_fresh() {
         let mut state = SearchState {
             query: "foo".to_string(),
-            cached_text: Some(cached("hello")),
+            last_known_extent: Some(ONE_ROW),
             ..SearchState::default()
         };
         state.mark_fresh();
@@ -1041,7 +1058,7 @@ mod tests {
             last_searched_query: "foo".to_string(),
             ..SearchState::default()
         };
-        // No cached buffer → always needs refresh.
+        // No corpus yet → always needs refresh.
         assert!(state.needs_refresh());
     }
 
@@ -1061,7 +1078,6 @@ mod tests {
             last_searched_query: "foo".to_string(),
             last_searched_regex: true,
             last_searched_case_sensitive: false,
-            cached_text: Some(cached("foo")),
             last_known_extent: Some(BufferExtent {
                 row_base: RowNumber::new(3),
                 total_rows: 10,
@@ -1081,8 +1097,7 @@ mod tests {
         assert_eq!(state.last_searched_query, "");
         assert!(!state.last_searched_regex);
         assert!(!state.last_searched_case_sensitive);
-        assert!(state.cached_text.is_none());
-        assert!(state.compiled_query.is_none());
+        assert!(matches!(state.worker, WorkerSlot::NotStarted));
         assert_eq!(state.last_known_extent, None);
         assert_eq!(state.searched_extent, None);
         assert_eq!(state.last_corpus_request_at, None);

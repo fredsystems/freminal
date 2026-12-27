@@ -8,30 +8,23 @@
 //! every frame, so a label built from anything but lasting state shows once and
 //! is gone.
 
-use freminal_common::buffer_states::{cluster_table::ClusterTableView, tchar::TChar};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use crate::gui::search_engine::SearchText;
+use crate::gui::search_worker::WorkerSlot;
 use crate::gui::test_support::ShowHarness;
 
-/// A pane with search open over a cached one-line corpus reading "hello", after
-/// the frame that ran the search. That frame paints no text of the bar's: egui
-/// only measures a new area on its first frame.
+/// A pane with search open over a buffer reading "hello", after the frame that
+/// took the corpus and once its search has finished. That frame paints no text
+/// of the bar's: egui only measures a new area on its first frame.
 fn searching(harness: &mut ShowHarness, query: &str) -> TerminalSnapshot {
     let snap = harness.feed(b"hello");
     let search = &mut harness.view_state.search_state;
     search.is_open = true;
     search.regex_mode = true;
     query.clone_into(&mut search.query);
-    let chars: Vec<TChar> = "hello".chars().map(Into::into).collect();
-    search.cached_text = Some(SearchText::extract(
-        &chars,
-        &[1; 5],
-        &ClusterTableView::default(),
-        snap.extent().row_base,
-    ));
-    search.last_known_extent = Some(snap.extent());
+    harness.send_search_reply();
     harness.show_frame(&snap, Vec::new());
+    harness.settle_search();
     assert!(!harness.view_state.search_state.needs_refresh());
     snap
 }
@@ -55,6 +48,8 @@ fn a_pattern_error_is_painted_on_every_frame_and_not_as_no_matches() {
     }
 
     harness.view_state.search_state.query.push(')');
+    harness.show_frame(&snap, Vec::new());
+    harness.settle_search();
     harness.show_frame(&snap, Vec::new());
     assert!(!painted(&harness, "Invalid pattern: unclosed group"));
     assert!(painted(&harness, "1/1"), "{:?}", harness.text_paints);
@@ -81,6 +76,7 @@ fn a_frame_with_search_open_searches_the_reply_it_takes() {
     harness.show_frame(&snap, Vec::new());
 
     assert_eq!(harness.unread_search_replies(), 0);
+    harness.settle_search();
     assert_eq!(harness.view_state.search_state.matches.len(), 1);
 }
 
@@ -97,5 +93,8 @@ fn a_frame_with_search_closed_throws_a_late_reply_away() {
     harness.show_frame(&snap, Vec::new());
 
     assert_eq!(harness.unread_search_replies(), 0);
-    assert!(harness.view_state.search_state.cached_text.is_none());
+    assert!(matches!(
+        harness.view_state.search_state.worker,
+        WorkerSlot::NotStarted
+    ));
 }

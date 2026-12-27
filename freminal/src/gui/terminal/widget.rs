@@ -4239,8 +4239,9 @@ impl FreminalTerminalWidget {
         let raw_cursor_blink = frame_cursor.raw_blink;
 
         // Search: request the full buffer from the PTY thread when needed,
-        // then run (or re-run) the search against the cached corpus. The reply
-        // is taken even while search is closed, so a late one is not kept.
+        // and let the search thread work on it. The reply is taken even while
+        // search is closed, so a late one is not kept. Nothing here waits for
+        // the search.
         let reply = take_reply(search_buffer_rx, &view_state.search_state);
         if view_state.search_state.is_open {
             // Corpus exchange. `step_corpus` accepts whatever the PTY thread
@@ -4271,12 +4272,9 @@ impl FreminalTerminalWidget {
                 crate::gui::view_state::CorpusRequest::NotNeeded => {}
             }
 
-            // Run search if query/mode changed or we just got a new buffer.
-            // Without a corpus there is nothing to run yet: `step_corpus` has
-            // requested one, or will once the throttle allows.
-            if view_state.search_state.needs_refresh() {
-                view_state.search_state.search_cached_text();
-            }
+            view_state
+                .search_state
+                .advance_search(view_state.applied_reflow);
         }
 
         // Cursor-only state captured before the PaintCallback closure (which
@@ -6163,8 +6161,8 @@ impl FreminalTerminalWidget {
         }
 
         // ── Search overlay ───────────────────────────────────────────
-        // Run search refresh when query changed (outside the !snap.skip_draw block
-        // to ensure it fires even on identical content frames). Also update
+        // Draw the bar and submit an edited query (outside the !snap.skip_draw
+        // block to ensure it fires even on identical content frames). Also update
         // the cross-frame search-overlay damage state
         // unconditionally, every frame the widget runs -- not gated on
         // whether a full rebuild happened -- because the bar's own
@@ -6188,6 +6186,9 @@ impl FreminalTerminalWidget {
                 }
                 SearchBarAction::None => {}
             }
+            // The bar may have just edited the query. Sent now, the search
+            // thread's wake brings the frame that shows the result.
+            view_state.search_state.submit_query();
 
             // Convert the bar's shadow-expanded logical paint rect into a
             // `PaneDamageRect`, relative to `terminal_rect` -- the search

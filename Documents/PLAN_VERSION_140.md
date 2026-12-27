@@ -1021,9 +1021,47 @@ extracted. Before, both cost the same.
   pending search does not show "No matches"; the GUI thread extracts no text. (81.5 extracts there as
   soon as a corpus arrives, even with an empty query, which did no work before. It must not outlive
   this subtask.)
+- **Corrections made before implementing (2026-12-27).** They keep the intent and change the mechanism:
+  - **Only a query change, a renumbering, or closing abandons a scan; a newer corpus does not.** While
+    output streams, a corpus arrives up to four times a second. If each one abandoned the scan before
+    it, a scan longer than 250 ms (`regex_heavy` at 100,000 rows takes 577 ms) would never finish. A
+    corpus that arrives during a scan waits, replacing any other that waits, and is searched next. A
+    result is accepted by its query, not by being the newest job; row numbers are stable, so a result
+    from a slightly older corpus is right for the rows it holds.
+  - **A new query never discards a corpus that has not been extracted yet.**
+- **The deliverable is that no frame waits for a search, not that a worker exists.** The proof: a test
+  holds the worker in the middle of a scan while whole frames are drawn, and they return. It covers
+  typing another query, a corpus arriving, closing, reopening and dropping the pane.
 - **Prohibitions:** no lock shared with the PTY thread; no blocking receive or join on the GUI
   thread; no wall-clock assertion.
 - **Stop:** the wake cannot reach a window without a new `freminal-windowing` API.
+
+**Done.** Three atomically swapped slots (newest query, newest unextracted corpus, newest unread
+answer) and a one-slot doorbell rung only with `try_send`; no lock, and the thread is never joined.
+Frames return while the worker is held mid-scan through typing, a new corpus, closing, reopening and
+dropping the pane. A blocking send and a join on close each fail tests, as do seven other deliberate
+faults. No extraction, compilation or scan happens on the GUI thread. Not released by itself: `81.C9`.
+
+#### 81.6b — Searches survive output that renumbers rows (`81.C9`, `R81.15`)
+
+- **Scope:** `gui/search_worker.rs`; `view_state.rs`; `search.rs`; `panes/reflow_anchors.rs`. Tests
+  also in the files of `R81.14`.
+- **Deliverable:** while a corpus request or a search is outstanding, the pane keeps the splices it has
+  followed since that request, and late corpora and results are brought up to date through them. Work
+  that grows with matches times splices is done on the worker. The GUI thread translates only what it
+  followed after the worker finished, within the existing `SEARCH_TRANSLATION_BUDGET`. A re-wrap still
+  drops the search, as today.
+- **The bound** is a named constant, recorded here in splices, in the scrolled rows it covers, and in
+  approximate bytes per pane.
+- **Past the bound** the search is dropped and run again. Show that this cannot starve it, or record
+  what remains as a numbered cleanup entry with a home.
+- **Tests:** the real scenario through a real emulator: output scrolling above a pinned last line, a
+  search pending across many of those lines, and a result that arrives, is accepted, and names the rows
+  that hold its text. The same with a splice followed on every frame. The bound one below, at and one
+  above. A match on a removed row is dropped. A re-wrap in between drops the result.
+- **Prohibitions:** those of 81.6; no change to `freminal-terminal-emulator` or `freminal-buffer`.
+- **Stop:** the GUI thread would have to do unbounded work, or the reflow log would have to keep entries
+  the pane has acknowledged.
 
 #### 81.7 — Highlights cost what is visible
 
@@ -1131,6 +1169,32 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   targets compare against, unless 81.8 finds otherwise. They cannot be gated behind `cfg(test)`, since
   benchmarks and fuzz targets are separate builds. **Home: 81.8**, which states their status.
 
+- **`81.C9` — results can be dropped for as long as output keeps renumbering rows.** Since 81.6 a result
+  lands at least one frame after its search was submitted. The affected case is output scrolling above a
+  pinned last line, with a scroll region that starts at the first row and stops short of the last: a
+  package manager's pinned progress bar, or a status line kept that way. Each scrolled line there
+  inserts a row, renumbers those below it and, once followed, makes any result still in flight too old.
+  Ordinary scrolling, a progress bar redrawn in place, and full-screen programs such as `top` do not
+  renumber rows. Before 81.6 the search ran in the frame that accepted its corpus, so only the corpus
+  could be overtaken (B.66). Nothing bounds this: while such output lasts, search can be starved and not
+  merely delayed. **The branch must not ship with it.** 81.8 as written does not fix it: B.74 is about
+  refreshing after in-place edits. **Home: 81.6b (`R81.15`).**
+
+- **`81.C10` — matches can be translated twice.** The pane accepts a corpus cut at a newer reflow
+  generation than it has followed. Matches found in it are numbered the new way, and when the pane then
+  follows that reflow `translate_matches` moves them again. They sit on wrong rows until the next search
+  replaces them. Found by reading in 81.6, older than this task, not reproduced. **Home: 81.6b**, with a
+  test: matches must carry the generation they are numbered in.
+- **`81.C11` — a hidden pane keeps an unread corpus** (left open by `81.C7`). Only a drawn frame reads
+  the reply, so a pane hidden with a request in flight holds one corpus, 17 bytes per cell (about 21 MB
+  at 10,000 rows of 124 columns), until it is shown. 81.6 did not settle it. **Home: 81.8.**
+- **`81.C12` — corpora are cut that nobody will read.** During a scan longer than 0.25 s the pane keeps
+  requesting, and each new corpus replaces one never searched, at the PTY thread's cost. A request
+  should wait while a corpus is still waiting. **Home: 81.8**, with the request pacing.
+- **`81.C13` — the bar changes for a frame on every key.** A search now finishes a frame or more after
+  the edit, so an ordinary one shows "Searching…", and drops the red tint, for a moment per key typed.
+  Home: awaiting a ruling.
+
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
 ### Task 81 rulings
@@ -1175,6 +1239,25 @@ Taken by the orchestrator on 2026-12-27.
   are granted, and are part of 81.5.
 - **`R81.12`** — one test path in `terminal/input.rs` is granted for the same move. Task 260 owned that
   file and has merged.
+- **`R81.13`** — only a changed query, renumbered rows, or closing search cancels a scan; newer text
+  waits. This **refines** `R81.1` and does not override it: "newest query wins" was always about
+  queries. A result is accepted when its query is the current one **and** its reflow generation is not
+  older than the pane's. Both checks are needed. Cancelling on a renumbering stops a running scan, but a
+  result may already be finished and unread when the pane follows one. Eviction needs neither: row
+  numbers are never reused, so a match on an evicted row names nothing rather than the wrong row.
+- **`R81.14`** — granted for tests only: the test modules of `reflow_anchors.rs` and
+  `terminal/input.rs`, `search_frame_tests.rs`, and `test_support.rs` for helpers several tests share.
+- **`R81.15`** — `81.C9` is fixed here, in 81.6b, before the branch ships. A task fixes the defects it
+  introduces: the starvation comes from 81.6, so removing it completes 81.6 and does not widen the task.
+  Accepting it is not an option, because a stall ends and starvation does not. **This supersedes
+  `R81.4` in part:** B.66's goal is back in scope by a different method, and the method `R81.4` rejected
+  stays rejected. "Cannot be built as written" had been carried forward as "not needed".
+- **`R81.16`** — `view_state.rs`, `search_worker.rs` and the production part of `reflow_anchors.rs` are
+  granted for 81.6b.
+- **`R81.17`** — one benchmark window covers 81.6 and 81.6b together. If the combined figures regress or
+  surprise, 81.6 is measured alone to attribute the cost. That the stall leaves the GUI thread is proved
+  by the frame tests (frames return while the worker is held mid-scan), never by a table of times; the
+  pull request must rest that claim on the tests and use the benchmarks for cost only.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

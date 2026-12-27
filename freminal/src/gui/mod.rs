@@ -92,6 +92,7 @@ pub mod recording;
 mod rendering;
 mod run;
 mod search_reply;
+mod search_worker;
 mod select_list;
 mod selection_unit;
 mod session;

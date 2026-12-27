@@ -1146,8 +1146,12 @@ mod tests {
             search.needs_refresh(),
             "a new corpus makes the search re-run"
         );
-        assert!(search.cached_text.is_some(), "corpus accepted");
-        search.search_cached_text();
+        assert_eq!(
+            search.last_known_extent,
+            Some(snap.extent()),
+            "corpus accepted"
+        );
+        search.settle(ReflowGeneration::ZERO);
         search.matches.clone()
     }
 
@@ -1235,11 +1239,10 @@ mod tests {
             .view
             .search_state
             .step_corpus(Some(stale), snap.extent(), applied, 11.01);
-        assert!(
-            world.view.search_state.cached_text.is_none(),
+        assert_eq!(
+            world.view.search_state.last_known_extent, None,
             "the reply predates the followed renumbering and is not accepted"
         );
-        assert_eq!(world.view.search_state.last_known_extent, None);
         let request = match first {
             CorpusRequest::RetryAfter(_) => {
                 world
@@ -1257,7 +1260,6 @@ mod tests {
             .view
             .search_state
             .step_corpus(Some(fresh), snap.extent(), applied, 11.31);
-        assert!(world.view.search_state.cached_text.is_some());
         assert_eq!(world.view.search_state.last_known_extent, Some(extent));
     }
 
@@ -1280,7 +1282,7 @@ mod tests {
         assert_eq!(world.follow(&snap), ReflowFollow::Current);
 
         assert_eq!(world.view.search_state.matches.len(), 1);
-        assert!(world.view.search_state.cached_text.is_some());
+        assert!(world.view.search_state.last_known_extent.is_some());
     }
 
     /// A pane that lost the log (no chain to translate through) drops its
