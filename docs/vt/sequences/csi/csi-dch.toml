@@ -19,6 +19,8 @@ alone).
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first. While the cursor is outside the left and right margins nothing happens, and a pending wrap
 stays.
+
+A delete also ends a line that had wrapped onto the next row: the next row then starts a line of its own.
 '''
 example = 'printf "\e[2P"'
 internal_notes = '''
@@ -43,7 +45,8 @@ continuation, head left of the margin) is blanked whole too, the head outside
 the margin included.
 
 xterm `DeleteChar` (`util.c`) calls `ResetWrap`, but returns before it while the cursor is outside
-the left and right margins, so a pending wrap stays there.
+the left and right margins, so a pending wrap stays there. `ScrnDeleteChar`
+(`screen.c`) clears the row's `LINEWRAPPED` flag, and freminal ends the soft wrap to match.
 '''
 
 [[reference]]

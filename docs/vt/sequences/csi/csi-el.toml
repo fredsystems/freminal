@@ -10,6 +10,10 @@ starts or ends inside a wide character clears the whole character.
 
 `CSI 0 K` clears a pending wrap: the next printed character is written at the cursor, with no wrap
 first. `CSI 1 K` and `CSI 2 K` leave it in place, so the next printed character still wraps first.
+
+`CSI 0 K` and `CSI 2 K` also end a line that had wrapped onto the next row: the next row then starts a
+line of its own when the window is resized, and when text is selected or copied. `CSI 1 K` does so
+only when it reaches the last column. xterm keeps the two rows joined after `CSI 1 K` and `CSI 2 K`.
 '''
 example = 'printf "\e[2K"'
 internal_notes = '''
@@ -24,6 +28,12 @@ on a head blanks its continuation (xterm `ClearLeft`). kitty's
 
 xterm `ClearRight` (`util.c`, EL 0) calls `ResetWrap`; `ClearLeft` (EL 1) and `ClearLine` (EL 2)
 do not.
+
+The stored soft wrap: `ClearRight` clears xterm's `LINEWRAPPED` flag; `ClearLeft` and `ClearLine` do not.
+freminal ends the wrap at EL 2, and at an EL 1 that blanks the last column, on purpose: xterm never
+rewraps lines on a resize. Ghostty (`eraseLine`) and tmux (`grid_clear_lines`) do the same at EL 2, and
+kitty keeps its flag in the last cell, so erasing that cell clears it. See `DESIGN_DECISIONS.md`, "An
+Erase Ends a Soft Wrap". No specification covers this.
 '''
 
 [[reference]]

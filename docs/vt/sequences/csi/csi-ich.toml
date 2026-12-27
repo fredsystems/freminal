@@ -20,6 +20,8 @@ leaves that character alone).
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first. While the cursor is outside the left and right margins nothing happens, and a pending wrap
 stays.
+
+A line that had wrapped onto the next row still does after an insert.
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''
@@ -48,7 +50,10 @@ at `last - n + 1`, so a glyph straddling the right margin is overwritten at
 `last` and its continuation outside is left orphaned.
 
 xterm `InsertChar` (`util.c`) calls `ResetWrap`, but returns before it while the cursor is outside
-the left and right margins, so a pending wrap stays there.
+the left and right margins, so a pending wrap stays there. `ScrnInsertChar`
+(`screen.c`) does not clear the row's `LINEWRAPPED` flag, so the soft wrap is kept. The exception is a text
+sizing block more than one row tall that the insert takes apart: it is erased whole, which ends the wrap
+of each row whose last column it held.
 '''
 
 [[reference]]

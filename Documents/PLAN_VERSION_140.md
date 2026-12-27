@@ -1581,14 +1581,17 @@ names.
 - **263.2 — ED ends the wrap of every row it clears.** ED 0, ED 1 and ED 2, including the row below the
   last cleared one and, per `R263.2`, the first screen row. Tests on both screens, with scrollback above,
   and for ED 1 on the last column of the last row, which is ED 2. The
-  `multicell_ops` fuzz target asserts that no row whose last column an erase blanked still wraps.
+  `multicell_ops` fuzz target asserts that no row whose last column an erase blanked still wraps. **Done.** No
+  committed seed reached the oracle, so one was added. A five-minute run found nothing (125,409 runs, 416
+  exec/s, cov 15224, ft 78878); the local corpus reaches the oracle in 318 of 5,856 inputs.
 - **263.3 — End-to-end reflow tests.** The file becomes `freminal-terminal-emulator/tests/reflow_wrap_marks.rs`:
   wrapped rows join on widening, `\r\n` rows do not, erased and rewritten rows do not, and narrowing then
   widening restores both kinds. The test that reads a recording is dropped, and the printing tests become
   assertions. Lands with 263.1, whose fix the third needs. **Done** with 263.1.
 - **263.4 — Documents.** `docs/vt/` entries for EL, ED, ECH, DCH and ICH, each saying where xterm is matched and
   where it is not; a `fixed` changelog fragment. The
-  `DESIGN_DECISIONS.md` record and B.89 were written before the code, as the orchestrator asked.
+  `DESIGN_DECISIONS.md` record and B.89 were written before the code, as the orchestrator asked. The
+  `?45` entry changes too, since it says which rows a backspace steps back onto. **Done.**
 - **263.5 — Branch review and fixes.**
 
 ### Task 263 verification
