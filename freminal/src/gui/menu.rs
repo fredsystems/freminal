@@ -331,6 +331,10 @@ struct TabPosition {
 /// collapsed group, which share it so that they cannot drift apart.
 const CHIP_TEXT_SIZE: f32 = 13.0;
 
+/// What rounding the places of a chip's items to egui's 1/32 point grid can
+/// take from its name's room, in points. See [`super::FreminalGui::show_chip_name`].
+const CHIP_NAME_ROUNDING: f32 = 3.0 / 32.0;
+
 /// What a group's chip is drawn from, besides its width.
 struct ChipFacts<'a> {
     /// The group's name; `None` for an unnamed group, whose chip is a dot.
@@ -3282,15 +3286,38 @@ impl super::FreminalGui {
         }
         match facts.name {
             Some(name) => {
-                let text = egui::RichText::new(name)
-                    .size(CHIP_TEXT_SIZE)
-                    .color(on_fill);
-                ui.add(egui::Label::new(text).truncate().selectable(false));
+                Self::show_chip_name(ui, name, on_fill);
             }
             None => {
                 ui.label(ChromeIcon::RecordDot.rich_text_colored(on_fill));
             }
         }
+    }
+
+    /// Draw a chip's name in `color`, cut at its end if the chip is too narrow
+    /// for it.
+    ///
+    /// A chip is drawn at the width its content measured, but it is measured
+    /// from left to right and drawn from right to left, where egui aligns the
+    /// icon beside the name to whole pixels. That can leave the name up to a
+    /// pixel, and a little rounding, less than it measured, which must not
+    /// cost it a letter: only a name short of more than that is cut.
+    fn show_chip_name(ui: &mut egui::Ui, name: &str, color: egui::Color32) {
+        let text = egui::RichText::new(name).size(CHIP_TEXT_SIZE).color(color);
+        let pixel = 1.0 / ui.pixels_per_point();
+        let mut job =
+            std::sync::Arc::unwrap_or_clone(egui::WidgetText::from(text).into_layout_job(
+                ui.style(),
+                egui::FontSelection::Default,
+                ui.text_valign(),
+            ));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            ui.available_width() + pixel + CHIP_NAME_ROUNDING,
+        );
+        // Aligned as a label in this row aligns its own text.
+        job.halign = ui.layout().horizontal_placement();
+        let galley = ui.painter().layout_job(job);
+        ui.add(egui::Label::new(galley).selectable(false));
     }
 
     /// Draw a group's chip: a frame of a tab's geometry filled in the group's
@@ -8036,6 +8063,77 @@ mod tests {
                 width >= narrowest - EPS && width < narrowest * 1.25,
                 "{profile:?}: {width}"
             );
+        }
+    }
+
+    /// The texts of a chip drawn at the width its content measures, `x` points
+    /// into a row.
+    fn texts_of_a_fitted_chip(ctx: &egui::Context, facts: &ChipFacts<'_>, x: f32) -> Vec<String> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 300.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(x);
+                let probe = egui::UiBuilder::new()
+                    .id_salt("chip_width_probe")
+                    .max_rect(egui::Rect::from_min_size(
+                        ui.next_widget_position(),
+                        egui::vec2(490.0, ui.spacing().interact_size.y),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .sizing_pass()
+                    .invisible();
+                let mut probe = ui.new_child(probe);
+                let natural = FreminalGui::paint_group_chip(&mut probe, facts, ChipFit::Natural);
+                let width = natural.rect.width();
+                assert!(width < TAB_MIN_WIDTH, "setup: the chip is not held back");
+                let _ = FreminalGui::paint_group_chip(ui, facts, ChipFit::Fixed(width));
+            });
+        });
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn a_chip_as_wide_as_its_content_never_cuts_its_name() {
+        let ink = GroupInk {
+            fill: egui::Color32::RED,
+            on_fill: egui::Color32::WHITE,
+        };
+        let summaries = [
+            None,
+            Some((2, ChipAttention::Quiet)),
+            Some((3, ChipAttention::Bell)),
+            Some((3, ChipAttention::Badge(ProgramStatusBadge::Error))),
+        ];
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for pixels_per_point in [1.0_f32, 1.25, 1.5, 2.0] {
+                let (_, _, ctx) = profile_bar(1, profile);
+                let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+                ctx.set_pixels_per_point(pixels_per_point);
+                for name in ["a", "ops", "work", "docs", "Tests", "infra", "build"] {
+                    for (summary, x) in summaries.into_iter().flat_map(|s| [(s, 0.0), (s, 250.4)]) {
+                        let facts = ChipFacts {
+                            name: Some(name),
+                            ink,
+                            summary: summary.map(|(count, kind)| collapsed_summary(count, kind)),
+                            geometry: TabGeometry::of(profile),
+                        };
+                        let texts = texts_of_a_fitted_chip(&ctx, &facts, x);
+                        assert!(
+                            texts.iter().any(|text| text == name),
+                            "{profile:?} at {pixels_per_point}, {summary:?}: {texts:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 

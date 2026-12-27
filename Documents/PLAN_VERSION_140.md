@@ -667,6 +667,7 @@ Each is scheduled to the place in its last column.
 | `261.C5` | `app_impl.rs:4336` on: the resize readout uses hard-coded white and black, so it ignores the theme                                                                                  | Draw it with `card_frame` and theme text; per-theme contrast test    | Task 262, which adopts the painters on existing surfaces |
 | `261.C6` | `app_impl.rs:4315`: the broadcast label is painted text with no accessible name                                                                                                     | Name it as part of its rewrite; accessibility-tree test              | 261.8                                                    |
 | `261.C7` | `docs/tabs.md:194`, `config_example.toml:214`, `nix/home-manager-module.nix:643`: describe `retro` without its typeface                                                             | Add it to each; `cargo xtask site-data`, lint-markdown               | 261.10 (needs the three files granted)                   |
+| `261.C8` | `menu.rs`, `show_chip_content`: a collapsed chip with a bell can cut a name that fits (`wo…` for `work`), by up to a pixel of rounding                                              | Allow the name that pixel; test over names, scales and profiles      | Fixed on its own, directly before 261.7                  |
 
 ---
 
