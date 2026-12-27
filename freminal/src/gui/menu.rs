@@ -13,6 +13,7 @@ use tracing::debug;
 
 use conv2::ConvUtil;
 
+use super::action_applicability::{ActionApplicability, ClosePaneMenuEntry};
 use super::chrome_damage::{
     PasswordIndicator, RecordingDot, TabActivity, TabBarDragState, TabBarPopup, TabBarSample,
     TabBarTooltip, TabBellDot,
@@ -852,6 +853,12 @@ impl super::FreminalGui {
         }
     }
 
+    /// Whether the menu entry for `action` is enabled: whether invoking it
+    /// now would do something.
+    fn applies(&self, action: KeyAction, win: &PerWindowState) -> bool {
+        self.action_applicability(action, win) == ActionApplicability::Applies
+    }
+
     /// Render the "Session" dropdown menu contents.
     ///
     /// Contains recording controls.  The toggle label reflects current
@@ -859,7 +866,7 @@ impl super::FreminalGui {
     /// When a recording is in progress, the destination path is shown as
     /// a dimmed, non-interactive line below the toggle so the user can
     /// see where the file is being written.
-    fn show_session_menu(&mut self, ui: &mut egui::Ui, win: &mut PerWindowState) {
+    pub(super) fn show_session_menu(&mut self, ui: &mut egui::Ui, win: &mut PerWindowState) {
         let recording = self.is_recording();
         let label = if recording {
             "Stop Recording"
@@ -890,7 +897,7 @@ impl super::FreminalGui {
         // Re-reads the config files startup read and applies every change
         // live. See `FreminalGui::reload_config_from_disk` for behaviour. The
         // file check runs only while this menu is open.
-        let reload_enabled = !self.config_layers().is_empty();
+        let reload_enabled = self.applies(KeyAction::ReloadConfig, win);
         let reload_resp = ui.add_enabled(
             reload_enabled,
             self.menu_button_for("Reload Config", KeyAction::ReloadConfig),
@@ -964,7 +971,7 @@ impl super::FreminalGui {
     /// Render the "Tab" dropdown menu contents.
     ///
     /// Returns a `TabBarAction` if the user clicked a tab management item.
-    fn show_tab_menu(&self, ui: &mut egui::Ui, win: &PerWindowState) -> TabBarAction {
+    pub(super) fn show_tab_menu(&self, ui: &mut egui::Ui, win: &PerWindowState) -> TabBarAction {
         if ui
             .add(self.menu_button_for("New Tab", KeyAction::NewTab))
             .clicked()
@@ -974,10 +981,9 @@ impl super::FreminalGui {
         }
 
         let active = win.tabs.active_index();
-        let can_close = win.tabs.tab_count() > 1;
         if ui
             .add_enabled(
-                can_close,
+                self.applies(KeyAction::CloseTab, win),
                 self.menu_button_for("Close Tab", KeyAction::CloseTab),
             )
             .clicked()
@@ -1017,7 +1023,7 @@ impl super::FreminalGui {
 
         if ui
             .add_enabled(
-                active_group.is_some(),
+                self.applies(KeyAction::RemoveTabFromGroup, win),
                 self.menu_button_for("Remove Tab from Group", KeyAction::RemoveTabFromGroup),
             )
             .clicked()
@@ -1026,27 +1032,15 @@ impl super::FreminalGui {
             return TabBarAction::RemoveFromGroup(active);
         }
 
-        if let Some(group) = active_group {
-            // Collapsing a group with no other shown tab would fail.
-            let can_collapse = win.tabs.tab_to_show_instead_of_group(group).is_ok();
-            if ui
-                .add_enabled(
-                    can_collapse,
-                    self.menu_button_for(
-                        "Collapse Tab's Group",
-                        KeyAction::ToggleTabGroupCollapsed,
-                    ),
-                )
-                .clicked()
-            {
-                ui.close();
-                return TabBarAction::ToggleGroupCollapsed(group);
-            }
-        } else {
-            ui.add_enabled(
-                false,
-                self.menu_button_for("Collapse Tab's Group", KeyAction::ToggleTabGroupCollapsed),
-            );
+        let collapse = ui.add_enabled(
+            self.applies(KeyAction::ToggleTabGroupCollapsed, win),
+            self.menu_button_for("Collapse Tab's Group", KeyAction::ToggleTabGroupCollapsed),
+        );
+        if let Some(group) = active_group
+            && collapse.clicked()
+        {
+            ui.close();
+            return TabBarAction::ToggleGroupCollapsed(group);
         }
 
         TabBarAction::None
@@ -1077,11 +1071,9 @@ impl super::FreminalGui {
 
         ui.separator();
 
-        let can_close_pane = win.tabs.active_tab().pane_tree.pane_count().unwrap_or(1) > 1;
-
         if ui
             .add_enabled(
-                can_close_pane,
+                ClosePaneMenuEntry::of(win) == ClosePaneMenuEntry::Offered,
                 self.menu_button_for("Close Pane", KeyAction::ClosePane),
             )
             .clicked()
@@ -1096,11 +1088,10 @@ impl super::FreminalGui {
         } else {
             "Zoom Pane"
         };
-        let can_zoom = win.tabs.active_tab().pane_tree.pane_count().unwrap_or(1) > 1;
 
         if ui
             .add_enabled(
-                can_zoom,
+                self.applies(KeyAction::ZoomPane, win),
                 self.menu_button_for(zoom_label, KeyAction::ZoomPane),
             )
             .clicked()

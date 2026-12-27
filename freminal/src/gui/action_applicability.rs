@@ -1,0 +1,456 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Whether an action would do anything if it were invoked now.
+//!
+//! Menus ask this to grey out an entry, and anything else that offers actions
+//! by name can ask it too, so the condition is written once. It describes what
+//! invoking the action does, never which entries a menu chooses to offer: a
+//! menu with a stricter rule of its own states that rule separately, as
+//! [`ClosePaneMenuEntry`] does.
+
+use freminal_common::keybindings::KeyAction;
+
+use super::FreminalGui;
+use super::terminal::input::pane_action_applicability;
+use super::window::PerWindowState;
+
+/// Whether invoking an action now would do something.
+///
+/// The guarantee is one-sided. [`Self::DoesNothing`] is certain;
+/// [`Self::Applies`] may still turn out to change nothing (moving focus left
+/// from the leftmost pane).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActionApplicability {
+    /// Invoking the action can have an effect.
+    Applies,
+    /// Invoking the action has no useful effect.
+    DoesNothing,
+}
+
+impl ActionApplicability {
+    /// [`Self::Applies`] when `condition`, what the action needs, holds.
+    pub(super) const fn when(condition: bool) -> Self {
+        if condition {
+            Self::Applies
+        } else {
+            Self::DoesNothing
+        }
+    }
+}
+
+/// Whether the Pane menu offers its "Close Pane" entry.
+///
+/// This is deliberately not [`ActionApplicability`]. Closing a tab's only pane
+/// closes the tab, and the window with its last tab, so the action always
+/// applies and its key must keep doing that. The menu is stricter: an entry
+/// that names a pane should not take the whole tab with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClosePaneMenuEntry {
+    /// Another pane stays behind, so only the pane closes.
+    Offered,
+    /// The tab's only pane: the entry is greyed out.
+    WouldCloseTab,
+}
+
+impl ClosePaneMenuEntry {
+    /// The entry for the active tab of `win`.
+    pub(super) fn of(win: &PerWindowState) -> Self {
+        if active_tab_pane_count(win) > 1 {
+            Self::Offered
+        } else {
+            Self::WouldCloseTab
+        }
+    }
+}
+
+/// How many panes the active tab has. A tree that cannot be read counts as one
+/// pane, so nothing that needs a second pane is offered.
+fn active_tab_pane_count(win: &PerWindowState) -> usize {
+    win.tabs.active_tab().pane_tree.pane_count().unwrap_or(1)
+}
+
+impl FreminalGui {
+    /// Whether invoking `action` in `win` now would do something.
+    ///
+    /// The match names every action, so a new one has to say when it applies.
+    pub(super) fn action_applicability(
+        &self,
+        action: KeyAction,
+        win: &PerWindowState,
+    ) -> ActionApplicability {
+        let tabs = &win.tabs;
+        match action {
+            KeyAction::CloseTab
+            | KeyAction::NextTab
+            | KeyAction::PrevTab
+            | KeyAction::MoveTabLeft
+            | KeyAction::MoveTabRight => ActionApplicability::when(tabs.tab_count() > 1),
+            KeyAction::SwitchToTab1 => ActionApplicability::when(tabs.tab_count() >= 1),
+            KeyAction::SwitchToTab2 => ActionApplicability::when(tabs.tab_count() >= 2),
+            KeyAction::SwitchToTab3 => ActionApplicability::when(tabs.tab_count() >= 3),
+            KeyAction::SwitchToTab4 => ActionApplicability::when(tabs.tab_count() >= 4),
+            KeyAction::SwitchToTab5 => ActionApplicability::when(tabs.tab_count() >= 5),
+            KeyAction::SwitchToTab6 => ActionApplicability::when(tabs.tab_count() >= 6),
+            KeyAction::SwitchToTab7 => ActionApplicability::when(tabs.tab_count() >= 7),
+            KeyAction::SwitchToTab8 => ActionApplicability::when(tabs.tab_count() >= 8),
+            KeyAction::SwitchToTab9 => ActionApplicability::when(tabs.tab_count() >= 9),
+            KeyAction::RemoveTabFromGroup => {
+                ActionApplicability::when(tabs.active_tab().group().is_some())
+            }
+            // Collapsing hides the group's tabs, so another tab has to be
+            // there to show instead.
+            KeyAction::ToggleTabGroupCollapsed => ActionApplicability::when(
+                tabs.active_tab()
+                    .group()
+                    .is_some_and(|group| tabs.tab_to_show_instead_of_group(group).is_ok()),
+            ),
+            KeyAction::ZoomPane
+            | KeyAction::FocusPaneLeft
+            | KeyAction::FocusPaneDown
+            | KeyAction::FocusPaneUp
+            | KeyAction::FocusPaneRight
+            | KeyAction::ResizePaneLeft
+            | KeyAction::ResizePaneDown
+            | KeyAction::ResizePaneUp
+            | KeyAction::ResizePaneRight => {
+                ActionApplicability::when(active_tab_pane_count(win) > 1)
+            }
+            // With no file read at startup there is nothing to read again.
+            KeyAction::ReloadConfig => ActionApplicability::when(!self.config_layers().is_empty()),
+            // It answers a close prompt, so it needs a prompt.
+            KeyAction::ForceClose => ActionApplicability::when(win.consent.is_open()),
+            KeyAction::Copy
+            | KeyAction::SearchNext
+            | KeyAction::SearchPrev
+            | KeyAction::ScrollPageUp
+            | KeyAction::ScrollPageDown
+            | KeyAction::ScrollToTop
+            | KeyAction::ScrollToBottom
+            | KeyAction::ScrollLineUp
+            | KeyAction::ScrollLineDown
+            | KeyAction::ResetTerminal
+            | KeyAction::FoldPreviousCommand
+            | KeyAction::UnfoldAll
+            | KeyAction::CopyLastCommandOutput
+            | KeyAction::CopyCommandOutputAtCursor => {
+                tabs.active_tab()
+                    .active_pane()
+                    .map_or(ActionApplicability::DoesNothing, |pane| {
+                        pane_action_applicability(
+                            action,
+                            &pane.view_state,
+                            &pane.arc_swap.load(),
+                            pane.life,
+                        )
+                    })
+            }
+            // These have no behaviour yet.
+            KeyAction::OpenCommandPalette
+            | KeyAction::EnterHintsMode
+            | KeyAction::ToggleLigatures => ActionApplicability::DoesNothing,
+            KeyAction::NewTab
+            | KeyAction::RenameTab
+            | KeyAction::AddTabToNewGroup
+            | KeyAction::Paste
+            | KeyAction::PasteUnsafe
+            | KeyAction::SelectAll
+            | KeyAction::OpenSearch
+            | KeyAction::PrevCommand
+            | KeyAction::NextCommand
+            | KeyAction::ZoomIn
+            | KeyAction::ZoomOut
+            | KeyAction::ZoomReset
+            | KeyAction::ToggleMenuBar
+            | KeyAction::OpenSettings
+            | KeyAction::NewWindow
+            | KeyAction::QuitAll
+            | KeyAction::ClearScrollback
+            | KeyAction::FoldAll
+            | KeyAction::ToggleRecording
+            | KeyAction::ShowCommandHistory
+            | KeyAction::SplitVertical
+            | KeyAction::SplitHorizontal
+            | KeyAction::ClosePane
+            | KeyAction::ToggleBroadcastInput
+            | KeyAction::LoadLayout
+            | KeyAction::SaveLayout => ActionApplicability::Applies,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::WindowId;
+
+    use super::ActionApplicability::{Applies, DoesNothing};
+    use super::*;
+    use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+    use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
+
+    fn app(tabs: u64) -> (FreminalGui, PerWindowState) {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[tabs]);
+        gui.config_layers.clear();
+        let win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        (gui, win)
+    }
+
+    /// Split the active tab in two.
+    fn split(win: &mut PerWindowState) {
+        let id = PaneIdGenerator::new(100).next_id();
+        let (pane, _rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
+        let tab = win.tabs.active_tab_mut();
+        tab.pane_tree
+            .split_with_id(tab.active_pane, SplitDirection::Horizontal, pane)
+            .expect("the split succeeds");
+    }
+
+    fn group_active_tab(win: &mut PerWindowState) {
+        win.tabs
+            .create_group_from_tab(win.tabs.active_index())
+            .expect("the active tab can start a group");
+    }
+
+    #[track_caller]
+    fn assert_all(
+        gui: &FreminalGui,
+        win: &PerWindowState,
+        actions: &[KeyAction],
+        expected: ActionApplicability,
+    ) {
+        for &action in actions {
+            assert_eq!(
+                gui.action_applicability(action, win),
+                expected,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_actions_need_the_tabs_they_act_on() {
+        let between = [
+            KeyAction::CloseTab,
+            KeyAction::NextTab,
+            KeyAction::PrevTab,
+            KeyAction::MoveTabLeft,
+            KeyAction::MoveTabRight,
+            KeyAction::SwitchToTab2,
+        ];
+        let (gui, win) = app(1);
+        assert_all(&gui, &win, &between, DoesNothing);
+        assert_all(&gui, &win, &[KeyAction::SwitchToTab1], Applies);
+        let (gui, win) = app(2);
+        assert_all(&gui, &win, &between, Applies);
+        assert_all(
+            &gui,
+            &win,
+            &[KeyAction::SwitchToTab3, KeyAction::SwitchToTab9],
+            DoesNothing,
+        );
+    }
+
+    #[test]
+    fn group_actions_need_a_group_and_collapsing_a_tab_outside_it() {
+        let both = [
+            KeyAction::RemoveTabFromGroup,
+            KeyAction::ToggleTabGroupCollapsed,
+        ];
+        let (gui, mut win) = app(2);
+        assert_all(&gui, &win, &both, DoesNothing);
+        group_active_tab(&mut win);
+        assert_all(&gui, &win, &both, Applies);
+
+        let (gui, mut win) = app(1);
+        group_active_tab(&mut win);
+        assert_all(&gui, &win, &[KeyAction::RemoveTabFromGroup], Applies);
+        assert_all(
+            &gui,
+            &win,
+            &[KeyAction::ToggleTabGroupCollapsed],
+            DoesNothing,
+        );
+    }
+
+    #[test]
+    fn pane_layout_actions_need_a_second_pane() {
+        let actions = [
+            KeyAction::ZoomPane,
+            KeyAction::FocusPaneLeft,
+            KeyAction::FocusPaneDown,
+            KeyAction::FocusPaneUp,
+            KeyAction::FocusPaneRight,
+            KeyAction::ResizePaneLeft,
+            KeyAction::ResizePaneDown,
+            KeyAction::ResizePaneUp,
+            KeyAction::ResizePaneRight,
+        ];
+        let (gui, mut win) = app(1);
+        assert_all(&gui, &win, &actions, DoesNothing);
+        split(&mut win);
+        assert_all(&gui, &win, &actions, Applies);
+    }
+
+    #[test]
+    fn closing_the_only_pane_applies_but_the_menu_does_not_offer_it() {
+        let (gui, mut win) = app(1);
+        assert_all(&gui, &win, &[KeyAction::ClosePane], Applies);
+        assert_eq!(
+            ClosePaneMenuEntry::of(&win),
+            ClosePaneMenuEntry::WouldCloseTab
+        );
+        split(&mut win);
+        assert_all(&gui, &win, &[KeyAction::ClosePane], Applies);
+        assert_eq!(ClosePaneMenuEntry::of(&win), ClosePaneMenuEntry::Offered);
+    }
+
+    #[test]
+    fn reload_needs_a_config_file_and_force_close_a_prompt() {
+        let actions = [KeyAction::ReloadConfig, KeyAction::ForceClose];
+        let (mut gui, mut win) = app(1);
+        assert_all(&gui, &win, &actions, DoesNothing);
+        gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
+        win.consent.open_close(crate::gui::consent::ClosePrompt {
+            scope: crate::gui::close_guard::CloseScope::Pane,
+            running: Vec::new(),
+        });
+        assert_all(&gui, &win, &actions, Applies);
+    }
+
+    #[test]
+    fn a_pane_action_reads_the_active_pane_and_needs_one() {
+        let (gui, mut win) = app(1);
+        assert_all(&gui, &win, &[KeyAction::ResetTerminal], Applies);
+        win.tabs.active_tab_mut().active_pane = PaneIdGenerator::new(100).next_id();
+        assert_all(&gui, &win, &[KeyAction::ResetTerminal], DoesNothing);
+    }
+
+    /// The whole answer for a fresh window: one tab, one empty pane, no
+    /// configuration file.
+    #[test]
+    fn in_a_fresh_window_exactly_these_actions_apply() {
+        let (gui, win) = app(1);
+        let applying: Vec<KeyAction> = KeyAction::ALL
+            .iter()
+            .copied()
+            .filter(|action| gui.action_applicability(*action, &win) == Applies)
+            .collect();
+        assert_eq!(
+            applying,
+            [
+                KeyAction::NewTab,
+                KeyAction::SwitchToTab1,
+                KeyAction::RenameTab,
+                KeyAction::AddTabToNewGroup,
+                KeyAction::Paste,
+                KeyAction::PasteUnsafe,
+                KeyAction::SelectAll,
+                KeyAction::OpenSearch,
+                KeyAction::PrevCommand,
+                KeyAction::NextCommand,
+                KeyAction::ZoomIn,
+                KeyAction::ZoomOut,
+                KeyAction::ZoomReset,
+                KeyAction::ToggleMenuBar,
+                KeyAction::OpenSettings,
+                KeyAction::NewWindow,
+                KeyAction::QuitAll,
+                KeyAction::ClearScrollback,
+                KeyAction::ResetTerminal,
+                KeyAction::FoldAll,
+                KeyAction::ToggleRecording,
+                KeyAction::ShowCommandHistory,
+                KeyAction::SplitVertical,
+                KeyAction::SplitHorizontal,
+                KeyAction::ClosePane,
+                KeyAction::ToggleBroadcastInput,
+                KeyAction::LoadLayout,
+                KeyAction::SaveLayout,
+            ]
+        );
+    }
+
+    /// The entries of the Session, Tab and Pane menus that are greyed out,
+    /// read from what the menus report to a screen reader, sorted.
+    fn greyed_entries(gui: &mut FreminalGui, win: &mut PerWindowState) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            gui.show_session_menu(ui, win);
+            gui.show_tab_menu(ui, win);
+            gui.show_pane_menu(ui, win);
+        });
+        let mut greyed: Vec<String> = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit is enabled")
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Button && node.is_disabled())
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        output.drop_without_applying_deltas();
+        greyed.sort_unstable();
+        greyed
+    }
+
+    /// Assert that exactly the entries `expected`, in alphabetical order, are
+    /// greyed out.
+    #[track_caller]
+    fn assert_greyed(gui: &mut FreminalGui, win: &mut PerWindowState, expected: &[&str]) {
+        let greyed = greyed_entries(gui, win);
+        assert_eq!(greyed.len(), expected.len(), "{greyed:?}");
+        for (entry, label) in greyed.iter().zip(expected) {
+            // An entry's label is followed by its shortcut, if it has one.
+            assert!(entry.starts_with(label), "{entry:?} is not {label:?}");
+        }
+    }
+
+    #[test]
+    fn the_menus_grey_out_the_entries_that_would_do_nothing() {
+        let (mut gui, mut win) = app(1);
+        assert_greyed(
+            &mut gui,
+            &mut win,
+            &[
+                "Close Pane",
+                "Close Tab",
+                "Collapse Tab's Group",
+                "Reload Config",
+                "Remove Tab from Group",
+                "Zoom Pane",
+            ],
+        );
+
+        // A lone tab in a group can leave it, but not collapse it.
+        group_active_tab(&mut win);
+        gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
+        split(&mut win);
+        assert_greyed(&mut gui, &mut win, &["Close Tab", "Collapse Tab's Group"]);
+
+        let (mut gui, mut win) = app(2);
+        assert_greyed(
+            &mut gui,
+            &mut win,
+            &[
+                "Close Pane",
+                "Collapse Tab's Group",
+                "Reload Config",
+                "Remove Tab from Group",
+                "Zoom Pane",
+            ],
+        );
+        group_active_tab(&mut win);
+        gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
+        split(&mut win);
+        assert_greyed(&mut gui, &mut win, &[]);
+    }
+}

@@ -43,6 +43,7 @@ pub mod terminal;
 pub mod title_stack;
 pub mod view_state;
 
+mod action_applicability;
 mod actions;
 mod app_icon;
 mod app_impl;

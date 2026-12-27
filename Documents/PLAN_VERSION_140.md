@@ -346,6 +346,9 @@ exhaustive match within the line limit.
 
 #### 260.5 — The applicability query
 
+**Done**, in one commit with 260.6: alone, the query has no production caller and fails the
+dead-code lint.
+
 - **Files:** new `freminal/src/gui/action_applicability.rs`; `terminal/input.rs` (the pane-local
   half, beside the helpers it uses, and the `ScrollToBottom` guard); one `mod` line in `gui/mod.rs`.
 - **Change:** `action_applicability(action, …) -> ActionApplicability { Applies, DoesNothing }`.
@@ -370,6 +373,9 @@ exhaustive match within the line limit.
   yet, and the existing scroll tests passing unchanged.
 
 #### 260.6 — Menu conditions call the query
+
+**Done.** The enabled-state test (in `action_applicability.rs`, beside the query) was run against the
+old conditions first and passed unmodified after the switch.
 
 - **Files:** `menu.rs` lines 855–1117 only (Session, Tab and Pane menus) and new tests for them.
 - **Change:** Reload Config, Close Tab, Remove Tab from Group, Collapse Tab's Group and Zoom Pane
