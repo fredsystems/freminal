@@ -565,6 +565,11 @@ __freminal_wrap_prompt() {
 # guard returns early on a re-source, so this only matters for a new shell that
 # inherits an exported PS1 still holding the old wrap (e.g. `exec bash` from a
 # shell started by an older freminal).
+#
+# The stripping stays although freminal itself no longer treats that payload as
+# its own: it cleans up text inherited in the user's prompt, whatever the
+# terminal accepts.  Left in place, the old wrap would sit around the prompt
+# next to the current one and send a stray marker each time it is drawn.
 __freminal_strip_ps1_wrap() {
 	# shellcheck disable=SC2016
 	local old_a='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]'

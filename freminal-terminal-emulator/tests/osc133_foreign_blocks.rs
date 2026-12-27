@@ -276,13 +276,31 @@ fn ris_clears_the_latch_and_decstr_keeps_it() {
 }
 
 #[test]
-fn the_old_freminal_form_still_works_and_latches() {
+fn the_retired_tag_form_builds_a_foreign_block_and_does_not_latch() {
     let mut rig = Rig::new();
     rig.feed(b"\x1b]133;A;freminal=1;fid=old1\x1b\\");
     rig.feed(b"\x1b]133;C;freminal=1;fid=old1\x1b\\");
-    assert_eq!(rig.presence(), ShellIntegrationPresence::Active);
-    rig.feed(b"\x1b]133;D;0;freminal=1;fid=old1\x1b\\");
+    assert_eq!(rig.presence(), ShellIntegrationPresence::NotSeen);
+    // The `fid=` names nothing, so a `D` with another one closes the block.
+    rig.feed(b"\x1b]133;D;0;freminal=1;fid=old2\x1b\\");
+    assert_eq!(rig.presence(), ShellIntegrationPresence::NotSeen);
     assert_eq!(rig.statuses(), vec![CommandStatus::Success]);
+}
+
+#[test]
+fn the_retired_tag_form_is_ignored_once_freminal_is_active() {
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=freminal-1", "C;aid=freminal-1"]);
+
+    rig.markers(&[
+        "A;freminal=1;fid=old1",
+        "C;freminal=1;fid=old1",
+        "D;0;freminal=1;fid=old1",
+    ]);
+    assert_eq!(rig.statuses(), vec![CommandStatus::Running]);
+
+    rig.markers(&["D;3;aid=freminal-1"]);
+    assert_eq!(rig.statuses(), vec![CommandStatus::Failure(3)]);
 }
 
 #[test]

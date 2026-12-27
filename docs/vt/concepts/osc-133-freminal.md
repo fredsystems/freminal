@@ -71,6 +71,11 @@ prefix.
   latch is forgotten as for any full reset. A prompt from
   another tool is restored the same way but does not latch the pane.
 
+The options `freminal=1` and `fid=<id>` do not make a marker freminal's own.
+They are ignored, so without an `aid=` such a marker counts as one from another
+tool with no identifier. Scripts you maintain should send `aid=freminal-<pid>`
+instead.
+
 ## Reset Terminal keeps an open prompt
 
 When the Reset Terminal action runs while a prompt block is open (an `A` or `N`
@@ -92,10 +97,6 @@ prompt.
 
 The modes the shell had set stay reset until its next prompt, so a paste is not
 bracketed until then. An `ESC c` sent by a program does none of this.
-
-The older form `freminal=1;fid=<id>` is still accepted and counts as
-freminal's own, but it will stop working in a future release. Scripts you
-maintain should send `aid=freminal-<pid>` instead.
 
 ## Input-reporting reset when a command ends
 

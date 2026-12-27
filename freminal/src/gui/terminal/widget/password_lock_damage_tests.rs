@@ -190,11 +190,11 @@ fn the_lock_follows_the_cursor_below_a_folded_block() {
         let mut harness = ShowHarness::new();
         harness.echo = echo;
         let mut text = String::new();
-        text.push_str("\x1b]133;A;freminal=1;fid=t1\x07$ ls\x1b]133;B;freminal=1;fid=t1\x07\r\n\x1b]133;C;freminal=1;fid=t1\x07");
+        text.push_str("\x1b]133;A;aid=freminal-t1\x07$ ls\x1b]133;B;aid=freminal-t1\x07\r\n\x1b]133;C;aid=freminal-t1\x07");
         for line in 0..5 {
             let _ = write!(text, "out {line}\r\n");
         }
-        text.push_str("\x1b]133;D;0;freminal=1;fid=t1\x07\r\n\x1b]133;A;freminal=1;fid=t1\x07$ \x1b]133;B;freminal=1;fid=t1\x07");
+        text.push_str("\x1b]133;D;0;aid=freminal-t1\x07\r\n\x1b]133;A;aid=freminal-t1\x07$ \x1b]133;B;aid=freminal-t1\x07");
         let snap = harness.feed(text.as_bytes());
         harness.show_frame(&snap, Vec::new());
         let before = lock_of(&harness);

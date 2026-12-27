@@ -10862,18 +10862,18 @@ mod resize_smoke {
         let mut buf = Buffer::new(20, 5);
 
         // Prompt + command on row 0, output starting on row 1.
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1"));
         buf.mark_prompt_row();
         buf.insert_text(&t("prompt$ cmd"));
-        buf.mark_command_start_row(&MarkerKey::freminal("fid1")); // command_start_row = 0
+        buf.mark_command_start_row(&MarkerKey::freminal("aid1")); // command_start_row = 0
         buf.handle_lf(); // cursor -> row 1
-        buf.mark_output_start_row(&MarkerKey::freminal("fid1")); // output_start_row = 1
+        buf.mark_output_start_row(&MarkerKey::freminal("aid1")); // output_start_row = 1
 
         // A long output line that re-wraps differently at a new width.
         buf.insert_text(&t(
             "0123456789012345678901234567890123456789012345678901234567890",
         ));
-        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1")); // end_row = cursor row
+        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("aid1")); // end_row = cursor row
 
         let last_content_row_before = buf.rows.len() - 1;
         assert_eq!(
@@ -10899,17 +10899,17 @@ mod resize_smoke {
     // Build one command block whose prompt is on its own row and whose output
     // is `output_len` chars wide, starting from a fresh cursor row. Returns the
     // recorded (prompt_start_row, output_start_row, end_row) for assertions.
-    fn push_block(buf: &mut Buffer, fid: &str, prompt: &str, output_len: usize) {
-        let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
+    fn push_block(buf: &mut Buffer, aid: &str, prompt: &str, output_len: usize) {
+        let _ = buf.start_command_block(None, MarkerKey::freminal(aid));
         buf.mark_prompt_row();
         buf.insert_text(&t(prompt));
-        buf.mark_command_start_row(&MarkerKey::freminal(fid));
+        buf.mark_command_start_row(&MarkerKey::freminal(aid));
         buf.handle_lf();
         buf.handle_cr();
-        buf.mark_output_start_row(&MarkerKey::freminal(fid));
+        buf.mark_output_start_row(&MarkerKey::freminal(aid));
         let output: String = "0123456789".chars().cycle().take(output_len).collect();
         buf.insert_text(&t(&output));
-        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(fid));
+        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(aid));
         buf.handle_lf();
         buf.handle_cr();
     }
@@ -10949,8 +10949,8 @@ mod resize_smoke {
     fn reflow_remaps_multiple_blocks_both_directions() {
         let mut buf = Buffer::new(20, 6);
 
-        push_block(&mut buf, "fid1", "p1$ cmd-one", 55);
-        push_block(&mut buf, "fid2", "p2$ cmd-two", 47);
+        push_block(&mut buf, "aid1", "p1$ cmd-one", 55);
+        push_block(&mut buf, "aid2", "p2$ cmd-two", 47);
 
         assert_eq!(buf.command_blocks().len(), 2);
         assert_eq!(buf.prompt_rows().len(), 2);
@@ -11189,11 +11189,11 @@ mod scrollback_compaction_tests {
         push_numbered_lines(&mut buf, 3);
 
         buf.mark_prompt_row();
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1"));
         buf.insert_text(&text("cmd"));
         buf.handle_lf();
         buf.handle_cr();
-        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1"));
+        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("aid1"));
 
         // Confirm compaction actually engaged before the drain below, so
         // this test exercises the real interaction between compaction and

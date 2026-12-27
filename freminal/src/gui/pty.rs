@@ -3334,9 +3334,9 @@ mod tests {
     use freminal_terminal_emulator::snapshot::UnitResolution;
     use freminal_terminal_emulator::{UnitCell, UnitExtent, UnitText};
 
-    /// Helper: build a fresh `CommandBlock` with the given fid.
-    fn block_with_fid(fid: &str) -> CommandBlock {
-        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal(fid))
+    /// Helper: build a fresh `CommandBlock` with the given aid.
+    fn block_with_aid(aid: &str) -> CommandBlock {
+        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal(aid))
     }
 
     #[test]
@@ -3480,9 +3480,9 @@ mod tests {
     fn forward_command_events_preserves_order_and_pane_id() {
         let (tx, rx) = crossbeam_channel::unbounded::<CommandFinishedEvent>();
         let blocks = vec![
-            block_with_fid("a"),
-            block_with_fid("b"),
-            block_with_fid("c"),
+            block_with_aid("a"),
+            block_with_aid("b"),
+            block_with_aid("c"),
         ];
         let original_ids: Vec<_> = blocks.iter().map(|b| b.id).collect();
 
@@ -3507,7 +3507,7 @@ mod tests {
         // semantics.
         let (tx, rx) = crossbeam_channel::unbounded::<CommandFinishedEvent>();
         drop(rx);
-        forward_command_events(vec![block_with_fid("x")], 1, &tx);
+        forward_command_events(vec![block_with_aid("x")], 1, &tx);
         // No assertion needed: not panicking is the contract.
     }
 

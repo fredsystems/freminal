@@ -1280,19 +1280,19 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            key: MarkerKey::freminal("fid-a"),
+            key: MarkerKey::freminal("aid-a"),
             kind: PromptKind::Initial,
             click: None,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            key: MarkerKey::freminal("fid-b"),
+            key: MarkerKey::freminal("aid-b"),
             kind: PromptKind::Initial,
             click: None,
         }));
-        // Finish only the second block (fid-b)
+        // Finish only the second block (aid-b)
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::Code(0),
-            key: MarkerKey::freminal("fid-b"),
+            key: MarkerKey::freminal("aid-b"),
         }));
 
         assert_eq!(
@@ -1301,11 +1301,11 @@ mod tests {
             "two A markers should produce two blocks"
         );
 
-        // Only one drained event (fid-b was finished)
+        // Only one drained event (aid-b was finished)
         let events = handler.drain_command_events();
         assert_eq!(events.len(), 1, "only one D marker was received");
 
-        // First block (fid-a) is still Running
+        // First block (aid-a) is still Running
         assert_eq!(
             handler.buffer().command_blocks()[0].status(),
             freminal_common::buffer_states::command_block::CommandStatus::Running
@@ -1363,21 +1363,21 @@ mod tests {
         assert_eq!(events.len(), 1, "one finished event expected");
     }
 
-    /// Three A→D cycles with distinct fids; drain returns exit codes in order [0, 1, 2].
+    /// Three A→D cycles with distinct aids; drain returns exit codes in order [0, 1, 2].
     #[test]
     fn drain_command_events_returns_oldest_first() {
         let mut handler = TerminalHandler::new(80, 24);
 
         for code in [0i32, 1, 2] {
-            let fid = format!("cycle-{code}");
+            let aid = format!("cycle-{code}");
             handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-                key: MarkerKey::freminal(fid.clone()),
+                key: MarkerKey::freminal(aid.clone()),
                 kind: PromptKind::Initial,
                 click: None,
             }));
             handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
                 status: FinishStatus::Code(code),
-                key: MarkerKey::freminal(fid),
+                key: MarkerKey::freminal(aid),
             }));
         }
 
