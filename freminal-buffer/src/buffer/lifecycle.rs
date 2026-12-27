@@ -1151,14 +1151,14 @@ mod command_block_tests {
         // Place cursor at row 5.
         buf.cursor.pos.y = 5;
 
-        let _id = buf.start_command_block(Some("/x".to_string()), MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(Some("/x".to_string()), MarkerKey::freminal("aid1"));
 
         assert_eq!(buf.command_blocks.len(), 1);
         let block = buf.command_blocks.front().unwrap();
         assert_eq!(block.status(), CommandStatus::Running);
         assert_eq!(block.prompt_start_row, RowNumber::new(5));
         assert_eq!(block.cwd.as_deref(), Some("/x"));
-        assert_eq!(block.key, MarkerKey::freminal("fid1"));
+        assert_eq!(block.key, MarkerKey::freminal("aid1"));
         assert!(block.command_start_row.is_none());
         assert!(block.output_start_row.is_none());
         assert!(block.end_row.is_none());
@@ -1169,9 +1169,9 @@ mod command_block_tests {
     #[test]
     fn start_command_block_returns_increasing_ids() {
         let mut buf = make_buf();
-        let id1 = buf.start_command_block(None, MarkerKey::freminal("fid1"));
-        let id2 = buf.start_command_block(None, MarkerKey::freminal("fid2"));
-        let id3 = buf.start_command_block(None, MarkerKey::freminal("fid3"));
+        let id1 = buf.start_command_block(None, MarkerKey::freminal("aid1"));
+        let id2 = buf.start_command_block(None, MarkerKey::freminal("aid2"));
+        let id3 = buf.start_command_block(None, MarkerKey::freminal("aid3"));
         assert!(id1 < id2, "ids must be strictly increasing");
         assert!(id2 < id3, "ids must be strictly increasing");
     }
@@ -1182,10 +1182,10 @@ mod command_block_tests {
     fn mark_command_start_row_sets_field() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 2;
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1"));
 
         buf.cursor.pos.y = 3;
-        buf.mark_command_start_row(&MarkerKey::freminal("fid1"));
+        buf.mark_command_start_row(&MarkerKey::freminal("aid1"));
 
         let block = buf.command_blocks.front().unwrap();
         assert_eq!(block.command_start_row, Some(RowNumber::new(3)));
@@ -1197,7 +1197,7 @@ mod command_block_tests {
     fn mark_command_start_row_noop_when_empty() {
         let mut buf = make_buf();
         // No blocks at all — must not panic.
-        buf.mark_command_start_row(&MarkerKey::freminal("any-fid"));
+        buf.mark_command_start_row(&MarkerKey::freminal("any-aid"));
         assert!(buf.command_blocks.is_empty());
     }
 
@@ -1207,10 +1207,10 @@ mod command_block_tests {
     fn mark_output_start_row_sets_field() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 4;
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1"));
 
         buf.cursor.pos.y = 6;
-        buf.mark_output_start_row(&MarkerKey::freminal("fid1"));
+        buf.mark_output_start_row(&MarkerKey::freminal("aid1"));
 
         let block = buf.command_blocks.front().unwrap();
         assert_eq!(block.output_start_row, Some(RowNumber::new(6)));
@@ -1220,7 +1220,7 @@ mod command_block_tests {
     #[test]
     fn mark_output_start_row_stamps_executed_at() {
         let mut buf = make_buf();
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1"));
         let block = buf.command_blocks.front().unwrap();
         let started_at = block.started_at;
         assert!(
@@ -1228,7 +1228,7 @@ mod command_block_tests {
             "executed_at must be None before OSC 133 C"
         );
 
-        buf.mark_output_start_row(&MarkerKey::freminal("fid1"));
+        buf.mark_output_start_row(&MarkerKey::freminal("aid1"));
 
         let block = buf.command_blocks.front().unwrap();
         let executed_at = block
@@ -1246,17 +1246,17 @@ mod command_block_tests {
     fn finish_command_block_full_lifecycle() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 0;
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1")); // A
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1")); // A
 
         buf.cursor.pos.y = 1;
-        buf.mark_command_start_row(&MarkerKey::freminal("fid1")); // B
+        buf.mark_command_start_row(&MarkerKey::freminal("aid1")); // B
 
         buf.cursor.pos.y = 2;
-        buf.mark_output_start_row(&MarkerKey::freminal("fid1")); // C
+        buf.mark_output_start_row(&MarkerKey::freminal("aid1")); // C
 
         buf.cursor.pos.y = 5;
         let finished = buf
-            .finish_command_block(Some(0), &MarkerKey::freminal("fid1"))
+            .finish_command_block(Some(0), &MarkerKey::freminal("aid1"))
             .remove(0); // D
 
         assert_eq!(finished.end_row, Some(RowNumber::new(5)));
@@ -1276,36 +1276,36 @@ mod command_block_tests {
     #[test]
     fn finish_command_block_noop_when_empty() {
         let mut buf = make_buf();
-        let result = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1"));
+        let result = buf.finish_command_block(Some(0), &MarkerKey::freminal("aid1"));
         assert!(result.is_empty());
         assert!(buf.command_blocks.is_empty());
     }
 
-    // ── 8: finish_command_block matches by fid, not most-recent ──────────
+    // ── 8: finish_command_block matches by aid, not most-recent ──────────
 
     #[test]
-    fn finish_command_block_matches_by_fid() {
+    fn finish_command_block_matches_by_aid() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 0;
-        let _id1 = buf.start_command_block(None, MarkerKey::freminal("fid-a")); // first A
+        let _id1 = buf.start_command_block(None, MarkerKey::freminal("aid-a")); // first A
 
         buf.cursor.pos.y = 2;
-        let _id2 = buf.start_command_block(None, MarkerKey::freminal("fid-b")); // second A
+        let _id2 = buf.start_command_block(None, MarkerKey::freminal("aid-b")); // second A
 
         buf.cursor.pos.y = 4;
-        // Finish by fid "fid-b" — the second block, not the first.
+        // Finish by aid "aid-b" — the second block, not the first.
         let finished = buf
-            .finish_command_block(Some(0), &MarkerKey::freminal("fid-b"))
+            .finish_command_block(Some(0), &MarkerKey::freminal("aid-b"))
             .remove(0);
 
-        // The returned block must be the second one (fid-b).
-        assert_eq!(finished.key, MarkerKey::freminal("fid-b"));
+        // The returned block must be the second one (aid-b).
+        assert_eq!(finished.key, MarkerKey::freminal("aid-b"));
         assert_eq!(finished.prompt_start_row, RowNumber::new(2));
         assert_eq!(finished.end_row, Some(RowNumber::new(4)));
 
         // The first block must still be Running.
         let first = buf.command_blocks.front().unwrap();
-        assert_eq!(first.key, MarkerKey::freminal("fid-a"));
+        assert_eq!(first.key, MarkerKey::freminal("aid-a"));
         assert_eq!(first.status(), CommandStatus::Running);
     }
 
@@ -1315,11 +1315,11 @@ mod command_block_tests {
     fn command_blocks_returns_insertion_order() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 0;
-        let id1 = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let id1 = buf.start_command_block(None, MarkerKey::freminal("aid1"));
         buf.cursor.pos.y = 5;
-        let id2 = buf.start_command_block(None, MarkerKey::freminal("fid2"));
+        let id2 = buf.start_command_block(None, MarkerKey::freminal("aid2"));
         buf.cursor.pos.y = 10;
-        let id3 = buf.start_command_block(None, MarkerKey::freminal("fid3"));
+        let id3 = buf.start_command_block(None, MarkerKey::freminal("aid3"));
 
         let blocks: Vec<_> = buf.command_blocks().iter().map(|b| b.id).collect();
         assert_eq!(blocks, vec![id1, id2, id3]);
@@ -1335,9 +1335,9 @@ mod command_block_tests {
         }
         buf.cursor.pos.y = 5;
         buf.mark_prompt_row();
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1"));
         buf.cursor.pos.y = 10;
-        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1"));
+        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("aid1"));
 
         // Evict 20 rows from the front — block at rows 5..10 is gone.
         let _ = buf.evict_front_rows(20);
@@ -1363,11 +1363,11 @@ mod command_block_tests {
         }
         buf.cursor.pos.y = 30;
         buf.mark_prompt_row();
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid1"));
         buf.cursor.pos.y = 35;
-        buf.mark_command_start_row(&MarkerKey::freminal("fid1"));
+        buf.mark_command_start_row(&MarkerKey::freminal("aid1"));
         buf.cursor.pos.y = 40;
-        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1"));
+        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("aid1"));
 
         // Evict 10 rows — the block survives and its numbers do NOT change:
         // only the row *index* of each number moves.
@@ -1393,8 +1393,8 @@ mod command_block_tests {
     #[test]
     fn full_reset_clears_command_blocks() {
         let mut buf = make_buf();
-        buf.start_command_block(None, MarkerKey::freminal("fid1"));
-        buf.start_command_block(None, MarkerKey::freminal("fid2"));
+        buf.start_command_block(None, MarkerKey::freminal("aid1"));
+        buf.start_command_block(None, MarkerKey::freminal("aid2"));
         assert!(!buf.command_blocks.is_empty());
 
         buf.full_reset();
@@ -1414,7 +1414,7 @@ mod command_block_tests {
 
         // Insert cap + 5 blocks without finishing them.
         for i in 0..cap + 5 {
-            buf.start_command_block(None, MarkerKey::freminal(format!("fid-{i}")));
+            buf.start_command_block(None, MarkerKey::freminal(format!("aid-{i}")));
         }
 
         assert_eq!(
@@ -1424,10 +1424,10 @@ mod command_block_tests {
         );
     }
 
-    // ── 14: finish_by_fid_matches_correct_block ───────────────────────────
+    // ── 14: finish_by_aid_matches_correct_block ───────────────────────────
 
     #[test]
-    fn finish_by_fid_matches_correct_block() {
+    fn finish_by_aid_matches_correct_block() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 0;
         let _id_a = buf.start_command_block(None, MarkerKey::freminal("block-a"));
@@ -1452,14 +1452,14 @@ mod command_block_tests {
         );
     }
 
-    // ── 15: finish_with_unknown_fid_is_noop ──────────────────────────────
+    // ── 15: finish_with_unknown_aid_is_noop ──────────────────────────────
 
     #[test]
-    fn finish_with_unknown_fid_is_noop() {
+    fn finish_with_unknown_aid_is_noop() {
         let mut buf = make_buf();
-        buf.start_command_block(None, MarkerKey::freminal("fid-a"));
+        buf.start_command_block(None, MarkerKey::freminal("aid-a"));
 
-        let result = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid-z"));
+        let result = buf.finish_command_block(Some(0), &MarkerKey::freminal("aid-z"));
         assert!(
             result.is_empty(),
             "finishing with an unknown key must finish nothing"
@@ -1471,38 +1471,38 @@ mod command_block_tests {
         );
     }
 
-    // ── 16: mark_command_start_row_with_unknown_fid_is_noop ───────────────
+    // ── 16: mark_command_start_row_with_unknown_aid_is_noop ───────────────
 
     #[test]
-    fn mark_command_start_row_with_unknown_fid_is_noop() {
+    fn mark_command_start_row_with_unknown_aid_is_noop() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 2;
-        buf.start_command_block(None, MarkerKey::freminal("fid-a"));
+        buf.start_command_block(None, MarkerKey::freminal("aid-a"));
 
         buf.cursor.pos.y = 5;
-        buf.mark_command_start_row(&MarkerKey::freminal("fid-z"));
+        buf.mark_command_start_row(&MarkerKey::freminal("aid-z"));
 
         // command_start_row must remain None — the call was a no-op.
         assert!(
             buf.command_blocks[0].command_start_row.is_none(),
-            "command_start_row must remain None for an unmatched fid"
+            "command_start_row must remain None for an unmatched aid"
         );
     }
 
-    // ── 17: mark_output_start_row_with_unknown_fid_is_noop ────────────────
+    // ── 17: mark_output_start_row_with_unknown_aid_is_noop ────────────────
 
     #[test]
-    fn mark_output_start_row_with_unknown_fid_is_noop() {
+    fn mark_output_start_row_with_unknown_aid_is_noop() {
         let mut buf = make_buf();
         buf.cursor.pos.y = 2;
-        buf.start_command_block(None, MarkerKey::freminal("fid-a"));
+        buf.start_command_block(None, MarkerKey::freminal("aid-a"));
 
         buf.cursor.pos.y = 5;
-        buf.mark_output_start_row(&MarkerKey::freminal("fid-z"));
+        buf.mark_output_start_row(&MarkerKey::freminal("aid-z"));
 
         assert!(
             buf.command_blocks[0].output_start_row.is_none(),
-            "output_start_row must remain None for an unmatched fid"
+            "output_start_row must remain None for an unmatched aid"
         );
     }
 
@@ -1519,13 +1519,13 @@ mod command_block_tests {
             buf.rows.push(crate::row::Row::new(buf.width));
         }
         buf.cursor.pos.y = 3;
-        let _id = buf.start_command_block(None, MarkerKey::freminal("fid-clear"));
+        let _id = buf.start_command_block(None, MarkerKey::freminal("aid-clear"));
         buf.cursor.pos.y = 3;
-        buf.mark_command_start_row(&MarkerKey::freminal("fid-clear"));
+        buf.mark_command_start_row(&MarkerKey::freminal("aid-clear"));
         buf.cursor.pos.y = 4;
-        buf.mark_output_start_row(&MarkerKey::freminal("fid-clear"));
+        buf.mark_output_start_row(&MarkerKey::freminal("aid-clear"));
         buf.cursor.pos.y = 6;
-        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid-clear"));
+        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("aid-clear"));
         assert_eq!(buf.command_blocks.len(), 1);
 
         buf.erase_display();

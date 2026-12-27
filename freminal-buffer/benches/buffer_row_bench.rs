@@ -421,7 +421,7 @@ fn drive_prompt_cycle(buf: &mut Buffer, line: usize) {
     if phase > 1 && phase != EVICTION_PROMPT_INTERVAL - 1 {
         return;
     }
-    let key = MarkerKey::freminal(format!("bench-fid-{}", line / EVICTION_PROMPT_INTERVAL));
+    let key = MarkerKey::freminal(format!("bench-aid-{}", line / EVICTION_PROMPT_INTERVAL));
     if phase == 0 {
         buf.mark_prompt_row();
         let _id = buf.start_command_block(None, key.clone());

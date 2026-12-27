@@ -825,9 +825,9 @@ fn alternate_marks_are_dropped_on_leave_even_though_the_rows_persist() {
 }
 
 /// Open a block on the current screen: prompt mark plus a running block.
-fn open_block(buf: &mut Buffer, fid: &str) {
+fn open_block(buf: &mut Buffer, aid: &str) {
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
+    let _ = buf.start_command_block(None, MarkerKey::freminal(aid));
 }
 
 #[test]

@@ -492,14 +492,14 @@ fn place_image_origin_is_a_number_not_a_post_drain_index() {
 
 /// Start a block at the cursor row, write the prompt text, record the
 /// command-start and output-start markers on the following rows and finish it.
-fn block(buf: &mut Buffer, fid: &str) {
+fn block(buf: &mut Buffer, aid: &str) {
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
-    line(buf, &format!("{fid}$ cmd"));
-    buf.mark_command_start_row(&MarkerKey::freminal(fid));
-    buf.mark_output_start_row(&MarkerKey::freminal(fid));
-    line(buf, &format!("{fid} out"));
-    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(fid));
+    let _ = buf.start_command_block(None, MarkerKey::freminal(aid));
+    line(buf, &format!("{aid}$ cmd"));
+    buf.mark_command_start_row(&MarkerKey::freminal(aid));
+    buf.mark_output_start_row(&MarkerKey::freminal(aid));
+    line(buf, &format!("{aid} out"));
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(aid));
 }
 
 #[test]
@@ -711,15 +711,15 @@ fn a_block_that_straddles_the_alternate_screen_loses_only_its_alt_fields() {
 // ── Resize / reflow ──────────────────────────────────────────────────────
 
 /// A block whose output is `output_len` digits wide, on a 20-column buffer.
-fn long_block(buf: &mut Buffer, fid: &str, output_len: usize) {
+fn long_block(buf: &mut Buffer, aid: &str, output_len: usize) {
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
-    line(buf, &format!("{fid}$ cmd"));
-    buf.mark_command_start_row(&MarkerKey::freminal(fid));
-    buf.mark_output_start_row(&MarkerKey::freminal(fid));
+    let _ = buf.start_command_block(None, MarkerKey::freminal(aid));
+    line(buf, &format!("{aid}$ cmd"));
+    buf.mark_command_start_row(&MarkerKey::freminal(aid));
+    buf.mark_output_start_row(&MarkerKey::freminal(aid));
     let output: String = "0123456789".chars().cycle().take(output_len).collect();
     buf.insert_text(&text(&output));
-    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(fid));
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(aid));
     buf.handle_lf();
     buf.handle_cr();
 }

@@ -1382,6 +1382,77 @@ Scope: delete the legacy branch in `parse_ftcs_params` and reverse its tests (th
 a foreign marker), and remove its mention in `DESIGN_DECISIONS.md` ("The OSC 133 marker
 convention") and the user docs. Governed by `freminal-shell-integration`.
 
+### Task 258 activation pass
+
+- **The ruling holds.** R145.1, in the retired `PLAN_VERSION_130_4.md` (deleted in `cbd75ffa`), reads:
+  "The old `freminal=1;fid=` form is still accepted for one version". v0.13.4 was that version.
+- **The old form becomes foreign, not ignored.** It still builds command blocks in a pane where no
+  current freminal marker has been seen. It loses the latch, precedence once a current marker has been
+  seen, and `fid` identity.
+- **Most uses of the old form in tests were fixtures.** Many would have kept passing while testing
+  foreign markers, and `bench_build_snapshot_command_blocks` would have measured blocks with no
+  identifier. No other production code read the form.
+
+### Task 258 rulings
+
+- **`R258.1`** (orchestrator) — the scope includes the fixtures, the bench and every document that
+  describes the form.
+- **`R258.2`** (orchestrator) — the bash and zsh scripts keep stripping an old wrap from an inherited
+  prompt, because that is not parser compatibility. No script behaviour changes, so the version
+  marker is not bumped. The reason is stated in the scripts.
+- **`R258.3`** (orchestrator) — the changelog entry is `removed` in `shell-integration`, with a
+  migration note, and says exactly what the old form loses.
+- **`R258.4`** (maintainer) — `258.C3` is authorised.
+- **`R258.5`** (orchestrator) — `258.C4` is fixed in this task's pull request, that paragraph only.
+- **`R258.6`** (orchestrator) — `258.C5` is done as its own commit, for names that refer to the removed
+  OSC 133 `fid=` only. The file-transfer `fid` (OSC 5113) is not touched.
+- **`R258.7`** (orchestrator) — `258.C6` is fixed here, in the table and the section, with the page's
+  existing status labels.
+
+### Task 258 subtasks
+
+Two entries proposed by the activation pass were folded in and keep no separate number: the fixtures
+and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258.2.
+
+- **258.1 — Remove the branch.** Parser, reversed tests, fixtures, bench, `docs/vt/` and the
+  changelog fragment. **Done** in `fa7f0504`. Two interleaved passes of `bench_parse_osc_heavy` and
+  `bench_build_snapshot_command_blocks` showed no regression. The `prompts` payload of the former
+  keeps its bare `freminal=1`, which was always foreign, so its baseline stays comparable.
+- **258.2 — Remaining documents.** `shell-integration/README.md`, `DESIGN_DECISIONS.md`,
+  `FUTURE_PLANS.md` B.79, the reason comment in the two scripts, and this section. **Done.**
+- **258.3 — Branch review fixes.** The changelog and README name the copies of the scripts a user
+  keeps themselves, the case a restart does not fix, instead of tmux, which does not forward these
+  markers. The concept page states the rule under "Which tool's markers are used" and allows for an
+  `aid=`. `DESIGN_DECISIONS.md` no longer names a script version, which had gone stale. **Done.**
+- **258.4 — The kitty shell integration paragraph** (`258.C4`). **Done.**
+- **258.5 — Rename the leftover `fid` names** (`258.C5`). Names, test strings and comments only.
+  **Done.**
+- **258.6 — The kitty page's status for shell integration** (`258.C6`). "Not supported" keeps one entry,
+  drag and drop. **Done.**
+- **258.7 — Second review's fixes.** The changelog says what a user sees when `fid` identity goes: a
+  shell started inside another, both sending the old form, ends the outer command's block early. It
+  also names the lost `freminal_move_keys=1`. The kitty page's limits are completed against kitty's
+  documentation, and `move-keys=`, which kitty does not document, is dropped from them. One assertion
+  that could not fail is removed. **Done.**
+
+### Task 258 cleanup entries
+
+- **`258.C3` — The skill and `agents.md` describe the old form as accepted.** _Surface:_
+  activation pass. _Fix:_ step 3 and the matching stop condition in `freminal-shell-integration`, and
+  its row in `agents.md`. **Done** in `cd83d5b9` (`R258.4`).
+- **`258.C4` — `docs/kitty-protocols.md` says kitty's prompt markers are ignored.** _Surface:_ 258.2.
+  _Impact:_ users read that kitty's markers never build command blocks; since Task 145 they do, until
+  freminal's own scripts send a marker in that pane. _Fix:_ correct the "Kitty shell integration"
+  paragraph. **Done** in 258.4 (`R258.5`).
+- **`258.C5` — `fid` survives as a name for the `aid`.** _Surface:_ branch review. _Impact:_ none on
+  behaviour; the name refers to an option no longer parsed. _Fix:_ rename it to `aid` in the tests and
+  the bench that build a `MarkerKey`. **Done** in 258.5 (`R258.6`). `fid` is left only for OSC 5113 and
+  where a test or document names the old form.
+- **`258.C6` — `docs/kitty-protocols.md` still listed kitty shell integration as "Not supported".**
+  _Surface:_ 258.4. _Impact:_ the summary table and the section it sat in contradicted the corrected
+  paragraph. _Fix:_ "Works with limits" in the table, and a section of its own that names the limits.
+  **Done** in 258.6 (`R258.7`).
+
 ---
 
 ## Task 259 — GUI-Originated Changes in Recordings

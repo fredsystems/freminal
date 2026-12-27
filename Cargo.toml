@@ -202,7 +202,7 @@ x11rb = "0.13.2"
 # `tracing`, with no `log` fallback), so the `zbus=warn` filters in `main.rs`
 # only have an effect with it. Listed with `default-features = false` so the
 # choice is explicit and a future default (for example `tokio`) cannot slip in.
-zbus = { version = "6.8.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
 
 # Members opt in with `[lints] workspace = true`. Every member does, including
 # the vendored `portable-pty` (see `portable-pty/vendored.md`).

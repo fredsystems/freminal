@@ -77,7 +77,7 @@ fn shifted_pane(folded: bool, filler: usize, offset: usize) -> (ShowHarness, Ter
     use std::fmt::Write as _;
 
     let mut harness = ShowHarness::new();
-    let mark = "freminal=1;fid=t1";
+    let mark = "aid=freminal-t1";
     let mut text = String::new();
     for line in 0..filler {
         let _ = write!(text, "history {line}\r\n");
@@ -428,7 +428,7 @@ fn busy_then_folded_pane() -> (ShowHarness, TerminalSnapshot) {
     use std::fmt::Write as _;
 
     let mut harness = ShowHarness::new();
-    let mark = "freminal=1;fid=t1";
+    let mark = "aid=freminal-t1";
     let mut text = String::new();
     for row in 0..5_u8 {
         let first = b'!' + row * 10;

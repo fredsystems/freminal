@@ -4745,11 +4745,11 @@ mod tests {
     fn build_snapshot_populated_command_blocks() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         // Drive one full A → B → C → D;0 cycle via the byte-stream path.
-        // All markers carry freminal=1 and fid=t1 for correlation.
-        emu.handle_incoming_data(b"\x1b]133;A;freminal=1;fid=t1\x07");
-        emu.handle_incoming_data(b"\x1b]133;B;freminal=1;fid=t1\x07");
-        emu.handle_incoming_data(b"\x1b]133;C;freminal=1;fid=t1\x07");
-        emu.handle_incoming_data(b"\x1b]133;D;0;freminal=1;fid=t1\x07");
+        // All markers carry the same freminal `aid` for correlation.
+        emu.handle_incoming_data(b"\x1b]133;A;aid=freminal-t1\x07");
+        emu.handle_incoming_data(b"\x1b]133;B;aid=freminal-t1\x07");
+        emu.handle_incoming_data(b"\x1b]133;C;aid=freminal-t1\x07");
+        emu.handle_incoming_data(b"\x1b]133;D;0;aid=freminal-t1\x07");
         let snap = emu.build_snapshot();
         assert_eq!(
             snap.command_blocks.len(),
@@ -4786,7 +4786,7 @@ mod tests {
         for i in 0..20 {
             emu.handle_incoming_data(format!("pad {i}\r\n").as_bytes());
         }
-        emu.handle_incoming_data(b"\x1b]133;A;freminal=1;fid=t1\x07");
+        emu.handle_incoming_data(b"\x1b]133;A;aid=freminal-t1\x07");
         emu.handle_incoming_data(b"prompt$ \r\n");
         let first = emu.build_snapshot();
         assert_eq!(first.row_base, RowNumber::ZERO);
@@ -4839,13 +4839,11 @@ mod tests {
     // ── command-block slice reuse ───────────────────────────────────────────
 
     /// Drive one `A -> B -> C -> D` cycle with the given correlation id.
-    fn run_cycle(emu: &mut TerminalEmulator, fid: &str, code: i32) {
+    fn run_cycle(emu: &mut TerminalEmulator, id: &str, code: i32) {
         for marker in ["A", "B", "C"] {
-            emu.handle_incoming_data(
-                format!("\x1b]133;{marker};freminal=1;fid={fid}\x07").as_bytes(),
-            );
+            emu.handle_incoming_data(format!("\x1b]133;{marker};aid=freminal-{id}\x07").as_bytes());
         }
-        emu.handle_incoming_data(format!("\x1b]133;D;{code};freminal=1;fid={fid}\x07").as_bytes());
+        emu.handle_incoming_data(format!("\x1b]133;D;{code};aid=freminal-{id}\x07").as_bytes());
     }
 
     #[test]
@@ -4879,21 +4877,21 @@ mod tests {
     #[test]
     fn each_marker_that_edits_a_block_is_visible_in_the_next_snapshot() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        emu.handle_incoming_data(b"\x1b]133;A;freminal=1;fid=e1\x07");
+        emu.handle_incoming_data(b"\x1b]133;A;aid=freminal-e1\x07");
         let after_a = emu.build_snapshot();
         assert!(after_a.command_blocks[0].command_start_row.is_none());
 
-        emu.handle_incoming_data(b"\x1b]133;B;freminal=1;fid=e1\x07");
+        emu.handle_incoming_data(b"\x1b]133;B;aid=freminal-e1\x07");
         let after_b = emu.build_snapshot();
         assert!(after_b.command_blocks[0].command_start_row.is_some());
         assert!(after_b.command_blocks[0].output_start_row.is_none());
 
-        emu.handle_incoming_data(b"\x1b]133;C;freminal=1;fid=e1\x07");
+        emu.handle_incoming_data(b"\x1b]133;C;aid=freminal-e1\x07");
         let after_c = emu.build_snapshot();
         assert!(after_c.command_blocks[0].output_start_row.is_some());
         assert!(after_c.command_blocks[0].end_row.is_none());
 
-        emu.handle_incoming_data(b"\x1b]133;D;7;freminal=1;fid=e1\x07");
+        emu.handle_incoming_data(b"\x1b]133;D;7;aid=freminal-e1\x07");
         let after_d = emu.build_snapshot();
         assert_eq!(after_d.command_blocks[0].exit_code, Some(7));
         assert!(after_d.command_blocks[0].end_row.is_some());
@@ -5029,14 +5027,14 @@ mod tests {
     #[test]
     fn build_snapshot_command_blocks_ordering() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        // Drive 3 full A → B → C → D cycles with distinct fids per cycle so
-        // that fid-based correlation and block ordering are verified together.
+        // Drive 3 full A → B → C → D cycles with a distinct `aid` per cycle so
+        // that `aid`-based correlation and block ordering are verified together.
         for code in [0u8, 1, 2] {
-            let fid = format!("cycle-{code}");
-            let seq_a = format!("\x1b]133;A;freminal=1;fid={fid}\x07");
-            let seq_b = format!("\x1b]133;B;freminal=1;fid={fid}\x07");
-            let seq_c = format!("\x1b]133;C;freminal=1;fid={fid}\x07");
-            let seq_d = format!("\x1b]133;D;{code};freminal=1;fid={fid}\x07");
+            let id = format!("cycle-{code}");
+            let seq_a = format!("\x1b]133;A;aid=freminal-{id}\x07");
+            let seq_b = format!("\x1b]133;B;aid=freminal-{id}\x07");
+            let seq_c = format!("\x1b]133;C;aid=freminal-{id}\x07");
+            let seq_d = format!("\x1b]133;D;{code};aid=freminal-{id}\x07");
             emu.handle_incoming_data(seq_a.as_bytes());
             emu.handle_incoming_data(seq_b.as_bytes());
             emu.handle_incoming_data(seq_c.as_bytes());
@@ -5078,8 +5076,8 @@ mod tests {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         // OSC 133 D;127 must round-trip the exit code through the byte-stream
         // OSC parser (regression guard: the exit code must not be lost).
-        emu.handle_incoming_data(b"\x1b]133;A;freminal=1;fid=t1\x07");
-        emu.handle_incoming_data(b"\x1b]133;D;127;freminal=1;fid=t1\x07");
+        emu.handle_incoming_data(b"\x1b]133;A;aid=freminal-t1\x07");
+        emu.handle_incoming_data(b"\x1b]133;D;127;aid=freminal-t1\x07");
         let snap = emu.build_snapshot();
         assert_eq!(snap.command_blocks.len(), 1);
         assert_eq!(snap.command_blocks[0].exit_code, Some(127));

@@ -492,6 +492,16 @@
               # Packages that git-hooks.nix / mkCheck say we need
               corePkgs = chk.enabledPackages or [ ];
 
+              # nixpkgs' cargo check hook sets CARGO_BUILD_TARGET, which moves
+              # build-script output under `target/<triple>/`. The `issue520`
+              # test assumes the variable is unset and panics when it does not
+              # find that output. The test only runs on Rust 1.100 and later.
+              # Only the test is affected, not the tool. Remove once the locked
+              # nixpkgs builds `cargo-llvm-cov` without this override.
+              cargoLlvmCov = pkgs.cargo-llvm-cov.overrideAttrs (old: {
+                checkFlags = (old.checkFlags or [ ]) ++ [ "--skip=issue520" ];
+              });
+
               # Tooling needed by the CI checks (lint / test / machete / deny /
               # coverage / docs lint).  Kept deliberately lean so the CI `ci`
               # devShell does not build heavy dev-only tools.
@@ -506,7 +516,7 @@
                 pkgs.python313Packages.msgpack # For sequence decoder
               ]
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-                pkgs.cargo-llvm-cov
+                cargoLlvmCov
                 pkgs.cachix
               ];
 

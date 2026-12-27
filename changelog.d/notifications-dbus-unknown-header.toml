@@ -1,0 +1,13 @@
+kind = "security"
+area = "notifications"
+prs = [745]
+summary = "A single D-Bus message from another program can no longer interrupt desktop notifications."
+details = """
+A message with a header field that the D-Bus library did not know made freminal drop its
+session-bus connection. Notifications on screen could no longer be clicked or reported closed, and
+new ones failed until freminal reconnected about 30 seconds later. Such fields are now ignored,
+as the D-Bus specification requires. This is
+[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724) in `zbus`, fixed by moving to
+version 6.9.0.
+"""
+platforms = ["linux"]

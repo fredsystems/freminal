@@ -690,9 +690,9 @@ mod tests {
         AnsiOscType::Ftcs(marker)
     }
 
-    fn finished(fid: &str) -> AnsiOscType {
+    fn finished(aid: &str) -> AnsiOscType {
         ftcs(FtcsMarker::CommandFinished {
-            key: MarkerKey::freminal(fid),
+            key: MarkerKey::freminal(aid),
             status: FinishStatus::Code(0),
         })
     }

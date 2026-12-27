@@ -1035,18 +1035,22 @@ marker `freminal=1;fid=<pid>-<counter>` and dropped everything else. It was
 replaced because it used two options no other tool knows and a per-command
 counter the shells had to maintain, while the proposal already provides an
 identifier. A counter is not needed: a `D` closes the innermost open block
-with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v8`; their marker
-functions are `__freminal_mark_prompt_start` and the `__FREMINAL_MARK_A` /
-`__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
+with its `aid` (below), so one identifier per shell session is enough. The
+scripts build their markers in `__freminal_mark_prompt_start` and the
+`__FREMINAL_MARK_A` / `__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
 left by the old form: the load guard returns early on a re-source, so this only
 matters for a new shell that inherits an exported `PS1`/`PROMPT` still holding
 the old wrap (for example `exec bash` from a shell started by an older
 freminal).
 
-**The old form is still accepted for this release.** `freminal=1` with
-`fid=<id>` parses as freminal's own marker with `aid = fid`, so a shell that
-loaded the previous scripts and is still running keeps working after an
-upgrade. Its removal is `FUTURE_PLANS.md` B.79; no script emits it any more.
+**The old form is a foreign marker.** v0.13.4 still accepted `freminal=1` with
+`fid=<id>` as freminal's own, so that a shell already running the previous
+scripts kept working across that one upgrade. Since v0.14.0 the two options are
+ignored like any unknown one: without an `aid=` the marker still builds command
+blocks, but as a foreign one with no identifier, so it does not turn the latch
+on and is ignored once a current marker has. The scripts still strip an old wrap from an inherited
+prompt: that cleans up the user's prompt text and does not depend on what the
+parser accepts.
 
 An `aid` is capped at 128 bytes (`MAX_FTCS_AID_LEN`) because every command
 block stores it, and program-supplied text must be bounded; an over-cap or
@@ -1435,11 +1439,11 @@ markers, Starship), even though those markers say the same thing. So now:
 - `TerminalHandler` holds a `ShellIntegrationPresence` (`NotSeen` or `Active`)
   per pane. While it is `NotSeen`, markers from any emitter build command
   blocks.
-- The first marker with a `freminal-` `aid` (or the legacy tagged form)
-  switches it to `Active`. From then on markers from other emitters are
-  ignored in that pane, and the open blocks they left are removed at that
-  moment. Without the latch, freminal's integration running alongside
-  another tool would open two blocks for every command.
+- The first marker with a `freminal-` `aid` switches it to `Active`. From then
+  on markers from other emitters are ignored in that pane, and the open blocks
+  they left are removed at that moment. Without the latch, freminal's
+  integration running alongside another tool would open two blocks for every
+  command.
 - RIS clears the latch, so a pane that was reset goes back to using whichever
   tool marks it next. DECSTR keeps it, since a soft reset does not restart the
   shell.
