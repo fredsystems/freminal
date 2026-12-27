@@ -844,6 +844,18 @@ Every subtask runs the version's three verification commands, referred to below 
   a hover under the label still reach the pane. Then checkpoint `V3`.
 - **Prohibitions / stop:** do not touch divider geometry, hit areas, damage logic or the resize HUD
   (`261.C5`). Stop if naming the label for accessibility changes the pane's pointer handling.
+- **Done (2026-12-27).** The resolver is `ThemePalette::pane_border_colors`; the ink type, its
+  `KeyboardAudience` and the label painter are in `chrome_paint/pane_border.rs`. `261.C6` is done here.
+  - **The limits hold on all 27 themes:** focused at least 3:1 against the terminal background, the
+    others at most 2:1, and at least 1.73:1 between the two (`rose-pine-dawn`).
+  - The floor moves the accent on two themes: `xterm-default` (2.23 to 3.67) and `ayu-light` (2.97 to
+    3.59). The ceiling fades the border on 22. `xterm-default` is where both act: the plain roles
+    would differ by 1.15:1 and the resolved ones by 1.84:1.
+  - On light themes the fixed grey was up to 7.7:1, stronger than the focused border. Two dark themes
+    lose some difference against the old colours: `gruvbox-dark` 3.00 to 1.76, `solarized-dark` 2.55 to
+    2.04.
+  - The label's name senses nothing, and a test compares a hover and a click with and without it.
+    Checkpoint `V3` is open.
 
 #### 261.9 — Pin the menu bar's hover-switch
 
@@ -1009,6 +1021,7 @@ Task 88's section.
 | `261.C9`  | `fonts.rs`: proportional text has no Nerd Font icon or braille pattern, so titles that programs set show missing-glyph boxes in Modern                                                                             | Put the bundled terminal face behind egui's own; glyph test                                                   | 261.7                                                    |
 | `261.C10` | `fonts.rs`: no chrome family has a Chinese, Japanese or Korean face, so such tab titles show missing-glyph boxes                                                                                                   | Add the system fallback face the terminal grid uses; glyph test                                               | Task 88, which owns CJK support and its testing          |
 | `261.C11` | `menu.rs`, the tab rename field: it is taller than a tab's row, so the bar and the terminal below it move while a tab is renamed. Existing in both profiles (3 pt); the taller chrome face makes it 5 pt in Modern | Keep the field inside the row in both profiles; panel-height test while renaming; seen at the next checkpoint | Directly before 261.8 (`R261.10`)                        |
+| `261.C12` | `fonts.rs`, seen at gate 2: Modern text takes Nerd Font icons from the terminal face, whose icons are wider than the one cell they advance, so an icon covers the narrower space after it                          | Awaiting a ruling on the icon face; test that no icon reaches the next word                                   | Before 261.8                                             |
 
 ---
 

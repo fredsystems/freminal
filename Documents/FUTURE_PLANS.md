@@ -1329,6 +1329,25 @@ one frame pick from the narrowed list; a key-driven move scrolls and a click doe
 
 ---
 
+### B.84 — A Theme Colour for Warnings
+
+**Severity: Low** | **Reference: Task 261 (ruling R261.5)**
+
+The pane borders and the "BROADCAST" label shown while input goes to every pane are hard-coded
+yellows (`freminal/src/gui/chrome_paint/pane_border.rs`), because a theme has no warning colour.
+They ignore the theme, and on light themes the focused border contrasts the background by only 1.42
+to 1.54. A `warning` role in `ChromeRole` was declined for v0.14.0.
+
+**Approach:** add `ChromeRole::Warning` (`freminal-common/src/themes.rs`), authored where a theme
+defines one and taken from its yellow otherwise, held to 3:1 against the background as
+`pane_border_colors` holds the accent. Draw the broadcast borders and the label from it. Tests: the
+floors over every bundled theme.
+**Trigger:** the next chrome surface that needs a warning colour, or a report that broadcast mode is
+hard to see on a light theme.
+**Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

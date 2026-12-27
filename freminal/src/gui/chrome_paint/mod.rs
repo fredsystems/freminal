@@ -17,5 +17,6 @@
 
 pub(in crate::gui) mod badge;
 pub(in crate::gui) mod close_button;
+pub(in crate::gui) mod pane_border;
 pub(in crate::gui) mod row;
 pub(in crate::gui) mod surface;
