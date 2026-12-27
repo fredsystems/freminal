@@ -3763,7 +3763,8 @@ line selection, copy and URL detection joined them too.
 
   | Operation            | xterm's flag on the row               | freminal                                    |
   | -------------------- | ------------------------------------- | ------------------------------------------- |
-  | EL 0, ECH, DCH       | Cleared, whatever the count           | Same                                        |
+  | ECH, DCH             | Cleared, whatever the count           | Same                                        |
+  | EL 0                 | Cleared                               | Same, but **a wide head's gap keeps it**    |
   | EL 1                 | Kept                                  | **Ended if it covers the last column**      |
   | EL 2                 | Kept                                  | **Ended**                                   |
   | ED 0                 | Cleared from the cursor row down      | Same                                        |
@@ -3771,7 +3772,7 @@ line selection, copy and URL detection joined them too.
   | ED 2, ED 0 from home | Cleared on every screen row           | Same, and **the top row starts a new line** |
   | ICH, DECALN, writing | Kept                                  | Same                                        |
 
-- **The three differences are deliberate. Do not "fix" them back to xterm.** xterm's rule predates
+- **The differences are deliberate, and they are one principle. Do not "fix" them back to xterm.** xterm's rule predates
   reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45`, selection, printing and
   `dabbrev-expand`, and keeping it across EL 2 costs xterm nothing. A terminal that reflows pastes
   unrelated lines together. The terminals that do reflow end the wrap at EL 2:
@@ -3780,6 +3781,18 @@ line selection, copy and URL detection joined them too.
   - **kitty** (0.51.1) keeps the flag in the row's last cell, so any erase that covers that cell clears
     it, EL 1 included. Replaying the reproduction through kitty keeps `one` and `two` apart.
   - **tmux** (3.8, `grid_clear_lines`) clears it for a whole-line erase, on that row and on the row above.
+- **EL 0 keeps the wrap over a wide character's gap** (`R263.7`). When a wide glyph or block does not fit in
+  what is left of a row, it moves whole to the next one and leaves a gap. EL 0 over no more than that gap has
+  erased nothing of the line, so the wrap stays: fish sends exactly this when it redraws a wrapped line of
+  wide characters. The test is `wrap_gap_joins`, which copy and word selection already use. EL 0 from column 0
+  always ends the wrap. xterm clears its flag here. This is the same principle as EL 2, applied the other way:
+  xterm's flag was not built to say which rows a reflow should join. Never ending the wrap at EL 0, or only
+  from column 0, was measured and rejected, because `one` and `two` join again when the program redraws with
+  EL 0.
+  - **Known limit:** text that ends one column short of the edge, printed with EL 0 over an old wrapped line of
+    wide characters, still joins the row below. Its bytes are the same as fish's.
+  - **Known limit:** when that EL 0 has a coloured background, the gap is stored as a blank, and copying keeps
+    it (`abcdefghi 中`). With the default background nothing is stored and the copy has no blank.
 - **The top row after a full clear.** xterm leaves the last scrollback row's flag set, so after `clear` the
   new prompt still continued old output, and widening joined them. tmux ends that wrap too when it clears
   the screen in place (with `scroll-on-clear` it moves the screen into its history instead). EL 2 and a
@@ -3790,7 +3803,8 @@ line selection, copy and URL detection joined them too.
   not end a wrap, because a line still being printed can overwrite a block's lower rows as it wraps. If
   the write also scrolls a region, the scroll ends the wraps of the blocks it tears, like any other scroll.
 - **The cost is in `?45`.** Backspace at column 0 no longer steps back onto a row above that EL 2, or an
-  EL 1 or ED 1 covering the last column of the cursor row, erased; in xterm it does. For EL 0, ECH, DCH,
+  EL 1 or ED 1 covering the last column of the cursor row, erased; in xterm it does. Over a wide
+  head's gap that EL 0 erased, it does step back, and in xterm it does not. For any other EL 0, ECH, DCH,
   ED 0, ED 2 and the rows above the cursor in ED 1 the change moves `?45` to what xterm does.
 - **One mark for every reader.** Reflow, `?45`, line selection, copy and URL grouping read the same `join`.
   A second mark for `?45` alone was rejected: the readers would disagree about where a line ends.

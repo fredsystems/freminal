@@ -463,6 +463,123 @@ fn a_line_selection_and_a_copy_stop_at_an_erased_tail() {
     );
 }
 
+/// A text sizing block of `scale` and `width`, written at the cursor.
+fn insert_block(buf: &mut Buffer, scale: u8, width: u8) {
+    buf.insert_multicells(
+        TextSizing {
+            scale: TextScale::new(scale).expect("a valid scale"),
+            ..TextSizing::default()
+        },
+        &[MulticellBlock {
+            text: TChar::Ascii(b'x'),
+            width,
+            source: WidthSource::Explicit,
+        }],
+        Irm::Replace,
+    );
+}
+
+/// EL 0 at `column` of row 0, which must have wrapped, and whether it then
+/// still does.
+fn el_0_keeps(mut buf: Buffer, column: usize) -> bool {
+    assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+    cursor(&mut buf, column, 0);
+    buf.erase_line_to_end();
+    buf.rows()[1].join == RowJoin::ContinueLogicalLine
+}
+
+#[test]
+fn el_0_keeps_the_wrap_only_over_a_gap_the_next_wide_glyph_left() {
+    // (case, text, cursor column, kept)
+    let cases = [
+        (
+            "one column before a wide glyph",
+            "abcdefghi\u{4e2d}",
+            9,
+            true,
+        ),
+        (
+            "over text before a wide glyph",
+            "abcdefghij\u{4e2d}",
+            9,
+            true,
+        ),
+        (
+            "two columns before a wide glyph",
+            "abcdefghi\u{4e2d}",
+            8,
+            false,
+        ),
+        ("one column before a narrow one", "abcdefghijk", 9, false),
+        ("from column 0", "abcdefghi\u{4e2d}", 0, false),
+    ];
+    for (case, line, column, kept) in cases {
+        assert_eq!(el_0_keeps(written(line), column), kept, "{case}");
+    }
+}
+
+#[test]
+fn el_0_counts_the_columns_a_block_starting_the_next_row_needs() {
+    // (scale, cursor column, kept): a block of `scale` columns does not fit in
+    // the one column left and moves to the next row.
+    let cases = [(2, 9, true), (2, 8, false), (3, 8, true), (3, 7, false)];
+    for (scale, column, kept) in cases {
+        let mut buf = written("abcdefghi");
+        insert_block(&mut buf, scale, 1);
+        assert_eq!(
+            el_0_keeps(buf, column),
+            kept,
+            "scale {scale} from column {column}"
+        );
+    }
+}
+
+#[test]
+fn el_0_on_the_second_column_of_a_block_blanks_both() {
+    // A block on columns 8 and 9, and a wide glyph wrapped after it.
+    let mut buf = written("abcdefgh");
+    insert_block(&mut buf, 1, 2);
+    buf.insert_text(&text("\u{4e2d}"));
+    assert!(buf.rows()[0].resolve_cell(9).multicell().is_some(), "setup");
+
+    assert!(!el_0_keeps(buf, 9));
+}
+
+#[test]
+fn a_wrap_ended_by_erasing_a_tall_block_stays_ended_under_el_0() {
+    // A two-column block ends row 0 and a three-column one starts row 1, so
+    // the two columns EL 0 names are a gap the second block could have left.
+    let mut buf = written("abcdefgh");
+    insert_block(&mut buf, 2, 1);
+    insert_block(&mut buf, 3, 1);
+    assert!(buf.rows()[0].resolve_cell(9).multicell().is_some(), "setup");
+
+    assert!(!el_0_keeps(buf, 8));
+}
+
+#[test]
+fn el_0_on_a_double_width_row_measures_the_gap_from_half_the_width() {
+    for (column, kept) in [(4, true), (3, false)] {
+        let mut buf = Buffer::new(WIDTH, 4);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        buf.insert_text(&text("abcd\u{4e2d}"));
+        assert_eq!(el_0_keeps(buf, column), kept, "column {column}");
+    }
+}
+
+#[test]
+fn el_0_from_column_0_ends_the_wrap_even_before_a_block_wider_than_the_row() {
+    // A double-width row wraps at column 5, and the block after it is six
+    // columns wide.
+    let mut buf = Buffer::new(WIDTH, 8);
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.insert_text(&text("abcdef"));
+    cursor(&mut buf, 0, 1);
+    insert_block(&mut buf, 6, 1);
+
+    assert!(!el_0_keeps(buf, 0));
+}
+
 /// The URL strings of the visible window's tags.
 fn urls(tags: &[FormatTag], url_indices: &[usize]) -> Vec<String> {
     url_indices
@@ -500,16 +617,19 @@ fn a_wrapped_url_is_not_grouped_after_an_erase_of_its_first_row() {
 
 #[test]
 fn ending_a_wrap_without_changing_a_cell_still_updates_the_window() {
-    // The wide glyph wrapped whole, leaving column 9 unwritten: erasing from
-    // there changes no cell, but the URL running over the wrap ends there.
+    // The wide glyph wrapped whole, leaving column 9 unwritten, and a narrow
+    // character has since replaced it: erasing from column 9 changes no cell,
+    // but the URL running over the wrap ends there.
     let mut buf = written("http://ab\u{4e2d}");
+    cursor(&mut buf, 0, 1);
+    buf.insert_text(&text("c"));
     assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
     let (_, tags, _, url_indices) = buf.visible_as_tchars_and_tags(0);
     assert!(!url_indices.is_empty(), "setup");
     assert!(
         urls(&tags, &url_indices)
             .iter()
-            .all(|found| found == "http://ab\u{4e2d}"),
+            .all(|found| found == "http://abc"),
         "setup: one URL over both rows"
     );
     assert!(!buf.any_visible_dirty(0), "setup: flattened");

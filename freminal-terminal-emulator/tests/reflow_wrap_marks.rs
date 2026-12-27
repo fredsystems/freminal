@@ -201,3 +201,99 @@ fn output_after_a_full_clear_does_not_join_the_scrollback() {
         );
     }
 }
+
+/// What fish 4 wrote at 20 columns, recorded from the shell: the first prompt,
+/// typing `echo a` and fourteen U+4E2D, moving the cursor to the start of the
+/// command and then right inside its first row, and typing `Z` there.
+///
+/// Fish redraws the first row from the cursor and sends EL 0 over the one
+/// column the next wide character did not fit in.
+///
+/// The directory name in the prompt and title has been changed, to another of
+/// the same width.
+const FISH_INSERT: [&[u8]; 5] = [
+    b"\x1b[?u\x1b[>0q\x1b]11;?\x1b\\\x1b[?1049h\x1bP+q696e646e\x1b\\\x1bP+q71756572792d6f732d6e616d65\x1b\\\x1b[?1049l\x1b[0c\r\x1b]0;/t/o/my-folders\x1b\\\x1b[m\x1b]11;?\x1b\\\x1b[6n\x1b[0c\x1b[?2004h\x1b[?2031h\x1b[>4;1m\x1b=\x1b]133;A;click_events=1\x1b\\\xe2\x80\xa6\x1b[mo\x1b[m /t/o/my-folders\x1b[m\x1b[m> \x1b]133;B\x1b\\\r\n\x1b[K",
+    b"\x1b[A\xe2\x80\xa6\x1b[mo\x1b[m /t/o/my-folders\x1b[m\x1b[m> \x1b]133;B\x1b\\echo \r\x1b[5Ca\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\r\x1b[14C\x1b[A\x1b[A\r\xe2\x80\xa6\x1b[mo\x1b[m /t/o/my-folders\x1b[m\x1b[m> \x1b]133;B\x1b\\echo a\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\r\x1b[14C",
+    b"\r\x1b[A",
+    b"\x1b[C\r\x1b[2C\r\x1b[3C\r\x1b[4C\r\x1b[5C\r\x1b[6C\r\x1b[8C",
+    b"Z\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\x1b[K\r\n\x1b[14C\xe4\xb8\xad\r\x1b[A\x1b[9C",
+];
+
+#[test]
+fn fish_inserting_before_a_wide_character_keeps_the_line_wrapped() {
+    let (mut emu, _rx) = emulator(20, 8);
+    for output in FISH_INSERT {
+        emu.handle_incoming_data(output);
+    }
+    // `Z` went in after the first of the wide characters.
+    let edited = format!("echo a\u{4e2d}Z{}", "\u{4e2d}".repeat(13));
+    let line = rows(&emu)
+        .iter()
+        .position(|(_, text)| text.starts_with("echo a"))
+        .expect("the edited line is on the screen");
+    assert_eq!(emu.internal.handler.buffer().rows()[line + 1].join, CONT);
+    assert_eq!(copied(&emu, line, line + 1), edited);
+
+    resize(&mut emu, 60, 8);
+
+    let line = rows(&emu)
+        .iter()
+        .position(|(_, text)| text.contains("echo a"))
+        .expect("the edited line is on the screen");
+    let widened = copied(&emu, line, line);
+    assert!(widened.ends_with(&edited), "{widened:?}");
+}
+
+/// The text a copy of the rows `first` to `last` gives.
+fn copied(emu: &TerminalEmulator, first: usize, last: usize) -> String {
+    let buffer = emu.internal.handler.buffer();
+    buffer.extract_text(
+        buffer.row_number_at(first),
+        0,
+        buffer.row_number_at(last),
+        buffer.terminal_width() - 1,
+    )
+}
+
+/// An old line of wide characters wrapped over the first two rows, `bytes`
+/// written from the top left.
+fn over_an_old_wrap(bytes: &str) -> TerminalEmulator {
+    let (mut emu, rx) = emulator(20, 8);
+    // The channel only has to stay open for resizes.
+    std::mem::forget(rx);
+    emu.handle_incoming_data("\u{4e2d}".repeat(15).as_bytes());
+    assert_eq!(emu.internal.handler.buffer().rows()[1].join, CONT, "setup");
+    emu.handle_incoming_data(b"\x1b[H");
+    emu.handle_incoming_data(bytes.as_bytes());
+    emu
+}
+
+#[test]
+fn lines_each_cleared_as_they_are_printed_over_an_old_wrap_stay_apart() {
+    let cases = [
+        ("EL 2", "\x1b[2Kone\r\n\x1b[2Ktwo"),
+        ("EL 0 before the text", "\x1b[Kone\r\n\x1b[Ktwo"),
+        ("EL 0 after the text", "one\x1b[K\r\ntwo\x1b[K"),
+    ];
+    for (case, bytes) in cases {
+        let mut emu = over_an_old_wrap(bytes);
+
+        resize(&mut emu, 60, 8);
+
+        assert_eq!(
+            rows(&emu),
+            expected(&[(NEW, "one"), (NEW, "two")]),
+            "{case}"
+        );
+    }
+}
+
+/// A known limit: a line that leaves exactly one column and clears it is, from
+/// the screen alone, a line about to wrap a wide character, so over an old
+/// wrapped line of wide characters the two rows stay joined.
+#[test]
+fn a_line_one_column_short_over_an_old_wrap_of_wide_characters_still_joins() {
+    let emu = over_an_old_wrap("abcdefghijklmnopqrs\x1b[K");
+
+    assert_eq!(emu.internal.handler.buffer().rows()[1].join, CONT);
+}

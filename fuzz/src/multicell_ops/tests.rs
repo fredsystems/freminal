@@ -47,6 +47,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("erase_display_scrollback", "EraseDisplay"),
     ("erase_display_to_scrollback", "EraseDisplay"),
     ("erase_ends_wrap_of_tall_block", "EraseLine"),
+    ("erase_keeps_wrap_over_wide_gap", "EraseLine"),
     ("erase_line", "EraseLine"),
     ("full_reset", "FullReset"),
     ("insert_chars", "InsertChars"),
@@ -721,6 +722,23 @@ fn the_tall_block_wrap_seed_reaches_the_erased_wrap_oracle() {
         Ok(())
     );
     assert_eq!(session.wrap_checks().blanked_rows, 1);
+}
+
+/// The seed clears the one column a wide glyph did not fit in, after the glyph
+/// has wrapped past it. It was written to reach that allowance of the
+/// erased-wrap oracle, which no other committed input did, and comes from no
+/// crash.
+#[test]
+fn the_wide_gap_wrap_seed_reaches_the_allowance_for_a_kept_wrap() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("erase_keeps_wrap_over_wide_gap"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(session.wrap_checks().kept_over_gap, 1);
 }
 
 /// The seed wraps a row ending in a tall block, then types on the block's

@@ -15,16 +15,18 @@
 //! ECH, the line erases and the display erases also end the soft wrap of the
 //! rows they erase: the row below each starts a new logical line
 //! (`Buffer::end_wrap_of`). The cursor row of EL 1 and ED 1 is the exception:
-//! its wrap ends only when the erase reaches the last column. An erase of the
-//! whole screen (ED 2, ED 0 from the top left, ED 1 from the bottom right) also
-//! starts a new line on the first screen row. See `DESIGN_DECISIONS.md`, "An
-//! Erase Ends a Soft Wrap".
+//! its wrap ends only when the erase reaches the last column. So is an EL 0
+//! that blanks only the columns the wide glyph or text sizing block starting
+//! the next row did not fit in. An erase of the whole screen (ED 2, ED 0 from
+//! the top left, ED 1 from the bottom right) also starts a new line on the
+//! first screen row. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType, cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
+    wrap_gap::wrap_gap_joins,
 };
 
-use crate::buffer::{Buffer, images::TouchedCells};
+use crate::buffer::{Buffer, images::TouchedCells, selection_unit::wrapped_head_of};
 use crate::row::{RowBlocks, RowJoin, RowOrigin};
 
 impl Buffer {
@@ -404,8 +406,46 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
+    /// The first column EL 0 blanks on row `row` with the cursor on column
+    /// `col`: a wide glyph or a text sizing block under the cursor is blanked
+    /// whole, so it can lie left of the cursor.
+    fn start_of_erase_to_end(&self, row: usize, col: usize) -> usize {
+        let glyph_start = self.glyph_aligned_span(row, col..col).start;
+        let block_start = self
+            .rows
+            .get(row)
+            .filter(|cells| cells.blocks() != RowBlocks::Absent)
+            .and_then(|cells| cells.resolve_cell(col).multicell())
+            .map_or(col, |block| col.saturating_sub(usize::from(block.dx())));
+        glyph_start.min(block_start)
+    }
+
+    /// Whether EL 0 blanking row `row` from column `first` leaves the row's
+    /// wrap in place: what it blanks is a gap that the wide glyph or text
+    /// sizing block starting the next row could have left by not fitting
+    /// ([`wrap_gap_joins`]). A shell clears that column before printing such a
+    /// character on the next row. An erase from column 0 leaves nothing of the
+    /// line, so it never does.
+    ///
+    /// Most rows do not wrap, so that is asked first.
+    fn erase_to_end_keeps_wrap(&self, row: usize, first: usize) -> bool {
+        first > 0
+            && self
+                .rows
+                .get(row.saturating_add(1))
+                .filter(|below| below.join == RowJoin::ContinueLogicalLine)
+                .is_some_and(|below| {
+                    wrap_gap_joins(
+                        self.wrap_width(row).saturating_sub(first),
+                        wrapped_head_of(below.resolve_cell(0).role()),
+                    )
+                })
+    }
+
     /// Erase from cursor to end of line (EL 0). Settles a pending wrap (xterm
-    /// `ClearRight` ends in `ResetWrap`) and ends the row's soft wrap.
+    /// `ClearRight` ends in `ResetWrap`) and ends the row's soft wrap, unless
+    /// all it blanks is the gap the next row's first character did not fit in
+    /// (`Buffer::erase_to_end_keeps_wrap`).
     pub fn erase_line_to_end(&mut self) {
         self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
@@ -417,11 +457,15 @@ impl Buffer {
                 cursor_y..cursor_y + 1,
                 first_col..usize::MAX,
             ));
+            // Read while the cells still say what is under the cursor.
+            let first_blanked = self.start_of_erase_to_end(cursor_y, cursor_x);
 
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
             self.rows[cursor_y].clear_from(cursor_x, &tag);
-            self.end_wrap_of(cursor_y);
+            if !self.erase_to_end_keeps_wrap(cursor_y, first_blanked) {
+                self.end_wrap_of(cursor_y);
+            }
         }
 
         self.debug_assert_invariants();

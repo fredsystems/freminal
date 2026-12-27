@@ -26,6 +26,12 @@
 //!   the top left, ED 1 from the last cell): it no longer continues the
 //!   scrollback.
 //!
+//! The blanked last column and cursor row rules both allow one wrap to stay,
+//! the cursor row's after EL 0: when the erase starts past column 0 and blanks
+//! fewer columns than the wide glyph or text sizing block starting the next
+//! row needs, and no tall block holds the row's last column. A shell clears
+//! the column such a character did not fit in before printing it.
+//!
 //! Wraps that must not end, so every row that continued the one above still
 //! does:
 //!
@@ -73,6 +79,9 @@ pub struct WrapChecks {
     pub blanked_rows: usize,
     /// Wrapping cursor rows after ECH, DCH, EL 0 or EL 2.
     pub cursor_rows: usize,
+    /// Cursor rows left wrapping by an EL 0 over only the gap the next row's
+    /// first character did not fit in.
+    pub kept_over_gap: usize,
     /// Full clears with a first screen row that was a continuation.
     pub full_clears: usize,
     /// Continuations held across a text write.
@@ -164,6 +173,36 @@ const fn clears_screen(buffer: &Buffer, op: &Op) -> bool {
     }
 }
 
+/// The cursor row, when `op` is an EL 0 that may leave its wrap: see the
+/// module documentation. Worked out from the cells before the erase.
+fn el_0_gap_row(buffer: &Buffer, op: &Op) -> Option<RowNumber> {
+    if !matches!(op, Op::EraseLine(EraseLine::ToEnd)) {
+        return None;
+    }
+    let cursor = buffer.cursor().pos;
+    let row = buffer.rows().get(cursor.y)?;
+    let first = match row.resolve_cell(cursor.x).role() {
+        CellRole::Multicell(block) => cursor.x.saturating_sub(usize::from(block.dx())),
+        CellRole::WideContinuation => cursor.x.saturating_sub(1),
+        CellRole::Narrow | CellRole::WideHead => cursor.x,
+    };
+    let gap = (last_column(row) + 1).saturating_sub(first);
+    let below = buffer
+        .rows()
+        .get(cursor.y + 1)
+        .filter(|below| !below.is_evicted())?;
+    let needs = match below.resolve_cell(0).role() {
+        CellRole::WideHead => 2,
+        CellRole::Multicell(block) if block.dx() == 0 && block.dy() == 0 => block.columns(),
+        CellRole::Narrow | CellRole::WideContinuation | CellRole::Multicell(_) => 1,
+    };
+    let tall_block_at_the_edge = row
+        .resolve_cell(last_column(row))
+        .multicell()
+        .is_some_and(|block| block.rows() > 1);
+    (first > 0 && gap < needs && !tall_block_at_the_edge).then(|| buffer.row_number_at(cursor.y))
+}
+
 /// Whether EL 1 at the cursor stops short of the last column and meets no
 /// tall block.
 fn el_1_stops_short(buffer: &Buffer) -> bool {
@@ -211,6 +250,8 @@ struct FilledRow {
 pub struct WrapCapture {
     filled: Vec<FilledRow>,
     cursor_row: Option<RowNumber>,
+    /// The cursor row, when its wrap may stay: no rule then ends it.
+    gap_row: Option<RowNumber>,
     cleared_top: Option<RowNumber>,
     kept: Kept,
 }
@@ -252,6 +293,7 @@ impl WrapCapture {
         Self {
             filled,
             cursor_row: cursor_row_to_end(buffer, op),
+            gap_row: el_0_gap_row(buffer, op),
             cleared_top,
             kept,
         }
@@ -282,15 +324,18 @@ impl WrapCapture {
     pub fn check(&self, buffer: &Buffer, checks: &mut WrapChecks) -> Result<(), OracleFailure> {
         self.check_blanked(buffer, checks)?;
         if let Some(number) = self.cursor_row {
-            if buffer
+            let still_wraps = buffer
                 .row_index_of(number)
-                .is_some_and(|index| wraps(buffer, index))
-            {
+                .is_some_and(|index| wraps(buffer, index));
+            if !still_wraps {
+                checks.cursor_rows += 1;
+            } else if self.gap_row == Some(number) {
+                checks.kept_over_gap += 1;
+            } else {
                 return Err(OracleFailure::CursorRowStillWraps {
                     row_number: number.get(),
                 });
             }
-            checks.cursor_rows += 1;
         }
         if let Some(number) = self.cleared_top {
             if continues(buffer, number) {
@@ -336,6 +381,9 @@ impl WrapCapture {
                 continue;
             }
             if wraps(buffer, index) {
+                if self.gap_row == Some(filled.number) {
+                    continue;
+                }
                 return Err(OracleFailure::WrapOutlivedBlankedColumn {
                     row_number: filled.number.get(),
                     column: filled.column,
@@ -489,6 +537,63 @@ mod tests {
                 "{op:?}"
             );
         }
+    }
+
+    /// `line`, which wraps before its last character.
+    fn wrapped_before(line: &str) -> Session {
+        let mut session = Session::new(header());
+        session.apply(&text(line));
+        assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
+        session
+    }
+
+    #[test]
+    fn an_el_0_over_the_gap_a_wide_glyph_left_keeps_the_wrap() {
+        // The gap alone, and the gap under text the erase blanks.
+        for line in ["abcdefghi\u{4e2d}", "abcdefghij\u{4e2d}"] {
+            let mut session = wrapped_before(line);
+            session.apply(&at(9, 0));
+            let checks = checks_of(session, Op::EraseLine(EraseLine::ToEnd));
+            assert_eq!(checks.kept_over_gap, 1, "{line}");
+            assert_eq!(checks.cursor_rows, 0, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_wrap_kept_by_an_el_0_wider_than_the_gap_is_reported() {
+        for x in [0, 8] {
+            let mut session = wrapped_before("abcdefghi\u{4e2d}");
+            session.apply(&at(x, 0));
+            let row_number = session.buffer().row_number_at(0).get();
+            assert_eq!(
+                check_as(&mut session, &Op::EraseLine(EraseLine::ToEnd), &[]),
+                Err(OracleFailure::CursorRowStillWraps { row_number }),
+                "column {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrap_kept_by_an_el_0_over_a_tall_block_at_the_edge_is_reported() {
+        // Two columns are named, fewer than the three-column block below
+        // needs, but the block they hold is tall and goes whole.
+        let mut session = Session::new(header());
+        session.apply(&at(8, 0));
+        session.apply(&tall_block());
+        session.apply(&Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(3),
+                ..TextSizing::default()
+            },
+            text: "b".to_owned(),
+        });
+        assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
+        session.apply(&at(8, 0));
+        let row_number = session.buffer().row_number_at(0).get();
+        assert_eq!(
+            check_as(&mut session, &Op::EraseLine(EraseLine::ToEnd), &[]),
+            Err(OracleFailure::CursorRowStillWraps { row_number })
+        );
     }
 
     #[test]
