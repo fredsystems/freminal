@@ -19,7 +19,7 @@ use freminal_buffer::image_store::{
     AnimationControl, ImageProtocol, ImageSizeMode, ImageStore, InlineImage,
 };
 use freminal_buffer::placement_store::PlacementSize;
-use freminal_buffer::row::Row;
+use freminal_buffer::row::{Row, RowJoin};
 use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
 use freminal_common::buffer_states::ftcs::MarkerKey;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
@@ -2547,6 +2547,97 @@ fn bench_wide_line_edits(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: EL 0 on rows that do not wrap, and on a wide glyph's gap
+// ---------------------------------------------------------------
+
+/// Columns of the EL 0 screens.
+const EL_COLS: usize = 80;
+/// Rows EL 0 is run on in each sample.
+const EL_ROWS: usize = 24;
+/// The column the text of the wrapped screen leaves unwritten on each row.
+const EL_GAP_COLUMN: usize = EL_COLS - 1;
+
+/// An 80x24 screen of 24 short lines, so no row continues the one above it.
+fn unwrapped_el_buffer() -> Buffer {
+    let line = gen_ascii_tchars(60);
+    let mut buf = Buffer::new(EL_COLS, EL_ROWS);
+    for y in 0..EL_ROWS {
+        buf.insert_text(&line);
+        if y + 1 < EL_ROWS {
+            buf.handle_cr();
+            buf.handle_lf();
+        }
+    }
+    assert!(
+        buf.rows()
+            .iter()
+            .all(|row| row.join == RowJoin::NewLogicalLine)
+    );
+    buf
+}
+
+/// One logical line in which each of the first 24 rows ends one column short,
+/// because the wide glyph that follows did not fit. The screen has one row
+/// more than that, to hold the last of those glyphs.
+fn wide_gap_el_buffer() -> Buffer {
+    let text =
+        "a".repeat(EL_GAP_COLUMN) + &format!("中{}", "a".repeat(EL_COLS - 3)).repeat(EL_ROWS);
+    let mut buf = Buffer::new(EL_COLS, EL_ROWS + 1);
+    buf.insert_text(&TChar::from_str_lossy(&text, &mut ClusterTable::new()));
+    assert_wide_gaps(&buf);
+    buf
+}
+
+/// Every row after the first continues the line, past a one-column gap.
+fn assert_wide_gaps(buf: &Buffer) {
+    assert_eq!(buf.rows().len(), EL_ROWS + 1);
+    for pair in buf.rows().windows(2) {
+        assert_eq!(pair[1].join, RowJoin::ContinueLogicalLine);
+        assert_eq!(pair[0].resolve_cell(EL_GAP_COLUMN).tchar(), &TChar::Space);
+        assert!(pair[1].resolve_cell(0).is_head());
+    }
+}
+
+/// Run EL 0 once on each of the first 24 rows with the cursor at `column`.
+fn el0_on_every_row(buf: &mut Buffer, column: usize) {
+    for y in 0..EL_ROWS {
+        buf.set_cursor_pos(Some(column), Some(y));
+        buf.erase_line_to_end();
+    }
+}
+
+/// A benchmark id, the screen it runs on and the column EL 0 starts at.
+type ElCase = (&'static str, fn() -> Buffer, usize);
+
+fn bench_erase_line(c: &mut Criterion) {
+    let mut group = c.benchmark_group("bench_erase_line");
+
+    // The gap case must keep every wrap, or it times something else.
+    let mut kept = wide_gap_el_buffer();
+    el0_on_every_row(&mut kept, EL_GAP_COLUMN);
+    assert_wide_gaps(&kept);
+
+    let cases: [ElCase; 2] = [
+        ("el0_unwrapped_80x24", unwrapped_el_buffer, 40),
+        ("el0_wide_gap_80x24", wide_gap_el_buffer, EL_GAP_COLUMN),
+    ];
+    for (id, build, column) in cases {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                build,
+                |mut buf| {
+                    el0_on_every_row(&mut buf, column);
+                    std::hint::black_box(buf)
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Benchmark: rectangular attribute change (DECCARA) on an 80x24 screen
 // ---------------------------------------------------------------
 
@@ -2801,6 +2892,7 @@ criterion_group!(
         bench_region_scroll,
         bench_region_scroll_declrmm,
         bench_wide_line_edits,
+        bench_erase_line,
         bench_lf_flatten_at_capacity,
         bench_lf_batch_then_flatten_at_capacity,
         bench_erase_display,

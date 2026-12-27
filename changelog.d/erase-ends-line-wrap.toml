@@ -7,6 +7,7 @@ window is resized, when a line is selected or copied, and when a link is detecte
 also stops the new prompt from joining the last line of the scrollback.
 
 Two things follow from this. Copying a wrapped line whose end was erased gives two lines instead of one
-padded with spaces, unless only the gap before a wide character was erased. With reverse wraparound (`?45`) on, a backspace at the start of a row does not step
-back onto a row above that was erased.
+padded with spaces. With reverse wraparound (`?45`) on, a backspace at the start of a row does not step
+back onto a row above that was erased. Neither happens when the program cleared fewer columns at the end of
+the row than the wide character starting the next one needs.
 """

@@ -16,10 +16,11 @@
 //! rows they erase: the row below each starts a new logical line
 //! (`Buffer::end_wrap_of`). The cursor row of EL 1 and ED 1 is the exception:
 //! its wrap ends only when the erase reaches the last column. So is an EL 0
-//! that blanks only the columns the wide glyph or text sizing block starting
-//! the next row did not fit in. An erase of the whole screen (ED 2, ED 0 from
-//! the top left, ED 1 from the bottom right) also starts a new line on the
-//! first screen row. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
+//! starting past column 0 that blanks at least one column and fewer than the
+//! wide glyph or text sizing block starting the next row needs. An erase of the
+//! whole screen (ED 2, ED 0 from the top left, ED 1 from the bottom right) also
+//! starts a new line on the first screen row. See `DESIGN_DECISIONS.md`, "An
+//! Erase Ends a Soft Wrap".
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType, cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
@@ -421,30 +422,25 @@ impl Buffer {
     }
 
     /// Whether EL 0 blanking row `row` from column `first` leaves the row's
-    /// wrap in place: what it blanks is a gap that the wide glyph or text
-    /// sizing block starting the next row could have left by not fitting
-    /// ([`wrap_gap_joins`]). A shell clears that column before printing such a
-    /// character on the next row. An erase from column 0 leaves nothing of the
-    /// line, so it never does.
-    ///
-    /// Most rows do not wrap, so that is asked first.
+    /// wrap in place: it blanks at least one column and fewer than the wide
+    /// glyph or text sizing block starting the next row needs
+    /// ([`wrap_gap_joins`]). A shell clears the column such a character did
+    /// not fit in before printing it on the next row. The rule goes by the
+    /// number of columns alone, and cannot tell a gap from text there. An
+    /// erase from column 0 leaves nothing of the line, so it never does.
     fn erase_to_end_keeps_wrap(&self, row: usize, first: usize) -> bool {
         first > 0
-            && self
-                .rows
-                .get(row.saturating_add(1))
-                .filter(|below| below.join == RowJoin::ContinueLogicalLine)
-                .is_some_and(|below| {
-                    wrap_gap_joins(
-                        self.wrap_width(row).saturating_sub(first),
-                        wrapped_head_of(below.resolve_cell(0).role()),
-                    )
-                })
+            && self.rows.get(row.saturating_add(1)).is_some_and(|below| {
+                let blanked = self.wrap_width(row).saturating_sub(first);
+                // None at all past the last column of a double-width row.
+                blanked > 0
+                    && wrap_gap_joins(blanked, wrapped_head_of(below.resolve_cell(0).role()))
+            })
     }
 
     /// Erase from cursor to end of line (EL 0). Settles a pending wrap (xterm
     /// `ClearRight` ends in `ResetWrap`) and ends the row's soft wrap, unless
-    /// all it blanks is the gap the next row's first character did not fit in
+    /// it blanks fewer columns than the next row's first character needs
     /// (`Buffer::erase_to_end_keeps_wrap`).
     pub fn erase_line_to_end(&mut self) {
         self.settle_wrap();
@@ -457,13 +453,21 @@ impl Buffer {
                 cursor_y..cursor_y + 1,
                 first_col..usize::MAX,
             ));
-            // Read while the cells still say what is under the cursor.
-            let first_blanked = self.start_of_erase_to_end(cursor_y, cursor_x);
+            // Most rows do not wrap, and then there is no wrap to judge or end.
+            // Where the erase starts is read while the cells still say what is
+            // under the cursor.
+            let first_blanked_of_wrapped_row = self
+                .rows
+                .get(cursor_y + 1)
+                .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
+                .then(|| self.start_of_erase_to_end(cursor_y, cursor_x));
 
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
             self.rows[cursor_y].clear_from(cursor_x, &tag);
-            if !self.erase_to_end_keeps_wrap(cursor_y, first_blanked) {
+            if let Some(first) = first_blanked_of_wrapped_row
+                && !self.erase_to_end_keeps_wrap(cursor_y, first)
+            {
                 self.end_wrap_of(cursor_y);
             }
         }

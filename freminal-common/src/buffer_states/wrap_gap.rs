@@ -53,8 +53,9 @@ impl WrappedHead {
 /// Any other gap is blanks of the line: a copy pads it with spaces and a word
 /// stops there. It is left when a wrapped head is overwritten or erased, and
 /// what is at the start of the row now needs fewer columns. An erase of the
-/// upper row ends its wrap, so a tail erased from that row never reaches this
-/// rule.
+/// upper row ends its wrap, with one exception: an EL 0 that blanks at least
+/// one column and fewer than `head` needs keeps it, and the columns it blanked
+/// are then taken for this gap.
 #[must_use]
 pub const fn wrap_gap_joins(gap: usize, head: WrappedHead) -> bool {
     gap == 0 || gap < head.columns()

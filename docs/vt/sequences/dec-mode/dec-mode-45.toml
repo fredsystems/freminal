@@ -13,6 +13,10 @@ From a pending wrap the cursor is on the last column and the first move only cle
 The cursor steps back only onto a row that wrapped onto the current one. Erasing that row ends the wrap,
 so it is not stepped back onto; xterm still does after `CSI 2 K`, and after a `CSI 1 K` or `CSI 1 J` that
 reaches the last column of the cursor's row.
+
+One erase keeps the wrap: `CSI 0 K` over at least one column and fewer than the wide character starting the
+current row needs.
+The cursor then does step back; xterm does not.
 """
 internal_notes = """
 Mode stored in the handler (`reverse_wrap`). Reset to the default by RIS and DECSTR. Applies to
@@ -27,7 +31,7 @@ saves and clears this mode; `ESC <` restores it (Task 175.C2).
 
 xterm `CursorBack` (`cursor.c`); the pending wrap consumes one of the moves, as `CUB` describes.
 
-The difference after EL 1, EL 2 and ED 1 is deliberate: see `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
+The difference after EL 0, EL 1, EL 2 and ED 1 is deliberate: see `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
 """
 
 [[reference]]

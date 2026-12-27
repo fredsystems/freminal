@@ -28,9 +28,11 @@
 //!
 //! The blanked last column and cursor row rules both allow one wrap to stay,
 //! the cursor row's after EL 0: when the erase starts past column 0 and blanks
-//! fewer columns than the wide glyph or text sizing block starting the next
-//! row needs, and no tall block holds the row's last column. A shell clears
-//! the column such a character did not fit in before printing it.
+//! at least one column and fewer than the wide glyph or text sizing block
+//! starting the next row needs, and no tall block holds the row's last column.
+//! A shell clears the column such a character did not fit in before printing
+//! it. The rule goes by the number of columns alone, and cannot tell a gap
+//! from text there.
 //!
 //! Wraps that must not end, so every row that continued the one above still
 //! does:
@@ -79,8 +81,8 @@ pub struct WrapChecks {
     pub blanked_rows: usize,
     /// Wrapping cursor rows after ECH, DCH, EL 0 or EL 2.
     pub cursor_rows: usize,
-    /// Cursor rows left wrapping by an EL 0 over only the gap the next row's
-    /// first character did not fit in.
+    /// Cursor rows left wrapping by an EL 0 over fewer columns than the next
+    /// row's first character needs.
     pub kept_over_gap: usize,
     /// Full clears with a first screen row that was a continuation.
     pub full_clears: usize,
@@ -200,7 +202,8 @@ fn el_0_gap_row(buffer: &Buffer, op: &Op) -> Option<RowNumber> {
         .resolve_cell(last_column(row))
         .multicell()
         .is_some_and(|block| block.rows() > 1);
-    (first > 0 && gap < needs && !tall_block_at_the_edge).then(|| buffer.row_number_at(cursor.y))
+    (first > 0 && gap > 0 && gap < needs && !tall_block_at_the_edge)
+        .then(|| buffer.row_number_at(cursor.y))
 }
 
 /// Whether EL 1 at the cursor stops short of the last column and meets no
@@ -416,6 +419,7 @@ fn continues(buffer: &Buffer, number: RowNumber) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use freminal_buffer::row::LineWidth;
     use freminal_common::buffer_states::{
         modes::irm::Irm,
         text_sizing::{TextScale, TextSizing},
@@ -571,6 +575,21 @@ mod tests {
                 "column {x}"
             );
         }
+    }
+
+    #[test]
+    fn a_wrap_kept_by_an_el_0_past_the_end_of_a_double_width_row_is_reported() {
+        // The row wraps at column 5, so the erase blanks no column.
+        let mut session = Session::new(header());
+        session.apply(&Op::LineWidth(LineWidth::DoubleWidth));
+        session.apply(&text("abcdefg"));
+        assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
+        session.apply(&at(5, 0));
+        let row_number = session.buffer().row_number_at(0).get();
+        assert_eq!(
+            check_as(&mut session, &Op::EraseLine(EraseLine::ToEnd), &[]),
+            Err(OracleFailure::CursorRowStillWraps { row_number })
+        );
     }
 
     #[test]

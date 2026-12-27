@@ -568,6 +568,30 @@ fn el_0_on_a_double_width_row_measures_the_gap_from_half_the_width() {
 }
 
 #[test]
+fn el_0_past_the_end_of_a_double_width_row_ends_the_wrap() {
+    // A double-width row wraps at column 5, so these erases blank no column.
+    for column in [5, 6, 7] {
+        let mut buf = Buffer::new(WIDTH, 4);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        buf.insert_text(&text("abcdefg"));
+        assert!(!el_0_keeps(buf, column), "column {column}");
+    }
+}
+
+#[test]
+fn el_0_on_the_second_half_of_a_wide_glyph_at_the_edge_ends_the_wrap() {
+    // The erase takes the whole glyph, two columns, which is what the next
+    // one needs.
+    let buf = written("abcdefgh\u{4e2d}\u{4e2d}");
+    assert_eq!(
+        buf.rows()[0].resolve_cell(8).tchar(),
+        &TChar::from('\u{4e2d}')
+    );
+
+    assert!(!el_0_keeps(buf, 9));
+}
+
+#[test]
 fn el_0_from_column_0_ends_the_wrap_even_before_a_block_wider_than_the_row() {
     // A double-width row wraps at column 5, and the block after it is six
     // columns wide.

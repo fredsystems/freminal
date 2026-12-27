@@ -3772,8 +3772,8 @@ line selection, copy and URL detection joined them too.
   | ED 2, ED 0 from home | Cleared on every screen row           | Same, and **the top row starts a new line** |
   | ICH, DECALN, writing | Kept                                  | Same                                        |
 
-- **The differences are deliberate, and they are one principle. Do not "fix" them back to xterm.** xterm's rule predates
-  reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45`, selection, printing and
+- **The differences are deliberate, and they are one principle. Do not "fix" them back to xterm.** xterm's
+  rule predates reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45`, selection, printing and
   `dabbrev-expand`, and keeping it across EL 2 costs xterm nothing. A terminal that reflows pastes
   unrelated lines together. The terminals that do reflow end the wrap at EL 2:
   - **Ghostty** (`Terminal.zig`, `eraseLine`) resets it and says why in a comment: xterm preserves the
@@ -3782,17 +3782,29 @@ line selection, copy and URL detection joined them too.
     it, EL 1 included. Replaying the reproduction through kitty keeps `one` and `two` apart.
   - **tmux** (3.8, `grid_clear_lines`) clears it for a whole-line erase, on that row and on the row above.
 - **EL 0 keeps the wrap over a wide character's gap** (`R263.7`). When a wide glyph or block does not fit in
-  what is left of a row, it moves whole to the next one and leaves a gap. EL 0 over no more than that gap has
-  erased nothing of the line, so the wrap stays: fish sends exactly this when it redraws a wrapped line of
-  wide characters. The test is `wrap_gap_joins`, which copy and word selection already use. EL 0 from column 0
-  always ends the wrap. xterm clears its flag here. This is the same principle as EL 2, applied the other way:
-  xterm's flag was not built to say which rows a reflow should join. Never ending the wrap at EL 0, or only
-  from column 0, was measured and rejected, because `one` and `two` join again when the program redraws with
-  EL 0.
-  - **Known limit:** text that ends one column short of the edge, printed with EL 0 over an old wrapped line of
-    wide characters, still joins the row below. Its bytes are the same as fish's.
-  - **Known limit:** when that EL 0 has a coloured background, the gap is stored as a blank, and copying keeps
-    it (`abcdefghi 中`). With the default background nothing is stored and the copy has no blank.
+  what is left of a row, it moves whole to the next one and leaves a gap. An EL 0 that blanks at least one
+  column and fewer than that glyph or block needs keeps the wrap: fish sends exactly this when it redraws a
+  wrapped line of wide characters. The test is `wrap_gap_joins`, which copy and word selection already use.
+  EL 0 from column 0 always ends the wrap. xterm clears its flag here. This is the same principle as EL 2,
+  applied the other way: xterm's flag was not built to say which rows a reflow should join. Never ending the
+  wrap at EL 0, or only from column 0, was measured and rejected, because `one` and `two` join again when
+  the program redraws with EL 0.
+  - **Why the exception stays, though it is a heuristic.** The case against it was made and answered. It is a
+    guess from a column count, it caused a bug on double-width rows and most of the limits below, and it was
+    found through one fish case. Without it EL 0 would always end the wrap, as in xterm, which is simpler. It
+    stays because the case is ordinary: anyone editing a wrapped fish command line of wide characters would see
+    the command split in two on a resize, and copy as two lines. Removing it also reopens what a copy gives
+    after an EL 0.
+  - **The rule counts columns.** It cannot tell a gap from text, so EL 0 on the last column of `abcdefghij`
+    before a wrapped `中` erases the `j` and keeps the wrap.
+  - **Known limit:** text that ends less than one such character or block short of the edge (one column for a
+    wide glyph, more for a block), printed with EL 0 over an old wrapped line of them, still joins the row
+    below. Its bytes are the same as fish's.
+  - **Known limit:** left and right margins are not considered. The gap runs to the edge of the row and the next
+    row's first character is read at column 0. A real gap at a right margin loses its wrap, and with a left
+    margin an unrelated wide character at column 0 of the next row can keep one.
+  - **Known limit:** when that EL 0 has a coloured background, the gap is stored as a blank, and copying and
+    widening keep it (`abcdefghi 中`). With the default background nothing is stored and the copy has no blank.
 - **The top row after a full clear.** xterm leaves the last scrollback row's flag set, so after `clear` the
   new prompt still continued old output, and widening joined them. tmux ends that wrap too when it clears
   the screen in place (with `scroll-on-clear` it moves the screen into its history instead). EL 2 and a
@@ -7945,7 +7957,8 @@ and rows below a scrolled-back viewport) and a double-click word continues over 
   on a non-word cell selects that cell. The keys change no pixel, so they apply on Apply and are
   not part of the visual preview. Sets are capped at 256 distinct characters.
 - **A word crosses a wrap only where copy would not pad.** _Superseded in part by Task 263: an erase of a
-  wrapped row's tail now ends the wrap, so copy gives two lines instead of one padded line, and the
+  wrapped row's tail now ends the wrap (except an EL 0 over a gap this small),
+  so copy gives two lines instead of one padded line, and the
   limitation below no longer arises. See "An Erase Ends a Soft Wrap". The rule itself stays, for a wide
   glyph or block that wrapped whole and was then erased or overwritten by something narrower: erasing the
   lower row ends that row's wrap, not the one above it. As decided in
