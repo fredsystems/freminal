@@ -717,12 +717,7 @@ impl Buffer {
 
     /// Store `join` on the row in `slot`, with the origin it implies.
     fn apply_slot_join(&mut self, slot: usize, join: RowJoin) {
-        let row = &mut self.rows[slot];
-        row.join = join;
-        row.origin = match join {
-            RowJoin::ContinueLogicalLine => RowOrigin::SoftWrap,
-            RowJoin::NewLogicalLine => RowOrigin::HardBreak,
-        };
+        self.rows[slot].set_join(join);
         // `join` and `origin` feed wrapped-URL grouping, so the cached flat
         // representation of the row is stale.
         self.rows.cache_mut()[slot] = None;

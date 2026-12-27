@@ -1828,6 +1828,28 @@ impl Row {
         }
     }
 
+    /// Give the row `join`, and the origin that goes with it.
+    pub(crate) const fn set_join(&mut self, join: RowJoin) {
+        self.join = join;
+        self.origin = match join {
+            RowJoin::ContinueLogicalLine => RowOrigin::SoftWrap,
+            RowJoin::NewLogicalLine => RowOrigin::HardBreak,
+        };
+    }
+
+    /// [`Self::clear_with_tag`], and make the row start a new logical line, for
+    /// a row whose predecessor is erased too. A row that already starts one
+    /// keeps its origin.
+    ///
+    /// The wrap column of the row above is not this row's to clear: the caller
+    /// is clearing that row, or clears the column itself.
+    pub(crate) fn clear_with_tag_as_new_line(&mut self, tag: &FormatTag) {
+        self.clear_with_tag(tag);
+        if self.join == RowJoin::ContinueLogicalLine {
+            self.set_join(RowJoin::NewLogicalLine);
+        }
+    }
+
     /// Replace `n` cells starting at `col` with blanks, using `tag` for each blank.
     /// Implements VT ECH (Erase Character).
     ///

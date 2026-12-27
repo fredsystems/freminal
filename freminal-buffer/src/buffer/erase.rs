@@ -213,17 +213,18 @@ impl Buffer {
         if cursor_y < self.rows.len() {
             self.rows[cursor_y].clear_from(cursor_x, &tag);
         }
+        // Before the rows below are cleared: while the next one still says it
+        // was wrapped onto, ending the wrap also drops the wrap column.
+        self.end_wrap_of(cursor_y);
 
-        // Clear all rows below cursor in the visible window
+        // Clear all rows below cursor in the visible window, each of which
+        // continues an erased row.
         for i in (cursor_y + 1)..visible_end.min(self.rows.len()) {
-            self.rows[i].clear_with_tag(&tag);
+            self.rows[i].clear_with_tag_as_new_line(&tag);
         }
 
         if cursor_y == visible_start && cursor_x == 0 {
             self.start_new_line_at(visible_start);
-        }
-        for i in cursor_y..visible_end {
-            self.end_wrap_of(i);
         }
 
         self.debug_assert_invariants();
@@ -267,9 +268,15 @@ impl Buffer {
         self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
         self.erase_blocks_in_screen_rows(visible_start..cursor_y);
 
-        // Clear all rows above cursor in the visible window
-        for i in visible_start..cursor_y.min(self.rows.len()) {
-            self.rows[i].clear_with_tag(&tag);
+        // Clear all rows above cursor in the visible window. The first keeps
+        // its own mark, since the row above it is not erased; each of the
+        // others continues an erased row.
+        let above_end = cursor_y.min(self.rows.len());
+        if visible_start < above_end {
+            self.rows[visible_start].clear_with_tag(&tag);
+        }
+        for i in (visible_start + 1)..above_end {
+            self.rows[i].clear_with_tag_as_new_line(&tag);
         }
 
         // Clear from beginning of current row to cursor
@@ -280,8 +287,10 @@ impl Buffer {
         if clears_screen {
             self.start_new_line_at(visible_start);
         }
-        for i in visible_start..cursor_y {
-            self.end_wrap_of(i);
+        // The cursor row no longer continues anything when a row above it was
+        // cleared.
+        if visible_start < cursor_y {
+            self.start_new_line_at(cursor_y);
         }
         if ends_cursor_wrap {
             self.end_wrap_of(cursor_y);
@@ -321,12 +330,11 @@ impl Buffer {
         self.erase_blocks_in_screen_rows(visible_start..visible_end);
 
         let tag = self.erase_tag();
-        for i in visible_start..visible_end.min(self.rows.len()) {
-            self.rows[i].clear_with_tag(&tag);
-        }
+        // The first screen row has a predecessor in the scrollback, whose wrap
+        // column goes with the wrap.
         self.start_new_line_at(visible_start);
-        for i in visible_start..visible_end {
-            self.end_wrap_of(i);
+        for i in visible_start..visible_end.min(self.rows.len()) {
+            self.rows[i].clear_with_tag_as_new_line(&tag);
         }
         // Drop OSC 133 command blocks anchored on the rows we just blanked
         // so the duration overlay and gutters don't point at empty rows

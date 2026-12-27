@@ -655,6 +655,29 @@ fn continuing_from_scrollback(storage: Storage) -> Buffer {
 }
 
 #[test]
+fn ed_0_mid_row_forgets_where_the_cursor_row_wrapped() {
+    let mut buf = wrapped();
+    cursor(&mut buf, 4, 0);
+    buf.erase_to_end_of_display();
+    assert_wrap_ended(&buf, 0, "ED 0 mid-row");
+}
+
+#[test]
+fn ed_1_ends_the_wraps_between_the_rows_it_clears() {
+    // One line wrapped over all four rows.
+    let mut buf = written("abcdefghijklmnopqrstuvwxyz0123456");
+    assert!(
+        (1..4).all(|row| buf.rows()[row].join == RowJoin::ContinueLogicalLine),
+        "setup"
+    );
+    cursor(&mut buf, 1, 3);
+    buf.erase_to_beginning_of_display();
+    for row in 0..3 {
+        assert_wrap_ended(&buf, row, &format!("row {row}"));
+    }
+}
+
+#[test]
 fn a_full_clear_ends_the_wrap_of_the_last_scrollback_row() {
     let cases: [(&str, usize, usize, Erase); 3] = [
         ("ED 2", 4, 1, Buffer::erase_display),
