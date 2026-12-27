@@ -2612,11 +2612,9 @@ type ElCase = (&'static str, fn() -> Buffer, usize);
 fn bench_erase_line(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_erase_line");
 
-    // The gap case must keep every wrap, or it times something else.
-    let mut kept = wide_gap_el_buffer();
-    el0_on_every_row(&mut kept, EL_GAP_COLUMN);
-    assert_wide_gaps(&kept);
-
+    // No EL 0 may run here: a count of its instructions would include it,
+    // whichever benchmark is selected. That these erases keep every wrap is
+    // checked by the tests of the erase functions.
     let cases: [ElCase; 2] = [
         ("el0_unwrapped_80x24", unwrapped_el_buffer, 40),
         ("el0_wide_gap_80x24", wide_gap_el_buffer, EL_GAP_COLUMN),

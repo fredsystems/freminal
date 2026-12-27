@@ -1708,8 +1708,8 @@ did move. Only `build_snapshot()` held. First pass, instructions, `d337e475` aga
   both numbers are reported.
 - The full clears are the worst case: every row in them really is wrapped, at about 70 instructions a row.
 
-Figures on the committed code, repeated after `R263.7` (EL 0 went from +0.14% to +0.80%, the rest did not
-move). The EL 0 row predates its wrap check moving first and is to be measured again. The case that starts from home showed that ED 0 did cost something
+Final figures, on the committed code.
+The case that starts from home showed that ED 0 did cost something
 (+6.01%), so `R263.6` was not stretched to cover it. A single row lookup in the shared helper barely helped
 and took ECH to +7.50%, so it was dropped. Starting the new line in the loop that already clears each row
 fixed it:
@@ -1718,15 +1718,28 @@ fixed it:
 | ----------------------------------------- | ------- | ------- | ------ |
 | `erase_to_end_of_display_from_home_80x24` | 30,313  | 30,565  | +0.83% |
 | `erase_to_end_of_display_80x24`           | 395     | 421     | +6.58% |
-| `erase_display_200x50`                    | 94,294  | 94,559  | +0.28% |
-| `erase_display_80x24_bce`                 | 68,722  | 68,857  | +0.20% |
+| `erase_display_200x50`                    | 94,120  | 94,385  | +0.28% |
+| `erase_display_80x24_bce`                 | 68,706  | 68,841  | +0.20% |
 | `el1_to_head`                             | 37,440  | 39,229  | +4.78% |
 | `ech_from_continuation`                   | 21,280  | 22,073  | +3.73% |
 | `dch_on_continuation`                     | 47,000  | 47,793  | +1.69% |
-| `el0_from_continuation`                   | 460,240 | 463,908 | +0.80% |
+| `el0_from_continuation`                   | 460,240 | 460,949 | +0.15% |
+| `el0_unwrapped_80x24`                     | 60,000  | 60,421  | +0.70% |
+| `el0_wide_gap_80x24`                      | 4,584   | 8,304   | +81%   |
+| snapshot, `after_el2_wrapped`             | 75,081  | 86,709  | +15.5% |
+| snapshot, `after_el2_unwrapped`           | 58,003  | 58,003  | 0      |
 
-ICH is +0.05%, SU and SD are unchanged, and every measured `build_snapshot()` call is unchanged to within two
-instructions. What is left buys the wrap check on each erased row.
+ICH is +0.05%, SU and SD are unchanged, and so are the six existing `build_snapshot()` cases. What is left buys
+the wrap check on each erased row. Two of the new cases are over the 5% limit:
+
+- **EL 0 that keeps a wide character's wrap** goes from 191 to 346 instructions an erase. It erases one column, so
+  the base is tiny. The cost is deciding whether to keep the wrap, and only a wrapped row pays it.
+- **The snapshot after EL 2 on a wrapped row** costs 11,628 instructions more. The row below now starts a new
+  line, so it is flattened again. The snapshot stores that line break, so the work is needed. A row that does not
+  wrap costs nothing extra.
+
+A first count gave +6.41% for `el0_unwrapped_80x24`. It was wrong: the benchmark checked its fixture with 24
+erases, and Callgrind counted those in every benchmark in the file. The check is gone.
 
 The check at the end of each fuzz input, replaying the same 8,398 inputs (Callgrind, two runs each, on a replay
 program built without the sanitizer):
@@ -1736,6 +1749,9 @@ program built without the sanitizer):
 | No final check                           | 24.326 / 24.337         |        | 0                   |
 | Hidden primary judged only if compressed | 24.474 / 24.476         | +0.59% | 418                 |
 | Hidden primary always judged (kept)      | 24.443 / 24.439         | +0.45% | 1,495               |
+
+Repeated on the final code for the two variants that matter, on the 8,398 inputs: 20.461 / 20.455 without the
+final check and 20.547 / 20.545 with it, +0.43%.
 
 The middle variant scans the rows after every checked operation to know whether they are compressed. The others
 do not, so the inversion belongs to how it was written and not to the rule.
