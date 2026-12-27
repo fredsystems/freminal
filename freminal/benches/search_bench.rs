@@ -34,6 +34,7 @@
 //!   reflows, the corpus exchange and taking in the search thread's work.
 //! - `splice`: following one published scroll above a pinned last line, which
 //!   carries every shown match to its new row.
+//! - `splice_closed`: the same scroll followed with search closed.
 //! - `splice_unmerged`: following three stages that do not merge. At 100,000
 //!   matches that is past the translation budget, so this times dropping the
 //!   matches instead.
@@ -377,6 +378,42 @@ fn bench_splice(c: &mut Criterion) {
     bench_follow(c, "splice_unmerged", SHOWN[1], &unmerged, 0);
 }
 
+/// `search_frame/splice_closed`: following one published scroll above a pinned
+/// last line with search closed, which every pane pays when nobody is
+/// searching.
+///
+/// Each iteration puts the pane back before the scroll and takes the
+/// acknowledgement off the channel; both are inside the timing, which is too
+/// short to set up outside it.
+fn bench_splice_closed(c: &mut Criterion) {
+    let (mut emulator, _write_rx) = TerminalEmulator::new_headless(Some(10_000));
+    let _ = emulator.set_win_size(COLUMNS, SCREEN_ROWS, 8, 16);
+    emulator.handle_incoming_data("line\r\n".repeat(1_000).as_bytes());
+    emulator.handle_incoming_data(b"\x1b[50;1Hpinned\x1b[1;49r\x1b[49;1H\n");
+    let behind = emulator.build_snapshot().reflow_latest;
+    emulator.handle_incoming_data(b"\n");
+    let snap = emulator.build_snapshot();
+
+    let (input_tx, input_rx) = crossbeam_channel::unbounded::<InputEvent>();
+    let mut view = ViewState::new();
+    view.applied_reflow = behind;
+    let followed = follow_reflow_for_bench(&mut view, &snap, &input_tx);
+    assert_eq!(format!("{followed:?}"), "Followed");
+    assert!(!view.search_state.is_open);
+    assert_eq!(view.search_state.matches.len(), 0);
+    assert_eq!(view.search_state.splices.stage_count(), 0);
+    assert!(input_rx.try_recv().is_ok(), "acknowledged");
+
+    c.benchmark_group("search_frame")
+        .bench_function("splice_closed", |b| {
+            b.iter(|| {
+                view.applied_reflow = black_box(behind);
+                black_box(follow_reflow_for_bench(&mut view, &snap, &input_tx));
+                black_box(input_rx.try_recv().is_ok());
+            });
+        });
+}
+
 fn bench_accept(c: &mut Criterion) {
     for matches in SHOWN {
         let mut pane = Pane::new(matches);
@@ -527,7 +564,7 @@ fn bench_refresh_100k(c: &mut Criterion) {
 criterion_group!(
     name = benches;
     config = configure();
-    targets = bench_search, bench_search_100k, bench_idle, bench_splice, bench_accept,
+    targets = bench_search, bench_search_100k, bench_idle, bench_splice, bench_splice_closed, bench_accept,
         bench_refresh, bench_refresh_100k,
 );
 

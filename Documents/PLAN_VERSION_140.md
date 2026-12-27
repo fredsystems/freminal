@@ -1857,6 +1857,15 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.22`** — `81.C15` is fixed before anything is timed, with its growth measured, what ends it
   stated, and 81.6 and 81.6b told apart. The pull request should also recommend the pattern of
   `search_frame`: a benchmark that asserts, outside the timing, that it reaches the path it names.
+- **For the pull request, on the benchmarks:**
+  - Two of the three comparisons first planned as guards never reached the change. Whole-screen scrolling
+    renumbers no rows, so the log stayed empty; the other timed the case where nothing had changed. Both
+    would probably have come back flat and been reported as "no regression". A flat figure from a
+    benchmark that misses the change is false evidence, not weak evidence, because it closes the question.
+  - `flood_pipeline/seq_batch1` is a **negative control**: it was predicted not to move, before it was
+    measured. Label it so.
+  - Each new benchmark asserts that it reaches its path, and each path was broken once to show that the
+    assertion fires.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions
