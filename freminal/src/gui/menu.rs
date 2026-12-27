@@ -3893,6 +3893,8 @@ mod tests {
         close_glyphs: Vec<([egui::Pos2; 2], egui::Color32)>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
+        /// Every shape the frame painted, in paint order.
+        shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     /// Collect the displayed text of the text shapes in `shape`.
@@ -4117,6 +4119,14 @@ mod tests {
         bar_frame_timed(side, ctx, (gui, win), screen, (events, None))
     }
 
+    /// Whether the frame that gave `output` asked egui for another at once.
+    fn asks_for_a_frame_at_once(output: &egui::FullOutput) -> bool {
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|viewport| viewport.repaint_delay.is_zero())
+    }
+
     /// [`bar_frame_at`] with the frame's time, in seconds, given: egui's
     /// tooltip delay reads it.
     fn bar_frame_timed(
@@ -4161,6 +4171,7 @@ mod tests {
                     circles: Vec::new(),
                     close_glyphs: Vec::new(),
                     selected_fills: 0,
+                    shapes: Vec::new(),
                 });
             };
             match side {
@@ -4207,12 +4218,11 @@ mod tests {
             selected_fills += count_fills(&clipped.shape, selection);
         }
         let cursor = output.platform_output.cursor_icon;
-        let repaint_at_once = output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .is_some_and(|viewport| viewport.repaint_delay.is_zero());
+        let repaint_at_once = asks_for_a_frame_at_once(&output);
+        let shapes = output.shapes.clone();
         output.drop_without_applying_deltas();
         let mut frame = frame.expect("the frame ran");
+        frame.shapes = shapes;
         frame.cursor = cursor;
         frame.repaint_at_once = repaint_at_once;
         let tabs = tab_frames_of(&stroked, band);
@@ -10356,6 +10366,327 @@ mod tests {
             matches!(action, TabBarAction::RemoveFromGroup(1)),
             "the wrong action"
         );
+    }
+
+    // ---- the recorded look of the bar ----
+
+    /// The states of the bar whose look is recorded.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum RecordedState {
+        /// The pointer elsewhere: an active tab, and idle ones.
+        Resting,
+        /// The pointer on an idle tab's label.
+        TabHovered,
+        /// The pointer on an idle tab's close button.
+        CloseHovered,
+        /// The pointer on the active tab's close button.
+        ActiveCloseHovered,
+        /// An idle tab with an unseen bell, at rest.
+        Belled,
+        /// A tab being renamed.
+        Renaming,
+        /// A tab picked up, away from its slot.
+        TabDragged,
+        /// A group with its chip expanded.
+        ChipExpanded,
+        /// A group with no name, expanded.
+        ChipUnnamed,
+        /// A collapsed group: its chip shows the count and a hidden bell.
+        ChipCollapsed,
+        /// An expanded group picked up by its chip.
+        ChipDragged,
+        /// More tabs than fit, one long title among them.
+        Overflowing,
+    }
+
+    impl RecordedState {
+        const ALL: [Self; 12] = [
+            Self::Resting,
+            Self::TabHovered,
+            Self::CloseHovered,
+            Self::ActiveCloseHovered,
+            Self::Belled,
+            Self::Renaming,
+            Self::TabDragged,
+            Self::ChipExpanded,
+            Self::ChipUnnamed,
+            Self::ChipCollapsed,
+            Self::ChipDragged,
+            Self::Overflowing,
+        ];
+
+        /// The window that is drawn in this state, and the group it holds.
+        fn window(self) -> (FreminalGui, PerWindowState, Option<TabGroupId>) {
+            match self {
+                Self::ChipExpanded | Self::ChipCollapsed | Self::ChipDragged => {
+                    let (gui, win, id) = grouped_window(5, 1..3, Some("work"));
+                    (gui, win, Some(id))
+                }
+                Self::ChipUnnamed => {
+                    let (gui, win, id) = grouped_window(5, 1..3, None);
+                    (gui, win, Some(id))
+                }
+                Self::Overflowing => {
+                    let mut titles = numbered_titles(30);
+                    titles[1] = LONG_TITLE.to_owned();
+                    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+                    let (gui, mut win) = bar_window(&titles);
+                    win.tabs.switch_to(0).expect("tab 0");
+                    (gui, win, None)
+                }
+                Self::Resting
+                | Self::TabHovered
+                | Self::CloseHovered
+                | Self::ActiveCloseHovered
+                | Self::Belled
+                | Self::Renaming
+                | Self::TabDragged => {
+                    let (gui, mut win) = numbered_window(4);
+                    win.tabs.switch_to(0).expect("tab 0");
+                    (gui, win, None)
+                }
+            }
+        }
+    }
+
+    /// The exact corners of `rect`. egui's own `Debug` rounds to a tenth of a
+    /// point, which would hide a small shift.
+    const fn exact(rect: egui::Rect) -> [f32; 4] {
+        [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
+    }
+
+    /// The exact places of `shape`, which egui's own `Debug` rounds.
+    fn exact_places(shape: &egui::epaint::Shape) -> Vec<f32> {
+        use egui::epaint::Shape;
+        match shape {
+            Shape::Noop => Vec::new(),
+            Shape::Rect(rect) => exact(rect.rect).to_vec(),
+            Shape::Circle(circle) => vec![circle.center.x, circle.center.y, circle.radius],
+            Shape::LineSegment { points, .. } => points.iter().flat_map(|p| [p.x, p.y]).collect(),
+            Shape::Path(path) => path.points.iter().flat_map(|p| [p.x, p.y]).collect(),
+            other => panic!("the bar painted a kind of shape the record does not know: {other:?}"),
+        }
+    }
+
+    /// Every shape `frame` painted, one per line, in paint order: each with
+    /// its clip rect and everything that decides how it looks. A text shape is
+    /// written as its position, the place and size of its rows and glyphs, and
+    /// the font and colour of its sections; where its glyphs sit in the font
+    /// atlas is left out, because that depends on what was laid out before.
+    fn painted_look(frame: &BarFrame) -> String {
+        use std::fmt::Write as _;
+
+        let mut out = format!("cursor {:?}\n", frame.cursor);
+        for clipped in &frame.shapes {
+            let mut flat = Vec::new();
+            flatten_shapes(&clipped.shape, &mut flat);
+            for shape in flat {
+                write!(out, "{:?} ", exact(clipped.clip_rect)).expect("a string takes any text");
+                let egui::epaint::Shape::Text(text) = shape else {
+                    writeln!(out, "{:?} {shape:?}", exact_places(shape))
+                        .expect("a string takes any text");
+                    continue;
+                };
+                write!(
+                    out,
+                    "Text {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                    text.pos.x,
+                    text.pos.y,
+                    text.underline,
+                    text.fallback_color,
+                    text.override_text_color,
+                    text.opacity_factor,
+                    text.angle,
+                )
+                .expect("a string takes any text");
+                for section in &text.galley.job.sections {
+                    write!(out, " {:?}", section.format).expect("a string takes any text");
+                }
+                for row in &text.galley.rows {
+                    write!(out, " row {:?} {:?}", exact(row.rect()), row.text())
+                        .expect("a string takes any text");
+                    for glyph in &row.glyphs {
+                        write!(out, " {:?} {:?}", glyph.pos.x, glyph.pos.y)
+                            .expect("a string takes any text");
+                    }
+                }
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// The FNV-1a hash of `text`: the same on every run and toolchain.
+    fn fingerprint(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+
+    /// The look of the bar in `state`, drawn by the real bar with the bundled
+    /// chrome fonts, and no font of the host's.
+    fn look_of(
+        state: RecordedState,
+        profile: StyleProfile,
+        slug: &str,
+        pixels_per_point: f32,
+    ) -> String {
+        const WIDTH: f32 = 1200.0;
+
+        let (mut gui, mut win, group) = state.window();
+        gui.gui_theme = profile.defaults();
+        gui.config.theme.mode = freminal_common::config::ThemeMode::Dark;
+        slug.clone_into(&mut gui.config.theme.dark_name);
+        let palette = freminal_common::themes::by_slug(slug).expect("a bundled theme");
+        let ctx = egui::Context::default();
+        let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+        ctx.global_style_mut(|style| {
+            style.visuals = crate::gui::chrome_style::build_visuals(&gui.gui_theme, palette, 1.0);
+            crate::gui::chrome_style::apply_chrome_spacing(style, &gui.gui_theme);
+        });
+        ctx.set_pixels_per_point(pixels_per_point);
+
+        bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new());
+        let resting = bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new());
+        let pointer_at = |win: &mut PerWindowState, pos: egui::Pos2| {
+            drag_to(&ctx, &gui, win, WIDTH, pos);
+            bar_frame(&ctx, &gui, win, WIDTH, Vec::new())
+        };
+        let frame = match state {
+            RecordedState::Resting
+            | RecordedState::ChipExpanded
+            | RecordedState::ChipUnnamed
+            | RecordedState::Overflowing => resting,
+            RecordedState::TabHovered => pointer_at(
+                &mut win,
+                resting.tab_frames[1].center() - egui::vec2(20.0, 0.0),
+            ),
+            RecordedState::CloseHovered => {
+                pointer_at(&mut win, close_button_centre(resting.tab_frames[1]))
+            }
+            RecordedState::ActiveCloseHovered => {
+                pointer_at(&mut win, close_button_centre(resting.tab_frames[0]))
+            }
+            RecordedState::Belled => {
+                let tab = win.tabs.iter_mut().nth(1).expect("tab 1");
+                tab.active_pane_mut().expect("an active pane").bell_active = true;
+                bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new());
+                bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new())
+            }
+            RecordedState::Renaming => {
+                win.renaming_tab = Some(win.tabs.iter().nth(1).expect("tab 1").id);
+                "renamed".clone_into(&mut win.rename_buffer);
+                bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new());
+                bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new())
+            }
+            RecordedState::TabDragged => {
+                let press = resting.tab_frames[1].center() - egui::vec2(20.0, 0.0);
+                drag_to(&ctx, &gui, &mut win, WIDTH, press);
+                let pressed = vec![pointer_button(press, true)];
+                bar_frame(&ctx, &gui, &mut win, WIDTH, pressed);
+                drag_to(&ctx, &gui, &mut win, WIDTH, press + egui::vec2(12.0, 0.0));
+                drag_to(&ctx, &gui, &mut win, WIDTH, press + egui::vec2(60.0, 0.0));
+                let frame = settle_drag(&ctx, &gui, &mut win, WIDTH);
+                assert_eq!(frame.drag, TabBarDragState::Dragging, "setup: a live drag");
+                frame
+            }
+            RecordedState::ChipCollapsed => {
+                let id = group.expect("a grouped window");
+                let tab = win.tabs.iter_mut().nth(2).expect("tab 2");
+                tab.active_pane_mut().expect("an active pane").bell_active = true;
+                win.tabs.toggle_group_collapse(id).expect("collapse");
+                bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new());
+                bar_frame(&ctx, &gui, &mut win, WIDTH, Vec::new())
+            }
+            RecordedState::ChipDragged => {
+                let fill = group_fill(&gui, &win, group.expect("a grouped window"));
+                let chip = chip_frames(&resting, fill)[0];
+                let press = lift_chip(&ctx, &gui, &mut win, WIDTH, chip);
+                drag_to(&ctx, &gui, &mut win, WIDTH, press + egui::vec2(60.0, 0.0));
+                let frame = settle_drag(&ctx, &gui, &mut win, WIDTH);
+                assert_eq!(frame.drag, TabBarDragState::Dragging, "setup: a live drag");
+                frame
+            }
+        };
+        painted_look(&frame)
+    }
+
+    /// The bar paints under `profile` and the theme `slug`, shape for shape,
+    /// what `testdata/tab_bar_look.txt` says it painted when the record was
+    /// made.
+    ///
+    /// The record holds one line per scenario: its name, how many shapes the
+    /// frame painted and the fingerprint of all of them. With
+    /// `FREMINAL_TAB_BAR_LOOK` set to a directory, the test writes each
+    /// scenario's shapes there in full, and its part of a new record beside
+    /// them; the parts, sorted, are the record.
+    fn assert_the_recorded_look(profile: StyleProfile, slug: &str) {
+        const RECORD: &str = include_str!("testdata/tab_bar_look.txt");
+        let dump = std::env::var_os("FREMINAL_TAB_BAR_LOOK").map(std::path::PathBuf::from);
+        let family = format!("{profile:?}-{slug}-");
+
+        let mut painted: Vec<String> = Vec::new();
+        for pixels_per_point in [1.0_f32, 1.25, 2.0] {
+            for state in RecordedState::ALL {
+                let look = look_of(state, profile, slug, pixels_per_point);
+                let name = format!("{family}{pixels_per_point}-{state:?}");
+                painted.push(format!(
+                    "{name} {} {:016x}",
+                    look.lines().count() - 1,
+                    fingerprint(&look)
+                ));
+                if let Some(dir) = &dump {
+                    std::fs::write(dir.join(name), look).expect("the look is written");
+                }
+            }
+        }
+        if let Some(dir) = &dump {
+            std::fs::write(
+                dir.join(format!("{family}record")),
+                painted.join("\n") + "\n",
+            )
+            .expect("the record is written");
+        }
+        let mut recorded: Vec<&str> = RECORD
+            .lines()
+            .filter(|line| line.starts_with(&family))
+            .collect();
+        recorded.sort_unstable();
+        painted.sort_unstable();
+        assert_eq!(
+            painted, recorded,
+            "the painted look is not the recorded one"
+        );
+    }
+
+    #[test]
+    fn the_modern_bar_paints_the_recorded_shapes_on_a_dark_theme() {
+        assert_the_recorded_look(StyleProfile::Modern, "catppuccin-mocha");
+    }
+
+    #[test]
+    fn the_modern_bar_paints_the_recorded_shapes_on_a_light_theme() {
+        assert_the_recorded_look(StyleProfile::Modern, "catppuccin-latte");
+    }
+
+    #[test]
+    fn the_modern_bar_paints_the_recorded_shapes_on_a_theme_without_chrome_roles() {
+        assert_the_recorded_look(StyleProfile::Modern, "xterm-default");
+    }
+
+    #[test]
+    fn the_retro_bar_paints_the_recorded_shapes_on_a_dark_theme() {
+        assert_the_recorded_look(StyleProfile::Retro, "catppuccin-mocha");
+    }
+
+    #[test]
+    fn the_retro_bar_paints_the_recorded_shapes_on_a_light_theme() {
+        assert_the_recorded_look(StyleProfile::Retro, "catppuccin-latte");
+    }
+
+    #[test]
+    fn the_retro_bar_paints_the_recorded_shapes_on_a_theme_without_chrome_roles() {
+        assert_the_recorded_look(StyleProfile::Retro, "xterm-default");
     }
 }
 

@@ -369,6 +369,20 @@ Every subtask runs the version's three verification commands, referred to below 
 - **Verification:** the suite. The test fails when one fill, one radius and one offset are each
   altered by hand (then restored). Two consecutive runs give the same dump.
 - **Prohibitions / stop:** do not rewrite existing helpers. Stop if the dump is not deterministic.
+- **Done (2026-12-26).** 216 scenarios (2 profiles, 3 themes, 3 scale factors, 12 states). The record
+  holds a fingerprint per scenario over exact coordinates; `FREMINAL_TAB_BAR_LOOK=<dir>` writes the
+  shapes in full. A changed fill, a radius of 7 for 8 and a gap of 4.05 pt for 4 each failed the
+  three tests of the profile concerned. Baseline, from a kept binary so that later runs can be
+  interleaved with it:
+
+  | `tab_bar/`           | Median   |
+  | -------------------- | -------- |
+  | `few_tabs/4`         | 19.29 µs |
+  | `overflow/40`        | 38.46 µs |
+  | `groups/12`          | 48.60 µs |
+  | `overflow_groups/40` | 46.10 µs |
+  | `long_titles/8`      | 33.06 µs |
+  | `mid_drag/8`         | 32.47 µs |
 
 #### 261.2 — The item frame and the clipped row
 
