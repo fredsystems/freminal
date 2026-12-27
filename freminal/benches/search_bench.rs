@@ -36,14 +36,22 @@
 //!   shown match is in scrollback, above the splice, so this times finding that
 //!   none of them needs carrying.
 //! - `splice_and_accept`: the frame that does both that and `accept`, with some
-//!   matches on the pinned line, which the scroll renumbers.
+//!   matches on the pinned line, which the scroll renumbers. The shown matches
+//!   are the answer as numbered before the scroll, but for the last.
+//! - `splice_all`: following one scroll that renumbers every shown match, so
+//!   that all are carried. A scroll renumbers rows of the window only, so the
+//!   matches are all pinned below a scroll region, and at 100,000 the window is
+//!   made 1,002 rows tall to hold them. No display is that tall: it bounds the
+//!   cost, which at 124 by 50 cells stops at 5,952 matches.
 //! - `splice_closed`: the same scroll followed with search closed.
 //! - `splice_unmerged`: following three stages that do not merge, with the
 //!   matches placed as for `splice`. At 100,000 matches that is past the
 //!   translation budget, so this times dropping the matches instead.
 //! - `accept`: taking in a finished answer that is one splice behind the pane:
-//!   translating it and putting it in place of a different set of matches,
-//!   which frees the old set and looks for the focused match in the new one.
+//!   translating it and putting it in place of the shown matches, which frees
+//!   them. The shown matches are the answer but for the last, which is focused
+//!   and is not in the answer, so both the comparison of the two lists and the
+//!   search for the focused match go through all of them.
 //! - `refresh`: the frame in which a newer corpus arrives while results are
 //!   shown: taking it and posting it to the search thread. **This is not the
 //!   whole cost of a refresh**: the answer is taken in on a later frame, which
@@ -65,8 +73,8 @@ use crossbeam_channel::{Receiver, Sender};
 use freminal::gui::panes::follow_reflow_for_bench;
 use freminal::gui::search::matches_to_highlights;
 use freminal::gui::search_engine::{
-    CaseMatching, CompiledQuery, MATCH_CAP, QuerySyntax, ScanOutcome, SearchQuery, SearchResults,
-    SearchText, Uninterrupted,
+    CaseMatching, CompiledQuery, MATCH_CAP, MatchSpan, QuerySyntax, ScanOutcome, SearchQuery,
+    SearchResults, SearchText, Uninterrupted,
 };
 use freminal::gui::view_state::{
     BufferRequestState, CorpusRequest, SearchState, SearchStatus, ViewState,
@@ -259,7 +267,33 @@ impl Pane {
         // reflow generation.
         let pin = format!("\x1b[50;1H{pinned}\x1b[1;49r\x1b[49;1H\n");
         emulator.handle_incoming_data(pin.as_bytes());
+        Self::searching(emulator)
+    }
 
+    /// A pane whose `matches` matches are all pinned below a scroll region, so
+    /// that a scroll of the region renumbers every one. The window is as tall
+    /// as that takes, and no shorter than the other fixtures'.
+    fn all_pinned(matches: usize) -> Self {
+        let rows = matches / PER_ROW;
+        let height = SCREEN_ROWS.max(rows + 2);
+        let region = height - rows;
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(Some(10_000));
+        let _ = emulator.set_win_size(COLUMNS, height, 8, 16);
+        emulator.handle_incoming_data("\r\n".repeat(FRAME_ROWS).as_bytes());
+        let found = vec!["x".repeat(PER_ROW); rows].join("\r\n");
+        // The pinned lines, then the region above them, scrolled once so that
+        // the corpus is cut after a reflow generation.
+        let pin = format!(
+            "\x1b[{};1H{found}\x1b[1;{region}r\x1b[{region};1H\n",
+            region + 1
+        );
+        emulator.handle_incoming_data(pin.as_bytes());
+        Self::searching(emulator)
+    }
+
+    /// Open a search on `emulator`, cut its corpus and post it to the search
+    /// thread.
+    fn searching(mut emulator: TerminalEmulator) -> Self {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let corpus = emulator.internal.handler.search_corpus(0);
         let mut view = ViewState::new();
@@ -335,10 +369,25 @@ fn bench_idle(c: &mut Criterion) {
         .bench_function("idle", |b| b.iter(|| black_box(pane.frame(&snap))));
 }
 
-/// Time following `batches` of output with `matches` matches shown, leaving
-/// `left` of them.
-fn bench_follow(c: &mut Criterion, id: &str, matches: usize, batches: &[&[u8]], left: usize) {
-    let mut pane = Pane::new(matches);
+/// What following does to the matches a pane shows.
+#[derive(Clone, Copy)]
+struct Followed {
+    /// Matches still shown.
+    left: usize,
+    /// Of those, the ones on another row.
+    moved: usize,
+}
+
+/// Time `pane` following `batches` of output with `matches` matches shown,
+/// which does `expected` to them.
+fn bench_follow(
+    c: &mut Criterion,
+    id: &str,
+    mut pane: Pane,
+    matches: usize,
+    batches: &[&[u8]],
+    expected: Followed,
+) {
     let applied = pane.view.applied_reflow;
     pane.wait(applied, |search| search.status == SearchStatus::Complete);
     let shown = pane.view.search_state.matches.clone();
@@ -368,7 +417,10 @@ fn bench_follow(c: &mut Criterion, id: &str, matches: usize, batches: &[&[u8]], 
     };
     rewind(&mut pane);
     assert_eq!(pane.follow(&snap), "Followed");
-    assert_eq!(pane.view.search_state.matches.len(), left);
+    let followed = &pane.view.search_state.matches;
+    assert_eq!(followed.len(), expected.left);
+    let moved = shown.iter().zip(followed).filter(|(a, b)| a.row != b.row);
+    assert_eq!(moved.count(), expected.moved);
 
     let pane = RefCell::new(pane);
     c.benchmark_group("search_frame")
@@ -384,14 +436,32 @@ fn bench_follow(c: &mut Criterion, id: &str, matches: usize, batches: &[&[u8]], 
 fn bench_splice(c: &mut Criterion) {
     const SCROLL: &[u8] = b"\n";
     const UNSCROLL: &[u8] = b"\x1b[1+T";
+    // These matches are in scrollback, where no row is renumbered.
+    let still = |left| Followed { left, moved: 0 };
     for matches in SHOWN {
-        bench_follow(c, "splice", matches, &[SCROLL], matches);
+        let pane = Pane::new(matches);
+        bench_follow(c, "splice", pane, matches, &[SCROLL], still(matches));
     }
     // The translation budget of 250,000 steps counts three for each match,
     // carried or not: the larger count takes the path that drops them.
     let unmerged = [SCROLL, UNSCROLL, SCROLL];
-    bench_follow(c, "splice_unmerged", SHOWN[0], &unmerged, SHOWN[0]);
-    bench_follow(c, "splice_unmerged", SHOWN[1], &unmerged, 0);
+    for (matches, left) in [(SHOWN[0], SHOWN[0]), (SHOWN[1], 0)] {
+        let pane = Pane::new(matches);
+        bench_follow(c, "splice_unmerged", pane, matches, &unmerged, still(left));
+    }
+}
+
+/// `search_frame/splice_all`: following one published scroll that renumbers
+/// every shown match.
+fn bench_splice_all(c: &mut Criterion) {
+    for matches in SHOWN {
+        let all = Followed {
+            left: matches,
+            moved: matches,
+        };
+        let pane = Pane::all_pinned(matches);
+        bench_follow(c, "splice_all", pane, matches, &[b"\n"], all);
+    }
 }
 
 /// `search_frame/splice_closed`: following one published scroll above a pinned
@@ -430,10 +500,35 @@ fn bench_splice_closed(c: &mut Criterion) {
         });
 }
 
+/// Shown matches that make taking in `answer` cost the most: the same list but
+/// for the last match, one column longer, which `answer` does not hold.
+fn all_but_last(answer: &[MatchSpan]) -> Vec<MatchSpan> {
+    let mut shown = answer.to_vec();
+    shown.last_mut().unwrap().col_end += 1;
+    shown
+}
+
+/// Check that `search` is about to take in `answer` the long way: its query is
+/// the one already searched, so the focused match is looked for; the two lists
+/// differ only in their last element; and the focus is on that element, which
+/// `answer` does not hold.
+fn assert_walks_everything(search: &SearchState, answer: &[MatchSpan]) {
+    assert_eq!(search.last_searched_query, search.query);
+    assert_eq!(search.last_searched_regex, search.regex_mode);
+    assert_eq!(search.last_searched_case_sensitive, search.case_sensitive);
+    assert_eq!(search.matches.len(), answer.len());
+    let last = answer.len() - 1;
+    assert_eq!(search.matches[..last], answer[..last]);
+    assert_ne!(search.matches[last], answer[last]);
+    assert_eq!(search.current_match, last);
+    assert!(!answer.contains(&search.matches[last]));
+}
+
 /// `search_frame/splice_and_accept`: one frame of a flood with search open that
 /// both follows a published scroll above a pinned last line, with `matches`
-/// matches shown, and takes in a finished answer of as many different matches,
-/// one splice behind.
+/// matches shown, and takes in a finished answer of as many, one splice behind.
+/// The shown matches are the answer as numbered before the scroll, but for the
+/// last, which is focused and is not in the answer.
 fn bench_splice_and_accept(c: &mut Criterion) {
     for matches in SHOWN {
         // Matches on the pinned line, so that the follow has some to move:
@@ -451,23 +546,17 @@ fn bench_splice_and_accept(c: &mut Criterion) {
             .map(|results| results.matches.clone())
             .unwrap();
         assert_eq!(found.len(), matches);
-        // The shown matches, none of them in the answer.
-        let older: Vec<_> = found
-            .iter()
-            .map(|&span| {
-                let mut older = span;
-                older.col_start += 1;
-                older.col_end += 1;
-                older
-            })
-            .collect();
+        // Numbered as the answer is, before the scroll.
+        let older = all_but_last(&found);
 
         let rewind = |pane: &mut Pane| {
             pane.view.applied_reflow = behind;
             let search = &mut pane.view.search_state;
             search.matches.clone_from(&older);
-            search.current_match = 0;
+            search.current_match = matches - 1;
             search.status = SearchStatus::Complete;
+            // The query of the shown matches is the answer's.
+            search.mark_fresh();
             search.waiting_answer.clone_from(&answer);
             // A corpus was asked for a moment ago, so the throttle holds the
             // next request back.
@@ -476,6 +565,14 @@ fn bench_splice_and_accept(c: &mut Criterion) {
             while pane.input_rx.try_recv().is_ok() {}
         };
 
+        // The answer as it will be once translated, by following the same
+        // scroll with the answer's own matches shown.
+        rewind(&mut pane);
+        pane.view.search_state.matches.clone_from(&found);
+        assert_eq!(pane.follow(&snap), "Followed");
+        let translated = pane.view.search_state.matches.clone();
+        assert_eq!(translated.len(), matches);
+
         // The frame's three calls one at a time, to see what each did.
         rewind(&mut pane);
         assert_eq!(pane.follow(&snap), "Followed");
@@ -483,6 +580,8 @@ fn bench_splice_and_accept(c: &mut Criterion) {
         assert_eq!(moved.len(), matches);
         assert_ne!(moved, older, "the follow moved the shown matches");
         assert!(pane.view.search_state.waiting_answer.is_some());
+        assert_eq!(pane.view.search_state.current_match, matches - 1);
+        assert_walks_everything(&pane.view.search_state, &translated);
         let applied = pane.view.applied_reflow;
         let _ = pane
             .view
@@ -491,9 +590,9 @@ fn bench_splice_and_accept(c: &mut Criterion) {
         pane.view.search_state.advance_search(applied);
         assert!(pane.view.search_state.waiting_answer.is_none(), "accepted");
         let shown = pane.view.search_state.matches.clone();
-        assert_eq!(shown.len(), matches);
-        assert_ne!(shown, moved, "the answer replaced them");
+        assert_eq!(shown, translated, "the answer replaced them");
         assert_ne!(shown, found, "translated by the splice");
+        assert_eq!(pane.view.search_state.current_match, 0);
 
         // And the frame as it is timed.
         rewind(&mut pane);
@@ -519,6 +618,9 @@ fn bench_splice_and_accept(c: &mut Criterion) {
     }
 }
 
+/// `search_frame/accept`: taking in a finished answer of `matches` matches, one
+/// splice behind, over shown matches that are the answer but for the focused
+/// last one.
 fn bench_accept(c: &mut Criterion) {
     for matches in SHOWN {
         let mut pane = Pane::new(matches);
@@ -538,27 +640,21 @@ fn bench_accept(c: &mut Criterion) {
         pane.view.search_state.advance_search(applied);
         let found = pane.view.search_state.matches.clone();
         assert_eq!(found.len(), matches, "translated and accepted");
-        // Older matches, none of them in the answer.
-        let older: Vec<_> = found
-            .iter()
-            .map(|&span| {
-                let mut older = span;
-                older.col_start += 1;
-                older.col_end += 1;
-                older
-            })
-            .collect();
+        // The answer's rows did not move: these matches are in scrollback.
+        let older = all_but_last(&found);
 
         let rewind = |pane: &mut Pane| {
             let search = &mut pane.view.search_state;
             search.matches.clone_from(&older);
-            search.current_match = 0;
+            search.current_match = matches - 1;
             search.waiting_answer.clone_from(&answer);
         };
         rewind(&mut pane);
+        assert_walks_everything(&pane.view.search_state, &found);
         pane.view.search_state.advance_search(applied);
         assert!(pane.view.search_state.waiting_answer.is_none());
         assert_eq!(pane.view.search_state.matches, found);
+        assert_eq!(pane.view.search_state.current_match, 0);
 
         let pane = RefCell::new(pane);
         c.benchmark_group("search_frame").bench_function(
@@ -669,7 +765,8 @@ fn bench_refresh_100k(c: &mut Criterion) {
 criterion_group!(
     name = benches;
     config = configure();
-    targets = bench_search, bench_search_100k, bench_idle, bench_splice, bench_splice_closed, bench_accept,
+    targets = bench_search, bench_search_100k, bench_idle, bench_splice, bench_splice_all, bench_splice_closed,
+        bench_accept,
         bench_splice_and_accept,
         bench_refresh, bench_refresh_100k,
 );

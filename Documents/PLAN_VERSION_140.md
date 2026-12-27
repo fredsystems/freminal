@@ -1678,8 +1678,41 @@ visited and their neighbours. 20,000 random cases agree with the full walk.
   sizes; these IDs cannot test that. That it hardly depends on the number of matches follows from the
   binary search and is not measured.
 - **`81.C16` is confirmed: 1.223 ms** (1.217 to 1.236), 22% over the 1 ms bar, which stays. It equals the
-  sum of its two halves. It is close to a worst case: no old match is in the new answer, so looking for the
-  focused one walks all of it.
+  sum of its two halves. It was first called close to a worst case, because looking for the focused match was
+  said to walk the whole answer. **That was wrong:** see the figures after the fix.
+
+**Figures after the fix** (2026-12-27, six rounds, order swapped each round, 36 runs, none discarded;
+medians; before is `61383fc6`, after is `291de42b`):
+
+| Benchmark                               | Before   | After    | Change | Expected                 |
+| --------------------------------------- | -------- | -------- | ------ | ------------------------ |
+| `search_100k/highlights` (control)      | 4.685 µs | 4.683 µs | -0.0%  | none                     |
+| `search_frame/splice_closed` (control)  | 48.6 ns  | 48.1 ns  | -1.0%  | none                     |
+| `search_frame/splice/1000`              | 6.67 µs  | 0.27 µs  | -96.0% | almost all gone          |
+| `search_frame/splice/100000`            | 641 µs   | 0.43 µs  | -99.9% | almost all gone          |
+| `search_frame/splice_unmerged/1000`     | 8.23 µs  | 0.37 µs  | -95.5% | not predicted            |
+| `search_frame/splice_unmerged/100000`   | 0.53 µs  | 0.52 µs  | -1.5%  | none                     |
+| `search_frame/accept/1000`              | 5.92 µs  | 0.12 µs  | -97.9% | lower                    |
+| `search_frame/accept/100000`            | 582 µs   | 0.24 µs  | -100%  | lower                    |
+| `search_frame/splice_and_accept/1000`   | 12.6 µs  | 1.43 µs  | -88.7% | not predicted            |
+| `search_frame/splice_and_accept/100000` | 1.218 ms | 1.83 µs  | -99.8% | 0.6 ms, then below that  |
+
+- **`splice_closed` leaned:** no round was slower, and five were faster by 0.4 to 3.4%. It is half a
+  nanosecond, on a path the fix does not touch; the cause is not known.
+- **`accept` and `splice_and_accept` leave out two walks of the list.** The old matches were made by
+  shifting the answer's one column. The fixture has 100 matches side by side on a row, so the first old
+  match equals the second new one: the focused match is found at once, and comparing the lists stops at the
+  first element. A focused match late in the list or gone, and an answer that is the same as what is shown,
+  each walk all of it. What the figures do show is that translating costs next to nothing.
+- **`81.C16` therefore stays open** until the frame is timed with both walks in it.
+- **`splice` is the usual case only:** every match is above the scroll, so nothing is carried. A scroll
+  that affects every match still carries them all, and that is not measured.
+
+**Corrected before the next run:** in `accept` and `splice_and_accept` the shown matches are now the answer
+but for the last, which is focused and is not in the answer, so both walks run in full; each benchmark
+checks that they do. `splice_all` is new: every match is pinned below the scroll, so all are carried. A
+scroll renumbers rows of the window only, so 124 by 50 cells allow at most 5,952 such matches. The 100,000
+ID needs a window 1,002 rows tall, which no display has; it bounds the cost and is not a case to expect.
 
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
@@ -1957,6 +1990,18 @@ Taken by the orchestrator on 2026-12-27.
 - **For the pull request:** the highlight result is one measurement, -88%. That the cost does not depend on
   the number of matches is reasoning, not evidence. Of two runs of the same protocol, the control leaned
   0.7% in one and not at all in the other; state both.
+- **`R81.26`, clarified:** its limit of one attempt covers the optimisation. Correcting the `accept`
+  benchmarks is not an attempt; if the corrected frame is over 1 ms, `81.C16` closes as a measured miss.
+- **For the pull request, on the fix to 81.7:**
+  - Lead with the scroll: 100,000 matches shown, 641 µs to 0.43 µs, the usual case. Beside it, say what a
+    scroll that affects every match costs, or why a real terminal cannot produce one.
+  - Never call the 1.223 ms frame a worst case: it left out two walks of the list, so the real frame before
+    the fix cost more.
+  - Report the 1.0% lean of `splice_closed` as the 0.7% one was: below what the protocol resolves, on a path
+    the fix does not touch.
+  - Three times a benchmark here turned out not to reach what it named: the one first chosen to judge 81.6b,
+    two planned comparisons, and `accept`. Each was found by asking what is timed, and the figures reported
+    are the ones that survived that question.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions
