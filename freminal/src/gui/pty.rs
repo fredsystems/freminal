@@ -48,6 +48,7 @@ use freminal_windowing::{RepaintProxy, WindowId};
 use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
 use super::pane_spawn_site::PaneSpawnChoice;
 use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
+use super::search_reply::{SearchReplySender, search_reply_channel};
 
 /// Ask the system allocator to release free heap pages back to the OS.
 ///
@@ -2361,7 +2362,7 @@ pub fn spawn_pty_tab(
     let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
     let window_cmd_budget = WindowCommandBudget::default();
     let (clipboard_tx, clipboard_rx) = clipboard_channel();
-    let (search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+    let (search_buffer_tx, search_buffer_rx) = search_reply_channel();
     let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
 
@@ -2471,7 +2472,7 @@ fn spawn_pty_consumer_thread(
     input_rx: Receiver<InputEvent>,
     window_cmd_tx: Sender<WindowCommand>,
     clipboard_tx: Sender<String>,
-    search_buffer_tx: Sender<SearchCorpus>,
+    search_buffer_tx: SearchReplySender,
     child_exit_rx: Option<Receiver<ChildExitStatus>>,
     arc_swap: Arc<ArcSwap<TerminalSnapshot>>,
     repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
@@ -2659,7 +2660,7 @@ fn spawn_pty_consumer_thread(
                 |emulator: &mut TerminalEmulator,
                  msg: std::result::Result<InputEvent, crossbeam_channel::RecvError>,
                  clipboard_tx: &crossbeam_channel::Sender<String>,
-                 search_buffer_tx: &crossbeam_channel::Sender<SearchCorpus>,
+                 search_buffer_tx: &SearchReplySender,
                  child_life: ChildLife|
                  -> InputOutcome {
                     let Ok(event) = msg else {
@@ -2840,7 +2841,9 @@ fn spawn_pty_consumer_thread(
                             // matches as stable row numbers and detect a stale
                             // corpus even at scrollback capacity.
                             let corpus = emulator.internal.handler.search_corpus(0);
-                            let _ = search_buffer_tx.send(corpus);
+                            // Never blocks: the GUI may not read this reply for
+                            // a long time, or at all.
+                            search_buffer_tx.send(corpus);
                         }
                         InputEvent::ClearScrollback => {
                             // Drop every scrollback row; the visible display
@@ -4631,7 +4634,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, _search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
 
@@ -4821,6 +4824,7 @@ mod tests {
         write_rx: Receiver<PtyWrite>,
         visibility: PaneVisibilityHandle,
         reader_shutdown: Arc<AtomicBool>,
+        search_buffer_rx: Receiver<SearchCorpus>,
     }
 
     /// Start a headless consumer thread with a fake child-exit channel.
@@ -4830,7 +4834,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
@@ -4868,6 +4872,7 @@ mod tests {
             write_rx,
             visibility,
             reader_shutdown,
+            search_buffer_rx,
         }
     }
 
@@ -4921,6 +4926,40 @@ mod tests {
         drop(pty_read_tx);
         assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
         assert!(reader_shutdown.load(Ordering::Acquire));
+    }
+
+    /// Closing search and opening it again before the first reply arrives
+    /// leaves two corpus requests in the queue, and the GUI reads replies only
+    /// on a frame it draws. The consumer thread must answer both without
+    /// waiting for a reader, or the pane stops handling output and input.
+    #[test]
+    fn unread_search_replies_do_not_stop_the_pane() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(InputEvent::RequestSearchBuffer).unwrap();
+        h.input_tx.send(InputEvent::RequestSearchBuffer).unwrap();
+        // Input is handled in order, so this key reaches the child only once
+        // both requests have been answered.
+        h.input_tx.send(InputEvent::Key(b"k".to_vec())).unwrap();
+        loop {
+            // The wait is a hang guard, not a measurement.
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) if bytes == b"k" => break,
+                Ok(_) => {}
+                Err(e) => panic!("the consumer thread stopped at an unread search reply: {e}"),
+            }
+        }
+
+        // Child output is still processed too: the terminal answers DA1.
+        h.pty_read_tx.send(pty_read("\x1b[c")).unwrap();
+        assert!(
+            matches!(h.write_rx.recv_timeout(EXIT_WAIT), Ok(PtyWrite::Write(_))),
+            "output after the search replies was not processed"
+        );
+        assert_eq!(
+            h.search_buffer_rx.len(),
+            1,
+            "only the newest reply is kept for the GUI"
+        );
     }
 
     /// A program that keeps writing while the pane's output is held for the
@@ -6609,7 +6648,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, _search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let budget = WindowCommandBudget::default();
@@ -7352,7 +7391,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, _search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let reader_shutdown = Arc::new(AtomicBool::new(false));

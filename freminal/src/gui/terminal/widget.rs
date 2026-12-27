@@ -61,6 +61,7 @@ use super::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
             show_search_bar,
         },
+        search_reply::take_reply,
     },
     alt_text::HostPlatform,
     coords::{encode_egui_mouse_pos_as_usize, flat_index_for_cell, running_block_extent},
@@ -4239,7 +4240,9 @@ impl FreminalTerminalWidget {
         let raw_cursor_blink = frame_cursor.raw_blink;
 
         // Search: request the full buffer from the PTY thread when needed,
-        // then run (or re-run) the search against the cached corpus.
+        // then run (or re-run) the search against the cached corpus. The reply
+        // is taken even while search is closed, so a late one is not kept.
+        let reply = take_reply(search_buffer_rx, &view_state.search_state);
         let search_error: Option<String> = if view_state.search_state.is_open {
             // Corpus exchange. `step_corpus` accepts whatever the PTY thread
             // has sent (matches are stable row numbers, so a slightly old
@@ -4248,7 +4251,6 @@ impl FreminalTerminalWidget {
             // old enough. At scrollback capacity the extent advances with every
             // evicted row, so a reply that must equal the live extent is never
             // accepted.
-            let reply = search_buffer_rx.try_iter().last();
             match view_state.search_state.step_corpus(
                 reply,
                 snap.extent(),

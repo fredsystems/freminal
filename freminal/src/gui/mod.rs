@@ -90,6 +90,7 @@ mod published_frame_state;
 pub mod recording;
 mod rendering;
 mod run;
+mod search_reply;
 mod select_list;
 mod selection_unit;
 mod session;

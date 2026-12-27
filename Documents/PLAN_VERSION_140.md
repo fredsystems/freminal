@@ -813,6 +813,11 @@ changed and the results, then waits for review.
 - **Prohibitions:** no change to `step_corpus` rules or to `input_event_needs_repaint`.
 - **Stop:** the end-to-end test cannot be made deterministic without a sleep.
 
+**Done.** The freeze reproduced: `unread_search_replies_do_not_stop_the_pane` drives the real consumer
+thread, timed out at its 30-second hang guard before the fix, and passes in 10 ms after it. It needs
+search closed (or the pane hidden) with two replies unread, so opening and closing search twice
+before the first reply is enough.
+
 #### 81.3 — Lasting search errors, and highlights that follow new results (`81.C2`, `81.C3`)
 
 - **Scope:** `view_state.rs`, `search.rs`, `terminal/widget.rs`.
@@ -941,9 +946,9 @@ changed and the results, then waits for review.
   thread does a blocking send on a one-slot channel that the GUI drains only while search is open and
   the pane is drawn. Opening, closing, reopening and closing search before the first reply lands
   leaves two requests outstanding: the first reply fills the slot and the second blocks. The pane then
-  handles no output or input until search is reopened there. A scratch test confirmed that
-  `SearchState` sends both requests; the block itself was read from the code, not reproduced. A reply
-  left in the slot also keeps the whole corpus in memory. **Home: 81.2.**
+  handles no output or input until search is reopened there. Reproduced
+  through the real consumer thread in 81.2. A reply left in the slot also kept the whole corpus in
+  memory. **Fixed in 81.2.**
 - **`81.C2` — the pattern error lasts one frame** (`widget.rs:4243`, `:6198`). The message is a local
   set only on the frame that searches, and the search marks itself fresh, so the next frame shows "No
   matches". A scratch test confirmed the state change. The text is also the crate's multi-line
