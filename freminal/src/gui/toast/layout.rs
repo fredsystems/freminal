@@ -77,7 +77,8 @@ const MAX_ERROR_DETAIL_LINES: usize = 6;
 /// Text is measured every frame, and a program in the terminal can send a
 /// megabyte of it, so the work must not follow its length. A line is under
 /// [`MAX_PILL_WIDTH_PTS`] wide, which 128 of even the narrowest letters overflow,
-/// so no visible text is lost.
+/// so ordinary text is never cut short of the line. Text with several combining
+/// marks on every letter can be.
 const MAX_MEASURED_CHARS_PER_LINE: usize = 128;
 /// The most chars of the source text read for each char measured. Whitespace
 /// runs collapse to one space, so an indented log needs more than one; text

@@ -2,6 +2,6 @@ kind = "changed"
 area = "ui"
 summary = "Error messages that were cut off after one line now wrap, up to six lines."
 details = """
-Messages that already fit look the same as before. This includes notifications that a program marks
-as critical, which are shown as errors.
+Messages that already fit look the same as before. Failed commands, programs that
+report an error, and notifications a program marks as critical are shown as errors, so they wrap too.
 """

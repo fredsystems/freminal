@@ -1700,15 +1700,26 @@ fixing the first, also by reading.
 - **`265.C7` — A program could set the cost of every frame with a long notification**
   (`toast/layout.rs`, `fit_text`). Found while costing wrapped error messages; it predates this
   branch. A toast's whole text was measured again on every frame, about twice over, to show one line
-  of it. A notification can carry 1 MB, and a critical one stays until dismissed. _Impact:_
-  untrusted output, including a remote host's, set unbounded work on the GUI thread. _Measured:_ see
-  the table below. _Fix:_ at most 128 chars are measured for each line a text may take, for titles,
-  details and button labels. _Tests:_ a counter of chars measured has a fixed maximum at 1 MB and
-  does not change at 2 MB; both sides of the limit; the narrowest letters overflow a line before it.
-  _Fixed_ here (`R265.20`). Caching the measurement is `FUTURE_PLANS.md` B.92.
+  of it. _Impact:_ untrusted output, including a remote host's, set unbounded work on the GUI
+  thread. What a program could reach, and _Measured_ costs, are below. _Fix:_ at most 128 chars are
+  measured for each line a text may take, for titles, details and button labels. _Tests:_ a counter
+  of chars measured has a fixed maximum at 1 MB and does not change at 2 MB; both sides of the
+  limit; the narrowest letters overflow a line before it. _Fixed_ here (`R265.20`). Caching the
+  measurement is `FUTURE_PLANS.md` B.92.
+
+  | Sent by a program               | Most text                      | Shown for               |
+  | ------------------------------- | ------------------------------ | ----------------------- |
+  | OSC 9 or 777 notification       | About 1 MB (`MAX_OSC_BYTES`)   | 6 s, longer if hovered  |
+  | Critical OSC 99 notification    | 1,024 chars per title and body | Until dismissed         |
+  | Failed command, faked (OSC 133) | A screenful of text            | 15 s, longer if hovered |
+
+  So no single message was both huge and lasting. A program could keep the cost up by sending more,
+  and up to five messages show at once.
 
   Chars measured per frame for one error toast, which do not depend on the machine's load. The times
-  are approximate: release build, shared machine. "Before" is `89c98b3d`.
+  are approximate: release build, shared machine. "Before" is `89c98b3d`. The toast measured is an
+  error. Before the fix every kind was fitted by the same code, so the 64 KB and 1 MB rows also
+  stand for the OSC 9 and 777 toasts that could reach them.
 
   | Detail       | Chars before | Chars now | Time before | Time now |
   | ------------ | ------------ | --------- | ----------- | -------- |
@@ -1747,10 +1758,11 @@ save runs only while one window is left, and Quit All passes its own window in.
   the file.
 - _When, later on._ A restored pane ended by itself without input, or a restored window is still
   waiting to open. The save itself checks for these: when every pane goes, nothing is saved and
-  nothing needs copying. The file still lists the pane at that point, because no save has dropped
-  it yet. A pane counts only until a copy holds it: panes that go one by one would otherwise each add
-  a copy with fewer panes, and push the complete one out. A save first polls every pane, because one
-  that has just ended in a hidden window would be saved without its folder.
+  nothing needs copying. The file still lists the pane at that point, because no save has dropped it
+  yet. A pane counts only until a copy holds it: panes that go one by one would otherwise each add a
+  copy with fewer panes, and push the complete one out. A save first polls the panes of every
+  window, because one that has just ended in a hidden window would be saved without its folder. The
+  window that Quit All is chosen from was polled earlier in the same frame.
 - _Order._ The problem only marks a copy as needed. The next frame with a live window makes it, and
   every save makes it first if it is still needed. With no live window nothing is saved, so nothing
   is copied. If the copy fails, no save replaces the file until a copy succeeds.

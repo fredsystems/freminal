@@ -871,6 +871,15 @@ mod protection_tests {
         (gui, ids, dir)
     }
 
+    /// A restored or library window the system has not opened.
+    fn waiting_window(source: LayoutSource) -> PendingLayoutWindow {
+        let layout = "[[windows]]\n[[windows.tabs]]\n[[windows.tabs.panes]]\nid = \"a\"\n";
+        let resolved = Layout::from_str_content(Path::new("test.toml"), layout)
+            .and_then(|layout| layout.resolve())
+            .expect("resolves");
+        PendingLayoutWindow::new(resolved.windows[0].clone(), source)
+    }
+
     /// End the program of `pane` in window `window`, which closes the pane at
     /// the next pass.
     fn end(gui: &mut FreminalGui, window: u64, pane: PaneId, input: ChildInput) {
@@ -1126,6 +1135,43 @@ mod protection_tests {
         assert_eq!(read(&copies(&dir)[0]), SAVED);
     }
 
+    /// A copy already made for another reason holds the waiting window too.
+    /// It is made between saves, as soon as a window can show the message.
+    #[test]
+    fn a_waiting_window_asks_for_no_second_copy() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session");
+        gui.pending_layout_windows
+            .push_back(waiting_window(LayoutSource::LastSession));
+        gui.request_session_copy();
+        gui.poll_session_copy();
+        assert_eq!(copies(&dir).len(), 1, "copied between saves");
+
+        gui.maybe_auto_save_session(None);
+        assert_ne!(read(&session_in(&dir)), SAVED, "the first save replaced it");
+        gui.last_session_fingerprint = None;
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 1);
+        assert_eq!(gui.toasts.borrow().len(), 1);
+    }
+
+    /// Finding nothing to copy is not a copy: panes restored earlier are still
+    /// kept if they go later.
+    #[test]
+    fn a_missing_file_does_not_count_as_copied() {
+        let (mut gui, ids, dir) = restored(&[2]);
+        std::fs::remove_file(session_in(&dir)).expect("delete the session");
+        gui.request_session_copy();
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 0);
+        std::fs::write(session_in(&dir), SAVED).expect("write the session again");
+
+        end(&mut gui, 1, ids[0][0], ChildInput::Never);
+        pass(&mut gui, 1);
+        gui.maybe_auto_save_session(None);
+        assert_eq!(copies(&dir).len(), 1);
+    }
+
     /// The program ended but its window has not run since, as when it is
     /// hidden. The copy is made by the very save that finds out.
     #[test]
@@ -1176,15 +1222,7 @@ mod protection_tests {
         for (source, expected) in [(LayoutSource::LastSession, 1), (LayoutSource::Library, 0)] {
             let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
             std::fs::write(session_in(&dir), SAVED).expect("write the session");
-            let layout = "[[windows]]\n[[windows.tabs]]\n[[windows.tabs.panes]]\nid = \"a\"\n";
-            let resolved = Layout::from_str_content(Path::new("test.toml"), layout)
-                .and_then(|layout| layout.resolve())
-                .expect("resolves");
-            gui.pending_layout_windows
-                .push_back(PendingLayoutWindow::new(
-                    resolved.windows[0].clone(),
-                    source,
-                ));
+            gui.pending_layout_windows.push_back(waiting_window(source));
 
             gui.maybe_auto_save_session(None);
             assert_ne!(read(&session_in(&dir)), SAVED, "the save went ahead");

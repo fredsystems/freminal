@@ -242,9 +242,11 @@ impl FreminalGui {
         match keep_copy(&session, SystemTime::now()) {
             Ok(kept) => {
                 self.session_copy.set(SessionCopyNeed::NotNeeded);
-                self.restored_session.note_copied();
-                self.take_waiting_session_windows();
                 if let KeptCopy::Written(copy) | KeptCopy::AlreadyKept(copy) = kept {
+                    // It holds every pane and waiting window of the session, so
+                    // none of them asks for another.
+                    self.restored_session.note_copied();
+                    self.take_waiting_session_windows();
                     info!("The last session is kept in {}", copy.display());
                     self.push_error_toast(
                         "Last session is incomplete",
