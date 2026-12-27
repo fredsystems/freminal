@@ -744,8 +744,10 @@ mod tests {
         assert_eq!(results.total, MatchTotal::Exact);
     }
 
-    /// The newer rows fill the cap exactly, so the one match too many is only
-    /// seen by reading on.
+    /// The newer rows fill the cap exactly at the end of a row, so the one
+    /// match too many is only seen by reading on. A scan that stopped once it
+    /// was full would call the total exact, and the counter would show it
+    /// without its `+`.
     #[test]
     fn a_match_in_a_row_older_than_a_full_result_makes_it_capped() {
         let mut rows = vec!["a".to_owned(), "zzz".to_owned()];

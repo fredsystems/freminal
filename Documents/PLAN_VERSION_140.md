@@ -968,7 +968,7 @@ per-run medians; the spread is (slowest - fastest) / median over the rounds.
 - **Stop:** an existing expected result would change, other than under `Q81.5`.
 - **Gate:** every `search` ID.
 
-**Done; its measurements are pending.** No existing expected result changed. Eleven deliberate faults
+**Done.** No existing expected result changed. Eleven deliberate faults
 (among them keeping the oldest matches, a wrong total on either side of the cap, a query limit in bytes,
 an ignored cancel and a 1 MiB pattern limit) each fail at least one test. For whoever reads the figures:
 
@@ -978,6 +978,31 @@ an ignored cancel and a 1 MiB pattern limit) each fail at least one test. For wh
 - **Memory.** A plain ASCII row costs one byte per cell plus 16 per row. Any other row also keeps 16
   bytes per cell, so a scrollback made only of such rows takes about what the raw corpus did (17 bytes
   per cell). That is the worst case, not a regression over it.
+
+**Gate passed (2026-12-27).** Both binaries were built from the merged tree `607e1b23` in one dev shell;
+"before" has only the Rust changes of `32c7c6c7` taken out. Six alternating rounds, 24 runs, none
+discarded. A **first search** is `extract` (4.34 ms and 43.2 ms) plus the query: what a newly arrived
+corpus costs. A **repeat search** is the query alone: what a changed query costs on a corpus already
+extracted. Before, both cost the same.
+
+| ID                        | Before  | First search | Change | Repeat search | Change |
+| ------------------------- | ------- | ------------ | ------ | ------------- | ------ |
+| `literal_hit/10000`       | 7.65 ms | 5.22 ms      | -32%   | 0.872 ms      | -89%   |
+| `literal_miss/10000`      | 8.14 ms | 4.59 ms      | -44%   | 0.250 ms      | -97%   |
+| `regex_every_char/10000`  | 30.6 ms | 7.21 ms      | -76%   | 2.89 ms       | -91%   |
+| `regex_heavy/10000`       | 83.8 ms | 82.9 ms      | -1%    | 78.6 ms       | -6%    |
+| `literal_hit/100000`      | 75.4 ms | 51.5 ms      | -32%   | 8.34 ms       | -89%   |
+| `literal_miss/100000`     | 79.2 ms | 45.5 ms      | -43%   | 2.28 ms       | -97%   |
+| `regex_every_char/100000` | 299 ms  | 46.0 ms      | -85%   | 2.82 ms       | -99%   |
+| `regex_heavy/100000`      | 648 ms  | 620 ms       | -4%    | 577 ms        | -11%   |
+
+- **An ordinary first search is a third to under a half cheaper.** The large figures belong to a repeat
+  search only and must not be quoted as the speed-up. `regex_every_char` also gains from stopping at the
+  cap, so it finds less than before.
+- **`regex_heavy` is still a stall.** The regex engine is the whole cost, and no change here could reduce
+  it: 0.58 to 0.62 s on the GUI thread at 100,000 rows until 81.6.
+- **`highlights`** went from 0.343 ms to 0.042 ms and from 4.66 ms to 0.042 ms. That is the cap giving it
+  fewer matches to walk, not faster code; 81.7 changes the code.
 
 #### 81.6 — Move matching to a worker
 
@@ -1057,6 +1082,12 @@ an ignored cancel and a 1 MiB pattern limit) each fail at least one test. For wh
   fuzzed upstream. The fuzz crate does not link `freminal`, and linking the GUI stack to reach a
   small pure module is a poor trade. Property tests in 81.5 cover the column arithmetic, and work is
   bounded by a match counter and a between-rows cancel check rather than by time.
+
+### Task 81 working note: breaking code on purpose
+
+Stage or commit the work before breaking it to test the tests, and run one fault at a time. In 81.5 two
+fault runs shared a backup and overwrote `search_engine.rs`, which git did not hold yet. It was recovered
+from generated documentation. With the work staged, undoing a fault is `git restore`.
 
 ### Task 81 cleanup entries
 
