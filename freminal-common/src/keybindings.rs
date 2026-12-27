@@ -861,6 +861,23 @@ pub enum KeyAction {
     /// (taken by [`Self::ToggleRecording`]), NOT `Ctrl+Shift+P` (reserved
     /// for the forthcoming command palette).
     ShowCommandHistory,
+    /// Open the command palette, a searchable list of every action.
+    ///
+    /// Not available yet: the action is accepted in `[keybindings]` but does
+    /// nothing. No default binding; `Ctrl+Shift+P` is reserved for it.
+    OpenCommandPalette,
+    /// Label the links and other patterns on screen so one can be picked by
+    /// typing its label.
+    ///
+    /// Not available yet: the action is accepted in `[keybindings]` but does
+    /// nothing. No default binding; `Ctrl+Shift+E` is reserved for it.
+    EnterHintsMode,
+    /// Turn font ligatures on or off for the current session.
+    ///
+    /// Not available yet: the action is accepted in `[keybindings]` but does
+    /// nothing. Unbound by default. Users who want a shortcut should add a
+    /// binding in `[keybindings]`.
+    ToggleLigatures,
 
     // -- Pane management ---------------------------------------------------
     /// Split the focused pane vertically (left | right, vertical divider).
@@ -985,6 +1002,9 @@ impl KeyAction {
             Self::CopyCommandOutputAtCursor => "copy_command_output_at_cursor",
             Self::ToggleRecording => "toggle_recording",
             Self::ShowCommandHistory => "show_command_history",
+            Self::OpenCommandPalette => "open_command_palette",
+            Self::EnterHintsMode => "enter_hints_mode",
+            Self::ToggleLigatures => "toggle_ligatures",
             Self::SplitVertical => "split_vertical",
             Self::SplitHorizontal => "split_horizontal",
             Self::ClosePane => "close_pane",
@@ -1063,6 +1083,9 @@ impl KeyAction {
             Self::CopyCommandOutputAtCursor => "Copy Command Output at Cursor",
             Self::ToggleRecording => "Toggle Recording",
             Self::ShowCommandHistory => "Show Command History",
+            Self::OpenCommandPalette => "Command Palette",
+            Self::EnterHintsMode => "Hints Mode",
+            Self::ToggleLigatures => "Toggle Ligatures",
             Self::SplitVertical => "Split Vertical",
             Self::SplitHorizontal => "Split Horizontal",
             Self::ClosePane => "Close Pane",
@@ -1138,6 +1161,9 @@ impl KeyAction {
         Self::CopyCommandOutputAtCursor,
         Self::ToggleRecording,
         Self::ShowCommandHistory,
+        Self::OpenCommandPalette,
+        Self::EnterHintsMode,
+        Self::ToggleLigatures,
         Self::SplitVertical,
         Self::SplitHorizontal,
         Self::ClosePane,
@@ -1225,6 +1251,9 @@ impl FromStr for KeyAction {
             "copy_command_output_at_cursor" => Ok(Self::CopyCommandOutputAtCursor),
             "toggle_recording" => Ok(Self::ToggleRecording),
             "show_command_history" => Ok(Self::ShowCommandHistory),
+            "open_command_palette" => Ok(Self::OpenCommandPalette),
+            "enter_hints_mode" => Ok(Self::EnterHintsMode),
+            "toggle_ligatures" => Ok(Self::ToggleLigatures),
             "split_vertical" => Ok(Self::SplitVertical),
             "split_horizontal" => Ok(Self::SplitHorizontal),
             "close_pane" => Ok(Self::ClosePane),
@@ -1567,6 +1596,14 @@ fn register_misc_bindings(map: &mut BindingMap) {
         KeyCombo::new(BindingKey::M, BindingModifiers::CTRL_SHIFT),
         KeyAction::ShowCommandHistory,
     );
+
+    // `OpenCommandPalette`, `EnterHintsMode` and `ToggleLigatures` do nothing
+    // yet and are deliberately unbound: a bound key is always consumed, so
+    // binding one now would take the key from the running program and give
+    // nothing back. Two combos are reserved for when they work:
+    //   - Ctrl+Shift+P — the command palette.
+    //   - Ctrl+Shift+E — hints mode, as in kitty.
+    // `ToggleLigatures` stays unbound, like the fold actions above.
 }
 
 /// Register built-in multiplexer (split pane) bindings.
@@ -1971,7 +2008,7 @@ mod tests {
         // roundtrip test above covers ALL, and name() is exhaustive.
         assert_eq!(
             KeyAction::ALL.len(),
-            67,
+            70,
             "KeyAction::ALL should contain all variants"
         );
     }
@@ -2444,6 +2481,38 @@ mod tests {
             assert_eq!(name.parse::<KeyAction>().unwrap(), action);
             assert!(KeyAction::ALL.contains(&action));
             assert!(BindingMap::default().combo_for(action).is_none());
+        }
+    }
+
+    #[test]
+    fn actions_without_behaviour_yet_round_trip_and_take_no_key() {
+        let cases = [
+            (
+                KeyAction::OpenCommandPalette,
+                "open_command_palette",
+                "Command Palette",
+            ),
+            (KeyAction::EnterHintsMode, "enter_hints_mode", "Hints Mode"),
+            (
+                KeyAction::ToggleLigatures,
+                "toggle_ligatures",
+                "Toggle Ligatures",
+            ),
+        ];
+        let map = BindingMap::default();
+        for (action, name, label) in cases {
+            assert_eq!(action.name(), name);
+            assert_eq!(action.display_label(), label);
+            assert_eq!(name.parse::<KeyAction>().unwrap(), action);
+            assert!(KeyAction::ALL.contains(&action));
+            assert!(map.combo_for(action).is_none(), "{action:?} is bound");
+        }
+        // The combos kept for them still reach the running program.
+        for key in [BindingKey::P, BindingKey::E] {
+            assert_eq!(
+                map.lookup(&KeyCombo::new(key, BindingModifiers::CTRL_SHIFT)),
+                None
+            );
         }
     }
 

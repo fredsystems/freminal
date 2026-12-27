@@ -50,6 +50,7 @@ use crate::gui::program_status_watch::ProgramStatusLook;
 use crate::gui::tab_groups::{TabGroup, TabGroupId};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
+use crate::gui::window_overlay::OverlayPresence;
 use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
 
 /// Number of frames after window creation during which chrome is always
@@ -83,10 +84,8 @@ pub const fn is_chrome_warming_up(frames_rendered: u32) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 pub struct ChromeSignals {
     /// Any menu/dropdown, modal/dialog, or tab-rename editor open
-    /// (`ui_overlay_open` in `app_impl.rs`, itself `any_menu_open ||
-    /// pending_save_layout.is_some() || about_window_open ||
-    /// welcome.is_open() || renaming_tab.is_some() || consent.is_open() ||
-    /// layout_picker.is_open()`).
+    /// (`ui_overlay_open` in `app_impl.rs`: an open menu, or any overlay
+    /// `FreminalGui::modal_open` reports).
     pub any_overlay_open: bool,
     /// Theme, profile, or background-opacity change (`style_cache` miss).
     pub style_changed: bool,
@@ -282,20 +281,14 @@ impl ChromeSignals {
 /// a dynamic collection), which is what makes a plain `PartialEq` diff
 /// ([`dismissible_presence_transitioned`]) a correct membership-change test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct DismissiblePresence {
-    /// The "About Freminal" dialog (`FreminalGui::about_window_open`).
-    pub about: bool,
-    /// The first-run welcome overlay (`FreminalGui::welcome`).
-    pub welcome: bool,
+    /// The open dialogs that have no signal of their own (see
+    /// [`OverlayPresence`]).
+    pub overlays: OverlayPresence,
     /// The consent prompt on screen, if any (`PerWindowState::consent`). It
     /// carries the prompt's id so a prompt replaced by its successor in one
     /// frame still counts as a presence transition.
     pub consent_prompt: Option<ConsentPromptId>,
-    /// The layout picker (`PerWindowState::layout_picker`).
-    pub layout_picker: bool,
-    /// The floating "Save Layout" name-entry prompt (`FreminalGui::pending_save_layout`).
-    pub save_layout_prompt: bool,
     /// Whether the shared toast stack is non-empty (`FreminalGui::toasts`).
     pub any_toast: bool,
 }
@@ -1401,6 +1394,7 @@ mod tests {
     use crate::gui::search::SearchOverlaySafety;
     use crate::gui::tabs::TabId;
     use crate::gui::terminal::cursor_appearance::EchoState;
+    use crate::gui::window_overlay::{OverlayPresence, OverlayState, WindowOverlay};
     use freminal_windowing::ChromeDamage;
 
     /// A `PaneId` distinct from [`PaneId::first`], for tests that need two
@@ -1628,22 +1622,20 @@ mod tests {
     #[test]
     fn each_dismissible_field_differing_alone_is_transitioned() {
         let base = DismissiblePresence::default();
+        let only_open = |opened: WindowOverlay| DismissiblePresence {
+            overlays: OverlayPresence::sample(|overlay| {
+                if overlay == opened {
+                    OverlayState::Open
+                } else {
+                    OverlayState::Closed
+                }
+            }),
+            ..base
+        };
 
         let variants: Vec<(&str, DismissiblePresence)> = vec![
-            (
-                "about",
-                DismissiblePresence {
-                    about: true,
-                    ..base
-                },
-            ),
-            (
-                "welcome",
-                DismissiblePresence {
-                    welcome: true,
-                    ..base
-                },
-            ),
+            ("about", only_open(WindowOverlay::About)),
+            ("welcome", only_open(WindowOverlay::Welcome)),
             (
                 "consent_prompt",
                 DismissiblePresence {
@@ -1651,19 +1643,10 @@ mod tests {
                     ..base
                 },
             ),
-            (
-                "layout_picker",
-                DismissiblePresence {
-                    layout_picker: true,
-                    ..base
-                },
-            ),
+            ("layout_picker", only_open(WindowOverlay::LayoutPicker)),
             (
                 "save_layout_prompt",
-                DismissiblePresence {
-                    save_layout_prompt: true,
-                    ..base
-                },
+                only_open(WindowOverlay::SaveLayoutPrompt),
             ),
             (
                 "any_toast",

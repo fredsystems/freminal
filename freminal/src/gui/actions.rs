@@ -16,7 +16,9 @@ use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tab_groups::TabGroupId;
 use super::tab_spawning::TabPlacement;
 use super::tabs::{Tab, TabId, TabManager};
-use super::terminal::input::{TerminalResetRequest, request_terminal_reset};
+use super::terminal::input::{
+    TerminalResetRequest, dispatch_binding_action, request_terminal_reset,
+};
 use super::terminal::primary_selection::publish_settled_selection;
 use super::toast::{ToastKind, ToastPlacement};
 use super::view_state::{PasteAudience, PasteGuardMode};
@@ -729,10 +731,23 @@ impl super::FreminalGui {
     /// and this method drains that queue after the menu bar finishes
     /// rendering, applying each action to the active pane.
     ///
-    /// Actions that are local to the active pane (Copy, Paste, Select All)
-    /// are dispatched directly here.  Other actions (`OpenSearch`,
-    /// `SaveLayout`, etc.) are pushed onto `all_deferred_actions` and
-    /// dispatched later by `dispatch_deferred_action` with full GUI state.
+    /// This is also the way to run any [`KeyAction`] that did not come from a
+    /// key: pushing it onto that queue has the effect its bound key has in the
+    /// active pane. Actions local to the active pane (Copy, Select All, scrolling,
+    /// folds, copies of a command's output, clearing and resetting) are applied
+    /// here. Every other action
+    /// (`OpenSearch`, `SaveLayout`, etc.) is pushed onto `all_deferred_actions`
+    /// and dispatched later by `dispatch_deferred_action` with full GUI state.
+    /// The match names every action, so a new one has to choose its route.
+    ///
+    /// Actions applied at the input layer do not build on each other within a
+    /// frame. Each one first resets the view's scroll offset to the published
+    /// snapshot's, and so does the pane loop before it handles that frame's
+    /// keys and wheel. What an earlier one did to the offset is therefore lost
+    /// to whatever comes next, until the PTY thread has published a snapshot
+    /// that includes it.
+    ///
+    /// [`KeyAction`]: freminal_common::keybindings::KeyAction
     pub(super) fn dispatch_menu_action(
         win: &mut PerWindowState,
         action: freminal_common::keybindings::KeyAction,
@@ -741,37 +756,7 @@ impl super::FreminalGui {
         use freminal_common::keybindings::KeyAction;
 
         match action {
-            KeyAction::Copy => {
-                let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
-                    warn!("Menu Copy: active tab has no active pane");
-                    return;
-                };
-                let Some((start, end)) = pane.view_state.selection.normalised() else {
-                    // No selection — nothing to copy.  Silently ignore; the
-                    // menu item is always enabled but this is a benign no-op.
-                    return;
-                };
-                if let Err(e) = pane.input_tx.send(InputEvent::ExtractSelection {
-                    start_row: start.row,
-                    start_col: start.col,
-                    end_row: end.row,
-                    end_col: end.col,
-                    reflow: pane.view_state.applied_reflow,
-                    shape: pane.view_state.selection.shape,
-                }) {
-                    error!("Menu Copy: failed to send ExtractSelection to PTY: {e}");
-                } else {
-                    // Register the copy now, with the selection as it is at
-                    // this send: the pane may not be drawn for several frames
-                    // (background tab, hidden by a zoom), and a selection made
-                    // meanwhile must not be mistaken for the one copied.
-                    pane.view_state.copy_request.begin(
-                        CopyDestination::Clipboard,
-                        SelectionAfterCopy::ClearIfUnchanged(pane.view_state.selection.clone()),
-                        std::time::Instant::now(),
-                    );
-                }
-            }
+            KeyAction::Copy => Self::copy_active_pane_selection(win),
             KeyAction::Paste => {
                 // Defer to `dispatch_deferred_action` so the smart paste guard
                 // can analyze the clipboard with access to the live
@@ -803,10 +788,149 @@ impl super::FreminalGui {
                     win.refused_resets.push(pane_id);
                 }
             }
-            // Everything else (OpenSearch, SaveLayout, etc.) needs full GUI
-            // state — route through the existing deferred-action pipeline.
-            other => all_deferred_actions.push(other),
+            // Handled only at the input layer: the deferred pipeline drops
+            // them, because by then the active pane need not be the one a key
+            // was pressed in.
+            KeyAction::ScrollPageUp
+            | KeyAction::ScrollPageDown
+            | KeyAction::ScrollToTop
+            | KeyAction::ScrollToBottom
+            | KeyAction::ScrollLineUp
+            | KeyAction::ScrollLineDown
+            | KeyAction::ClearScrollback
+            | KeyAction::FoldPreviousCommand
+            | KeyAction::FoldAll
+            | KeyAction::UnfoldAll
+            | KeyAction::CopyLastCommandOutput
+            | KeyAction::CopyCommandOutputAtCursor => {
+                Self::dispatch_input_layer_action(win, action, all_deferred_actions);
+            }
+            // Everything else needs full GUI state — route through the
+            // existing deferred-action pipeline.
+            KeyAction::NewTab
+            | KeyAction::CloseTab
+            | KeyAction::NextTab
+            | KeyAction::PrevTab
+            | KeyAction::SwitchToTab1
+            | KeyAction::SwitchToTab2
+            | KeyAction::SwitchToTab3
+            | KeyAction::SwitchToTab4
+            | KeyAction::SwitchToTab5
+            | KeyAction::SwitchToTab6
+            | KeyAction::SwitchToTab7
+            | KeyAction::SwitchToTab8
+            | KeyAction::SwitchToTab9
+            | KeyAction::MoveTabLeft
+            | KeyAction::MoveTabRight
+            | KeyAction::RenameTab
+            | KeyAction::AddTabToNewGroup
+            | KeyAction::RemoveTabFromGroup
+            | KeyAction::ToggleTabGroupCollapsed
+            | KeyAction::PasteUnsafe
+            | KeyAction::OpenSearch
+            | KeyAction::SearchNext
+            | KeyAction::SearchPrev
+            | KeyAction::PrevCommand
+            | KeyAction::NextCommand
+            | KeyAction::ZoomIn
+            | KeyAction::ZoomOut
+            | KeyAction::ZoomReset
+            | KeyAction::ToggleMenuBar
+            | KeyAction::OpenSettings
+            | KeyAction::NewWindow
+            | KeyAction::QuitAll
+            | KeyAction::ToggleRecording
+            | KeyAction::ShowCommandHistory
+            | KeyAction::OpenCommandPalette
+            | KeyAction::EnterHintsMode
+            | KeyAction::ToggleLigatures
+            | KeyAction::SplitVertical
+            | KeyAction::SplitHorizontal
+            | KeyAction::ClosePane
+            | KeyAction::ForceClose
+            | KeyAction::FocusPaneLeft
+            | KeyAction::FocusPaneDown
+            | KeyAction::FocusPaneUp
+            | KeyAction::FocusPaneRight
+            | KeyAction::ResizePaneLeft
+            | KeyAction::ResizePaneDown
+            | KeyAction::ResizePaneUp
+            | KeyAction::ResizePaneRight
+            | KeyAction::ZoomPane
+            | KeyAction::ToggleBroadcastInput
+            | KeyAction::LoadLayout
+            | KeyAction::SaveLayout
+            | KeyAction::ReloadConfig => all_deferred_actions.push(action),
         }
+    }
+
+    /// Copy the active pane's selection to the clipboard. With no selection
+    /// there is nothing to copy and nothing happens.
+    fn copy_active_pane_selection(win: &mut PerWindowState) {
+        let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+            warn!("Menu Copy: active tab has no active pane");
+            return;
+        };
+        let Some((start, end)) = pane.view_state.selection.normalised() else {
+            // No selection — nothing to copy.  Silently ignore; the
+            // menu item is always enabled but this is a benign no-op.
+            return;
+        };
+        if let Err(e) = pane.input_tx.send(InputEvent::ExtractSelection {
+            start_row: start.row,
+            start_col: start.col,
+            end_row: end.row,
+            end_col: end.col,
+            reflow: pane.view_state.applied_reflow,
+            shape: pane.view_state.selection.shape,
+        }) {
+            error!("Menu Copy: failed to send ExtractSelection to PTY: {e}");
+        } else {
+            // Register the copy now, with the selection as it is at
+            // this send: the pane may not be drawn for several frames
+            // (background tab, hidden by a zoom), and a selection made
+            // meanwhile must not be mistaken for the one copied.
+            pane.view_state.copy_request.begin(
+                CopyDestination::Clipboard,
+                SelectionAfterCopy::ClearIfUnchanged(pane.view_state.selection.clone()),
+                std::time::Instant::now(),
+            );
+        }
+    }
+
+    /// Apply `action` to the active pane through the same code its bound key
+    /// runs.
+    ///
+    /// This runs before the frame's pane loop, which is what normally brings a
+    /// pane's view up to its newest snapshot before any key is handled. The
+    /// same two steps are made here first: the view follows the snapshot's
+    /// reflows, or the rows an action names would be numbered in one
+    /// generation and labelled with another; and it takes the snapshot's
+    /// scroll offset, or a scroll would start from a stale position. The offset
+    /// an earlier action set in this frame is overwritten by that second step
+    /// (see [`Self::dispatch_menu_action`]).
+    fn dispatch_input_layer_action(
+        win: &mut PerWindowState,
+        action: freminal_common::keybindings::KeyAction,
+        all_deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
+    ) {
+        let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+            warn!("Menu {action:?}: active tab has no active pane");
+            return;
+        };
+        let snap = pane.arc_swap.load();
+        follow_reflow(&mut pane.view_state, &snap, &pane.input_tx);
+        pane.view_state.scroll_offset = snap.scroll_offset;
+        // The refusal it returns is only ever about Reset Terminal, which has
+        // its own arm in `dispatch_menu_action`.
+        let _ = dispatch_binding_action(
+            action,
+            &mut pane.view_state,
+            &pane.input_tx,
+            &snap,
+            pane.life,
+            all_deferred_actions,
+        );
     }
 
     /// Dispatch a key action that could not run at the input layer.
@@ -1361,6 +1485,14 @@ impl super::FreminalGui {
                         );
                     }
                 }
+            }
+            // These have no behaviour yet. A user may already have bound one,
+            // so it must do nothing quietly and cost no frame.
+            KeyAction::OpenCommandPalette
+            | KeyAction::EnterHintsMode
+            | KeyAction::ToggleLigatures => {
+                trace!("{action:?} is not available yet");
+                return;
             }
             KeyAction::ReloadConfig => {
                 trace!(
@@ -2852,6 +2984,23 @@ mod follow_up_tests {
             KeyAction::ScrollToBottom,
             KeyAction::ScrollLineUp,
             KeyAction::ScrollLineDown,
+        ] {
+            assert_eq!(
+                follow_up_after(&mut gui, &mut win, action),
+                FollowUpFrame::NotNeeded,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn actions_without_behaviour_yet_request_nothing() {
+        let (mut gui, mut win) = app_with_window(1);
+
+        for action in [
+            KeyAction::OpenCommandPalette,
+            KeyAction::EnterHintsMode,
+            KeyAction::ToggleLigatures,
         ] {
             assert_eq!(
                 follow_up_after(&mut gui, &mut win, action),
@@ -4600,5 +4749,246 @@ mod save_layout_tests {
 
         assert!(gui.discovered_layouts.is_empty());
         assert_eq!(gui.toasts.borrow().len(), 1, "an error toast explains why");
+    }
+}
+
+/// An action queued without a key (the menu queue) must do what its bound key
+/// does in the active pane, including the actions only the input layer handles.
+#[cfg(test)]
+mod keyless_dispatch_tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use crossbeam_channel::Receiver;
+    use freminal_common::buffer_states::command_block::{
+        CommandBlock, CommandBlockId, FinishVerdict,
+    };
+    use freminal_common::buffer_states::ftcs::MarkerKey;
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::panes::reflow_anchors::follow_reflow;
+    use crate::gui::panes::{Pane, PaneIdGenerator};
+    use crate::gui::terminal::input::dispatch_binding_action;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+
+    /// The actions only the input layer handles.
+    const INPUT_LAYER_ACTIONS: [KeyAction; 12] = [
+        KeyAction::ScrollPageUp,
+        KeyAction::ScrollPageDown,
+        KeyAction::ScrollToTop,
+        KeyAction::ScrollToBottom,
+        KeyAction::ScrollLineUp,
+        KeyAction::ScrollLineDown,
+        KeyAction::ClearScrollback,
+        KeyAction::FoldPreviousCommand,
+        KeyAction::FoldAll,
+        KeyAction::UnfoldAll,
+        KeyAction::CopyLastCommandOutput,
+        KeyAction::CopyCommandOutputAtCursor,
+    ];
+
+    fn window() -> (PerWindowState, Receiver<InputEvent>) {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_, rx) = panes.remove(0).remove(0);
+        (win, rx)
+    }
+
+    fn active_pane(win: &mut PerWindowState) -> &mut Pane {
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("the active tab has an active pane")
+    }
+
+    /// A 40x10 terminal holding 100 lines.
+    fn emulator() -> TerminalEmulator {
+        let (mut emu, _pty_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(40, 10, 8, 16);
+        for n in 0..100 {
+            emu.handle_incoming_data(
+                format!("L{n:03}abcdefghijklmnopqrstuvwxyz012345\r\n").as_bytes(),
+            );
+        }
+        emu
+    }
+
+    /// `snap` with one finished command block over its last ten rows, the
+    /// cursor's row included, and the view scrolled back by `scroll_offset`.
+    fn with_block(mut snap: TerminalSnapshot, scroll_offset: usize) -> TerminalSnapshot {
+        let row = |index: usize| -> RowNumber { snap.row_number_at(index) };
+        let first = snap.total_rows - 10;
+        let block = CommandBlock {
+            id: CommandBlockId::next(),
+            key: MarkerKey::freminal("t"),
+            prompt_start_row: row(first),
+            command_start_row: Some(row(first)),
+            output_start_row: Some(row(first + 1)),
+            end_row: Some(row(snap.total_rows - 1)),
+            exit_code: Some(0),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            executed_at: Some(SystemTime::UNIX_EPOCH),
+            finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: FinishVerdict::FromExitCode,
+        };
+        snap.command_blocks = Arc::from(vec![block]);
+        snap.scroll_offset = scroll_offset;
+        snap
+    }
+
+    /// What an action left behind: the events sent (with their contents), the
+    /// scroll offset, the folded blocks, and whether a copy is in flight.
+    type Effect = (Vec<String>, usize, HashSet<CommandBlockId>, bool);
+
+    /// The active pane's [`Effect`], leaving its view as new for the next one.
+    fn effect(win: &mut PerWindowState, rx: &Receiver<InputEvent>) -> Effect {
+        let view = std::mem::take(&mut active_pane(win).view_state);
+        (
+            rx.try_iter().map(|event| format!("{event:?}")).collect(),
+            view.scroll_offset,
+            view.folded_blocks,
+            view.copy_request.is_in_flight(),
+        )
+    }
+
+    /// Bring the active pane's view up to `snap`, as the pane loop does before
+    /// any key is handled.
+    fn follow(win: &mut PerWindowState, snap: &TerminalSnapshot) {
+        let pane = active_pane(win);
+        follow_reflow(&mut pane.view_state, snap, &pane.input_tx);
+        pane.view_state.scroll_offset = snap.scroll_offset;
+    }
+
+    #[test]
+    fn an_input_layer_action_does_the_same_queued_as_from_its_key() {
+        let snap = Arc::new(with_block(emulator().build_snapshot(), 5));
+        let (mut win, rx) = window();
+        active_pane(&mut win).arc_swap.store(Arc::clone(&snap));
+
+        // Following the snapshot alone; anything beyond it is the action's.
+        follow(&mut win, &snap);
+        let untouched = effect(&mut win, &rx);
+
+        for action in INPUT_LAYER_ACTIONS {
+            FreminalGui::dispatch_menu_action(&mut win, action, &mut Vec::new());
+            let queued = effect(&mut win, &rx);
+
+            follow(&mut win, &snap);
+            let pane = active_pane(&mut win);
+            dispatch_binding_action(
+                action,
+                &mut pane.view_state,
+                &pane.input_tx,
+                &snap,
+                pane.life,
+                &mut Vec::new(),
+            );
+            let bound = effect(&mut win, &rx);
+
+            assert_eq!(queued, bound, "{action:?}");
+            assert_ne!(queued, untouched, "{action:?} did nothing");
+        }
+    }
+
+    #[test]
+    fn a_queued_scroll_starts_from_the_snapshot_not_from_a_stale_offset() {
+        let snap = Arc::new(with_block(emulator().build_snapshot(), 5));
+        let (mut win, _rx) = window();
+        let pane = active_pane(&mut win);
+        pane.arc_swap.store(Arc::clone(&snap));
+        pane.view_state.scroll_offset = 40;
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::ScrollLineUp, &mut Vec::new());
+
+        assert_eq!(active_pane(&mut win).view_state.scroll_offset, 6);
+    }
+
+    #[test]
+    fn a_queued_output_copy_names_rows_in_the_generation_it_is_sent_with() {
+        let mut emu = emulator();
+        let before = emu.build_snapshot();
+        emu.handle_resize_event(20, 10, 8, 16);
+        let after = with_block(emu.build_snapshot(), 0);
+        assert_ne!(
+            before.reflow_latest, after.reflow_latest,
+            "fixture: the resize reflowed"
+        );
+        let block = after.command_blocks[0].clone();
+
+        // The view has not followed the reflow the newest snapshot carries.
+        let (mut win, rx) = window();
+        let pane = active_pane(&mut win);
+        pane.view_state.applied_reflow = before.reflow_latest;
+        pane.arc_swap.store(Arc::new(after.clone()));
+
+        FreminalGui::dispatch_menu_action(
+            &mut win,
+            KeyAction::CopyLastCommandOutput,
+            &mut Vec::new(),
+        );
+
+        let sent: Vec<InputEvent> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [
+                    InputEvent::ReflowApplied(applied),
+                    InputEvent::ExtractSelection { start_row, end_row, reflow, .. },
+                ] if *applied == after.reflow_latest
+                    && *reflow == after.reflow_latest
+                    && Some(*start_row) == block.output_start_row
+                    && Some(*end_row) == block.end_row
+            ),
+            "unexpected events {sent:?}"
+        );
+    }
+
+    #[test]
+    fn an_input_layer_action_with_no_active_pane_does_nothing() {
+        let (mut win, rx) = window();
+        win.tabs.active_tab_mut().active_pane = PaneIdGenerator::new(100).next_id();
+        for action in INPUT_LAYER_ACTIONS {
+            let mut deferred = Vec::new();
+            FreminalGui::dispatch_menu_action(&mut win, action, &mut deferred);
+            assert!(rx.try_recv().is_err(), "{action:?}");
+            assert_eq!(deferred, Vec::new(), "{action:?}");
+        }
+    }
+
+    /// Every action reaches the input layer, is applied directly, or is
+    /// handed to the deferred pipeline; none is dropped on the way.
+    #[test]
+    fn every_other_action_is_applied_directly_or_deferred_as_itself() {
+        let (mut win, _rx) = window();
+        for &action in KeyAction::ALL {
+            if INPUT_LAYER_ACTIONS.contains(&action) {
+                continue;
+            }
+            let mut deferred = Vec::new();
+            FreminalGui::dispatch_menu_action(&mut win, action, &mut deferred);
+            let applied_directly = matches!(
+                action,
+                KeyAction::Copy | KeyAction::SelectAll | KeyAction::ResetTerminal
+            );
+            let expected = if applied_directly {
+                vec![]
+            } else {
+                vec![action]
+            };
+            assert_eq!(deferred, expected, "{action:?}");
+        }
     }
 }

@@ -1,9 +1,9 @@
 ---
 name: freminal-modal-input-suppression
-description: Use ONLY when working in the freminal repository AND adding, editing, or debugging a GUI modal, dialog, overlay, popup, or any in-window widget that contains a focusable input (a TextEdit, search box, name field, filter box, etc.). Triggers on "my dialog doesn't accept typing", "focus bounces back to the terminal", "the modal renders but I can't type in it", "Escape/Enter does nothing in the dialog", or creating a new egui::Window/Area on the terminal surface. Codifies the ui_overlay_open registration + lock_focus(true) + per-frame request_focus pattern that every working modal uses, and that every new modal forgets.
+description: Use ONLY when working in the freminal repository AND adding, editing, or debugging a GUI modal, dialog, overlay, popup, or any in-window widget that contains a focusable input (a TextEdit, search box, name field, filter box, etc.). Triggers on "my dialog doesn't accept typing", "focus bounces back to the terminal", "the modal renders but I can't type in it", "Escape/Enter does nothing in the dialog", or creating a new egui::Window/Area on the terminal surface. Codifies the window_overlay.rs registration + lock_focus(true) + per-frame request_focus pattern that every working modal uses, and that every new modal forgets.
 ---
 
-# Freminal: a new modal must register with `ui_overlay_open` or it can't be typed in
+# Freminal: a new modal must register as an overlay or it can't be typed in
 
 This is the single most-repeated GUI bug in freminal. A new modal/overlay
 renders fine, but **keystrokes go to the terminal (the PTY) instead of the
@@ -20,29 +20,60 @@ keeps focus.
 
 ## The two-part fix (do both, every time)
 
-### Part 1 — register the modal in `ui_overlay_open`
+### Part 1 — register the modal in `window_overlay.rs`
 
-`FreminalGui::update()` computes a single boolean,
-`ui_overlay_open`, in `freminal/src/gui/app_impl.rs` (search for
-`let ui_overlay_open =`). It currently OR-s together every overlay's
-"is open" predicate:
+Every window-level overlay is declared in one list: the `window_overlays!`
+macro in `freminal/src/gui/window_overlay.rs`. The macro generates the
+`WindowOverlay` enum **and** its `ALL` array together, so a variant cannot
+exist without a place in the order.
+
+Add your overlay as a variant, **placed by priority** (highest first), then
+fill in the match arms the compiler asks you for. The important one is
+`FreminalGui::overlay_state`, which maps the variant to its open predicate:
 
 ```rust
-let ui_overlay_open = any_menu_open
-    || self.pending_save_layout.is_some()
-    || self.about_window_open
-    || self.welcome.is_open()
-    || win.renaming_tab.is_some()
-    || win.consent.is_open();        // each modal adds its own line
+WindowOverlay::ConsentPrompt => win.consent.is_open(),
+WindowOverlay::TabRenameEditor => win.renaming_tab.is_some(),
+WindowOverlay::SaveLayoutPrompt => self.pending_save_layout.is_some(),
+// ... your overlay's predicate goes here
 ```
 
-The confirmation prompts (paste, broadcast, close, protocol) are one queue,
-`win.consent`, so they are one line here; a new confirmation prompt is a new
-`ConsentRequest` variant, not a new line.
+That single registration drives all three things that used to be edited
+separately:
 
-**Add your modal's open-predicate to this expression.** That is the whole
-gate. `ui_overlay_open` is passed into every pane's
-`terminal_widget.show(...)`, where it becomes `suppress_input` (in
+1. **Terminal input is held back** while the overlay is open
+   (`FreminalGui::modal_open`), which is what stops the overlay's typing
+   reaching the shell.
+2. **The chrome repaints when the overlay appears or vanishes**
+   (`OverlayPresence`), which is what stops it leaving residue on the frame it
+   closes. Answer `presence_source` with `Sampled` unless your overlay already
+   reports its own presence to chrome damage by another route, as the consent
+   prompt, tab rename and group editor do (`OwnSignal`).
+3. **Overlays that yield to yours stay hidden** while it is open
+   (`overlay_cover`). If your overlay is one that yields, sample
+   `overlay_cover` **before any dialog or editor draws this frame** and hold
+   that answer for the rest of the frame. Dialogs clear their own state as they
+   draw — Escape closes the Save Layout prompt and the tab rename editor in the
+   same frame — so reading the live state afterwards would let your overlay
+   take that same Escape and close along with them.
+
+The open state is a named `OverlayState`, not a bare `bool`.
+
+**Priority is one total order, not pairwise yielding.** An overlay that yields
+does so to every overlay ahead of it in `ALL` (`above()`). Two overlays each
+yielding to the other would hide both while both still held the keyboard.
+Yielding is each overlay's own choice: today only the layout picker yields, and
+the rest draw whenever they are open.
+
+The confirmation prompts (paste, broadcast, close, protocol) are one queue,
+`win.consent`, so they are one variant; a new confirmation prompt is a new
+`ConsentRequest` variant, not a new overlay.
+
+`modal_open` then feeds `ui_overlay_open` in
+`freminal/src/gui/app_impl.rs`, which also OR-s in the things that are not
+overlays — an open menu, the tab-bar popup and a tab being dragged.
+`ui_overlay_open` is passed into every pane's `terminal_widget.show(...)`,
+where it becomes `suppress_input` (in
 `freminal/src/gui/terminal/widget.rs`, search `let suppress_input =`). When
 `suppress_input` is true the widget:
 
@@ -60,17 +91,19 @@ There is a deliberate **one-frame trailing suppression**
 leak to the terminal as a pointer event. You do not need to touch it; just
 make sure your open-predicate flips to `false` the frame the modal closes.
 
-A few overlays gate at the pane level instead of through `ui_overlay_open`
-(buffer search and command history are checked directly as
-`view_state.search_state.is_open` / `view_state.command_history.is_open` inside
-`widget.rs` because their state lives on `ViewState`, not `PerWindowState`).
-Either location works; the rule is that **some predicate the widget can see
-must be true while your modal is open**. For a modal whose state lives on
-`PerWindowState` or `FreminalGui`, `ui_overlay_open` is the right place.
+**A per-pane overlay is different and is not in this list.** The buffer search
+bar and the command-history palette keep their state on `ViewState`, and the
+terminal widget gates them itself (`view_state.search_state.is_open` /
+`view_state.command_history.is_open` inside `widget.rs`). An overlay that
+yields also yields to those (`pane_overlay_open`). Either location works; the
+rule is that **some predicate the widget can see must be true while your modal
+is open**. If your overlay's state lives on `PerWindowState` or `FreminalGui`
+it belongs in `window_overlays!`; if it is genuinely per-pane, follow search
+instead.
 
 ### Part 2 — make the modal's `TextEdit` hold focus
 
-Registering with `ui_overlay_open` stops the terminal from stealing focus, but
+Registering the overlay stops the terminal from stealing focus, but
 your field still has to _take and keep_ it. Requesting focus once on open is
 **not enough** — egui can hand focus back. Mirror the search / command-history
 pattern exactly:
@@ -127,14 +160,26 @@ suppression logic itself, but the per-modal registration is verified manually.
 
 ## Why this keeps happening (and the smell to watch for)
 
-Nothing in the type system forces a new modal to register with
-`ui_overlay_open`. A modal added without it compiles, renders, and looks
-finished — the bug only shows when you try to type. **Whenever you add an
-`egui::Window` / `egui::Area` / popup on the terminal surface that contains a
-focusable widget, treat "register in `ui_overlay_open`" and "lock_focus +
-per-frame request_focus" as part of the definition of done**, the same way a
-new config option is not done until it is wired through `ConfigPartial` (see
-`freminal-config-options`).
+Nothing forces you to register a new modal at all. Write an `egui::Window` with
+a `TextEdit` in it, never touch `window_overlay.rs`, and it compiles, renders
+and looks finished — the bug shows only when you try to type. That is the
+original failure mode and it is still open.
+
+What the `window_overlays!` macro closes is the narrower one: a **half**
+registration. Because the macro generates the enum and `ALL` together and the
+compiler then asks for the match arms, you cannot add a `WindowOverlay` variant
+that is missing from the priority order, from input suppression or from chrome
+damage. So once you decide your modal is an overlay, the compiler will not let
+you forget part of it. Deciding that is still on you, and so is verifying it —
+the suppression path has no automated test (see "How to verify").
+
+A per-pane overlay gets even that much less: it gates itself inside the
+terminal widget with nothing forcing it to. And neither case gets you Part 2
+for free. **Whenever you add an `egui::Window` / `egui::Area` / popup on
+the terminal surface that contains a focusable widget, treat registration and
+"lock_focus + per-frame request_focus" as part of the definition of done**, the
+same way a new config option is not done until it is wired through
+`ConfigPartial` (see `freminal-config-options`).
 
 ## When to stop and ask
 
