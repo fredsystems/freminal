@@ -1557,6 +1557,9 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
   judges it. When an input ends on the alternate screen, the primary behind it is always judged, compressed or
   not. Executions per second are measured before and after; a drop of more than 20% goes back to the
   orchestrator with both figures, with and without the check of the hidden primary.
+- **`R263.11`** (orchestrator) — the longer fuzz run goes through the nightly plan, not a task of its own.
+  `multicell_ops` goes from 4 to 8 minutes for 14 nightly runs, at 8 workers. That is about 15 worker-hours.
+  The run is for compressed history (263.C5), which the corpus was collected without checking.
 
 ### Task 263: which rows an erase affects
 
@@ -1633,13 +1636,19 @@ names.
 - **263.C5 — The fuzz target could excuse a torn block.** Found by checking every event that moves, tears or
   packs rows against what the driver remembers, after 263.C2 and 263.C4. It had blind spots, all needing a whole
   block with the same size, text and column as a partial one: a reflow of the primary screen behind the
-  alternate one; an alternate-screen height shrink (introduced by the fix for 263.C2); and a block erased in the
-  same operation that evicts its top row. The old driver accepts a torn block in the first two and the
+  alternate one; an alternate-screen height shrink; and a block erased in the same operation that evicts its top
+  row. Only the first is on `main`; the fix for 263.C2 introduced the other two. The old driver accepts a torn block in the first two and the
   corrected one reports it. **Fixed here:** each screen's memory follows that screen's row numbers. Compressed
   history is judged at the end of each input (`R263.10`). What is still not judged: damage in rows dropped
   before the input ends, and the matching-block case while any row is compressed.
   - The check also no longer reads a compressed row below a readable top-left cell. That is a guard: the layout
-    has not been observed, and its test is made by hand.
+    has not been observed, and its test is made by hand. The local corpus also passes with the guard removed.
+  - Replaying the 8,424 local and committed inputs through the corrected check finds nothing. 865 of them
+    compress. 309 change the width behind the alternate screen, 11 of those with a partial primary block
+    remembered, and none with a matching whole block too.
+- **263.C6 — Return `multicell_ops` to 4 nightly minutes.** The nightly plan cannot expire an entry, so the
+  increase of `R263.11` stays until someone removes it. **Scheduled:** Task 264, once 14 nightly runs have
+  finished; if it closes earlier, the entry moves on with its date.
 
 ### Task 263 measurements
 
@@ -1673,7 +1682,8 @@ did move. Only `build_snapshot()` held. First pass, instructions, `d337e475` aga
   both numbers are reported.
 - The full clears are the worst case: every row in them really is wrapped, at about 70 instructions a row.
 
-Final figures, on the committed code. The case that starts from home showed that ED 0 did cost something
+Final figures, on the committed code, repeated after `R263.7` (EL 0 went from +0.14% to +0.80%, the rest did
+not move). The case that starts from home showed that ED 0 did cost something
 (+6.01%), so `R263.6` was not stretched to cover it. A single row lookup in the shared helper barely helped
 and took ECH to +7.50%, so it was dropped. Starting the new line in the loop that already clears each row
 fixed it:
@@ -1687,7 +1697,7 @@ fixed it:
 | `el1_to_head`                             | 37,440  | 39,229  | +4.78% |
 | `ech_from_continuation`                   | 21,280  | 22,073  | +3.73% |
 | `dch_on_continuation`                     | 47,000  | 47,793  | +1.69% |
-| `el0_from_continuation`                   | 460,240 | 460,873 | +0.14% |
+| `el0_from_continuation`                   | 460,240 | 463,908 | +0.80% |
 
 ICH is +0.05%, SU and SD are unchanged, and every measured `build_snapshot()` call is unchanged to within two
 instructions. What is left buys the wrap check on each erased row.
@@ -1753,6 +1763,7 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
   column, so it still wraps. kitty's draw loop inserts after its own wrap check; confirm that at activation.
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
+- **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
 
