@@ -822,8 +822,9 @@ Every subtask runs the version's three verification commands, referred to below 
     colour are the same; text is one line of 17 pt instead of 15, so it starts 1 pt higher, and the
     count pill and the `+` button are 2 pt taller. The rename field also grows (`261.C11`).
   - The comparison found `261.C8`, which was fixed first. `261.C2` and `261.C9` are done here.
-  - Benches against 261.1: `groups/12` -0.4%, `overflow_groups/40` +2.5%, on a loaded machine.
-    `overflow/40` first read +11.3%; six back-to-back pairs then gave under 1% on average.
+  - Benches against 261.1, on a quiet machine with `main` merged, as the mean of six interleaved
+    pairs: `groups/12` -0.5%, `overflow_groups/40` +0.5%. The other four are within 1%. An earlier
+    +2.5% on `overflow_groups/40` was machine load.
     Checkpoint `V2` is open.
 
 #### 261.8 — Pane borders and the broadcast label
