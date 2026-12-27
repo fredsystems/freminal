@@ -209,6 +209,280 @@ of pre-allocated variants, which depends on the other leads' first passes.
 Prohibitions: no behaviour change. No new feature surface. Do not restyle anything — that is
 Task 261.
 
+### Task 260 activation pass: corrections to the recon
+
+**Status: every `Q260.x` is ruled (see "Task 260 rulings"); implementation in progress.** Line
+numbers are against `75db1a12`.
+
+- **A `KeyAction` variant has more than five edit sites.** Besides the enum, `name`,
+  `display_label`, `ALL` and `register_*`, it needs an arm in `FromStr`, a doc comment (the
+  site-data export fails without one), an arm in the exhaustive `apply_deferred_action`, and the
+  count assertion in `key_action_all_count`.
+- **A variant is user-visible as soon as it is in `ALL`.** Settings → Keybindings lists every entry
+  (`settings.rs:3046`), as do the JSON schema and the nightly `keybindings.json`.
+- **A default binding on an unfinished action is a behaviour change.** Every bound key is consumed
+  (`terminal/input.rs:652`), so binding Ctrl+Shift+P to a stub stops that key reaching the program.
+  Deliverable 4 as worded therefore contradicted the prohibition; `R260.2` amends it.
+- **The eight `add_enabled` sites in the menus cover six actions**: Reload Config, Close Tab,
+  Remove Tab from Group, Collapse Tab's Group (two sites), Close Pane and Zoom Pane. The eighth is
+  the "Recording to" label.
+- **A menu condition is not always the key's condition.** Close Pane is greyed out with one pane,
+  while the bound key then closes the tab or the window. See `R260.3`.
+- **The menu queue drains before the pane loop** (`app_impl.rs:2978`), not during the active pane's
+  input processing as the comment at `window.rs:537` says. The loop then follows reflows and resets
+  `scroll_offset` from the snapshot (`app_impl.rs:3431-3434`), so an invoke path must do both
+  itself first.
+- **The scope list omits files the deliverables need**: `gui/mod.rs`, `window.rs` and the dropdown
+  part of `menu.rs`. `R260.1` grants them.
+
+### Task 260 subtasks
+
+Two chains: **260.1 → 260.2** (overlays) and **260.3 → 260.4 → 260.5 → 260.6** (actions). They share
+only `mod` lines in `gui/mod.rs`, so they could run concurrently in separate worktrees.
+Recommended: run them serially in the task worktree, in numeric order. Within a chain nothing is
+parallel.
+
+Every subtask is IMPLEMENTATION, ends with the suite green, and runs:
+
+```text
+cargo xtask test
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo machete
+```
+
+`cargo xtask check-windows` and `cargo xtask ci` run once, before the PR. "Existing tests unchanged"
+means no assertion is edited; an import path or a renamed type may be. An implementer that needs a
+file outside its list stops and reports.
+
+#### 260.1 — Extract the select-list decisions
+
+- **Files:** new `freminal/src/gui/select_list.rs`; `layout_picker.rs`; one `mod` line in
+  `gui/mod.rs`.
+- **Change:** move `PickerKey`, `KeyEffect`, `Step`, `SelectionMove`, `step_selection`,
+  `clamp_selection`, `key_effect`, `resolve_keys`, `picker_key` and `take_picker_keys` into the new
+  module under list-neutral names (`ListKey`, `ListEffect` with `Choose` for `Load`,
+  `take_list_keys`). Add `filter_by_label`, the ASCII-case-insensitive substring filter, taking the
+  label accessor as a parameter; `filter_layouts` becomes a call to it. Drawing, focus handling and
+  row painting stay in `layout_picker.rs`.
+- **Tests:** the pure tests move with the code. New: keys after a deciding key are dropped; a
+  modified key stays in the event list; a selection past the end wraps on Up.
+- **No behaviour change shown by:** the picker's headless-frame tests (typing then Enter, press
+  order, modified Enter, row clicks, cover) passing unchanged.
+
+#### 260.2 — One registration seam for window overlays
+
+- **Files:** new `freminal/src/gui/window_overlay.rs`; `app_impl.rs` (5294–5342 and the call sites
+  of those functions); `chrome_damage.rs` (`DismissiblePresence` and its tests); `layout_picker.rs`
+  (`picker_cover`, `show_layout_picker`); one `mod` line in `gui/mod.rs`.
+- **Change:** add `enum WindowOverlay` with `ALL` in priority order, layout picker last. Exhaustive
+  matches give each entry its open predicate and its `PresenceSource`: `Sampled`, or
+  `CoveredElsewhere` for the tab rename and group editors, which `OpenPopup` and the tab-bar popup
+  already report. `modal_open`, `modal_other_than_layout_picker_open` and the presence sample are
+  derived by iterating `ALL`. `DismissiblePresence` holds a small `OverlaySet` for the sampled
+  overlays and keeps `consent_prompt` (an id, so a replaced prompt still registers) and `any_toast`
+  as separate fields. A query answers whether anything of higher priority than a given overlay is
+  open; `picker_cover` becomes a wrapper over it plus `pane_overlay_open`.
+- **Result for later lanes:** one variant, its place in `ALL`, and the arms the compiler asks for,
+  all in one file.
+- **Tests:** each overlay, opened alone, makes `modal_open` true; each `Sampled` one changes the
+  presence sample and each `CoveredElsewhere` one does not; `ALL` holds every variant once; the
+  picker is covered by every other entry.
+- **No behaviour change shown by:** the picker cover tests and the modal tests in `app_impl.rs`
+  passing unchanged. The `DismissiblePresence` field tests build the struct by field name, so their
+  construction is rewritten with the same cases and expected results. The presence sample runs
+  twice per frame: capture callgrind for `bench_damage_decision` ID `stage_chrome_steady_frame`
+  before and after, with the plan's +2% / +5% limits.
+
+#### 260.3 — Pre-allocate the v0.14.0 `KeyAction` variants
+
+- **Files:** `freminal-common/src/keybindings.rs`; `actions.rs` (the no-op arm and its test).
+- **The one exception to "no behaviour change"** (`R260.4`): the three names are accepted in
+  `[keybindings]` and listed in Settings → Keybindings and the nightly `keybindings.json`, and do
+  nothing yet.
+- **Change:** add the variants of `R260.4` at every site listed above, with **no default binding**. One
+  shared arm in `apply_deferred_action` traces and returns without requesting a frame. Reserved
+  combinations are recorded in a comment beside `register_misc_bindings`, stating the reason and no
+  task numbers.
+- **Tests:** name, label and parse round trip per variant; each is unbound by default; each requests
+  no frame. The count assertion rises from 67.
+- **No behaviour change shown by:** `default_binding_total_count` still asserting 50, so no key is
+  newly consumed. `cargo xtask site-data` must also succeed.
+
+#### 260.4 — One invoke path for any `KeyAction`
+
+- **Files:** `actions.rs`; `terminal/input.rs` (visibility of `dispatch_binding_action` and
+  `ResetRefusal` only); `window.rs` (the comment at 537 only).
+- **Change:** `dispatch_menu_action` sends the scroll actions, `ClearScrollback`, the folds and the
+  two command-output copies to `dispatch_binding_action` for the active pane. Before that it loads
+  the pane's newest snapshot, calls `follow_reflow`, and sets `scroll_offset` from the snapshot, as
+  the pane loop does. The existing `Copy`, `Paste`, `SelectAll` and `ResetTerminal` arms stay as
+  they are. Everything else still goes to the deferred queue. Make the match exhaustive, so a new
+  variant must choose a route.
+- **Must not change:** the no-op arms in `apply_deferred_action`. A key-originated action can reach
+  them when the active pane is no longer the one the key was pressed in.
+- **Known limit, documented on the function:** each scroll is computed from the published snapshot,
+  so two scrolls queued in one frame move the view once.
+- **Tests:** for each newly routed action, the menu queue and the bound key send the same
+  `InputEvent`s and leave the same `ViewState` from the same start; a copy invoked with an unapplied
+  reflow names the right rows; a scroll starts from the snapshot's offset, not a stale local one; no
+  active pane is a quiet no-op.
+- **No behaviour change shown by:** existing dispatch and menu tests passing unchanged, and no menu
+  entry queuing any newly routed action today (the pushes in `menu.rs` are Copy, Paste, Select All,
+  Find, Reset Terminal, Reload Config and the three zooms).
+
+#### 260.5 — The applicability query
+
+- **Files:** new `freminal/src/gui/action_applicability.rs`; `terminal/input.rs` (the pane-local
+  half, beside the helpers it uses, and the `ScrollToBottom` guard); one `mod` line in `gui/mod.rs`.
+- **Change:** `action_applicability(action, …) -> ActionApplicability { Applies, DoesNothing }`.
+  The guarantee is one-sided: `DoesNothing` means invoking now certainly has no useful effect;
+  `Applies` may still turn out to change nothing. `DoesNothing` is returned for exactly:
+  - Close Tab, Next Tab, Previous Tab and the tab moves with one tab; Switch to Tab N with fewer
+    than N tabs;
+  - Remove Tab from Group with no group; Collapse Tab's Group with no group or no other tab to show;
+  - Zoom Pane and the pane focus and resize actions with one pane;
+  - Reload Config with no config layers; Force Close with no prompt open;
+  - Copy with no selection; Search Next and Previous with no matches;
+  - scrolling with nothing to scroll in that direction;
+  - Fold Previous Command and the command-output copies with no target block; Unfold All with
+    nothing folded; Reset Terminal in a pane whose program has exited;
+  - every variant from 260.3, until its lane implements it.
+- **Guards:** `ScrollToBottom` calls the shared predicate. The `Copy` guard stays, because it binds
+  the selection's endpoints.
+- **Tests:** each condition from both sides; a table over `KeyAction::ALL`; and for pane-local
+  actions, `DoesNothing` implies `dispatch_binding_action` leaves `ViewState` unchanged and sends
+  nothing (Unfold All, which always resends the scroll window, is the named exception).
+- **No behaviour change shown by:** nothing outside the `ScrollToBottom` guard calling the query
+  yet, and the existing scroll tests passing unchanged.
+
+#### 260.6 — Menu conditions call the query
+
+- **Files:** `menu.rs` lines 855–1117 only (Session, Tab and Pane menus) and new tests for them.
+- **Change:** Reload Config, Close Tab, Remove Tab from Group, Collapse Tab's Group and Zoom Pane
+  take their enabled state from the query. Close Pane keeps its stricter rule as a named policy
+  returning an enum, with the reason stated in the source (`R260.3`). No entry that is always enabled today becomes conditional.
+- **Tests:** written first and passing against the old conditions: each entry's enabled state with
+  one and several tabs, one and several panes, grouped and ungrouped, with and without a config
+  file.
+- **No behaviour change shown by:** those same tests passing unmodified after the switch.
+
+### Task 260 rulings
+
+All taken 2026-12-26.
+
+- **`R260.1` (orchestrator, on `Q260.1`)** — scope granted: `gui/mod.rs` (`mod` lines only),
+  `gui/window.rs` (the comment at 537 only), and `menu.rs` 855–1117, conditions only and no
+  styling. Task 261 owns `menu.rs` from 1164.
+- **`R260.2` (orchestrator, on `Q260.2`)** — the pre-allocated variants ship **unbound** with a
+  no-op arm. Each feature lane adds its own `register_*` line when its action becomes real. **This
+  amends deliverable 4 above**, which asked for default bindings.
+- **`R260.3` (orchestrator, on `Q260.3`)** — applicable means "invoking it now would do something".
+  Close Pane keeps its stricter menu-only rule; the divergence is explicit, named, not a bare
+  `bool`, and explained in the source.
+- **`R260.4` (maintainer, on `Q260.4`)** — pre-allocate `OpenCommandPalette`, `EnterHintsMode` and
+  `ToggleLigatures`. That they are listed in Settings and the nightly data while doing nothing is
+  accepted: v0.14.0 ships atomically, so stable users never see it, and `DESIGN_DECISIONS.md`
+  records that nightly shows unreleased behaviour. **This is the single exception to the
+  no-behaviour-change claim.** Task 78 adds its own variant once its concept is named.
+- **`R260.5` (orchestrator, on `Q260.5`)** — reservations for the lanes to implement; 260 binds
+  nothing. `OpenCommandPalette`: Ctrl+Shift+P (already reserved in code comments).
+  `EnterHintsMode`: Ctrl+Shift+E (free, and kitty's own hints binding). `ToggleLigatures`: stays
+  unbound, like the fold actions.
+- **`R260.6` (orchestrator, on `Q260.6`)** — one total priority order for overlays, stated once.
+- **`R260.7` (orchestrator, on `Q260.7`)** — command history does not move onto the shared list in
+  this task.
+- **`R260.8` (maintainer, on `260.C6`)** — it is a bug: a key-bound or palette-invoked Save Layout
+  must open the name prompt exactly as the menu does. Fixed in Task 83, not here.
+
+### Task 260 questions
+
+Kept as the record of what was asked; the rulings above answer them.
+
+- **`Q260.1` (ENGINEERING) — may the scope include three more places?** One `mod` line per new
+  module in `gui/mod.rs`; the comment at `window.rs:537`; and `menu.rs` 855–1117, which is outside
+  Task 261's 1164–3680 region. **Recommend yes.** Without `menu.rs`, deliverable 3's "existing
+  conditions become callers" cannot be met and 260.6 is dropped.
+- **`Q260.2` (ENGINEERING) — do pre-allocated variants ship with their default binding?**
+  **Recommend no**: unbound here, with each lane adding its one `bind` line and its
+  `config_example.toml` entry when the action works. This amends deliverable 4. What stays visible
+  is a Settings and nightly-website row for an action that does nothing yet. Accept that; the
+  alternative is a filter in `settings.rs` and the exporter that is later removed.
+- **`Q260.3` (ENGINEERING) — what does "applicable" mean?** **Recommend** "invoking it now would do
+  something", as listed in 260.5, with Close Pane's stricter menu rule kept in the menu. Gating the
+  key on the menu's rule would stop Ctrl+Shift+W closing a single-pane tab.
+- **`Q260.4` (ENGINEERING, for the orchestrator to reconcile) — which variants?** Proposed:
+  - `OpenCommandPalette` (Task 83): firm.
+  - `EnterHintsMode` (Task 82): firm. One entry point; the action per pattern is chosen inside the
+    mode, unless Q82 wants separate copy and open entries.
+  - `ToggleLigatures` (Task 80): firm.
+  - A profile-switch action (Task 78): needed, but its name waits on Q78's word for the concept.
+    Allocate it here only if that is ruled first; otherwise Task 78 adds it.
+  - None for Tasks 79, 81 and 96. Theme preview lives in Settings, search already has its actions,
+    and Task 96 has not decided whether it has a toggle or a rename.
+- **`Q260.5` (PRODUCT) — which combinations are reserved?** **Recommend** Ctrl+Shift+P for the
+  palette (already reserved in code comments), Ctrl+Shift+E for hints, and none for ligatures.
+  Ctrl+Shift+E is free among the defaults; Ctrl+Shift+G is avoided because `config_example.toml`
+  suggests it for tab groups. This does not block 260.3 if `Q260.2` is ruled as recommended.
+- **`Q260.6` (ENGINEERING) — does overlay exclusion belong here?** **Recommend yes, as an order
+  only**: an overlay that yields does so only to those before it in `WindowOverlay::ALL`. If two
+  overlays each yielded to all others, both would hide while terminal input stayed suppressed.
+  Existing dialogs do not yield today and would not start to. Whether two dialogs may be open
+  together is unchanged.
+- **`Q260.7` (ENGINEERING) — does command history move onto the shared list now?** **Recommend no.**
+  It would change behaviour: today it accepts modified Enter and arrows, applies keys to the list as
+  it was before this frame's typing, and does not scroll the selection into view. Schedule it as
+  `260.C1`.
+
+Dismissed: **converging every Escape/Enter mechanism.** New list overlays use the picker's
+consume-from-the-event-list form. Search closes on focus loss and consent ignores a prompt's first
+frame, each for its own reason, and changing either changes behaviour.
+
+### What Task 260 will not change
+
+Each line is checkable in the final diff or by a named test.
+
+- No key is newly consumed: the default map keeps its 50 bindings, combination for combination.
+- No menu entry, label, order or enabled state changes.
+- Dialog, picker, search, command-history and consent behaviour is unchanged, including which may
+  be open together and which key closes each.
+- Every overlay that suppresses terminal input today still does, and no other does.
+- The conditions under which a presence change forces a full repaint are unchanged.
+- No colour, spacing, font or widget changes.
+- No config option is added, removed or given a new default.
+- Nothing changes in the tab-bar region of `menu.rs`, `settings.rs`, `search.rs`,
+  `chrome_style.rs`, the emulator or the buffer.
+
+**The single exception (`R260.4`):** the three new action names are accepted in `[keybindings]` and
+appear in Settings and the nightly website data. Binding one consumes its key and does nothing until its
+lane lands. The PR therefore takes the `no-changelog` label, and each lane writes the fragment for
+its own action.
+
+### Task 260 cleanup entries
+
+All were found by reading, not by running the application. None is fixed by a 260 subtask unless
+stated. The orchestrator confirmed every home on 2026-12-26.
+
+- **`260.C1` — command-history list handling** (`command_history.rs:421-498`). Text and Enter in the
+  same frame submit from the unfiltered list, and moving past the visible rows does not scroll to
+  the selection. Fix: move it onto `select_list` with tests for both. **Home: `FUTURE_PLANS.md`
+  B.83**, since `R260.7` keeps it out of this task.
+- **`260.C2` — Close Tab on the only tab can prompt for a close that then does nothing**
+  (`close_guard.rs:303`). The guard checks for a running command before anything checks the tab
+  count, and `TabManager::close_tab` then refuses. Reachable by a bound key. Fix: return early with
+  one tab, plus a regression test. **Home: Task 83**, whose palette exposes the action.
+- **`260.C3` — Zoom Pane differs between menu and key** (`menu.rs:1108`, `actions.rs:1224`). Only
+  the key path calls `forget_sent_size` on every pane. Whether the menu path shows a wrong size was
+  not checked. Fix: one shared function, plus a test that both routes match. **Home: Task 96**,
+  which owns pane geometry.
+- **`260.C4` — Zoom Pane has no pane-count guard on the key path** (`actions.rs:1224`). A lone pane
+  can be marked zoomed, and `spawn_split_pane` was not seen to clear the mark, so a later split may
+  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.**
+- **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Home: 260.4.**
+- **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
+  menu asks for a name; the action saves at once under a timestamp, because the same action is also
+  the prompt's own confirmation. A palette entry would inherit that. Ruled a bug (`R260.8`).
+  **Home: Task 83.**
+
 ---
 
 ## Task 261 — Chrome Painter Idiom and Chrome Font
@@ -351,6 +625,9 @@ which helps. But the toggle is reset by any config apply, so an in-session toggl
 as a session override or the next Settings Apply will silently undo it. A ligature change also
 invalidates the glyph atlases (`invalidate_all_pane_atlases`).
 
+Inherited from Task 260: the `ToggleLigatures` action exists as a no-op and stays unbound by default
+(`R260.5`).
+
 Open for the lead (`Q80.x`): default on or off per new profile; whether `liga`, `calt` and `dlig`
 toggle independently; and whether the session override survives a config reload or is deliberately
 cleared by it.
@@ -442,6 +719,9 @@ the label alphabet; and the action per pattern kind. **An action beyond "copy" o
 opening a file in an editor, running a command — needs a `[security]` option, a trust-boundary
 review and the maintainer's decision; it is not the lead's to choose.**
 
+Inherited from Task 260: the `EnterHintsMode` action exists unbound; this task binds it to
+Ctrl+Shift+E (`R260.5`) and gives it its behaviour.
+
 New detectors act on untrusted terminal text, so `freminal-fuzz-coverage` applies: a fuzz target
 is expected, and the caps the current URL path lacks are named constants with boundary tests.
 
@@ -465,6 +745,12 @@ box and list. Task 83 is a different thing, and recon recommends modelling it on
 Open for the lead (`Q83.x`): the fuzzy-match algorithm; whether non-`KeyAction` commands appear
 (layout load, profile switch, theme picker); history and frecency ordering; and whether
 inapplicable actions are hidden or shown greyed.
+
+Inherited from Task 260: the `OpenCommandPalette` action exists unbound; this task binds it to
+Ctrl+Shift+P (`R260.5`) and gives it its behaviour. This task also fixes two entries recorded under
+Task 260: `260.C2` (Close Tab on the only tab can ask for confirmation and then do nothing) and
+`260.C6` (Save Layout from a key or the palette must open the name prompt as the menu does,
+`R260.8`).
 
 ---
 
@@ -518,6 +804,10 @@ so the carried-over v0.9.0 idea of an `extra_env` badge needs a place to store i
 Open for the lead (`Q96.x`): always-on versus only-when-multiple-panes versus config-driven; band
 height in cells or a pixel band; focused-pane accent; and read-only versus affordances
 (close/zoom/rename). A rename affordance would fire B.75 (length caps for tab and group names).
+
+Inherited from Task 260, which owns no pane geometry: `260.C3` (Zoom Pane from the menu skips the
+`forget_sent_size` step the key path runs) and `260.C4` (the key path can mark a lone pane zoomed;
+reproduce, then guard). Details are in Task 260's cleanup entries.
 
 The cost is `rows × cell height` off every pane, roughly one row per pane at the default font,
 on every PTY resize. It has not been measured.
