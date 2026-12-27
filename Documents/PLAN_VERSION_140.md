@@ -868,6 +868,53 @@ Scope: delete the legacy branch in `parse_ftcs_params` and reverse its tests (th
 a foreign marker), and remove its mention in `DESIGN_DECISIONS.md` ("The OSC 133 marker
 convention") and the user docs. Governed by `freminal-shell-integration`.
 
+### Task 258 activation pass
+
+- **The ruling holds.** R145.1, in the retired `PLAN_VERSION_130_4.md` (deleted in `cbd75ffa`), reads:
+  "The old `freminal=1;fid=` form is still accepted for one version". v0.13.4 was that version.
+- **The old form becomes foreign, not ignored.** It still builds command blocks in a pane where no
+  current freminal marker has been seen. It loses the latch, precedence once a current marker has been
+  seen, and `fid` identity.
+- **Most uses of the old form in tests were fixtures.** Many would have kept passing while testing
+  foreign markers, and `bench_build_snapshot_command_blocks` would have measured blocks with no
+  identifier. No other production code read the form.
+
+### Task 258 rulings
+
+- **`R258.1`** (orchestrator) — the scope includes the fixtures, the bench and every document that
+  describes the form.
+- **`R258.2`** (orchestrator) — the bash and zsh scripts keep stripping an old wrap from an inherited
+  prompt, because that is not parser compatibility. No script behaviour changes, so the version
+  marker is not bumped. The reason is stated in the scripts.
+- **`R258.3`** (orchestrator) — the changelog entry is `removed` in `shell-integration`, with a
+  migration note, and says exactly what the old form loses.
+
+### Task 258 subtasks
+
+Two entries proposed by the activation pass were folded in and keep no separate number: the fixtures
+and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258.2.
+
+- **258.1 — Remove the branch.** Parser, reversed tests, fixtures, bench, `docs/vt/` and the
+  changelog fragment. **Done** in `fa7f0504`. Two interleaved passes of `bench_parse_osc_heavy` and
+  `bench_build_snapshot_command_blocks` showed no regression. The `prompts` payload of the former
+  keeps its bare `freminal=1`, which was always foreign, so its baseline stays comparable.
+- **258.2 — Remaining documents.** `shell-integration/README.md`, `DESIGN_DECISIONS.md`,
+  `FUTURE_PLANS.md` B.79, the reason comment in the two scripts, and this section. **Done.**
+
+### Task 258 cleanup entries
+
+- **`258.C3` — The skill and `agents.md` describe the old form as accepted.** _Surface:_
+  activation pass. _Impact:_ an agent following them would expect the parser to accept it. _Fix:_ step
+  3 and the matching stop condition in `freminal-shell-integration`, and its row in `agents.md`.
+  _Verification:_ no text there says the form is accepted. _Scheduled:_ this task's pull request,
+  awaiting the maintainer's ruling, since both files are maintainer-owned.
+- **`258.C4` — `docs/kitty-protocols.md` says kitty's prompt markers are ignored.** _Surface:_ 258.2.
+  _Impact:_ users read that kitty's markers never build command blocks; since Task 145 they do, until
+  freminal's own scripts send a marker in that pane. _Fix:_ correct the "Kitty shell integration"
+  paragraph. _Verification:_ it agrees with `docs/vt/concepts/osc-133-freminal.md`. _Scheduled:_
+  proposed for this task's pull request; the file is outside the scope granted, so it needs the
+  orchestrator's word.
+
 ---
 
 ## Task 259 — GUI-Originated Changes in Recordings

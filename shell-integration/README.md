@@ -57,7 +57,7 @@ shell set up by something else), Freminal uses them until its own markers show
 up in that pane, and ignores them from then on.
 
 Older versions of these scripts marked prompts with `freminal=1;fid=...`
-instead. Freminal still understands that form for this release, so a shell that
-was started before an upgrade keeps working; the scripts no longer send it.
+instead. Freminal treats that form like another tool's markers, not as its own,
+so restart any shell that is still running an older version of the scripts.
 
 The documentation is at <https://freminal.com/docs/shell-integration/>.

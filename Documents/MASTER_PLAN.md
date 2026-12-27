@@ -368,7 +368,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 157 | Replies While a Window Is Hidden            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 155                      |
 | 158 | Hidden-Tab Sizing (first-switch flash)      | See `DESIGN_DECISIONS.md`                     | Complete    | Task 154 (shared files)       |
 | 159 | GUI Anchors Through Reflow                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 158 (same lane)          |
-| 258 | Remove the Legacy OSC 133 Marker            | `PLAN_VERSION_140.md` (Task 258)              | Planned     | None (was B.79)               |
+| 258 | Remove the Legacy OSC 133 Marker            | `PLAN_VERSION_140.md` (Task 258)              | In progress | None (was B.79)               |
 | 259 | GUI-Originated Changes in Recordings        | `PLAN_VERSION_140.md` (Task 259)              | Planned     | Task 210 (was B.36)           |
 | 260 | v0.14.0 UI and Action Foundation            | `PLAN_VERSION_140.md` (Task 260)              | Complete    | None                          |
 | 261 | Chrome Painter Idiom and Chrome Font        | `PLAN_VERSION_140.md` (Task 261)              | In progress | None (absorbs B.13)           |
