@@ -507,8 +507,12 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   (`.opencode/skills/freminal-modal-input-suppression/SKILL.md`, Part 1). It tells authors to add a
   line to the `ui_overlay_open` expression; a window overlay now registers as a `WindowOverlay`
   variant, and the pane-level overlays are unchanged. Found by the branch review; skill files are
-  outside this task's scope. Fix: rewrite Part 1 and its closing reminder around `WindowOverlay`.
-  **Home: Task 83**, before its palette is written.
+  outside this task's scope. **Fixed in this task's pull request** by the orchestrator, on the
+  maintainer's authorisation, because Tasks 79, 82 and 83 each add an overlay and would otherwise
+  read the superseded Part 1 as their instructions. Part 1 now describes the `window_overlays!`
+  registration, `presence_source`, the total priority order and the per-pane exception; the closing
+  section records that the type system forces registration for a window overlay but not for a
+  per-pane one.
 - **`260.C8` — Force Close can answer a prompt that was never drawn** (`actions.rs`, the
   `ForceClose` arm; `consent/outcome.rs`, `forced_close_outcome`). The arm sets
   `pending_force_close` at the end of one frame and the next frame consumes it. If `ForceClose` and
@@ -786,9 +790,10 @@ Inherited from Task 260: the `OpenCommandPalette` action exists unbound; this ta
 Ctrl+Shift+P (`R260.5`) and gives it its behaviour. This task also fixes two entries recorded under
 Task 260: `260.C2` (Close Tab on the only tab can ask for confirmation and then do nothing) and
 `260.C6` (Save Layout from a key or the palette must open the name prompt as the menu does,
-`R260.8`). It also corrects the modal skill first (`260.C7`), since it adds a new overlay,
-and stops Force Close confirming a prompt the user never saw (`260.C8`), before the palette can
-invoke several actions in one frame.
+`R260.8`). It stops Force Close confirming a prompt the user never saw (`260.C8`), before the
+palette can invoke several actions in one frame. The modal skill it must follow when adding the
+palette's overlay was corrected in Task 260's own pull request (`260.C7`), so this task inherits
+accurate instructions rather than having to fix them first.
 
 ---
 
