@@ -385,8 +385,7 @@ impl TabGeometry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::chrome_style::build_visuals;
-    use freminal_common::gui_theme::GuiTheme;
+    use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
     use freminal_common::themes::all_themes;
 
     /// The segments `group_line_segments` draws for `entries`.
@@ -506,11 +505,15 @@ mod tests {
             ("resting", TabActivity::Background, TabLook::Idle),
         ];
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let gui_theme = profile.defaults();
             for theme in all_themes() {
-                let v = build_visuals(&GuiTheme::default(), theme, 1.0);
+                let v = build_visuals(&gui_theme, theme, 1.0);
                 let bar = rgb(v.panel_fill);
                 let ctx = egui::Context::default();
-                ctx.global_style_mut(|style| style.visuals = v);
+                ctx.global_style_mut(|style| {
+                    style.visuals = v;
+                    apply_chrome_spacing(style, &gui_theme);
+                });
                 let geometry = TabGeometry::of(profile);
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     for (what, activity, look) in states {
