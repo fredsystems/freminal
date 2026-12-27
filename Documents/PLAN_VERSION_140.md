@@ -1549,8 +1549,10 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.5`** and **`R263.6`** (orchestrator) — on the measurements; see below.
 - **`R263.7`** (orchestrator) — EL 0 keeps the wrap when the gap it erases is too small for the wide glyph or
   block that starts the next row. This narrows `R263.3`: copying after such an EL 0 still gives one line.
-- **`R263.8`** (orchestrator) — Task 265 is withdrawn. It was a defect in the fuzz driver, not in the buffer,
-  and is fixed here as 263.C4.
+  Challenged by the lead as a heuristic with a high cost, and confirmed; the reasons are in
+  `DESIGN_DECISIONS.md`.
+- **`R263.8`** (orchestrator) — Task 265 is withdrawn. It was a defect in the fuzz driver, not in the
+  buffer, and is fixed here as 263.C4. The number was later given to unrelated work.
 - **`R263.9`** (orchestrator) — the corrected fuzz driver lands before the gate run, and no run on the old one
   counts. A longer campaign, if one is warranted, is not part of this task.
 - **`R263.10`** (orchestrator) — at the end of each input the fuzz target decompresses the remaining history and
@@ -1560,6 +1562,11 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.11`** (orchestrator) — the longer fuzz run goes through the nightly plan, not a task of its own.
   `multicell_ops` goes from 4 to 8 minutes for 14 nightly runs, at 8 workers. That is about 15 worker-hours.
   The run is for compressed history (263.C5), which the corpus was collected without checking.
+- **`R263.12`** (orchestrator) — 263.C7 is fixed in the buffer and in this task, because the fuzz gate depends on
+  it. The check is not taught to accept the fault. It is reproduced before it is fixed.
+- **`R263.13`** (orchestrator) — Criterion only rules out a large slowdown; Callgrind decides. No second "before"
+  build is timed. Task 81 found that builds with identical product code can differ by about 2%, and that figure
+  is cited, not measured again. A movement above 5% gets the build control for that one benchmark.
 
 ### Task 263: which rows an erase affects
 
@@ -1637,10 +1644,22 @@ names.
   packs rows against what the driver remembers, after 263.C2 and 263.C4. It had blind spots, all needing a whole
   block with the same size, text and column as a partial one: a reflow of the primary screen behind the
   alternate one; an alternate-screen height shrink; and a block erased in the same operation that evicts its top
-  row. Only the first is on `main`; the fix for 263.C2 introduced the other two. The old driver accepts a torn block in the first two and the
-  corrected one reports it. **Fixed here:** each screen's memory follows that screen's row numbers. Compressed
-  history is judged at the end of each input (`R263.10`). What is still not judged: damage in rows dropped
-  before the input ends, and the matching-block case while any row is compressed.
+  row. Only the first is on `main`; the fix for 263.C2 introduced the other two. The old driver accepts a torn
+  block in the first two and the corrected one reports it. **Fixed here:** a screen's memory is dropped when
+  that screen's rows are replaced, whichever screen shows. Compressed history is judged at the end of each input
+  (`R263.10`). What is still not judged:
+  - damage in rows dropped before the input ends;
+  - a torn block that matches a partial one remembered on that screen. While any row is compressed, that lasts
+    even after the partial one is gone;
+  - a block whose top row left the buffer while a row it should still cover was compressed.
+
+  Notes:
+
+  - The first version followed row numbers. The review showed that a scroll region starting at the top row can
+    raise them past a partial block that has not moved, which made a new false alarm (R17). Fixed before the
+    gate run.
+  - Forgetting after a full reset and after a cleared alternate screen has no test of its own. The memory empties
+    at the next check anyway, so a test could not tell the difference. Only the width change alters a result.
   - The check also no longer reads a compressed row below a readable top-left cell. That is a guard: the layout
     has not been observed, and its test is made by hand. The local corpus also passes with the guard removed.
   - Replaying the 8,424 local and committed inputs through the corrected check finds nothing. 865 of them
@@ -1649,6 +1668,13 @@ names.
 - **263.C6 — Return `multicell_ops` to 4 nightly minutes.** The nightly plan cannot expire an entry, so the
   increase of `R263.11` stays until someone removes it. **Scheduled:** Task 264, once 14 nightly runs have
   finished; if it closes earlier, the entry moves on with its date.
+- **263.C7 — Restoring saved screen rows can bring back half a text sizing block.** Found by the third review, by
+  reading; `main` has the same code. `blank_cut_blocks` checks that a block's rows would fit in the copied range
+  and not that its top row is there, so a leftover lower half is copied as if whole. Reset Terminal uses it.
+  Three readers agreed before anyone ran it. It then reproduced on this branch and on `d337e475`: the lower half
+  comes back on row 3. **Fixed here** (`R263.12`): a block cell is copied only when the range also holds the
+  block's top-left cell. The fault was found on a 4x6 screen. The
+  regression input shows it on 4x5, because the target has no 6-row screen; the unit tests use 4x6.
 
 ### Task 263 measurements
 
@@ -1682,8 +1708,8 @@ did move. Only `build_snapshot()` held. First pass, instructions, `d337e475` aga
   both numbers are reported.
 - The full clears are the worst case: every row in them really is wrapped, at about 70 instructions a row.
 
-Final figures, on the committed code, repeated after `R263.7` (EL 0 went from +0.14% to +0.80%, the rest did
-not move). The case that starts from home showed that ED 0 did cost something
+Figures on the committed code, repeated after `R263.7` (EL 0 went from +0.14% to +0.80%, the rest did not
+move). The EL 0 row predates its wrap check moving first and is to be measured again. The case that starts from home showed that ED 0 did cost something
 (+6.01%), so `R263.6` was not stretched to cover it. A single row lookup in the shared helper barely helped
 and took ECH to +7.50%, so it was dropped. Starting the new line in the loop that already clears each row
 fixed it:
