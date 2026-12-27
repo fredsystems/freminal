@@ -1775,45 +1775,17 @@ impl TerminalHandler {
         )
     }
 
-    /// Flatten the whole buffer -- scrollback followed by the visible window --
-    /// into a single corpus for scrollback search.
+    /// Copy the text of the whole buffer -- scrollback followed by the visible
+    /// window -- into a single corpus for scrollback search.
     ///
     /// Row `n` of the returned corpus is buffer row `n`: rows are separated by
-    /// exactly one [`TChar::NewLine`], **including at the scrollback/visible
-    /// seam**. That seam is the reason this method exists rather than callers
-    /// concatenating [`Self::data_and_format_data_for_gui`]'s two sections
-    /// themselves. Each section is flattened independently, and a flatten
-    /// deliberately emits no trailing separator after its own last row, so a
-    /// naive `scrollback.extend(visible)` fuses the last scrollback row and the
-    /// first visible row into one. Every row from the visible window onward
-    /// then counts one too low, which put search highlights a row above their
-    /// match and dropped matches on the first visible row entirely.
+    /// exactly one [`TChar::NewLine`], including where the scrollback meets the
+    /// visible window. See [`Buffer::search_text_corpus`], which makes the
+    /// copy in one read-only walk, so the flatten caches, the dirty flags and
+    /// the compressed scrollback are left as they were.
     ///
-    /// The separator is driven by the scrollback flatten's row count, not by
-    /// whether it produced any characters: a single blank scrollback row
-    /// flattens to zero characters but is still a row, and still needs a
-    /// separator after it.
-    ///
-    /// Pass `scroll_offset = 0` when calling from the PTY thread.
-    ///
-    /// ## Does not touch the visible-window merge cache
-    ///
-    /// The visible half is flattened via
-    /// [`Buffer::visible_as_tchars_and_tags_full_merge`], not
-    /// [`Buffer::visible_as_tchars_and_tags`]. This always requests the
-    /// plain `extra_rows == 0` window, which can differ from whatever
-    /// (possibly fold-extended) window the GUI's snapshot path last cached.
-    /// Using the cached/incremental method here would miss that cache's
-    /// fingerprint, take the full-merge fallback, and replace the cache with
-    /// this window. The GUI's chars/tags path tolerates that (it skips the
-    /// incremental merge entirely when no
-    /// visible row is dirty), but its per-row content-epoch computation does
-    /// not: it checks the cache's fingerprint on every snapshot regardless of
-    /// dirtiness, and mints a fresh, unstable epoch for every row whenever it
-    /// misses — without ever writing a repaired fingerprint back. A single
-    /// search would therefore leave every following idle snapshot minting a
-    /// new, unstable set of epochs, indefinitely, with no second search
-    /// required. See that method's doc comment for the full explanation.
+    /// The corpus ends with the last row of the window at `scroll_offset`; pass
+    /// `0` when calling from the PTY thread.
     ///
     /// ## The corpus carries the rows it was cut from
     ///
@@ -1823,23 +1795,24 @@ impl TerminalHandler {
     /// disagree.
     #[must_use]
     pub fn search_corpus(&mut self, scroll_offset: usize) -> SearchCorpus {
-        let (visible_chars, _, _, _, visible_widths) = self
-            .buffer
-            .visible_as_tchars_tags_widths_full_merge(scroll_offset);
-        let (scrollback_chars, _, scrollback_row_offsets, _, scrollback_widths) =
-            self.buffer.scrollback_as_tchars_tags_widths(scroll_offset);
+        let (mut chars, mut widths) = self.buffer.search_text_corpus();
 
-        let mut corpus = scrollback_chars;
-        let mut widths = scrollback_widths;
-        if !scrollback_row_offsets.is_empty() {
-            corpus.push(TChar::NewLine);
-            // The separator is a `NewLine` entry, which spans no column.
-            widths.push(0);
+        // A scrolled-back window leaves this many rows below it, each starting
+        // at a separator: the only entries that span no column.
+        let rows_below = scroll_offset.min(self.buffer.max_scroll_offset());
+        if let Some(nth) = rows_below.checked_sub(1)
+            && let Some((end, _)) = widths
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, width)| **width == 0)
+                .nth(nth)
+        {
+            chars.truncate(end);
+            widths.truncate(end);
         }
-        corpus.extend(visible_chars);
-        widths.extend(visible_widths);
         debug_assert_eq!(
-            corpus.len(),
+            chars.len(),
             widths.len(),
             "corpus widths must be parallel to corpus chars"
         );
@@ -1849,7 +1822,7 @@ impl TerminalHandler {
                 total_rows: self.buffer.rows().len(),
             },
             reflow: self.reflow_log.latest(),
-            chars: corpus,
+            chars,
             widths,
             clusters: self.buffer.clusters().view(),
         }
@@ -3024,6 +2997,37 @@ mod tests {
             Some(&2),
             "no leading separator entry"
         );
+    }
+
+    #[test]
+    fn search_corpus_at_a_scroll_offset_ends_with_that_windows_last_row() {
+        let mut handler = TerminalHandler::new(10, 3);
+        for line in ["a", "", "中b", "c", "", "d", "e"] {
+            handler.handle_data(line.as_bytes());
+            handler.handle_newline();
+            handler.handle_carriage_return();
+        }
+        let max = handler.buffer().max_scroll_offset();
+        assert!(max > 2, "setup: several rows of scrollback");
+
+        for offset in 0..=max + 1 {
+            let corpus = handler.search_corpus(offset);
+            // The same text from the two full flattens, joined by one
+            // separator when there is any scrollback.
+            let buffer = handler.buffer_mut();
+            let (visible_chars, _, _, _, visible_widths) =
+                buffer.visible_as_tchars_tags_widths_full_merge(offset);
+            let (mut chars, _, row_offsets, _, mut widths) =
+                buffer.scrollback_as_tchars_tags_widths(offset);
+            if !row_offsets.is_empty() {
+                chars.push(TChar::NewLine);
+                widths.push(0);
+            }
+            chars.extend(visible_chars);
+            widths.extend(visible_widths);
+            assert_eq!(corpus.chars, chars, "offset {offset}");
+            assert_eq!(corpus.widths, widths, "offset {offset}");
+        }
     }
 
     #[test]

@@ -2935,9 +2935,10 @@ fn bench_scrollback_memory_realworld(c: &mut Criterion) {
 // - `compressed`: every eligible row then packed into LZ4 blocks, which is
 //   where an idle terminal settles.
 //
-// Cutting a corpus changes the storage: it decompresses blocks, and it leaves
-// a flatten cache on every live row that makes the next cut cheaper. So the
-// state is restored before every sample, untimed. Compacting the rows again
+// The state is restored before every sample, untimed, so that the group does
+// not depend on a cut leaving the rows as it found them. A cut made through the
+// full flattens does not: it decompresses blocks, and it leaves a flatten cache
+// on every live row that makes the next cut cheaper. Compacting the rows again
 // drops those caches; for `live` the emulator is rebuilt.
 // The reply is dropped outside the timed region, because the GUI drops it.
 //

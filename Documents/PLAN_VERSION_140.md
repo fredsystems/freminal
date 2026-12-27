@@ -792,12 +792,30 @@ always.**
   or two thirds of the time of the search. Output that never pauses leaves rows in that state, so the
   repeated refresh while output streams is cheaper than `Q81.2` assumed.
 - **Not so for a costly pattern.** `regex_heavy` holds the GUI thread for 0.68 s at 100,000 rows, the
-  longest stall measured, against 0.2 s for the corpus. 81.6 is what removes it, so 81.4 and 81.6 both
-  carry the task.
-- The two passes differ by up to 20% on the corpus rows and under 5% on the search rows. The 5% gate
-  on corpus rows therefore needs interleaved before and after runs, not a comparison with this table.
+  longest stall measured, against 0.2 s for the corpus. Only 81.6 removes it.
+
+**Do not compare corpus work against this table.** The two passes differ by up to 25% on the corpus
+rows and by less than 5% on the search rows, so a 15% regression in the corpus would not show. Corpus
+changes are judged by interleaved runs of the before and after binaries on a quiet machine.
+
+The cause of that spread is not established. What the runs do show: the text is generated from the row
+number, so its content and compression ratio are the same every time. At 100,000 rows the spread is
+between processes (201 ms with a 1 ms interval in one, 229 ms with a 14 ms interval in the other), and
+the 10,000-row IDs moved the opposite way. Each cut allocates and frees megabytes of cells, tags and
+output, so allocation and page faults are the first suspect; it has not been tested. Movement
+in opposite directions is also what a cause outside the code under test would look like.
+
+**Prediction, written before 81.4 is measured.** 81.4 allocates far less. If allocation is the cause,
+the spread between interleaved runs, as a share of the time, shrinks along with the time, and that is
+a finding about the old code. If the time drops and the relative spread does not, the spread is
+measurement noise and says nothing about the code.
 
 ### Task 81 subtasks
+
+**81.4 and 81.6 carry the task equally, for different workloads.** 81.4 shortens the wait on the PTY
+thread, the larger half of an ordinary search once scrollback is compacted or compressed. 81.6 takes
+matching off the GUI thread, where a costly pattern causes the longest stall of all. 81.4 comes first
+because it is self-contained, not because the GUI side matters less.
 
 **All serial, in numeric order.** 81.1 comes first because every later claim is measured against
 it. 81.2 and 81.3 fix live bugs in the code 81.6 replaces, and must be separately revertible. 81.6
@@ -889,6 +907,15 @@ not redraw.
   `tests/search_corpus_seam.rs` passes unchanged.
 - **Prohibitions:** no change to flatten, compression or `ensure_decompressed`.
 - **Stop:** any difference from the current corpus.
+
+**Done; its measurements are pending.** The output equals the full flattens' in every test, including
+50,000 random cases over all storage forms, and a wrong width or a missing separator fails them.
+`RowReader` decodes the next block before it drops the last, so
+two decoded blocks exist for a moment. That is accepted: avoiding it means changing the compression
+code, a far larger blast radius than a bounded transient. The bound is 512 rows whatever the
+scrollback limit. Their text takes 16 bytes per stored cell, so about 1 MB at 124 columns, plus one
+format run per colour change; a wider grid scales it in proportion.
+
 - **Gate:** `bench_search_corpus`; also `bench_scrollback_flatten`, `bench_build_snapshot` and
   `flood_pipeline`, which must not move.
 
@@ -942,8 +969,13 @@ not redraw.
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
 - **Scope:** `freminal-terminal-emulator/src/interface.rs`, `src/snapshot.rs`, `src/io/mod.rs`,
-  `src/terminal_handler/mod.rs`; `pty.rs`; `view_state.rs`.
-- **Deliverable:** an `OutputGeneration` counter advanced once per processed output batch and by the
+  `src/terminal_handler/mod.rs`; `pty.rs`; `view_state.rs`; `freminal-buffer/src/buffer/flatten.rs`
+  (comments only, `R81.9`).
+- **Deliverable, first part (`81.C8`):** decide what the two full flattens are now that no production
+  code calls them, and say so in their doc comments and here: API that something will call again (name
+  it), a reference implementation kept only to validate the fast path, or dead and removable. List
+  the callers of each wrapper as well, since they may not all have the same answer.
+- **Deliverable, second part:** an `OutputGeneration` counter advanced once per processed output batch and by the
   GUI's clear and reset. The snapshot and the corpus both carry it, and a corpus is stale when it
   differs. The reply also carries how long it took to cut, and the next request waits for the larger
   of 0.25 s and ten times that, which holds search under about a tenth of the PTY thread.
@@ -1016,6 +1048,13 @@ not redraw.
   and a whole-frame test covers it. **Fixed.** Still uncovered: a pane that is hidden when the reply
   arrives keeps that one corpus until it is next drawn, because only a drawn frame reads the channel.
   81.6 decides where the text lives and settles that.
+- **`81.C8` — text and code left behind by 81.4.** Search no longer goes through the full flattens, but
+  comments in `flatten.rs` (about lines 1311 and 2066) still name it as their caller, and the idle tick
+  in `pty.rs` (`ScrollbackTouch`) still counts a search request as a scrollback read that leaves caches
+  to release. The first misleads a reader; the second costs one needless idle scan per request. The
+  full flattens also have no production caller left: they stay, as the oracle the tests and fuzz
+  targets compare against, unless 81.8 finds otherwise. They cannot be gated behind `cfg(test)`, since
+  benchmarks and fuzz targets are separate builds. **Home: 81.8**, which states their status.
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -1026,7 +1065,7 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.1` (`Q81.1`)** — one worker per searching pane; the newest query replaces older ones.
   Cancellation takes the place of a time limit. The deciding case is a search that finds nothing,
   such as `(\w{1,20} ){1,8}zq` at 105 ms, where no match cap can ever fire.
-- **`R81.2` (`Q81.2`)** — the PTY thread's corpus cost is in scope. The measurements moved the task's
+- **`R81.2` (`Q81.2`)** — the PTY thread's corpus cost is in scope. Confirmed after the baseline. The measurements moved the task's
   emphasis: it was planned as a GUI-thread problem, and cutting the corpus turned out to be the
   larger stall. 81.1's baseline confirms that for an ordinary search of settled scrollback, and shows
   two cases where it does not hold: live rows, and costly patterns.
@@ -1048,6 +1087,9 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.7` (`Q81.6`, skill part, maintainer)** — this task adds the `bench_search_corpus` and
   `search` rows to the `freminal-bench-table` skill itself, reviewed on the pull request.
 - **`R81.8`** — `gui/test_support.rs` is granted, for what `81.C7` needs and no more.
+- **`R81.9`** — `flatten.rs` is granted for comments only. 81.8 must state the status of the full
+  flattens rather than leave it to be inferred: "no production callers but still `pub`" is how dead
+  code survives audits.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions
@@ -1058,7 +1100,9 @@ Taken by the orchestrator on 2026-12-27.
   which reached 21 ms. Waiting for typing to pause only delays the stall. Extracting the text once
   (81.5) makes ordinary searches fast; the worker covers heavy patterns and large scrollback.
 - **`Q81.2` — Should the PTY thread's cost be in scope?** Recommended: **yes** (81.4). It is the
-  larger stall, 32 ms against 8 ms at the default limit, and it repeats while output streams.
+  larger half of an ordinary search once rows are compacted or compressed. (Corrected after the
+  baseline: this first claimed it without that condition, and said it repeats while output streams.
+  Rows that have not been compacted are cheaper to cut than to search.)
 - **`Q81.3` — Cap values, and what the user sees.** Recommended:
   - **100,000 matches.** This stays under the 250,000 translation budget. At the cap the counter reads
     `1/100000+`, and the newest matches are kept because they are nearest the live screen.

@@ -97,13 +97,13 @@ pub struct UnitExtent {
 
 /// One entry of a flattened row: what the GUI sees as a single cell.
 #[derive(Debug, Clone, Copy)]
-struct RowEntry {
+pub(super) struct RowEntry {
     /// Column of the entry's first cell.
-    first_col: usize,
+    pub(super) first_col: usize,
     /// Column of the entry's last cell (a wide glyph's right half).
-    last_col: usize,
+    pub(super) last_col: usize,
     /// The text the flatten holds for the entry.
-    text: TChar,
+    pub(super) text: TChar,
     /// The part the entry's cell plays in the column layout.
     role: CellRole,
 }
@@ -149,7 +149,7 @@ fn row_entry(col: usize, role: CellRole, text: TChar) -> Option<RowEntry> {
 /// A compacted row is read a run of cells of one class at a time, so the cells
 /// of ordinary text (nearly every cell) cost a loop over a slice and nothing
 /// more; the entry rule is [`row_entry`] for every form.
-fn try_for_each_entry<B>(
+pub(super) fn try_for_each_entry<B>(
     row: RowView<'_>,
     mut visit: impl FnMut(RowEntry) -> ControlFlow<B>,
 ) -> ControlFlow<B> {

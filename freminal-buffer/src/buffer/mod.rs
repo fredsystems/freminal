@@ -147,6 +147,7 @@ mod saved_cursor_resize_tests;
 #[cfg(test)]
 mod screen_switch_tests;
 mod scroll;
+mod search_corpus;
 mod selection_unit;
 #[cfg(test)]
 mod sixel_overwrite_tests;
