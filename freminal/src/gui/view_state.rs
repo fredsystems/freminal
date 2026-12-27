@@ -875,9 +875,7 @@ pub struct SearchState {
     pub last_searched_regex: bool,
     /// Whether `case_sensitive` was active when `matches` was last computed.
     pub last_searched_case_sensitive: bool,
-    /// How the search for [`Self::last_searched_query`] ended. Read it through
-    /// [`Self::query_error`], which knows whether it is still about the query
-    /// being shown.
+    /// How the search for [`Self::last_searched_query`] ended.
     pub status: SearchStatus,
     /// Advances whenever [`Self::matches`] changes. It stands for the matches
     /// in [`Self::render_epoch`], which cannot afford to hash them.
@@ -1035,12 +1033,7 @@ impl SearchState {
     pub fn replace_matches(&mut self, found: Vec<MatchSpan>) {
         let same_search = self.matches_are_for_this_query();
         let focused = if same_search { self.current() } else { None };
-        // An equal result is kept as it is, so that a corpus refresh which
-        // finds nothing new does not redraw the highlights.
-        if self.matches != found {
-            self.matches = found;
-            self.matches_changed();
-        }
+        self.set_matches(found);
         self.current_match = focused
             .and_then(|f| self.matches.iter().position(|m| *m == f))
             .unwrap_or(0);
@@ -1049,22 +1042,22 @@ impl SearchState {
     }
 
     /// Record that the query could not be searched for. There are no matches,
-    /// and [`Self::query_error`] reports `error` until the query or a toggle
-    /// changes.
+    /// and [`Self::query_error`] reports `error` until another search has run.
     pub fn reject_query(&mut self, error: QueryError) {
         self.replace_matches(Vec::new());
         self.status = SearchStatus::Rejected(error);
     }
 
-    /// Why the query being shown was rejected, if it was.
+    /// Why the last query was rejected, if it was.
     ///
-    /// `None` once the query or a toggle has been edited: the recorded error is
-    /// about the old one, and the edited query has not been tried yet.
+    /// An edited query keeps the old error until it has been tried itself.
+    /// Clearing the error at the edit would make the label blink on every key
+    /// typed into a pattern that is not finished yet.
     #[must_use]
-    pub fn query_error(&self) -> Option<&QueryError> {
+    pub const fn query_error(&self) -> Option<&QueryError> {
         match &self.status {
-            SearchStatus::Rejected(error) if self.matches_are_for_this_query() => Some(error),
-            SearchStatus::Idle | SearchStatus::Complete | SearchStatus::Rejected(_) => None,
+            SearchStatus::Rejected(error) => Some(error),
+            SearchStatus::Idle | SearchStatus::Complete => None,
         }
     }
 
@@ -1075,9 +1068,26 @@ impl SearchState {
             && self.case_sensitive == self.last_searched_case_sensitive
     }
 
-    /// Note that [`Self::matches`] is no longer what was last drawn.
-    const fn matches_changed(&mut self) {
-        self.matches_generation = self.matches_generation.wrapping_add(1);
+    /// Whether the last search ran and found nothing.
+    ///
+    /// `false` when nothing has been searched for: search has just been opened,
+    /// the query was empty, or it was rejected.
+    #[must_use]
+    pub fn found_nothing(&self) -> bool {
+        self.status == SearchStatus::Complete
+            && !self.last_searched_query.is_empty()
+            && self.matches.is_empty()
+    }
+
+    /// Put `matches` in place of the current ones.
+    ///
+    /// Equal matches do not advance the generation, so a corpus refresh or a
+    /// splice that changes nothing does not redraw the highlights.
+    fn set_matches(&mut self, matches: Vec<MatchSpan>) {
+        if self.matches != matches {
+            self.matches = matches;
+            self.matches_generation = self.matches_generation.wrapping_add(1);
+        }
     }
 
     /// Mark the current matches as up-to-date.
@@ -1142,8 +1152,12 @@ impl SearchState {
         if !self.is_open {
             return;
         }
-        self.matches.clear();
-        self.matches_changed();
+        self.set_matches(Vec::new());
+        // Nothing has been found or missed in the reflowed buffer yet. A
+        // rejected pattern is still rejected.
+        if self.status == SearchStatus::Complete {
+            self.status = SearchStatus::Idle;
+        }
         self.current_match = 0;
         self.cached_full_buffer = None;
         self.cached_full_buffer_widths = Arc::default();
@@ -1186,8 +1200,7 @@ impl SearchState {
             }
         }
         self.current_match = new_current.min(kept.len().saturating_sub(1));
-        self.matches = kept;
-        self.matches_changed();
+        self.set_matches(kept);
         self.cached_full_buffer = None;
         self.cached_full_buffer_widths = Arc::default();
         self.cached_full_buffer_clusters = ClusterTableView::default();
@@ -1235,8 +1248,7 @@ impl SearchState {
     /// re-configure the search bar every time.
     pub fn close(&mut self) {
         self.is_open = false;
-        self.matches.clear();
-        self.matches_changed();
+        self.set_matches(Vec::new());
         self.current_match = 0;
         self.status = SearchStatus::Idle;
         self.last_searched_query.clear();
@@ -6169,9 +6181,10 @@ mod tests {
     }
 
     /// The reason stays readable for as long as the bad pattern is shown, not
-    /// only on the frame that tried it, and survives a refreshed corpus.
+    /// only on the frame that tried it, and survives a refreshed corpus and a
+    /// reflow. Only a search that works clears it.
     #[test]
-    fn a_rejected_query_keeps_its_error_until_it_is_edited() {
+    fn a_rejected_query_keeps_its_error_until_a_search_works() {
         let mut st = SearchState {
             is_open: true,
             query: "(foo".to_owned(),
@@ -6185,14 +6198,55 @@ mod tests {
         assert!(!st.needs_refresh(), "the next frame does not search again");
         assert_eq!(st.query_error(), Some(&QueryError::PatternTooLarge));
 
+        st.last_known_extent = Some(BufferExtent {
+            row_base: RowNumber::new(1),
+            total_rows: 30,
+        });
+        assert!(st.needs_refresh(), "a new corpus is searched");
+        st.reject_query(QueryError::PatternTooLarge);
+        assert_eq!(st.query_error(), Some(&QueryError::PatternTooLarge));
+
         st.invalidate_for_reflow();
         assert_eq!(st.query_error(), Some(&QueryError::PatternTooLarge));
 
         st.query.push(')');
+        assert_eq!(st.query_error(), Some(&QueryError::PatternTooLarge));
+        st.replace_matches(Vec::new());
         assert_eq!(st.query_error(), None);
-        st.query.pop();
-        st.regex_mode = false;
-        assert_eq!(st.query_error(), None);
+    }
+
+    #[test]
+    fn found_nothing_only_after_a_search_that_ran() {
+        let mut st = SearchState {
+            is_open: true,
+            ..SearchState::default()
+        };
+        st.replace_matches(Vec::new());
+        assert!(!st.found_nothing(), "an empty query looks for nothing");
+
+        st.query = "foo".to_owned();
+        assert!(!st.found_nothing(), "typed, not searched yet");
+        st.replace_matches(Vec::new());
+        assert!(st.found_nothing());
+
+        st.invalidate_for_reflow();
+        assert!(
+            !st.found_nothing(),
+            "the reflowed buffer is not searched yet"
+        );
+
+        st.reject_query(QueryError::PatternTooLarge);
+        assert!(!st.found_nothing());
+    }
+
+    /// Sustained output splices rows on every frame; with nothing to move, that
+    /// must not cost the pane its cheaper repaint.
+    #[test]
+    fn a_splice_that_moves_no_match_keeps_the_render_epoch() {
+        let mut st = searched("foo", vec![]);
+        let before = st.render_epoch();
+        st.translate_matches(Some);
+        assert_eq!(before, st.render_epoch());
     }
 
     #[test]

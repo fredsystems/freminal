@@ -4274,7 +4274,7 @@ impl FreminalTerminalWidget {
 
             // Run search if query/mode changed or we just got a new buffer.
             // Without a corpus there is nothing to run yet: `step_corpus` has
-            // already requested one.
+            // requested one, or will once the throttle allows.
             if view_state.search_state.needs_refresh()
                 && let (Some(buffer), Some(extent)) = (
                     view_state.search_state.cached_full_buffer.as_ref(),
@@ -9415,6 +9415,9 @@ mod overlay_paint_damage_tests;
 
 #[cfg(test)]
 mod password_lock_damage_tests;
+
+#[cfg(test)]
+mod search_label_tests;
 
 #[cfg(test)]
 mod text_sizing_page_damage_tests;

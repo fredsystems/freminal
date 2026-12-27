@@ -204,7 +204,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Planned     | Task 260                      |
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Planned     | Tasks 260, 261                |
 | 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Planned     | Task 78                       |
-| 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Planned     | None (re-scoped, R140.1)      |
+| 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | In progress | None (re-scoped, R140.1)      |
 | 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Planned     | Task 260                      |
 | 83a | Expanded Auto-Detection (TENTATIVE)         | `PLAN_VERSION_140.md` (Task 83a)              | Tentative   | Task 71.7b                    |

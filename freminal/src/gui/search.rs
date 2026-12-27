@@ -567,15 +567,17 @@ pub fn jump_to_next_command(view_state: &mut ViewState, snap: &TerminalSnapshot)
 
 /// The text of the search bar's match counter.
 ///
-/// Empty for a query that was rejected: nothing was searched, so "No matches"
-/// would be wrong, and the error label says what happened.
+/// "No matches" is said only of a search that ran. A query that was rejected or
+/// has not been tried yet leaves the counter empty.
 fn match_counter(search: &SearchState) -> String {
-    if search.query.is_empty() || search.query_error().is_some() {
+    if search.query.is_empty() {
         String::new()
-    } else if search.matches.is_empty() {
+    } else if !search.matches.is_empty() {
+        format!("{}/{}", search.current_match + 1, search.matches.len())
+    } else if search.found_nothing() {
         "No matches".to_owned()
     } else {
-        format!("{}/{}", search.current_match + 1, search.matches.len())
+        String::new()
     }
 }
 
@@ -595,11 +597,12 @@ fn show_search_bar_row_1(
     let mut safety = SearchOverlaySafety::Bounded;
 
     ui.horizontal(|ui| {
-        // When the user has typed a query but no matches were found,
-        // tint the text-edit background red so the empty-result state
-        // is visible even without reading the match-count label.
+        // When the query found nothing or was rejected, tint the text-edit
+        // background red so that state is visible even without reading the
+        // labels.
+        let search = &view_state.search_state;
         let no_matches =
-            !view_state.search_state.query.is_empty() && view_state.search_state.matches.is_empty();
+            !search.query.is_empty() && (search.found_nothing() || search.query_error().is_some());
         // Tint from the palette error color so the no-match
         // state follows the theme (no hard-coded red).
         let error_color = ui.visuals().error_fg_color;
@@ -852,8 +855,11 @@ mod tests {
             regex_mode: true,
             ..SearchState::default()
         };
+        assert_eq!(match_counter(&search), "", "not searched yet");
         search.reject_query(compile_error("(foo"));
         assert_eq!(match_counter(&search), "");
+        search.query.push('b');
+        assert_eq!(match_counter(&search), "", "edited, not tried yet");
 
         search.query = "foo".to_owned();
         search.replace_matches(Vec::new());

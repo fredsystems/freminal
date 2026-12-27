@@ -4929,9 +4929,10 @@ mod tests {
     }
 
     /// Closing search and opening it again before the first reply arrives
-    /// leaves two corpus requests in the queue, and the GUI reads replies only
-    /// on a frame it draws. The consumer thread must answer both without
-    /// waiting for a reader, or the pane stops handling output and input.
+    /// leaves two corpus requests in the queue. If search is then closed once
+    /// more, or the pane is hidden, nothing may read either reply for a long
+    /// time. The consumer thread must answer both without waiting for a reader,
+    /// or the pane stops handling output and input.
     #[test]
     fn unread_search_replies_do_not_stop_the_pane() {
         let h = exit_harness(PaneExitPolicy::Close);

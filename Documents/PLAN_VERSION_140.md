@@ -799,6 +799,10 @@ changed and the results, then waits for review.
 - **Prohibitions:** no production change; no new public API for the bench's sake.
 - **Stop:** a scenario cannot be reached through existing public API.
 
+**Benchmarks done; the baseline is not recorded yet.** It waits for a quiet machine, and 81.4 does not
+start before it. `live` rebuilds the emulator before every sample, because one cut leaves a flatten
+cache on each live row and would make every later sample cheaper than a real first cut.
+
 #### 81.2 — A search reply never blocks the PTY thread (`81.C1`)
 
 - **Scope:** `pty.rs`, `terminal/widget.rs`; new `gui/search_reply.rs`; its `mod` line in
@@ -831,8 +835,9 @@ before the first reply is enough.
 - **Prohibitions:** no layout change to the bar beyond the label text.
 - **Stop:** the label needs more than one line.
 
-**Done.** The match counter is also blank for a rejected pattern, since nothing was searched. An equal
-result does not advance the counter behind `render_epoch`, so a refresh that finds nothing new does
+**Done.** "No matches" now appears only after a search that ran, so a rejected or untried pattern leaves
+the counter blank. The error stays until another search has run rather than clearing at the edit,
+which would make it blink on every key of an unfinished pattern. An equal result does not advance the counter behind `render_epoch`, so a refresh that finds nothing new does
 not redraw.
 
 #### 81.4 — Read the corpus in place
@@ -972,6 +977,11 @@ not redraw.
   every frame it is shown** (`paste_guard.rs:191`, `settings.rs:2979`). These are the user's own
   configuration, so this is waste rather than a hole. **Home: `FUTURE_PLANS.md`
   B.86.** Task 79 owns the Theme tab of `settings.rs`, not this one.
+- **`81.C7` — nothing tests the widget's own handling of a late reply.** `take_reply` is tested by
+  itself, but moving its call back inside the open-search branch of `widget.rs` would pass every test
+  and leave the corpus in memory again. The test needs `ShowHarness` (`gui/test_support.rs`) to keep
+  its reply sender, and that file is not in this task's list. **Home: 81.6**, which rewrites that
+  wiring, if the file is granted.
 
 ### Task 81 rulings
 
@@ -993,8 +1003,10 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.5` (`Q81.6`, files)** — the files listed per subtask are granted, and Task 261's tab-bar
   code in `menu.rs` stays off limits.
 - **`R81.6` (`Q81.5`, maintainer)** — literal search with match case off folds Unicode, exactly as
-  regex search does. It gets its own changelog fragment, worded as what now matches. The fold is the
-  `regex` crate's simple, one-to-one folding, so `ß` still does not match `ss` in either mode. The
+  regex search does. It gets its own changelog fragment, worded as what now matches. **The decision is
+  that the two modes agree, not that either does full case folding.** The `regex` crate folds one
+  character to one character, so `straße` does not match `STRASSE` in either mode. That is the
+  intended limit, not a bug. The
   query limit counts characters, not bytes, and its boundary tests include multi-byte text.
 - **`R81.7` (`Q81.6`, skill part, maintainer)** — this task adds the `bench_search_corpus` and
   `search` rows to the `freminal-bench-table` skill itself, reviewed on the pull request.
