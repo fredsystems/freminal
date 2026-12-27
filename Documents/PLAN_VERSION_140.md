@@ -2289,7 +2289,10 @@ sampled starts, all with the same counts.
 - **`R265.14`** (orchestrator, on `Q265.C5`) — copies carry the time in their name and the newest five
   are kept. The name explains itself to someone who finds it in the folder, and the toast names the
   exact file just written, not the folder.
-- **`R265.15`** — recorded separately by the orchestrator (a `PaneTree` that cannot be empty).
+- **`R265.15`** (orchestrator) — open question, to be decided when this task's subtasks are written.
+  `PaneTree` keeps its root as an `Option`, so an empty tree can be represented although it is always
+  a bug, and every operation that restructures the tree needs an error arm for it. Decide whether a
+  tree that cannot be empty is worth changing every caller, and record the answer either way.
 - **`R265.16`** (orchestrator) — a session with no windows is never saved. It can restore nothing, so
   writing it only destroys what was there.
 - **`R265.17`** (orchestrator) — `R265.14` stands for unreadable files and partial restores, with two
