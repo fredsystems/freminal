@@ -4243,7 +4243,7 @@ impl FreminalTerminalWidget {
         // then run (or re-run) the search against the cached corpus. The reply
         // is taken even while search is closed, so a late one is not kept.
         let reply = take_reply(search_buffer_rx, &view_state.search_state);
-        let search_error: Option<String> = if view_state.search_state.is_open {
+        if view_state.search_state.is_open {
             // Corpus exchange. `step_corpus` accepts whatever the PTY thread
             // has sent (matches are stable row numbers, so a slightly old
             // corpus is correct for the rows it holds) and asks for a fresh one
@@ -4273,36 +4273,30 @@ impl FreminalTerminalWidget {
             }
 
             // Run search if query/mode changed or we just got a new buffer.
-            if view_state.search_state.needs_refresh() {
-                if let (Some(buffer), Some(extent)) = (
+            // Without a corpus there is nothing to run yet: `step_corpus` has
+            // already requested one.
+            if view_state.search_state.needs_refresh()
+                && let (Some(buffer), Some(extent)) = (
                     view_state.search_state.cached_full_buffer.as_ref(),
                     view_state.search_state.last_known_extent,
-                ) {
-                    let query = view_state.search_state.query.clone();
-                    let regex_mode = view_state.search_state.regex_mode;
-                    let case_sensitive = view_state.search_state.case_sensitive;
-                    // Corpus row `i` is buffer row `extent.row_base + i`.
-                    let (found, err) = run_search(
-                        &query,
-                        regex_mode,
-                        case_sensitive,
-                        buffer,
-                        &view_state.search_state.cached_full_buffer_widths,
-                        &view_state.search_state.cached_full_buffer_clusters,
-                        extent.row_base,
-                    );
-                    view_state.search_state.replace_matches(found);
-                    err
-                } else {
-                    // No corpus yet: `step_corpus` has already requested one.
-                    None
+                )
+            {
+                // Corpus row `i` is buffer row `extent.row_base + i`.
+                let (found, error) = run_search(
+                    &view_state.search_state.query,
+                    view_state.search_state.regex_mode,
+                    view_state.search_state.case_sensitive,
+                    buffer,
+                    &view_state.search_state.cached_full_buffer_widths,
+                    &view_state.search_state.cached_full_buffer_clusters,
+                    extent.row_base,
+                );
+                match error {
+                    Some(error) => view_state.search_state.reject_query(error),
+                    None => view_state.search_state.replace_matches(found),
                 }
-            } else {
-                None
             }
-        } else {
-            None
-        };
+        }
 
         // Cursor-only state captured before the PaintCallback closure (which
         // requires `Send + Sync + 'static`).  `is_cursor_only` is moved into
@@ -6198,13 +6192,7 @@ impl FreminalTerminalWidget {
         let mut search_popup_rect: Option<crate::gui::renderer::PaneDamageRect> = None;
         let mut search_popup_safety = crate::gui::search::SearchOverlaySafety::Bounded;
         if view_state.search_state.is_open {
-            let bar_frame = show_search_bar(
-                ui,
-                view_state,
-                terminal_rect,
-                search_error.as_deref(),
-                pane_id,
-            );
+            let bar_frame = show_search_bar(ui, view_state, terminal_rect, pane_id);
             match bar_frame.action {
                 SearchBarAction::Next => {
                     view_state.search_state.next_match();

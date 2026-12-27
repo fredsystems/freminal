@@ -831,6 +831,10 @@ before the first reply is enough.
 - **Prohibitions:** no layout change to the bar beyond the label text.
 - **Stop:** the label needs more than one line.
 
+**Done.** The match counter is also blank for a rejected pattern, since nothing was searched. An equal
+result does not advance the counter behind `render_epoch`, so a refresh that finds nothing new does
+not redraw.
+
 #### 81.4 — Read the corpus in place
 
 - **Scope:** new `freminal-buffer/src/buffer/search_corpus.rs` and its `mod` line;
@@ -952,11 +956,11 @@ before the first reply is enough.
 - **`81.C2` — the pattern error lasts one frame** (`widget.rs:4243`, `:6198`). The message is a local
   set only on the frame that searches, and the search marks itself fresh, so the next frame shows "No
   matches". A scratch test confirmed the state change. The text is also the crate's multi-line
-  message. **Home: 81.3.**
+  message. **Fixed in 81.3.**
 - **`81.C3` — highlights can stay on old rows** (`view_state.rs`, `render_epoch`). The fingerprint
   uses the match count, assuming the snapshot covers corpus changes. The corpus arrives on a later
   frame, so a result of equal size on different rows does not trigger a rebuild. A scratch test
-  confirmed equal fingerprints. **Home: 81.3**, and 81.6 depends on it.
+  confirmed equal fingerprints. **Fixed in 81.3**; 81.6 depends on it.
 - **`81.C4` — decompression is rows times blocks** (`compression.rs:356-398`). `ensure_decompressed`
   scans every row once per block, about 39 million steps at 100,000 rows. Search stops using it in
   81.4, but a full reflow still does. Fix: visit each row once, using its block reference. **Home:

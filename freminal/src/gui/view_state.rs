@@ -34,6 +34,7 @@ use tracing::debug;
 use super::mouse::ImmediateMouseReportState;
 use super::panes::PaneId;
 use super::panes::copy_request::CopyTracker;
+use super::search::QueryError;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -820,6 +821,19 @@ pub enum CorpusRequest {
     Send,
 }
 
+/// How the last search ended.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum SearchStatus {
+    /// No search has run since search was opened.
+    #[default]
+    Idle,
+    /// The query was searched for, and [`SearchState::matches`] holds what was
+    /// found.
+    Complete,
+    /// The query could not be searched for.
+    Rejected(QueryError),
+}
+
 /// State owned by the GUI for the search-in-scrollback overlay.
 ///
 /// All fields are private-to-GUI — the PTY thread never reads them.
@@ -861,6 +875,13 @@ pub struct SearchState {
     pub last_searched_regex: bool,
     /// Whether `case_sensitive` was active when `matches` was last computed.
     pub last_searched_case_sensitive: bool,
+    /// How the search for [`Self::last_searched_query`] ended. Read it through
+    /// [`Self::query_error`], which knows whether it is still about the query
+    /// being shown.
+    pub status: SearchStatus,
+    /// Advances whenever [`Self::matches`] changes. It stands for the matches
+    /// in [`Self::render_epoch`], which cannot afford to hash them.
+    pub matches_generation: u64,
     /// The full-buffer `TChar` corpus that was searched for the current
     /// `matches` list.  When a new corpus is fetched from the PTY thread
     /// (because `total_rows` changed), the search is stale and must be re-run.
@@ -917,9 +938,7 @@ impl SearchState {
     #[must_use]
     pub fn needs_refresh(&self) -> bool {
         self.cached_full_buffer.is_none()
-            || self.query != self.last_searched_query
-            || self.regex_mode != self.last_searched_regex
-            || self.case_sensitive != self.last_searched_case_sensitive
+            || !self.matches_are_for_this_query()
             || self.searched_extent != self.last_known_extent
     }
 
@@ -1014,15 +1033,51 @@ impl SearchState {
     /// must not snap the user's navigation back to the first match. A changed
     /// query focuses the first match.
     pub fn replace_matches(&mut self, found: Vec<MatchSpan>) {
-        let same_search = self.query == self.last_searched_query
-            && self.regex_mode == self.last_searched_regex
-            && self.case_sensitive == self.last_searched_case_sensitive;
+        let same_search = self.matches_are_for_this_query();
         let focused = if same_search { self.current() } else { None };
-        self.matches = found;
+        // An equal result is kept as it is, so that a corpus refresh which
+        // finds nothing new does not redraw the highlights.
+        if self.matches != found {
+            self.matches = found;
+            self.matches_changed();
+        }
         self.current_match = focused
             .and_then(|f| self.matches.iter().position(|m| *m == f))
             .unwrap_or(0);
+        self.status = SearchStatus::Complete;
         self.mark_fresh();
+    }
+
+    /// Record that the query could not be searched for. There are no matches,
+    /// and [`Self::query_error`] reports `error` until the query or a toggle
+    /// changes.
+    pub fn reject_query(&mut self, error: QueryError) {
+        self.replace_matches(Vec::new());
+        self.status = SearchStatus::Rejected(error);
+    }
+
+    /// Why the query being shown was rejected, if it was.
+    ///
+    /// `None` once the query or a toggle has been edited: the recorded error is
+    /// about the old one, and the edited query has not been tried yet.
+    #[must_use]
+    pub fn query_error(&self) -> Option<&QueryError> {
+        match &self.status {
+            SearchStatus::Rejected(error) if self.matches_are_for_this_query() => Some(error),
+            SearchStatus::Idle | SearchStatus::Complete | SearchStatus::Rejected(_) => None,
+        }
+    }
+
+    /// Whether the last search was for the query and toggles as they are now.
+    fn matches_are_for_this_query(&self) -> bool {
+        self.query == self.last_searched_query
+            && self.regex_mode == self.last_searched_regex
+            && self.case_sensitive == self.last_searched_case_sensitive
+    }
+
+    /// Note that [`Self::matches`] is no longer what was last drawn.
+    const fn matches_changed(&mut self) {
+        self.matches_generation = self.matches_generation.wrapping_add(1);
     }
 
     /// Mark the current matches as up-to-date.
@@ -1051,11 +1106,13 @@ impl SearchState {
     /// A query edit that has not been searched yet correctly does not move
     /// this value; the frame that re-runs the search does.
     ///
-    /// Deliberately does **not** hash the `matches` themselves: matches are a
-    /// pure function of (query, flags, corpus), corpus changes are already
-    /// covered by the snapshot's `row_epochs`, and a broad search can
-    /// produce tens of thousands of spans that would then be re-hashed on
-    /// every single frame.
+    /// The `matches` themselves are represented by a generation counter, since
+    /// a broad search can produce hundreds of thousands of spans that would
+    /// then be re-hashed on every single frame. Their number is not enough: a
+    /// corpus arrives on a later frame than the output it was cut from, so by
+    /// the time the same number of matches is found on other rows, the
+    /// snapshot's own `row_epochs` have already been drawn and nothing else
+    /// asks for a rebuild.
     #[must_use]
     pub fn render_epoch(&self) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -1064,7 +1121,7 @@ impl SearchState {
         self.last_searched_query.hash(&mut h);
         self.last_searched_regex.hash(&mut h);
         self.last_searched_case_sensitive.hash(&mut h);
-        self.matches.len().hash(&mut h);
+        self.matches_generation.hash(&mut h);
         self.current_match.hash(&mut h);
         h.finish()
     }
@@ -1086,6 +1143,7 @@ impl SearchState {
             return;
         }
         self.matches.clear();
+        self.matches_changed();
         self.current_match = 0;
         self.cached_full_buffer = None;
         self.cached_full_buffer_widths = Arc::default();
@@ -1129,6 +1187,7 @@ impl SearchState {
         }
         self.current_match = new_current.min(kept.len().saturating_sub(1));
         self.matches = kept;
+        self.matches_changed();
         self.cached_full_buffer = None;
         self.cached_full_buffer_widths = Arc::default();
         self.cached_full_buffer_clusters = ClusterTableView::default();
@@ -1177,7 +1236,9 @@ impl SearchState {
     pub fn close(&mut self) {
         self.is_open = false;
         self.matches.clear();
+        self.matches_changed();
         self.current_match = 0;
+        self.status = SearchStatus::Idle;
         self.last_searched_query.clear();
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
@@ -6066,6 +6127,95 @@ mod tests {
             after.render_epoch(),
             "an edit that only widens the match must still force a rebuild"
         );
+    }
+
+    /// Under streaming output a refreshed corpus often finds as many matches as
+    /// before on other rows. The output itself was drawn on an earlier frame,
+    /// so only this fingerprint can ask for the highlights to move.
+    #[test]
+    fn render_epoch_changes_when_a_refresh_finds_as_many_matches_elsewhere() {
+        let at = |row| MatchSpan {
+            row: RowNumber::new(row),
+            col_start: 0,
+            col_end: 2,
+        };
+        let mut st = searched("foo", vec![at(4)]);
+        let before = st.render_epoch();
+
+        st.replace_matches(vec![at(9)]);
+        assert_eq!(st.matches, [at(9)]);
+        let moved = st.render_epoch();
+        assert_ne!(before, moved);
+
+        st.replace_matches(vec![at(9)]);
+        assert_eq!(moved, st.render_epoch(), "an equal result redraws nothing");
+    }
+
+    #[test]
+    fn render_epoch_changes_when_matches_are_translated_or_dropped() {
+        let at = |row| MatchSpan {
+            row: RowNumber::new(row),
+            col_start: 0,
+            col_end: 2,
+        };
+        let mut st = searched("foo", vec![at(4)]);
+        let before = st.render_epoch();
+        st.translate_matches(|_| Some(at(5)));
+        let translated = st.render_epoch();
+        assert_ne!(before, translated);
+
+        st.invalidate_for_reflow();
+        assert_ne!(translated, st.render_epoch());
+    }
+
+    /// The reason stays readable for as long as the bad pattern is shown, not
+    /// only on the frame that tried it, and survives a refreshed corpus.
+    #[test]
+    fn a_rejected_query_keeps_its_error_until_it_is_edited() {
+        let mut st = SearchState {
+            is_open: true,
+            query: "(foo".to_owned(),
+            regex_mode: true,
+            cached_full_buffer: Some(Arc::default()),
+            ..SearchState::default()
+        };
+        assert_eq!(st.query_error(), None);
+
+        st.reject_query(QueryError::PatternTooLarge);
+        assert!(!st.needs_refresh(), "the next frame does not search again");
+        assert_eq!(st.query_error(), Some(&QueryError::PatternTooLarge));
+
+        st.invalidate_for_reflow();
+        assert_eq!(st.query_error(), Some(&QueryError::PatternTooLarge));
+
+        st.query.push(')');
+        assert_eq!(st.query_error(), None);
+        st.query.pop();
+        st.regex_mode = false;
+        assert_eq!(st.query_error(), None);
+    }
+
+    #[test]
+    fn a_rejected_query_drops_the_previous_matches() {
+        let mut st = searched(
+            "foo",
+            vec![MatchSpan {
+                row: RowNumber::new(4),
+                col_start: 0,
+                col_end: 2,
+            }],
+        );
+        st.query = "foo(".to_owned();
+        st.reject_query(QueryError::PatternTooLarge);
+        assert_eq!(st.matches, []);
+
+        st.query = "foo".to_owned();
+        st.replace_matches(Vec::new());
+        assert_eq!(st.status, SearchStatus::Complete);
+
+        st.reject_query(QueryError::PatternTooLarge);
+        st.close();
+        assert_eq!(st.status, SearchStatus::Idle);
     }
 
     /// Stepping between matches must force a rebuild -- the focused match is

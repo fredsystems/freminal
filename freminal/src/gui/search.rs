@@ -129,6 +129,48 @@ fn expand_by_shadow_margin(area_rect: Rect, shadow: Shadow) -> Rect {
 }
 
 // ---------------------------------------------------------------------------
+//  Query errors
+// ---------------------------------------------------------------------------
+
+/// Why a query could not be searched for. The `Display` form is one line, for
+/// the search bar.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QueryError {
+    /// The query is not a valid regular expression.
+    #[error("Invalid pattern: {reason}")]
+    InvalidPattern {
+        /// What is wrong with it, as one short phrase that does not quote the
+        /// pattern.
+        reason: String,
+    },
+    /// The query is a valid regular expression, but compiling it would take
+    /// more memory than the regex engine allows.
+    #[error("Pattern too large")]
+    PatternTooLarge,
+}
+
+impl From<regex::Error> for QueryError {
+    fn from(error: regex::Error) -> Self {
+        match error {
+            regex::Error::CompiledTooBig(_) => Self::PatternTooLarge,
+            other => {
+                // The message quotes the pattern over several lines, marks the
+                // place, and ends with a line `error: <reason>`.
+                let message = other.to_string();
+                let reason = message
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.strip_prefix("error: "))
+                    .unwrap_or("not a valid regular expression");
+                Self::InvalidPattern {
+                    reason: reason.to_owned(),
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 //  Core text search
 // ---------------------------------------------------------------------------
 
@@ -235,8 +277,9 @@ fn byte_range_to_display_cols(
 ///
 /// # Errors
 ///
-/// When `regex_mode` is `true` and the query is not a valid regex, returns an
-/// empty `Vec` (the caller displays the error via `SearchState`).
+/// When `regex_mode` is `true` and the query cannot be compiled, returns an
+/// empty `Vec` and the reason, which the caller records with
+/// [`SearchState::reject_query`].
 #[must_use]
 pub fn run_search(
     query: &str,
@@ -246,7 +289,7 @@ pub fn run_search(
     visible_widths: &[u8],
     clusters: &impl ClusterLookup,
     first_row: RowNumber,
-) -> (Vec<MatchSpan>, Option<String>) {
+) -> (Vec<MatchSpan>, Option<QueryError>) {
     debug_assert_eq!(
         visible_chars.len(),
         visible_widths.len(),
@@ -267,7 +310,7 @@ pub fn run_search(
         };
         match Regex::new(&effective_pattern) {
             Ok(re) => Some(re),
-            Err(e) => return (Vec::new(), Some(e.to_string())),
+            Err(e) => return (Vec::new(), Some(e.into())),
         }
     } else {
         None
@@ -522,6 +565,20 @@ pub fn jump_to_next_command(view_state: &mut ViewState, snap: &TerminalSnapshot)
 //  Overlay UI
 // ---------------------------------------------------------------------------
 
+/// The text of the search bar's match counter.
+///
+/// Empty for a query that was rejected: nothing was searched, so "No matches"
+/// would be wrong, and the error label says what happened.
+fn match_counter(search: &SearchState) -> String {
+    if search.query.is_empty() || search.query_error().is_some() {
+        String::new()
+    } else if search.matches.is_empty() {
+        "No matches".to_owned()
+    } else {
+        format!("{}/{}", search.current_match + 1, search.matches.len())
+    }
+}
+
 /// Row 1 of the search bar: the text-input field, match counter, and the
 /// Prev/Next/Close buttons. Extracted from [`show_search_bar`] to keep that
 /// function under clippy's `too_many_lines` threshold; not meaningfully
@@ -533,8 +590,6 @@ pub fn jump_to_next_command(view_state: &mut ViewState, snap: &TerminalSnapshot)
 fn show_search_bar_row_1(
     ui: &mut Ui,
     view_state: &mut ViewState,
-    match_count: usize,
-    current: usize,
 ) -> (SearchBarAction, SearchOverlaySafety) {
     let mut action = SearchBarAction::None;
     let mut safety = SearchOverlaySafety::Bounded;
@@ -543,7 +598,8 @@ fn show_search_bar_row_1(
         // When the user has typed a query but no matches were found,
         // tint the text-edit background red so the empty-result state
         // is visible even without reading the match-count label.
-        let no_matches = !view_state.search_state.query.is_empty() && match_count == 0;
+        let no_matches =
+            !view_state.search_state.query.is_empty() && view_state.search_state.matches.is_empty();
         // Tint from the palette error color so the no-match
         // state follows the theme (no hard-coded red).
         let error_color = ui.visuals().error_fg_color;
@@ -581,15 +637,7 @@ fn show_search_bar_row_1(
         }
 
         // Match counter.
-        ui.label(if match_count == 0 {
-            if view_state.search_state.query.is_empty() {
-                String::new()
-            } else {
-                "No matches".to_string()
-            }
-        } else {
-            format!("{current}/{match_count}")
-        });
+        ui.label(match_counter(&view_state.search_state));
 
         // ← Prev button.
         let prev_response = ui.button("<").on_hover_text("Previous match");
@@ -621,11 +669,7 @@ fn show_search_bar_row_1(
 /// Returns the paint-safety classification of the match-case checkbox (the
 /// only tooltip-bearing control in this row). `Regex` has no
 /// tooltip and deliberately does not contribute.
-fn show_search_bar_row_2(
-    ui: &mut Ui,
-    view_state: &mut ViewState,
-    error_msg: Option<&str>,
-) -> SearchOverlaySafety {
+fn show_search_bar_row_2(ui: &mut Ui, view_state: &mut ViewState) -> SearchOverlaySafety {
     let mut safety = SearchOverlaySafety::Bounded;
 
     ui.horizontal(|ui| {
@@ -638,9 +682,9 @@ fn show_search_bar_row_2(
         if case_response.hovered() {
             safety = SearchOverlaySafety::TooltipMayEscape;
         }
-        if let Some(err) = error_msg {
+        if let Some(error) = view_state.search_state.query_error() {
             let error_color = ui.visuals().error_fg_color;
-            ui.colored_label(error_color, err);
+            ui.colored_label(error_color, error.to_string());
         }
     });
 
@@ -666,16 +710,8 @@ pub fn show_search_bar(
     ui: &mut Ui,
     view_state: &mut ViewState,
     terminal_rect: Rect,
-    error_msg: Option<&str>,
     pane_id: PaneId,
 ) -> SearchBarFrame {
-    let match_count = view_state.search_state.matches.len();
-    let current = if match_count > 0 {
-        view_state.search_state.current_match + 1
-    } else {
-        0
-    };
-
     // Anchor the search bar to the top-right corner of the pane's terminal area.
     // Use pivot(RIGHT_TOP) so that fixed_pos refers to the Area's right-top corner,
     // not its top-left.  Do NOT use .anchor() — it overrides fixed_pos and positions
@@ -704,11 +740,10 @@ pub fn show_search_bar(
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_min_width(260.0);
-                    let (row_1_action, row_1_safety) =
-                        show_search_bar_row_1(ui, view_state, match_count, current);
+                    let (row_1_action, row_1_safety) = show_search_bar_row_1(ui, view_state);
                     action = row_1_action;
                     safety = safety.combine(row_1_safety);
-                    safety = safety.combine(show_search_bar_row_2(ui, view_state, error_msg));
+                    safety = safety.combine(show_search_bar_row_2(ui, view_state));
                 });
         });
 
@@ -771,6 +806,66 @@ mod tests {
         assert_eq!(Bounded.combine(TooltipMayEscape), TooltipMayEscape);
         assert_eq!(TooltipMayEscape.combine(Bounded), TooltipMayEscape);
         assert_eq!(TooltipMayEscape.combine(TooltipMayEscape), TooltipMayEscape);
+    }
+
+    // ── QueryError and the bar's labels ─────────────────────────────────────
+
+    fn compile_error(pattern: &str) -> QueryError {
+        Regex::new(pattern)
+            .expect_err("the pattern must be refused")
+            .into()
+    }
+
+    #[test]
+    fn a_syntax_error_becomes_one_line_naming_the_problem() {
+        let error = compile_error("(?i)(foo");
+        assert_eq!(error.to_string(), "Invalid pattern: unclosed group");
+    }
+
+    #[test]
+    fn a_syntax_error_never_quotes_the_pattern() {
+        for pattern in [
+            "(secret",
+            "secret[",
+            "secret{2,1}",
+            "*secret",
+            r"secret\p{Nope}",
+        ] {
+            let label = compile_error(pattern).to_string();
+            assert!(!label.contains("secret"), "{pattern}: {label}");
+            assert_eq!(label.lines().count(), 1, "{pattern}: {label}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_over_the_size_limit_is_reported_as_too_large() {
+        let error = compile_error(r"(\w{1000}){100}");
+        assert_eq!(error, QueryError::PatternTooLarge);
+        assert_eq!(error.to_string(), "Pattern too large");
+    }
+
+    #[test]
+    fn the_counter_is_blank_for_a_rejected_query_and_not_otherwise() {
+        let mut search = SearchState {
+            is_open: true,
+            query: "(foo".to_owned(),
+            regex_mode: true,
+            ..SearchState::default()
+        };
+        search.reject_query(compile_error("(foo"));
+        assert_eq!(match_counter(&search), "");
+
+        search.query = "foo".to_owned();
+        search.replace_matches(Vec::new());
+        assert_eq!(match_counter(&search), "No matches");
+
+        let span = MatchSpan {
+            row: RowNumber::ZERO,
+            col_start: 0,
+            col_end: 2,
+        };
+        search.replace_matches(vec![span, span]);
+        assert_eq!(match_counter(&search), "1/2");
     }
 
     // ── run_search: substring ──────────────────────────────────────────────
@@ -1166,6 +1261,7 @@ mod tests {
                 total_rows: 10,
             }),
             last_corpus_request_at: Some(1.5),
+            ..SearchState::default()
         };
         state.close();
         assert!(!state.is_open);
