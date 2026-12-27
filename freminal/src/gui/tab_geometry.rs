@@ -8,29 +8,18 @@
 //! corners are.
 //!
 //! The `Modern` profile draws pills: tabs sit [`PILL_GAP`] apart with no
-//! divider, a frame is [`PILL_CORNER_RADIUS`] round, and the frame and the
+//! divider, a frame is [`SOFT_ITEM_RADIUS`] round, and the frame and the
 //! panel are trimmed so the bar is shorter. The `Retro` profile keeps square
 //! tabs with dividers between them. Colours are not decided here: this is the
 //! geometry only, and it is the same in every state of a tab.
 
 use freminal_common::gui_theme::StyleProfile;
 
+use super::chrome_paint::surface::{ChromeShape, SOFT_ITEM_RADIUS};
 use super::tab_groups::TabGroupId;
 
 /// The gap between neighbouring pills, in points.
 pub(super) const PILL_GAP: f32 = 4.0;
-
-/// The corner radius of a pill and of a group chip beside it, in points.
-pub(super) const PILL_CORNER_RADIUS: u8 = 8;
-
-/// The vertical margin of a pill's frame, per side, in points.
-const PILL_FRAME_MARGIN_Y: i8 = 2;
-
-/// The vertical margin of a square tab's frame, per side, in points.
-const SQUARE_FRAME_MARGIN_Y: i8 = 4;
-
-/// The horizontal margin of every tab's frame, per side, in points.
-const FRAME_MARGIN_X: i8 = 8;
 
 /// The vertical padding of the bar's buttons under pills, in points: the
 /// "+" and overflow buttons are no taller than a pill, so they do not set the
@@ -270,36 +259,24 @@ pub(super) enum CloseButton {
     Reserved,
 }
 
-/// How tabs are drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TabShape {
-    /// Unfilled tabs with a hover fill, a filled active tab with round
-    /// corners, no dividers and a short bar.
-    Pill,
-    /// Outlined square tabs with a divider between them.
-    Square,
-}
-
 /// The geometry of the tab bar under one style profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabGeometry {
-    /// How the tabs are drawn.
-    shape: TabShape,
+    /// The shape the tabs are drawn in: pills set close together on a short
+    /// bar, or square tabs with a divider between them.
+    shape: ChromeShape,
 }
 
 impl TabGeometry {
     /// The geometry `profile` draws the tab bar with.
     pub(super) const fn of(profile: StyleProfile) -> Self {
         Self {
-            shape: match profile {
-                StyleProfile::Modern => TabShape::Pill,
-                StyleProfile::Retro => TabShape::Square,
-            },
+            shape: ChromeShape::of(profile),
         }
     }
 
-    /// How the tabs are drawn.
-    pub(super) const fn shape(self) -> TabShape {
+    /// The shape the tabs are drawn in.
+    pub(super) const fn shape(self) -> ChromeShape {
         self.shape
     }
 
@@ -309,8 +286,8 @@ impl TabGeometry {
     /// have [`PILL_GAP`].
     pub(super) fn gap(self, ui: &egui::Ui) -> f32 {
         match self.shape {
-            TabShape::Pill => PILL_GAP,
-            TabShape::Square => 3.0 * ui.spacing().item_spacing.x,
+            ChromeShape::Soft => PILL_GAP,
+            ChromeShape::Hard => 3.0 * ui.spacing().item_spacing.x,
         }
     }
 
@@ -319,29 +296,11 @@ impl TabGeometry {
     /// the bar's buttons are trimmed to a pill's height.
     pub(super) fn apply_spacing(self, ui: &mut egui::Ui) {
         match self.shape {
-            TabShape::Pill => {
+            ChromeShape::Soft => {
                 ui.spacing_mut().item_spacing.x = PILL_GAP;
                 ui.spacing_mut().button_padding.y = PILL_BUTTON_PADDING_Y;
             }
-            TabShape::Square => {}
-        }
-    }
-
-    /// The padding inside a tab's frame, the same in every state.
-    pub(super) const fn frame_margin(self) -> egui::Margin {
-        let vertical = match self.shape {
-            TabShape::Pill => PILL_FRAME_MARGIN_Y,
-            TabShape::Square => SQUARE_FRAME_MARGIN_Y,
-        };
-        egui::Margin::symmetric(FRAME_MARGIN_X, vertical)
-    }
-
-    /// The corner radius of a tab's frame: a pill's own, or the square tab's
-    /// menu radius from the live visuals.
-    pub(super) fn corner_radius(self, ui: &egui::Ui) -> egui::CornerRadius {
-        match self.shape {
-            TabShape::Pill => egui::CornerRadius::same(PILL_CORNER_RADIUS),
-            TabShape::Square => ui.visuals().menu_corner_radius,
+            ChromeShape::Hard => {}
         }
     }
 
@@ -349,8 +308,8 @@ impl TabGeometry {
     /// that it stays inside round corners.
     pub(super) fn line_inset(self) -> f32 {
         match self.shape {
-            TabShape::Pill => f32::from(PILL_CORNER_RADIUS),
-            TabShape::Square => 0.0,
+            ChromeShape::Soft => f32::from(SOFT_ITEM_RADIUS),
+            ChromeShape::Hard => 0.0,
         }
     }
 
@@ -372,12 +331,12 @@ impl TabGeometry {
     pub(super) fn panel_frame(self, style: &egui::Style) -> egui::Frame {
         let frame = egui::Frame::side_top_panel(style);
         match self.shape {
-            TabShape::Pill => frame.inner_margin(egui::Margin {
+            ChromeShape::Soft => frame.inner_margin(egui::Margin {
                 top: PILL_PANEL_MARGIN_Y,
                 bottom: PILL_PANEL_MARGIN_Y,
                 ..frame.inner_margin
             }),
-            TabShape::Square => frame,
+            ChromeShape::Hard => frame,
         }
     }
 }
@@ -385,6 +344,7 @@ impl TabGeometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::chrome_paint::surface::{SOFT_ITEM_MARGIN_Y, SurfaceLook};
     use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
     use freminal_common::themes::all_themes;
 
@@ -473,7 +433,7 @@ mod tests {
     #[test]
     fn the_close_hit_area_stays_inside_the_pill_frames_margin_and_stroke() {
         // The frame's stroke is one point wide.
-        assert!(CLOSE_HIT_OVERHANG_Y <= f32::from(PILL_FRAME_MARGIN_Y) + 1.0);
+        assert!(CLOSE_HIT_OVERHANG_Y <= f32::from(SOFT_ITEM_MARGIN_Y) + 1.0);
     }
 
     /// `fill` drawn over the opaque `under` with the fill's own alpha. A
@@ -497,12 +457,11 @@ mod tests {
     fn text_close_button_and_bell_icon_are_legible_on_every_fill_in_every_theme() {
         use crate::gui::FreminalGui;
         use crate::gui::chrome_damage::TabActivity;
-        use crate::gui::menu::TabLook;
 
         let states = [
-            ("active", TabActivity::Active, TabLook::Active),
-            ("hovered", TabActivity::Background, TabLook::Hovered),
-            ("resting", TabActivity::Background, TabLook::Idle),
+            ("active", TabActivity::Active, SurfaceLook::Selected),
+            ("hovered", TabActivity::Background, SurfaceLook::Hovered),
+            ("resting", TabActivity::Background, SurfaceLook::Idle),
         ];
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
             let gui_theme = profile.defaults();
@@ -514,11 +473,11 @@ mod tests {
                     style.visuals = v;
                     apply_chrome_spacing(style, &gui_theme);
                 });
-                let geometry = TabGeometry::of(profile);
+                let shape = ChromeShape::of(profile);
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     for (what, activity, look) in states {
                         let text = rgb(FreminalGui::tab_text_color(ui, activity));
-                        let fill = composite(FreminalGui::tab_frame(ui, geometry, look).fill, bar);
+                        let fill = composite(shape.item_frame(ui, look).fill, bar);
                         let name = format!("{} {profile:?} {what}", theme.slug);
                         // The label, the bell icon (the same colour), and under
                         // the pointer the close button's circle in the text
@@ -533,7 +492,7 @@ mod tests {
                         // draw the button on the active and hovered tab only,
                         // square tabs on every tab.
                         let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
-                        if profile == StyleProfile::Retro || look != TabLook::Idle {
+                        if profile == StyleProfile::Retro || look != SurfaceLook::Idle {
                             assert!(
                                 contrast(resting, fill) >= COMPONENT_CONTRAST,
                                 "{name}: resting glyph {}",
@@ -560,7 +519,7 @@ mod tests {
             assert!((line.left() - frame.left() - inset).abs() < 1e-4);
             assert!((frame.right() - line.right() - inset).abs() < 1e-4);
             if profile == StyleProfile::Modern {
-                assert!(line.left() - frame.left() >= f32::from(PILL_CORNER_RADIUS));
+                assert!(line.left() - frame.left() >= f32::from(SOFT_ITEM_RADIUS));
             }
         }
     }

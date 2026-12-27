@@ -397,6 +397,10 @@ Every subtask runs the version's three verification commands, referred to below 
 - **Verification:** the suite; the record unchanged; the `tab_bar` benches against 261.1.
 - **Prohibitions / stop:** no colour, size or spacing change; no visibility wider than
   `pub(in crate::gui)`. Stop if the record changes, or if a bench regresses past 15%.
+- **Done (2026-12-26).** The record is unchanged. Benches against 261.1, interleaved: every one within
+  ±2%. `few_tabs/4` first read +12.8% on a loaded machine; five back-to-back pairs then gave about
+  1% faster each time. `TabShape`, `TabLook`, `tab_frame`, `tab_stroke_width` and `show_clipped_row`
+  are gone from the tab bar. `261.C1` done.
 
 #### 261.3 — The hover-revealed icon button
 

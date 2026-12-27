@@ -49,6 +49,7 @@ mod app_impl;
 #[doc(hidden)]
 pub use app_impl::window_bench;
 mod chrome_damage;
+mod chrome_paint;
 #[doc(hidden)]
 pub mod chrome_preview;
 pub mod chrome_style;

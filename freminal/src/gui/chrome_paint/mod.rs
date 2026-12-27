@@ -1,0 +1,18 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! The painters the chrome's surfaces are drawn with.
+//!
+//! [`crate::gui::chrome_style`] maps a theme and a style profile onto egui's
+//! `Visuals`, which stock widgets read. This module draws what stock widgets
+//! do not: each painter takes its shape from the profile
+//! ([`surface::ChromeShape`]) and its colours from the live `Visuals`, so a
+//! surface built from them follows the profile and the theme without holding
+//! either.
+//!
+//! What only one surface has stays with that surface: the tab strip's gaps,
+//! dividers and group line are in `tab_geometry`.
+
+pub(in crate::gui) mod surface;
