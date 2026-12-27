@@ -908,7 +908,7 @@ not redraw.
 - **Prohibitions:** no change to flatten, compression or `ensure_decompressed`.
 - **Stop:** any difference from the current corpus.
 
-**Done; its measurements are pending.** The output equals the full flattens' in every test, including
+**Done.** The output equals the full flattens' in every test, including
 50,000 random cases over all storage forms, and a wrong width or a missing separator fails them.
 `RowReader` decodes the next block before it drops the last, so
 two decoded blocks exist for a moment. That is accepted: avoiding it means changing the compression
@@ -918,6 +918,35 @@ format run per colour change; a wider grid scales it in proportion.
 
 - **Gate:** `bench_search_corpus`; also `bench_scrollback_flatten`, `bench_build_snapshot` and
   `flood_pipeline`, which must not move.
+
+**Gate passed (2026-12-27).** Before is `7f8d8859`, after is `30683999`. The two binaries ran
+alternately with the order flipped each round: six rounds of the corpus IDs, four of the others. All 40
+runs started at 90 to 99% idle, averaged under 1% CPU pressure, and none was discarded. Medians of the
+per-run medians; the spread is (slowest - fastest) / median over the rounds.
+
+| ID                    | Before   | After    | Change | Spread before | Spread after |
+| --------------------- | -------- | -------- | ------ | ------------- | ------------ |
+| `live/10000`          | 3.37 ms  | 2.15 ms  | -36%   | 15.7%         | 16.2%        |
+| `compacted/10000`     | 14.6 ms  | 0.637 ms | -96%   | 16.7%         | 38.6%        |
+| `compressed/10000`    | 15.9 ms  | 2.09 ms  | -87%   | 13.9%         | 6.3%         |
+| `live/100000`         | 49.7 ms  | 31.0 ms  | -38%   | 7.7%          | 4.5%         |
+| `compacted/100000`    | 180 ms   | 28.3 ms  | -84%   | 3.1%          | 13.8%        |
+| `compressed/100000`   | 208 ms   | 34.7 ms  | -83%   | 5.2%          | 13.8%        |
+
+- **What must not move did not.** `flood_pipeline` changed by +0.5% and 0.0%, `bench_scrollback_flatten`
+  by +0.5% (rounds +6.6, +0.4, -2.0, +2.6%), and the `bench_build_snapshot` IDs by -1.5 to +2.8%. The
+  +2.8% is `partial_dirty`, slower in all four rounds, so it was checked with callgrind:
+  `build_snapshot` executes 361.65 million instructions before and 361.66 million after (counted over
+  the bench's setup as well as the timed call). It is not extra work.
+- **The prediction: the time dropped, and the relative spread did not shrink with it.** It fell for two
+  IDs, rose for three and held for one. In the terms recorded beforehand, allocation in the old code is
+  not shown to be the cause, and the baseline table's warning stands. Two limits on that verdict. The
+  test was weaker than claimed, because the new reader still allocates its whole output, 17 bytes per
+  character. And the spread is not plain random noise either: the 100,000-row after runs of `compacted`
+  fall into two groups, near 25 ms and near 28.5 ms, with `compressed` split the same way in the same
+  rounds. Something fixed for the life of a process decides it; what, is not established.
+- **Ten times the rows cost more than ten times as much** (`compacted`: 0.64 ms to 28.3 ms, 44 times).
+  The output is then about 150 MB. Growing and first touching it is the likely cost, not measured.
 
 #### 81.5 — A bounded search engine over text extracted once
 
