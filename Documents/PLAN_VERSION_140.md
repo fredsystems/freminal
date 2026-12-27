@@ -298,7 +298,7 @@ between painters and tab-only geometry should not.
 | `clipped_row(ui, layout, contents)`      | A row that clips its content and never grows its parent                                                                     | `show_clipped_row`                                      |
 | `Reveal::{Shown, Reserved}`              | Whether a hover-revealed control is drawn, or only its room is kept                                                         | `CloseButton`                                           |
 | `close_button(ui, shape, reveal, ink)`   | The round-target button, with the rule that a press which began before it appeared belongs to its parent                    | `show_close_button`, `allocate_close_hit`, `CloseDrawn` |
-| `count_badge(ui, text, ink)`             | A count in a round pill, with its `widget_info`                                                                             | `show_chip_count`                                       |
+| `count_badge(ui, text, size, ink)`       | A count in a round pill, with its `widget_info`                                                                             | `show_chip_count`                                       |
 | `item_row(ui, shape, state, contents)`   | **New.** A full-width selectable list row built on `item_frame` and `clipped_row`, exposed as a selectable label            | None                                                    |
 | `card_frame(ui, shape)`                  | **New.** The frame of a floating panel: window fill, border, radius, shadow                                                 | None                                                    |
 | `PaneBorderInk::of(palette, broadcast)`  | Focused and unfocused border colours, and the broadcast label's pair; takes the palette because `Visuals` has no equivalent | `app_impl.rs:4196-4211`, `:4315-4316`                   |
@@ -430,6 +430,9 @@ Every subtask runs the version's three verification commands, referred to below 
   `groups/12` and `overflow_groups/40` recorded here as the lift's result.
 - **Prohibitions / stop:** the existing per-theme count contrast test stays as it is. Stop if the
   record changes, or if a bench regresses past 15%.
+- **Done (2026-12-26).** The record is unchanged. Against 261.1, minimum of five interleaved passes:
+  `groups/12` 48.28 to 48.19 µs (-0.2%), `overflow_groups/40` 46.29 to 45.54 µs (-1.6%), every
+  other bench within ±1%.
 
 #### 261.5 — The list row and the card, shown in the gallery
 

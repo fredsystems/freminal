@@ -17,6 +17,7 @@ use super::chrome_damage::{
     PasswordIndicator, RecordingDot, TabActivity, TabBarDragState, TabBarPopup, TabBarSample,
     TabBarTooltip, TabBellDot,
 };
+use super::chrome_paint::badge::{BadgeInk, count_badge};
 use super::chrome_paint::close_button::{CloseInk, Reveal, close_button};
 use super::chrome_paint::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
 use super::chrome_preview::GalleryTabState;
@@ -330,10 +331,6 @@ struct TabPosition {
 /// The size of the text on a chip: the group's name and the count of a
 /// collapsed group, which share it so that they cannot drift apart.
 const CHIP_TEXT_SIZE: f32 = 13.0;
-
-/// The room, in points, either side of the digits of a collapsed chip's count
-/// inside its pill.
-const CHIP_COUNT_PADDING: f32 = 4.0;
 
 /// What a group's chip is drawn from, besides its width.
 struct ChipFacts<'a> {
@@ -3273,7 +3270,13 @@ impl super::FreminalGui {
                 }
                 ChipAttention::Quiet => {}
             }
-            Self::show_chip_count(ui, summary.count, facts.ink);
+            // The badge takes the chip's own contrast-checked pair, swapped, so
+            // the count stands out from the name beside it.
+            let ink = BadgeInk {
+                fill: on_fill,
+                text: facts.ink.fill,
+            };
+            count_badge(ui, summary.count.to_string(), CHIP_TEXT_SIZE, ink);
         }
         match facts.name {
             Some(name) => {
@@ -3286,37 +3289,6 @@ impl super::FreminalGui {
                 ui.label(ChromeIcon::RecordDot.rich_text_colored(on_fill));
             }
         }
-    }
-
-    /// Draw the count of a collapsed group: its digits at the name's size in a
-    /// round pill. The pill is filled with the chip's text colour and the
-    /// digits take the chip's fill, so the pair is the name's own
-    /// contrast-checked pair swapped, and the count stands out from the name.
-    ///
-    /// The pill is no taller than the interaction height (`interact_size.y`),
-    /// is at least as wide as it is tall (one digit reads as a circle), and
-    /// senses nothing, so a click or drag on it belongs to the chip.
-    fn show_chip_count(ui: &mut egui::Ui, count: usize, ink: GroupInk) {
-        let galley = ui.painter().layout_no_wrap(
-            count.to_string(),
-            egui::FontId::proportional(CHIP_TEXT_SIZE),
-            ink.fill,
-        );
-        let text = galley.size();
-        let height = text.y.min(ui.spacing().interact_size.y);
-        let width = 2.0_f32.mul_add(CHIP_COUNT_PADDING, text.x).max(height);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-        // The digits are painted, not laid out as a label, so nothing else
-        // names the pill to a screen reader. Register it the way egui's own
-        // `Label` does (role `Label`, the text as its value), which is how the
-        // count was exposed when it was a label.
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
-        });
-        let painter = ui.painter();
-        painter.rect_filled(rect, egui::CornerRadius::from(height / 2.0), ink.on_fill);
-        painter.galley(rect.center() - text / 2.0, galley, ink.fill);
     }
 
     /// Draw a group's chip: a frame of a tab's geometry filled in the group's
