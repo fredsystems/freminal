@@ -742,7 +742,7 @@ baseline before 81.4 starts.** Line numbers are against `f706e1e2`.
 
 Medians from a throwaway release build in `/tmp`, on a 124-column grid of coloured log text. They
 show scale only: the machine was shared, and 100,000-row figures varied by up to 2x between runs.
-81.1 records the real baseline. 10,000 rows is the default scrollback limit and 100,000 the maximum.
+**The baseline below replaces them wherever both have a figure.** 10,000 rows is the default scrollback limit and 100,000 the maximum.
 
 | Work                                                    | Thread | 10,000 rows | 100,000 rows |
 | ------------------------------------------------------- | ------ | ----------- | ------------ |
@@ -762,6 +762,40 @@ Three conclusions shape the plan:
    The same text needs about one byte per character.
 3. The prototype in-place reader returned exactly the current corpus on this narrow-text fixture. It
    did not cover wide cells inside blocks, so 81.4 must prove equality there.
+
+### Task 81 baseline
+
+Captured 2026-12-27 at `78ef6d72` with release benchmark binaries, before 81.4. Medians of two passes
+over every group. A run counted only if CPU pressure (PSI `some`) was under 2% and idle at least 90%
+when it started, and pressure averaged under 2% while it ran. The accepted runs started at 0.01 to
+0.44% pressure and 90 to 98% idle, and averaged 0.37 to 1.08% while running. One run was discarded at
+2.78%.
+
+| ID                      | Thread | 10,000 rows, pass 1 / 2 | 100,000 rows, pass 1 / 2 |
+| ----------------------- | ------ | ----------------------- | ------------------------ |
+| corpus `live`           | PTY    | 3.92 / 3.43 ms          | 48.2 / 52.4 ms           |
+| corpus `compacted`      | PTY    | 16.4 / 14.6 ms          | 179 / 205 ms             |
+| corpus `compressed`     | PTY    | 19.8 / 15.8 ms          | 201 / 229 ms             |
+| search `literal_hit`    | GUI    | 7.84 / 7.71 ms          | 76.9 / 77.2 ms           |
+| search `literal_miss`   | GUI    | 8.28 / 8.22 ms          | 80.6 / 84.3 ms           |
+| `regex_every_char`      | GUI    | 32.3 / 32.1 ms          | 321 / 332 ms             |
+| `regex_heavy`           | GUI    | 85.6 / 85.8 ms          | 675 / 680 ms             |
+| `highlights`            | GUI    | 0.369 / 0.383 ms        | 5.02 / 4.82 ms           |
+
+**Is the PTY thread's share the larger one? For an ordinary search of settled scrollback, yes; not
+always.**
+
+- **Confirmed:** cutting a corpus from compressed scrollback costs 1.9 to 2.4 times a search that
+  finds nothing at 10,000 rows, and 2.5 to 2.7 times at 100,000. That is the comparison `R81.2` rests
+  on. The scratch figures below overstated it: 357 ms against 77 ms was 4.6 times.
+- **Not so for live rows.** Scrollback that has not been through an idle pass yet cuts in under half
+  or two thirds of the time of the search. Output that never pauses leaves rows in that state, so the
+  repeated refresh while output streams is cheaper than `Q81.2` assumed.
+- **Not so for a costly pattern.** `regex_heavy` holds the GUI thread for 0.68 s at 100,000 rows, the
+  longest stall measured, against 0.2 s for the corpus. 81.6 is what removes it, so 81.4 and 81.6 both
+  carry the task.
+- The two passes differ by up to 20% on the corpus rows and under 5% on the search rows. The 5% gate
+  on corpus rows therefore needs interleaved before and after runs, not a comparison with this table.
 
 ### Task 81 subtasks
 
@@ -799,8 +833,7 @@ changed and the results, then waits for review.
 - **Prohibitions:** no production change; no new public API for the bench's sake.
 - **Stop:** a scenario cannot be reached through existing public API.
 
-**Benchmarks done; the baseline is not recorded yet.** It waits for a quiet machine, and 81.4 does not
-start before it. `live` rebuilds the emulator before every sample, because one cut leaves a flatten
+**Done**, baseline below. `live` rebuilds the emulator before every sample, because one cut leaves a flatten
 cache on each live row and would make every later sample cheaper than a real first cut.
 
 #### 81.2 — A search reply never blocks the PTY thread (`81.C1`)
@@ -995,7 +1028,8 @@ Taken by the orchestrator on 2026-12-27.
   such as `(\w{1,20} ){1,8}zq` at 105 ms, where no match cap can ever fire.
 - **`R81.2` (`Q81.2`)** — the PTY thread's corpus cost is in scope. The measurements moved the task's
   emphasis: it was planned as a GUI-thread problem, and cutting the corpus turned out to be the
-  larger stall. 81.1's baseline must confirm that before 81.4 starts.
+  larger stall. 81.1's baseline confirms that for an ordinary search of settled scrollback, and shows
+  two cases where it does not hold: live rows, and costly patterns.
 - **`R81.3` (`Q81.3`)** — the caps as recommended, each a named constant with boundary tests,
   including the two limits that are only inherited from the `regex` crate today. **Do not lower the
   compiled-size limit to the OSC 99 filter's 1 MiB for consistency.** At that value
