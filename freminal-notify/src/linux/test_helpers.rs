@@ -133,6 +133,37 @@ pub(super) fn signal(member: &str) -> zbus::message::Builder<'_> {
     Message::signal(NOTIFICATIONS_PATH, NOTIFICATIONS_INTERFACE, member)
 }
 
+/// The wire bytes of `message` with one more header field, whose code (200)
+/// the D-Bus specification does not define. zbus cannot build such a message,
+/// so the field is spliced in behind the ones zbus wrote.
+pub(super) fn with_unknown_header_field(message: &Message) -> Result<Vec<u8>, Box<dyn Error>> {
+    /// The fixed part of a header; its last four bytes are the byte length of
+    /// the field array that follows.
+    const FIXED_HEADER_LEN: usize = 16;
+    /// Code 200, then a variant holding the byte 7.
+    const UNKNOWN_FIELD: [u8; 5] = [200, 1, b'y', 0, 7];
+
+    let bytes: &[u8] = message.data();
+    let (fixed, rest) = bytes
+        .split_first_chunk::<FIXED_HEADER_LEN>()
+        .ok_or("the message is shorter than a header")?;
+    let [.., a, b, c, d] = *fixed;
+    let fields_len = usize::try_from(u32::from_ne_bytes([a, b, c, d]))?;
+    // Each field, and the body, starts on an 8-byte boundary.
+    let body_offset = fields_len.next_multiple_of(8);
+
+    let mut fields = rest[..body_offset].to_vec();
+    fields.extend(UNKNOWN_FIELD);
+    let new_len = u32::try_from(fields.len())?;
+    fields.resize(fields.len().next_multiple_of(8), 0);
+
+    let mut out = fixed[..FIXED_HEADER_LEN - 4].to_vec();
+    out.extend(new_len.to_ne_bytes());
+    out.extend(fields);
+    out.extend(&rest[body_offset..]);
+    Ok(out)
+}
+
 /// A `NameOwnerChanged` signal as the bus driver would send it.
 pub(super) fn name_owner_changed(
     sender: &str,
