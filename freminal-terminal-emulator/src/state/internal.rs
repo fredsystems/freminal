@@ -2535,14 +2535,14 @@ mod payload_free_logs {
     #[test]
     fn osc133_markers_log_none_of_the_body() {
         for (name, body) in [
-            ("malformed", with_marker("133;", b";freminal=1;fid=SECRET")),
+            ("malformed", with_marker("133;", b";aid=freminal-SECRET")),
             (
                 "accepted prompt start",
-                with_marker("133;A;freminal=1;fid=", b""),
+                with_marker("133;A;aid=freminal-", b""),
             ),
             (
                 "accepted command end",
-                with_marker("133;D;0;freminal=1;fid=", b""),
+                with_marker("133;D;0;aid=freminal-", b""),
             ),
             ("property", with_marker("133;P;k=", b"")),
         ] {

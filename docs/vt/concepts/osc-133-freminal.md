@@ -93,9 +93,9 @@ prompt.
 The modes the shell had set stay reset until its next prompt, so a paste is not
 bracketed until then. An `ESC c` sent by a program does none of this.
 
-The older form `freminal=1;fid=<id>` is still accepted and counts as
-freminal's own, but it will stop working in a future release. Scripts you
-maintain should send `aid=freminal-<pid>` instead.
+A marker tagged `freminal=1;fid=<id>` is not one of freminal's own. Those two
+options are ignored, so it counts as a marker from another tool with no
+identifier. Scripts you maintain should send `aid=freminal-<pid>` instead.
 
 ## Input-reporting reset when a command ends
 

@@ -1,0 +1,18 @@
+kind = "removed"
+area = "shell-integration"
+summary = "Prompt markers tagged `freminal=1;fid=` no longer count as freminal's own and are treated like any other tool's."
+details = '''
+These OSC 133 markers still build command blocks, with exit codes, in a pane where freminal's current
+scripts have not sent a marker. What changes:
+
+- They no longer make freminal ignore other tools' markers in that pane, so running another integration
+  beside them can produce duplicate or mismatched blocks.
+- They are ignored once freminal's current scripts have sent a marker in that pane.
+- The `fid=` value no longer says which command a marker belongs to.
+
+The scripts freminal loads for bash, zsh and fish have used the current form since v0.13.4.
+'''
+migration = '''
+In scripts you maintain, send `aid=freminal-<pid>` instead of `freminal=1;fid=<id>`. Restart any shell
+that is still running the scripts from v0.13.3 or earlier, for example one kept alive in tmux.
+'''

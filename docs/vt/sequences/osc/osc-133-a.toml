@@ -51,11 +51,11 @@ which keys `cl=` sends.
   ignored.
 
 - `freminal_move_keys=1` is a freminal-private option. It is honoured only on a
-  marker from freminal's own integration (the `aid=freminal-<pid>` form, or the
-  legacy `freminal=1 ; fid=` form) that also carries `cl=`. Emitters should put
-  it last: another terminal may drop the options that follow one it does not
-  know. Freminal accepts any order. Instead of arrow keys, freminal then sends `CSI 64976 u` for
-  a move left and `CSI 64977 u` for a move right. These two byte pairs are a
+  marker from freminal's own integration (the `aid=freminal-<pid>` form) that
+  also carries `cl=`. Emitters should put it last: another terminal may drop the
+  options that follow one it does not know. Freminal accepts any order. Instead
+  of arrow keys, freminal then sends `CSI 64976 u` for a move left and
+  `CSI 64977 u` for a move right. These two byte pairs are a
   private contract between freminal and its own shell scripts, which bind them to
   move-only cursor actions; U+FDD0 and U+FDD1 are Unicode noncharacters, so no
   keyboard layout produces them and no key encoding freminal has emits them. They
@@ -106,10 +106,8 @@ may beep.
 '''
 internal_notes = '''
 Parser: `freminal-common/src/buffer_states/ftcs.rs` and
-`ansi_components/osc.rs`; blocks in `terminal_handler/osc.rs`. The legacy
-`freminal=1 ; fid=<id>` form is still accepted as freminal's own and is planned
-for removal in the next minor release. The click options are parsed in
-`ftcs.rs` (`PromptClickRequest` in `buffer_states/prompt_click.rs`); the
+`ansi_components/osc.rs`; blocks in `terminal_handler/osc.rs`. The click
+options are parsed in `ftcs.rs` (`PromptClickRequest` in `buffer_states/prompt_click.rs`); the
 handler keeps the target in `terminal_handler/prompt_click.rs` and the GUI
 sends the bytes from `gui/terminal/prompt_click.rs`.
 '''

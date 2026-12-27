@@ -387,10 +387,10 @@ fn ris_keeps_a_window_command_queued_earlier_in_the_same_chunk() {
 fn ris_keeps_pending_command_events() {
     let mut rig = HandlerRig::new();
     // A complete OSC 133 prompt / command / output / finished cycle, then RIS.
-    // The `freminal=1;fid=` properties are what make the block reportable.
+    // The `aid=freminal-` option is how freminal's own shell integration marks it.
     rig.feed(
-        b"\x1b]133;A;freminal=1;fid=7\x07$ \x1b]133;B;freminal=1;fid=7\x07ls\r\n\
-          \x1b]133;C;freminal=1;fid=7\x07out\r\n\x1b]133;D;0;freminal=1;fid=7\x07",
+        b"\x1b]133;A;aid=freminal-7\x07$ \x1b]133;B;aid=freminal-7\x07ls\r\n\
+          \x1b]133;C;aid=freminal-7\x07out\r\n\x1b]133;D;0;aid=freminal-7\x07",
     );
     rig.feed(RIS);
 

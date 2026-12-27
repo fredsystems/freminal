@@ -1775,7 +1775,7 @@ fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
 //
 // `build_snapshot` copies the buffer's command blocks into the snapshot's
 // `Arc<[CommandBlock]>` on every call; each `CommandBlock` owns heap `String`s
-// (`fid`, `cwd`), so the copy is O(blocks) allocations whether or not any
+// (`key`, `cwd`), so the copy is O(blocks) allocations whether or not any
 // block changed. This group measures that cost with 0 / 500 / 10 000 blocks
 // (10 000 is the retained-block cap at the default scrollback limit):
 //
@@ -1809,9 +1809,9 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
         emulator.internal.set_win_size(WIDTH, HEIGHT, 8, 16);
         for i in 0..blocks {
             let cycle = format!(
-                "\x1b]133;A;freminal=1;fid=bench-{i}\x07$ \x1b]133;B;freminal=1;fid=bench-{i}\x07\
-                 \x1b]133;C;freminal=1;fid=bench-{i}\x07out {i}\r\n\
-                 \x1b]133;D;0;freminal=1;fid=bench-{i}\x07"
+                "\x1b]133;A;aid=freminal-bench-{i}\x07$ \x1b]133;B;aid=freminal-bench-{i}\x07\
+                 \x1b]133;C;aid=freminal-bench-{i}\x07out {i}\r\n\
+                 \x1b]133;D;0;aid=freminal-bench-{i}\x07"
             );
             emulator.internal.handle_incoming_data(cycle.as_bytes());
         }
