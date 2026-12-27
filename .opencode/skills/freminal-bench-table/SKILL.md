@@ -315,21 +315,23 @@ construction calls), and drops the bar's return value.
 
 ## freminal/benches/search_bench.rs
 
-Matching a query against a whole search corpus. Run this for any change to `gui/search.rs`
-(`run_search`, `extract_row_string`, `matches_to_highlights`) or to how `SearchState` stores its
-matches. The corpus comes from a real emulator with a full scrollback of colored log text at 124
+Extracting the text of a whole search corpus and matching a query against it. Run this for any change
+to `gui/search_engine.rs` (`SearchText`, `CompiledQuery`), to `matches_to_highlights` in
+`gui/search.rs`, or to how `SearchState` stores its matches. The query IDs compile and scan text that is
+already extracted, so a first search costs `extract` plus the query. The corpus comes from a real emulator with a full scrollback of colored log text at 124
 columns, and is built outside the timed code: a change to how the corpus is **cut** is measured by
 `bench_search_corpus` in `buffer_benches.rs`, and a change to the `SearchCorpus` layout needs both.
 Run it with `cargo bench -p freminal --bench search_bench`.
 
 | Group ID      | ID                       | What it isolates                                                                                   |
 | ------------- | ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `search`      | `extract/10000`          | Turning the corpus into the text that searches scan, once per corpus                               |
 | `search`      | `literal_hit/10000`      | A word on every row: the usual search                                                              |
 | `search`      | `literal_miss/10000`     | A word on no row: the floor every search pays, since nothing is collected                          |
-| `search`      | `regex_every_char/10000` | The pattern `.`: the most matches a query can produce, so match collection and any match cap       |
+| `search`      | `regex_every_char/10000` | The pattern `.`: collecting matches up to the cap, where the scan stops                            |
 | `search`      | `regex_heavy/10000`      | A counted repetition that matches nothing: the regex engine itself, which no match cap can shorten |
-| `search`      | `highlights/10000`       | `matches_to_highlights` for the last screen over the matches of `.` (about 900,000)                |
-| `search_100k` | the same five, `/100000` | The 100,000-row maximum (opt-in: runs only when the filter names `100k`)                           |
+| `search`      | `highlights/10000`       | `matches_to_highlights` for the last screen over the matches of `.` (100,000, the cap)             |
+| `search_100k` | the same six, `/100000`  | The 100,000-row maximum (opt-in: runs only when the filter names `100k`)                           |
 
 ## freminal-windowing/benches/clipboard_routing_bench.rs
 

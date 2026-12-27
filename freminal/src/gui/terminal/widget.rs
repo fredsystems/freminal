@@ -58,8 +58,7 @@ use super::{
             vertex::{BackgroundBuild, ListedBackgrounds, build_background_instances_listed},
         },
         search::{
-            SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
-            show_search_bar,
+            SearchBarAction, matches_to_highlights, scroll_to_match_and_send, show_search_bar,
         },
         search_reply::take_reply,
     },
@@ -4275,26 +4274,8 @@ impl FreminalTerminalWidget {
             // Run search if query/mode changed or we just got a new buffer.
             // Without a corpus there is nothing to run yet: `step_corpus` has
             // requested one, or will once the throttle allows.
-            if view_state.search_state.needs_refresh()
-                && let (Some(buffer), Some(extent)) = (
-                    view_state.search_state.cached_full_buffer.as_ref(),
-                    view_state.search_state.last_known_extent,
-                )
-            {
-                // Corpus row `i` is buffer row `extent.row_base + i`.
-                let (found, error) = run_search(
-                    &view_state.search_state.query,
-                    view_state.search_state.regex_mode,
-                    view_state.search_state.case_sensitive,
-                    buffer,
-                    &view_state.search_state.cached_full_buffer_widths,
-                    &view_state.search_state.cached_full_buffer_clusters,
-                    extent.row_base,
-                );
-                match error {
-                    Some(error) => view_state.search_state.reject_query(error),
-                    None => view_state.search_state.replace_matches(found),
-                }
+            if view_state.search_state.needs_refresh() {
+                view_state.search_state.search_cached_text();
             }
         }
 

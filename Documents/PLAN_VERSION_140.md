@@ -944,7 +944,9 @@ per-run medians; the spread is (slowest - fastest) / median over the rounds.
   test was weaker than claimed, because the new reader still allocates its whole output, 17 bytes per
   character. And the spread is not plain random noise either: the 100,000-row after runs of `compacted`
   fall into two groups, near 25 ms and near 28.5 ms, with `compressed` split the same way in the same
-  rounds. Something fixed for the life of a process decides it; what, is not established.
+  rounds. This is unexplained, so do not read those two medians as the centre of a clean distribution.
+  Both IDs of a round ran in one process, so the shared split does not tell a per-process cause from
+  one in the machine's state. Recorded and deliberately not pursued.
 - **Ten times the rows cost more than ten times as much** (`compacted`: 0.64 ms to 28.3 ms, 44 times).
   The output is then about 150 MB. Growing and first touching it is the likely cost, not measured.
 
@@ -966,6 +968,17 @@ per-run medians; the spread is (slowest - fastest) / median over the rounds.
 - **Stop:** an existing expected result would change, other than under `Q81.5`.
 - **Gate:** every `search` ID.
 
+**Done; its measurements are pending.** No existing expected result changed. Eleven deliberate faults
+(among them keeping the oldest matches, a wrong total on either side of the cap, a query limit in bytes,
+an ignored cancel and a 1 MiB pattern limit) each fail at least one test. For whoever reads the figures:
+
+- **The IDs are not like for like with the baseline.** Building the text left the query IDs for the new
+  `extract` IDs, so a first search costs `extract` plus the query. `regex_every_char` stops at the cap,
+  and `highlights` walks 100,000 matches where the baseline walked every match there was.
+- **Memory.** A plain ASCII row costs one byte per cell plus 16 per row. Any other row also keeps 16
+  bytes per cell, so a scrollback made only of such rows takes about what the raw corpus did (17 bytes
+  per cell). That is the worst case, not a regression over it.
+
 #### 81.6 — Move matching to a worker
 
 - **Scope:** new `gui/search_worker.rs` and its `mod` line; `view_state.rs`; `search.rs`;
@@ -980,7 +993,9 @@ per-run medians; the spread is (slowest - fastest) / median over the rounds.
   finished search. If the thread cannot start, the bar reports that search is unavailable.
 - **Tests:** a superseded result is ignored; closing ends the thread; a result older than the pane's
   reflow generation is dropped; a burst of queries finishes only the last (counted, not timed); a
-  pending search does not show "No matches".
+  pending search does not show "No matches"; the GUI thread extracts no text. (81.5 extracts there as
+  soon as a corpus arrives, even with an empty query, which did no work before. It must not outlive
+  this subtask.)
 - **Prohibitions:** no lock shared with the PTY thread; no blocking receive or join on the GUI
   thread; no wall-clock assertion.
 - **Stop:** the wake cannot reach a window without a new `freminal-windowing` API.
@@ -1119,6 +1134,16 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.9`** — `flatten.rs` is granted for comments only. 81.8 must state the status of the full
   flattens rather than leave it to be inferred: "no production callers but still `pub`" is how dead
   code survives audits.
+- **`R81.10`** — the 100,000-match cap stands, on corrected reasoning. No one steps through that many
+  matches, the newest are kept, and dropping the matches to search again is what happened before there
+  was any cap. That fallback is also getting cheaper: 81.4 cut the corpus cost by 83 to 96% for
+  compacted and compressed scrollback (36 to 38% for live rows), and 81.6 takes the search off the GUI
+  thread. With a cheap fallback the better cap is the one that truncates fewest real results. A lower
+  one would trade a rare repeat search for routine truncation.
+- **`R81.11`** — `reflow_anchors.rs` (the `MatchSpan` import) and `search_corpus_seam.rs` (one comment)
+  are granted, and are part of 81.5.
+- **`R81.12`** — one test path in `terminal/input.rs` is granted for the same move. Task 260 owned that
+  file and has merged.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions
@@ -1133,8 +1158,11 @@ Taken by the orchestrator on 2026-12-27.
   baseline: this first claimed it without that condition, and said it repeats while output streams.
   Rows that have not been compacted are cheaper to cut than to search.)
 - **`Q81.3` — Cap values, and what the user sees.** Recommended:
-  - **100,000 matches.** This stays under the 250,000 translation budget. At the cap the counter reads
-    `1/100000+`, and the newest matches are kept because they are nearest the live screen.
+  - **100,000 matches.** At the cap the counter reads `1/100000+`, and the newest matches are kept
+    because they are nearest the live screen. (Corrected in 81.5: this first gave staying under the
+    250,000 translation budget as a reason. That budget counts matches times missed scroll stages, so
+    a full result fits it for two stages and not for three. Past it the matches are dropped and
+    searched for again, as happened before with no cap.)
   - **1,024 characters of query.** The field stops accepting more.
   - **10 MiB compiled size and 2 MiB DFA cache**, today's values written down as named constants. A
     1 MiB limit would reject patterns that work now, and a cancellable worker removes the reason to be

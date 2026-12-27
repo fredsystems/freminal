@@ -34,6 +34,7 @@ pub mod panes;
 pub mod pty;
 pub mod renderer;
 pub mod search;
+pub mod search_engine;
 pub mod settings;
 pub mod shaping;
 pub mod shell_history;

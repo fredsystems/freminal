@@ -3,12 +3,13 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Search-in-scrollback: text search logic and overlay UI.
+//! Search-in-scrollback: the overlay UI, and what the view does with matches.
+//! Matching itself is in [`super::search_engine`].
 //!
-//! The search runs on the GUI thread against a full-buffer `TChar` corpus
+//! The search runs on the GUI thread against a full-buffer corpus
 //! (scrollback + visible) fetched on demand from the PTY thread via
-//! `InputEvent::RequestSearchBuffer`.  The cached corpus is stored in
-//! `SearchState::cached_full_buffer` and refreshed whenever the buffer's
+//! `InputEvent::RequestSearchBuffer`.  Its text is extracted once, stored in
+//! `SearchState::cached_text` and refreshed whenever the buffer's
 //! extent (`row_base` + `total_rows`) changes, which at scrollback capacity
 //! happens on every evicted row even though `total_rows` itself is frozen.
 //!
@@ -18,10 +19,10 @@
 //! 2. The overlay is rendered as an `egui::Area` on top of the terminal area.
 //! 3. The widget sends `InputEvent::RequestSearchBuffer` to the PTY thread,
 //!    which responds with the concatenated scrollback + visible `TChar` data.
-//! 4. On each frame where `SearchState::needs_refresh()` is true, `run_search()`
-//!    is called against the cached full buffer and results stored in
-//!    `SearchState::matches`.  Match rows are stable logical row numbers
-//!    (`RowNumber`), numbered from the corpus's `row_base`.
+//! 4. On each frame where `SearchState::needs_refresh()` is true,
+//!    `SearchState::search_cached_text()` scans that text and stores the
+//!    results in `SearchState::matches`.  Match rows are stable logical row
+//!    numbers (`RowNumber`), numbered from the corpus's `row_base`.
 //! 5. `matches_to_highlights()` filters to the visible window and converts
 //!    rows to screen-relative for the renderer vertex builder.
 //! 6. The current match scroll offset is updated by `scroll_to_match()`,
@@ -29,17 +30,15 @@
 
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Shadow, Ui};
-use freminal_common::buffer_states::{
-    cluster_table::ClusterLookup, row_number::RowNumber, tchar::TChar,
-};
+use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
-use regex::Regex;
 
 use super::hover_cursor::HoverAffordance;
 use super::{
     panes::PaneId,
     renderer::MatchHighlight,
-    view_state::{MatchSpan, SearchState, ViewState},
+    search_engine::{MatchTotal, QUERY_CHAR_LIMIT},
+    view_state::{SearchState, ViewState},
 };
 
 // ---------------------------------------------------------------------------
@@ -129,265 +128,8 @@ fn expand_by_shadow_margin(area_rect: Rect, shadow: Shadow) -> Rect {
 }
 
 // ---------------------------------------------------------------------------
-//  Query errors
+//  Highlights
 // ---------------------------------------------------------------------------
-
-/// Why a query could not be searched for. The `Display` form is one line, for
-/// the search bar.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum QueryError {
-    /// The query is not a valid regular expression.
-    #[error("Invalid pattern: {reason}")]
-    InvalidPattern {
-        /// What is wrong with it, as one short phrase that does not quote the
-        /// pattern.
-        reason: String,
-    },
-    /// The query is a valid regular expression, but compiling it would take
-    /// more memory than the regex engine allows.
-    #[error("Pattern too large")]
-    PatternTooLarge,
-}
-
-impl From<regex::Error> for QueryError {
-    fn from(error: regex::Error) -> Self {
-        match error {
-            regex::Error::CompiledTooBig(_) => Self::PatternTooLarge,
-            other => {
-                // The message quotes the pattern over several lines, marks the
-                // place, and ends with a line `error: <reason>`.
-                let message = other.to_string();
-                let reason = message
-                    .lines()
-                    .rev()
-                    .find_map(|line| line.strip_prefix("error: "))
-                    .unwrap_or("not a valid regular expression");
-                Self::InvalidPattern {
-                    reason: reason.to_owned(),
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-//  Core text search
-// ---------------------------------------------------------------------------
-
-/// One corpus row as plain text, with the display columns of its cells.
-struct ExtractedRow {
-    /// The row's text: every cell's text, concatenated.
-    text: String,
-    /// The number of corpus entries consumed (including the trailing
-    /// `NewLine` if present).
-    consumed: usize,
-    /// One entry per byte of `text`: the 0-indexed display column at which
-    /// the cell containing that byte starts.
-    byte_to_col: Vec<usize>,
-    /// One entry per byte of `text`: the display column just past the cell
-    /// containing that byte (`byte_to_col` plus the cell's stored width).
-    byte_to_col_end: Vec<usize>,
-}
-
-/// Extract a plain `String` row from `chars`, stopping at a `NewLine` or the
-/// end of the slice.
-///
-/// `widths` holds the stored column span of each `chars` entry (the corpus's
-/// `widths`). Columns are built from those spans, never recomputed from the
-/// text, so a cell carrying an attached zero-width mark takes the one column
-/// the buffer gave it and a wide cell takes two. A span missing from a short
-/// slice counts as one column (a caller bug, caught by a debug assertion).
-fn extract_row_string(
-    chars: &[TChar],
-    widths: &[u8],
-    clusters: &impl ClusterLookup,
-) -> ExtractedRow {
-    debug_assert_eq!(
-        chars.len(),
-        widths.len(),
-        "corpus widths must be parallel to corpus chars"
-    );
-    let mut row = ExtractedRow {
-        text: String::new(),
-        consumed: 0,
-        byte_to_col: Vec::new(),
-        byte_to_col_end: Vec::new(),
-    };
-    let mut display_col = 0usize;
-    for (i, tc) in chars.iter().enumerate() {
-        row.consumed += 1;
-        if matches!(tc, TChar::NewLine) {
-            break;
-        }
-        // A cell's columns are advanced whether or not its bytes decode, so a
-        // damaged cell cannot shift every later match on the row. Its text is
-        // U+FFFD, which keeps the text and the column maps describing the
-        // same cells.
-        let text = std::str::from_utf8(tc.as_bytes_with(clusters)).unwrap_or("\u{FFFD}");
-        let width = widths.get(i).copied().map_or(1, usize::from);
-        for _ in 0..text.len() {
-            row.byte_to_col.push(display_col);
-            row.byte_to_col_end.push(display_col + width);
-        }
-        row.text.push_str(text);
-        display_col += width;
-    }
-    row
-}
-
-/// Compute the display columns covered by the byte range `start..end` of
-/// `row.text`.
-///
-/// The range covers every cell any of whose bytes lie inside it, so a match
-/// that ends partway through a cell (a base letter inside a cell that also
-/// carries a combining mark) highlights the whole cell, and a match that
-/// spans a wide cell counts both of its columns.
-///
-/// Returns `(col_start, width_cols)`; the width is 0 for an empty or
-/// out-of-range byte range.
-fn byte_range_to_display_cols(
-    row: &ExtractedRow,
-    byte_start: usize,
-    byte_end: usize,
-) -> (usize, usize) {
-    let col_start = row.byte_to_col.get(byte_start).copied().unwrap_or(0);
-    let col_end = byte_end
-        .checked_sub(1)
-        .filter(|&last| last >= byte_start)
-        .and_then(|last| row.byte_to_col_end.get(last).copied())
-        .unwrap_or(col_start);
-    (col_start, col_end.saturating_sub(col_start))
-}
-
-/// Run a substring search over all rows in the provided `TChar` buffer.
-///
-/// Returns a `Vec<MatchSpan>` in document order (top row first, left-to-right
-/// within each row).  Row `i` of the input buffer is numbered `first_row + i`
-/// (the corpus's `row_base`), so each span's `row` is the stable logical
-/// number of the row it was found on; `col_start`/`col_end` are display-column
-/// indices within that row (wide characters such as CJK ideographs occupy two
-/// columns).  `visible_widths` is the corpus's stored column span for each
-/// `visible_chars` entry and is what the columns are computed from.
-///
-/// When the query is empty the result is always empty.
-///
-/// `case_sensitive` controls whether the substring match is compared
-/// verbatim (`true`) or after ASCII-lowercase folding (`false`). In
-/// regex mode, `case_sensitive = false` prepends `(?i)` to the pattern.
-///
-/// # Errors
-///
-/// When `regex_mode` is `true` and the query cannot be compiled, returns an
-/// empty `Vec` and the reason, which the caller records with
-/// [`SearchState::reject_query`].
-#[must_use]
-pub fn run_search(
-    query: &str,
-    regex_mode: bool,
-    case_sensitive: bool,
-    visible_chars: &[TChar],
-    visible_widths: &[u8],
-    clusters: &impl ClusterLookup,
-    first_row: RowNumber,
-) -> (Vec<MatchSpan>, Option<QueryError>) {
-    debug_assert_eq!(
-        visible_chars.len(),
-        visible_widths.len(),
-        "corpus widths must be parallel to corpus chars"
-    );
-    if query.is_empty() {
-        return (Vec::new(), None);
-    }
-
-    let compiled_regex = if regex_mode {
-        // For case-insensitive regex, prepend the `(?i)` inline flag.
-        // The regex engine's ASCII-only matching semantics still apply
-        // to the non-literal parts of the pattern.
-        let effective_pattern = if case_sensitive {
-            query.to_string()
-        } else {
-            format!("(?i){query}")
-        };
-        match Regex::new(&effective_pattern) {
-            Ok(re) => Some(re),
-            Err(e) => return (Vec::new(), Some(e.into())),
-        }
-    } else {
-        None
-    };
-
-    let needle_folded = if case_sensitive {
-        query.to_string()
-    } else {
-        query.to_ascii_lowercase()
-    };
-
-    let mut matches = Vec::new();
-    let mut row = 0usize;
-    let mut remaining = visible_chars;
-    let mut remaining_widths = visible_widths;
-
-    while !remaining.is_empty() {
-        let extracted = extract_row_string(remaining, remaining_widths, clusters);
-        remaining = &remaining[extracted.consumed..];
-        remaining_widths = remaining_widths
-            .get(extracted.consumed..)
-            .unwrap_or_default();
-        let row_str = extracted.text.as_str();
-
-        if regex_mode {
-            if let Some(re) = &compiled_regex {
-                for m in re.find_iter(row_str) {
-                    let (col_start, width_cols) =
-                        byte_range_to_display_cols(&extracted, m.start(), m.end());
-                    if width_cols == 0 {
-                        continue;
-                    }
-                    matches.push(MatchSpan {
-                        row: first_row.saturating_add(row),
-                        col_start,
-                        col_end: col_start + width_cols - 1,
-                    });
-                }
-            }
-        } else {
-            // Substring search. In case-insensitive mode both needle and
-            // haystack are ASCII-lowercased before comparison; otherwise
-            // the raw strings are compared directly.
-            let haystack_owned;
-            let haystack_ref: &str = if case_sensitive {
-                row_str
-            } else {
-                haystack_owned = row_str.to_ascii_lowercase();
-                &haystack_owned
-            };
-            let mut search_from = 0usize;
-            while let Some(byte_pos) = haystack_ref[search_from..].find(&needle_folded) {
-                let abs_byte = search_from + byte_pos;
-                let match_byte_end = abs_byte + needle_folded.len();
-                let (col_start, width_cols) =
-                    byte_range_to_display_cols(&extracted, abs_byte, match_byte_end);
-                if width_cols == 0 {
-                    break;
-                }
-                matches.push(MatchSpan {
-                    row: first_row.saturating_add(row),
-                    col_start,
-                    col_end: col_start + width_cols - 1,
-                });
-                // Advance past this match (at least 1 byte to avoid infinite loop).
-                search_from = match_byte_end.max(abs_byte + 1);
-                if search_from > haystack_ref.len() {
-                    break;
-                }
-            }
-        }
-
-        row += 1;
-    }
-
-    (matches, None)
-}
 
 /// Convert `SearchState::matches` into `MatchHighlight` instances suitable
 /// for the renderer vertex builder.
@@ -568,12 +310,21 @@ pub fn jump_to_next_command(view_state: &mut ViewState, snap: &TerminalSnapshot)
 /// The text of the search bar's match counter.
 ///
 /// "No matches" is said only of a search that ran. A query that was rejected or
-/// has not been tried yet leaves the counter empty.
+/// has not been tried yet leaves the counter empty. A `+` after the total means
+/// there are more matches than the search keeps.
 fn match_counter(search: &SearchState) -> String {
     if search.query.is_empty() {
         String::new()
     } else if !search.matches.is_empty() {
-        format!("{}/{}", search.current_match + 1, search.matches.len())
+        let more = match search.match_total {
+            MatchTotal::Exact => "",
+            MatchTotal::Capped => "+",
+        };
+        format!(
+            "{}/{}{more}",
+            search.current_match + 1,
+            search.matches.len()
+        )
     } else if search.found_nothing() {
         "No matches".to_owned()
     } else {
@@ -611,6 +362,7 @@ fn show_search_bar_row_1(
         let mut text_edit = egui::TextEdit::singleline(&mut view_state.search_state.query)
             .hint_text("Search…")
             .desired_width(180.0)
+            .char_limit(QUERY_CHAR_LIMIT)
             .lock_focus(true);
         if no_matches {
             text_edit = text_edit.background_color(no_match_bg);
@@ -770,13 +522,78 @@ pub fn show_search_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::search_engine::{
+        CaseMatching, CompiledQuery, MATCH_CAP, MatchSpan, QueryError, QuerySyntax, ScanOutcome,
+        SearchQuery, SearchText, Uninterrupted,
+    };
     use crate::gui::test_support::natural_widths;
     use std::sync::Arc;
 
-    use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
+    use freminal_common::buffer_states::cluster_table::{
+        ClusterLookup, ClusterTable, ClusterTableView,
+    };
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
     use freminal_terminal_emulator::snapshot::BufferExtent;
+
+    fn literal(text: &str) -> SearchQuery {
+        SearchQuery {
+            text: text.to_owned(),
+            syntax: QuerySyntax::Literal,
+            case: CaseMatching::Insensitive,
+        }
+    }
+
+    fn exact(text: &str) -> SearchQuery {
+        SearchQuery {
+            case: CaseMatching::Sensitive,
+            ..literal(text)
+        }
+    }
+
+    fn pattern(text: &str) -> SearchQuery {
+        SearchQuery {
+            syntax: QuerySyntax::Regex,
+            ..literal(text)
+        }
+    }
+
+    fn exact_pattern(text: &str) -> SearchQuery {
+        SearchQuery {
+            case: CaseMatching::Sensitive,
+            ..pattern(text)
+        }
+    }
+
+    /// Extract, compile and scan in one step, as the first search of a corpus
+    /// does.
+    fn run_search(
+        query: &SearchQuery,
+        chars: &[TChar],
+        widths: &[u8],
+        clusters: &impl ClusterLookup,
+        first_row: RowNumber,
+    ) -> (Vec<MatchSpan>, Option<QueryError>) {
+        let text = SearchText::extract(chars, widths, clusters, first_row);
+        match CompiledQuery::new(query.clone()) {
+            Ok(compiled) => match text.scan(&compiled, &mut Uninterrupted) {
+                ScanOutcome::Finished(results) => (results.matches, None),
+                ScanOutcome::Abandoned => panic!("nothing abandons the scan"),
+            },
+            Err(error) => (Vec::new(), Some(error)),
+        }
+    }
+
+    /// The text of one row reading `row`, as a search state caches it.
+    fn cached(row: &str) -> SearchText {
+        let chars = make_chars(&[row]);
+        SearchText::extract(
+            &chars,
+            &natural_widths(&chars),
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        )
+    }
 
     /// Build a `Vec<TChar>` from a slice of row strings.
     fn make_chars(rows: &[&str]) -> Vec<TChar> {
@@ -811,40 +628,10 @@ mod tests {
         assert_eq!(TooltipMayEscape.combine(TooltipMayEscape), TooltipMayEscape);
     }
 
-    // ── QueryError and the bar's labels ─────────────────────────────────────
+    // ── The bar's counter and field ─────────────────────────────────────────
 
-    fn compile_error(pattern: &str) -> QueryError {
-        Regex::new(pattern)
-            .expect_err("the pattern must be refused")
-            .into()
-    }
-
-    #[test]
-    fn a_syntax_error_becomes_one_line_naming_the_problem() {
-        let error = compile_error("(?i)(foo");
-        assert_eq!(error.to_string(), "Invalid pattern: unclosed group");
-    }
-
-    #[test]
-    fn a_syntax_error_never_quotes_the_pattern() {
-        for pattern in [
-            "(secret",
-            "secret[",
-            "secret{2,1}",
-            "*secret",
-            r"secret\p{Nope}",
-        ] {
-            let label = compile_error(pattern).to_string();
-            assert!(!label.contains("secret"), "{pattern}: {label}");
-            assert_eq!(label.lines().count(), 1, "{pattern}: {label}");
-        }
-    }
-
-    #[test]
-    fn a_pattern_over_the_size_limit_is_reported_as_too_large() {
-        let error = compile_error(r"(\w{1000}){100}");
-        assert_eq!(error, QueryError::PatternTooLarge);
-        assert_eq!(error.to_string(), "Pattern too large");
+    fn compile_error(text: &str) -> QueryError {
+        CompiledQuery::new(pattern(text)).expect_err("the pattern must be refused")
     }
 
     #[test]
@@ -874,15 +661,66 @@ mod tests {
         assert_eq!(match_counter(&search), "1/2");
     }
 
+    #[test]
+    fn the_counter_marks_a_capped_total_with_a_plus() {
+        let mut search = SearchState {
+            is_open: true,
+            query: "a".to_owned(),
+            cached_text: Some(cached(&"a".repeat(MATCH_CAP))),
+            ..SearchState::default()
+        };
+        search.search_cached_text();
+        assert_eq!(match_counter(&search), "1/100000");
+
+        search.cached_text = Some(cached(&"a".repeat(MATCH_CAP + 1)));
+        search.search_cached_text();
+        assert_eq!(match_counter(&search), "1/100000+");
+
+        search.close();
+        assert_eq!(search.match_total, MatchTotal::Exact);
+    }
+
+    /// Draw the search bar once, delivering `events` to it.
+    fn frame(ctx: &egui::Context, view_state: &mut ViewState, events: Vec<egui::Event>) {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let input = egui::RawInput {
+            screen_rect: Some(rect),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let _ = show_search_bar(ui, view_state, rect, PaneId::first());
+        });
+        // Nothing is painted, so the glyph atlas uploads are thrown away.
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn pasting_an_over_long_query_truncates_it() {
+        let ctx = egui::Context::default();
+        let mut view_state = ViewState::new();
+        view_state.search_state.is_open = true;
+        // The first frames measure the new area and give the field focus.
+        for _ in 0..3 {
+            frame(&ctx, &mut view_state, Vec::new());
+        }
+
+        let pasted = "\u{E9}".repeat(QUERY_CHAR_LIMIT + 10);
+        frame(&ctx, &mut view_state, vec![egui::Event::Paste(pasted)]);
+
+        assert_eq!(
+            view_state.search_state.query,
+            "\u{E9}".repeat(QUERY_CHAR_LIMIT)
+        );
+    }
+
     // ── run_search: substring ──────────────────────────────────────────────
 
     #[test]
     fn search_empty_query_returns_no_matches() {
         let chars = make_chars(&["hello world"]);
         let (matches, err) = run_search(
-            "",
-            false,
-            false,
+            &literal(""),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -896,9 +734,7 @@ mod tests {
     fn search_single_match_on_first_row() {
         let chars = make_chars(&["hello world"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            false,
+            &literal("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -915,9 +751,7 @@ mod tests {
     fn search_match_in_middle_of_row() {
         let chars = make_chars(&["abc foo bar"]);
         let (matches, err) = run_search(
-            "foo",
-            false,
-            false,
+            &literal("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -933,9 +767,7 @@ mod tests {
     fn search_multiple_matches_same_row() {
         let chars = make_chars(&["abcabc"]);
         let (matches, err) = run_search(
-            "abc",
-            false,
-            false,
+            &literal("abc"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -951,9 +783,7 @@ mod tests {
     fn search_matches_across_rows() {
         let chars = make_chars(&["foo bar", "baz foo"]);
         let (matches, err) = run_search(
-            "foo",
-            false,
-            false,
+            &literal("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -969,9 +799,7 @@ mod tests {
     fn search_case_insensitive() {
         let chars = make_chars(&["Hello WORLD"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            false,
+            &literal("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -986,9 +814,7 @@ mod tests {
     fn search_no_match_returns_empty() {
         let chars = make_chars(&["hello world"]);
         let (matches, err) = run_search(
-            "xyz",
-            false,
-            false,
+            &literal("xyz"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1004,9 +830,7 @@ mod tests {
         // "世界hi" → display columns: 世=0-1, 界=2-3, h=4, i=5
         let chars = make_chars(&["世界hi"]);
         let (matches, err) = run_search(
-            "hi",
-            false,
-            false,
+            &literal("hi"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1024,9 +848,7 @@ mod tests {
     fn search_regex_basic_match() {
         let chars = make_chars(&["foo123bar"]);
         let (matches, err) = run_search(
-            r"\d+",
-            true,
-            false,
+            &pattern(r"\d+"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1042,9 +864,7 @@ mod tests {
     fn search_invalid_regex_returns_error() {
         let chars = make_chars(&["hello"]);
         let (matches, err) = run_search(
-            r"[invalid",
-            true,
-            false,
+            &pattern(r"[invalid"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1058,9 +878,7 @@ mod tests {
     fn search_regex_no_match_returns_empty() {
         let chars = make_chars(&["hello"]);
         let (matches, err) = run_search(
-            r"\d+",
-            true,
-            false,
+            &pattern(r"\d+"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1076,9 +894,7 @@ mod tests {
     fn search_case_sensitive_substring_rejects_different_case() {
         let chars = make_chars(&["Hello WORLD"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            true,
+            &exact("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1095,9 +911,7 @@ mod tests {
     fn search_case_sensitive_substring_matches_exact_case() {
         let chars = make_chars(&["Hello hello HELLO"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            true,
+            &exact("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1112,9 +926,7 @@ mod tests {
     fn search_case_insensitive_regex_matches_mixed_case() {
         let chars = make_chars(&["FOO bar Baz"]);
         let (matches, err) = run_search(
-            "foo",
-            true,
-            false,
+            &pattern("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1129,9 +941,7 @@ mod tests {
     fn search_case_sensitive_regex_rejects_different_case() {
         let chars = make_chars(&["FOO bar"]);
         let (matches, err) = run_search(
-            "foo",
-            true,
-            true,
+            &exact_pattern("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1205,10 +1015,9 @@ mod tests {
 
     #[test]
     fn needs_refresh_true_when_query_changed() {
-        let visible = Arc::new(make_chars(&["hello"]));
         let state = SearchState {
             query: "foo".to_string(),
-            cached_full_buffer: Some(visible),
+            cached_text: Some(cached("hello")),
             ..SearchState::default()
         };
         assert!(state.needs_refresh());
@@ -1216,10 +1025,9 @@ mod tests {
 
     #[test]
     fn needs_refresh_false_after_mark_fresh() {
-        let visible = Arc::new(make_chars(&["hello"]));
         let mut state = SearchState {
             query: "foo".to_string(),
-            cached_full_buffer: Some(visible),
+            cached_text: Some(cached("hello")),
             ..SearchState::default()
         };
         state.mark_fresh();
@@ -1239,7 +1047,6 @@ mod tests {
 
     #[test]
     fn close_resets_state() {
-        let visible = Arc::new(make_chars(&["foo"]));
         let mut state = SearchState {
             is_open: true,
             query: "foo".to_string(),
@@ -1254,9 +1061,7 @@ mod tests {
             last_searched_query: "foo".to_string(),
             last_searched_regex: true,
             last_searched_case_sensitive: false,
-            cached_full_buffer: Some(visible),
-            cached_full_buffer_widths: Arc::new(vec![1, 1, 1]),
-            cached_full_buffer_clusters: ClusterTableView::default(),
+            cached_text: Some(cached("foo")),
             last_known_extent: Some(BufferExtent {
                 row_base: RowNumber::new(3),
                 total_rows: 10,
@@ -1276,8 +1081,8 @@ mod tests {
         assert_eq!(state.last_searched_query, "");
         assert!(!state.last_searched_regex);
         assert!(!state.last_searched_case_sensitive);
-        assert!(state.cached_full_buffer.is_none());
-        assert!(state.cached_full_buffer_widths.is_empty());
+        assert!(state.cached_text.is_none());
+        assert!(state.compiled_query.is_none());
         assert_eq!(state.last_known_extent, None);
         assert_eq!(state.searched_extent, None);
         assert_eq!(state.last_corpus_request_at, None);
@@ -1377,9 +1182,7 @@ mod tests {
     fn run_search_numbers_rows_from_the_corpus_base() {
         let chars = make_chars(&["alpha", "needle", "beta", "needle"]);
         let (matches, err) = run_search(
-            "needle",
-            false,
-            false,
+            &literal("needle"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1398,7 +1201,7 @@ mod tests {
         widths: &[u8],
         clusters: &impl ClusterLookup,
     ) -> Vec<(usize, usize)> {
-        let (found, err) = run_search(query, false, true, chars, widths, clusters, RowNumber::ZERO);
+        let (found, err) = run_search(&exact(query), chars, widths, clusters, RowNumber::ZERO);
         assert!(err.is_none());
         found.iter().map(|m| (m.col_start, m.col_end)).collect()
     }
@@ -1479,9 +1282,7 @@ mod tests {
         let widths = natural_widths(&chars);
         assert_eq!(widths, [2, 1, 0, 1, 1]);
         let (found, _) = run_search(
-            "x",
-            false,
-            true,
+            &exact("x"),
             &chars,
             &widths,
             &ClusterTable::new(),
@@ -1498,35 +1299,6 @@ mod tests {
             })
             .collect();
         assert_eq!(spans, [(0, 2, 2), (1, 1, 1)]);
-    }
-
-    /// A cell holding several code points yields all of them as row text, both
-    /// inline and from the cluster table, and spends only its own columns.
-    #[test]
-    fn extract_row_string_emits_every_code_point_of_a_cell() {
-        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
-        let stacked = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
-        let mut table = ClusterTable::new();
-        let chars = vec![
-            TChar::Ascii(b'a'),
-            TChar::from_cluster("e\u{0301}", &mut table),
-            TChar::from_cluster("\u{0915}\u{093F}", &mut table),
-            TChar::from_cluster(family, &mut table),
-            TChar::from_cluster(stacked, &mut table),
-            TChar::Ascii(b'b'),
-        ];
-        assert!(matches!(chars[1], TChar::Utf8(..)));
-        assert!(matches!(chars[3], TChar::Cluster(_)));
-        assert!(matches!(chars[4], TChar::Cluster(_)));
-        let widths = [1, 1, 1, 2, 1, 1];
-
-        let row = extract_row_string(&chars, &widths, &table);
-        assert_eq!(
-            row.text,
-            format!("ae\u{0301}\u{0915}\u{093F}{family}{stacked}b")
-        );
-        assert_eq!(row.byte_to_col.len(), row.text.len());
-        assert_eq!(row.byte_to_col.last().copied(), Some(6), "b is at column 6");
     }
 
     /// Selection copy and search, end to end through a real emulator, see
@@ -1559,9 +1331,7 @@ mod tests {
 
         for needle in ["e\u{0301}", "\u{0915}\u{093F}", family] {
             let (found, err) = run_search(
-                needle,
-                false,
-                true,
+                &exact(needle),
                 &corpus.chars,
                 &corpus.widths,
                 &corpus.clusters,
@@ -1571,9 +1341,7 @@ mod tests {
             assert_eq!(found.len(), 1, "{needle:?} is found whole");
         }
         let (found, _) = run_search(
-            family,
-            false,
-            true,
+            &exact(family),
             &corpus.chars,
             &corpus.widths,
             &corpus.clusters,
@@ -1601,9 +1369,7 @@ mod tests {
         let view: ClusterTableView = table.view();
 
         let (found, err) = run_search(
-            "b",
-            false,
-            false,
+            &literal("b"),
             &chars,
             &natural_widths(&chars),
             &view,
@@ -1614,9 +1380,7 @@ mod tests {
         assert_eq!((found[0].col_start, found[0].col_end), (2, 2));
 
         let (found, _) = run_search(
-            text,
-            false,
-            true,
+            &exact(text),
             &chars,
             &natural_widths(&chars),
             &view,
@@ -1626,9 +1390,7 @@ mod tests {
         assert_eq!((found[0].col_start, found[0].col_end), (1, 1));
 
         let (found, _) = run_search(
-            text,
-            false,
-            true,
+            &exact(text),
             &chars,
             &natural_widths(&chars),
             &ClusterTableView::default(),
@@ -1735,9 +1497,7 @@ mod tests {
         emu.handle_incoming_data(b"needle\r\n");
         let corpus_a = emu.internal.handler.search_corpus(0);
         let (found_a, _) = run_search(
-            "needle",
-            false,
-            false,
+            &literal("needle"),
             &corpus_a.chars,
             &natural_widths(&corpus_a.chars),
             &corpus_a.clusters,
@@ -1769,9 +1529,7 @@ mod tests {
         let corpus_b = emu.internal.handler.search_corpus(0);
         assert_eq!(corpus_b.extent, snap.extent());
         let (found_b, _) = run_search(
-            "needle",
-            false,
-            false,
+            &literal("needle"),
             &corpus_b.chars,
             &natural_widths(&corpus_b.chars),
             &corpus_b.clusters,
@@ -1928,9 +1686,7 @@ mod tests {
         emu.handle_incoming_data(b"ab\x1b]66;s=3:w=1;Q\x07cd");
         let snap = emu.build_snapshot();
         let (found, err) = run_search(
-            "Q",
-            false,
-            false,
+            &literal("Q"),
             &snap.visible_chars,
             &snap.visible_widths,
             &snap.clusters,

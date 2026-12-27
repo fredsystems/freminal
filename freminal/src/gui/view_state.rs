@@ -21,8 +21,7 @@ use std::{
 use conv2::ConvUtil;
 use egui;
 use freminal_common::buffer_states::{
-    buffer_type::BufferType, cluster_table::ClusterTableView, command_block::CommandBlockId,
-    row_number::RowNumber, tchar::TChar,
+    buffer_type::BufferType, command_block::CommandBlockId, row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration, UnitText,
@@ -34,7 +33,10 @@ use tracing::debug;
 use super::mouse::ImmediateMouseReportState;
 use super::panes::PaneId;
 use super::panes::copy_request::CopyTracker;
-use super::search::QueryError;
+use super::search_engine::{
+    CaseMatching, CompiledQuery, MatchSpan, MatchTotal, QueryError, QuerySyntax, ScanOutcome,
+    SearchQuery, SearchResults, SearchText, Uninterrupted,
+};
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -775,24 +777,6 @@ impl SelectionState {
     }
 }
 
-/// A single search match span within the terminal buffer.
-///
-/// `row` is a stable logical [`RowNumber`], so a match stays
-/// attached to its text while scrollback rows are evicted. `col_start` and
-/// `col_end` are inclusive display-column indices within that row.
-///
-/// When rendering highlights, only matches whose row falls within the
-/// visible window are converted to screen-relative coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MatchSpan {
-    /// Logical number of the matching row.
-    pub row: RowNumber,
-    /// First matching column (inclusive).
-    pub col_start: usize,
-    /// Last matching column (inclusive).
-    pub col_end: usize,
-}
-
 /// Tracks whether a `RequestSearchBuffer` message is in-flight.
 ///
 /// Used instead of a bare `bool` to satisfy `clippy::struct_excessive_bools`.
@@ -856,6 +840,8 @@ pub struct SearchState {
     /// Match rows are stable logical row numbers.
     /// Empty when `query` is empty or no matches were found.
     pub matches: Vec<MatchSpan>,
+    /// Whether [`Self::matches`] is every match, or as many as a search keeps.
+    pub match_total: MatchTotal,
     /// Index into `matches` indicating the "current" (focused) match.
     ///
     /// Wraps around: navigating forward from the last match returns to 0.
@@ -863,9 +849,8 @@ pub struct SearchState {
     /// When `true`, the query is compiled as a regular expression.
     pub regex_mode: bool,
     /// When `true`, the query matches case-sensitively. When `false`
-    /// (the default), substring searches are compared after
-    /// ASCII-lowercase folding and regex searches are compiled with
-    /// the `(?i)` inline flag.
+    /// (the default), case is ignored in both literal and regex searches;
+    /// see [`CaseMatching::Insensitive`].
     pub case_sensitive: bool,
     /// The query string that was used to produce the current `matches` list.
     ///
@@ -880,21 +865,11 @@ pub struct SearchState {
     /// Advances whenever [`Self::matches`] changes. It stands for the matches
     /// in [`Self::render_epoch`], which cannot afford to hash them.
     pub matches_generation: u64,
-    /// The full-buffer `TChar` corpus that was searched for the current
-    /// `matches` list.  When a new corpus is fetched from the PTY thread
-    /// (because `total_rows` changed), the search is stale and must be re-run.
-    pub cached_full_buffer: Option<Arc<Vec<TChar>>>,
-    /// The stored column span of each entry of [`Self::cached_full_buffer`]
-    /// (the corpus's `widths`), parallel to it.
-    ///
-    /// Comes with the same reply as the corpus. Empty (and unused) while
-    /// there is no corpus.
-    pub cached_full_buffer_widths: Arc<Vec<u8>>,
-    /// Resolves the `Cluster` cells of [`Self::cached_full_buffer`] to text.
-    ///
-    /// Comes with the same reply as the corpus, so it covers every id in it.
-    /// Empty (and unused) while there is no corpus.
-    pub cached_full_buffer_clusters: ClusterTableView,
+    /// The text of the newest corpus fetched from the PTY thread, `None`
+    /// until one has arrived. The corpus itself is not kept.
+    pub cached_text: Option<SearchText>,
+    /// The last query compiled, reused until the query or a toggle changes.
+    pub compiled_query: Option<CompiledQuery>,
     /// The buffer extent the cached corpus was cut from; `None` until one has
     /// been accepted.
     ///
@@ -935,7 +910,7 @@ impl SearchState {
     /// cached buffer is available yet).
     #[must_use]
     pub fn needs_refresh(&self) -> bool {
-        self.cached_full_buffer.is_none()
+        self.cached_text.is_none()
             || !self.matches_are_for_this_query()
             || self.searched_extent != self.last_known_extent
     }
@@ -991,9 +966,16 @@ impl SearchState {
         // forgot, so a newer request may be the one still pending.
         let reply = reply.filter(|reply| reply.reflow >= applied);
         if let Some(reply) = reply {
-            self.cached_full_buffer = Some(Arc::new(reply.chars));
-            self.cached_full_buffer_widths = Arc::new(reply.widths);
-            self.cached_full_buffer_clusters = reply.clusters;
+            // Dropped first, so that the old text is not held alongside the
+            // new corpus and the text extracted from it.
+            self.cached_text = None;
+            // Corpus row `i` is buffer row `extent.row_base + i`.
+            self.cached_text = Some(SearchText::extract(
+                &reply.chars,
+                &reply.widths,
+                &reply.clusters,
+                reply.extent.row_base,
+            ));
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
         }
@@ -1034,11 +1016,70 @@ impl SearchState {
         let same_search = self.matches_are_for_this_query();
         let focused = if same_search { self.current() } else { None };
         self.set_matches(found);
+        self.match_total = MatchTotal::Exact;
         self.current_match = focused
             .and_then(|f| self.matches.iter().position(|m| *m == f))
             .unwrap_or(0);
         self.status = SearchStatus::Complete;
         self.mark_fresh();
+    }
+
+    /// [`Self::replace_matches`] with what a scan returned.
+    pub fn accept_results(&mut self, results: SearchResults) {
+        self.replace_matches(results.matches);
+        self.match_total = results.total;
+    }
+
+    /// Search [`Self::cached_text`] for the query as it is now, and record the
+    /// matches or why there can be none.
+    ///
+    /// Does nothing while there is no text.
+    pub fn search_cached_text(&mut self) {
+        if self.cached_text.is_none() {
+            return;
+        }
+        // A query already refused is refused again by every new corpus;
+        // compiling it again could only cost time.
+        if self.matches_are_for_this_query() && self.query_error().is_some() {
+            self.mark_fresh();
+            return;
+        }
+        let syntax = if self.regex_mode {
+            QuerySyntax::Regex
+        } else {
+            QuerySyntax::Literal
+        };
+        let case = if self.case_sensitive {
+            CaseMatching::Sensitive
+        } else {
+            CaseMatching::Insensitive
+        };
+        let compiled = match self
+            .compiled_query
+            .take()
+            .filter(|compiled| compiled.is_for(&self.query, syntax, case))
+        {
+            Some(compiled) => compiled,
+            None => match CompiledQuery::new(SearchQuery {
+                text: self.query.clone(),
+                syntax,
+                case,
+            }) {
+                Ok(compiled) => compiled,
+                Err(error) => {
+                    self.reject_query(error);
+                    return;
+                }
+            },
+        };
+        let outcome = self
+            .cached_text
+            .as_ref()
+            .map(|text| text.scan(&compiled, &mut Uninterrupted));
+        self.compiled_query = Some(compiled);
+        if let Some(ScanOutcome::Finished(results)) = outcome {
+            self.accept_results(results);
+        }
     }
 
     /// Record that the query could not be searched for. There are no matches,
@@ -1158,10 +1199,9 @@ impl SearchState {
         if self.status == SearchStatus::Complete {
             self.status = SearchStatus::Idle;
         }
+        self.match_total = MatchTotal::Exact;
         self.current_match = 0;
-        self.cached_full_buffer = None;
-        self.cached_full_buffer_widths = Arc::default();
-        self.cached_full_buffer_clusters = ClusterTableView::default();
+        self.cached_text = None;
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
@@ -1201,9 +1241,7 @@ impl SearchState {
         }
         self.current_match = new_current.min(kept.len().saturating_sub(1));
         self.set_matches(kept);
-        self.cached_full_buffer = None;
-        self.cached_full_buffer_widths = Arc::default();
-        self.cached_full_buffer_clusters = ClusterTableView::default();
+        self.cached_text = None;
         self.last_known_extent = None;
         self.searched_extent = None;
         self.buffer_request_state = BufferRequestState::Idle;
@@ -1254,9 +1292,9 @@ impl SearchState {
         self.last_searched_query.clear();
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
-        self.cached_full_buffer = None;
-        self.cached_full_buffer_widths = Arc::default();
-        self.cached_full_buffer_clusters = ClusterTableView::default();
+        self.match_total = MatchTotal::Exact;
+        self.compiled_query = None;
+        self.cached_text = None;
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
@@ -2623,6 +2661,7 @@ pub(crate) fn line_boundaries(
 mod tests {
     use super::*;
     use crate::gui::test_support::natural_widths;
+    use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
@@ -4259,11 +4298,14 @@ mod tests {
         }
     }
 
-    /// An accepted reply keeps its widths beside its chars, and closing the
-    /// search drops both.
+    /// The text of an accepted reply keeps the reply's column widths, and
+    /// closing the search drops it.
     #[test]
-    fn an_accepted_corpus_keeps_its_widths_until_the_search_closes() {
-        let mut st = SearchState::default();
+    fn an_accepted_corpus_keeps_its_column_widths_until_the_search_closes() {
+        let mut st = SearchState {
+            query: "x".to_owned(),
+            ..SearchState::default()
+        };
         let reply = SearchCorpus {
             extent: extent(0, 1),
             reflow: ReflowGeneration::ZERO,
@@ -4272,13 +4314,62 @@ mod tests {
             clusters: ClusterTableView::default(),
         };
         let _ = st.step_corpus(Some(reply), extent(0, 1), ReflowGeneration::ZERO, 0.0);
-        assert_eq!(*st.cached_full_buffer_widths, vec![2, 1]);
+        st.search_cached_text();
         assert_eq!(
-            st.cached_full_buffer.as_ref().map(|c| c.len()),
-            Some(st.cached_full_buffer_widths.len())
+            st.matches.iter().map(|m| m.col_start).collect::<Vec<_>>(),
+            vec![2]
         );
+        assert!(st.compiled_query.is_some());
         st.close();
-        assert!(st.cached_full_buffer_widths.is_empty());
+        assert!(st.cached_text.is_none());
+        assert!(st.compiled_query.is_none());
+    }
+
+    /// The query is compiled again only when it or a toggle changes.
+    #[test]
+    fn a_compiled_query_is_reused_until_the_query_changes() {
+        let compilations = || crate::gui::search_engine::COMPILATIONS.with(std::cell::Cell::get);
+        let mut st = SearchState {
+            query: "x".to_owned(),
+            ..SearchState::default()
+        };
+        let _ = st.step_corpus(
+            Some(corpus(extent(0, 1))),
+            extent(0, 1),
+            ReflowGeneration::ZERO,
+            0.0,
+        );
+        let before = compilations();
+        st.search_cached_text();
+        st.search_cached_text();
+        assert_eq!(compilations() - before, 1);
+
+        st.query.push('y');
+        st.search_cached_text();
+        st.regex_mode = true;
+        st.search_cached_text();
+        st.case_sensitive = true;
+        st.search_cached_text();
+        assert_eq!(compilations() - before, 4);
+    }
+
+    /// A query set by other means than the field, which stops at the limit,
+    /// is refused.
+    #[test]
+    fn an_over_long_query_is_rejected() {
+        let mut st = SearchState {
+            query: "é".repeat(crate::gui::search_engine::QUERY_CHAR_LIMIT + 1),
+            ..SearchState::default()
+        };
+        let _ = st.step_corpus(
+            Some(corpus(extent(0, 1))),
+            extent(0, 1),
+            ReflowGeneration::ZERO,
+            0.0,
+        );
+        st.search_cached_text();
+        assert_eq!(st.query_error(), Some(&QueryError::QueryTooLong));
+        assert!(!st.needs_refresh());
     }
 
     fn corpus_at(extent: BufferExtent, reflow: ReflowGeneration) -> SearchCorpus {
@@ -4306,7 +4397,7 @@ mod tests {
             CorpusRequest::NotNeeded,
             "the request that is in flight is still owed its reply"
         );
-        assert!(st.cached_full_buffer.is_none());
+        assert!(st.cached_text.is_none());
         assert_eq!(st.buffer_request_state, BufferRequestState::Pending);
 
         st.corpus_request_failed();
@@ -4320,7 +4411,7 @@ mod tests {
         );
         let fresh = corpus_at(extent(0, 5), applied);
         let _ = st.step_corpus(Some(fresh), extent(0, 5), applied, 0.51);
-        assert!(st.cached_full_buffer.is_some());
+        assert!(st.cached_text.is_some());
     }
 
     /// A reply cut at the applied generation, or at a newer one the pane has
@@ -4340,7 +4431,7 @@ mod tests {
                 applied,
                 0.0,
             );
-            assert!(st.cached_full_buffer.is_some(), "cut at {cut:?}");
+            assert!(st.cached_text.is_some(), "cut at {cut:?}");
         }
     }
 
@@ -4381,7 +4472,7 @@ mod tests {
 
         assert_eq!(st.matches, Vec::new());
         assert_eq!(st.current(), None);
-        assert!(st.cached_full_buffer.is_none());
+        assert!(st.cached_text.is_none());
         assert_eq!(st.last_known_extent, None);
         assert_eq!(st.searched_extent, None);
         assert_eq!(st.query, "needle");
@@ -4453,7 +4544,7 @@ mod tests {
             ReflowGeneration::ZERO,
             0.016,
         );
-        assert!(st.cached_full_buffer.is_some(), "the reply must be kept");
+        assert!(st.cached_text.is_some(), "the reply must be kept");
         assert_eq!(st.last_known_extent, Some(extent(100, 1000)));
         assert_eq!(
             st.buffer_request_state,
@@ -4605,7 +4696,7 @@ mod tests {
             }
             if had_reply {
                 accepted += 1;
-                assert!(st.cached_full_buffer.is_some());
+                assert!(st.cached_text.is_some());
             }
         }
         assert_eq!(accepted, requests - u32::from(in_flight.is_some()));
@@ -4757,7 +4848,7 @@ mod tests {
 
         st.translate_matches(shift_down(u64::MAX));
 
-        assert!(st.cached_full_buffer.is_none());
+        assert!(st.cached_text.is_none());
         assert_eq!(st.last_known_extent, None);
         assert_eq!(
             st.matches,
@@ -6189,7 +6280,12 @@ mod tests {
             is_open: true,
             query: "(foo".to_owned(),
             regex_mode: true,
-            cached_full_buffer: Some(Arc::default()),
+            cached_text: Some(SearchText::extract(
+                &[],
+                &[],
+                &ClusterTableView::default(),
+                RowNumber::ZERO,
+            )),
             ..SearchState::default()
         };
         assert_eq!(st.query_error(), None);

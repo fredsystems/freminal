@@ -47,11 +47,10 @@ use freminal_terminal_emulator::{
 };
 use tracing::debug;
 
+use crate::gui::search_engine::MatchSpan;
 use crate::gui::selection_unit::settle_resolved_units;
 use crate::gui::tabs::TabManager;
-use crate::gui::view_state::{
-    LogicalCell, MatchSpan, PrimaryOffer, SelectionState, SelectionUnit, ViewState,
-};
+use crate::gui::view_state::{LogicalCell, PrimaryOffer, SelectionState, SelectionUnit, ViewState};
 use freminal_common::buffer_states::row_number::RowNumber;
 
 /// The most match-through-stage steps one frame spends translating search
@@ -1140,26 +1139,16 @@ mod tests {
         emu: &mut TerminalEmulator,
         search: &mut crate::gui::view_state::SearchState,
         snap: &TerminalSnapshot,
-    ) -> Vec<crate::gui::view_state::MatchSpan> {
+    ) -> Vec<crate::gui::search_engine::MatchSpan> {
         let corpus = emu.internal.handler.search_corpus(0);
         let _ = search.step_corpus(Some(corpus), snap.extent(), ReflowGeneration::ZERO, 10.0);
         assert!(
             search.needs_refresh(),
             "a new corpus makes the search re-run"
         );
-        let extent = search.last_known_extent.expect("corpus accepted");
-        let buffer = search.cached_full_buffer.clone().expect("corpus cached");
-        let (found, _) = crate::gui::search::run_search(
-            &search.query,
-            search.regex_mode,
-            search.case_sensitive,
-            &buffer,
-            &search.cached_full_buffer_widths,
-            &search.cached_full_buffer_clusters,
-            extent.row_base,
-        );
-        search.replace_matches(found.clone());
-        found
+        assert!(search.cached_text.is_some(), "corpus accepted");
+        search.search_cached_text();
+        search.matches.clone()
     }
 
     /// A pane whose open search holds a match for fixture line 42, found in a
@@ -1247,7 +1236,7 @@ mod tests {
             .search_state
             .step_corpus(Some(stale), snap.extent(), applied, 11.01);
         assert!(
-            world.view.search_state.cached_full_buffer.is_none(),
+            world.view.search_state.cached_text.is_none(),
             "the reply predates the followed renumbering and is not accepted"
         );
         assert_eq!(world.view.search_state.last_known_extent, None);
@@ -1268,7 +1257,7 @@ mod tests {
             .view
             .search_state
             .step_corpus(Some(fresh), snap.extent(), applied, 11.31);
-        assert!(world.view.search_state.cached_full_buffer.is_some());
+        assert!(world.view.search_state.cached_text.is_some());
         assert_eq!(world.view.search_state.last_known_extent, Some(extent));
     }
 
@@ -1291,7 +1280,7 @@ mod tests {
         assert_eq!(world.follow(&snap), ReflowFollow::Current);
 
         assert_eq!(world.view.search_state.matches.len(), 1);
-        assert!(world.view.search_state.cached_full_buffer.is_some());
+        assert!(world.view.search_state.cached_text.is_some());
     }
 
     /// A pane that lost the log (no chain to translate through) drops its
@@ -1312,7 +1301,7 @@ mod tests {
     /// Search matches are recomputed, not translated: a reflow changes the
     /// buffer extent, which makes the cached corpus stale, and the re-run
     /// numbers the matches from the reflowed buffer. This runs the same
-    /// `SearchState` and `run_search` calls the widget makes, over corpora cut
+    /// `SearchState` calls the widget makes, over corpora cut
     /// from a real emulator; the widget's request round trip is not driven.
     #[test]
     fn search_matches_are_recomputed_onto_the_reflowed_rows() {

@@ -8,10 +8,10 @@
 //! every frame, so a label built from anything but lasting state shows once and
 //! is gone.
 
-use std::sync::Arc;
-
+use freminal_common::buffer_states::{cluster_table::ClusterTableView, tchar::TChar};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
+use crate::gui::search_engine::SearchText;
 use crate::gui::test_support::ShowHarness;
 
 /// A pane with search open over a cached one-line corpus reading "hello", after
@@ -23,8 +23,13 @@ fn searching(harness: &mut ShowHarness, query: &str) -> TerminalSnapshot {
     search.is_open = true;
     search.regex_mode = true;
     query.clone_into(&mut search.query);
-    search.cached_full_buffer = Some(Arc::new("hello".chars().map(Into::into).collect()));
-    search.cached_full_buffer_widths = Arc::new(vec![1; 5]);
+    let chars: Vec<TChar> = "hello".chars().map(Into::into).collect();
+    search.cached_text = Some(SearchText::extract(
+        &chars,
+        &[1; 5],
+        &ClusterTableView::default(),
+        snap.extent().row_base,
+    ));
     search.last_known_extent = Some(snap.extent());
     harness.show_frame(&snap, Vec::new());
     assert!(!harness.view_state.search_state.needs_refresh());
@@ -92,5 +97,5 @@ fn a_frame_with_search_closed_throws_a_late_reply_away() {
     harness.show_frame(&snap, Vec::new());
 
     assert_eq!(harness.unread_search_replies(), 0);
-    assert!(harness.view_state.search_state.cached_full_buffer.is_none());
+    assert!(harness.view_state.search_state.cached_text.is_none());
 }

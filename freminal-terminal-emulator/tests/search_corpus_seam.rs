@@ -17,7 +17,7 @@ use freminal_common::buffer_states::tchar::TChar;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::SearchCorpus;
 
-/// Split a corpus into rows the same way `run_search` walks it.
+/// Split a corpus into rows the same way `SearchText::extract` walks it.
 fn corpus_rows(corpus: &SearchCorpus) -> Vec<String> {
     corpus
         .chars

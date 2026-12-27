@@ -3,22 +3,29 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Scrollback search benchmarks: matching a query against a whole search
-//! corpus, and turning the matches into the highlights of one screen.
+//! Scrollback search benchmarks: extracting the text of a search corpus,
+//! matching a query against it, and turning the matches into the highlights of
+//! one screen.
 //!
 //! The corpus is cut from a real emulator holding a full scrollback of colored
 //! log text on a 124-column grid. Building it is not timed here: that is the
 //! PTY thread's share, measured by `bench_search_corpus` in the terminal
 //! emulator crate.
 //!
+//! - `extract`: turning the corpus into the text that searches scan, done once
+//!   for each corpus.
 //! - `literal_hit`: a word on every row, the usual search.
 //! - `literal_miss`: a word on no row. Nothing is collected, so this is the
-//!   floor every search pays for reading the corpus.
-//! - `regex_every_char`: `.`, the most matches a query can produce.
+//!   floor every search pays for reading the text.
+//! - `regex_every_char`: `.`, the most matches a query can produce; the scan
+//!   stops once it holds as many as a search keeps.
 //! - `regex_heavy`: a counted repetition that matches nothing, so the regex
 //!   engine does a lot of work and no limit on matches can shorten it.
 //! - `highlights`: the matches of `regex_every_char` narrowed to the last
 //!   screen, which a full redraw does while search is open.
+//!
+//! Each query ID compiles the query and scans the text, which is what a newly
+//! typed query costs.
 //!
 //! The 100,000-row variants cost seconds of setup, so they run only when the
 //! Criterion filter names `100k`.
@@ -31,7 +38,11 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use freminal::gui::search::{matches_to_highlights, run_search};
+use freminal::gui::search::matches_to_highlights;
+use freminal::gui::search_engine::{
+    CaseMatching, CompiledQuery, MATCH_CAP, QuerySyntax, ScanOutcome, SearchQuery, SearchResults,
+    SearchText, Uninterrupted,
+};
 use freminal::gui::view_state::SearchState;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::SearchCorpus;
@@ -69,72 +80,79 @@ fn corpus(limit: usize) -> SearchCorpus {
     emulator.internal.handler.search_corpus(0)
 }
 
-/// How a query's text is read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Syntax {
-    Literal,
-    Regex,
-}
-
 /// One query of the group.
 struct Query {
     id: &'static str,
     text: &'static str,
-    syntax: Syntax,
+    syntax: QuerySyntax,
 }
 
 const QUERIES: [Query; 4] = [
     Query {
         id: "literal_hit",
         text: "needle",
-        syntax: Syntax::Literal,
+        syntax: QuerySyntax::Literal,
     },
     Query {
         id: "literal_miss",
         text: "zzzz",
-        syntax: Syntax::Literal,
+        syntax: QuerySyntax::Literal,
     },
     Query {
         id: "regex_every_char",
         text: ".",
-        syntax: Syntax::Regex,
+        syntax: QuerySyntax::Regex,
     },
     Query {
         id: "regex_heavy",
         text: r"(\w{1,20} ){1,8}zq",
-        syntax: Syntax::Regex,
+        syntax: QuerySyntax::Regex,
     },
 ];
 
+/// The text of `corpus`, as a search caches it.
+fn extract(corpus: &SearchCorpus) -> SearchText {
+    SearchText::extract(
+        &corpus.chars,
+        &corpus.widths,
+        &corpus.clusters,
+        corpus.extent.row_base,
+    )
+}
+
+/// Compile a query and scan `text` with it, ignoring case.
+fn search(text: &SearchText, query: &str, syntax: QuerySyntax) -> SearchResults {
+    let compiled = CompiledQuery::new(SearchQuery {
+        text: query.to_owned(),
+        syntax,
+        case: CaseMatching::Insensitive,
+    })
+    .unwrap();
+    match text.scan(&compiled, &mut Uninterrupted) {
+        ScanOutcome::Finished(results) => results,
+        ScanOutcome::Abandoned => SearchResults::default(),
+    }
+}
+
 fn run_group(c: &mut Criterion, name: &str, limit: usize) {
     let corpus = corpus(limit);
-    let search = |text: &str, syntax: Syntax| {
-        run_search(
-            text,
-            syntax == Syntax::Regex,
-            false,
-            &corpus.chars,
-            &corpus.widths,
-            &corpus.clusters,
-            corpus.extent.row_base,
-        )
-    };
+    let text = extract(&corpus);
 
     let mut group = c.benchmark_group(name);
+    group.bench_function(BenchmarkId::new("extract", limit), |b| {
+        b.iter(|| black_box(extract(black_box(&corpus))));
+    });
     for query in &QUERIES {
         group.bench_function(BenchmarkId::new(query.id, limit), |b| {
-            b.iter(|| black_box(search(black_box(query.text), query.syntax)));
+            b.iter(|| black_box(search(&text, black_box(query.text), query.syntax)));
         });
     }
 
     let state = SearchState {
-        matches: search(".", Syntax::Regex).0,
+        matches: search(&text, ".", QuerySyntax::Regex).matches,
         ..SearchState::default()
     };
-    assert!(
-        state.matches.len() > limit,
-        "every row must contribute matches"
-    );
+    assert_eq!(state.matches.len(), MATCH_CAP, "the most a search keeps");
     let last_screen = corpus
         .extent
         .row_base

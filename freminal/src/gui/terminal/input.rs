@@ -9229,7 +9229,7 @@ mod logical_row_seam_tests {
         vs.selection.end = Some(logical(6, 107));
         vs.search_state
             .matches
-            .push(crate::gui::view_state::MatchSpan {
+            .push(crate::gui::search_engine::MatchSpan {
                 row: RowNumber::new(105),
                 col_start: 0,
                 col_end: 3,
