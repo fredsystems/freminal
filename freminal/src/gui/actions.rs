@@ -740,8 +740,12 @@ impl super::FreminalGui {
     /// and dispatched later by `dispatch_deferred_action` with full GUI state.
     /// The match names every action, so a new one has to choose its route.
     ///
-    /// A scroll is computed from the pane's published snapshot, so two scrolls
-    /// queued in one frame move the view as far as one.
+    /// Actions applied at the input layer do not build on each other within a
+    /// frame. Each one first resets the view's scroll offset to the published
+    /// snapshot's, and so does the pane loop before it handles that frame's
+    /// keys and wheel. What an earlier one did to the offset is therefore lost
+    /// to whatever comes next, until the PTY thread has published a snapshot
+    /// that includes it.
     ///
     /// [`KeyAction`]: freminal_common::keybindings::KeyAction
     pub(super) fn dispatch_menu_action(
@@ -902,7 +906,9 @@ impl super::FreminalGui {
     /// same two steps are made here first: the view follows the snapshot's
     /// reflows, or the rows an action names would be numbered in one
     /// generation and labelled with another; and it takes the snapshot's
-    /// scroll offset, or a scroll would start from a stale position.
+    /// scroll offset, or a scroll would start from a stale position. The offset
+    /// an earlier action set in this frame is overwritten by that second step
+    /// (see [`Self::dispatch_menu_action`]).
     fn dispatch_input_layer_action(
         win: &mut PerWindowState,
         action: freminal_common::keybindings::KeyAction,

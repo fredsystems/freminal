@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Whether an action would do anything if it were invoked now.
+//! Whether an action would do anything useful if it were invoked now.
 //!
 //! Menus ask this to grey out an entry, and anything else that offers actions
 //! by name can ask it too, so the condition is written once. It describes what
@@ -17,14 +17,16 @@ use super::FreminalGui;
 use super::terminal::input::pane_action_applicability;
 use super::window::PerWindowState;
 
-/// Whether invoking an action now would do something.
+/// Whether invoking an action now would do something useful.
 ///
-/// The guarantee is one-sided. [`Self::DoesNothing`] is certain;
-/// [`Self::Applies`] may still turn out to change nothing (moving focus left
-/// from the leftmost pane).
+/// [`Self::DoesNothing`] means no useful effect, not no effect at all. With a
+/// single tab, Next Tab and Previous Tab stay on that tab, but their keys still
+/// settle on it as after any switch, which clears its bell. In the other
+/// direction, [`Self::Applies`] may still turn out to change nothing (moving
+/// focus left from the leftmost pane).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActionApplicability {
-    /// Invoking the action can have an effect.
+    /// Invoking the action can have a useful effect.
     Applies,
     /// Invoking the action has no useful effect.
     DoesNothing,
@@ -39,6 +41,76 @@ impl ActionApplicability {
             Self::DoesNothing
         }
     }
+}
+
+/// Declare the actions decided from the active pane's state, as an enum of
+/// their own whose variants carry the [`KeyAction`]s' names.
+macro_rules! pane_decided_actions {
+    ($(#[$doc:meta])* $visibility:vis enum $name:ident { $($action:ident,)+ }) => {
+        $(#[$doc])*
+        $visibility enum $name {
+            $($action,)+
+        }
+
+        impl $name {
+            /// Every action decided from the pane.
+            #[cfg(test)]
+            $visibility const ALL: &[Self] = &[$(Self::$action),+];
+
+            /// The action itself.
+            #[cfg(test)]
+            $visibility const fn action(self) -> KeyAction {
+                match self {
+                    $(Self::$action => KeyAction::$action,)+
+                }
+            }
+        }
+    };
+}
+
+pane_decided_actions! {
+    /// An action whose applicability is read from the active pane.
+    ///
+    /// [`FreminalGui::action_applicability`] can only ask the pane about one of
+    /// these, and [`pane_action_applicability`] matches them all, so an action
+    /// cannot be sent to the pane without the pane having an answer for it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum PaneDecidedAction {
+        Copy,
+        SearchNext,
+        SearchPrev,
+        ScrollPageUp,
+        ScrollPageDown,
+        ScrollLineUp,
+        ScrollLineDown,
+        ScrollToTop,
+        ScrollToBottom,
+        ResetTerminal,
+        FoldPreviousCommand,
+        UnfoldAll,
+        CopyLastCommandOutput,
+        CopyCommandOutputAtCursor,
+    }
+}
+
+/// Ask the active pane of `win` whether `decided` applies. Without an active
+/// pane there is nothing for it to act on.
+fn in_active_pane(win: &PerWindowState, decided: PaneDecidedAction) -> ActionApplicability {
+    win.tabs
+        .active_tab()
+        .active_pane()
+        .map_or(ActionApplicability::DoesNothing, |pane| {
+            // Whatever runs the action first takes the snapshot's scroll
+            // offset, so that is where a scroll starts.
+            let snap = pane.arc_swap.load();
+            pane_action_applicability(
+                decided,
+                &pane.view_state,
+                snap.scroll_offset,
+                &snap,
+                pane.life,
+            )
+        })
 }
 
 /// Whether the Pane menu offers its "Close Pane" entry.
@@ -73,7 +145,7 @@ fn active_tab_pane_count(win: &PerWindowState) -> usize {
 }
 
 impl FreminalGui {
-    /// Whether invoking `action` in `win` now would do something.
+    /// Whether invoking `action` in `win` now would do something useful.
     ///
     /// The match names every action, so a new one has to say when it applies.
     pub(super) fn action_applicability(
@@ -122,34 +194,25 @@ impl FreminalGui {
             KeyAction::ReloadConfig => ActionApplicability::when(!self.config_layers().is_empty()),
             // It answers a close prompt, so it needs a prompt.
             KeyAction::ForceClose => ActionApplicability::when(win.consent.is_open()),
-            KeyAction::Copy
-            | KeyAction::SearchNext
-            | KeyAction::SearchPrev
-            | KeyAction::ScrollPageUp
-            | KeyAction::ScrollPageDown
-            | KeyAction::ScrollToTop
-            | KeyAction::ScrollToBottom
-            | KeyAction::ScrollLineUp
-            | KeyAction::ScrollLineDown
-            | KeyAction::ResetTerminal
-            | KeyAction::FoldPreviousCommand
-            | KeyAction::UnfoldAll
-            | KeyAction::CopyLastCommandOutput
-            | KeyAction::CopyCommandOutputAtCursor => {
-                tabs.active_tab()
-                    .active_pane()
-                    .map_or(ActionApplicability::DoesNothing, |pane| {
-                        // Whatever runs the action first takes the snapshot's
-                        // scroll offset, so that is where a scroll starts.
-                        let snap = pane.arc_swap.load();
-                        pane_action_applicability(
-                            action,
-                            &pane.view_state,
-                            snap.scroll_offset,
-                            &snap,
-                            pane.life,
-                        )
-                    })
+            KeyAction::Copy => in_active_pane(win, PaneDecidedAction::Copy),
+            KeyAction::SearchNext => in_active_pane(win, PaneDecidedAction::SearchNext),
+            KeyAction::SearchPrev => in_active_pane(win, PaneDecidedAction::SearchPrev),
+            KeyAction::ScrollPageUp => in_active_pane(win, PaneDecidedAction::ScrollPageUp),
+            KeyAction::ScrollPageDown => in_active_pane(win, PaneDecidedAction::ScrollPageDown),
+            KeyAction::ScrollLineUp => in_active_pane(win, PaneDecidedAction::ScrollLineUp),
+            KeyAction::ScrollLineDown => in_active_pane(win, PaneDecidedAction::ScrollLineDown),
+            KeyAction::ScrollToTop => in_active_pane(win, PaneDecidedAction::ScrollToTop),
+            KeyAction::ScrollToBottom => in_active_pane(win, PaneDecidedAction::ScrollToBottom),
+            KeyAction::ResetTerminal => in_active_pane(win, PaneDecidedAction::ResetTerminal),
+            KeyAction::FoldPreviousCommand => {
+                in_active_pane(win, PaneDecidedAction::FoldPreviousCommand)
+            }
+            KeyAction::UnfoldAll => in_active_pane(win, PaneDecidedAction::UnfoldAll),
+            KeyAction::CopyLastCommandOutput => {
+                in_active_pane(win, PaneDecidedAction::CopyLastCommandOutput)
+            }
+            KeyAction::CopyCommandOutputAtCursor => {
+                in_active_pane(win, PaneDecidedAction::CopyCommandOutputAtCursor)
             }
             // These have no behaviour yet.
             KeyAction::OpenCommandPalette
@@ -193,7 +256,7 @@ mod tests {
 
     use super::ActionApplicability::{Applies, DoesNothing};
     use super::*;
-    use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+    use crate::gui::panes::{PaneIdGenerator, PaneLife, SplitDirection};
     use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
 
     fn app(tabs: u64) -> (FreminalGui, PerWindowState) {
@@ -368,6 +431,45 @@ mod tests {
             &[KeyAction::ScrollLineDown, KeyAction::ScrollToBottom],
             DoesNothing,
         );
+    }
+
+    /// Asking the window about an action gives the pane's own answer for it.
+    /// These states tell scrolling up, scrolling down and a reset apart;
+    /// actions with the same answer in all of them are not told apart.
+    #[test]
+    fn a_pane_decided_action_gets_the_answer_of_its_pane() {
+        let (gui, mut win) = app(1);
+        for (offset, life) in [
+            (0, PaneLife::Running),
+            (20, PaneLife::Held),
+            (50, PaneLife::Running),
+        ] {
+            let mut snap = TerminalSnapshot::empty();
+            snap.term_width = 80;
+            snap.term_height = 24;
+            snap.total_rows = 74;
+            snap.max_scroll_offset = 50;
+            snap.scroll_offset = offset;
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("the active tab has an active pane");
+            pane.life = life;
+            pane.arc_swap.store(std::sync::Arc::new(snap.clone()));
+            for &decided in PaneDecidedAction::ALL {
+                let pane = win
+                    .tabs
+                    .active_tab()
+                    .active_pane()
+                    .expect("the active tab has an active pane");
+                assert_eq!(
+                    gui.action_applicability(decided.action(), &win),
+                    pane_action_applicability(decided, &pane.view_state, offset, &snap, life),
+                    "{decided:?} at {offset}"
+                );
+            }
+        }
     }
 
     /// The whole answer for a fresh window: one tab, one empty pane, no

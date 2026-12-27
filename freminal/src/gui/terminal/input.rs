@@ -60,7 +60,7 @@ use super::pty_mouse_report::{release_forgotten_press, release_forgotten_presses
 use super::reported_presses::PressReport;
 use super::shift_override::{ButtonPhase, ButtonRoute, route_pointer_button};
 use super::widget::hit_test_placeholder;
-use crate::gui::action_applicability::ActionApplicability;
+use crate::gui::action_applicability::{ActionApplicability, PaneDecidedAction};
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{ScrollDir, compute_extra_rows, compute_fold_ranges};
 use crate::gui::panes::PaneLife;
@@ -642,16 +642,13 @@ fn request_output_range_copy(
 }
 
 /// Whether `action`, run by [`dispatch_binding_action`] or on the pane's search
-/// matches with the same arguments, would do anything in this pane.
-///
-/// An action whose effect does not depend on the pane's state alone is reported
-/// as applying; the GUI layer decides those before asking here.
+/// matches with the same arguments, would do anything useful in this pane.
 ///
 /// `scroll_offset` is where a scroll would start from. It is separate from
 /// `view_state`, whose own offset is stale until the frame's pane loop, or
 /// whatever else dispatches the action, takes the snapshot's.
 pub(in crate::gui) fn pane_action_applicability(
-    action: KeyAction,
+    action: PaneDecidedAction,
     view_state: &ViewState,
     scroll_offset: usize,
     snap: &TerminalSnapshot,
@@ -661,23 +658,22 @@ pub(in crate::gui) fn pane_action_applicability(
         scrolled_offset(snap, &view_state.folded_blocks, scroll_offset, dir, steps) != scroll_offset
     };
     ActionApplicability::when(match action {
-        KeyAction::Copy => view_state.selection.normalised().is_some(),
-        KeyAction::SearchNext | KeyAction::SearchPrev => {
+        PaneDecidedAction::Copy => view_state.selection.normalised().is_some(),
+        PaneDecidedAction::SearchNext | PaneDecidedAction::SearchPrev => {
             !view_state.search_state.matches.is_empty()
         }
-        KeyAction::ScrollPageUp => would_scroll(ScrollDir::Up, snap.term_height),
-        KeyAction::ScrollPageDown => would_scroll(ScrollDir::Down, snap.term_height),
-        KeyAction::ScrollLineUp => would_scroll(ScrollDir::Up, 1),
-        KeyAction::ScrollLineDown => would_scroll(ScrollDir::Down, 1),
-        KeyAction::ScrollToTop => scroll_offset != snap.max_scroll_offset,
-        KeyAction::ScrollToBottom => scroll_offset != 0,
-        KeyAction::ResetTerminal => pane_life.accepts_reports(),
-        KeyAction::FoldPreviousCommand => find_fold_target(snap).is_some(),
-        KeyAction::UnfoldAll => !view_state.folded_blocks.is_empty(),
-        KeyAction::CopyLastCommandOutput => find_last_copyable_block(snap).is_some(),
-        KeyAction::CopyCommandOutputAtCursor => find_block_at_cursor(snap)
+        PaneDecidedAction::ScrollPageUp => would_scroll(ScrollDir::Up, snap.term_height),
+        PaneDecidedAction::ScrollPageDown => would_scroll(ScrollDir::Down, snap.term_height),
+        PaneDecidedAction::ScrollLineUp => would_scroll(ScrollDir::Up, 1),
+        PaneDecidedAction::ScrollLineDown => would_scroll(ScrollDir::Down, 1),
+        PaneDecidedAction::ScrollToTop => scroll_offset != snap.max_scroll_offset,
+        PaneDecidedAction::ScrollToBottom => scroll_offset != 0,
+        PaneDecidedAction::ResetTerminal => pane_life.accepts_reports(),
+        PaneDecidedAction::FoldPreviousCommand => find_fold_target(snap).is_some(),
+        PaneDecidedAction::UnfoldAll => !view_state.folded_blocks.is_empty(),
+        PaneDecidedAction::CopyLastCommandOutput => find_last_copyable_block(snap).is_some(),
+        PaneDecidedAction::CopyCommandOutputAtCursor => find_block_at_cursor(snap)
             .is_some_and(|block| block_output_range(block, snap.row_base).is_some()),
-        _ => true,
     })
 }
 
@@ -785,7 +781,7 @@ pub(in crate::gui) fn dispatch_binding_action(
         }
         KeyAction::ScrollToBottom
             if pane_action_applicability(
-                action,
+                PaneDecidedAction::ScrollToBottom,
                 view_state,
                 view_state.scroll_offset,
                 snap,
@@ -9103,24 +9099,6 @@ mod logical_row_seam_tests {
         }
     }
 
-    /// The actions [`pane_action_applicability`] decides from the pane.
-    const PANE_DECIDED: [KeyAction; 14] = [
-        KeyAction::Copy,
-        KeyAction::SearchNext,
-        KeyAction::SearchPrev,
-        KeyAction::ScrollPageUp,
-        KeyAction::ScrollPageDown,
-        KeyAction::ScrollLineUp,
-        KeyAction::ScrollLineDown,
-        KeyAction::ScrollToTop,
-        KeyAction::ScrollToBottom,
-        KeyAction::ResetTerminal,
-        KeyAction::FoldPreviousCommand,
-        KeyAction::UnfoldAll,
-        KeyAction::CopyLastCommandOutput,
-        KeyAction::CopyCommandOutputAtCursor,
-    ];
-
     /// A finished command block over rows 102 to 106.
     fn finished_block() -> CommandBlock {
         CommandBlock {
@@ -9147,8 +9125,9 @@ mod logical_row_seam_tests {
         life: PaneLife,
     ) -> Vec<KeyAction> {
         let mut applying = Vec::new();
-        for action in PANE_DECIDED {
-            if pane_action_applicability(action, view_state, view_state.scroll_offset, snap, life)
+        for &decided in PaneDecidedAction::ALL {
+            let action = decided.action();
+            if pane_action_applicability(decided, view_state, view_state.scroll_offset, snap, life)
                 == ActionApplicability::Applies
             {
                 applying.push(action);
