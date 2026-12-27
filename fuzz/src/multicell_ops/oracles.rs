@@ -116,8 +116,16 @@ pub enum OracleFailure {
         screen: BufferType,
         first_difference: usize,
     },
+    /// Cutting the search corpus changed how a retained row is stored.
+    SearchCutChangedStorage { row: usize },
+    /// The search corpus holds other characters than the full flatten, first
+    /// at this entry.
+    SearchCorpusCharsDiffer { first_difference: usize },
+    /// The search corpus gives an entry another column span than the full
+    /// flatten does, first at this entry.
+    SearchCorpusWidthsDiffer { first_difference: usize },
     /// The replay of the operations so far does not match the buffer the run
-    /// has, so the reclaim oracle cannot be trusted. A fault in the harness
+    /// has, so the oracles that read a replay cannot be trusted. A fault in the harness
     /// or a non-deterministic buffer operation, not a finding about the
     /// cluster table.
     ReplayDiverged,

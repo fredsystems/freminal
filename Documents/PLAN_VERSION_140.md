@@ -1833,6 +1833,22 @@ pass after one and finds nothing to do.
 - **Prohibitions:** existing operation numbers do not move; the oracle is not weakened for a finding.
 - **Stop:** a finding outside the new reader (record it as a cleanup entry).
 
+**Done.** No finding. Each cut is checked twice: on the run's buffer, and on a replay that nothing has read,
+because on the run's buffer earlier oracles have already read the rows and would hide a reader that restores
+them. Four faults were put into the reader or its call one at a time, and each was reported.
+
+- **Why `multicell_ops`.** The reader is `Buffer::search_text_corpus`. This target drives a buffer directly and
+  already makes compacted, compressed and torn-block rows, with no policy or capability gate in between.
+- **The run reaches it.** Five minutes made 143,068 executions. Of the 6,032 inputs it saved, 673 cut a corpus,
+  750 times: 143 cuts over compacted rows, 165 over compressed ones, 469 with scrollback, 121 on the alternate
+  screen, and at least 64 with a block whose top row was gone. This counts saved inputs, not executions.
+- **How to add an operation** is set out beside `EXTENDED_PREFIX` in `ops.rs`: append an extended one and raise
+  `EXTENDED_FAMILIES`. **The main space has no safe free slot.** The byte just below its reserved top values is
+  the extended prefix, so `OP_FAMILIES = 42` would take that byte and break every extended input.
+- **The cost (`R81.38`).** Selector bytes of 10 and above wrap by 11 now, so inputs in the saved corpus that use
+  them mostly run another operation. They still decode and run, and nightly fuzzing builds the lost targeting up
+  again. Committed inputs are safe: a test fails if one uses an out-of-range selector.
+
 #### 81.10 — Record results
 
 - **Scope:** this section; `Documents/DESIGN_DECISIONS.md`; `Documents/FUTURE_PLANS.md`; the
@@ -2014,6 +2030,8 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   with 81.8's first part (`R81.36`).
 - **`81.C21` — a corpus newer than the drawn snapshot could still be called stale** when its size differed,
   which cut one more corpus for nothing. **Fixed in 81.8.**
+- **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
+  scope, and Task 263 changes the same file. **Home: 81.10**, after 263 is merged in, once granted.
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -2179,8 +2197,14 @@ Taken by the orchestrator on 2026-12-27.
   emulator test of the text loss goes in a new file. The buffer guard is `81.C17b`, after 263 merges.
 - **`R81.34`** — `81.C18` becomes B.92, reproduction first.
 - **`R81.36`** — `reflow_log.rs` granted for the comment of `81.C20`, in the commit for 81.8's first part.
-- **For the pull request, on 81.8:** `81.C20` and `81.C21` share a cause: a comment stated something the code
-  did not, or no longer, maintain. For memory, give the lasting bound and the peak together.
+- **`R81.37`, withdrawn** — it asked for `f2ed2b57` to be split or retitled because a report called it a
+  comments commit. Its title names the behaviour change, so the report was wrong and the commit stands.
+- **`R81.38`** — the extended operation count in `multicell_ops` grows to 11. Appending is the documented way to
+  extend the target; only committed inputs must keep their meaning, and they do.
+- **For the pull request, on 81.8:** two different faults in comments. Three were true when written and became
+  false: `reflow_log.rs`, `interface.rs` and `data_and_format_data_for_gui`. No production code calls the full
+  flattens now; they stay as the reference for the fast paths. The fourth, `81.C21`, came in with 81.8 and was
+  wrong from the start, which is a review miss. For memory, give the lasting bound and the peak together.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

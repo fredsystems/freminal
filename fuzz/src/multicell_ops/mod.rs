@@ -13,7 +13,8 @@
 //! sweeps of the cluster table over text made of long grapheme clusters,
 //! command blocks opened and closed at the cursor, small image placements, and
 //! a full reset, and saving screen rows and restoring them at the top of the
-//! screen (XTSAVE and XTRESTORE).
+//! screen (XTSAVE and XTRESTORE), and the cut of the text scrollback search
+//! reads.
 //! The driver ([`Session`]) does what the terminal handler does around each
 //! call, so a block or a mark reaches the buffer the way it does from a real
 //! sequence. Reaching a state like "a 3-row block, cut by ICH, then
@@ -130,6 +131,14 @@
 //!   translation sends its top row, or gone: no lower-row cell of it is left in
 //!   any retained row. A block that cannot be told from another (same size,
 //!   text and left column), or that has a packed row, is not followed.
+//! - **The search corpus is the flatten's text** (`search_corpus`): at an
+//!   `Op::SearchCorpus` the text cut in place from the screen showing, and its
+//!   scrollback, has the characters and column spans of the full flattens,
+//!   and the cut leaves every retained row stored as it was: none
+//!   decompressed, none given a restored copy. A replay of the operations is
+//!   cut too, under the same rule, since the run's compacted rows may already
+//!   hold the copies earlier oracles left. The flattens read that replay, so
+//!   the run's compressed rows stay compressed.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -158,6 +167,7 @@ mod oracles;
 mod reclaim_text;
 mod refused_block;
 mod row_holders;
+mod search_corpus;
 mod straddling_tear;
 #[cfg(test)]
 mod test_support;

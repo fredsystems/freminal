@@ -39,6 +39,7 @@ use super::{
     reclaim_text::{first_text_difference, read_both_screens},
     refused_block::{BlockAttempt, Examined},
     row_holders::RowHolders,
+    search_corpus::check_search_corpus,
     straddling_tear::StraddlingBlocks,
 };
 
@@ -243,6 +244,10 @@ impl Session {
                 _ => None,
             };
             self.apply(op);
+            // Before any other oracle reads the rows.
+            if matches!(op, Op::SearchCorpus) {
+                self.check_search_cut(&ops[..index]).map_err(fail)?;
+            }
             if let Some(attempt) = attempt
                 && attempt.check(&self.buffer).map_err(fail)? == Examined::NothingDrawn
             {
@@ -293,6 +298,20 @@ impl Session {
             })
     }
 
+    /// The search corpus of the screen showing, cut here, equals the full
+    /// flatten and stores no row differently. The flatten reads a replay of
+    /// `ops`, the operations before the cut, so that the run's compressed rows
+    /// stay compressed for the operations after it.
+    fn check_search_cut(&mut self, ops: &[Op]) -> Result<(), OracleFailure> {
+        let mut twin = Self::replay(self.header, ops);
+        if !self.matches_run(&twin.buffer) {
+            return Err(OracleFailure::ReplayDiverged);
+        }
+        check_search_corpus(&mut self.buffer, &mut twin.buffer, |buffer| {
+            buffer.search_text_corpus()
+        })
+    }
+
     /// What the straddling-tear oracle carries into the operation `op`.
     ///
     /// Compaction and compression change no row's content and move none, but
@@ -307,6 +326,9 @@ impl Session {
                 seen.absorb(earlier);
             }
             self.carried_straddlers = Some(seen);
+            None
+        } else if matches!(op, Op::SearchCorpus) {
+            // It changes nothing, so what was carried is still ahead.
             None
         } else {
             self.carried_straddlers.take()
@@ -508,6 +530,9 @@ impl Session {
             }
             Op::SaveScreenRows { first, last } => self.save_screen_rows(*first, *last),
             Op::RestoreScreenRows => self.restore_screen_rows(),
+            // Cut by the check in `run`, which has to see the rows before and
+            // after it.
+            Op::SearchCorpus => {}
         }
     }
 

@@ -309,6 +309,9 @@ pub enum Op {
     /// back at the top of the screen. Nothing happens when none are kept or
     /// the width changed since.
     RestoreScreenRows,
+    /// The text scrollback search reads, cut in place from the screen showing
+    /// (and its scrollback) and held to the full flatten. It changes nothing.
+    SearchCorpus,
 }
 
 /// A decoded input.
@@ -343,8 +346,9 @@ const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
 /// (selector 1), `ChangeAttributes` (selector 2), `CompressIdle` (selector 3),
 /// `ReclaimClusters` (selector 4), `LongClusters` (selector 5),
 /// `CommandBlock` (selector 6), `PlaceImage` (selector 7), `SaveScreenRows`
-/// (selector 8) and `RestoreScreenRows` (selector 9).
-const EXTENDED_FAMILIES: u8 = 10;
+/// (selector 8), `RestoreScreenRows` (selector 9) and `SearchCorpus`
+/// (selector 10).
+const EXTENDED_FAMILIES: u8 = 11;
 
 /// The tag byte that introduces an extended operation: the byte after it
 /// selects the operation.
@@ -501,7 +505,8 @@ fn decode_extended_op(reader: &mut Reader<'_>, rows: usize) -> Op {
             first: usize::from(reader.byte()) % rows,
             last: usize::from(reader.byte()) % rows,
         },
-        _ => Op::RestoreScreenRows,
+        9 => Op::RestoreScreenRows,
+        _ => Op::SearchCorpus,
     }
 }
 
@@ -744,11 +749,11 @@ mod tests {
     #[test]
     fn an_extended_prefix_selects_its_operation_and_wraps_past_the_last_extended_operation() {
         // Count byte 5 is COUNTS[5] = 3.
-        for selector in [0, 10, 20, 250] {
+        for selector in [0, 11, 22, 253] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
         }
-        for selector in [1, 11, 21, 251] {
+        for selector in [1, 12, 23, 254] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(
                 input.ops,
@@ -911,10 +916,18 @@ mod tests {
             [Op::SaveScreenRows { first: 0, last: 0 }]
         );
         assert_eq!(with(&[EXTENDED_PREFIX, 9]), [Op::RestoreScreenRows]);
-        assert_eq!(with(&[EXTENDED_PREFIX, 19]), [Op::RestoreScreenRows]);
+        assert_eq!(with(&[EXTENDED_PREFIX, 20]), [Op::RestoreScreenRows]);
         // Four rows (row table index 3): the bytes wrap onto the screen.
         let four = decode_input(&[0, 3, 0, 0, EXTENDED_PREFIX, 8, 5, 3]).ops;
         assert_eq!(four, [Op::SaveScreenRows { first: 1, last: 3 }]);
+    }
+
+    #[test]
+    fn extended_operation_ten_is_the_search_corpus_and_takes_no_operand() {
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 10, 11]).ops,
+            [Op::SearchCorpus, Op::LineFeed]
+        );
     }
 
     #[test]
