@@ -72,6 +72,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
+| 265 | Keyboard Pane Moves                  | Medium | Planned   | None; before Task 96  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -112,7 +113,8 @@ main
  ├── task-83/command-palette            (forks from 260)
  ├── task-82/hints-mode                 (forks from 260 + 261)
  ├── task-79/theme-picker               (forks from 260 + 261)
- ├── task-96/pane-title-bar             (forks from 261)
+ ├── task-265/pane-moves                (independent; merges before 96)
+ ├── task-96/pane-title-bar             (forks from 261, after 265)
  └── task-262/modern-retrofit           (last: owns the surfaces 79 and 83 add)
 ```
 
@@ -134,6 +136,7 @@ files. Ownership is assigned once, here, rather than negotiated per merge.
 | `freminal-common/src/config.rs` overlay types                                             | **Task 78**; other lanes add plain fields only                     |
 | Pane geometry (`pane_grid.rs`, `hidden_sizing.rs`)                                        | **Task 96**                                                        |
 | `search.rs`                                                                               | **Task 81**                                                        |
+| Pane tree operations (`panes/`); the five pane-move variants, their arms and defaults     | **Task 265**, merged before Task 96                                |
 
 ### Verification
 
@@ -1466,6 +1469,23 @@ as `PaneResize` is, with `FREC_FORMAT.md` and `sequence_decoder.py` updated. Tas
 the format to version 3 with compressed blocks, so the lead must confirm whether this needs
 another version bump or fits the current one.
 
+**Task 259 owns every pane-topology event (`R265.11`).** A pane move is a GUI-originated change, so
+Task 265 adds no event of its own. Its recon found these gaps, by reading the code:
+
+- `PaneSplit`, `FocusChange` and `ZoomToggle`, and the tab events, are defined in `recording.rs` but
+  never written. For panes only `PaneClose` and `PaneResize` are.
+- `PaneClose` is written only when a pane's child has ended (`frame_drain.rs`). Closing a pane with
+  the key or the menu (`close_focused_pane`) writes nothing.
+- Whether the starting tree is known depends on how the recording was started. One started from the
+  GUI stores the whole window, tab and pane tree, with split directions and ratios
+  (`build_topology_snapshot`). One started with `--recording-path` begins before any window exists,
+  so its topology is empty.
+- So with a GUI-started recording a reader knows the tree until the first split, which is not
+  recorded; with `--recording-path` it never does. A move event is only useful once splits, and every
+  kind of close, are recorded too.
+
+Task 265 adds a second kind of change to cover besides the four moves: "stack with neighbor".
+
 ---
 
 ## Task 262 — Modern-Look Retrofit
@@ -1487,6 +1507,201 @@ the wrong face for the same reason.
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
 Open for the lead (`Q262.x`): how far to go on the menu bar.
+
+---
+
+## Task 265 — Keyboard Pane Moves
+
+From issue #750. A pane can be split, resized, zoomed and closed, but not rearranged: getting from
+one arrangement to another means closing panes and losing what runs in them. This task moves the
+focused pane through the split tree from the keyboard.
+
+The recon was read-only, against `main` at `1ffb3f1b`. Its findings about freminal come from reading
+the code, not from running it. The issue text was not available to it; the case the issue asks for
+was taken from the orchestrator's description.
+
+### Task 265 recon: what four moves can reach
+
+`R265.1` chose directional moves because they would reach any arrangement from any start. That is
+false. A model of the tree was searched over every arrangement of two, three and four named panes,
+with nested splits in the same direction counted as one run and ratios ignored:
+
+| Panes | Arrangements | Moves only | Moves and "stack with neighbor" |
+| ----- | ------------ | ---------- | ------------------------------- |
+| 2     | 4            | 4          | 4                               |
+| 3     | 36           | 36         | 36                              |
+| 4     | 528          | 480        | 528                             |
+
+All 48 that moves miss are 2x2 grids: two columns of two, or two rows of two. A move never splits a
+lone pane to make a new pair. i3 and sway share the limit and cover it with a separate `split`
+command. Two and three panes were searched from every start; four panes from a row and from 14
+sampled starts, all with the same counts.
+
+### Task 265 rulings
+
+- **`R265.1`** (maintainer) — the operations move the focused pane up, down, left or right, making and
+  collapsing splits as needed. Its stated reason was refuted, see above; `R265.3` closes the gap.
+- **`R265.2`** (maintainer) — keyboard only. Dragging a pane with the mouse is a separate entry,
+  triggered by Task 96.
+- **`R265.3`** (maintainer) — a fifth action, "stack with neighbor", on `Ctrl+Shift+Alt+S`.
+- **`R265.4`** (maintainer) — the hover-focus bug is fixed in this task. It also changes `FocusPane*`,
+  and a default-on setting, so the changelog says so in users' terms.
+- **`R265.5`** (maintainer) — the layout loader fix lands first, in its own pull request
+  (`265.C1`). It loses users' panes today, and would read as scaffolding inside a feature diff.
+- **`R265.6`** (orchestrator) — a move enters a split by geometry, one level deep. freminal keeps no
+  pane focus history, and geometry can be predicted from the screen.
+- **`R265.7`** (orchestrator) — on a swap, sizes stay with the slot, so moving back is an exact undo.
+- **`R265.8`** (orchestrator) — a new split made by a move is even (0.5), as `split` makes it, and no
+  other stored ratio changes.
+- **`R265.9`** (orchestrator) — with a zoomed pane every one of these actions does nothing, as
+  `FocusPane*` does, and is greyed out where applicability is shown.
+- **`R265.10`** (orchestrator) — the divider fix (`265.C2`) stays in this task.
+- **`R265.11`** (orchestrator) — Task 259 owns every pane-topology FREC event; this task adds none.
+- **`R265.12`** (orchestrator) — approved: `Ctrl+Shift+Alt+H/J/K/L` for left, down, up and right, the
+  ownership line, and this task before Task 96.
+- **`R265.13`** (maintainer) — `265.C5` gets its own small pull request, straight after the loader fix
+  and before the rest of this task: keep a copy of the session file before a save replaces it, and name
+  the copy in the toast.
+- **`R265.14`** (orchestrator, on `Q265.C5`) — copies carry the time in their name and the newest five
+  are kept. The name explains itself to someone who finds it in the folder, and the toast names the
+  exact file just written, not the folder.
+
+### Task 265 semantics
+
+`H(A,B)` is A left of B; `V(A,B)` is A above B. A **run** is a maximal chain of splits in one
+direction, so `H(H(A,B),C)` is one run of three. Every rule is stated on runs: the way a run happens
+to be nested is invisible on screen and must not change what a key does.
+
+| Case                                        | Result                                                                           |
+| ------------------------------------------- | -------------------------------------------------------------------------------- |
+| The neighbor in the run is a pane           | The two panes swap; the slots keep their sizes                                   |
+| The neighbor is a split                     | Enter it, one level deep, at the item level with the moving pane's center        |
+| Which side of that item                     | Before it if the center is in its first half, after it otherwise                 |
+| The parent split is in the other direction  | Climb to the nearest split on the move's axis; enter the next item or land by it |
+| The end of an inner run                     | Keep climbing                                                                    |
+| The outer edge, root run on the move's axis | Nothing                                                                          |
+| The outer edge, no split on that axis       | A new root split: `V(A,B)`, B left gives `H(B,A)`                                |
+| A split left with one child                 | The child takes its slot; that ratio is dropped and the others stay              |
+| Focus                                       | Stays on the moved pane                                                          |
+| A zoomed pane, or a tab with one pane       | Nothing                                                                          |
+
+From A above `H(B,C)`, moving C right gives `H(V(A,B),C)` in one press.
+
+**Stack with neighbor** takes the focused pane out of its run and splits the next item of that run in
+the other direction with it, the previous item if there is no next. The two keep their order. In
+`H(A,B,C,D)`, stacking C gives `H(A,B,V(C,D))`, and stacking A then gives `H(V(A,B),V(C,D))`. In a
+split of two panes it turns the split the other way.
+
+i3 and sway climb, wrap the root and flatten the same way. They differ on entering a split: both go
+to its most recently focused child, down to a single window, and they disagree with each other about
+which side of it a move right or down lands on.
+
+### Task 265 interactions
+
+- **Damage.** A move changes the pane order or geometry, which `pane_layout_changed` already reports,
+  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the affected
+  split's rectangle), not GLOBAL; for one key press `Full` is kept.
+- **State keyed on panes.** Broadcast targets, the active pane and the zoomed pane are held by
+  `PaneId` and survive a move. Tree order still decides broadcast send order and which pane is focused
+  after a close.
+- **Task 96.** This task stays out of `pane_grid.rs` and `hidden_sizing.rs`. Both tasks edit
+  `panes/mod.rs` and `app_impl.rs`, so they run one after the other.
+
+### Task 265 subtasks
+
+Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
+commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
+Only `265.C1` is authorized so far.
+
+- **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
+  position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
+  _Tests:_ each direction's axis and side.
+- **265.2 — Divider identity (`265.C2`).** _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`.
+  A divider identifies its own split. _Tests:_ dragging the outer divider of `H(H(A,B),C)` changes the
+  outer ratio only.
+- **265.3 — The tree operations.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
+  stack, as pure changes to the tree. _Tests:_ one for each row of the table; over every tree of four
+  panes, no pane is lost or duplicated; a swap and the move back restore every ratio; a 2x2 grid is
+  reached from a row.
+- **265.4 — Actions and bindings.** _Files:_ `keybindings.rs`, `actions.rs`,
+  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults (the
+  default count goes from 50 to 55) and dispatch. _Tests:_ parsing, defaults, dispatch, and
+  no effect when zoomed or with one pane.
+- **265.5 — Hover focus (`265.C3`).** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
+  change or move, hovering takes focus again only once the pointer moves. _Tests:_ a still pointer
+  does not take focus; a moved one does; a click always does.
+- **265.6 — Drawing and sizes.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
+  present, and each pane whose grid changed is sent its new size.
+- **265.7 — User documentation and branch review.** _Files:_ `docs/`, `changelog.d/`. The changelog
+  covers the actions, the divider and the hover change.
+
+### Task 265 cleanup entries
+
+All are older than this task. The first three were found by its recon, by reading; the others while
+fixing the first, also by reading.
+
+- **`265.C1` — The layout loader loses and misplaces panes** (`layout_ops.rs`). _Impact:_ if the first
+  side of a tab's root split is itself split, only that side's first pane is loaded: `H(V(A,B),C)`
+  loads as `H(A,C)`. Deeper, a second side is attached to one pane of the first side instead of to all
+  of it. Session restore uses the same code. _Fix:_ build each second side as its own tree and join it
+  to the whole first side (`PaneTree::join_second`). Panes still start in the order the file lists
+  them. _Tests:_ `H(V(A,B),C)` keeps B; left-nested and 2x2 trees load and save back unchanged, ratios
+  and active pane included; start order; `--hold` holds the first pane when the first side is split.
+  Five of the new tests fail on the old loader, each for the dropped or misplaced pane; the start-order
+  test on a layout the old loader built correctly passes on both. **Done**, in its own pull request
+  (`R265.5`), branch `task-265/layout-loader`.
+- **`265.C2` — Dragging a divider can resize the wrong split** (`panes/mod.rs`, `SplitBorder`).
+  _Impact:_ a divider is identified by the first pane of its first side, and the resize picks the
+  nearest split in that direction above that pane, so the outer divider of `H(H(A,B),C)` moves the
+  inner one. _Home:_ 265.2.
+- **`265.C3` — Hover focus undoes keyboard focus** (`app_impl.rs`, `should_focus_inactive_pane`).
+  _Impact:_ with `focus_follows_mouse`, on by default, the pane under the pointer takes focus on every
+  drawn frame, even if the pointer has not moved. After a keyboard focus change or move, the next key
+  goes to the wrong pane. _Home:_ 265.5.
+- **`265.C4` — A pane that cannot start takes its layout neighbors with it** (`layout_ops.rs`).
+  _Impact:_ if the first pane of a split's second side fails to spawn, that whole side is left out; if
+  a tab's first pane fails, the tab is. `265.C1` narrows this, since panes further out now load, but
+  does not end it. _Fix and tests:_ in the entry. _Home:_ `FUTURE_PLANS.md` B.91, not this task: it is
+  about loading, not moving, and needs a decision on `--hold`.
+- **`265.C5` — An incomplete session restore is saved over the complete session** (`session.rs`,
+  `maybe_auto_save_session`). _Impact:_ permanent loss of the saved arrangement. The session is
+  restored from `last_session.toml` and saved back to the same file, about a minute later or on
+  closing, with no backup. Restore is on by default and saving cannot be turned off. Nothing records
+  that a restore was incomplete, so a side or tab left out by a failed spawn (`265.C4`) is gone from
+  the file. A file that cannot be read is replaced the same way, by the default shell opened instead.
+  A layout the user saved under another name is never written by auto-save. The loader bug (`265.C1`)
+  causes the same loss with no failure at all, on every restore of an affected tab, and its fix ends
+  that. What is left needs a failed spawn, which for a saved session, whose panes all run the default
+  shell and fall back from an unusable directory, means running out of a system resource, or an
+  unreadable file. _Proposed fix:_ when a restore was incomplete or failed, keep a copy of the file
+  before the first save replaces it, and name the copy in the toast. _Tests:_ each case keeps the
+  original; a complete restore makes no copy. An unreadable file gets the
+  same copy as an incomplete restore. _Home:_ its own pull request straight after `265.C1`
+  (`R265.13`); not started.
+
+### `265.C5` design: keep the session file a bad restore would replace
+
+Written from reading the code; not started (`R265.13`).
+
+- **When.** The file loaded is `last_session.toml` itself, at launch or from the Layouts menu, and
+  either it could not be read or resolved, or fewer panes were built than it lists. An empty file has
+  nothing to keep. Opening another layout replaces the session on purpose and makes no copy.
+- **How it is known.** The unreadable case is the error arm of `resolve_saved_session`. For the other,
+  each window's build compares the panes built with the leaves of its `ResolvedWindow`. Windows after
+  the first are built later, so any window can report it. The result is an enum, not a flag.
+- **What.** The file is copied byte for byte beside the original as soon as the problem is seen, once
+  per run. It is named like `last_session-backup-2026-12-27_14-03-22.toml.bak`: what it is, and when
+  it was made. It does not end in `.toml`, so the Layouts menu does not list it. After a copy is
+  written, all but the newest five are deleted; only files with exactly that name pattern are counted
+  or deleted.
+- **If the copy fails.** Auto-save tries it again first, and does not replace the file until a copy
+  exists.
+- **What the user sees.** An error toast with the full path of the copy just written. `docs/layouts.md` says how to load it.
+- **Tests.** With an injected layout library: an unreadable file, a pane that cannot start and a tab
+  that cannot start each leave a copy equal to the original after a save; a complete restore, an empty
+  file and another layout leave none; a failed copy leaves the original in place; a sixth copy
+  removes the oldest and nothing else; the toast holds the path of the new file.
+- **To check first.** What is saved when every pane of the session fails to start has not been traced.
 
 ---
 

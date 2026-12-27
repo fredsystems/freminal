@@ -1,0 +1,11 @@
+kind = "fixed"
+area = "layouts"
+summary = "Loading a layout or restoring a session no longer loses or misplaces panes when a tab's left or top side is itself split."
+details = """
+For example, a tab with two stacked panes on the left and one on the right came back without the
+lower left pane. Two columns of two panes lost a pane the same way. In deeper layouts, a pane could
+come back inside one of its neighbors instead of next to all of them.
+
+A restored session was then saved without the lost panes, so panes already lost from a saved session
+stay lost.
+"""

@@ -1390,6 +1390,29 @@ or the goldens. **Scope:** Small (one workflow trigger, one reordered comparison
 
 ---
 
+### B.91 — A Pane That Cannot Start Takes Its Layout Neighbors With It
+
+**Severity: Low** | **Reference: `265.C4`**
+
+When a layout or a restored session is loaded, each side of a split is grown from that side's first
+pane. If the first pane of a second side cannot be spawned, for example because its `shell` does not
+exist, the whole side is left out, including panes that would have started. If a tab's first pane
+cannot be spawned, the tab is left out. The error toast names only the pane that failed, so to the
+user the layout "came back wrong" (`add_second_sides` and `build_tab_from_resolved` in
+`freminal/src/gui/layout_ops.rs`).
+
+**Approach:** build each side as an optional tree. A split with one side built becomes that side, as
+closing a pane does, and only a tab with no pane at all is left out. A tab then has to be made from a
+tree, not from one pane. Decide what `--hold` holds when the startup tab's first pane fails: today
+nothing is held. Tests: a failing first pane on each side of a nested split, and as a tab's first
+pane. That the incomplete session is then saved over the complete one is not part of this entry: see
+`265.C5`.
+**Trigger:** a report of a layout or session that loads with panes missing, or the next change to how
+layouts spawn panes.
+**Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

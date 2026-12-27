@@ -1093,43 +1093,6 @@ impl PaneNode {
             }
         }
     }
-
-    /// Set the ratio of the split whose subtree contains `target_id` to an
-    /// absolute value.  Mirror of `resize` but sets rather than adjusts.
-    fn set_ratio(&mut self, target_id: PaneId, direction: SplitDirection, new_ratio: f32) -> bool {
-        match self {
-            Self::Leaf(_) => false,
-            Self::Split {
-                direction: split_dir,
-                ratio,
-                first,
-                second,
-            } => {
-                let in_first = first.contains(target_id);
-                let in_second = second.contains(target_id);
-
-                if !in_first && !in_second {
-                    return false;
-                }
-
-                // Try deeper splits first (closest ancestor wins).
-                if in_first && first.set_ratio(target_id, direction, new_ratio) {
-                    return true;
-                }
-                if in_second && second.set_ratio(target_id, direction, new_ratio) {
-                    return true;
-                }
-
-                // No deeper match — try this split.
-                if *split_dir == direction {
-                    *ratio = new_ratio;
-                    return true;
-                }
-
-                false
-            }
-        }
-    }
 }
 
 // ── PaneTree (public wrapper) ────────────────────────────────────────
@@ -1400,6 +1363,37 @@ impl PaneTree {
         Ok(new_id)
     }
 
+    /// Put this whole tree and `second` side by side (or one above the other)
+    /// under a new root split: this tree is its first child, `second` its
+    /// second.
+    ///
+    /// `ratio` is the first child's share, clamped as every split ratio is. It
+    /// may come from a layout file, which can hold any number, so one that is
+    /// not a number becomes an even split. The two trees must not share a pane
+    /// id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PaneError::InvalidState`] if either tree is empty (bug); this
+    /// tree is then left as it was.
+    pub fn join_second(
+        &mut self,
+        direction: SplitDirection,
+        ratio: f32,
+        second: Self,
+    ) -> Result<(), PaneError> {
+        let second = second.root.ok_or(PaneError::InvalidState)?;
+        let first = self.take_root()?;
+        let ratio = if ratio.is_nan() { 0.5 } else { ratio };
+        self.root = Some(PaneNode::Split {
+            direction,
+            ratio: ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO),
+            first: Box::new(first),
+            second: Box::new(second),
+        });
+        Ok(())
+    }
+
     /// Close the pane identified by `target_id`, collapsing its parent split.
     ///
     /// # Errors
@@ -1463,39 +1457,6 @@ impl PaneTree {
         }
 
         if root.resize(target_id, direction, delta) {
-            Ok(())
-        } else {
-            Err(PaneError::NoSplitInDirection {
-                pane: target_id,
-                direction,
-            })
-        }
-    }
-
-    /// Set the split ratio for the split whose `first` subtree contains
-    /// `target_id`, for a split of the given `direction`.
-    ///
-    /// The ratio is clamped to `[MIN_SPLIT_RATIO, MAX_SPLIT_RATIO]`.
-    ///
-    /// # Errors
-    ///
-    /// - [`PaneError::NotFound`] if `target_id` does not exist.
-    /// - [`PaneError::InvalidState`] if the tree is empty (bug).
-    /// - [`PaneError::NoSplitInDirection`] if no matching split is found.
-    pub fn set_split_ratio(
-        &mut self,
-        target_id: PaneId,
-        direction: SplitDirection,
-        ratio: f32,
-    ) -> Result<(), PaneError> {
-        let root = self.root_mut()?;
-
-        if root.find(target_id).is_none() {
-            return Err(PaneError::NotFound(target_id));
-        }
-
-        let clamped = ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
-        if root.set_ratio(target_id, direction, clamped) {
             Ok(())
         } else {
             Err(PaneError::NoSplitInDirection {
@@ -1983,6 +1944,60 @@ mod tests {
     /// Create a dummy pane from a `PaneId` (for use as a `make_pane` closure).
     fn make_dummy(id: PaneId) -> Pane {
         dummy_pane(id, &format!("pane-{id}"))
+    }
+
+    /// Joining puts the whole of the first tree in one half and the whole of
+    /// the second in the other, each keeping its own splits.
+    #[test]
+    fn join_second_places_both_trees_whole() {
+        let mut tree = PaneTree::new(make_dummy(PaneId(1)));
+        tree.split_with_id(PaneId(1), SplitDirection::Vertical, make_dummy(PaneId(2)))
+            .unwrap();
+        let mut second = PaneTree::new(make_dummy(PaneId(3)));
+        second
+            .split_with_id(PaneId(3), SplitDirection::Vertical, make_dummy(PaneId(4)))
+            .unwrap();
+
+        tree.join_second(SplitDirection::Horizontal, 0.25, second)
+            .unwrap();
+
+        let layout = tree
+            .layout(Rect::from_min_max(point(0.0, 0.0), point(100.0, 100.0)))
+            .unwrap();
+        let rect = |x0, y0, x1, y1| Rect::from_min_max(point(x0, y0), point(x1, y1));
+        assert_eq!(
+            layout,
+            vec![
+                (PaneId(1), rect(0.0, 0.0, 25.0, 50.0)),
+                (PaneId(2), rect(0.0, 50.0, 25.0, 100.0)),
+                (PaneId(3), rect(25.0, 0.0, 100.0, 50.0)),
+                (PaneId(4), rect(25.0, 50.0, 100.0, 100.0)),
+            ]
+        );
+    }
+
+    /// A ratio outside the allowed range is clamped, and one that is not a
+    /// number splits evenly, so neither side of a join is ever invisible.
+    #[test]
+    fn join_second_keeps_both_sides_visible() {
+        for (ratio, divider) in [(0.0, 10.0), (1.0, 90.0), (f32::NAN, 50.0)] {
+            let mut tree = PaneTree::new(make_dummy(PaneId(1)));
+            tree.join_second(
+                SplitDirection::Horizontal,
+                ratio,
+                PaneTree::new(make_dummy(PaneId(2))),
+            )
+            .unwrap();
+
+            let layout = tree
+                .layout(Rect::from_min_max(point(0.0, 0.0), point(100.0, 100.0)))
+                .unwrap();
+            assert_eq!(
+                layout[0].1,
+                Rect::from_min_max(point(0.0, 0.0), point(divider, 100.0)),
+                "ratio {ratio}"
+            );
+        }
     }
 
     /// A dummy pane whose resize events can be read back.
