@@ -7,8 +7,8 @@
 //! takes the keyboard from the terminal.
 //!
 //! This is the one place an overlay is registered. Adding a [`WindowOverlay`]
-//! variant, its place in [`WindowOverlay::ALL`] and the match arms the
-//! compiler then asks for is enough to:
+//! variant, placed by its priority, and the match arms the compiler then asks
+//! for is enough to:
 //!
 //! - hold terminal input back while the overlay is open
 //!   ([`FreminalGui::modal_open`]);
@@ -23,24 +23,57 @@
 use super::FreminalGui;
 use super::window::PerWindowState;
 
-/// A dialog or in-window text editor that takes the keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WindowOverlay {
-    /// The consent prompt at the head of the window's queue (paste,
-    /// broadcast, close or protocol).
-    ConsentPrompt,
-    /// The inline editor of a tab's name.
-    TabRenameEditor,
-    /// The editor of a tab group's name and colour.
-    TabGroupEditor,
-    /// The prompt for a new layout's name.
-    SaveLayoutPrompt,
-    /// The "About Freminal" dialog.
-    About,
-    /// The first-run welcome overlay.
-    Welcome,
-    /// The filterable list of layouts.
-    LayoutPicker,
+/// Declare the overlays from one list, highest priority first, so that a
+/// variant cannot exist without its place in `ALL`. One left out would open
+/// without taking the keyboard, and its typing would go to the shell.
+macro_rules! window_overlays {
+    (
+        $(#[$enum_doc:meta])*
+        $visibility:vis enum $name:ident {
+            $($(#[$variant_doc:meta])* $variant:ident,)+
+        }
+    ) => {
+        $(#[$enum_doc])*
+        $visibility enum $name {
+            $($(#[$variant_doc])* $variant,)+
+        }
+
+        impl $name {
+            /// Every overlay, highest priority first.
+            $visibility const ALL: [Self; [$(stringify!($variant)),+].len()] =
+                [$(Self::$variant),+];
+        }
+    };
+}
+
+window_overlays! {
+    /// A dialog or in-window text editor that takes the keyboard, highest
+    /// priority first.
+    ///
+    /// An overlay that yields does so only to the ones before it. One order
+    /// for all of them is what keeps two overlays from each yielding to the
+    /// other, which would hide both while they still held the keyboard.
+    ///
+    /// Yielding is each overlay's own choice: only the layout picker does,
+    /// and the others are drawn whenever they are open.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum WindowOverlay {
+        /// The consent prompt at the head of the window's queue (paste,
+        /// broadcast, close or protocol).
+        ConsentPrompt,
+        /// The inline editor of a tab's name.
+        TabRenameEditor,
+        /// The editor of a tab group's name and colour.
+        TabGroupEditor,
+        /// The prompt for a new layout's name.
+        SaveLayoutPrompt,
+        /// The "About Freminal" dialog.
+        About,
+        /// The first-run welcome overlay.
+        Welcome,
+        /// The filterable list of layouts.
+        LayoutPicker,
+    }
 }
 
 /// Whether an overlay is open.
@@ -90,24 +123,6 @@ pub(super) enum OverlayCover {
 }
 
 impl WindowOverlay {
-    /// Every overlay, highest priority first.
-    ///
-    /// An overlay that yields does so only to the ones before it. One order
-    /// for all of them is what keeps two overlays from each yielding to the
-    /// other, which would hide both while they still held the keyboard.
-    ///
-    /// Yielding is each overlay's own choice: only the layout picker does,
-    /// and the others are drawn whenever they are open.
-    pub(super) const ALL: [Self; 7] = [
-        Self::ConsentPrompt,
-        Self::TabRenameEditor,
-        Self::TabGroupEditor,
-        Self::SaveLayoutPrompt,
-        Self::About,
-        Self::Welcome,
-        Self::LayoutPicker,
-    ];
-
     /// How the chrome damage decision learns of this overlay.
     const fn presence_source(self) -> PresenceSource {
         match self {
@@ -267,13 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn the_order_lists_each_overlay_once_with_the_layout_picker_last() {
-        for (index, overlay) in WindowOverlay::ALL.iter().enumerate() {
-            assert!(
-                !WindowOverlay::ALL[index + 1..].contains(overlay),
-                "{overlay:?} is listed twice"
-            );
-        }
+    fn the_layout_picker_yields_to_every_other_overlay() {
         assert_eq!(
             WindowOverlay::ALL.last(),
             Some(&WindowOverlay::LayoutPicker)

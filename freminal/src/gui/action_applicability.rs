@@ -139,10 +139,14 @@ impl FreminalGui {
                 tabs.active_tab()
                     .active_pane()
                     .map_or(ActionApplicability::DoesNothing, |pane| {
+                        // Whatever runs the action first takes the snapshot's
+                        // scroll offset, so that is where a scroll starts.
+                        let snap = pane.arc_swap.load();
                         pane_action_applicability(
                             action,
                             &pane.view_state,
-                            &pane.arc_swap.load(),
+                            snap.scroll_offset,
+                            &snap,
                             pane.life,
                         )
                     })
@@ -332,6 +336,40 @@ mod tests {
         assert_all(&gui, &win, &[KeyAction::ResetTerminal], DoesNothing);
     }
 
+    #[test]
+    fn a_scroll_applies_by_where_it_would_start_not_by_a_stale_view() {
+        let (gui, mut win) = app(1);
+        let mut snap = TerminalSnapshot::empty();
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 74;
+        snap.max_scroll_offset = 50;
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("the active tab has an active pane");
+        pane.arc_swap.store(std::sync::Arc::new(snap));
+        // The view was at the top; the snapshot is back at the live screen.
+        pane.view_state.scroll_offset = 50;
+        assert_all(
+            &gui,
+            &win,
+            &[
+                KeyAction::ScrollLineUp,
+                KeyAction::ScrollPageUp,
+                KeyAction::ScrollToTop,
+            ],
+            Applies,
+        );
+        assert_all(
+            &gui,
+            &win,
+            &[KeyAction::ScrollLineDown, KeyAction::ScrollToBottom],
+            DoesNothing,
+        );
+    }
+
     /// The whole answer for a fresh window: one tab, one empty pane, no
     /// configuration file.
     #[test]
@@ -430,9 +468,22 @@ mod tests {
             ],
         );
 
+        // With only a config file added, only its entry changes.
+        gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
+        assert_greyed(
+            &mut gui,
+            &mut win,
+            &[
+                "Close Pane",
+                "Close Tab",
+                "Collapse Tab's Group",
+                "Remove Tab from Group",
+                "Zoom Pane",
+            ],
+        );
+
         // A lone tab in a group can leave it, but not collapse it.
         group_active_tab(&mut win);
-        gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
         split(&mut win);
         assert_greyed(&mut gui, &mut win, &["Close Tab", "Collapse Tab's Group"]);
 

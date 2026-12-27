@@ -84,10 +84,8 @@ pub const fn is_chrome_warming_up(frames_rendered: u32) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 pub struct ChromeSignals {
     /// Any menu/dropdown, modal/dialog, or tab-rename editor open
-    /// (`ui_overlay_open` in `app_impl.rs`, itself `any_menu_open ||
-    /// pending_save_layout.is_some() || about_window_open ||
-    /// welcome.is_open() || renaming_tab.is_some() || consent.is_open() ||
-    /// layout_picker.is_open()`).
+    /// (`ui_overlay_open` in `app_impl.rs`: an open menu, or any overlay
+    /// `FreminalGui::modal_open` reports).
     pub any_overlay_open: bool,
     /// Theme, profile, or background-opacity change (`style_cache` miss).
     pub style_changed: bool,

@@ -646,20 +646,19 @@ fn request_output_range_copy(
 ///
 /// An action whose effect does not depend on the pane's state alone is reported
 /// as applying; the GUI layer decides those before asking here.
+///
+/// `scroll_offset` is where a scroll would start from. It is separate from
+/// `view_state`, whose own offset is stale until the frame's pane loop, or
+/// whatever else dispatches the action, takes the snapshot's.
 pub(in crate::gui) fn pane_action_applicability(
     action: KeyAction,
     view_state: &ViewState,
+    scroll_offset: usize,
     snap: &TerminalSnapshot,
     pane_life: PaneLife,
 ) -> ActionApplicability {
     let would_scroll = |dir, steps| {
-        scrolled_offset(
-            snap,
-            &view_state.folded_blocks,
-            view_state.scroll_offset,
-            dir,
-            steps,
-        ) != view_state.scroll_offset
+        scrolled_offset(snap, &view_state.folded_blocks, scroll_offset, dir, steps) != scroll_offset
     };
     ActionApplicability::when(match action {
         KeyAction::Copy => view_state.selection.normalised().is_some(),
@@ -670,8 +669,8 @@ pub(in crate::gui) fn pane_action_applicability(
         KeyAction::ScrollPageDown => would_scroll(ScrollDir::Down, snap.term_height),
         KeyAction::ScrollLineUp => would_scroll(ScrollDir::Up, 1),
         KeyAction::ScrollLineDown => would_scroll(ScrollDir::Down, 1),
-        KeyAction::ScrollToTop => view_state.scroll_offset != snap.max_scroll_offset,
-        KeyAction::ScrollToBottom => view_state.scroll_offset != 0,
+        KeyAction::ScrollToTop => scroll_offset != snap.max_scroll_offset,
+        KeyAction::ScrollToBottom => scroll_offset != 0,
         KeyAction::ResetTerminal => pane_life.accepts_reports(),
         KeyAction::FoldPreviousCommand => find_fold_target(snap).is_some(),
         KeyAction::UnfoldAll => !view_state.folded_blocks.is_empty(),
@@ -785,8 +784,13 @@ pub(in crate::gui) fn dispatch_binding_action(
             }
         }
         KeyAction::ScrollToBottom
-            if pane_action_applicability(action, view_state, snap, pane_life)
-                == ActionApplicability::Applies =>
+            if pane_action_applicability(
+                action,
+                view_state,
+                view_state.scroll_offset,
+                snap,
+                pane_life,
+            ) == ActionApplicability::Applies =>
         {
             view_state.scroll_offset = 0;
             send_or_log!(
@@ -9144,7 +9148,7 @@ mod logical_row_seam_tests {
     ) -> Vec<KeyAction> {
         let mut applying = Vec::new();
         for action in PANE_DECIDED {
-            if pane_action_applicability(action, view_state, snap, life)
+            if pane_action_applicability(action, view_state, view_state.scroll_offset, snap, life)
                 == ActionApplicability::Applies
             {
                 applying.push(action);
@@ -9153,7 +9157,17 @@ mod logical_row_seam_tests {
             let offset_before = view_state.scroll_offset;
             let folded_before = view_state.folded_blocks.clone();
             let (tx, rx) = crossbeam_channel::unbounded();
-            dispatch_binding_action(action, view_state, &tx, snap, life, &mut Vec::new());
+            // The search actions run in the GUI layer; this is what they do there.
+            match action {
+                KeyAction::SearchNext => view_state.search_state.next_match(),
+                KeyAction::SearchPrev => view_state.search_state.prev_match(),
+                _ => {
+                    dispatch_binding_action(action, view_state, &tx, snap, life, &mut Vec::new());
+                }
+            }
+            if matches!(action, KeyAction::SearchNext | KeyAction::SearchPrev) {
+                crate::gui::search::scroll_to_match_and_send(view_state, snap, &tx);
+            }
             // Unfold All re-sends the scroll window whatever is folded; the
             // window is the one already in effect.
             let sent = rx.try_iter().count();

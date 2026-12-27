@@ -17,7 +17,7 @@ use super::tab_groups::TabGroupId;
 use super::tab_spawning::TabPlacement;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::input::{
-    ResetRefusal, TerminalResetRequest, dispatch_binding_action, request_terminal_reset,
+    TerminalResetRequest, dispatch_binding_action, request_terminal_reset,
 };
 use super::terminal::primary_selection::publish_settled_selection;
 use super::toast::{ToastKind, ToastPlacement};
@@ -733,8 +733,9 @@ impl super::FreminalGui {
     ///
     /// This is also the way to run any [`KeyAction`] that did not come from a
     /// key: pushing it onto that queue has the effect its bound key has in the
-    /// active pane. Actions local to the active pane (the clipboard, scrolling,
-    /// folds, clearing and resetting) are applied here. Every other action
+    /// active pane. Actions local to the active pane (Copy, Select All, scrolling,
+    /// folds, copies of a command's output, clearing and resetting) are applied
+    /// here. Every other action
     /// (`OpenSearch`, `SaveLayout`, etc.) is pushed onto `all_deferred_actions`
     /// and dispatched later by `dispatch_deferred_action` with full GUI state.
     /// The match names every action, so a new one has to choose its route.
@@ -914,7 +915,9 @@ impl super::FreminalGui {
         let snap = pane.arc_swap.load();
         follow_reflow(&mut pane.view_state, &snap, &pane.input_tx);
         pane.view_state.scroll_offset = snap.scroll_offset;
-        let refusal = dispatch_binding_action(
+        // The refusal it returns is only ever about Reset Terminal, which has
+        // its own arm in `dispatch_menu_action`.
+        let _ = dispatch_binding_action(
             action,
             &mut pane.view_state,
             &pane.input_tx,
@@ -922,9 +925,6 @@ impl super::FreminalGui {
             pane.life,
             all_deferred_actions,
         );
-        if refusal == ResetRefusal::PaneHeld {
-            win.refused_resets.push(pane.id);
-        }
     }
 
     /// Dispatch a key action that could not run at the input layer.

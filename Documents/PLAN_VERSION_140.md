@@ -503,6 +503,12 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   menu asks for a name; the action saves at once under a timestamp, because the same action is also
   the prompt's own confirmation. A palette entry would inherit that. Ruled a bug (`R260.8`).
   **Home: Task 83.**
+- **`260.C7` — the modal skill describes the old registration**
+  (`.opencode/skills/freminal-modal-input-suppression/SKILL.md`, Part 1). It tells authors to add a
+  line to the `ui_overlay_open` expression; a window overlay now registers as a `WindowOverlay`
+  variant, and the pane-level overlays are unchanged. Found by the branch review; skill files are
+  outside this task's scope. Fix: rewrite Part 1 and its closing reminder around `WindowOverlay`.
+  **Home: Task 83**, before its palette is written.
 
 ---
 
@@ -771,7 +777,7 @@ Inherited from Task 260: the `OpenCommandPalette` action exists unbound; this ta
 Ctrl+Shift+P (`R260.5`) and gives it its behaviour. This task also fixes two entries recorded under
 Task 260: `260.C2` (Close Tab on the only tab can ask for confirmation and then do nothing) and
 `260.C6` (Save Layout from a key or the palette must open the name prompt as the menu does,
-`R260.8`).
+`R260.8`). It also corrects the modal skill first (`260.C7`), since it adds a new overlay.
 
 ---
 

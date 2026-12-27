@@ -2973,9 +2973,9 @@ impl freminal_windowing::App for FreminalGui {
             // Drain pending menu actions (Edit menu clicks: Copy, Paste,
             // Select All, Find...).  These were queued during
             // `show_menu_bar` above, which does not have mutable access to
-            // the active pane's ViewState / input_tx.  Menu-local actions
-            // (Copy, Paste, Select All) are applied directly to the active
-            // pane; others are routed through the deferred-action pipeline.
+            // the active pane's ViewState / input_tx.  Actions local to the
+            // active pane are applied directly; the others, Paste included,
+            // go through the deferred-action pipeline.
             for action in std::mem::take(&mut win.pending_menu_actions) {
                 Self::dispatch_menu_action(&mut win, action, &mut all_deferred_actions);
             }
