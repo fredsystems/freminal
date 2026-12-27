@@ -1329,6 +1329,43 @@ one frame pick from the narrowed list; a key-driven move scrolls and a click doe
 
 ---
 
+### B.87 — The Pixel Gate Catches a Toolchain Change Only Weekly
+
+**Severity: Low** | **Reference: the nixpkgs bump that moved Mesa to 23.1.7**
+
+The GL pixel harness compares each golden against its recorded renderer name before comparing
+pixels, so a Mesa or LLVM update invalidates the goldens even when the rendering is unchanged. With
+`FREMINAL_REQUIRE_GL` set, as `.github/workflows/gl-pixel.yml` sets it, that mismatch fails loudly —
+the gate is not silent. But two gaps remain. `gl-pixel.yml` runs **weekly and advisory, not on pull
+requests**, so a bump that changes the renderer name merges green and fails at the next weekly run;
+and a local run **without** the variable prints a skip and passes, even inside the `gl-pixel` shell.
+The Mesa 23.1.7 bump demonstrated both: its recaptured goldens were byte-identical (0 of 80,000 and
+0 of 48,000 pixels differed), so only the `.renderer` sidecars needed rewriting, and nothing on the
+pull request would have said so.
+
+**Approach:** two halves, both needed. Run the pixel job on pull requests that touch `flake.lock`,
+the renderer or the goldens — that is what catches a bump which genuinely changes pixels (making the
+job a _required_ check is a separate decision; the workflow's own header says it must stay advisory
+until it has proved stable). And compare pixels **before** checking the renderer name, so identical
+pixels pass whatever the name says — that is what stops needless recaptures. Also fix the failure
+message, which blames a golden regenerated under the wrong renderer even when the cause is a
+toolchain update.
+
+**Rejected, with reasons:** a comparison tolerance (could hide a real regression, and the workflow
+comment records that the tolerance is not to be widened), and a "goldens are stale" escape hatch
+(recreates a silent gap, and `UPDATE_GOLDEN=1` already covers deliberate updates).
+
+**What makes this larger than it looks:** the harness cannot simply fail everywhere. Real GPUs
+legitimately differ — a code comment records 9,648 of 80,000 pixels on a Radeon — and the pre-commit
+hook runs these tests, so a developer on real hardware must not be blocked. Setting
+`FREMINAL_REQUIRE_GL` in the `gl-pixel` dev shell would close the local gap, but `wayland-test`
+shares that environment and would then fail when run without `xvfb-run`.
+
+**Trigger:** the next `flake.lock` bump that moves Mesa or LLVM, or the next change to the renderer
+or the goldens. **Scope:** Small (one workflow trigger, one reordered comparison, one message).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
