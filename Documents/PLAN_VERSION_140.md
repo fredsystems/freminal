@@ -273,6 +273,12 @@ file outside its list stops and reports.
 
 #### 260.2 — One registration seam for window overlays
 
+**Done.** `PickerCover` became the shared `OverlayCover`, and `overlay_cover` serves any overlay
+that yields. The benchmark named below does not sample presence, so it could not show this change.
+Measured instead with an uncommitted callgrind probe of one presence comparison plus one
+`modal_open`: 74.5 instructions before, 78.7 after, with no allocation. That is about four
+instructions a frame.
+
 - **Files:** new `freminal/src/gui/window_overlay.rs`; `app_impl.rs` (5294–5342 and the call sites
   of those functions); `chrome_damage.rs` (`DismissiblePresence` and its tests); `layout_picker.rs`
   (`picker_cover`, `show_layout_picker`); one `mod` line in `gui/mod.rs`.

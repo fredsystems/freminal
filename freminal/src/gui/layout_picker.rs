@@ -30,6 +30,7 @@ use super::select_list::{
     ListEffect, SelectionMove, clamp_selection, filter_by_label, resolve_keys, take_list_keys,
 };
 use super::window::PerWindowState;
+use super::window_overlay::{OverlayCover, WindowOverlay, pane_overlay_open};
 
 /// What the picker asks of its owner after a frame.
 #[derive(Debug, Clone)]
@@ -40,20 +41,6 @@ pub(super) enum LayoutPickerOutcome {
     Load(LayoutSummary),
     /// The user dismissed the picker without choosing. It has closed itself.
     Closed,
-}
-
-/// Whether something else covered the picker at the start of the frame.
-///
-/// Sampled before any dialog or editor is drawn, because those clear their
-/// own state while they draw (Escape closes the Save Layout prompt and the
-/// tab rename editor in the same frame). Reading the live state after they
-/// ran would let the picker take that same Escape and close with them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PickerCover {
-    /// Another dialog or editor was open when the frame began.
-    Covered,
-    /// Nothing else was open when the frame began.
-    Clear,
 }
 
 /// Whether a row is the highlighted one.
@@ -199,17 +186,10 @@ impl LayoutPicker {
 }
 
 impl FreminalGui {
-    /// Sample whether anything else that takes the keyboard covers the
-    /// picker: another dialog or editor (see
-    /// [`Self::modal_other_than_layout_picker_open`]) or a pane's search bar
-    /// or command-history palette. Call it before any of them draws this
-    /// frame and pass the result to [`Self::show_layout_picker`].
-    pub(super) fn picker_cover(&self, win: &PerWindowState) -> PickerCover {
-        if self.modal_other_than_layout_picker_open(win) || pane_overlay_open(win) {
-            PickerCover::Covered
-        } else {
-            PickerCover::Clear
-        }
+    /// [`Self::overlay_cover`] for the layout picker. Pass the result to
+    /// [`Self::show_layout_picker`].
+    pub(super) fn picker_cover(&self, win: &PerWindowState) -> OverlayCover {
+        self.overlay_cover(win, WindowOverlay::LayoutPicker)
     }
 
     /// Draw `win`'s layout picker for this frame and act on its outcome.
@@ -232,11 +212,11 @@ impl FreminalGui {
         &mut self,
         ctx: &egui::Context,
         win: &mut PerWindowState,
-        cover: PickerCover,
+        cover: OverlayCover,
         menu: MenuDropdown,
         tab_popup: TabBarPopup,
     ) {
-        if cover == PickerCover::Covered
+        if cover == OverlayCover::Covered
             || self.modal_other_than_layout_picker_open(win)
             || pane_overlay_open(win)
             || menu == MenuDropdown::Open
@@ -262,21 +242,6 @@ impl FreminalGui {
             LayoutPickerOutcome::Idle | LayoutPickerOutcome::Closed => {}
         }
     }
-}
-
-/// Whether a pane of the active tab has its search bar or command-history
-/// palette open. Each draws a text field that pulls focus every frame, and
-/// every pane of the tab draws its own, so any one of them counts.
-fn pane_overlay_open(win: &PerWindowState) -> bool {
-    win.tabs
-        .active_tab()
-        .pane_tree
-        .iter_panes()
-        .is_ok_and(|panes| {
-            panes.iter().any(|pane| {
-                pane.view_state.search_state.is_open || pane.view_state.command_history.is_open
-            })
-        })
 }
 
 /// The one-line hint shown when the library has no layouts.
@@ -662,7 +627,7 @@ mod tests {
             gui.show_layout_picker(
                 ui.ctx(),
                 &mut win,
-                PickerCover::Clear,
+                OverlayCover::Clear,
                 MenuDropdown::Closed,
                 TabBarPopup::Closed,
             );
@@ -687,7 +652,7 @@ mod tests {
             gui.show_layout_picker(
                 ui.ctx(),
                 &mut win,
-                PickerCover::Clear,
+                OverlayCover::Clear,
                 MenuDropdown::Closed,
                 TabBarPopup::Closed,
             );
@@ -878,7 +843,7 @@ mod tests {
     fn the_picker_yields_to_an_open_search_bar() {
         let (mut gui, mut win, _dir) = picker_open_window();
         active_view_state(&mut win).search_state.is_open = true;
-        assert_eq!(gui.picker_cover(&win), PickerCover::Covered);
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Covered);
 
         let ctx = egui::Context::default();
         assert!(enter_frame(&ctx, &mut gui, &mut win), "Enter was taken");
@@ -938,7 +903,7 @@ mod tests {
             .view_state
             .search_state
             .is_open = true;
-        assert_eq!(gui.picker_cover(&win), PickerCover::Covered);
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Covered);
 
         let ctx = egui::Context::default();
         assert!(enter_frame(&ctx, &mut gui, &mut win), "Enter was taken");
@@ -957,7 +922,7 @@ mod tests {
             .active_pane_mut()
             .expect("the first tab has an active pane");
         hidden.view_state.search_state.is_open = true;
-        assert_eq!(gui.picker_cover(&win), PickerCover::Clear);
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
 
         let ctx = egui::Context::default();
         assert!(!enter_frame(&ctx, &mut gui, &mut win), "the picker took it");
@@ -968,7 +933,7 @@ mod tests {
     fn the_picker_yields_to_an_open_command_history_palette() {
         let (mut gui, mut win, _dir) = picker_open_window();
         active_view_state(&mut win).command_history.open();
-        assert_eq!(gui.picker_cover(&win), PickerCover::Covered);
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Covered);
 
         let ctx = egui::Context::default();
         assert!(enter_frame(&ctx, &mut gui, &mut win), "Enter was taken");
@@ -985,7 +950,7 @@ mod tests {
         let (mut gui, mut win, _dir) = picker_open_window();
         // The cover was sampled before the search bar opened (a menu click
         // later in the frame), so only the live check can hide the picker.
-        assert_eq!(gui.picker_cover(&win), PickerCover::Clear);
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
         active_view_state(&mut win).search_state.is_open = true;
 
         let ctx = egui::Context::default();
@@ -998,7 +963,7 @@ mod tests {
             gui.show_layout_picker(
                 ui.ctx(),
                 &mut win,
-                PickerCover::Clear,
+                OverlayCover::Clear,
                 MenuDropdown::Closed,
                 TabBarPopup::Closed,
             );
@@ -1054,7 +1019,7 @@ mod tests {
             };
             let mut escape_left_for_the_menu = false;
             let output = ctx.run_ui(raw, |ui| {
-                gui.show_layout_picker(ui.ctx(), &mut win, PickerCover::Clear, menu, tab_popup);
+                gui.show_layout_picker(ui.ctx(), &mut win, OverlayCover::Clear, menu, tab_popup);
                 escape_left_for_the_menu = ui.ctx().input(|i| i.key_pressed(Key::Escape));
             });
             output.drop_without_applying_deltas();

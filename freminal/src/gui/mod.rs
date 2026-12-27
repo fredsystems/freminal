@@ -111,6 +111,7 @@ mod visual_preview;
 mod welcome;
 pub(crate) mod window;
 mod window_lifecycle;
+mod window_overlay;
 
 use tracing::error;
 
