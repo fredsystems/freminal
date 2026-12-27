@@ -889,6 +889,14 @@ struct CarriedMatches {
     change: MatchesChange,
 }
 
+/// The index of the first of `matches`, which are in row order, on or after
+/// the row `first`: where the matches a remap affecting `first` onwards has to
+/// carry begin.
+#[must_use]
+pub fn first_affected_match(matches: &[MatchSpan], first: RowNumber) -> usize {
+    matches.partition_point(|span| span.row < first)
+}
+
 /// Carry through `translate` the matches on or after the row `first`, in place,
 /// dropping those it has no position for. Those before are not touched.
 ///
@@ -902,7 +910,7 @@ fn carry_matches(
     mut translate: impl FnMut(MatchSpan) -> Option<MatchSpan>,
 ) -> CarriedMatches {
     let len = matches.len();
-    let start = matches.partition_point(|span| span.row < first);
+    let start = first_affected_match(matches, first);
     // With the match before the cut, which is as far as this may look.
     debug_assert!(
         matches
@@ -1314,7 +1322,7 @@ impl SearchState {
                     let Some(stages) = self.splices.since(*answer.reflow, applied) else {
                         return;
                     };
-                    let Some(merged) = merged_within_budget(results.matches.len(), stages) else {
+                    let Some(merged) = merged_within_budget(&results.matches, stages) else {
                         return;
                     };
                     if let Some(first) = merged.first_affected_row() {

@@ -1740,6 +1740,22 @@ discarded by the script; medians; before is `61383fc6` with the corrected benchm
 - **Some background activity appears from round 3 on** (idle 93 to 96% before several runs, and a little
   memory pressure). No figure stands out in those rounds.
 
+#### 81.7b — The work limit counts what is carried (`R81.28`)
+
+- **Scope:** `reflow_anchors.rs`, `view_state.rs`, `benches/search_bench.rs`.
+- **Deliverable:** `SEARCH_TRANSLATION_BUDGET` is spent by the matches on and after the first affected row,
+  times the merged stages, for the shown matches and for an arriving answer. The value stays 250,000.
+- **Tests:** results above alternating scrolls and unscrolls stay at the match cap, through the emulator;
+  the limit still drops them when the matches that must be carried exceed it, for both users of the limit;
+  both sides of the boundary.
+- **Prohibitions:** no change to `SEARCH_CHAIN_STAGE_LIMIT` or to the search thread.
+
+**Built.** 100,000 matches and five stages that do not merge: 0 were left before, all are now. The scope
+gained the tests of `search_worker.rs` (granted for 81.7 by `R81.25`): one of them made its matches drop by
+counting rows that are not renumbered, and now does it with rows that are. `splice_unmerged/100000` used to
+time the drop and now times keeping the matches, so its figures cannot be compared across this commit, and
+no benchmark times the drop any more.
+
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
 - **Scope:** `freminal-terminal-emulator/src/interface.rs`, `src/snapshot.rs`, `src/io/mod.rs`,
@@ -1874,6 +1890,13 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   user can see them flash, and will report flickering search results rather than starvation. The tests play the PTY thread's wake and the window's wake themselves.
   **Home: B.66**, rewritten in 81.10 to show that it was
   once broader, that its first method could not be built (`R81.4`), what 81.6b shipped, and what is left.
+  **Narrowed by 81.7b, and still open.** Only matches on and after the first renumbered row count now, so
+  matches in scrollback no longer cause a drop: three unmerged steps at 100,000 matches used to, and now
+  cost nothing. What is left needs one of two things, by the limits in the code: unmerged steps between two
+  frames, times the matches in the rows they renumber, past 250,000 (43 steps when a 124 by 50 window is
+  full of 5,952 pinned matches, 2,017 with one full pinned line of 124); or more than 2,048 unmerged steps
+  during one search.
+
 - **`81.C15` — each refreshed text leaves a marker behind.** `SpliceHistory::boundary` keeps one for every
   text the pane accepts, and dead ones were cleared only when the pane followed a row change. With search
   open over ordinary output they pile up, up to four a second, until search closes or the pane resizes.
@@ -2034,6 +2057,14 @@ Taken by the orchestrator on 2026-12-27.
   - Three times a benchmark here turned out not to reach what it named: the one first chosen to judge 81.6b,
     two planned comparisons, and `accept`. Each was found by asking what is timed, and the figures reported
     are the ones that survived that question.
+- **`R81.28`** — the work limit counts only the matches that need carrying, as its own commit before 81.8
+  (81.7b). A limit bounds work done, not work considered. A test must show it still fires when much is
+  carried, and another that results stay where they flashed. `81.C14` stays open, narrowed.
+- **`R81.29`** — 81.8 may start. State a bound for `81.C11`; check in before the first build.
+- **For the pull request:** comparing two builds cannot judge about 2%: two builds of the same product code
+  differed by that much. The run discarded for the broken hold gave nearly the same figures as the clean
+  one, and discarding it was still right: that could not be known beforehand, and a set kept because its
+  numbers look plausible is not a measurement.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

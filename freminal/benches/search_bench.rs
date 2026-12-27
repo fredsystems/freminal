@@ -45,8 +45,8 @@
 //!   cost, which at 124 by 50 cells stops at 5,952 matches.
 //! - `splice_closed`: the same scroll followed with search closed.
 //! - `splice_unmerged`: following three stages that do not merge, with the
-//!   matches placed as for `splice`. At 100,000 matches that is past the
-//!   translation budget, so this times dropping the matches instead.
+//!   matches placed as for `splice`. None is carried, so none counts against
+//!   the translation budget, however many there are.
 //! - `accept`: taking in a finished answer that is one splice behind the pane:
 //!   translating it and putting it in place of the shown matches, which frees
 //!   them. The shown matches are the answer but for the last, which is focused
@@ -442,12 +442,11 @@ fn bench_splice(c: &mut Criterion) {
         let pane = Pane::new(matches);
         bench_follow(c, "splice", pane, matches, &[SCROLL], still(matches));
     }
-    // The translation budget of 250,000 steps counts three for each match,
-    // carried or not: the larger count takes the path that drops them.
     let unmerged = [SCROLL, UNSCROLL, SCROLL];
-    for (matches, left) in [(SHOWN[0], SHOWN[0]), (SHOWN[1], 0)] {
+    for matches in SHOWN {
         let pane = Pane::new(matches);
-        bench_follow(c, "splice_unmerged", pane, matches, &unmerged, still(left));
+        let all = still(matches);
+        bench_follow(c, "splice_unmerged", pane, matches, &unmerged, all);
     }
 }
 

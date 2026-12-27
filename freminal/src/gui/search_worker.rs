@@ -1561,15 +1561,23 @@ pub(super) mod tests {
     #[test]
     fn matches_dropped_on_every_frame_come_back_once_the_output_stops() {
         let mut setup = format!("{}\r\n", "a".repeat(40)).repeat(2400);
-        setup.push_str("\x1b[12;1Ha pinned\x1b[1;11r\x1b[11;1H");
+        // Nine full rows and a tenth pinned under a two-row region, so that
+        // every scroll renumbers their matches.
+        let pinned = format!("{}\r\n", "a".repeat(40)).repeat(9);
+        setup.push_str("\x1b[3;1H");
+        setup.push_str(&pinned);
+        setup.push_str("a pinned\x1b[1;2r\x1b[2;1H");
         let mut window = IdleWindow::searched("a", setup.as_bytes());
         let all = window.matches().len();
         assert!(all > 90_000, "fixture: {all}");
 
+        // Enough stages that carrying the pinned matches is past the budget.
+        let batch = [SCROLL, UNSCROLL].concat().repeat(50);
+        let batches = [batch.as_slice(); 8];
+
         let mut shown = 0;
         for _ in 0..60 {
             window.now += FRAME;
-            let batches = [SCROLL, UNSCROLL, SCROLL, UNSCROLL, SCROLL, UNSCROLL];
             let mut snap = window.harness.feed(b"");
             for batch in batches {
                 snap = window.harness.feed(batch);
@@ -1590,7 +1598,7 @@ pub(super) mod tests {
                 }
             }
         }
-        let _ = window.frame(&[SCROLL, UNSCROLL, SCROLL, UNSCROLL, SCROLL, UNSCROLL]);
+        let _ = window.frame(&batches);
 
         window.assert_recovers(all, "a pinned");
         assert!(shown > 0, "fixture: searches finished during the output");
