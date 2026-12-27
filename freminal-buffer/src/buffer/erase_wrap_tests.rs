@@ -1,0 +1,529 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Tests: which erases end a row's soft wrap, and what every reader of the
+//! wrap then sees.
+//!
+//! A wrap of row R is recorded on row R + 1 (`RowJoin::ContinueLogicalLine`),
+//! so ending it gives row R + 1 `RowJoin::NewLogicalLine`.
+
+use freminal_common::buffer_states::{
+    cell_width::WidthSource,
+    format_tag::FormatTag,
+    modes::{
+        declrmm::Declrmm, irm::Irm, reverse_wrap_around::ReverseWrapAround,
+        xt_rev_wrap2::XtRevWrap2,
+    },
+    tchar::TChar,
+    text_sizing::{TextScale, TextSizing},
+};
+
+use crate::{
+    buffer::{Buffer, MulticellBlock},
+    row::{LineWidth, RowJoin, RowOrigin},
+};
+
+const WIDTH: usize = 10;
+
+fn text(s: &str) -> Vec<TChar> {
+    s.chars().map(TChar::from).collect()
+}
+
+/// A 10x4 buffer holding `s` written from the top left.
+fn written(s: &str) -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 4).with_scrollback_limit(100);
+    buf.insert_text(&text(s));
+    buf
+}
+
+/// `abcdefghij` on row 0, wrapped onto `klm` on row 1.
+fn wrapped() -> Buffer {
+    let buf = written("abcdefghijklm");
+    assert_eq!(
+        buf.rows()[1].join,
+        RowJoin::ContinueLogicalLine,
+        "setup: row 0 wraps"
+    );
+    assert!(buf.rows()[0].wrap_column().is_some(), "setup");
+    buf
+}
+
+fn cursor(buf: &mut Buffer, x: usize, y: usize) {
+    buf.set_cursor_pos(Some(x), Some(y));
+}
+
+fn assert_wrap_ended(buf: &Buffer, row: usize, case: &str) {
+    let below = &buf.rows()[row + 1];
+    assert_eq!(below.join, RowJoin::NewLogicalLine, "{case}: join");
+    assert_eq!(below.origin, RowOrigin::HardBreak, "{case}: origin");
+    assert_eq!(buf.rows()[row].wrap_column(), None, "{case}: wrap column");
+}
+
+fn assert_wrap_kept(buf: &Buffer, row: usize, case: &str) {
+    let below = &buf.rows()[row + 1];
+    assert_eq!(below.join, RowJoin::ContinueLogicalLine, "{case}: join");
+    assert_eq!(below.origin, RowOrigin::SoftWrap, "{case}: origin");
+}
+
+type Erase = fn(&mut Buffer);
+
+#[test]
+fn ech_el_and_dch_end_the_wrap_of_the_cursor_row() {
+    let cases: [(&str, usize, Erase); 7] = [
+        ("ECH 1 mid-row", 4, |b| b.erase_chars(1)),
+        ("EL 0 mid-row", 4, Buffer::erase_line_to_end),
+        ("EL 0 from column 0", 0, Buffer::erase_line_to_end),
+        ("EL 2", 4, Buffer::erase_line),
+        (
+            "EL 1 on the last column",
+            9,
+            Buffer::erase_line_to_beginning,
+        ),
+        ("DCH 1 mid-row", 4, |b| b.delete_chars(1)),
+        ("DCH past the end of the row", 9, |b| b.delete_chars(99)),
+    ];
+    for (case, column, erase) in cases {
+        let mut buf = wrapped();
+        cursor(&mut buf, column, 0);
+        erase(&mut buf);
+        assert_wrap_ended(&buf, 0, case);
+    }
+}
+
+#[test]
+fn dch_inside_the_margins_ends_the_wrap() {
+    let mut buf = wrapped();
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 6);
+    cursor(&mut buf, 3, 0);
+    buf.delete_chars(1);
+    assert_wrap_ended(&buf, 0, "DCH inside the margins");
+}
+
+#[test]
+fn el_1_one_column_short_of_the_last_keeps_the_wrap() {
+    let mut buf = wrapped();
+    cursor(&mut buf, 8, 0);
+    buf.erase_line_to_beginning();
+    assert_wrap_kept(&buf, 0, "EL 1 at column 8");
+}
+
+#[test]
+fn el_1_ending_on_a_wide_head_in_the_last_two_columns_ends_the_wrap() {
+    // The glyph's head is on column 8 and its filler on column 9, so erasing
+    // up to the head blanks the last column too.
+    let mut buf = written("abcdefgh\u{4e2d}klm");
+    assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+    cursor(&mut buf, 8, 0);
+    buf.erase_line_to_beginning();
+    assert_wrap_ended(&buf, 0, "EL 1 on the head");
+}
+
+/// `prefix`, one text sizing block of `scale` and `width`, then `after`, which
+/// fills the first row and wraps `klm` onto the second.
+fn wrapped_with_block(prefix: &str, scale: u8, width: u8, after: &str) -> Buffer {
+    let mut buf = written(prefix);
+    buf.insert_multicells(
+        TextSizing {
+            scale: TextScale::new(scale).expect("a valid scale"),
+            ..TextSizing::default()
+        },
+        &[MulticellBlock {
+            text: TChar::Ascii(b'x'),
+            width,
+            source: WidthSource::Explicit,
+        }],
+        Irm::Replace,
+    );
+    buf.insert_text(&text(after));
+    buf.insert_text(&text("klm"));
+    assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+    buf
+}
+
+#[test]
+fn el_1_on_a_block_counts_the_whole_block_it_blanks() {
+    // (case, prefix, scale, width, after, cursor column, ends the wrap)
+    let cases = [
+        ("block on columns 8-9", "abcdefgh", 1, 2, "", 8, true),
+        ("tall block on columns 8-9", "abcdefgh", 2, 1, "", 8, true),
+        ("block on columns 7-8", "abcdefg", 1, 2, "j", 7, false),
+        ("tall block on columns 7-8", "abcdefg", 2, 1, "j", 7, false),
+    ];
+    for (case, prefix, scale, width, after, column, ends) in cases {
+        let mut buf = wrapped_with_block(prefix, scale, width, after);
+        cursor(&mut buf, column, 0);
+        assert!(
+            buf.rows()[0].resolve_cell(column).multicell().is_some(),
+            "setup {case}: the cursor is on the block"
+        );
+        buf.erase_line_to_beginning();
+        if ends {
+            assert_wrap_ended(&buf, 0, case);
+        } else {
+            assert_wrap_kept(&buf, 0, case);
+        }
+    }
+}
+
+#[test]
+fn erasing_a_tall_block_from_its_lower_row_ends_the_wrap_of_the_row_above() {
+    // The block fills columns 8 and 9 of rows 0 and 1, and row 0 wraps onto
+    // row 1.
+    let mut buf = wrapped_with_block("abcdefgh", 2, 1, "");
+    assert!(buf.rows()[0].resolve_cell(9).multicell().is_some(), "setup");
+    assert!(buf.rows()[1].resolve_cell(9).multicell().is_some(), "setup");
+
+    cursor(&mut buf, 0, 1);
+    buf.erase_line();
+
+    assert_eq!(buf.rows()[0].resolve_cell(8).multicell(), None);
+    assert_eq!(buf.rows()[0].resolve_cell(9).multicell(), None);
+    assert_wrap_ended(&buf, 0, "the block's upper row");
+}
+
+#[test]
+fn erasing_a_tall_block_short_of_the_edge_keeps_the_wrap_of_the_row_above() {
+    // The block fills columns 7 and 8; `j` on column 9 fills the row.
+    let mut buf = wrapped_with_block("abcdefg", 2, 1, "j");
+    cursor(&mut buf, 7, 1);
+    buf.erase_chars(1);
+
+    assert_eq!(buf.rows()[0].resolve_cell(7).multicell(), None);
+    assert_wrap_kept(&buf, 0, "a block one column short of the edge");
+}
+
+#[test]
+fn erasing_a_block_from_the_screen_ends_the_wrap_of_its_row_in_the_scrollback() {
+    let mut buf = wrapped_with_block("abcdefgh", 2, 1, "");
+    // Scroll row 0 into the scrollback of the four-row screen.
+    cursor(&mut buf, 0, 3);
+    buf.handle_lf();
+    assert_eq!(buf.visible_window_start(0), 1, "setup");
+
+    cursor(&mut buf, 8, 0);
+    buf.erase_chars(1);
+
+    assert_eq!(buf.rows()[0].resolve_cell(9).multicell(), None);
+    assert_wrap_ended(&buf, 0, "the scrollback row");
+}
+
+#[test]
+fn ich_tearing_a_tall_block_from_its_lower_row_ends_the_wrap_of_the_row_above() {
+    let mut buf = wrapped_with_block("abcdefgh", 2, 1, "");
+    cursor(&mut buf, 0, 1);
+    buf.insert_spaces(1);
+
+    assert_eq!(buf.rows()[0].resolve_cell(9).multicell(), None);
+    assert_wrap_ended(&buf, 0, "the block's upper row");
+}
+
+#[test]
+fn writing_over_a_tall_block_keeps_the_wrap_of_its_upper_row() {
+    // The block's top-left cell is erased with it by a write; any other cell of
+    // its top row turns it into spaces. Both take apart the lower row too.
+    for column in [8, 9] {
+        let mut buf = wrapped_with_block("abcdefgh", 2, 1, "");
+        cursor(&mut buf, column, 0);
+        buf.insert_text(&text("z"));
+
+        assert_eq!(buf.rows()[1].resolve_cell(9).multicell(), None, "torn");
+        assert_wrap_kept(&buf, 0, "a text write");
+    }
+}
+
+#[test]
+fn printing_on_a_blocks_lower_row_skips_it_and_keeps_the_wrap() {
+    let mut buf = wrapped_with_block("abcdefgh", 2, 1, "");
+    cursor(&mut buf, 8, 1);
+    buf.insert_text(&text("z"));
+
+    assert!(buf.rows()[0].resolve_cell(9).multicell().is_some(), "whole");
+    assert_wrap_kept(&buf, 0, "a text write");
+}
+
+#[test]
+fn drawing_a_block_in_insert_mode_over_a_tall_one_keeps_the_wrap() {
+    let mut buf = wrapped_with_block("abcdefgh", 2, 1, "");
+    cursor(&mut buf, 3, 1);
+    buf.insert_multicells(
+        TextSizing::default(),
+        &[MulticellBlock {
+            text: TChar::Ascii(b'y'),
+            width: 2,
+            source: WidthSource::Explicit,
+        }],
+        Irm::Insert,
+    );
+
+    assert_eq!(buf.rows()[0].resolve_cell(9).multicell(), None, "torn");
+    assert_wrap_kept(&buf, 0, "a block written in insert mode");
+}
+
+#[test]
+fn a_line_delete_tearing_a_block_at_the_region_edge_ends_the_wrap_for_good() {
+    // Rows 1 and 2 hold the block; row 1 wraps onto row 2.
+    let mut buf = Buffer::new(WIDTH, 4);
+    cursor(&mut buf, 0, 1);
+    buf.insert_text(&text("abcdefgh"));
+    buf.insert_multicells(
+        TextSizing {
+            scale: TextScale::new(2).expect("a valid scale"),
+            ..TextSizing::default()
+        },
+        &[MulticellBlock {
+            text: TChar::Ascii(b'x'),
+            width: 1,
+            source: WidthSource::Explicit,
+        }],
+        Irm::Replace,
+    );
+    buf.insert_text(&text("klm"));
+    assert_eq!(buf.rows()[2].join, RowJoin::ContinueLogicalLine, "setup");
+
+    // Delete the block's lower row: the block is torn at the region's edge.
+    cursor(&mut buf, 0, 2);
+    buf.delete_lines(1);
+
+    assert_eq!(buf.rows()[1].resolve_cell(9).multicell(), None);
+    // The row that moved up is a blank the scroll made, so only its join says
+    // anything here.
+    assert_eq!(buf.rows()[2].join, RowJoin::NewLogicalLine);
+}
+
+#[test]
+fn an_unscroll_dropping_a_block_row_ends_the_wrap_for_good() {
+    // The block covers screen rows 1 and 2, inside a region that ends on
+    // row 2, with one row below the region.
+    let mut buf = Buffer::new(WIDTH, 4).with_scrollback_limit(100);
+    for _ in 0..4 {
+        buf.handle_lf();
+    }
+    cursor(&mut buf, 0, 1);
+    buf.insert_text(&text("abcdefgh"));
+    buf.insert_multicells(
+        TextSizing {
+            scale: TextScale::new(2).expect("a valid scale"),
+            ..TextSizing::default()
+        },
+        &[MulticellBlock {
+            text: TChar::Ascii(b'x'),
+            width: 1,
+            source: WidthSource::Explicit,
+        }],
+        Irm::Replace,
+    );
+    buf.insert_text(&text("klm"));
+    let top = buf.visible_window_start(0);
+    assert!(top > 0, "setup: scrollback to restore from");
+    assert_eq!(
+        buf.rows()[top + 2].join,
+        RowJoin::ContinueLogicalLine,
+        "setup"
+    );
+
+    // The block's lower row is removed to make room for the restored one.
+    buf.set_scroll_region(1, 3);
+    buf.unscroll_n(1);
+
+    let upper = buf.visible_window_start(0) + 2;
+    assert_eq!(buf.rows()[upper].resolve_cell(9).multicell(), None, "torn");
+    assert_wrap_ended(&buf, upper, "the block's upper row");
+}
+
+#[test]
+fn el_1_on_a_double_width_row_reaches_the_end_at_half_the_width() {
+    for (column, ends) in [(3, false), (4, true)] {
+        let mut buf = Buffer::new(WIDTH, 4);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        buf.insert_text(&text("abcdefgh"));
+        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+        cursor(&mut buf, column, 0);
+        buf.erase_line_to_beginning();
+        if ends {
+            assert_wrap_ended(&buf, 0, "EL 1 at the halved width");
+        } else {
+            assert_wrap_kept(&buf, 0, "EL 1 short of the halved width");
+        }
+    }
+}
+
+#[test]
+fn inserting_and_the_alignment_test_keep_the_wrap() {
+    let cases: [(&str, Erase); 2] = [
+        ("ICH", |b| b.insert_spaces(3)),
+        ("DECALN", Buffer::screen_alignment_test),
+    ];
+    for (case, operation) in cases {
+        let mut buf = wrapped();
+        cursor(&mut buf, 4, 0);
+        operation(&mut buf);
+        assert_wrap_kept(&buf, 0, case);
+    }
+}
+
+#[test]
+fn an_ech_of_no_cells_keeps_the_wrap() {
+    let mut buf = wrapped();
+    cursor(&mut buf, 4, 0);
+    buf.erase_chars(0);
+    assert_wrap_kept(&buf, 0, "ECH 0");
+}
+
+#[test]
+fn dch_outside_the_left_and_right_margins_keeps_the_wrap() {
+    let mut buf = wrapped();
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 6);
+    cursor(&mut buf, 8, 0);
+    buf.delete_chars(1);
+    assert_wrap_kept(&buf, 0, "DCH outside the margins");
+}
+
+#[test]
+fn erasing_the_middle_row_keeps_it_joined_above_and_ends_it_below() {
+    let mut buf = written("abcdefghijklmnopqrstuvwxy");
+    cursor(&mut buf, 0, 1);
+    buf.erase_line();
+    assert_wrap_kept(&buf, 0, "the row above the erased one");
+    assert_wrap_ended(&buf, 1, "the erased row");
+}
+
+#[test]
+fn erasing_the_last_retained_row_adds_no_row() {
+    let erases: [Erase; 5] = [
+        |b| b.erase_chars(2),
+        Buffer::erase_line_to_end,
+        Buffer::erase_line_to_beginning,
+        Buffer::erase_line,
+        |b| b.delete_chars(2),
+    ];
+    for erase in erases {
+        let mut buf = written("abc");
+        let rows = buf.rows().len();
+        cursor(&mut buf, 9, rows - 1);
+        erase(&mut buf);
+        assert_eq!(buf.rows().len(), rows);
+    }
+}
+
+#[test]
+fn a_print_after_el_2_with_a_pending_wrap_wraps_and_marks_the_next_row_again() {
+    let mut buf = written("abcdefghijklm");
+    cursor(&mut buf, 0, 0);
+    buf.insert_text(&text("ABCDEFGHIJ"));
+    buf.erase_line();
+    assert_wrap_ended(&buf, 0, "EL 2 with a pending wrap");
+
+    buf.insert_text(&text("z"));
+
+    assert_wrap_kept(&buf, 0, "the pending wrap still wrapped");
+    assert_eq!(buf.rows()[0].wrap_column(), Some(WIDTH - 1));
+    assert_eq!(buf.cursor().pos.y, 1);
+}
+
+#[test]
+fn reverse_wrap_does_not_step_back_onto_a_row_whose_wrap_was_erased() {
+    let cases: [(&str, usize, Erase, (usize, usize)); 2] = [
+        ("EL 2", 0, Buffer::erase_line, (0, 1)),
+        (
+            "EL 1 short of the last column",
+            4,
+            Buffer::erase_line_to_beginning,
+            (WIDTH - 1, 0),
+        ),
+    ];
+    for (case, column, erase, expected) in cases {
+        let mut buf = wrapped();
+        cursor(&mut buf, column, 0);
+        erase(&mut buf);
+        cursor(&mut buf, 0, 1);
+        buf.handle_backspace(ReverseWrapAround::WrapAround, XtRevWrap2::Disabled);
+        let position = buf.cursor_screen_pos();
+        assert_eq!((position.x, position.y), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_line_selection_and_a_copy_stop_at_an_erased_tail() {
+    let mut buf = wrapped();
+    cursor(&mut buf, 6, 0);
+    buf.erase_line_to_end();
+
+    let line = buf
+        .resolve_line_around(buf.row_number_at(0))
+        .expect("row 0 is retained");
+    assert_eq!(line.start.row, buf.row_number_at(0));
+    assert_eq!((line.end.row, line.end.col), (buf.row_number_at(0), 5));
+    assert_eq!(
+        buf.extract_text(buf.row_number_at(0), 0, buf.row_number_at(1), WIDTH - 1),
+        "abcdef\nklm"
+    );
+}
+
+/// The URL strings of the visible window's tags.
+fn urls(tags: &[FormatTag], url_indices: &[usize]) -> Vec<String> {
+    url_indices
+        .iter()
+        .filter_map(|&index| tags[index].url.as_ref().map(|url| url.url.clone()))
+        .collect()
+}
+
+#[test]
+fn a_wrapped_url_is_not_grouped_after_an_erase_of_its_first_row() {
+    let url = "https://example.com/a/long/path";
+    let mut buf = Buffer::new(20, 4);
+    buf.insert_text(&text(&format!("see {url}")));
+    let (_, tags, _, url_indices) = buf.visible_as_tchars_and_tags(0);
+    assert!(
+        urls(&tags, &url_indices)
+            .iter()
+            .all(|found| found.as_str() == url),
+        "setup: one URL over both rows"
+    );
+    assert!(!url_indices.is_empty(), "setup");
+
+    // Blank the `s` of `see`: the URL's first part is untouched.
+    cursor(&mut buf, 0, 0);
+    buf.erase_chars(1);
+    let incremental = buf.visible_as_tchars_and_tags(0);
+    let full = buf.visible_as_tchars_and_tags_full_merge(0);
+
+    assert_eq!(incremental, full);
+    assert_eq!(
+        urls(&incremental.1, &incremental.3),
+        vec!["https://example".to_string()]
+    );
+}
+
+#[test]
+fn ending_a_wrap_without_changing_a_cell_still_updates_the_window() {
+    // The wide glyph wrapped whole, leaving column 9 unwritten: erasing from
+    // there changes no cell, but the URL running over the wrap ends there.
+    let mut buf = written("http://ab\u{4e2d}");
+    assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+    let (_, tags, _, url_indices) = buf.visible_as_tchars_and_tags(0);
+    assert!(!url_indices.is_empty(), "setup");
+    assert!(
+        urls(&tags, &url_indices)
+            .iter()
+            .all(|found| found == "http://ab\u{4e2d}"),
+        "setup: one URL over both rows"
+    );
+    assert!(!buf.any_visible_dirty(0), "setup: flattened");
+
+    cursor(&mut buf, 9, 0);
+    buf.erase_line_to_end();
+
+    assert_wrap_ended(&buf, 0, "EL 0 over an unwritten column");
+    assert!(buf.any_visible_dirty(0));
+    let incremental = buf.visible_as_tchars_and_tags(0);
+    let full = buf.visible_as_tchars_and_tags_full_merge(0);
+    assert_eq!(incremental, full);
+    assert_eq!(
+        urls(&incremental.1, &incremental.3),
+        vec!["http://ab".to_string()]
+    );
+}

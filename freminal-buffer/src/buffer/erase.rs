@@ -11,13 +11,17 @@
 //! takes (see [`Buffer::delete_overwritten_placements`]); kitty placements
 //! are touched only by ED 2, ED 3 and ED 22 (which moves those on the screen
 //! into the scrollback rather than deleting them).
+//!
+//! ECH and the line erases also end the soft wrap of the cursor row (EL 1 only
+//! when it reaches the last column): the row below starts a new logical line
+//! (`Buffer::end_wrap_of`).
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType, cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
 };
 
 use crate::buffer::{Buffer, images::TouchedCells};
-use crate::row::{RowJoin, RowOrigin};
+use crate::row::{RowBlocks, RowJoin, RowOrigin};
 
 impl Buffer {
     /// The format tag given to cells blanked by an erase (back-colour erase).
@@ -55,6 +59,9 @@ impl Buffer {
     /// check.
     ///
     /// Wide-glyph cleanup is delegated to [`Row::erase_cells_at`](crate::row::Row::erase_cells_at).
+    ///
+    /// Any erase ends the row's soft wrap, even one that does not reach the
+    /// last column, as xterm's `ClearRight` does.
     pub fn erase_chars(&mut self, n: usize) {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
@@ -79,6 +86,7 @@ impl Buffer {
         // covers.
         self.erase_blocks_in_range(row, col..col.saturating_add(n), &tag);
         self.rows[row].erase_cells_at(col, n, &tag);
+        self.end_wrap_of(row);
 
         self.debug_assert_invariants();
     }
@@ -342,7 +350,7 @@ impl Buffer {
     }
 
     /// Erase from cursor to end of line (EL 0). Settles a pending wrap (xterm
-    /// `ClearRight` ends in `ResetWrap`).
+    /// `ClearRight` ends in `ResetWrap`) and ends the row's soft wrap.
     pub fn erase_line_to_end(&mut self) {
         self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
@@ -358,13 +366,40 @@ impl Buffer {
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
             self.rows[cursor_y].clear_from(cursor_x, &tag);
+            self.end_wrap_of(cursor_y);
         }
 
         self.debug_assert_invariants();
     }
 
+    /// The column just past the last one that EL 1 blanks on row `row` with
+    /// the cursor on column `col`.
+    ///
+    /// The erase runs to the cursor, but a wide glyph or a text sizing block it
+    /// meets is blanked whole, so it can reach further right. This answers for
+    /// the cursor row only; erasing a tall block ends the wraps of the other
+    /// rows it covers itself.
+    fn end_of_erase_to_beginning(&self, row: usize, col: usize) -> usize {
+        let glyph_end = self.glyph_aligned_span(row, 0..col + 1).end;
+        // The block under the cursor is the one that can reach furthest; every
+        // other block met ends before it starts.
+        let block_end = self
+            .rows
+            .get(row)
+            .filter(|cells| cells.blocks() != RowBlocks::Absent)
+            .and_then(|cells| cells.resolve_cell(col).multicell())
+            .map_or(0, |block| {
+                col.saturating_sub(usize::from(block.dx())) + block.columns()
+            });
+        glyph_end.max(block_end)
+    }
+
     /// Erase from beginning of line to cursor (EL 1). Keeps a pending wrap
-    /// (xterm `ClearLeft` does not call `ResetWrap`).
+    /// (xterm `ClearLeft` does not call `ResetWrap`). Ends the row's soft wrap
+    /// only when the erase covers the row's last column (halved on a
+    /// double-width row), counting the whole of a wide glyph or text sizing
+    /// block it blanks; short of it the row's end, which wrapped, is still
+    /// there.
     pub fn erase_line_to_beginning(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
@@ -372,9 +407,17 @@ impl Buffer {
         if cursor_y < self.rows.len() {
             self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
+            // Judged before erasing, while the cells still say how far the
+            // glyph or block under the cursor extends.
+            let reaches_last_column =
+                self.end_of_erase_to_beginning(cursor_y, cursor_x) >= self.wrap_width(cursor_y);
+
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
+            if reaches_last_column {
+                self.end_wrap_of(cursor_y);
+            }
         }
 
         self.debug_assert_invariants();
@@ -382,6 +425,11 @@ impl Buffer {
 
     /// Erase entire line (EL 2). Keeps a pending wrap (xterm `ClearLine` does not
     /// call `ResetWrap`).
+    ///
+    /// Ends the row's soft wrap, which xterm does not: xterm keeps its wrap
+    /// flag here, but never rewraps a line on a resize, so the flag cannot
+    /// paste unrelated lines together there. See `DESIGN_DECISIONS.md`, "An
+    /// Erase Ends a Soft Wrap".
     pub fn erase_line(&mut self) {
         let cursor_y = self.cursor.pos.y;
 
@@ -391,6 +439,7 @@ impl Buffer {
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, 0..self.width, &tag);
             self.rows[cursor_y].clear_with_tag(&tag);
+            self.end_wrap_of(cursor_y);
         }
 
         self.debug_assert_invariants();

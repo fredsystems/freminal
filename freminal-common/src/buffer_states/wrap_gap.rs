@@ -3,8 +3,10 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Whether the columns an upper row leaves unwritten before a soft wrap belong
-//! to the line, or are an erased tail.
+//! What the unwritten columns before a soft wrap are.
+//!
+//! They are either the room a wrapped glyph or block did not fit in, or blanks
+//! of the line.
 
 /// The first entry of a row that soft-wraps from the row above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,12 +50,10 @@ impl WrappedHead {
 /// current line, the cursor is moved to the start of the next line and the
 /// character is drawn there." A wide glyph is moved the same way.
 ///
-/// Any other gap is a tail whose trailing blanks were erased: a copy pads it
-/// with spaces and a word stops there.
-///
-/// An erase just before a head that then wrapped cannot be told from the
-/// head's own gap, so that gap is treated as the head's, the same trade-off the
-/// wide-glyph rule has always accepted.
+/// Any other gap is blanks of the line: a copy pads it with spaces and a word
+/// stops there. It is left when a wrapped head is overwritten by something that
+/// needs fewer columns. An erase of the upper row ends its wrap, so an erased
+/// tail never reaches this rule.
 #[must_use]
 pub const fn wrap_gap_joins(gap: usize, head: WrappedHead) -> bool {
     gap == 0 || gap < head.columns()

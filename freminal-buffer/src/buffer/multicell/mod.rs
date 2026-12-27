@@ -45,7 +45,10 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, text_col_span};
+use super::{
+    Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, lines::MarginColumn,
+    text_col_span,
+};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -647,8 +650,21 @@ impl Buffer {
     /// tears first). The cursor is left where it was.
     fn open_columns_for_block(&mut self, top: usize, rows: usize, columns: usize) {
         let cursor = self.cursor.pos;
+        let limit = if self.declrmm_enabled == Declrmm::Enabled {
+            self.scroll_region_right + 1
+        } else {
+            self.width
+        };
         for row_idx in top..top + rows {
             self.cursor.pos.y = row_idx;
+            // Drawing a block is a write, and a write does not end a wrap.
+            // Take the tall blocks the opening would tear apart here, so that
+            // the ICH below finds none to erase.
+            if self.cursor_margin_column() == MarginColumn::Inside {
+                for hit in self.tall_block_hits(row_idx, cursor.x..limit) {
+                    self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
+                }
+            }
             self.insert_spaces(columns);
         }
         self.cursor.pos = cursor;
@@ -859,9 +875,30 @@ impl Buffer {
     /// Erase the whole of the block `hit` met, on every row it covers, rows in
     /// the scrollback included (decompressed first). A row above the first one
     /// the buffer holds (the block's top was evicted) is skipped. Rows of the
-    /// scrollback the block does not cover are untouched.
+    /// scrollback the block does not cover are untouched. Each row the block
+    /// held the last column of loses its soft wrap.
     fn erase_tall_block_whole(&mut self, hit: TallBlockHit) {
-        self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
+        self.erase_tall_block_from(hit, 0);
+    }
+
+    /// Erase the block `hit` met on every row it covers from `first_row` down,
+    /// and end the soft wrap of each of those rows whose last column it held:
+    /// an erase that blanks a row's last column ends that row's wrap, whichever
+    /// row the sequence named. A text write that tears a block does not come
+    /// through here, since writing does not end a wrap.
+    fn erase_tall_block_from(&mut self, hit: TallBlockHit, first_row: usize) {
+        self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row);
+        let past_block = hit.start_col + hit.geometry.columns();
+        for offset in 0..hit.geometry.rows() {
+            // A row above the first one the buffer holds was evicted.
+            let Some(row_idx) = (hit.at_row + offset).checked_sub(usize::from(hit.geometry.dy()))
+            else {
+                continue;
+            };
+            if row_idx >= first_row && past_block >= self.wrap_width(row_idx) {
+                self.end_wrap_of(row_idx);
+            }
+        }
     }
 
     /// Blank the whole of the block `hit` met, on every row it covers from
@@ -929,7 +966,7 @@ impl Buffer {
         self.ensure_decompressed(first_row..rows.start);
         for row_idx in rows {
             for hit in self.tall_block_hits(row_idx, 0..self.width) {
-                self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row);
+                self.erase_tall_block_from(hit, first_row);
             }
         }
     }

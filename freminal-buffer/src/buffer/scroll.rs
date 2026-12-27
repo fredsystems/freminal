@@ -672,6 +672,30 @@ impl Buffer {
         self.apply_slot_join(slot, join);
     }
 
+    /// End the soft wrap of the row in slot `row`, as an erase of that row
+    /// does: the row below, if there is one, starts a new logical line.
+    ///
+    /// The text the row wrapped onto no longer follows from what is left of
+    /// it. Keeping the mark would join unrelated lines on a resize, in a line
+    /// selection, in a copy and in URL detection; see `DESIGN_DECISIONS.md`,
+    /// "An Erase Ends a Soft Wrap". The row's own mark, its statement about
+    /// the row above it, is not touched.
+    pub(in crate::buffer) fn end_wrap_of(&mut self, row: usize) {
+        let below = row.saturating_add(1);
+        if self
+            .rows
+            .get(below)
+            .is_none_or(|next| next.join == RowJoin::NewLogicalLine)
+        {
+            return;
+        }
+        self.set_slot_join(below, RowJoin::NewLogicalLine);
+        // The erase may have changed no cell (it can fall wholly in columns
+        // nobody wrote), and the snapshot only flattens again when a row is
+        // dirty, so wrapped-URL grouping would keep the old line.
+        self.rows[below].mark_dirty();
+    }
+
     /// Give the top slot of a scrolled slice back the join it had before the
     /// scroll. The row above the slice did not change, so the statement about
     /// it is the same and its record of where it wrapped stays (xterm's line

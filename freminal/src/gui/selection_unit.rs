@@ -109,9 +109,10 @@ fn word_bounds(
 /// The buffer's whole-word resolution applies the same rule (see
 /// `Buffer::resolve_word_around`): a row only wraps once it is full, so the
 /// last cell reaches the wrap column (the terminal's width, halved on a
-/// double-width row). A gap is columns whose trailing blanks were erased, and
-/// a copy of the text pads them with blanks, so the word stops there; a gap of
-/// one before a wide glyph is the glyph that did not fit and moved whole.
+/// double-width row). A gap smaller than the lower row's first cell needs is
+/// the room that glyph or block did not fit in before it moved whole. A wider
+/// gap is left when something narrower then overwrites that head; a copy of
+/// the text pads it with blanks, so the word stops there.
 fn wraps_over_gap(
     snap: &TerminalSnapshot,
     upper: usize,
@@ -1127,7 +1128,7 @@ mod tests {
         assert_eq!(keys[1], keys[2]);
     }
 
-    // ── A wrap over an erased tail, against the emulator's own resolution ──
+    // ── A wrap over a short upper row, against the emulator's resolution ──
 
     /// A word's first and last cell as `(row, col)`.
     type Cells = ((u64, usize), (u64, usize));
@@ -1195,10 +1196,16 @@ mod tests {
     fn gap_cases() -> Vec<(&'static str, &'static [u8], Cells, Cells)> {
         vec![
             (
-                "an erased tail of four columns",
-                b"abcdefghijklm\x1b[1;7H\x1b[K",
-                ((0, 0), (0, 5)),
+                "a gap of three before a narrow head",
+                b"abcdefg\x1b]66;w=4;y\x07\x1b[2;1Hklm",
+                ((0, 0), (0, 6)),
                 ((1, 0), (1, 2)),
+            ),
+            (
+                "a gap of three before a wide head",
+                "abcdefg\x1b]66;w=4;y\x07\x1b[2;1H\u{4e2d}xy".as_bytes(),
+                ((0, 0), (0, 6)),
+                ((1, 0), (1, 3)),
             ),
             (
                 "no gap",
@@ -1214,15 +1221,27 @@ mod tests {
             ),
             (
                 "a gap of one before a narrow head",
-                b"abcdefghijklm\x1b[1;10H\x1b[K",
+                "abcdefghi\u{4e2d}xy\x1b[2;1Hklm".as_bytes(),
                 ((0, 0), (0, 8)),
-                ((1, 0), (1, 2)),
+                ((1, 0), (1, 3)),
             ),
             (
                 "a double-width row filled to its halved width",
                 b"\x1b#6abcdefgh",
                 ((0, 0), (1, 2)),
                 ((0, 0), (1, 2)),
+            ),
+            (
+                "a gap of one on a double-width row",
+                "\x1b#6abcd\u{4e2d}\x1b[2;1Hklm".as_bytes(),
+                ((0, 0), (0, 3)),
+                ((1, 0), (1, 2)),
+            ),
+            (
+                "a gap of two on a double-width row",
+                b"\x1b#6abc\x1b]66;w=4;y\x07\x1b[2;1Hklm",
+                ((0, 0), (0, 2)),
+                ((1, 0), (1, 2)),
             ),
         ]
     }
@@ -1243,6 +1262,18 @@ mod tests {
             assert_eq!(gui, buffer, "{name}: upper half");
             assert_eq!(gui, upper, "{name}: upper half");
         }
+    }
+
+    #[test]
+    fn an_erased_tail_ends_the_wrap_for_the_gui_and_the_buffer() {
+        let (emu, snap) = emulator_with(b"abcdefghijklm\x1b[1;7H\x1b[K", None);
+        assert_eq!(snap.row_joins[1], NEW);
+        let (gui, buffer) = both_words(&emu, &snap, 1, 0);
+        assert_eq!(gui, buffer, "lower row");
+        assert_eq!(gui, ((1, 0), (1, 2)), "lower row");
+        let (gui, buffer) = both_words(&emu, &snap, 0, 2);
+        assert_eq!(gui, buffer, "upper row");
+        assert_eq!(gui, ((0, 0), (0, 5)), "upper row");
     }
 
     /// The rules the wrap cases are also run under: a forward set only, and a
@@ -1277,7 +1308,7 @@ mod tests {
                 &b"abcdefghi\x1b]66;w=2;x\x07"[..],
                 b"abcdefgh\x1b]66;w=3;x\x07",
                 b"abcdefg\x1b]66;s=2:w=2;x\x07",
-                b"abcdefghij\x1b]66;w=2;x\x07\x1b[1;9H\x1b[K",
+                b"abcdefgh\x1b]66;w=3;y\x07\x1b[2;1H\x1b]66;w=2;x\x07",
             ] {
                 let (emu, snap) = emulator_with(data, Some((main, forward)));
                 for row in 0..snap.term_height {
@@ -1319,13 +1350,13 @@ mod tests {
             ),
             (
                 "a tail wider than the block after it",
-                b"abcdefghij\x1b]66;w=2;x\x07\x1b[1;6H\x1b[K",
-                ((0, 0), (0, 4)),
+                b"abcdefg\x1b]66;w=4;y\x07\x1b[2;1H\x1b]66;w=2;x\x07",
+                ((0, 0), (0, 6)),
                 ((1, 0), (1, 1)),
             ),
             (
                 "a tail as wide as the block after it",
-                b"abcdefghij\x1b]66;w=2;x\x07\x1b[1;9H\x1b[K",
+                b"abcdefgh\x1b]66;w=3;y\x07\x1b[2;1H\x1b]66;w=2;x\x07",
                 ((0, 0), (0, 7)),
                 ((1, 0), (1, 1)),
             ),

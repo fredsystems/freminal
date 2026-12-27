@@ -31,7 +31,7 @@ use crate::buffer::{
 /// Whether the cursor's column lets ICH, DCH, IL and DL act: with DECLRMM on
 /// they have no effect while the cursor is outside the left and right margins.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MarginColumn {
+pub(super) enum MarginColumn {
     /// The cursor is between the margins, or DECLRMM is off.
     Inside,
     /// DECLRMM is on and the cursor is left or right of the margins.
@@ -62,7 +62,7 @@ impl Buffer {
     /// always so while DECLRMM is off. A cursor holding a pending wrap at the
     /// right margin is on that margin column, so inside; one addressed to the
     /// column after it is outside.
-    fn cursor_margin_column(&self) -> MarginColumn {
+    pub(super) fn cursor_margin_column(&self) -> MarginColumn {
         if self.declrmm_enabled != Declrmm::Enabled {
             return MarginColumn::Inside;
         }
@@ -853,6 +853,8 @@ impl Buffer {
     ///
     /// Wide-glyph cleanup is delegated to [`Row::delete_cells_at`] /
     /// [`Row::delete_cells_at_with_right_limit`].
+    ///
+    /// A delete ends the row's soft wrap, as xterm's `DeleteChar` does.
     pub fn delete_chars(&mut self, n: usize) {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
@@ -904,6 +906,7 @@ impl Buffer {
         } else {
             self.rows[row].delete_cells_at(col, n, &tag);
         }
+        self.end_wrap_of(row);
 
         self.debug_assert_invariants();
     }

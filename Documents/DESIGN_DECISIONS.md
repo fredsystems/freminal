@@ -3783,6 +3783,10 @@ line selection, copy and URL detection joined them too.
 - **The top row after a full clear.** xterm leaves the last scrollback row's flag set, so after `clear` the
   new prompt still continued old output, and widening joined them. tmux ends that wrap too. EL 2 and a
   partial ED leave a row's own mark about the row above alone, as xterm, kitty and Ghostty do.
+- **The rule follows what an erase blanked, not which row it named.** Erasing any row of a tall text sizing
+  block blanks the block on every row it covers, so each of those rows whose last column it held loses its
+  wrap too. This includes a block torn by ICH, a scroll, IL or DL. A text write that tears a block does
+  not end a wrap, because a line still being printed can overwrite a block's lower rows as it wraps.
 - **The cost is in `?45`.** Backspace at column 0 no longer steps back onto a row above that EL 2, or an
   EL 1 covering the last column, erased; in xterm it does. For EL 0, ECH, DCH and ED the change moves
   `?45` to what xterm does.

@@ -1546,22 +1546,46 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.4`** (orchestrator) — full rows overwritten without an erase stay joined; logged as
   `FUTURE_PLANS.md` B.89.
 
+### Task 263: which rows an erase affects
+
+Raised by the orchestrator during 263.1, after the lead had limited the rule to the row the sequence
+names.
+
+- **Erasing one row of a tall text sizing block changes the others.** The block is blanked on every row it
+  covers, scrollback included. A covered row whose last column the block held is left with a blank tail
+  and, under the first rule, a live wrap mark: the defect this task fixes, reached from another row.
+- **The rule is about what the erase blanked, not which row it named.** An erase that blanks a row's last
+  column ends that row's wrap. This includes a block torn by ICH, a scroll, IL or DL, since those erase it
+  whole. xterm has no such blocks, so its table does not answer this.
+- **It is not "any change ends the wrap".** EL 1 short of the last column, ICH and ordinary writing all
+  change a wrapped row and keep its wrap, as in xterm. A text write that tears a block keeps it too: a line
+  still being printed can overwrite a block's lower rows while it wraps, and ending the wrap would split it.
+- **A one-row block moved by ICH, or by a scroll inside left and right margins, keeps its row's wrap.** Those
+  move cells, they do not erase the row, and xterm keeps the wrap when ICH pushes a wide glyph off the edge.
+  A one-row block is the same case: nothing outside the row being edited is blanked.
+- **The fuzz oracle asserts the same thing:** after an erase, no row whose last column it blanked still
+  wraps. "No wrap outlives a change to its row" would reject the correct cases above, and "every erase ends
+  the cursor row's wrap" would miss the other rows of a block.
+
 ### Task 263 subtasks
 
-- **263.1 — ECH, EL and DCH end the wrap of the cursor row.** One helper beside `set_slot_join`, called by
+- **263.1 — ECH, EL and DCH end the wrap of the cursor row**, and of every row a tall block they erase
+  covered. One helper beside `set_slot_join`, called by
   `erase_chars`, `erase_line_to_end`, `erase_line`, `erase_line_to_beginning` (last column only) and
   `delete_chars`. An operation that returns early changes nothing. Tests: each operation clears the
   mark; EL 1 elsewhere and ICH keep it; the row's own mark about the row above is untouched; `?45` and
   line selection after each. The erased-tail fixtures are reworked in the same commit, keeping the
   padding rule covered where a wrap can still have a gap (a wide glyph or block that wrapped whole and was
-  then overwritten by something narrower).
+  then overwritten by something narrower). **Done.** Ending a wrap marks the row below dirty, because an EL 0
+  over a column nobody wrote changes no cell and the window would keep the old URL grouping.
 - **263.2 — ED ends the wrap of every row it clears.** ED 0, ED 1 and ED 2, including the row below the
   last cleared one and, per `R263.2`, the first screen row. Tests on both screens, with scrollback above,
-  and for ED 1 on the last column of the last row, which is ED 2. The `multicell_ops` fuzz target asserts the rule after every erase.
+  and for ED 1 on the last column of the last row, which is ED 2. The
+  `multicell_ops` fuzz target asserts that no row whose last column an erase blanked still wraps.
 - **263.3 — End-to-end reflow tests.** The file becomes `freminal-terminal-emulator/tests/reflow_wrap_marks.rs`:
   wrapped rows join on widening, `\r\n` rows do not, erased and rewritten rows do not, and narrowing then
   widening restores both kinds. The test that reads a recording is dropped, and the printing tests become
-  assertions. Lands with 263.1, whose fix the third needs.
+  assertions. Lands with 263.1, whose fix the third needs. **Done** with 263.1.
 - **263.4 — Documents.** `docs/vt/` entries for EL, ED, ECH, DCH and ICH, each saying where xterm is matched and
   where it is not; a `fixed` changelog fragment. The
   `DESIGN_DECISIONS.md` record and B.89 were written before the code, as the orchestrator asked.
