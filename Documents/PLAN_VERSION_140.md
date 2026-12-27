@@ -1704,15 +1704,41 @@ medians; before is `61383fc6`, after is `291de42b`):
   match equals the second new one: the focused match is found at once, and comparing the lists stops at the
   first element. A focused match late in the list or gone, and an answer that is the same as what is shown,
   each walk all of it. What the figures do show is that translating costs next to nothing.
-- **`81.C16` therefore stays open** until the frame is timed with both walks in it.
+- **`81.C16` therefore stayed open** until the frame was timed with both walks in it, below.
 - **`splice` is the usual case only:** every match is above the scroll, so nothing is carried. A scroll
-  that affects every match still carries them all, and that is not measured.
+  that affects every match still carries them all; see `splice_all` below.
 
 **Corrected before the next run:** in `accept` and `splice_and_accept` the shown matches are now the answer
 but for the last, which is focused and is not in the answer, so both walks run in full; each benchmark
 checks that they do. `splice_all` is new: every match is pinned below the scroll, so all are carried. A
 scroll renumbers rows of the window only, so 124 by 50 cells allow at most 5,952 such matches. The 100,000
 ID needs a window 1,002 rows tall, which no display has; it bounds the cost and is not a case to expect.
+
+**Final figures** (2026-12-27, 13:10 to 13:20, six rounds, order swapped each round, 42 runs, none
+discarded by the script; medians; before is `61383fc6` with the corrected benchmark, after is `d326cfb9`):
+
+| Benchmark                                  | Before   | After    | Change | Expected            |
+| ------------------------------------------ | -------- | -------- | ------ | ------------------- |
+| `search_100k/highlights` (control)         | 4.704 µs | 4.798 µs | +2.0%  | none                |
+| `search_frame/splice_closed` (control)     | 48.8 ns  | 48.8 ns  | -0.0%  | none                |
+| `splice/1000`                              | 6.65 µs  | 0.27 µs  | -96.0% | as before           |
+| `splice/100000`                            | 642 µs   | 0.44 µs  | -99.9% | about 0.4 µs        |
+| `splice_all/1000` (124 by 50)              | 6.66 µs  | 5.07 µs  | -23.9% | little better       |
+| `splice_all/100000` (1,002 rows tall)      | 651 µs   | 483 µs   | -25.8% | little better       |
+| `accept/1000`                              | 6.49 µs  | 0.70 µs  | -89.2% | much lower          |
+| `accept/100000`                            | 644 µs   | 59.7 µs  | -90.7% | much lower          |
+| `splice_and_accept/1000`                   | 13.2 µs  | 1.96 µs  | -85.2% | -                   |
+| `splice_and_accept/100000`                 | 1.286 ms | 0.061 ms | -95.2% | 0.1 to 0.3 (guess)  |
+
+- **The control that moved is explained by the build, not by the fix.** The previous build of the "after"
+  side, whose product code is identical (only the benchmark file changed since), was timed in the same
+  rounds and gave 4.696 µs, level with "before". Why the newer build is 2% slower on this path is not
+  known; where the code lands in the binary is a guess. Differences of about 2% are below what comparing
+  two builds can resolve.
+- **A run before this one was thrown away whole.** A search in another lane overlapped its first three
+  rounds and the script's check on CPU pressure did not notice. The figures it gave were nearly the same.
+- **Some background activity appears from round 3 on** (idle 93 to 96% before several runs, and a little
+  memory pressure). No figure stands out in those rounds.
 
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
@@ -1869,6 +1895,9 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   before 81.6, so this is about 40 times less. The 591 ms figure is not the one to compare with: the
   heavy regex finds nothing, so that frame never held matches to move. **Home: 81.7** (`R81.24`): measure
   the combined frame first, then bring it under 1 ms, or report that it cannot be and leave the bar.
+  **Closed in 81.7:** 0.061 ms with 100,000 matches and both walks of the list run in full, down from
+  1.286 ms and under the 1 ms bar. The first prediction, 0.6 ms, and the guess of 0.1 to 0.3 ms were both
+  too high.
   **Fix (`R81.26`):** matches stay in row order and rows above a splice keep their numbers, so a binary
   search finds the first match that can change and only the rest are carried. **Predicted before
   measuring:** most of the 0.64 ms goes, leaving the frame at about 0.6 ms.
@@ -1995,8 +2024,11 @@ Taken by the orchestrator on 2026-12-27.
 - **For the pull request, on the fix to 81.7:**
   - Lead with the scroll: 100,000 matches shown, 641 µs to 0.43 µs, the usual case. Beside it, say what a
     scroll that affects every match costs, or why a real terminal cannot produce one.
-  - Never call the 1.223 ms frame a worst case: it left out two walks of the list, so the real frame before
-    the fix cost more.
+  - Never call the 1.223 ms frame a worst case: it left out two walks of the list. With them it was 1.286 ms.
+  - `splice_all` always carries its window size. Its gain is about a quarter, so "almost all gone" is true
+    only of the usual scroll, below the matches.
+  - Say that `highlights` read 2% slower as a control in the last run, and that an older build of the same
+    product code did not.
   - Report the 1.0% lean of `splice_closed` as the 0.7% one was: below what the protocol resolves, on a path
     the fix does not touch.
   - Three times a benchmark here turned out not to reach what it named: the one first chosen to judge 81.6b,
