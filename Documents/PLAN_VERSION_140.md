@@ -1980,7 +1980,11 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   - **Read from the code, not reproduced in a window:** that a pane reaches 0 columns. `pane_grid` keeps at
     least 1 row and not at least 1 column, and nothing records why. A split may take 10% of its parent, with
     no least width in cells, so in an 800-pixel window two nested ones leave about 8 pixels.
-  - **Fix (`R81.33`):** at least 1 column in `pane_grid`, as its own commit. **Home: this task.**
+  - **Shown by a test of the layout code:** in a window of 800 pixels or more, two nested splits at 10% leave
+    a pane narrower than one cell. Still not reproduced in a window.
+  - **Fixed (`R81.33`)** in its own commit: at least 1 column in `pane_grid`, which every resize goes
+    through. Three older tests expected 0 columns; they date from when the function was moved and gave no
+    reason. The emulator test of the text loss arrives with `81.C17b`, since until then it would fail.
 - **`81.C17b` — `Buffer::set_size` itself accepts a width of 0.** The guard behind `81.C17`, for any other
   caller. **Blocked:** `freminal-buffer/src/buffer/resize_and_alt.rs` is being changed by Task 263. **Home:**
   this task's cleanup after 263 merges, with a new grant.

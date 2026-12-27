@@ -182,7 +182,7 @@ pub(super) struct PaneGridMetrics {
 /// A pane's size in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PaneGrid {
-    /// Number of columns.
+    /// Number of columns; always at least 1.
     pub(super) cols: usize,
     /// Number of rows; always at least 1.
     pub(super) rows: usize,
@@ -193,8 +193,10 @@ pub(super) struct PaneGrid {
 /// The gutter inset is taken off the width first so the column count matches
 /// the cell grid the widget actually draws (it shifts its terminal rect right
 /// by the same inset). A dimension whose quotient does not convert to a count
-/// (a zero or non-finite cell size, or a negative height) falls back to 10;
-/// rows are never fewer than 1.
+/// (a zero or non-finite cell size, or a negative height) falls back to 10.
+///
+/// Neither count is ever below 1. The buffer cannot hold text in no columns: a
+/// pane resized to that would lose its whole scrollback, for good.
 pub(super) fn pane_grid(content_rect: Rect, metrics: &PaneGridMetrics) -> PaneGrid {
     let content_width = (content_rect.width() - metrics.gutter_inset_logical).max(0.0);
     let cols = (content_width / metrics.logical_char_w)
@@ -203,7 +205,8 @@ pub(super) fn pane_grid(content_rect: Rect, metrics: &PaneGridMetrics) -> PaneGr
         .unwrap_or_else(|e| {
             error!("Failed to calculate pane width chars: {e}");
             FALLBACK_CELLS
-        });
+        })
+        .max(1);
     let rows = (content_rect.height() / metrics.logical_char_h)
         .floor()
         .approx_as::<usize>()
@@ -454,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn gutter_wider_than_the_pane_clamps_to_zero_columns() {
+    fn gutter_wider_than_the_pane_leaves_one_column() {
         let metrics = PaneGridMetrics {
             gutter_inset_logical: 500.0,
             ..METRICS
@@ -462,18 +465,17 @@ mod tests {
 
         let grid = pane_grid(rect(0.0, 0.0, 100.0, 600.0), &metrics);
 
-        assert_eq!(grid.cols, 0);
+        assert_eq!(grid.cols, 1);
         assert_eq!(grid.rows, 30);
     }
 
     #[test]
-    fn zero_width_rect_has_zero_columns() {
-        assert_eq!(pane_grid(rect(5.0, 0.0, 5.0, 600.0), &METRICS).cols, 0);
-    }
-
-    #[test]
-    fn negative_width_rect_clamps_to_zero_columns() {
-        assert_eq!(pane_grid(rect(50.0, 0.0, 10.0, 600.0), &METRICS).cols, 0);
+    fn columns_are_never_fewer_than_one() {
+        // No width, less than one cell, and a negative width.
+        for max_x in [50.0, 59.0, 10.0] {
+            let grid = pane_grid(rect(50.0, 0.0, max_x, 600.0), &METRICS);
+            assert_eq!(grid.cols, 1, "right edge at {max_x}");
+        }
     }
 
     #[test]
@@ -636,5 +638,56 @@ mod tests {
             });
             assert_eq!(visited, expected);
         }
+    }
+
+    /// A split has a least share of its parent and no least width in cells, so
+    /// nested narrow splits can leave a pane less than one cell wide.
+    #[test]
+    fn every_pane_of_nested_splits_keeps_a_column_at_any_ratio_and_width() {
+        let metrics = PaneGridMetrics {
+            gutter_inset_logical: 6.0,
+            ..METRICS
+        };
+        let mut under_one_cell = 0;
+        for ratio in [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+            let mut ids = PaneIdGenerator::new(0);
+            let (mut tab, first, second) = side_by_side_tab(&mut ids);
+            tab.pane_tree
+                .set_split_ratio(first, SplitDirection::Horizontal, ratio)
+                .unwrap();
+            // Split both halves again, so that a narrow share of a narrow
+            // share exists whichever side the ratio favours.
+            for pane in [first, second] {
+                tab.pane_tree
+                    .split_with_id(
+                        pane,
+                        SplitDirection::Horizontal,
+                        detached_pane(ids.next_id()).0,
+                    )
+                    .unwrap();
+                tab.pane_tree
+                    .set_split_ratio(pane, SplitDirection::Horizontal, ratio)
+                    .unwrap();
+            }
+
+            for width in [0.0, 1.0, 9.0, 50.0, 200.0, 800.0, 3840.0] {
+                let central = rect(0.0, 0.0, width, 600.0);
+                let layout = tab_pane_layout(&tab, central);
+                assert_eq!(layout.panes.len(), 4);
+                for (id, pane) in layout.panes {
+                    let content =
+                        pane_content_rect(pane, central, layout.multiplicity, layout.border_width);
+                    let grid = pane_grid(content, &metrics);
+                    assert!(grid.cols >= 1, "{id}: ratio {ratio}, window {width}");
+                    if width >= 800.0 && content.width() - 6.0 < METRICS.logical_char_w {
+                        under_one_cell += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            under_one_cell > 0,
+            "fixture: an ordinary window can hold a pane under one cell wide"
+        );
     }
 }
