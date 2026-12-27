@@ -58,23 +58,23 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 
 ## Task Summary
 
-| #   | Feature                              | Scope  | Status    | Depends On            |
-| --- | ------------------------------------ | ------ | --------- | --------------------- |
-| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete  | None                  |
-| 261 | Chrome Painter Idiom and Chrome Font | Medium | Planned   | None                  |
-| 78  | Profiles + Quick Profile Switching   | Large  | Planned   | Task 260              |
-| 79  | Theme Preview + Colour Picker        | Medium | Planned   | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned   | Task 78               |
-| 81  | Search Cost, Caps and Benchmark      | Medium | Planned   | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | Planned   | Tasks 260, 261        |
-| 83  | Command Palette                      | Medium | Planned   | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Planned   | Tasks 58, 261         |
-| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
-| 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
-| 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
-| 263 | Stale Soft-Wrap Marks After an Erase | Small  | Planned   | None                  |
-| 264 | Insert-Mode Text Never Wraps         | Small  | Stub      | Task 263              |
-| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
+| #   | Feature                              | Scope  | Status        | Depends On            |
+| --- | ------------------------------------ | ------ | ------------- | --------------------- |
+| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete      | None                  |
+| 261 | Chrome Painter Idiom and Chrome Font | Medium | Planned       | None                  |
+| 78  | Profiles + Quick Profile Switching   | Large  | Planned       | Task 260              |
+| 79  | Theme Preview + Colour Picker        | Medium | Planned       | Tasks 260, 261        |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
+| 81  | Search Cost, Caps and Benchmark      | Medium | Planned       | None                  |
+| 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
+| 83  | Command Palette                      | Medium | Planned       | Task 260              |
+| 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261         |
+| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
+| 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
+| 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
+| 263 | Stale Soft-Wrap Marks After an Erase | Small  | Pending merge | None                  |
+| 264 | Insert-Mode Text Never Wraps         | Small  | Stub          | Task 263              |
+| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79 and Task 259 absorbs B.36.
@@ -1576,6 +1576,7 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
   executes fewer inputs in 300 seconds, so the run would cover less.
 - **`R263.18`** (orchestrator) — a check of a benchmark's fixture may inspect it but not call the measured function,
   because Callgrind counts calls made during setup.
+- **`R263.19`** (orchestrator) — the unstable ED 0 benchmarks are recorded (263.C8), neither fixed nor deleted here.
 
 ### Task 263: which rows an erase affects
 
@@ -1628,7 +1629,7 @@ names.
   tore. Both insert paths now share one primitive that tears blocks without ending a wrap, and the fuzz
   target checks that writing never ends one. EL 1 and ED 1 judge how far they reach only when there is a wrap
   to end. The re-review led to `R263.7` and to the corrected fuzz driver (263.C4, 263.C5). Criterion and the
-  five-minute fuzz run are still to come.
+  five-minute fuzz run passed on the final code; see the measurements.
 
 ### Task 263 cleanup entries
 
@@ -1642,7 +1643,9 @@ names.
   too. The trace shows a false alarm. A four-row block was packed whole, the scrollback limit dropped its top
   row while the others could not be read, and an unscroll brought those back under a blank row. The buffer
   never tore it. **Fixed here:** the oracle remembers each tall block's top row number and excuses the block
-  only once that row has left the buffer. The input is kept as a regression.
+  only once that row has left the buffer. The input is kept as a regression, `block_top_evicted_while_packed`.
+  The crash file the run left behind differs from it in one byte that decoding ignores: same 44 operations, and
+  the same failure on `main`'s code. It passes on the final code.
 - **263.C3 — Text typed in insert mode never wraps.** Found by the re-review; older than this task.
   **Scheduled:** Task 264.
 - **263.C4 — The fuzz target fails after a resize with a partial block on the alternate screen.** Found by the
@@ -1684,6 +1687,10 @@ names.
   comes back on row 3. **Fixed here** (`R263.12`): a block cell is copied only when the range also holds the
   block's top-left cell. The fault was found on a 4x6 screen. The
   regression input shows it on 4x5, because the target has no 6-row screen; the unit tests use 4x6.
+- **263.C8 — Two ED 0 benchmarks give no usable time.** `erase_to_end_of_display_80x24` and
+  `erase_to_end_of_display_from_home_80x24` ranged from -33% to +61% between Criterion rounds on a quiet machine. No
+  time from either is evidence until that is diagnosed. **Scheduled:** `FUTURE_PLANS.md` B.93 (`R263.19`), because
+  diagnosing a benchmark is its own investigation.
 
 ### Task 263 measurements
 
@@ -1738,8 +1745,8 @@ fixed it:
 | snapshot, `after_el2_wrapped`             | 75,081  | 86,709  | +15.5% |
 | snapshot, `after_el2_unwrapped`           | 58,003  | 58,003  | 0      |
 
-ICH is +0.05%, SU and SD are unchanged, and so are the six existing `build_snapshot()` cases. What is left buys
-the wrap check on each erased row. Two of the new cases are over the 5% limit:
+ICH is +0.05%, SU and SD are unchanged, and so are the ten existing `build_snapshot()`
+cases that were counted. What is left buys the wrap check on each erased row. Two of the new cases are over the 5% limit:
 
 - **EL 0 that keeps a wide character's wrap** goes from 191 to 328 instructions an erase (346 before
   it stopped looking up the start of the character twice). It erases one column, so
@@ -1750,7 +1757,10 @@ the wrap check on each erased row. Two of the new cases are over the 5% limit:
 
 A first count gave +6.41% for `el0_unwrapped_80x24`. It was wrong: the benchmark checked its fixture with 24
 erases, and Callgrind counted those in every EL 0 benchmark in the file. The check is gone. A check of a
-benchmark's fixture must not call the function being counted, even outside the timed part.
+benchmark's fixture must not call the function being counted, even outside the timed part. The snapshot benchmarks
+do call `build_snapshot()` at setup. They were counted call by call, and need to be again.
+
+A count repeats exactly for one build. Between two builds of the same product code it moved by up to 0.2%.
 
 The check at the end of each fuzz input, replaying the same 8,398 inputs (Callgrind, two runs each, on a replay
 program built without the sanitizer):
@@ -1761,13 +1771,26 @@ program built without the sanitizer):
 | Hidden primary judged only if compressed | 24.474 / 24.476         | +0.59% | 418                 |
 | Hidden primary always judged (kept)      | 24.443 / 24.439         | +0.45% | 1,495               |
 
+The middle variant scans the rows after every checked operation to know whether they are compressed. The others
+do not, so the inversion belongs to how it was written and not to the rule.
+
 Repeated on the final code for the two variants that matter, on the 8,398 inputs: 20.461 / 20.455 without the
 final check and 20.547 / 20.545 with it, +0.43%. Executions per second were tried on the final code and are
 unusable: five of ten samples began with the machine at most 6% idle. The one pair that began quiet gave 282
 without the check and 275 with it, which is a single pair and weak evidence.
 
-The middle variant scans the rows after every checked operation to know whether they are compressed. The others
-do not, so the inversion belongs to how it was written and not to the rule.
+**Fuzz gate**, on `10c83ead` in the exclusive window: `multicell_ops` for 301 seconds, 103,237 runs from 8,398 saved
+inputs, no failure.
+
+**Criterion**, in the same window: six before-and-after rounds of 31 benchmarks, every sample at least 97% idle at
+its start. Round 1 followed a period of heavy load and was out of line (+28% on cases whose instruction counts are
+equal), so the spare replaces it.
+The figures are medians of the five round medians. With round 1 instead of the spare the conclusion is the same (+44%
+and +8%). Only the two accepted cases rose more than 5%: `el0_wide_gap_80x24` +43% (251 to
+359 ns for 24 erases) and the snapshot after EL 2 on a wrapped row +8% (6.19 to 6.70 microseconds). No build control
+was run for them, because their instruction counts already explain them; the orchestrator
+agreed, as `R263.13` asks for one above 5%. The two ED 0 cases ranged from -33% to
++61% between rounds, so their times say nothing.
 
 ### Task 263: the EL 0 rule and fish
 

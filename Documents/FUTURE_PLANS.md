@@ -1436,6 +1436,28 @@ insert or region scroll. **Scope:** Small to Medium.
 
 ---
 
+### B.93 — The ED 0 Benchmarks Do Not Give Stable Times
+
+**Severity: Low** | **Reference: Task 263 (cleanup entry 263.C8)**
+
+Found by Task 263's Criterion run. `bench_erase_display/erase_to_end_of_display_80x24` and
+`erase_to_end_of_display_from_home_80x24` moved between -33% and +61% from round to round, before against after, on
+a machine at least 97% idle at each sample. Most other benchmarks in the same rounds stayed within a few percent.
+
+- **Impact:** a time from either is not evidence, for or against a change, until this is diagnosed. Nothing in the
+  output says so. Their Callgrind counts repeat exactly and can be used.
+- **Lead, from reading only:** the timed closure owns the buffer and does not return it, so dropping it is timed too.
+  The first case runs about 420 instructions in the erase and reports about 7 microseconds, so most of its time is
+  something else. That cannot be the whole cause: `erase_display_200x50` has the same shape and stayed within 5%.
+- **Approach:** find the cause first. If the lead holds, return the buffer from the closure. That changes what
+  is timed, so earlier times stop being comparable. Check the file's other benchmarks for the same shape. Do not
+  delete the two.
+- **Verification:** five rounds of one unchanged build agree within the 2% that builds alone can cause.
+
+**Trigger:** the next change to ED 0, or to a benchmark shaped like these, that needs a time. **Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
