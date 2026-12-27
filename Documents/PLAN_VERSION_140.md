@@ -1707,14 +1707,20 @@ fixing the first, also by reading.
   limit; the narrowest letters overflow a line before it. _Fixed_ here (`R265.20`). Caching the
   measurement is `FUTURE_PLANS.md` B.92.
 
+  **Only with notifications turned on.** `[notifications] enabled` is off by default, and every
+  route below shows nothing without it. Messages freminal shows regardless carry fixed text or a
+  byte count, never text a program chose.
+
   | Sent by a program               | Most text                      | Shown for               |
   | ------------------------------- | ------------------------------ | ----------------------- |
   | OSC 9 or 777 notification       | About 1 MB (`MAX_OSC_BYTES`)   | 6 s, longer if hovered  |
   | Critical OSC 99 notification    | 1,024 chars per title and body | Until dismissed         |
-  | Failed command, faked (OSC 133) | A screenful of text            | 15 s, longer if hovered |
+  | Failed command, faked (OSC 133) | The visible cells, 256 B each  | 15 s, longer if hovered |
 
-  So no single message was both huge and lasting. A program could keep the cost up by sending more,
-  and up to five messages show at once.
+  The largest text and the message that stays until dismissed are different routes. A faked command
+  is in between: combining marks can fill every cell, which by estimate reaches about a million
+  chars on a large screen, for 15 s. Any of them could be kept up by sending more, and up to five
+  messages show at once.
 
   Chars measured per frame for one error toast, which do not depend on the machine's load. The times
   are approximate: release build, shared machine. "Before" is `89c98b3d`. The toast measured is an
