@@ -19,34 +19,34 @@
 use std::ops::Range;
 
 use conv2::ConvUtil;
+use freminal_common::gui_theme::UiFont;
 
-/// Narrowest a tab is ever drawn, in egui points (the whole tab: margins, close
-/// button and label). Points are chrome units, scaled with the display and
+/// Narrowest a tab is ever drawn with proportional chrome text, in egui points
+/// (the whole tab: margins, close button and label). [`TabWidths`] has the
+/// bounds for monospace text. Points are chrome units, scaled with the display and
 /// untouched by terminal zoom.
 ///
 /// Chosen so the label area holds about 12 average characters. Measured with
-/// the egui proportional face the chrome uses (egui's built-in Ubuntu-Light;
-/// freminal only changes the monospace family), 13 pt: the pangram "The quick
-/// brown fox jumps over the lazy dog" is 256.9 pt for 43 characters, an
-/// average advance of 5.97 pt; file-path and prompt-like titles measure 5.86 to
-/// 5.97 pt. Reserved beside the label, with no status icons: tab frame 18 pt
-/// (8 pt margin plus a 1 pt stroke on each side), 8 pt item spacing and the
-/// close button at 27.6 pt (its glyph plus 10 pt padding on each side), 53.6 pt
-/// in the roomier of the two chrome profiles. `125 - 53.6 = 71.4` pt, which is
-/// 11.96 characters.
+/// the proportional face the chrome uses (the bundled IBM Plex Sans), 13 pt:
+/// the pangram "The quick brown fox jumps over the lazy dog" is 257.75 pt for
+/// 43 characters, an average advance of 5.99 pt. Reserved beside the label, with
+/// no status icons: tab frame 18 pt (8 pt margin plus a 1 pt stroke on each
+/// side), 8 pt item spacing and the close button at 27.6 pt (its glyph plus
+/// 10 pt padding on each side), 53.6 pt in the roomier of the two chrome
+/// profiles. `125 - 53.6 = 71.4` pt, which is 11.9 characters.
 pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 
-/// Widest a tab is ever drawn, in egui points (the whole tab: margins, close
-/// button and label). Scaled with the display, untouched by terminal zoom.
+/// Widest a tab is ever drawn with proportional chrome text, in egui points (the
+/// whole tab: margins, close button and label). Scaled with the display, untouched by terminal zoom.
 ///
 /// Chosen so the label area holds about 32 average characters, so a long title
 /// cannot take more than this much of the bar. Measured as for
-/// [`TAB_MIN_WIDTH`]: 5.97 pt per character and 53.6 pt reserved beside the
-/// label, so `245 - 53.6 = 191.4` pt, which is 32.1 characters.
+/// [`TAB_MIN_WIDTH`]: 5.99 pt per character and 53.6 pt reserved beside the
+/// label, so `245 - 53.6 = 191.4` pt, which is 31.9 characters.
 pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 
-/// Widest the overflow menu is ever drawn, in egui points (the whole entry:
-/// padding, bell icon, program-status badge icon and name). Scaled with the
+/// Widest the overflow menu is ever drawn with proportional chrome text, in egui
+/// points (the whole entry: padding, bell icon, program-status badge icon and name). Scaled with the
 /// display, untouched by terminal zoom.
 ///
 /// The menu is as wide as its widest entry, between [`TAB_MAX_WIDTH`] and this,
@@ -56,20 +56,64 @@ pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 /// share the room with. Measured as for [`TAB_MIN_WIDTH`], on the entry the menu
 /// lays out (a selectable button of the bell icon, the widest badge icon, the
 /// name and the grow atom, in the menu popup's style) with the font of a menu
-/// entry, which advances 5.97 pt per average character like the tab label: the
+/// entry, which advances 5.99 pt per average character like the tab label: the
 /// padding, the two icons and the gaps beside them take 31.25 pt, so
-/// `412 - 31.25 = 380.75` pt, which is 63.7 characters. The guard test reads
+/// `412 - 31.25 = 380.75` pt, which is 63.5 characters. The guard test reads
 /// both off a live button.
 pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 412.0;
 
-const _: () = assert!(
-    OVERFLOW_MENU_MAX_WIDTH > TAB_MAX_WIDTH,
-    "the overflow menu may grow past the width of a tab"
-);
+/// The bounds on how wide a tab and the overflow menu are drawn, in egui
+/// points, for one kind of chrome typeface.
+///
+/// A monospace character is wider than the average proportional one, so the
+/// bounds are wider with it: both hold the same number of characters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TabWidths {
+    /// Narrowest a tab is ever drawn; room for about 12 characters.
+    pub(super) min: f32,
+    /// Widest a tab is ever drawn; room for about 32 characters.
+    pub(super) max: f32,
+    /// Widest the overflow menu is ever drawn; room for about 64 characters.
+    pub(super) overflow_menu_max: f32,
+}
+
+impl TabWidths {
+    /// The bounds in proportional text.
+    const PROPORTIONAL: Self = Self {
+        min: TAB_MIN_WIDTH,
+        max: TAB_MAX_WIDTH,
+        overflow_menu_max: OVERFLOW_MENU_MAX_WIDTH,
+    };
+
+    /// The bounds in monospace text, measured the same way with the bundled
+    /// `CaskaydiaCove` at 13 pt, which advances 7.62 pt per character. Only the
+    /// name's room grows: what is reserved beside it is the same, so
+    /// `142 - 53.6 = 88.4` pt is 11.6 characters, `295 - 53.6 = 241.4` pt is
+    /// 31.7, and `518 - 31.25 = 486.75` pt is 63.9, in the roomier of the two
+    /// chrome profiles.
+    const MONOSPACE: Self = Self {
+        min: 142.0,
+        max: 295.0,
+        overflow_menu_max: 518.0,
+    };
+
+    /// The bounds for chrome text in `font`.
+    pub(super) const fn of(font: UiFont) -> Self {
+        match font {
+            UiFont::Proportional => Self::PROPORTIONAL,
+            UiFont::Monospace => Self::MONOSPACE,
+        }
+    }
+
+    /// Whether the bounds are positive and in order.
+    const fn are_ordered(self) -> bool {
+        self.min > 0.0 && self.min < self.max && self.max < self.overflow_menu_max
+    }
+}
 
 const _: () = assert!(
-    TAB_MIN_WIDTH > 0.0 && TAB_MIN_WIDTH < TAB_MAX_WIDTH,
-    "the tab width bounds must be positive and ordered"
+    TabWidths::PROPORTIONAL.are_ordered() && TabWidths::MONOSPACE.are_ordered(),
+    "a tab's bounds are positive and ordered, and the overflow menu may grow past a tab"
 );
 
 /// Narrowest a group chip is ever drawn, in egui points. Scaled with the
@@ -923,12 +967,13 @@ mod tests {
         assert!(!l.has_overflow());
     }
 
-    /// Width of `text` in the 13 pt proportional chrome font, in points.
+    /// Width of `text` at 13 pt in the chrome font of the live style, in points.
     fn label_width(ui: &egui::Ui, text: &str) -> f32 {
+        let family = egui::TextStyle::Button.resolve(ui.style()).family;
         ui.painter()
             .layout_no_wrap(
                 text.to_owned(),
-                egui::FontId::proportional(13.0),
+                egui::FontId::new(13.0, family),
                 egui::Color32::WHITE,
             )
             .size()
@@ -965,9 +1010,9 @@ mod tests {
         frame + item_spacing + close_width
     }
 
-    /// Average advance of the 13 pt proportional chrome font over mixed-case
+    /// Average advance of the 13 pt chrome font of `profile` over mixed-case
     /// English text, in points per character.
-    fn average_advance() -> f32 {
+    fn average_advance(profile: StyleProfile) -> f32 {
         const TEXT: &str = "The quick brown fox jumps over the lazy dog";
         let ctx = egui::Context::default();
         let _ = setup_font_files(
@@ -978,6 +1023,7 @@ mod tests {
                 enable_system_last_resort: false,
             },
         );
+        ctx.global_style_mut(|style| apply_chrome_spacing(style, &profile.defaults()));
         let mut width = 0.0;
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             width = label_width(ui, TEXT);
@@ -1018,7 +1064,10 @@ mod tests {
             // for a name wider than the maximum so it is never cut.
             let room = egui::Rect::from_min_size(
                 ui.next_widget_position(),
-                egui::vec2(2.0 * OVERFLOW_MENU_MAX_WIDTH, ui.spacing().interact_size.y),
+                egui::vec2(
+                    2.0 * TabWidths::of(theme.ui_font).overflow_menu_max,
+                    ui.spacing().interact_size.y,
+                ),
             );
             let builder = egui::UiBuilder::new()
                 .id_salt("menu_entry_guard_probe")
@@ -1079,7 +1128,8 @@ mod tests {
     fn menu_maximum_holds_the_intended_number_of_characters_of_the_menu_font() {
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
             let (reserved, advance) = menu_entry_metrics(profile);
-            let chars = (OVERFLOW_MENU_MAX_WIDTH - reserved) / advance;
+            let widths = TabWidths::of(profile.defaults().ui_font);
+            let chars = (widths.overflow_menu_max - reserved) / advance;
             assert!(
                 (62.0..=66.0).contains(&chars),
                 "{profile:?}: the menu maximum holds {chars} characters \
@@ -1093,11 +1143,12 @@ mod tests {
     /// silently leave tabs that show half the title they were meant to.
     #[test]
     fn bounds_hold_the_intended_number_of_characters_of_the_chrome_font() {
-        let advance = average_advance();
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let advance = average_advance(profile);
+            let widths = TabWidths::of(profile.defaults().ui_font);
             let label_area = |width: f32| width - reserved_width(profile);
-            let min_chars = label_area(TAB_MIN_WIDTH) / advance;
-            let max_chars = label_area(TAB_MAX_WIDTH) / advance;
+            let min_chars = label_area(widths.min) / advance;
+            let max_chars = label_area(widths.max) / advance;
             assert!(
                 (11.0..=13.0).contains(&min_chars),
                 "{profile:?}: minimum holds {min_chars} characters"

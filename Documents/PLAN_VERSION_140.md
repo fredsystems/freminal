@@ -60,7 +60,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 
 | #   | Feature                              | Scope  | Status    | Depends On            |
 | --- | ------------------------------------ | ------ | --------- | --------------------- |
-| 260 | v0.14.0 UI and Action Foundation     | Medium | Planned   | None                  |
+| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete  | None                  |
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Planned   | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Planned   | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Planned   | Tasks 260, 261        |
@@ -69,7 +69,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 82  | Quick-Select / Hints Mode            | Medium | Planned   | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Planned   | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned   | Tasks 58, 261         |
-| 258 | Remove the Legacy OSC 133 Marker     | Small  | Planned   | None (was B.79)       |
+| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
@@ -577,6 +577,520 @@ pass. Do not retrofit settings, search or menus here — that is Task 262. Any n
 carries a `widget_info` entry: across `freminal/src` there is exactly one today
 (`menu.rs:3592`), and replacing a label with paint silently drops it from the accessibility tree.
 
+### Task 261 activation (2026-12-26)
+
+Written against `75db1a12`; line numbers are as of that commit. Every `Q261.x` was ruled the same
+day (see "Rulings" below), and the subtasks here are as amended by those rulings.
+
+#### Corrections to the recon above
+
+- **B.13's hover-switch half is already fixed upstream.** In the pinned egui 0.38.1 a
+  `MenuButton` inside an `egui::MenuBar` opens on hover while a sibling menu is open, and
+  `show_menu_bar` (`menu.rs:565`) uses exactly that. A headless pass over a two-menu bar confirmed
+  it: click the first, hover the second, the second opens; with none open, hover opens nothing.
+  B.13's text describes an older egui.
+- **`tab_frame` reads `egui::Visuals`, not `ChromeRole`.** The roles reach it through
+  `build_visuals`. The painters keep that route, so they need no palette parameter.
+- **A new proportional face is not confined to `fonts.rs`.** `TAB_MIN_WIDTH`, `TAB_MAX_WIDTH` and
+  `OVERFLOW_MENU_MAX_WIDTH` (`tab_strip_layout.rs:37-63`) were derived from the chrome font's
+  average advance and are guarded by tests there. See `Q261.1` and `Q261.3`.
+- **The scope list is short by several files.** See `Q261.3`.
+- **`ChromeRole` has no warning role**, and on some themes `Accent` is a weaker pane highlight than
+  today's `ansi[12]`. See `Q261.5`.
+
+#### Proposed painter API
+
+A new module, `freminal/src/gui/chrome_paint/`, one concept per file. The painters take the shape
+from the profile and the colours from the live `Visuals`. Names may change in review; the split
+between painters and tab-only geometry should not.
+
+| Item                                     | What it is                                                                                                                  | Lifted from                                             |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `ChromeShape::{Soft, Hard}`              | The shape family, from `ChromeShape::of(StyleProfile)`; replaces the profile match in `TabGeometry`                         | `TabShape`, `TabGeometry::of`                           |
+| `SurfaceLook::{Selected, Hovered, Idle}` | The state of an item; changes colours, never geometry                                                                       | `TabLook`                                               |
+| `ChromeShape::item_frame(ui, look)`      | The `egui::Frame` of a pill or square item, the same size in every look                                                     | `tab_frame`, `tab_stroke_width`                         |
+| `clipped_row(ui, layout, contents)`      | A row that clips its content and never grows its parent                                                                     | `show_clipped_row`                                      |
+| `Reveal::{Shown, Reserved}`              | Whether a hover-revealed control is drawn, or only its room is kept                                                         | `CloseButton`                                           |
+| `close_button(ui, shape, reveal, ink)`   | The round-target button, with the rule that a press which began before it appeared belongs to its parent                    | `show_close_button`, `allocate_close_hit`, `CloseDrawn` |
+| `count_badge(ui, text, size, ink)`       | A count in a round pill, with its `widget_info`                                                                             | `show_chip_count`                                       |
+| `item_row(ui, shape, state, label, ...)` | **New.** A full-width selectable list row built on `item_frame` and `clipped_row`, exposed as a selectable label            | None                                                    |
+| `card_frame(ui)`                         | **New.** The frame of a floating panel: window fill, border, radius, shadow                                                 | None                                                    |
+| `PaneBorderInk::of(palette, broadcast)`  | Focused and unfocused border colours, and the broadcast label's pair; takes the palette because `Visuals` has no equivalent | `app_impl.rs:4196-4211`, `:4315-4316`                   |
+
+`TabGeometry` keeps what only a tab strip has: the gap, dividers, bar spacing, panel frame, group
+line and bell underline. The tab bar's drag, rename and grouping code does not move.
+
+#### Surfaces the painters serve
+
+| Surface                          | Task | Uses                                                                                           |
+| -------------------------------- | ---- | ---------------------------------------------------------------------------------------------- |
+| Tabs and group chips             | 261  | `item_frame`, `clipped_row`, `close_button`, `count_badge`                                     |
+| Pane borders, broadcast label    | 261  | `PaneBorderInk`                                                                                |
+| Theme list, palette editor panel | 79   | `item_row` with a hovered look distinct from selected (hover previews), `card_frame`           |
+| Hint labels                      | 82   | The pill shape and a fill/text ink pair; drawn over cells, so it lays itself out               |
+| Command palette                  | 83   | `card_frame`, `item_row` with a trailing key-binding column and a disabled state               |
+| Pane title band                  | 96   | `item_frame` colours for focused and unfocused, `clipped_row`, `close_button`, `PaneBorderInk` |
+| Settings, search, menus          | 262  | `card_frame`, `item_row`, `close_button`                                                       |
+
+Two needs follow for 261.5: `item_row` has a disabled state, and it has room for trailing content.
+
+#### How "the look is unchanged" is demonstrated
+
+Three independent checks. Each lift subtask (261.2–261.4) must pass the first two:
+
+1. **Recorded shapes.** 261.1 records every shape the real `show_tab_bar` paints over a matrix of
+   profiles, themes, scale factors and tab states. A lift must leave the record byte-identical, and
+   the record file must not appear in its diff.
+2. **The existing tests, unedited.** `menu.rs` and `tab_geometry.rs` tests may change only in the
+   path or name of a moved item. A changed expected value is a stop.
+3. **Hands-on.** Checkpoint `V1` below. Neither check above can judge appearance.
+
+The record is a branch-only tool: it depends on exact float output, so 261.10 deletes it, and the
+permanent guards are the recipe tests each painter gains.
+
+#### Order
+
+```text
+261.1 ─► 261.C3 ─► 261.2 ─► 261.3 ─► 261.4 ─► 261.5 ─► V1
+V1 ─► 261.6 ─► 261.7 ─► V2 ─► 261.8 ─► V3 ─► 261.9 ─► 261.10
+```
+
+261.1–261.5 edit the same region of `menu.rs` or the same new module, so they are strictly serial.
+Once 261.2 has created the module, 261.8 shares only its `mod` lines with the others, so it could
+run at the same time in a second worktree; in this one worktree it runs in sequence. 261.9 edits
+the `menu.rs` test module, so it is logically independent but not file-parallel.
+
+**Hands-on checkpoints.** Work stops at each until the orchestrator says to continue: `V1` the
+lifted tab bar beside `main`, and the gallery's rows and cards; `V2` the chrome font in both
+profiles; `V3` pane borders and broadcast mode on a dark theme, a light theme and `xterm-default`.
+The lead does not open windows itself.
+
+Every subtask runs the version's three verification commands, referred to below as **the suite**:
+`cargo xtask test`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` and
+`cargo machete`.
+
+#### 261.1 — Record the tab bar's current look and cost
+
+- **Scope:** the `#[cfg(test)]` module of `menu.rs`; one new record file,
+  `freminal/src/gui/testdata/tab_bar_look.txt`. No production code.
+- **What:** using the existing `bar_frame_at` route, dump every painted shape in order (kind, rect,
+  clip, fill, stroke, radius, text, text colour) for: both profiles; `catppuccin-mocha`,
+  `catppuccin-latte` and `xterm-default`; scale factors 1.0, 1.25 and 2.0; and the states active,
+  idle, hovered, belled, close button hovered, renaming, tab dragged, chip expanded, chip collapsed
+  with a count, chip dragged and overflowing. Compare the dump with the file. Capture the
+  `tab_bar` bench group on this commit.
+- **Deliverable:** the test, the record, and the bench numbers in this section.
+- **Verification:** the suite. The test fails when one fill, one radius and one offset are each
+  altered by hand (then restored). Two consecutive runs give the same dump.
+- **Prohibitions / stop:** do not rewrite existing helpers. Stop if the dump is not deterministic.
+- **Done (2026-12-26).** 216 scenarios (2 profiles, 3 themes, 3 scale factors, 12 states). The record
+  holds a fingerprint per scenario over exact coordinates; `FREMINAL_TAB_BAR_LOOK=<dir>` writes the
+  shapes in full. A changed fill, a radius of 7 for 8 and a gap of 4.05 pt for 4 each failed the
+  three tests of the profile concerned. Baseline, from a kept binary so that later runs can be
+  interleaved with it:
+
+  | `tab_bar/`           | Median   |
+  | -------------------- | -------- |
+  | `few_tabs/4`         | 19.29 µs |
+  | `overflow/40`        | 38.46 µs |
+  | `groups/12`          | 48.60 µs |
+  | `overflow_groups/40` | 46.10 µs |
+  | `long_titles/8`      | 33.06 µs |
+  | `mid_drag/8`         | 32.47 µs |
+
+#### 261.2 — The item frame and the clipped row
+
+- **Gated by:** `Q261.2`, `Q261.3`.
+- **Scope:** new `chrome_paint/mod.rs` and `chrome_paint/surface.rs`; the `mod` line in
+  `gui/mod.rs`; `tab_geometry.rs`; `menu.rs` 177–199 and 1164–3680, and its tests.
+- **What:** add `ChromeShape`, `SurfaceLook`, `item_frame` and `clipped_row`. `tab_frame` and
+  `paint_group_chip` call them; `TabGeometry` holds a `ChromeShape`; `TabShape` and `TabLook` are
+  removed. Correct the stale doc comments of `261.C1`.
+- **Deliverable:** the painters, with recipe tests giving the exact fill, stroke, radius and margin
+  for each shape and look, and a test that every look has the same total margin.
+- **Verification:** the suite; the record unchanged; the `tab_bar` benches against 261.1.
+- **Prohibitions / stop:** no colour, size or spacing change; no visibility wider than
+  `pub(in crate::gui)`. Stop if the record changes, or if a bench regresses past 15%.
+- **Done (2026-12-26).** The record is unchanged. Benches against 261.1, interleaved: every one within
+  ±2%. `few_tabs/4` first read +12.8% on a loaded machine; five back-to-back pairs then gave about
+  1% faster each time. `TabShape`, `TabLook`, `tab_frame`, `tab_stroke_width` and `show_clipped_row`
+  are gone from the tab bar. `261.C1` done.
+
+#### 261.3 — The hover-revealed icon button
+
+- **Scope:** new `chrome_paint/close_button.rs`; `tab_geometry.rs`; `menu.rs` 1164–3680, its
+  `CloseDrawn` type (`:221-275`) and its tests.
+- **What:** move `CloseMark`, the `CLOSE_*` constants, `CloseDrawn`, `allocate_close_hit` and
+  `show_close_button` into `close_button`, taking a `Reveal` and an ink pair. Whether to reveal
+  stays the caller's decision (`close_button_of` stays in the tab bar).
+- **Deliverable:** the painter; the moved geometry tests; a test through `close_button` alone that a
+  press which began on the reserved room does not click.
+- **Verification:** the suite; the record unchanged; the `tab_bar` benches against 261.1.
+- **Prohibitions / stop:** do not change the hit area, the press rule or the cursor affordance. The
+  missing accessible name is `261.C4`, not a side effect here. Stop if the record changes, or if a
+  bench regresses past 15%.
+- **Done (2026-12-26).** The record is unchanged; every bench is within ±0.7% of 261.1 (minimum of
+  five interleaved passes, used from here on because the machine is shared). The painter is named
+  `close_button`, in `chrome_paint/close_button.rs`: what exists draws one hand-placed cross, and a
+  version for any icon would have had no caller.
+
+#### 261.4 — The count badge
+
+- **Scope:** new `chrome_paint/badge.rs`; `menu.rs` 1164–3680 and its tests.
+- **What:** move `show_chip_count` to `count_badge`, taking the text and an ink pair and keeping its
+  `widget_info`. `show_chip_content` calls it.
+- **Deliverable:** the painter, with tests for its minimum width, height cap and accessible value.
+- **Verification:** the suite; the record unchanged; the `tab_bar` benches against 261.1, with
+  `groups/12` and `overflow_groups/40` recorded here as the lift's result.
+- **Prohibitions / stop:** the existing per-theme count contrast test stays as it is. Stop if the
+  record changes, or if a bench regresses past 15%.
+- **Done (2026-12-26).** The record is unchanged. Against 261.1, minimum of five interleaved passes:
+  `groups/12` 48.28 to 48.19 µs (-0.2%), `overflow_groups/40` 46.29 to 45.54 µs (-1.6%), every
+  other bench within ±1%.
+
+#### 261.5 — The list row and the card, shown in the gallery
+
+- **Gated by:** `Q261.3`, `Q261.4`.
+- **Scope:** new `chrome_paint/row.rs`; `chrome_paint/surface.rs`; `chrome_preview.rs`;
+  `freminal/examples/chrome_gallery.rs`.
+- **What:** add `item_row` (selected, hovered, idle and disabled; optional trailing content;
+  selectable-label `widget_info`) and `card_frame`. The gallery draws a card holding a list of rows
+  in every state, for both profiles, through `chrome_preview`.
+- **Deliverable:** the painters, the gallery section, and tests: a row's height is the same in every
+  state; its text clears 4.5:1 on its own fill in every bundled theme and both profiles, except in
+  the disabled state; the row appears once in the accessibility tree with its selected state.
+- **Verification:** the suite. Then checkpoint `V1`.
+- **Prohibitions / stop:** no product surface adopts them here (Tasks 79, 83 and 262 do). No
+  `#[allow(dead_code)]`. Stop if a theme cannot clear 4.5:1 without a new colour.
+- **Done (2026-12-26).** Every bundled theme clears 4.5:1 in both profiles for the selected, idle and
+  hovered looks, label and trailing text alike. The signature is
+  `item_row(ui, shape, state, label, trailing)`: the label is text rather than a closure, so the row
+  itself names it once for accessibility and cuts it before the trailing content. Hover comes from
+  the pointer or the keyboard focus, so a caller passes only selected, idle or disabled.
+  `card_frame(ui)` takes no shape, because the border, radius and shadow already come from the live
+  style. The gallery shows a card of five rows. Checkpoint `V1` is open.
+
+#### 261.6 — `UiFont` on `GuiTheme`
+
+- **Gated by:** `Q261.3`, `Q261.6`.
+- **Scope:** `freminal-common/src/gui_theme.rs`; `chrome_style.rs`; `chrome_paint/badge.rs`;
+  `tab_strip_layout.rs` (width bounds and their tests); the uses of those bounds in `menu.rs`
+  1164–3680; the record file; `changelog.d/`.
+- **What:** add `UiFont::{Proportional, Monospace}` (`Copy`, serde) and a `GuiTheme::ui_font` field:
+  Modern proportional, Retro monospace. `apply_chrome_spacing` maps it onto the family of every
+  `Style::text_styles` entry except `Monospace`. The style hook already re-runs when `GuiTheme`
+  changes, so a profile switch or a live preview needs no font rebuild and no `ChromeFonts` change.
+  `count_badge` takes its family from the style. The width bounds become a function of `UiFont`, so
+  both profiles keep about 12 and 32 label characters. Add the `changed` fragment for Retro.
+- **Deliverable:** the type, the mapping and tests: exact profile defaults, TOML round trip, the
+  mapping for both fonts, the character guards for both profiles, and unchanged tab-panel height.
+- **Verification:** the suite; `cargo xtask changelog check`; the `tab_bar` benches. The record
+  changes **only** for Retro, and is re-recorded in this commit.
+- **Prohibitions / stop:** no new user config option. Stop if Modern's record changes.
+- **Done (2026-12-27).** All 108 Modern scenarios are identical. The 108 Retro ones were compared shape
+  by shape before re-recording: the same shapes in the same order, with no fill, border, radius or
+  text colour changed. Text changed face, shapes moved along the bar, and nothing moved vertically
+  except while renaming, by at most 0.125 pt. Retro tabs are 142 to 295 pt wide and its overflow menu
+  up to 518 pt; Modern's 125, 245 and 412 are untouched. A chip keeps its 125 pt limit in both, which
+  is about 14 monospace characters. `groups/12` -0.5%, `overflow_groups/40` -0.5% against 261.1. The
+  bench group draws Modern only. The Settings window has no chrome fonts (`R261.9`), so in Retro it
+  uses egui's own monospace face until Task 262.
+
+#### 261.7 — The bundled proportional face
+
+- **Gated by:** `Q261.1`, `Q261.3`.
+- **Scope:** `fonts.rs`; `res/IBMPlexSans-Regular.ttf`; `res/fonts/IBMPlexSans-LICENSE.txt`;
+  `ATTRIBUTIONS.md`; the record file; `changelog.d/`.
+- **What:** embed IBM Plex Sans (`R261.1`), unmodified, from its tagged upstream release, and put it first in
+  `FontFamily::Proportional`, keeping epaint's fonts behind it as fallbacks. Add the emoji and
+  last-resort fallbacks to the proportional family too (`261.C2`). The proportional width bounds and
+  their guards do not change. Add the `changed` fragment, area `fonts`.
+- **Deliverable:** the face, its licence and attribution, the fragment, and tests: the proportional
+  family resolves ASCII from the new face, every fallback is present, and the user's terminal font
+  is **not** inserted into it. Record the binary-size change here.
+- **Verification:** the suite; `cargo xtask changelog check`; the `tab_bar` benches; the record
+  re-recorded. Then checkpoint `V2`.
+- **Prohibitions / stop:** no egui pin or feature change. No face whose licence text is not in the
+  tree. Stop if the licence of the downloaded release differs from the one ruled on, if a width guard
+  fails, or if the tab bar's height changes.
+- **Done (2026-12-27).** `@ibm/plex-sans@1.3.6`, checksum verified, file byte-identical to the release;
+  OFL 1.1 with the reserved name "Plex", as ruled. It adds 208 KB (207,768 bytes) of embedded data.
+  - **`R261.1`'s premise holds.** The average advance is 5.994 pt against 5.975, so no width bound or
+    guard was edited: a Modern tab holds 11.9 to 31.9 characters and the menu 63.5. The resting bar
+    is still 31 pt (Modern) and 41 pt (Retro) tall.
+  - **The record.** All 108 Retro scenarios are identical. In Modern the shapes, their order and every
+    colour are the same; text is one line of 17 pt instead of 15, so it starts 1 pt higher, and the
+    count pill and the `+` button are 2 pt taller. The rename field also grows (`261.C11`).
+  - The comparison found `261.C8`, which was fixed first. `261.C2` and `261.C9` are done here.
+  - Benches against 261.1, on a quiet machine with `main` merged, as the mean of six interleaved
+    pairs: `groups/12` -0.5%, `overflow_groups/40` +0.5%. The other four are within 1%. An earlier
+    +2.5% on `overflow_groups/40` was machine load.
+    Checkpoint `V2` was cleared by the maintainer on 2026-12-27, with `261.C12` as its one finding.
+
+#### 261.8 — Pane borders and the broadcast label
+
+- **Gated by:** `Q261.3`, `Q261.5`.
+- **Scope:** `app_impl.rs` 4170–4334; new `chrome_paint/pane_border.rs` and its `mod` line;
+  `freminal-common/src/themes.rs` (one resolver and its tests); `FUTURE_PLANS.md` (B.84);
+  `changelog.d/`.
+- **What:** `PaneBorderInk::of(palette, broadcast)` replaces the hard-coded grey and `ansi[12]`, with
+  the broadcast state passed as an enum. The broadcast colours keep their values, with a comment
+  giving the reason (`R261.5`). The label keeps its look and gains a `widget_info` entry
+  (`261.C6`). Which divider segments light up does not change. Add B.84 and the `changed` fragment,
+  area `tabs-and-panes`.
+- **Deliverable:** the ink type, the call site, B.84, and tests over every bundled theme that the
+  focused colour keeps 3:1 against the background and stays distinct from the unfocused one.
+- **Verification:** the suite; `cargo xtask changelog check`. A headless test shows that a click and
+  a hover under the label still reach the pane. Then checkpoint `V3`.
+- **Prohibitions / stop:** do not touch divider geometry, hit areas, damage logic or the resize HUD
+  (`261.C5`). Stop if naming the label for accessibility changes the pane's pointer handling.
+- **Done (2026-12-27).** The resolver is `ThemePalette::pane_border_colors`; the ink type, its
+  `KeyboardAudience` and the label painter are in `chrome_paint/pane_border.rs`. `261.C6` is done here.
+  - **The limits hold on all 27 themes:** focused at least 3:1 against the terminal background, the
+    others at most 2:1, and at least 1.73:1 between the two (`rose-pine-dawn`).
+  - The floor moves the accent on two themes: `xterm-default` (2.23 to 3.67) and `ayu-light` (2.97 to
+    3.59). The ceiling fades the border on 22. `xterm-default` is where both act: the plain roles
+    would differ by 1.15:1 and the resolved ones by 1.84:1.
+  - On light themes the fixed grey was up to 7.7:1, stronger than the focused border. Two dark themes
+    lose some difference against the old colours: `gruvbox-dark` 3.00 to 1.76, `solarized-dark` 2.55 to
+    2.04.
+  - **The `gruvbox-dark` narrowing is a trade-off the maintainer accepted at gate 3**, after being shown
+    the figure and the point that focused against unfocused is the comparison the eye makes. That
+    theme was in the gate's list for this reason. The limits guarantee only 1.5:1 between the two.
+    What was traded: borders in the theme's own colours, and light themes where the fixed grey no
+    longer outweighs the focused border, against a stronger contrast on Gruvbox. The alternatives not
+    taken were to keep the fixed grey and `ansi[12]`, and to add a higher floor between the two
+    borders, which would push the accent away from the theme's own or fade the other borders further.
+  - The label's name senses nothing, and a test compares a hover and a click with and without it.
+    Checkpoint `V3` was cleared by the maintainer on 2026-12-27.
+
+#### 261.9 — Pin the menu bar's hover-switch
+
+- **Gated by:** `Q261.7`.
+- **Scope:** the `#[cfg(test)]` module of `menu.rs`; the B.13 entry of `FUTURE_PLANS.md`.
+- **What:** a headless test over the real `show_menu_bar`: with one menu open, hovering a sibling
+  opens it and closes the first; with none open, hovering opens nothing.
+- **Deliverable:** the test, and B.13 updated per `R261.7`.
+- **Verification:** the suite.
+- **Prohibitions / stop:** no production change. If the real bar does not switch, stop and report.
+- **Done (2026-12-27).** The real bar switches, in both directions, and opens nothing on a hover with no
+  menu open. B.13 is closed.
+
+#### 261.10 — Close-out
+
+- **Gated by:** `Q261.3`.
+- **Scope:** `chrome_paint/close_button.rs` and its tab-bar call; `menu.rs` tests; the record file;
+  `Documents/DESIGN_DECISIONS.md`; this section.
+- **What:** delete the record and its test. Do `261.C4`. Extend "One centralized chrome
+  style layer" with the painter module, the `UiFont` rule and the pane-border colours. Run the
+  whole-branch review and dispose of every finding.
+- **Deliverable:** the above, with final bench numbers against 261.1 recorded here.
+- **Verification:** the suite; `cargo xtask check-windows`; `cargo xtask lint-markdown`;
+  `cargo xtask changelog check`.
+- **Prohibitions / stop:** no new behaviour beyond the accessible name of `261.C4`.
+- **Done (2026-12-27).** `261.C4`: the button is named "Close tab" in egui's accessibility tree in both
+  profiles; Retro's was named by its icon character. All 216 scenarios of the look record were
+  identical with it, and the record and its tests were then deleted.
+  - **Whole-branch review: 15 findings (one blocking, five should-fix, nine nits).** All are fixed
+    here, except that this task's row in the summary table changes when it merges. Those that changed
+    behaviour, beyond this subtask's prohibition:
+    - The pane borders ignored a theme being previewed in Settings, so their limits were computed
+      against the wrong background. They now use `chrome_palette`, as the tab bar does.
+    - The room kept for a hidden close button was an unnamed control the keyboard could reach. It no
+      longer takes the focus. A test checks that every control of the bar that can has a name.
+  - **The accessible names of `261.C4` and `261.C6` are inert today.** They are right in egui's tree,
+    but nothing reads it: freminal does not pass it to the system until Task 89. No screen reader user
+    gains anything yet; Task 89 finds the names in place, and its section says so.
+  - `261.C13` and `261.C14` came from the review and are done under `R261.13`. "Drop files here" takes
+    its typeface from the style, and the Settings caption and the `[chrome] profile` reference name
+    each style's typeface.
+  - **Final verification:** 21,035 tests, clippy, `cargo machete`, `check-windows`, `lint-markdown`,
+    `changelog check` and `site-data` all pass.
+  - **Final benchmarks**, `tab_bar_bench` against the 261.1 baseline: the best of five interleaved
+    passes each, on a quiet machine. The benches draw Modern only, so Retro's cost is not measured.
+
+    | Benchmark            | Before the task | Now      | Change |
+    | -------------------- | --------------- | -------- | ------ |
+    | `few_tabs/4`         | 19.14 µs        | 19.05 µs | -0.5%  |
+    | `overflow/40`        | 37.86 µs        | 37.75 µs | -0.3%  |
+    | `groups/12`          | 48.06 µs        | 47.83 µs | -0.5%  |
+    | `overflow_groups/40` | 45.77 µs        | 45.65 µs | -0.2%  |
+    | `long_titles/8`      | 32.53 µs        | 32.61 µs | +0.2%  |
+    | `mid_drag/8`         | 32.12 µs        | 32.50 µs | +1.2%  |
+
+#### Questions
+
+**`Q261.1` — PRODUCT. Which proportional face?** Both candidates' upstream licence files were read
+on 2026-12-26: Inter and IBM Plex Sans are both SIL OFL 1.1, the licence of the fonts already
+bundled, which permits embedding. Both clear the gate. Plex reserves the font name "Plex", which
+matters only if we ship a modified file; Inter's licence file declares no reserved name. Measured
+at the tab label's 13 pt through egui, from an installed copy of each:
+
+| Face                  | Average advance | Row height | Effect on the tab-width bounds                               |
+| --------------------- | --------------- | ---------- | ------------------------------------------------------------ |
+| Ubuntu Light (today)  | 5.98            | 15         | None                                                         |
+| Inter                 | 6.42            | 16         | Labels hold about 7% less, so the bounds are re-derived      |
+| IBM Plex Sans         | 5.99            | 17         | None expected                                                |
+| CaskaydiaCove (Retro) | 7.62            | 15         | Labels hold about 22% less, so the bounds depend on `UiFont` |
+
+**Recommendation: Inter**, regular weight only, from its latest tagged release (v4.1). It is drawn
+for user interfaces at these sizes. Plex is the choice if tab widths must not move. The file should
+add under 1 MB (the installed variable font is 877 KB). `V2` can show both before the choice is
+final.
+
+**`Q261.2` — ENGINEERING. New module, or extend `chrome_style.rs`?** Recommendation: **a new
+`chrome_paint/` module.** `chrome_style.rs` is a pure mapping from data to `Visuals` with no
+drawing and no interaction; the painters need both. `tab_geometry.rs` is named for tabs and should
+shrink to that.
+
+**`Q261.3` — ENGINEERING. Scope extension.** The deliverables cannot be met inside the current file
+list. Requested, each for the stated reason only:
+
+| File                                    | Needed by    | Reason                                               |
+| --------------------------------------- | ------------ | ---------------------------------------------------- |
+| `gui/mod.rs`                            | 261.2        | Declare the module                                   |
+| `menu.rs` 177–275                       | 261.2, 261.3 | `TabLook` and `CloseDrawn` sit above the owned range |
+| `gui/testdata/tab_bar_look.txt`         | 261.1–261.10 | Branch-only record                                   |
+| `examples/chrome_gallery.rs`            | 261.5        | The visual check for rows and cards                  |
+| `tab_strip_layout.rs`                   | 261.6, 261.7 | Width bounds and their font guards                   |
+| `res/`, `res/fonts/`, `ATTRIBUTIONS.md` | 261.7        | The face, its licence and its attribution            |
+| `freminal-common/src/themes.rs`         | 261.8        | The contrast helpers are private there               |
+| `app_impl.rs` 4331–4334                 | 261.8        | The label block ends just past the owned range       |
+| `Documents/DESIGN_DECISIONS.md`         | 261.10       | Durable decisions                                    |
+
+The Nix package already takes all of `res/`, so no packaging file changes. Recommendation: **grant
+all.** Task 260 edits `app_impl.rs` too, though not this block, so expect a small merge there.
+
+**`Q261.4` — ENGINEERING. Ship `item_row` and `card_frame` before a product surface uses them?**
+Until Task 79 or 83 lands, only the gallery would call them. Recommendation: **yes.** Three lanes
+fork from this task and would otherwise each invent a row, which is the problem it exists to end.
+
+**`Q261.5` — PRODUCT. Pane border colours.** A plain swap to `Accent` and `Border` follows the theme
+but weakens the focused pane on a few themes. Contrast against the theme background, computed over
+all 27 bundled themes, with the notable cases shown:
+
+| Case                            | Today     | Plain roles                                                |
+| ------------------------------- | --------- | ---------------------------------------------------------- |
+| `xterm-default`, focused border | 4.43      | 2.23                                                       |
+| `gruvbox-dark`, focused border  | 5.48      | 3.48                                                       |
+| `ayu-light`, focused border     | 2.79      | 2.97                                                       |
+| Light themes, broadcast border  | 1.42–1.54 | No role exists; the theme's warning colour gives 2.05–3.06 |
+
+On `gruvbox-dark` the focused and unfocused borders would also differ by only 1.24:1, against 3.00
+today. Recommendation: **`Accent` for the focused edge, raised to at least 3:1 where a theme falls
+short** (the floor tab-group colours already follow), **and `Border` for the rest, dimmed where
+needed so it stays at or below 2:1.** The two then always differ by at least 1.5:1. Broadcast mode
+uses the theme's warning colour under the same two rules, which also makes it visible on light
+themes, where today's yellow nearly vanishes. The label becomes a solid warning-coloured tag; its
+text clears 4.5:1 on all 27 themes.
+
+**`Q261.6` — PRODUCT. Does Retro chrome become monospace?** B.13's recorded design says so. It is a
+visible change to every Retro menu, tab and dialog, it uses the user's own terminal font when one is
+set, and Retro tabs get wider to hold the same text. Recommendation: **yes**, judged at `V2`.
+
+**`Q261.7` — ENGINEERING. B.13's hover-switch half.** Recommendation: **close it with the test in
+261.9.** There is nothing left to build.
+
+**`Q261.8` — ENGINEERING. How far should `build_visuals` move?** Recommendation: **not at all.** The
+painters read the `Visuals` it already produces, so `Retro` and the contrast tests keep their
+inputs. Only its sibling `apply_chrome_spacing` changes, to set the text styles.
+
+**`Q261.9` — ENGINEERING. The Settings window's font.** It has its own egui context that never
+receives the chrome fonts, so in Modern it would keep Ubuntu Light while the main window changes.
+The wiring is in files this task does not own and overlaps B.21. Recommendation: **assign it to Task
+262**, already listed as open there, and require it in v0.14.0 so no release ships with two fonts.
+
+#### Rulings (2026-12-26)
+
+- **`R261.1` (maintainer, Q261.1) — IBM Plex Sans, not Inter.** It does not change the average glyph
+  width, so the tab-width limits and the tests that depend on them stay put, inside a task whose
+  contract is that the tab bar looks the same. It also has more character than Inter, the most
+  common modern interface face, which risks reading as the genericness this task exists to fix. OFL
+  1.1 clears the licence gate. The bundled monospace face stays CaskaydiaCove.
+- **`R261.2` (orchestrator, Q261.2) — a new `chrome_paint/` module.** Mapping a theme onto
+  `egui::Visuals` and drawing shapes are different concepts.
+- **`R261.3` (orchestrator, Q261.3) — all nine scope entries granted.** The face follows the
+  CaskaydiaCove precedent: licence file and `ATTRIBUTIONS.md` entry in the same commit. Task 260
+  owns `menu.rs` 855–1117 and the overlay-registration and dispatch regions of `app_impl.rs`; this
+  task stays out of them.
+- **`R261.4` (orchestrator, Q261.4) — build `item_row` and `card_frame` now**, shaped against the
+  caller table above.
+- **`R261.5` (maintainer, Q261.5) — `Accent` for the focused pane and `Border` for the rest, with
+  contrast floors and per-theme tests.** A `warning` role in `ChromeRole` was **declined** for this
+  version, so the broadcast colours stay hard-coded, with an inline comment giving that reason, and
+  `FUTURE_PLANS.md` B.84 tracks the role. `261.C6` is unaffected.
+- **`R261.6` (maintainer, Q261.6) — Retro chrome becomes monospace.** Deliberate and user-visible,
+  so it carries a changelog fragment.
+- **`R261.7` (orchestrator, Q261.7) — close B.13's hover-switch half with the 261.9 test**, and
+  update B.13 to say so, keeping its history.
+- **`R261.8` (orchestrator, Q261.8) — no changes to `build_visuals`.**
+- **`R261.9` (orchestrator, Q261.9) — the Settings window's font goes to Task 262 as a blocking
+  v0.14.0 requirement.** Recorded in that task's section.
+- **`R261.10` (orchestrator) — fix `261.C11` before 261.8**, by keeping the rename field inside the
+  tab's row. The field may look slightly different, which the gate 3 instructions must say. Stop if
+  it needs a taller row at rest.
+- **`R261.11` (orchestrator) — `docs/tabs.md`, `config_example.toml` and
+  `nix/home-manager-module.nix` are granted** for `261.C7`.
+- **`R261.12` (maintainer) — bundle CaskaydiaCove Nerd Font Propo as the last fallback for Modern
+  text**, unmodified and from the release of the faces already bundled. `res/` and `ATTRIBUTIONS.md`
+  are granted for it. Retro does not take it: `R261.6` made its chrome monospace on purpose.
+- **`R261.13` (orchestrator) — fix `261.C13` and `261.C14` here**, not in Task 262. `settings.rs`,
+  `config.rs` and `terminal/widget.rs` are granted for them. `261.C14` is a defect of this task, and
+  `261.C13` documents its change. Ownership of those files is by region, and neither region is owned.
+
+**`261.C3` is moved forward** (lead's choice, invited by the orchestrator): it lands on its own
+directly after 261.1. The lifts then run under a legibility test that exercises both profiles, and
+the Retro font claim in 261.6 rests on it.
+
+#### Cleanup entries
+
+Each is scheduled to the place in its last column.
+
+`261.C11` is done. The field pads its text with only what the row leaves, so the bar is as tall while
+a tab is renamed as at rest in both profiles, at scale factors 1 to 2. In the look record only the 18
+renaming scenarios changed, and only vertically: no x position and no colour did. The field is now
+drawn 24 pt tall in Modern and 20 pt in Retro. `261.C7` is done too; `261.C10` is also recorded in
+Task 88's section.
+
+`261.C12` is done. The space after an icon was never lost: the icon was drawn over it. The terminal
+face advances each icon by one cell and draws most of them wider. Measured for the folder icon
+(U+F07B) at 13 pt:
+
+| Face, and where it is used   | Icon advance | Icon drawn | Overhang | Space after it |
+| ---------------------------- | ------------ | ---------- | -------- | -------------- |
+| Terminal face, Modern before | 7.62 pt      | 12 pt      | 4.38 pt  | 3.07 pt        |
+| Terminal face, Retro         | 7.62 pt      | 12 pt      | 4.38 pt  | 7.62 pt        |
+| Propo variant, Modern now    | 12.00 pt     | 12 pt      | 0.00 pt  | 3.07 pt        |
+
+- In Modern, 7,058 of 10,429 icons left under 1 pt before the next word at scale factor 1; none of the
+  variant's 10,538 does. A space before an icon was never affected.
+- **Retro is only right by accident.** It has the same overhang, hidden because its space is a whole
+  cell. Even so, 57 of its 10,426 icons just touch the next word. A narrower space or another face in
+  Retro would bring the overlap back; `no_icon_is_drawn_over_the_space_after_it` fails if it does with
+  the bundled face. A user's own terminal font is not covered by the test.
+- The file is from Nerd Fonts `v3.4.0`. The archive's published checksum was verified, and the four
+  faces already bundled are byte-identical to the ones in it. The release binary grew by 2,892,784
+  bytes (58.63 to 61.53 MB).
+- No changelog fragment of its own: no release had the overlap, and the Plex fragment says that icons
+  now show.
+
+| Entry     | Found in, and impact                                                                                                                                                                                               | Fix and verification                                                                                          | Home                                                     |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `261.C1`  | `menu.rs` docs of `show_single_tab`, `close_ink` and `tab_frame` describe amber text, a bell tint and an accent-coloured border that the code does not draw, which misleads readers                                | Rewrite to match the code; by review                                                                          | 261.2                                                    |
+| `261.C2`  | `fonts.rs:644`: the emoji and last-resort system fonts skip the proportional family, so a character only they cover is missing from tab titles and menus                                                           | Add them to the proportional family; test the registered family list                                          | 261.7                                                    |
+| `261.C3`  | `tab_geometry.rs:498`: the all-theme legibility test builds its visuals from the default `GuiTheme` for both profiles, so it never uses Retro's                                                                    | Build from each profile's defaults; the test itself                                                           | Directly after 261.1                                     |
+| `261.C4`  | `menu.rs:3406`: a pill's close button is painted by hand with no `widget_info`, so a screen reader finds an unnamed control                                                                                        | Name it "Close tab" as a button when shown; accessibility-tree test                                           | 261.10                                                   |
+| `261.C5`  | `app_impl.rs:4336` on: the resize readout uses hard-coded white and black, so it ignores the theme                                                                                                                 | Draw it with `card_frame` and theme text; per-theme contrast test                                             | Task 262, which adopts the painters on existing surfaces |
+| `261.C6`  | `app_impl.rs:4315`: the broadcast label is painted text with no accessible name                                                                                                                                    | Name it as part of its rewrite; accessibility-tree test                                                       | 261.8                                                    |
+| `261.C7`  | `docs/tabs.md:194`, `config_example.toml:214`, `nix/home-manager-module.nix:643`: describe `retro` without its typeface                                                                                            | Add it to each; `cargo xtask site-data`, lint-markdown                                                        | 261.10 (needs the three files granted)                   |
+| `261.C8`  | `menu.rs`, `show_chip_content`: a collapsed chip with a bell can cut a name that fits (`wo…` for `work`), by up to a pixel of rounding                                                                             | Allow the name that pixel; test over names, scales and profiles                                               | Fixed on its own, directly before 261.7                  |
+| `261.C9`  | `fonts.rs`: proportional text has no Nerd Font icon or braille pattern, so titles that programs set show missing-glyph boxes in Modern                                                                             | Put the bundled terminal face behind egui's own; glyph test                                                   | 261.7                                                    |
+| `261.C10` | `fonts.rs`: no chrome family has a Chinese, Japanese or Korean face, so such tab titles show missing-glyph boxes                                                                                                   | Add the system fallback face the terminal grid uses; glyph test                                               | Task 88, which owns CJK support and its testing          |
+| `261.C11` | `menu.rs`, the tab rename field: it is taller than a tab's row, so the bar and the terminal below it move while a tab is renamed. Existing in both profiles (3 pt); the taller chrome face makes it 5 pt in Modern | Keep the field inside the row in both profiles; panel-height test while renaming; seen at the next checkpoint | Directly before 261.8 (`R261.10`)                        |
+| `261.C12` | `fonts.rs`, seen at gate 2: Modern text takes Nerd Font icons from the terminal face, whose icons are wider than the one cell they advance, so an icon covers the narrower space after it                          | Proportional variant of the same face (`R261.12`); test over every icon                                       | Before 261.8                                             |
+| `261.C13` | `settings.rs:1357` (caption under the style picker) and `config.rs:1820` (`ChromeConfig::profile`, exported to the website): they describe the two styles without their typeface                                   | Add it to both; `cargo xtask site-data`                                                                       | 261.10 (`R261.13`)                                       |
+| `261.C14` | `terminal/widget.rs:7056`: "Drop files here" asks for the proportional font by name, so Retro draws it in Plex                                                                                                     | Take the family from the style; test in both profiles                                                         | 261.10 (`R261.13`)                                       |
+
 ---
 
 ## Task 78 — Profiles + Quick Profile Switching
@@ -964,9 +1478,15 @@ painters mean those are built in the idiom rather than retrofitted into it; runn
 them would restyle surfaces that are about to change. Each adoption is hand work with contrast
 tests per theme and per profile.
 
-Open for the lead (`Q262.x`): whether the Settings window's own egui context needs the same
-treatment (it applies visuals itself and never receives the chrome fonts, which is also B.21);
-and how far to go on the menu bar, where B.13's hover-switch issue lives.
+**Blocking requirement for v0.14.0 (`R261.9`): the Settings window uses the same chrome font as the
+rest of the UI.** Task 261 gives the main window a new chrome font, but the Settings window has its
+own egui context that never receives the chrome fonts. v0.14.0 must not ship with the two in
+different fonts. Meeting this also resolves `FUTURE_PLANS.md` B.21, whose font sample is drawn in
+the wrong face for the same reason.
+
+Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
+
+Open for the lead (`Q262.x`): how far to go on the menu bar.
 
 ---
 

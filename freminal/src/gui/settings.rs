@@ -1354,8 +1354,8 @@ impl SettingsModal {
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
-            "Modern: rounded corners, soft borders, roomier spacing. \
-             Retro: square corners, crisp borders, denser spacing.",
+            "Modern: rounded corners, soft borders, roomier spacing, sans-serif text. \
+             Retro: square corners, crisp borders, denser spacing, text in the terminal font.",
         );
     }
 

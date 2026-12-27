@@ -3,12 +3,12 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! The narrow, hidden seam the style gallery example uses to draw the tab
-//! bar's real tab frame and group chip.
+//! The narrow, hidden seam the style gallery example uses to draw the
+//! chrome's real tab frame, group chip, card and list rows.
 //!
-//! The frame and chip painters are private to the tab bar, so an example
-//! cannot reach them. These wrappers draw one tab or chip without the bar's
-//! interaction, so the gallery previews exactly what the bar draws.
+//! The painters are private to the GUI, so an example cannot reach them. The
+//! tab wrappers draw one tab or chip without the bar's interaction, so the
+//! gallery previews exactly what the bar draws.
 
 use super::FreminalGui;
 
@@ -99,9 +99,98 @@ pub fn gallery_group(
     )
 }
 
+/// Draw a real card holding a list of the chrome's real rows, under
+/// `profile`.
+///
+/// Row `selected` is the selected one, and a click on another selects it. The
+/// rows show the pointer on themselves, one is disabled, some have a key
+/// binding at their right, and one is too long for the card.
+pub fn gallery_list(
+    ui: &mut egui::Ui,
+    profile: freminal_common::gui_theme::StyleProfile,
+    selected: &mut usize,
+) -> egui::Response {
+    use super::chrome_paint::row::{RowState, item_row};
+    use super::chrome_paint::surface::{ChromeShape, card_frame};
+
+    const ROWS: [(&str, &str); 5] = [
+        ("New tab", "Ctrl+Shift+T"),
+        ("Split pane to the right", "Ctrl+Shift+E"),
+        ("Rename tab", ""),
+        ("Reopen the last closed tab", "Ctrl+Shift+Z"),
+        (
+            "A command whose name is far too long to fit on one row of the card",
+            "Ctrl+Alt+Shift+L",
+        ),
+    ];
+    const DISABLED: usize = 3;
+
+    card_frame(ui)
+        .show(ui, |ui| {
+            for (index, (label, binding)) in ROWS.into_iter().enumerate() {
+                let state = if index == DISABLED {
+                    RowState::Disabled
+                } else if index == *selected {
+                    RowState::Selected
+                } else {
+                    RowState::Idle
+                };
+                let row = item_row(ui, ChromeShape::of(profile), state, label, |ui| {
+                    if !binding.is_empty() {
+                        ui.label(binding);
+                    }
+                });
+                if row.clicked() {
+                    *selected = index;
+                }
+            }
+        })
+        .response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_on_a_gallery_row_selects_it_and_one_on_the_disabled_row_does_not() {
+        use freminal_common::gui_theme::StyleProfile;
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let ctx = egui::Context::default();
+            let mut selected = 0;
+            let frame = |events: Vec<egui::Event>, selected: &mut usize| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut card = egui::Rect::NOTHING;
+                ctx.run_ui(raw, |ui| card = gallery_list(ui, profile, selected).rect)
+                    .drop_without_applying_deltas();
+                card
+            };
+            let card = frame(Vec::new(), &mut selected);
+            let row_height = card.height() / 5.0;
+            for (row, expected) in [(2_u8, 2), (3, 2), (0, 0)] {
+                let at = egui::pos2(
+                    card.center().x,
+                    row_height.mul_add(f32::from(row) + 0.5, card.top()),
+                );
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let click = vec![egui::Event::PointerMoved(at), button(true), button(false)];
+                frame(click, &mut selected);
+                assert_eq!(selected, expected, "{profile:?}: a click on row {row}");
+            }
+        }
+    }
 
     #[test]
     fn the_gallery_draws_a_group_with_its_line_under_the_chip_and_both_tabs() {
@@ -212,7 +301,7 @@ mod tests {
             egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
             egui::epaint::Shape::LineSegment { points, .. } => {
                 let span = points[1] - points[0];
-                let arm = 2.0 * crate::gui::tab_geometry::CLOSE_CROSS_ARM;
+                let arm = 2.0 * crate::gui::chrome_paint::close_button::CROSS_ARM;
                 if (span.x.abs() - arm).abs() < 1e-3 && (span.y.abs() - arm).abs() < 1e-3 {
                     out.push(crate::gui::icons::ChromeIcon::Close.glyph());
                 }

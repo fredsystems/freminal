@@ -153,6 +153,19 @@ pub struct TabGroupColors {
     pub on_fill: (u8, u8, u8),
 }
 
+/// The colours the borders between split panes are drawn in.
+///
+/// Resolved from a theme by [`ThemePalette::pane_border_colors`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneBorderColors {
+    /// The edges of the focused pane. Contrasts the terminal background by at
+    /// least 3:1.
+    pub focused: (u8, u8, u8),
+    /// Every other edge. Contrasts the terminal background by at most 2:1, so
+    /// the focused edges always stand out from it.
+    pub unfocused: (u8, u8, u8),
+}
+
 /// Which step of the fill ladder produced a tab group's fill colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupFillSource {
@@ -252,6 +265,34 @@ impl ThemePalette {
             ensure_contrast_to(anchor, fill, toward_white, WCAG_AA_TEXT)
         };
         TabGroupColors { fill, on_fill }
+    }
+
+    /// Resolve the colours of the borders between split panes.
+    ///
+    /// The focused pane's edges are the theme's [`Accent`](ChromeRole::Accent)
+    /// and the others its [`Border`](ChromeRole::Border). The roles alone do
+    /// not say which pane has the focus on every theme: some accents are faint
+    /// on the terminal's background, and some borders are nearly as strong as
+    /// the accent. So the accent is pushed away from the background until it
+    /// reaches 3:1, and the border is faded toward it until it is within 2:1.
+    #[must_use]
+    pub fn pane_border_colors(&self) -> PaneBorderColors {
+        let background = self.background;
+        let toward_white =
+            contrast_ratio((255, 255, 255), background) >= contrast_ratio((0, 0, 0), background);
+        PaneBorderColors {
+            focused: ensure_contrast_to(
+                self.chrome_role(ChromeRole::Accent),
+                background,
+                toward_white,
+                FOCUSED_BORDER_MIN_CONTRAST,
+            ),
+            unfocused: limit_contrast_to(
+                self.chrome_role(ChromeRole::Border),
+                background,
+                UNFOCUSED_BORDER_MAX_CONTRAST,
+            ),
+        }
     }
 
     /// Resolve the gutter color for a command-block [`CommandStatus`].
@@ -542,6 +583,14 @@ const WCAG_AA_TEXT: f32 = 4.5;
 /// visible.
 const GROUP_FILL_MIN_CONTRAST: f32 = 3.0;
 
+/// Minimum contrast the focused pane's border must keep against the terminal
+/// background (the WCAG threshold for graphical objects).
+const FOCUSED_BORDER_MIN_CONTRAST: f32 = 3.0;
+
+/// Maximum contrast the other panes' borders may have against the terminal
+/// background, so that they stay weaker than the focused pane's.
+const UNFOCUSED_BORDER_MAX_CONTRAST: f32 = 2.0;
+
 /// Minimum contrast ratio a derived chrome color must keep against its
 /// surface. ~2.2:1 is below text-legibility thresholds but enough to keep
 /// borders and muted text visibly separated from the surface.
@@ -598,6 +647,15 @@ fn ensure_contrast_to(
         }
     }
     target
+}
+
+/// Fade `color` toward `surface` until it contrasts it by at most `threshold`,
+/// in steps small enough to stop close to it.
+fn limit_contrast_to(color: (u8, u8, u8), surface: (u8, u8, u8), threshold: f32) -> (u8, u8, u8) {
+    (0_u8..50)
+        .map(|step| blend(color, surface, f32::from(step) * 0.02))
+        .find(|candidate| contrast_ratio(*candidate, surface) <= threshold)
+        .unwrap_or(surface)
 }
 
 /// Ensure a `fill` is visibly distinct from the panel `surface` by at least
@@ -2448,6 +2506,46 @@ mod tests {
                 theme.slug
             );
         }
+    }
+
+    #[test]
+    fn the_focused_panes_border_stands_out_on_every_theme() {
+        for theme in all_themes() {
+            let PaneBorderColors { focused, unfocused } = theme.pane_border_colors();
+            let on_background = |color| contrast_ratio(color, theme.background);
+            assert!(
+                on_background(focused) >= 3.0,
+                "{}: focused {focused:?} is only {:.2}:1 on the background",
+                theme.slug,
+                on_background(focused)
+            );
+            assert!(
+                (1.35..=2.0).contains(&on_background(unfocused)),
+                "{}: unfocused {unfocused:?} is {:.2}:1 on the background",
+                theme.slug,
+                on_background(unfocused)
+            );
+            assert!(
+                contrast_ratio(focused, unfocused) >= 1.5,
+                "{}: focused {focused:?} and unfocused {unfocused:?} differ by {:.2}:1",
+                theme.slug,
+                contrast_ratio(focused, unfocused)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pane_border_colour_within_its_limits_is_the_themes_own() {
+        // Catppuccin Mocha's accent clears the floor as it is.
+        assert_eq!(
+            CATPPUCCIN_MOCHA.pane_border_colors().focused,
+            CATPPUCCIN_MOCHA.chrome_role(ChromeRole::Accent)
+        );
+        let mut theme = CATPPUCCIN_MOCHA;
+        theme.background = (0, 0, 0);
+        theme.chrome_surface = None;
+        theme.chrome_border = Some((50, 50, 50));
+        assert_eq!(theme.pane_border_colors().unfocused, (50, 50, 50));
     }
 
     #[test]

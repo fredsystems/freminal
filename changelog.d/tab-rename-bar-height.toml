@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Renaming a tab no longer makes the tab bar taller and pushes the terminal down."

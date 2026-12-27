@@ -1,7 +1,8 @@
 # CaskaydiaCove Nerd Font — Licensing
 
 Freminal bundles the Nerd Fonts-patched Cascadia Code font files
-(`CaskaydiaCoveNerdFont-*.ttf`). The patched font files are distributed by the
+(`CaskaydiaCoveNerdFont-*.ttf` and `CaskaydiaCoveNerdFontPropo-Regular.ttf`). The
+patched font files are distributed by the
 Nerd Fonts project under the **SIL Open Font License, Version 1.1**. The
 underlying Cascadia Code typeface is created by Microsoft and is also licensed
 under the **SIL Open Font License, Version 1.1**. The Nerd Fonts patcher source

@@ -33,8 +33,8 @@ triggers named this version (`R140.5`, `R140.2`):
 - **B.36 (GUI-originated changes missing from recordings)** → **Task 259** in v0.14.0. Its trigger
   was literally "v0.14.0 activation".
 - **B.13 (chrome UI font and menu-bar hover-switch)** → absorbed into **Task 261** in v0.14.0. Its
-  `UiFont` design is part of why non-tab chrome reads as generic, which Task 261 addresses; the
-  menu-bar hover-switch half may stay deferred, which is that task's `Q261.x` to settle.
+  `UiFont` design is part of why non-tab chrome reads as generic, which Task 261 addressed; the
+  menu-bar hover-switch needed no code. Closed.
 
 Their entries below are retained for historical context but the source of truth is now the
 respective version plan document.
@@ -286,8 +286,11 @@ interactive-only, and remain `Full`.
 
 **Severity: Low** | **Reference: Task 112 (v0.10.0), subtasks 112.3b and 112.15, never delivered**
 
-**Status: the chrome-font half is absorbed into Task 261 (v0.14.0, 2026-12-26).** The menu-bar
-hover-switch half is still deferred here unless Task 261 rules otherwise.
+**Status: closed by Task 261 (v0.14.0, 2026-12-27).** The chrome font is delivered: IBM Plex Sans in
+Modern and the terminal's own font in Retro (the Settings window follows in Task 262). The menu-bar
+half needed no code: on the current egui, hovering a sibling while a menu is open switches to it, and
+hovering with none open opens nothing. A headless test over the real menu bar pins both
+(`hovering_a_menu_opens_it_only_while_another_menu_is_open`). The original findings, for history:
 
 - **Chrome font.** egui chrome text uses epaint's built-in proportional font (Ubuntu Light), because
   `setup_font_files` only overrides `FontFamily::Monospace`. Intended design: a toolkit-agnostic
@@ -1326,6 +1329,26 @@ then apply the keys, and scroll the selected row into view when a key moved it. 
 whether modified keys stay accepted, since that is a visible change. Tests: typed text and Enter in
 one frame pick from the narrowed list; a key-driven move scrolls and a click does not.
 **Trigger:** the next change to the command-history palette, or a user report of a wrong recall.
+**Scope:** Small.
+
+---
+
+### B.84 — A Theme Colour for Warnings
+
+**Severity: Low** | **Reference: Task 261 (ruling R261.5)**
+
+The pane borders and the "BROADCAST" label shown while input goes to every pane are hard-coded
+yellows (`freminal/src/gui/chrome_paint/pane_border.rs`), because a theme has no warning colour.
+They ignore the theme, and on light themes the focused border contrasts the background by only 1.42
+to 1.54, while the unfocused ones contrast it more (about 2.5), so the wrong borders stand out. A
+`warning` role in `ChromeRole` was declined for v0.14.0.
+
+**Approach:** add `ChromeRole::Warning` (`freminal-common/src/themes.rs`), authored where a theme
+defines one and taken from its yellow otherwise. Draw the broadcast borders and the label from it,
+the focused borders held to at least 3:1 against the background and the others faded to at most 2:1,
+as `pane_border_colors` does. Tests: both limits over every bundled theme.
+**Trigger:** the next chrome surface that needs a warning colour, or a report that broadcast mode is
+hard to see on a light theme.
 **Scope:** Small.
 
 ---

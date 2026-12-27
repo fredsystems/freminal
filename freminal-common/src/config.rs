@@ -1811,20 +1811,22 @@ impl NotificationsConfig {
 /// Configuration for the non-terminal chrome styling.
 ///
 /// Carries the [`StyleProfile`](crate::gui_theme::StyleProfile) that drives the
-/// centralized chrome appearance (corner radius, stroke weight, spacing). The
-/// concrete geometry is derived from the profile at runtime via
+/// centralized chrome appearance (corner radius, stroke weight, spacing,
+/// typeface). The concrete values are derived from the profile at runtime via
 /// `StyleProfile::defaults()`, so only the profile name is persisted.
 ///
 /// ```toml
 /// [chrome]
-/// # "modern" (rounded, soft, roomy) or "retro" (square, crisp, dense).
+/// # "modern" (rounded, soft, roomy, sans-serif text) or
+/// # "retro" (square, crisp, dense, text in the terminal font).
 /// profile = "modern"
 /// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChromeConfig {
-    /// The chrome style profile: Modern (rounded/soft) or Retro (sharp/dense).
+    /// The chrome style profile: Modern (rounded and soft, with sans-serif text)
+    /// or Retro (sharp and dense, with text in the terminal font).
     ///
     /// Default: `"modern"`.
     pub profile: crate::gui_theme::StyleProfile,

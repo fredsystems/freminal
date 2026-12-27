@@ -36,7 +36,7 @@ use conv2::ConvUtil;
 use egui::style::{Selection, WidgetVisuals, Widgets};
 use egui::{Color32, CornerRadius, Stroke};
 use freminal_common::colors::TerminalColor;
-use freminal_common::gui_theme::GuiTheme;
+use freminal_common::gui_theme::{GuiTheme, UiFont};
 use freminal_common::themes::{ChromeRole, ThemePalette};
 
 use super::colors::{internal_color_to_egui_with_alpha, rgb_to_color32};
@@ -348,7 +348,8 @@ pub fn build_visuals(
     visuals
 }
 
-/// Apply the chrome [`GuiTheme`] padding to an egui `Style`'s `Spacing`.
+/// Apply the chrome [`GuiTheme`] padding to an egui `Style`'s `Spacing`, and
+/// its typeface to the style's text.
 ///
 /// `Spacing` lives on [`egui::Style`], not [`egui::Visuals`], so padding
 /// cannot be returned from [`build_visuals`]; this sibling is applied
@@ -358,12 +359,41 @@ pub fn build_visuals(
 ///
 /// `TextEdit` inner padding has no global `Spacing` field in egui; callers
 /// that want roomier inputs pass [`text_edit_margin`] to `TextEdit::margin`.
+///
+/// The text styles live on the `Style` too. Each keeps its size and takes the
+/// family of the theme's [`UiFont`], except the monospace style, which is
+/// monospace whatever the theme is. The faces of both families are registered
+/// with the context once, so switching between them registers no font.
 pub fn apply_chrome_spacing(style: &mut egui::Style, gui_theme: &GuiTheme) {
     let s = &mut style.spacing;
     s.item_spacing = egui::vec2(gui_theme.item_spacing.0, gui_theme.item_spacing.1);
     s.button_padding = egui::vec2(gui_theme.button_padding.0, gui_theme.button_padding.1);
     s.menu_margin = egui::Margin::same(i8_from_u8(gui_theme.menu_padding));
     s.window_margin = egui::Margin::same(f32_to_i8(gui_theme.window_padding));
+
+    let family = match gui_theme.ui_font {
+        UiFont::Proportional => egui::FontFamily::Proportional,
+        UiFont::Monospace => egui::FontFamily::Monospace,
+    };
+    for (text_style, font) in &mut style.text_styles {
+        if *text_style != egui::TextStyle::Monospace {
+            font.family = family.clone();
+        }
+    }
+}
+
+/// The [`UiFont`] the chrome text of `style` is drawn in: the one
+/// [`apply_chrome_spacing`] last gave it.
+#[must_use]
+pub fn ui_font_of(style: &egui::Style) -> UiFont {
+    match style
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .map(|font| &font.family)
+    {
+        Some(egui::FontFamily::Monospace) => UiFont::Monospace,
+        _ => UiFont::Proportional,
+    }
 }
 
 /// The [`egui::Margin`] to apply to a `TextEdit` for the theme's input
@@ -806,6 +836,45 @@ mod tests {
         );
         // Modern padding is more generous than egui's default button_padding.
         assert!(style.spacing.button_padding.x > 4.0);
+    }
+
+    #[test]
+    fn the_ui_font_sets_the_family_of_every_text_style_and_no_size() {
+        let sizes = |style: &egui::Style| -> Vec<f32> {
+            style.text_styles.values().map(|font| font.size).collect()
+        };
+        let mut style = egui::Style::default();
+        let before = sizes(&style);
+        // Back to Modern at the end: a switch must leave nothing behind.
+        for (profile, font, family) in [
+            (
+                StyleProfile::Modern,
+                UiFont::Proportional,
+                egui::FontFamily::Proportional,
+            ),
+            (
+                StyleProfile::Retro,
+                UiFont::Monospace,
+                egui::FontFamily::Monospace,
+            ),
+            (
+                StyleProfile::Modern,
+                UiFont::Proportional,
+                egui::FontFamily::Proportional,
+            ),
+        ] {
+            apply_chrome_spacing(&mut style, &profile.defaults());
+            assert_eq!(ui_font_of(&style), font);
+            assert_eq!(sizes(&style), before);
+            for (text_style, id) in &style.text_styles {
+                let expected = if *text_style == egui::TextStyle::Monospace {
+                    &egui::FontFamily::Monospace
+                } else {
+                    &family
+                };
+                assert_eq!(&id.family, expected, "{profile:?} {text_style:?}");
+            }
+        }
     }
 
     #[test]

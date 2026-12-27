@@ -27,7 +27,9 @@
 //! [`StyleProfile::defaults`] (in `freminal-common`) and record them in
 //! `Documents/DESIGN_DECISIONS.md`, "UI Chrome Styling and Bundled Assets".
 
-use freminal::gui::chrome_preview::{GalleryTabState, gallery_chip, gallery_group, gallery_tab};
+use freminal::gui::chrome_preview::{
+    GalleryTabState, gallery_chip, gallery_group, gallery_list, gallery_tab,
+};
 use freminal::gui::chrome_style::build_visuals;
 use freminal_common::gui_theme::{GuiTheme, StyleProfile};
 use freminal_common::tab_group::TabGroupColor;
@@ -52,6 +54,8 @@ struct ChromeGallery {
     combo_choice: usize,
     /// Sample state for the gallery's slider.
     slider_value: f32,
+    /// The row chosen in the gallery's list.
+    selected_row: usize,
 }
 
 impl Default for ChromeGallery {
@@ -62,6 +66,7 @@ impl Default for ChromeGallery {
             bg_opacity: 1.0,
             combo_choice: 0,
             slider_value: 0.5,
+            selected_row: 0,
         }
     }
 }
@@ -253,6 +258,10 @@ impl ChromeGallery {
                     "Work",
                     ["Active tab", "Inactive tab"],
                 );
+
+                ui.add_space(6.0);
+                ui.label("Card with a list (hover and click the rows; the fourth is disabled)");
+                let _ = gallery_list(ui, profile, &mut self.selected_row);
 
                 ui.add_space(6.0);
                 ui.label("Bordered panel (corner radius + stroke)");
