@@ -711,6 +711,320 @@ this task touches the corpus.
 Explicitly out of scope unless the maintainer rules otherwise: multi-line matching across wrapped
 or logical lines, and tab- or window-wide search. Both were offered and declined at activation.
 
+### Task 81 activation pass: corrections to the recon
+
+**Status: every question is ruled (2026-12-27). 81.1 to 81.3 run first, then a report on the
+baseline before 81.4 starts.** Line numbers are against `f706e1e2`.
+
+- **Matching does not run per frame.** `widget.rs:4274` runs it only when `needs_refresh()` holds:
+  the query, a toggle or the corpus changed. The cost is per keystroke, and up to four times a
+  second while output arrives. It is still on the GUI thread and unbounded.
+- **`matches_to_highlights` does not run per frame either.** Its one call (`widget.rs:4803`) is in
+  the full-rebuild branch. It does walk every match there: 0.4 ms over 904,379 matches.
+- **There are caps, but none that search chose.** `Regex::new` applies the crate's defaults: 10 MiB
+  for the compiled program and 2 MiB for the lazy DFA cache. `SEARCH_TRANSLATION_BUDGET` (250,000,
+  `reflow_anchors.rs:67`) also bounds how many matches a splice may translate. Match count and query
+  length are unbounded.
+- **The OSC 99 limit is the wrong value to copy.** At 1 MiB, `(?i)\w{0,60}zq` stops compiling; it
+  works today. See `Q81.3`.
+- **The error label is shown for one frame only.** See `81.C2`.
+- **Recompiling is not the cost.** An ordinary pattern compiles in 0.1 to 1.2 ms. Building each
+  row's text and its two column maps is nearly all of a search.
+- **Decompression is not the main cost of the corpus.** At 10,000 rows, cutting a corpus from
+  compressed scrollback takes 32 ms, and 26 ms when the rows are already decompressed. The rest is
+  rebuilding cells, format tags and URL matches that `search_corpus` throws away.
+- **One benchmark does time part of the path.** `bench_scrollback_flatten` times the scrollback
+  flatten, over 1,024 live rows. Nothing times a compressed corpus, `search_corpus` or `run_search`.
+- **The corpus becomes an `Arc` only on the GUI side** (`view_state.rs:977`); the reply carries plain
+  `Vec`s. Handing it to a worker is still cheap.
+
+### Task 81 measurements
+
+Medians from a throwaway release build in `/tmp`, on a 124-column grid of coloured log text. They
+show scale only: the machine was shared, and 100,000-row figures varied by up to 2x between runs.
+81.1 records the real baseline. 10,000 rows is the default scrollback limit and 100,000 the maximum.
+
+| Work                                                    | Thread | 10,000 rows | 100,000 rows |
+| ------------------------------------------------------- | ------ | ----------- | ------------ |
+| Cut a corpus, scrollback compressed                     | PTY    | 32 ms       | 357 ms       |
+| Prototype: read rows in place, scrollback compressed    | PTY    | 4.8 ms      | 72 ms        |
+| Search `needle`                                         | GUI    | 8.2 ms      | 83 ms        |
+| Search with no match                                    | GUI    | 8.0 ms      | 77 ms        |
+| Regex `.` (904,379 and 9,002,189 matches)               | GUI    | 32 ms       | 351 ms       |
+| Regex `(\w{1,20} ){1,8}zq`, no match                    | GUI    | 105 ms      | not run      |
+| Regex `[\w\s]{200}zq\|.`                                | GUI    | 384 ms      | not run      |
+| Prototype: `needle` over row text extracted once        | n/a    | 0.7 ms      | 6.4 ms       |
+
+Three conclusions shape the plan:
+
+1. A match cap alone does not help: a search that finds nothing costs as much as one that does.
+2. The corpus holds 16 bytes per character (about 15 MB and 150 MB) for as long as search is open.
+   The same text needs about one byte per character.
+3. The prototype in-place reader returned exactly the current corpus on this narrow-text fixture. It
+   did not cover wide cells inside blocks, so 81.4 must prove equality there.
+
+### Task 81 subtasks
+
+**All serial, in numeric order.** 81.1 comes first because every later claim is measured against
+it. 81.2 and 81.3 fix live bugs in the code 81.6 replaces, and must be separately revertible. 81.6
+needs the types from 81.5. 81.4 touches only the buffer and emulator crates and could run beside
+81.2 and 81.3, but one worktree and one benchmark machine make that not worth it.
+
+Every subtask ends with the suite green and runs:
+
+```text
+cargo xtask test
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo machete
+```
+
+Common prohibitions: no file outside the subtask's list; no multi-line or cross-pane search; no
+query, pattern error or corpus text in any log or `Debug` output; no `bool` parameter; no raw `as`
+between numeric types; no plan or task number in source. Common stop conditions: a file outside the
+list is needed; a benchmark row regresses over 5% on two interleaved passes, or callgrind passes
+this plan's limits; a test's tolerance would have to be loosened. Each implementer reports the files
+changed and the results, then waits for review.
+
+#### 81.1 — Benchmarks first
+
+- **Scope:** `freminal-terminal-emulator/benches/buffer_benches.rs`; new
+  `freminal/benches/search_bench.rs`; the `[[bench]]` entry in `freminal/Cargo.toml`; the search rows
+  of `.opencode/skills/freminal-bench-table/SKILL.md`.
+- **Deliverable:** group `bench_search_corpus` with IDs `live/10000`, `compacted/10000` and
+  `compressed/10000`, timing `TerminalHandler::search_corpus(0)`. Cutting a corpus decompresses the
+  rows, so the untimed setup restores the storage state before every sample. Group `search` with IDs
+  `literal_hit/10000`, `literal_miss/10000`, `regex_every_char/10000`, `regex_heavy/10000` (the
+  pattern `(\w{1,20} ){1,8}zq`) and `highlights/900000`. 100,000-row variants run only when the
+  filter names `100k`, as `reflow_full_depth_100k` does. Baseline numbers go in this section.
+- **Prohibitions:** no production change; no new public API for the bench's sake.
+- **Stop:** a scenario cannot be reached through existing public API.
+
+#### 81.2 — A search reply never blocks the PTY thread (`81.C1`)
+
+- **Scope:** `pty.rs`, `terminal/widget.rs`; new `gui/search_reply.rs`; its `mod` line in
+  `gui/mod.rs`.
+- **Deliverable:** `SearchReplySender` replaces the raw sender of the one-slot channel. It never
+  blocks: an unread reply is removed and the newest one takes its place. The receiving side keeps its
+  type, so the pane fixtures do not change. The GUI takes the reply while search is open, and
+  discards it while search is closed, so a closed search on a drawn pane keeps no corpus.
+- **Tests:** two replies stored with no reader return at once and leave the newer; a reply arriving
+  after close is discarded on the next drawn frame; one end-to-end test through the real consumer
+  thread sends two requests with no reader, then shows child output still reaching a snapshot.
+- **Prohibitions:** no change to `step_corpus` rules or to `input_event_needs_repaint`.
+- **Stop:** the end-to-end test cannot be made deterministic without a sleep.
+
+#### 81.3 — Lasting search errors, and highlights that follow new results (`81.C2`, `81.C3`)
+
+- **Scope:** `view_state.rs`, `search.rs`, `terminal/widget.rs`.
+- **Deliverable:** `SearchState` holds a `SearchStatus` (`Idle`, `Complete`, `Rejected(QueryError)`)
+  that the bar reads every frame, replacing the per-frame `search_error` local. `QueryError` is
+  `InvalidPattern { reason }` or `PatternTooLarge`. The label is one line: "Invalid pattern: unclosed
+  group", or "Pattern too large". `render_epoch` hashes a counter that `replace_matches`,
+  `translate_matches`, `invalidate_for_reflow` and `close` advance, instead of the match count.
+- **Tests:** a rejected pattern is still reported after a second frame and clears when the query
+  changes; two result sets of equal size on different rows give different epochs.
+- **Prohibitions:** no layout change to the bar beyond the label text.
+- **Stop:** the label needs more than one line.
+
+#### 81.4 — Read the corpus in place
+
+- **Scope:** new `freminal-buffer/src/buffer/search_corpus.rs` and its `mod` line;
+  `freminal-buffer/src/buffer/selection_unit.rs` (visibility of its entry walk only);
+  `freminal-terminal-emulator/src/terminal_handler/mod.rs` (`search_corpus`).
+- **Deliverable:** `Buffer::search_text_corpus(&self)` returns the same characters and widths as
+  today, row for row, in one walk. It reads live, compacted and compressed rows without
+  decompressing them in the buffer, keeps one decoded block at a time, and builds no cells, tags or
+  URLs. It reuses the entry rule in `selection_unit.rs` (`row_entry`, `try_for_each_entry`) rather
+  than copying it. `search_corpus` calls it.
+- **Tests:** equality with the full flatten in all three storage forms, over wide cells, clusters,
+  text-sizing blocks (including one torn at the scrollback seam), blank rows, soft wraps and the
+  alternate screen; compressed rows stay compressed afterwards. Every test in
+  `tests/search_corpus_seam.rs` passes unchanged.
+- **Prohibitions:** no change to flatten, compression or `ensure_decompressed`.
+- **Stop:** any difference from the current corpus.
+- **Gate:** `bench_search_corpus`; also `bench_scrollback_flatten`, `bench_build_snapshot` and
+  `flood_pipeline`, which must not move.
+
+#### 81.5 — A bounded search engine over text extracted once
+
+- **Scope:** new `gui/search_engine.rs` and its `mod` line; `search.rs`; `view_state.rs`;
+  `terminal/widget.rs`; `benches/search_bench.rs`; call sites in `panes/reflow_anchors.rs` tests.
+- **Deliverable:** `SearchText` holds the rows' text and row starts, plus column data only for rows
+  that are not plain one-column ASCII. `SearchQuery { text, syntax: QuerySyntax, case: CaseMatching }`
+  replaces the two `bool` parameters. `CompiledQuery` is reused until the query changes. A literal
+  query is an escaped pattern, so both modes share one matcher (`Q81.5`). The scan visits rows from
+  newest to oldest, checks a `ScanControl` between rows, stops at the match cap, and returns matches
+  in document order with a `MatchTotal` of `Exact` or `Capped`. Matching still runs on the GUI thread
+  here. The caps of `Q81.3` are named constants whose comments give the reason for each value.
+- **Tests:** each cap one below, at and one above its limit; the cap keeps the newest matches; the
+  counter shows `1/100000+`; pasting an over-long query truncates it. Existing `run_search` tests
+  keep their expected results. A property test compares columns with the current per-byte maps.
+- **Prohibitions:** no thread; no change to which match is focused first.
+- **Stop:** an existing expected result would change, other than under `Q81.5`.
+- **Gate:** every `search` ID.
+
+#### 81.6 — Move matching to a worker
+
+- **Scope:** new `gui/search_worker.rs` and its `mod` line; `view_state.rs`; `search.rs`;
+  `terminal/widget.rs`; `app_impl.rs` (passing the window's repaint handle).
+- **Deliverable:** one `freminal-search` thread per pane with search open, started by the first search
+  and ended by close or pane drop. It owns the `SearchText`, so the 16-byte corpus is dropped once
+  extracted. Jobs carry an increasing id. The worker takes only the newest job and abandons a scan at
+  the next row when a newer one exists or the search closes. A finished job wakes the window through
+  its repaint handle, as `shell_history::repaint_wake` does. The GUI accepts only the newest id, and
+  only if the result's reflow generation is not older than the pane's. `SearchStatus` gains
+  `Searching`. Old matches stay until the new ones arrive, and the red "no matches" tint waits for a
+  finished search. If the thread cannot start, the bar reports that search is unavailable.
+- **Tests:** a superseded result is ignored; closing ends the thread; a result older than the pane's
+  reflow generation is dropped; a burst of queries finishes only the last (counted, not timed); a
+  pending search does not show "No matches".
+- **Prohibitions:** no lock shared with the PTY thread; no blocking receive or join on the GUI
+  thread; no wall-clock assertion.
+- **Stop:** the wake cannot reach a window without a new `freminal-windowing` API.
+
+#### 81.7 — Highlights cost what is visible
+
+- **Scope:** `search.rs`.
+- **Deliverable:** `matches_to_highlights` finds the visible matches by binary search, relying on the
+  document order that 81.5 guarantees and debug-asserts.
+- **Tests:** the existing highlight tests unchanged, plus equality with a full walk over random spans.
+- **Prohibitions:** no change to the returned highlights.
+- **Stop:** translation after a splice can leave matches out of order.
+- **Gate:** `highlights/900000`.
+
+#### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
+
+- **Scope:** `freminal-terminal-emulator/src/interface.rs`, `src/snapshot.rs`, `src/io/mod.rs`,
+  `src/terminal_handler/mod.rs`; `pty.rs`; `view_state.rs`.
+- **Deliverable:** an `OutputGeneration` counter advanced once per processed output batch and by the
+  GUI's clear and reset. The snapshot and the corpus both carry it, and a corpus is stale when it
+  differs. The reply also carries how long it took to cut, and the next request waits for the larger
+  of 0.25 s and ten times that, which holds search under about a tenth of the PTY thread.
+- **Tests:** overwriting a match in place makes the corpus stale and removes the match; an idle
+  terminal asks for nothing; the wait is checked as a pure function of the reported cost.
+- **Prohibitions:** no per-row or per-cell work on the output path.
+- **Stop:** the counter shows in `flood_pipeline` or `bench_build_snapshot`.
+
+#### 81.9 — Fuzz the corpus reader
+
+- **Scope:** `fuzz/src/multicell_ops/`, `fuzz/seeds/multicell_ops/`.
+- **Deliverable:** one appended extended operation that cuts the in-place corpus, checks that no
+  compressed row was decompressed, then compares it with the full flatten. Seeds cover compacted,
+  compressed and torn-block states. A hand-made violation proves the oracle fires.
+- **Prohibitions:** existing operation numbers do not move; the oracle is not weakened for a finding.
+- **Stop:** a finding outside the new reader (record it as a cleanup entry).
+
+#### 81.10 — Record results
+
+- **Scope:** this section; `Documents/DESIGN_DECISIONS.md`; `Documents/FUTURE_PLANS.md`; the
+  `changelog.d/` fragments still missing. (The `freminal-bench-table` rows land with 81.1, `R81.7`.)
+- **Deliverable:** before and after figures for every 81.1 ID, the thread and cap decisions, the new
+  bench IDs, B.74 marked done and B.66 corrected.
+- **Prohibitions:** no number that was not measured on a quiet machine.
+- **Stop:** a gate is unresolved.
+
+### Task 81 fuzz decision
+
+**Yes for the corpus reader, no for the regex engine.**
+
+- 81.4 adds a second reader over data that terminal output shapes, and its oracle is exact: it must
+  equal the full flatten. `multicell_ops` already drives edits, reflow, compaction and compression on
+  a `Buffer`, so it is extended. No new target and no change to the nightly minutes are proposed.
+- The query comes from the person at the keyboard, not from the stream, and the `regex` crate is
+  fuzzed upstream. The fuzz crate does not link `freminal`, and linking the GUI stack to reach a
+  small pure module is a poor trade. Property tests in 81.5 cover the column arithmetic, and work is
+  bounded by a match counter and a between-rows cancel check rather than by time.
+
+### Task 81 cleanup entries
+
+- **`81.C1` — a search reply can stop a pane** (`pty.rs:2843`, channel at `pty.rs:2364`). The PTY
+  thread does a blocking send on a one-slot channel that the GUI drains only while search is open and
+  the pane is drawn. Opening, closing, reopening and closing search before the first reply lands
+  leaves two requests outstanding: the first reply fills the slot and the second blocks. The pane then
+  handles no output or input until search is reopened there. A scratch test confirmed that
+  `SearchState` sends both requests; the block itself was read from the code, not reproduced. A reply
+  left in the slot also keeps the whole corpus in memory. **Home: 81.2.**
+- **`81.C2` — the pattern error lasts one frame** (`widget.rs:4243`, `:6198`). The message is a local
+  set only on the frame that searches, and the search marks itself fresh, so the next frame shows "No
+  matches". A scratch test confirmed the state change. The text is also the crate's multi-line
+  message. **Home: 81.3.**
+- **`81.C3` — highlights can stay on old rows** (`view_state.rs`, `render_epoch`). The fingerprint
+  uses the match count, assuming the snapshot covers corpus changes. The corpus arrives on a later
+  frame, so a result of equal size on different rows does not trigger a rebuild. A scratch test
+  confirmed equal fingerprints. **Home: 81.3**, and 81.6 depends on it.
+- **`81.C4` — decompression is rows times blocks** (`compression.rs:356-398`). `ensure_decompressed`
+  scans every row once per block, about 39 million steps at 100,000 rows. Search stops using it in
+  81.4, but a full reflow still does. Fix: visit each row once, using its block reference. **Home:
+  `FUTURE_PLANS.md` B.85.**
+- **`81.C5` — "match case off" differs between modes** (`search.rs:255-279`). Literal search folds
+  ASCII only and regex search folds Unicode: `é` finds `É` only with Regex ticked. The comment there
+  says the regex side is ASCII-only, which is wrong. **Home: 81.5** (`R81.6`).
+- **`81.C6` — paste-guard patterns rely on the crate's default limits, and Settings compiles each one
+  every frame it is shown** (`paste_guard.rs:191`, `settings.rs:2979`). These are the user's own
+  configuration, so this is waste rather than a hole. **Home: `FUTURE_PLANS.md`
+  B.86.** Task 79 owns the Theme tab of `settings.rs`, not this one.
+
+### Task 81 rulings
+
+Taken by the orchestrator on 2026-12-27.
+
+- **`R81.1` (`Q81.1`)** — one worker per searching pane; the newest query replaces older ones.
+  Cancellation takes the place of a time limit. The deciding case is a search that finds nothing,
+  such as `(\w{1,20} ){1,8}zq` at 105 ms, where no match cap can ever fire.
+- **`R81.2` (`Q81.2`)** — the PTY thread's corpus cost is in scope. The measurements moved the task's
+  emphasis: it was planned as a GUI-thread problem, and cutting the corpus turned out to be the
+  larger stall. 81.1's baseline must confirm that before 81.4 starts.
+- **`R81.3` (`Q81.3`)** — the caps as recommended, each a named constant with boundary tests,
+  including the two limits that are only inherited from the `regex` crate today. **Do not lower the
+  compiled-size limit to the OSC 99 filter's 1 MiB for consistency.** At that value
+  `(?i)\w{0,60}zq`, an ordinary pattern that works today, is refused, because a Unicode `\w` is
+  large and a counted repetition copies it.
+- **`R81.4` (`Q81.4`)** — B.74 is in, as 81.8. B.66 is out, and its entry now records why the
+  mechanism it proposed cannot work.
+- **`R81.5` (`Q81.6`, files)** — the files listed per subtask are granted, and Task 261's tab-bar
+  code in `menu.rs` stays off limits.
+- **`R81.6` (`Q81.5`, maintainer)** — literal search with match case off folds Unicode, exactly as
+  regex search does. It gets its own changelog fragment, worded as what now matches. The fold is the
+  `regex` crate's simple, one-to-one folding, so `ß` still does not match `ss` in either mode. The
+  query limit counts characters, not bytes, and its boundary tests include multi-byte text.
+- **`R81.7` (`Q81.6`, skill part, maintainer)** — this task adds the `bench_search_corpus` and
+  `search` rows to the `freminal-bench-table` skill itself, reviewed on the pull request.
+- **`81.C1` needs a test that fails before the fix and passes after it.**
+
+### Task 81 questions
+
+- **`Q81.1` — Which thread does matching run on?** Recommended: **a worker per searching pane**, with
+  the newest query replacing older ones. A cap cannot help a search that finds nothing. Time slicing
+  on the GUI thread would stretch a heavy pattern over many frames and cannot slice compilation,
+  which reached 21 ms. Waiting for typing to pause only delays the stall. Extracting the text once
+  (81.5) makes ordinary searches fast; the worker covers heavy patterns and large scrollback.
+- **`Q81.2` — Should the PTY thread's cost be in scope?** Recommended: **yes** (81.4). It is the
+  larger stall, 32 ms against 8 ms at the default limit, and it repeats while output streams.
+- **`Q81.3` — Cap values, and what the user sees.** Recommended:
+  - **100,000 matches.** This stays under the 250,000 translation budget. At the cap the counter reads
+    `1/100000+`, and the newest matches are kept because they are nearest the live screen.
+  - **1,024 characters of query.** The field stops accepting more.
+  - **10 MiB compiled size and 2 MiB DFA cache**, today's values written down as named constants. A
+    1 MiB limit would reject patterns that work now, and a cancellable worker removes the reason to be
+    stricter. Over the limit the bar reads "Pattern too large".
+  - **No time limit.** A heavy search shows "Searching…" and ends when the query changes or search
+    closes.
+- **`Q81.4` — Pull in B.74 and B.66?** Recommended: **B.74 yes, B.66 no.**
+  - B.74 becomes small once a corpus is cheap, and 81.8 is all of it. Any output marks the corpus
+    stale, which over-reports but adds no work per row.
+  - B.66 cannot work as written. The GUI acknowledges a reflow in the frame it applies it, and the
+    emulator then drops those log entries, so `reflow_since` on an older reply normally reports a gap.
+    Doing it needs a different design. 81.4 narrows the window by making replies faster, while 81.6
+    widens it by the time a search takes. Correct the entry and leave it there.
+- **`Q81.5` — Make literal search ignore case for all of Unicode, as regex does?** Recommended:
+  **yes**. It is a small visible change and needs a line in the changelog fragment.
+- **`Q81.6` — May this task edit files beyond `search.rs`?** Recommended: **yes, as listed per
+  subtask.** None is the tab-bar code Task 261 owns. `app_impl.rs` and `gui/mod.rs` get small edits
+  that another lane may also touch. The bench-table skill is outside the crates and needs explicit
+  permission.
+
+Neither excluded feature is needed: rows are still searched one at a time, in one pane.
+
 ---
 
 ## Task 82 — Quick-Select / Hints Mode

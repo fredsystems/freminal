@@ -932,10 +932,16 @@ status-line application streaming under a scroll region whose top margin is the 
 overtake each reply, and search then refreshes only when the output pauses. Correct, but less
 fresh than it could be.
 
-**Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)` when
-every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
-gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
-**Scope:** Small (the corpus reply path and its tests).
+**The approach first proposed here does not work.** It was to translate a stale reply's row numbers
+through `reflow_since(reply.reflow)` when every stage is a splice. The GUI acknowledges a reflow in
+the frame it applies it (`follow_reflow`), and the emulator then prunes those entries from the log
+(`ReflowLog::prune_through`). By the time a late reply arrives the log normally no longer reaches
+back to it, so `reflow_since` reports a gap and the reply is dropped as before (found by Task 81).
+
+**Approach:** needs a new design. One candidate is for the GUI to keep, within a cap, the splices it
+has applied since its last corpus request, and to translate the late result through those.
+**Trigger:** search that visibly lags during a status-line application's streaming output.
+**Scope:** Small to medium (the design, the corpus reply path and its tests).
 
 ### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
 
@@ -1326,6 +1332,41 @@ whether modified keys stay accepted, since that is a visible change. Tests: type
 one frame pick from the narrowed list; a key-driven move scrolls and a click does not.
 **Trigger:** the next change to the command-history palette, or a user report of a wrong recall.
 **Scope:** Small.
+
+---
+
+### B.85 — Bulk Decompression Costs Rows Times Blocks
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C4)**
+
+`Buffer::ensure_decompressed` (`freminal-buffer/src/buffer/compression.rs`) loops over every row of
+the buffer once for each compressed block it restores, looking for the rows that belong to it. A
+range covering the whole scrollback therefore costs rows times blocks: about 39 million steps at the
+100,000-row maximum, with 256 rows to a block. A full-width reflow takes this path. Restoring one or
+two blocks, as scrolling does, is not affected in practice.
+
+**Approach:** walk the block map once, decoding each block when its first row is reached and restoring
+rows as they are visited. Keep the recovery for a corrupt block and the debug check on live row
+counts. Measure with `bench_scroll_into_compressed_region` and the `compressed` IDs of
+`reflow_full_depth` and `reflow_full_depth_100k`. **Trigger:** the next change to reflow or scrollback
+compression, or a report of a slow resize with a large scrollback. **Scope:** Small.
+
+---
+
+### B.86 — Paste-Guard Patterns: Unnamed Limits and Per-Frame Compilation
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C6)**
+
+The Settings window compiles every paste-guard pattern on every frame its list is shown, only to
+colour the invalid ones (`freminal/src/gui/settings.rs`). Both that check and the guard itself
+(`PasteGuard::rebuild`, `freminal/src/gui/paste_guard.rs`) call `Regex::new`, so their size limits
+are the `regex` crate's defaults rather than named, tested constants. The patterns are the user's own
+configuration, so this is wasted work and not a hole.
+
+**Approach:** one compile function with named limits, used by both. Settings keeps each pattern's
+verdict and recomputes it only when the text changes. Choose the limit against real patterns: 1 MiB,
+which the OSC 99 filter uses, already refuses `(?i)\w{0,60}zq`. **Trigger:** the next change to the
+paste guard or its Settings section. **Scope:** Small.
 
 ---
 
