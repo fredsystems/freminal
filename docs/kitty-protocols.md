@@ -26,8 +26,8 @@ Each section links to the generated reference for the sequence, which lists the 
 | Multiple cursors                   | Works             |
 | Unscroll                           | Works             |
 | DECCARA                            | Works with limits |
+| Kitty shell integration            | Works with limits |
 | Drag and drop (OSC 72)             | Not supported     |
-| Kitty shell integration            | Not supported     |
 
 "Works" means the protocol follows the kitty specification. "Works with limits" means the main features work and the sections below name what is missing. "Not supported" means freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
 
@@ -372,17 +372,19 @@ A cell whose background is exactly a listed colour is drawn at that opacity. A n
 
 Limits: Kitty's own window-chrome keys such as `url_color` are answered as unknown, and setting a palette entry to an empty value is ignored. A request is limited to 16 KiB and 512 fields.
 
+## Kitty shell integration
+
+Freminal does not load kitty's own shell scripts; it has its own [shell integration](shell-integration.md). If kitty's scripts run in a pane anyway, the prompt markers they send build command blocks there, as any other tool's do. Once freminal's own scripts have sent a marker in that pane, kitty's markers are ignored, so you do not get duplicate blocks. See [how freminal treats OSC 133](vt/concepts/osc-133-freminal.md) and [OSC 133 A](/docs/vt/osc-133-a/).
+
+Limits: Freminal moves the cursor on a click only at a prompt that asks for it, while kitty also does so at prompts that do not ask. The `move-keys=` and `special_key=` options are ignored, and so is kitty's own `k` prompt mark.
+
 ## Not supported
 
-For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
+Freminal does not act on the sequence below: it is consumed, and nothing is shown or replied.
 
 ### Drag and drop (OSC 72)
 
 Programs cannot accept files dropped on the terminal or start a drag. See [OSC 72](/docs/vt/osc-72/).
-
-### Kitty shell integration
-
-Freminal does not load kitty's own shell scripts; it has its own [shell integration](shell-integration.md). If kitty's scripts run in a pane anyway, the prompt markers they send build command blocks there, as any other tool's do. Once freminal's own scripts have sent a marker in that pane, kitty's markers are ignored, so you do not get duplicate blocks. See [how freminal treats OSC 133](vt/concepts/osc-133-freminal.md) and [OSC 133 A](/docs/vt/osc-133-a/).
 
 ## How the status of each protocol was decided
 

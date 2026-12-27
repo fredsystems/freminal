@@ -892,6 +892,8 @@ convention") and the user docs. Governed by `freminal-shell-integration`.
 - **`R258.5`** (orchestrator) — `258.C4` is fixed in this task's pull request, that paragraph only.
 - **`R258.6`** (orchestrator) — `258.C5` is done as its own commit, for names that refer to the removed
   OSC 133 `fid=` only. The file-transfer `fid` (OSC 5113) is not touched.
+- **`R258.7`** (orchestrator) — `258.C6` is fixed here, in the table and the section, with the page's
+  existing status labels.
 
 ### Task 258 subtasks
 
@@ -911,6 +913,8 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
 - **258.4 — The kitty shell integration paragraph** (`258.C4`). **Done.**
 - **258.5 — Rename the leftover `fid` names** (`258.C5`). Names, test strings and comments only.
   **Done.**
+- **258.6 — The kitty page's status for shell integration** (`258.C6`). "Not supported" keeps one entry,
+  drag and drop. **Done.**
 
 ### Task 258 cleanup entries
 
@@ -925,12 +929,10 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   behaviour; the name refers to an option no longer parsed. _Fix:_ rename it to `aid` in the tests and
   the bench that build a `MarkerKey`. **Done** in 258.5 (`R258.6`). `fid` is left only for OSC 5113 and
   where a test or document names the old form.
-- **`258.C6` — `docs/kitty-protocols.md` still lists kitty shell integration as "Not supported".**
-  _Surface:_ 258.4. _Impact:_ the summary table and the section heading, whose introduction says
-  freminal does not act on the sequence, contradict the corrected paragraph below them. _Fix:_ give it
-  the status "Works with limits" in the table and move the paragraph out of "Not supported".
-  _Verification:_ the page agrees with the `osc-133-*` entries. _Scheduled:_ proposed for this task's
-  pull request, on the orchestrator's word, since `R258.5` covers one paragraph.
+- **`258.C6` — `docs/kitty-protocols.md` still listed kitty shell integration as "Not supported".**
+  _Surface:_ 258.4. _Impact:_ the summary table and the section it sat in contradicted the corrected
+  paragraph. _Fix:_ "Works with limits" in the table, and a section of its own that names the limits.
+  **Done** in 258.6 (`R258.7`).
 
 ---
 
