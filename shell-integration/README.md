@@ -58,6 +58,7 @@ up in that pane, and ignores them from then on.
 
 Older versions of these scripts marked prompts with `freminal=1;fid=...`
 instead. Freminal treats that form like another tool's markers, not as its own,
-so restart any shell that is still running an older version of the scripts.
+so update any older copy of the scripts you keep yourself, for example in
+`FREMINAL_RESOURCES_DIR` or on a remote host.
 
 The documentation is at <https://freminal.com/docs/shell-integration/>.

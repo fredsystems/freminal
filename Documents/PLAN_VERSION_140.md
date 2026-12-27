@@ -900,6 +900,10 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   keeps its bare `freminal=1`, which was always foreign, so its baseline stays comparable.
 - **258.2 — Remaining documents.** `shell-integration/README.md`, `DESIGN_DECISIONS.md`,
   `FUTURE_PLANS.md` B.79, the reason comment in the two scripts, and this section. **Done.**
+- **258.3 — Branch review fixes.** The changelog and README name the copies of the scripts a user
+  keeps themselves, the case a restart does not fix, instead of tmux, which does not forward these
+  markers. The concept page states the rule under "Which tool's markers are used" and allows for an
+  `aid=`. `DESIGN_DECISIONS.md` no longer names a script version, which had gone stale. **Done.**
 
 ### Task 258 cleanup entries
 
@@ -914,6 +918,13 @@ and bench (`258.C1`) into 258.1, and the documents (`258.C2`) into 258.1 and 258
   paragraph. _Verification:_ it agrees with `docs/vt/concepts/osc-133-freminal.md`. _Scheduled:_
   proposed for this task's pull request; the file is outside the scope granted, so it needs the
   orchestrator's word.
+- **`258.C5` — `fid` survives as a name for the `aid`.** _Surface:_ branch review. _Impact:_ none on
+  behaviour; the name refers to an option no longer parsed. _Fix:_ rename the test and bench locals and
+  strings to `id`/`aid` in `terminal_handler/osc.rs`, `terminal_handler/shell_integration.rs`,
+  `command_block.rs`, `buffer_row_bench.rs` and the `freminal-buffer` and GUI tests that build a
+  `MarkerKey` from a `fid`. _Verification:_ the suite; `fid` is left only for OSC 5113 and the tests of
+  the old form. _Scheduled:_ proposed for this task's pull request, on the orchestrator's word, since
+  the files are outside the scope granted.
 
 ---
 

@@ -10,9 +10,11 @@ scripts have not sent a marker. What changes:
 - They are ignored once freminal's current scripts have sent a marker in that pane.
 - The `fid=` value no longer says which command a marker belongs to.
 
-The scripts freminal loads for bash, zsh and fish have used the current form since v0.13.4.
+The scripts bundled with freminal for bash, zsh and fish have used the current form since v0.13.4.
 '''
 migration = '''
-In scripts you maintain, send `aid=freminal-<pid>` instead of `freminal=1;fid=<id>`. Restart any shell
-that is still running the scripts from v0.13.3 or earlier, for example one kept alive in tmux.
+If freminal starts your shell with its bundled scripts, there is nothing to do. Update any copy of the
+scripts from v0.13.3 or earlier that you keep yourself: in `FREMINAL_RESOURCES_DIR`, in a
+`freminal/shell-integration` folder under `XDG_DATA_DIRS`, or on a remote host. In scripts of your own,
+send `aid=freminal-<pid>` instead of `freminal=1;fid=<id>`.
 '''

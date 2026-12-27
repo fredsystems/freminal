@@ -1035,9 +1035,9 @@ marker `freminal=1;fid=<pid>-<counter>` and dropped everything else. It was
 replaced because it used two options no other tool knows and a per-command
 counter the shells had to maintain, while the proposal already provides an
 identifier. A counter is not needed: a `D` closes the innermost open block
-with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v8`; their marker
-functions are `__freminal_mark_prompt_start` and the `__FREMINAL_MARK_A` /
-`__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
+with its `aid` (below), so one identifier per shell session is enough. The
+scripts build their markers in `__freminal_mark_prompt_start` and the
+`__FREMINAL_MARK_A` / `__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
 left by the old form: the load guard returns early on a re-source, so this only
 matters for a new shell that inherits an exported `PS1`/`PROMPT` still holding
 the old wrap (for example `exec bash` from a shell started by an older
@@ -1046,9 +1046,9 @@ freminal).
 **The old form is a foreign marker.** v0.13.4 still accepted `freminal=1` with
 `fid=<id>` as freminal's own, so that a shell already running the previous
 scripts kept working across that one upgrade. Since v0.14.0 the two options are
-ignored like any unknown one: the marker still builds command blocks, but as a
-foreign one with no identifier, so it does not turn the latch on and is ignored
-once a current marker has. The scripts still strip an old wrap from an inherited
+ignored like any unknown one: without an `aid=` the marker still builds command
+blocks, but as a foreign one with no identifier, so it does not turn the latch
+on and is ignored once a current marker has. The scripts still strip an old wrap from an inherited
 prompt: that cleans up the user's prompt text and does not depend on what the
 parser accepts.
 

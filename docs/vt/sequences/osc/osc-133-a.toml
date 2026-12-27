@@ -52,19 +52,20 @@ which keys `cl=` sends.
 
 - `freminal_move_keys=1` is a freminal-private option. It is honoured only on a
   marker from freminal's own integration (the `aid=freminal-<pid>` form) that
-  also carries `cl=`. Emitters should put it last: another terminal may drop the
-  options that follow one it does not know. Freminal accepts any order. Instead
-  of arrow keys, freminal then sends `CSI 64976 u` for a move left and
-  `CSI 64977 u` for a move right. These two byte pairs are a
-  private contract between freminal and its own shell scripts, which bind them to
-  move-only cursor actions; U+FDD0 and U+FDD1 are Unicode noncharacters, so no
-  keyboard layout produces them and no key encoding freminal has emits them. They
-  are sent as plain 7-bit `CSI` whatever DECCKM, the kitty keyboard flags or S8C1T
-  say, because the scripts bind those exact bytes. The point is that a click never
-  runs the user's own Left or Right bindings, such as accepting an autosuggestion.
-  Each key moves the shell's cursor by one glyph (a grapheme cluster), the unit
-  freminal counts for arrow keys too. It asks for nothing on its own, is ignored together with `click_events` (which
-  wins) and on a marker from any other tool, and any value but `1` is ignored.
+  also carries `cl=`. Emitters should put it last: another terminal may drop
+  the options that follow one it does not know. Freminal accepts any order.
+  Instead of arrow keys, freminal then sends `CSI 64976 u` for a move left and
+  `CSI 64977 u` for a move right. These two byte pairs are a private contract
+  between freminal and its own shell scripts, which bind them to move-only
+  cursor actions; U+FDD0 and U+FDD1 are Unicode noncharacters, so no keyboard
+  layout produces them and no key encoding freminal has emits them. They are
+  sent as plain 7-bit `CSI` whatever DECCKM, the kitty keyboard flags or S8C1T
+  say, because the scripts bind those exact bytes. The point is that a click
+  never runs the user's own Left or Right bindings, such as accepting an
+  autosuggestion. Each key moves the shell's cursor by one glyph (a grapheme
+  cluster), the unit freminal counts for arrow keys too. It asks for nothing on
+  its own, is ignored together with `click_events` (which wins) and on a marker
+  from any other tool, and any value but `1` is ignored.
 
 When both `cl=` and `click_events=` are present, `click_events` wins. Each `A`
 replaces what the previous one asked for, so a prompt that stops asking stops
@@ -107,9 +108,10 @@ may beep.
 internal_notes = '''
 Parser: `freminal-common/src/buffer_states/ftcs.rs` and
 `ansi_components/osc.rs`; blocks in `terminal_handler/osc.rs`. The click
-options are parsed in `ftcs.rs` (`PromptClickRequest` in `buffer_states/prompt_click.rs`); the
-handler keeps the target in `terminal_handler/prompt_click.rs` and the GUI
-sends the bytes from `gui/terminal/prompt_click.rs`.
+options are parsed in `ftcs.rs` (`PromptClickRequest` in
+`buffer_states/prompt_click.rs`); the handler keeps the target in
+`terminal_handler/prompt_click.rs` and the GUI sends the bytes from
+`gui/terminal/prompt_click.rs`.
 '''
 
 [gap]
