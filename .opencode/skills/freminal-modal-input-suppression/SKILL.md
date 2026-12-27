@@ -50,7 +50,12 @@ separately:
    reports its own presence to chrome damage by another route, as the consent
    prompt, tab rename and group editor do (`OwnSignal`).
 3. **Overlays that yield to yours stay hidden** while it is open
-   (`overlay_cover`).
+   (`overlay_cover`). If your overlay is one that yields, sample
+   `overlay_cover` **before any dialog or editor draws this frame** and hold
+   that answer for the rest of the frame. Dialogs clear their own state as they
+   draw — Escape closes the Save Layout prompt and the tab rename editor in the
+   same frame — so reading the live state afterwards would let your overlay
+   take that same Escape and close along with them.
 
 The open state is a named `OverlayState`, not a bare `bool`.
 
@@ -155,15 +160,22 @@ suppression logic itself, but the per-modal registration is verified manually.
 
 ## Why this keeps happening (and the smell to watch for)
 
-For a window-level overlay the type system now does force registration: the
-`window_overlays!` macro generates the enum and `ALL` together, and the
-compiler asks for the match arms. The old failure mode — an overlay that
-compiled, rendered and looked finished, and revealed the bug only when you
-tried to type — is closed for those.
+Nothing forces you to register a new modal at all. Write an `egui::Window` with
+a `TextEdit` in it, never touch `window_overlay.rs`, and it compiles, renders
+and looks finished — the bug shows only when you try to type. That is the
+original failure mode and it is still open.
 
-It is **not** closed for a per-pane overlay, which still gates itself inside
-the terminal widget with nothing forcing it to. And neither case gets you
-Part 2 for free. **Whenever you add an `egui::Window` / `egui::Area` / popup on
+What the `window_overlays!` macro closes is the narrower one: a **half**
+registration. Because the macro generates the enum and `ALL` together and the
+compiler then asks for the match arms, you cannot add a `WindowOverlay` variant
+that is missing from the priority order, from input suppression or from chrome
+damage. So once you decide your modal is an overlay, the compiler will not let
+you forget part of it. Deciding that is still on you, and so is verifying it —
+the suppression path has no automated test (see "How to verify").
+
+A per-pane overlay gets even that much less: it gates itself inside the
+terminal widget with nothing forcing it to. And neither case gets you Part 2
+for free. **Whenever you add an `egui::Window` / `egui::Area` / popup on
 the terminal surface that contains a focusable widget, treat registration and
 "lock_focus + per-frame request_focus" as part of the definition of done**, the
 same way a new config option is not done until it is wired through
