@@ -1567,6 +1567,15 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.13`** (orchestrator) — Criterion only rules out a large slowdown; Callgrind decides. No second "before"
   build is timed. Task 81 found that builds with identical product code can differ by about 2%, and that figure
   is cited, not measured again. A movement above 5% gets the build control for that one benchmark.
+- **`R263.14`** (orchestrator) — the cost of an EL 0 that keeps a wide character's wrap is accepted. It is a small
+  constant on a rare path, and a percentage of so small a base misleads.
+- **`R263.15`** (orchestrator) — the dearer snapshot after EL 2 on a wrapped row is accepted. It is the new
+  behaviour and not a regression.
+- **`R263.16`** (orchestrator) — fuzz throughput is not measured again. It is reported as attempted and unusable.
+- **`R263.17`** (orchestrator) — the fuzz gate runs in the same exclusive window as Criterion. A loaded machine
+  executes fewer inputs in 300 seconds, so the run would cover less.
+- **`R263.18`** (orchestrator) — a check of a benchmark's fixture may inspect it but not call the measured function,
+  because Callgrind counts calls made during setup.
 
 ### Task 263: which rows an erase affects
 
@@ -1723,23 +1732,25 @@ fixed it:
 | `el1_to_head`                             | 37,440  | 39,229  | +4.78% |
 | `ech_from_continuation`                   | 21,280  | 22,073  | +3.73% |
 | `dch_on_continuation`                     | 47,000  | 47,793  | +1.69% |
-| `el0_from_continuation`                   | 460,240 | 460,949 | +0.15% |
-| `el0_unwrapped_80x24`                     | 60,000  | 60,421  | +0.70% |
-| `el0_wide_gap_80x24`                      | 4,584   | 8,304   | +81%   |
+| `el0_from_continuation`                   | 460,240 | 460,909 | +0.15% |
+| `el0_unwrapped_80x24`                     | 60,000  | 60,397  | +0.66% |
+| `el0_wide_gap_80x24`                      | 4,584   | 7,872   | +72%   |
 | snapshot, `after_el2_wrapped`             | 75,081  | 86,709  | +15.5% |
 | snapshot, `after_el2_unwrapped`           | 58,003  | 58,003  | 0      |
 
 ICH is +0.05%, SU and SD are unchanged, and so are the six existing `build_snapshot()` cases. What is left buys
 the wrap check on each erased row. Two of the new cases are over the 5% limit:
 
-- **EL 0 that keeps a wide character's wrap** goes from 191 to 346 instructions an erase. It erases one column, so
+- **EL 0 that keeps a wide character's wrap** goes from 191 to 328 instructions an erase (346 before
+  it stopped looking up the start of the character twice). It erases one column, so
   the base is tiny. The cost is deciding whether to keep the wrap, and only a wrapped row pays it.
 - **The snapshot after EL 2 on a wrapped row** costs 11,628 instructions more. The row below now starts a new
   line, so it is flattened again. The snapshot stores that line break, so the work is needed. A row that does not
   wrap costs nothing extra.
 
 A first count gave +6.41% for `el0_unwrapped_80x24`. It was wrong: the benchmark checked its fixture with 24
-erases, and Callgrind counted those in every benchmark in the file. The check is gone.
+erases, and Callgrind counted those in every EL 0 benchmark in the file. The check is gone. A check of a
+benchmark's fixture must not call the function being counted, even outside the timed part.
 
 The check at the end of each fuzz input, replaying the same 8,398 inputs (Callgrind, two runs each, on a replay
 program built without the sanitizer):
@@ -1751,7 +1762,9 @@ program built without the sanitizer):
 | Hidden primary always judged (kept)      | 24.443 / 24.439         | +0.45% | 1,495               |
 
 Repeated on the final code for the two variants that matter, on the 8,398 inputs: 20.461 / 20.455 without the
-final check and 20.547 / 20.545 with it, +0.43%.
+final check and 20.547 / 20.545 with it, +0.43%. Executions per second were tried on the final code and are
+unusable: five of ten samples began with the machine at most 6% idle. The one pair that began quiet gave 282
+without the check and 275 with it, which is a single pair and weak evidence.
 
 The middle variant scans the rows after every checked operation to know whether they are compressed. The others
 do not, so the inversion belongs to how it was written and not to the rule.

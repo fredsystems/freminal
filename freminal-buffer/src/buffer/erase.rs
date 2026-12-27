@@ -410,8 +410,10 @@ impl Buffer {
     /// The first column EL 0 blanks on row `row` with the cursor on column
     /// `col`: a wide glyph or a text sizing block under the cursor is blanked
     /// whole, so it can lie left of the cursor.
-    fn start_of_erase_to_end(&self, row: usize, col: usize) -> usize {
-        let glyph_start = self.glyph_aligned_span(row, col..col).start;
+    ///
+    /// `glyph_start` is where `glyph_aligned_span` puts the start of the glyph
+    /// at `col`, which the caller already has.
+    fn start_of_erase_to_end(&self, row: usize, col: usize, glyph_start: usize) -> usize {
         let block_start = self
             .rows
             .get(row)
@@ -460,7 +462,7 @@ impl Buffer {
                 .rows
                 .get(cursor_y + 1)
                 .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
-                .then(|| self.start_of_erase_to_end(cursor_y, cursor_x));
+                .then(|| self.start_of_erase_to_end(cursor_y, cursor_x, first_col));
 
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
