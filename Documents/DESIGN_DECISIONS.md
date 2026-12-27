@@ -1927,6 +1927,27 @@ scope.
   egui context and applies `build_visuals` itself; anything new with its own context must do the same.
 - **The tuning gallery is a cargo example** (`cargo run -p freminal --example chrome_gallery`), calling
   the real `build_visuals` for every built-in theme. It is a developer instrument, not a settings tab.
+- **Shared painters draw what stock widgets do not (Task 261).** `gui/chrome_paint/` holds item frames,
+  cards, list rows, the count badge, the close button and the pane-border colours. A painter takes its
+  shape from the profile (`ChromeShape`) and its colours from the live `Visuals` or its caller, so a
+  surface built from them follows both without holding either. Pane borders lie over the terminal and
+  take theirs from the theme. `build_visuals` stays a pure mapping with no drawing. What
+  only one surface has stays with it: the strip's gaps, dividers and group line are in `tab_geometry`.
+- **The chrome's typeface is part of the profile.** `GuiTheme::ui_font` is `Proportional` in Modern (the
+  bundled IBM Plex Sans) and `Monospace` in Retro (the user's terminal font, or the bundled one).
+  `apply_chrome_spacing` maps it onto the text styles. A user's terminal font is never used for
+  proportional text. Plex was chosen over Inter because its average advance matches the face it
+  replaced, so no tab-width bound moved; Retro has wider bounds of its own.
+- **Proportional text takes its icons from the Propo variant of the bundled face.** The terminal variant
+  advances every icon by one cell but draws most of them wider, so in proportional text an icon covers
+  the narrower space after it. Correct metrics in the font fix that everywhere a title is drawn; spacing
+  added in layout code would have to be repeated at each place. **Retro has the same overhang and looks
+  right only because its space is a whole cell wide.** A test over every bundled icon guards both.
+- **Pane borders are the theme's `Accent` and `Border`, held to limits.** The focused pane's is at least
+  3:1 against the terminal background and the others' at most 2:1, so the two differ by at least 1.5:1
+  on every theme. Plain roles differ by as little as 1.15:1. The cost is a smaller difference than the
+  former fixed colours gave on some themes (Gruvbox Dark, 3.00:1 to 1.76:1), accepted by the maintainer.
+  Broadcast yellows stay fixed, because no theme role is known to stand out as a warning.
 
 ### Action glyphs are an icon font, not emoji, SVG or a PNG atlas
 
@@ -5578,10 +5599,12 @@ tabs that do not fit are reached through a dropdown.
 `TAB_MIN_WIDTH` (125) and `TAB_MAX_WIDTH` (245) in `freminal/src/gui/tab_strip_layout.rs` are egui
 points for the whole tab: the frame, the status icons, the label and the close button. They scale
 with the display, as all chrome does. Terminal zoom does not change them, because the tab bar is
-chrome and its label is the 13 pt proportional chrome font, not the terminal font. The values were
-measured from that font so that, with no status icons, the label holds about 12 and about 32
-average characters. A unit test measures the font again under both chrome profiles, so a change
-to the font or to the spacing that invalidates them fails.
+chrome and its label is always 13 pt. The values were measured from the proportional chrome font so
+that, with no status icons, the label holds about 12 and about 32 average characters. Under Retro the
+label is monospace and wider, so `TabWidths::of` gives it bounds of its own, 142 and 295, for the same
+numbers of characters. A unit test measures the bundled fonts again under both chrome profiles, so a
+change to the font or to the spacing that invalidates them fails. Under Retro a user's own terminal
+font can be wider or narrower than the bundled one, and then a tab holds fewer or more characters.
 
 The bounds and the overflow behaviour are constants, not config options. Each option would have
 to be wired, documented and tested, and no one has asked to tune them.

@@ -7053,7 +7053,7 @@ fn handle_file_drop(
             terminal_rect.center(),
             egui::Align2::CENTER_CENTER,
             "Drop files here",
-            egui::FontId::proportional(20.0),
+            egui::FontId::new(20.0, egui::TextStyle::Body.resolve(ui.style()).family),
             Color32::WHITE,
         );
     }
@@ -13070,6 +13070,41 @@ mod file_drop_gate_tests {
         let (sent, life) = drop_file_on_pane(PaneLife::Held);
         assert!(sent.is_empty(), "nothing is sent: {sent:?}");
         assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn the_hover_label_is_in_the_typeface_of_the_chrome_style() {
+        use freminal_common::gui_theme::StyleProfile;
+
+        for (profile, family) in [
+            (StyleProfile::Modern, egui::FontFamily::Proportional),
+            (StyleProfile::Retro, egui::FontFamily::Monospace),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| {
+                crate::gui::chrome_style::apply_chrome_spacing(style, &profile.defaults());
+            });
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let mut life = PaneLife::Running;
+            let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(area.center())],
+                hovered_files: vec![egui::HoveredFile::default()],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| handle_file_drop(ui, area, &tx, &mut life));
+            let families: Vec<_> = std::mem::take(&mut output.shapes)
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .filter(|text| text.galley.text() == "Drop files here")
+                .map(|text| text.galley.job.sections[0].format.font_id.family.clone())
+                .collect();
+            output.drop_without_applying_deltas();
+            assert_eq!(families, [family], "{profile:?}");
+        }
     }
 }
 

@@ -171,7 +171,7 @@ impl CloseDrawn {
 /// its hit area. The hit area reaches [`HIT_OVERHANG_Y`] above and
 /// below the room, into the frame's margin, so it is taller than the room
 /// without the layout growing.
-fn allocate_close_hit(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
+fn allocate_close_hit(ui: &mut egui::Ui, sense: egui::Sense) -> (egui::Rect, egui::Response) {
     let size = egui::vec2(HIT_WIDTH, ui.spacing().interact_size.y);
     let (rect, room) = ui.allocate_exact_size(size, egui::Sense::hover());
     let overhang = egui::vec2(0.0, HIT_OVERHANG_Y);
@@ -179,11 +179,7 @@ fn allocate_close_hit(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
     // overhang off the hit area; widen the clip for the one call.
     let clip = ui.clip_rect();
     ui.set_clip_rect(clip.expand2(overhang));
-    let hit = ui.interact(
-        rect.expand2(overhang),
-        room.id.with("hit"),
-        egui::Sense::click_and_drag(),
-    );
+    let hit = ui.interact(rect.expand2(overhang), room.id.with("hit"), sense);
     ui.set_clip_rect(clip);
     (rect, hit)
 }
@@ -198,26 +194,37 @@ fn allocate_close_hit(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
 /// room, before the button appeared, belongs to the item (the caller joins
 /// the response to the item's own), however the button looks when the press is
 /// released.
+///
+/// `name` says what the button closes. The accessibility tree carries it, and nothing
+/// while only the button's room is kept.
 pub(in crate::gui) fn close_button(
     ui: &mut egui::Ui,
     shape: ChromeShape,
     reveal: Reveal,
     ink: CloseInk,
+    name: &str,
 ) -> (egui::Response, Reveal) {
+    let enabled = ui.is_enabled();
+    let named = || egui::WidgetInfo::labeled(egui::Role::Button, enabled, name);
     match (shape, reveal) {
-        (ChromeShape::Hard, _) => (
-            ui.small_button(ChromeIcon::Close.rich_text()),
-            Reveal::Shown,
-        ),
+        (ChromeShape::Hard, _) => {
+            let response = ui.small_button(ChromeIcon::Close.rich_text());
+            // Over the name egui gave it, which is the icon's character.
+            response.widget_info(named);
+            (response, Reveal::Shown)
+        }
         // The kept room answers the pointer like the rest of the item (the
         // caller joins it to the item's response), and shows no hand.
         (ChromeShape::Soft, Reveal::Reserved) => {
-            let (_, response) = allocate_close_hit(ui);
+            // It is no control of its own, so the keyboard does not stop on
+            // it and the accessibility tree leaves it out.
+            let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+            let (_, response) = allocate_close_hit(ui, sense);
             CloseDrawn::forget(ui, response.id);
             (response, Reveal::Reserved)
         }
         (ChromeShape::Soft, Reveal::Shown) => {
-            let (rect, response) = allocate_close_hit(ui);
+            let (rect, response) = allocate_close_hit(ui, egui::Sense::click_and_drag());
             let was_drawn = CloseDrawn::was_drawn(ui, response.id);
             // Only frames with no button down count: a press that began in
             // the frame the button first appeared is the item's.
@@ -240,6 +247,7 @@ pub(in crate::gui) fn close_button(
             // A hand-built target: the hand comes from the affordance
             // vocabulary, as for any widget made with `ui.interact`.
             let response = response.clickable();
+            response.widget_info(named);
             let acts_as = if was_drawn {
                 Reveal::Shown
             } else {
@@ -347,7 +355,7 @@ mod tests {
         };
         let mut shown = None;
         ctx.run_ui(raw, |ui| {
-            shown = Some(close_button(ui, ChromeShape::Soft, reveal, ink));
+            shown = Some(close_button(ui, ChromeShape::Soft, reveal, ink, "Close"));
         })
         .drop_without_applying_deltas();
         shown.expect("the frame ran")

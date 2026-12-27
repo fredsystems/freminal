@@ -100,6 +100,12 @@ content to blind and low-vision users; Windows UI Automation if scope allows. No
 GPU-accelerated terminals do this well today — a modest investment is a genuine
 differentiator and an inclusivity win.
 
+Accessible names already wait for this task. The chrome gives egui a name for the tab close button
+("Close tab"), the broadcast label and the count badge. Nothing reads them today, because
+freminal does not enable AccessKit or pass egui's accessibility tree to the system. Tests check the
+names in that tree, so connecting it should be enough to expose them; confirm with a real screen
+reader, since none has ever read them.
+
 Open questions (decide at activation): which surfaces are exposed (live region for new
 output, focusable cells, menu chrome); performance cost of continuous emission; testing
 with NVDA, JAWS, VoiceOver, Orca.

@@ -21,22 +21,23 @@ use std::ops::Range;
 use conv2::ConvUtil;
 use freminal_common::gui_theme::UiFont;
 
-/// Narrowest a tab is ever drawn, in egui points (the whole tab: margins, close
-/// button and label). Points are chrome units, scaled with the display and
+/// Narrowest a tab is ever drawn with proportional chrome text, in egui points
+/// (the whole tab: margins, close button and label). [`TabWidths`] has the
+/// bounds for monospace text. Points are chrome units, scaled with the display and
 /// untouched by terminal zoom.
 ///
 /// Chosen so the label area holds about 12 average characters. Measured with
 /// the proportional face the chrome uses (the bundled IBM Plex Sans), 13 pt:
 /// the pangram "The quick brown fox jumps over the lazy dog" is 257.75 pt for
-/// 43 characters, an average advance of 5.99 pt. Reserved beside the label, with no status icons: tab frame 18 pt
-/// (8 pt margin plus a 1 pt stroke on each side), 8 pt item spacing and the
-/// close button at 27.6 pt (its glyph plus 10 pt padding on each side), 53.6 pt
-/// in the roomier of the two chrome profiles. `125 - 53.6 = 71.4` pt, which is
-/// 11.9 characters.
+/// 43 characters, an average advance of 5.99 pt. Reserved beside the label, with
+/// no status icons: tab frame 18 pt (8 pt margin plus a 1 pt stroke on each
+/// side), 8 pt item spacing and the close button at 27.6 pt (its glyph plus
+/// 10 pt padding on each side), 53.6 pt in the roomier of the two chrome
+/// profiles. `125 - 53.6 = 71.4` pt, which is 11.9 characters.
 pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 
-/// Widest a tab is ever drawn, in egui points (the whole tab: margins, close
-/// button and label). Scaled with the display, untouched by terminal zoom.
+/// Widest a tab is ever drawn with proportional chrome text, in egui points (the
+/// whole tab: margins, close button and label). Scaled with the display, untouched by terminal zoom.
 ///
 /// Chosen so the label area holds about 32 average characters, so a long title
 /// cannot take more than this much of the bar. Measured as for
@@ -44,8 +45,8 @@ pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 /// label, so `245 - 53.6 = 191.4` pt, which is 31.9 characters.
 pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 
-/// Widest the overflow menu is ever drawn, in egui points (the whole entry:
-/// padding, bell icon, program-status badge icon and name). Scaled with the
+/// Widest the overflow menu is ever drawn with proportional chrome text, in egui
+/// points (the whole entry: padding, bell icon, program-status badge icon and name). Scaled with the
 /// display, untouched by terminal zoom.
 ///
 /// The menu is as wide as its widest entry, between [`TAB_MAX_WIDTH`] and this,

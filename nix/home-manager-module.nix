@@ -642,7 +642,8 @@ in
             modals, dialogs, toasts). "modern" uses rounded corners, soft
             borders, roomier spacing, and sans-serif text; "retro" uses
             square corners, crisp borders, denser spacing, and text in the
-            terminal font. Both are fully theme-driven.
+            terminal font. Toasts use the terminal font under both. Both are
+            fully theme-driven.
             Null uses the default ("modern").
           '';
         };

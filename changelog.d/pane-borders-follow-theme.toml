@@ -2,7 +2,7 @@ kind = "changed"
 area = "tabs-and-panes"
 summary = "The borders between split panes now follow the theme."
 details = """
-The focused pane's border uses the theme's accent colour and the others its border colour, each
+The focused pane's border uses the theme's accent color and the others its border color, each
 adjusted where needed so that the focused pane always stands out. On light themes the other borders
 are no longer darker than the focused one. The yellow borders shown during broadcast input are
 unchanged.

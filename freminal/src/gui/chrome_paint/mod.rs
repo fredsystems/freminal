@@ -8,9 +8,11 @@
 //! [`crate::gui::chrome_style`] maps a theme and a style profile onto egui's
 //! `Visuals`, which stock widgets read. This module draws what stock widgets
 //! do not: each painter takes its shape from the profile
-//! ([`surface::ChromeShape`]) and its colours from the live `Visuals`, so a
-//! surface built from them follows the profile and the theme without holding
-//! either.
+//! ([`surface::ChromeShape`]) and its colours from the live `Visuals`, or from
+//! its caller where it sits on a fill only the caller knows, so a surface built
+//! from them follows the profile and the theme without holding either. The
+//! pane borders are over the terminal, not the chrome, and take their colours
+//! from the theme itself.
 //!
 //! What only one surface has stays with that surface: the tab strip's gaps,
 //! dividers and group line are in `tab_geometry`.

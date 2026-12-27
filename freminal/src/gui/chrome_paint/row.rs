@@ -237,6 +237,23 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_the_keyboard_focus_looks_hovered() {
+        for profile in PROFILES {
+            let ctx = styled(profile, &CATPPUCCIN_MOCHA);
+            let draw = |events| row(&ctx, (profile, RowState::Idle), ("a", None), events);
+            let rest = draw(Vec::new());
+            draw(pointer_at(rest.response.rect.center()));
+            let hovered = draw(Vec::new());
+            draw(pointer_at(egui::pos2(10.0, 190.0)));
+            ctx.memory_mut(|memory| memory.request_focus(rest.response.id));
+            let focused = draw(Vec::new());
+            assert!(!focused.response.hovered(), "setup: {profile:?}");
+            assert_eq!(focused.rects[0].fill, hovered.rects[0].fill, "{profile:?}");
+            assert_ne!(focused.rects[0].fill, rest.rects[0].fill, "{profile:?}");
+        }
+    }
+
+    #[test]
     fn a_row_is_as_wide_as_its_list_and_as_tall_in_every_state() {
         for profile in PROFILES {
             let ctx = styled(profile, &CATPPUCCIN_MOCHA);

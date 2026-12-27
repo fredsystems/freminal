@@ -4192,11 +4192,7 @@ impl freminal_windowing::App for FreminalGui {
             };
             if has_multiple_panes && zoomed_pane.is_none() {
                 let painter = ui.painter();
-                let theme = freminal_common::themes::by_slug(
-                    self.config.theme.active_slug(win.os_color_scheme),
-                )
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
-                let ink = PaneBorderInk::of(theme, keyboard_audience);
+                let ink = PaneBorderInk::of(self.chrome_palette(&win), keyboard_audience);
 
                 // Rect of the currently focused pane; used to decide which
                 // divider segments border it. Converted once here (rather

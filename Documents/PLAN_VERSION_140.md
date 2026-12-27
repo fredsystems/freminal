@@ -60,7 +60,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 
 | #   | Feature                              | Scope  | Status    | Depends On            |
 | --- | ------------------------------------ | ------ | --------- | --------------------- |
-| 260 | v0.14.0 UI and Action Foundation     | Medium | Planned   | None                  |
+| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete  | None                  |
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Planned   | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Planned   | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Planned   | Tasks 260, 261        |
@@ -69,7 +69,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 82  | Quick-Select / Hints Mode            | Medium | Planned   | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Planned   | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned   | Tasks 58, 261         |
-| 258 | Remove the Legacy OSC 133 Marker     | Small  | Planned   | None (was B.79)       |
+| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
@@ -825,7 +825,7 @@ Every subtask runs the version's three verification commands, referred to below 
   - Benches against 261.1, on a quiet machine with `main` merged, as the mean of six interleaved
     pairs: `groups/12` -0.5%, `overflow_groups/40` +0.5%. The other four are within 1%. An earlier
     +2.5% on `overflow_groups/40` was machine load.
-    Checkpoint `V2` is open.
+    Checkpoint `V2` was cleared by the maintainer on 2026-12-27, with `261.C12` as its one finding.
 
 #### 261.8 — Pane borders and the broadcast label
 
@@ -854,8 +854,15 @@ Every subtask runs the version's three verification commands, referred to below 
   - On light themes the fixed grey was up to 7.7:1, stronger than the focused border. Two dark themes
     lose some difference against the old colours: `gruvbox-dark` 3.00 to 1.76, `solarized-dark` 2.55 to
     2.04.
+  - **The `gruvbox-dark` narrowing is a trade-off the maintainer accepted at gate 3**, after being shown
+    the figure and the point that focused against unfocused is the comparison the eye makes. That
+    theme was in the gate's list for this reason. The limits guarantee only 1.5:1 between the two.
+    What was traded: borders in the theme's own colours, and light themes where the fixed grey no
+    longer outweighs the focused border, against a stronger contrast on Gruvbox. The alternatives not
+    taken were to keep the fixed grey and `ansi[12]`, and to add a higher floor between the two
+    borders, which would push the accent away from the theme's own or fade the other borders further.
   - The label's name senses nothing, and a test compares a hover and a click with and without it.
-    Checkpoint `V3` is open.
+    Checkpoint `V3` was cleared by the maintainer on 2026-12-27.
 
 #### 261.9 — Pin the menu bar's hover-switch
 
@@ -881,6 +888,35 @@ Every subtask runs the version's three verification commands, referred to below 
 - **Verification:** the suite; `cargo xtask check-windows`; `cargo xtask lint-markdown`;
   `cargo xtask changelog check`.
 - **Prohibitions / stop:** no new behaviour beyond the accessible name of `261.C4`.
+- **Done (2026-12-27).** `261.C4`: the button is named "Close tab" in egui's accessibility tree in both
+  profiles; Retro's was named by its icon character. All 216 scenarios of the look record were
+  identical with it, and the record and its tests were then deleted.
+  - **Whole-branch review: 15 findings (one blocking, five should-fix, nine nits).** All are fixed
+    here, except that this task's row in the summary table changes when it merges. Those that changed
+    behaviour, beyond this subtask's prohibition:
+    - The pane borders ignored a theme being previewed in Settings, so their limits were computed
+      against the wrong background. They now use `chrome_palette`, as the tab bar does.
+    - The room kept for a hidden close button was an unnamed control the keyboard could reach. It no
+      longer takes the focus. A test checks that every control of the bar that can has a name.
+  - **The accessible names of `261.C4` and `261.C6` are inert today.** They are right in egui's tree,
+    but nothing reads it: freminal does not pass it to the system until Task 89. No screen reader user
+    gains anything yet; Task 89 finds the names in place, and its section says so.
+  - `261.C13` and `261.C14` came from the review and are done under `R261.13`. "Drop files here" takes
+    its typeface from the style, and the Settings caption and the `[chrome] profile` reference name
+    each style's typeface.
+  - **Final verification:** 21,035 tests, clippy, `cargo machete`, `check-windows`, `lint-markdown`,
+    `changelog check` and `site-data` all pass.
+  - **Final benchmarks**, `tab_bar_bench` against the 261.1 baseline: the best of five interleaved
+    passes each, on a quiet machine. The benches draw Modern only, so Retro's cost is not measured.
+
+    | Benchmark            | Before the task | Now      | Change |
+    | -------------------- | --------------- | -------- | ------ |
+    | `few_tabs/4`         | 19.14 µs        | 19.05 µs | -0.5%  |
+    | `overflow/40`        | 37.86 µs        | 37.75 µs | -0.3%  |
+    | `groups/12`          | 48.06 µs        | 47.83 µs | -0.5%  |
+    | `overflow_groups/40` | 45.77 µs        | 45.65 µs | -0.2%  |
+    | `long_titles/8`      | 32.53 µs        | 32.61 µs | +0.2%  |
+    | `mid_drag/8`         | 32.12 µs        | 32.50 µs | +1.2%  |
 
 #### Questions
 
@@ -998,6 +1034,9 @@ The wiring is in files this task does not own and overlaps B.21. Recommendation:
 - **`R261.12` (maintainer) — bundle CaskaydiaCove Nerd Font Propo as the last fallback for Modern
   text**, unmodified and from the release of the faces already bundled. `res/` and `ATTRIBUTIONS.md`
   are granted for it. Retro does not take it: `R261.6` made its chrome monospace on purpose.
+- **`R261.13` (orchestrator) — fix `261.C13` and `261.C14` here**, not in Task 262. `settings.rs`,
+  `config.rs` and `terminal/widget.rs` are granted for them. `261.C14` is a defect of this task, and
+  `261.C13` documents its change. Ownership of those files is by region, and neither region is owned.
 
 **`261.C3` is moved forward** (lead's choice, invited by the orchestrator): it lands on its own
 directly after 261.1. The lifts then run under a legibility test that exercises both profiles, and
@@ -1049,6 +1088,8 @@ face advances each icon by one cell and draws most of them wider. Measured for t
 | `261.C10` | `fonts.rs`: no chrome family has a Chinese, Japanese or Korean face, so such tab titles show missing-glyph boxes                                                                                                   | Add the system fallback face the terminal grid uses; glyph test                                               | Task 88, which owns CJK support and its testing          |
 | `261.C11` | `menu.rs`, the tab rename field: it is taller than a tab's row, so the bar and the terminal below it move while a tab is renamed. Existing in both profiles (3 pt); the taller chrome face makes it 5 pt in Modern | Keep the field inside the row in both profiles; panel-height test while renaming; seen at the next checkpoint | Directly before 261.8 (`R261.10`)                        |
 | `261.C12` | `fonts.rs`, seen at gate 2: Modern text takes Nerd Font icons from the terminal face, whose icons are wider than the one cell they advance, so an icon covers the narrower space after it                          | Proportional variant of the same face (`R261.12`); test over every icon                                       | Before 261.8                                             |
+| `261.C13` | `settings.rs:1357` (caption under the style picker) and `config.rs:1820` (`ChromeConfig::profile`, exported to the website): they describe the two styles without their typeface                                   | Add it to both; `cargo xtask site-data`                                                                       | 261.10 (`R261.13`)                                       |
+| `261.C14` | `terminal/widget.rs:7056`: "Drop files here" asks for the proportional font by name, so Retro draws it in Plex                                                                                                     | Take the family from the style; test in both profiles                                                         | 261.10 (`R261.13`)                                       |
 
 ---
 

@@ -3,10 +3,10 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Toolkit-agnostic GUI styling geometry types for the Freminal UI.
+//! Toolkit-agnostic GUI styling types for the Freminal UI.
 //!
 //! This module defines the *shape* of the UI (corner radii, stroke widths,
-//! spacing) without any dependency on a specific rendering framework.  Colors
+//! spacing) and the kind of its typeface, without any dependency on a specific rendering framework.  Colors
 //! are intentionally absent here — they live in [`crate::themes::ThemePalette`].
 //!
 //! The main types are:
@@ -14,7 +14,7 @@
 //! - [`StyleProfile`] — a named preset (`Modern` or `Retro`) that seeds a
 //!   [`GuiTheme`].
 //! - [`UiFont`] — the kind of typeface a profile's chrome text is drawn in.
-//! - [`GuiTheme`] — a flat bag of geometry values consumed by the GUI's
+//! - [`GuiTheme`] — a flat bag of those values, consumed by the GUI's
 //!   chrome styling to produce the actual egui `Visuals`.
 //!
 //! The baseline numbers chosen here are the tuned baselines (locked in);
@@ -36,13 +36,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StyleProfile {
-    /// Rounded corners, soft borders, and generous spacing.
+    /// Rounded corners, soft borders, generous spacing, and sans-serif text.
     ///
     /// Intended to match the visual style of modern applications such as
     /// VS Code and Ghostty.
     Modern,
 
-    /// Sharp (zero-radius) corners, harder borders, and tighter spacing.
+    /// Sharp (zero-radius) corners, harder borders, tighter spacing, and text in
+    /// the terminal font.
     ///
     /// Intended to evoke the look of classic terminal applications and
     /// older desktop environments.
@@ -146,10 +147,10 @@ pub enum UiFont {
 //  GuiTheme
 // ---------------------------------------------------------------------------
 
-/// Toolkit-agnostic geometry settings for the Freminal GUI.
+/// Toolkit-agnostic style settings for the Freminal GUI.
 ///
-/// This struct carries the *shape* of the UI — radii, weights, and spacing —
-/// without any dependency on egui or any other GUI crate.  It is consumed by
+/// This struct carries the *shape* of the UI — radii, weights, and spacing — and
+/// the kind of typeface its text is drawn in, without any dependency on egui or any other GUI crate.  It is consumed by
 /// the GUI's chrome styling to derive an egui `egui::Visuals` combined with
 /// a [`ThemePalette`](crate::themes::ThemePalette) for colors.
 ///
