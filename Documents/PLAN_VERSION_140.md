@@ -61,7 +61,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | #   | Feature                              | Scope  | Status    | Depends On            |
 | --- | ------------------------------------ | ------ | --------- | --------------------- |
 | 260 | v0.14.0 UI and Action Foundation     | Medium | Complete  | None                  |
-| 261 | Chrome Painter Idiom and Chrome Font | Medium | Planned   | None                  |
+| 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete  | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Planned   | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Planned   | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned   | Task 78               |
