@@ -1467,15 +1467,25 @@ Found by Task 263's Criterion run. `bench_erase_display/erase_to_end_of_display_
 `erase_to_end_of_display_from_home_80x24` moved between -33% and +61% from round to round, before against after, on
 a machine at least 97% idle at each sample. Most other benchmarks in the same rounds stayed within a few percent.
 
-- **Impact:** a time from either is not evidence, for or against a change, until this is diagnosed. Nothing in the
+- **Impact:** a time from either is not evidence for or against a small change until this is diagnosed. Nothing in the
   output says so. Their Callgrind counts repeat exactly and can be used.
-- **Lead, from reading only:** the timed closure owns the buffer and does not return it, so dropping it is timed too.
-  The first case runs about 420 instructions in the erase and reports about 7 microseconds, so most of its time is
-  something else. That cannot be the whole cause: `erase_display_200x50` has the same shape and stayed within 5%.
-- **Approach:** find the cause first. If the lead holds, return the buffer from the closure. That changes what
-  is timed, so earlier times stop being comparable. Check the file's other benchmarks for the same shape. Do not
-  delete the two.
-- **Verification:** five rounds of one unchanged build agree within the 2% that builds alone can cause.
+- **Measured since:** both cases on one unchanged build, five rounds, with the buffer dropped inside the timed part and
+  with it returned:
+
+  | Case          | Dropped               | Returned              |
+  | ------------- | --------------------- | --------------------- |
+  | Cursor at end | 8.9 us, -43% to +6%   | 0.6 us, -28% to +9%   |
+  | From home     | 9.1 us, -9% to +10%   | 5.8 us, -5% to +8%    |
+
+- **Known:** freeing the buffer is about 93% of what the cursor-at-end case measures.
+- **Not known:** why the times move. Returning the buffer narrows the spread and does not end it, so there is another
+  cause. `erase_display_200x50` also drops its buffer inside the timed part and stayed within 5%.
+- **State:** the from-home case now returns its buffer. It is much steadier and **still not fit to judge a small
+  change**. The cursor-at-end case is unchanged.
+- **Approach:** find the other cause first, then correct the cursor-at-end case. That changes what it times, so earlier
+  times stop being comparable. The full clears, the scrollback erases and most existing snapshot benchmarks also time a
+  drop. Do not delete any of them.
+- **Verification:** five rounds of one unchanged build agree within 2%.
 
 **Trigger:** the next change to ED 0, or to a benchmark shaped like these, that needs a time. **Scope:** Small.
 

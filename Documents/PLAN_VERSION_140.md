@@ -1587,7 +1587,8 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
   it. The check is not taught to accept the fault. It is reproduced before it is fixed.
 - **`R263.13`** (orchestrator) — Criterion only rules out a large slowdown; Callgrind decides. No second "before"
   build is timed. Task 81 found that builds with identical product code can differ by about 2%, and that figure
-  is cited, not measured again. A movement above 5% gets the build control for that one benchmark.
+  is cited, not measured again. A movement above 5% gets the build control for that one benchmark. **Retired in
+  part:** the 2% holds for Task 81's benchmark, not for the repository. It is about 6% in the snapshot benchmarks here.
 - **`R263.14`** (orchestrator) — the cost of an EL 0 that keeps a wide character's wrap is accepted. It is a small
   constant on a rare path, and a percentage of so small a base misleads.
 - **`R263.15`** (orchestrator) — the dearer snapshot after EL 2 on a wrapped row is accepted. It is the new
@@ -1711,7 +1712,12 @@ names.
 - **263.C8 — Two ED 0 benchmarks give no usable time.** `erase_to_end_of_display_80x24` and
   `erase_to_end_of_display_from_home_80x24` ranged from -33% to +61% between Criterion rounds on a quiet machine. No
   time from either is evidence until that is diagnosed. **Scheduled:** `FUTURE_PLANS.md` B.93 (`R263.19`), because
-  diagnosing a benchmark is its own investigation.
+  diagnosing a benchmark is its own investigation. The second was corrected afterwards (263.C9). It is much steadier
+  and still not fit to judge a small change.
+- **263.C9 — Three new benchmarks timed teardown.** Found by the pull request's review. The ED 0 case from home and the
+  two snapshots after EL 2 dropped the buffer, the snapshot or the emulator inside the timed part. **Fixed here:** they
+  use `iter_batched` or `iter_batched_ref` and return the value, which Criterion 0.8.2 drops after stopping the clock.
+  Plain `iter` would still time it. Timed again; no instruction count changed.
 
 ### Task 263 measurements
 
@@ -1806,12 +1812,21 @@ inputs, no failure.
 **Criterion**, in the same window: six before-and-after rounds of 31 benchmarks, every sample at least 97% idle at
 its start. Round 1 followed a period of heavy load and was out of line (+28% on cases whose instruction counts are
 equal), so the spare replaces it.
-The figures are medians of the five round medians. With round 1 instead of the spare the conclusion is the same (+44%
-and +8%). Only the two accepted cases rose more than 5%: `el0_wide_gap_80x24` +43% (251 to
-359 ns for 24 erases) and the snapshot after EL 2 on a wrapped row +8% (6.19 to 6.70 microseconds). No build control
-was run for them, because their instruction counts already explain them; the orchestrator
-agreed, as `R263.13` asks for one above 5%. The two ED 0 cases ranged from -33% to
-+61% between rounds, so their times say nothing.
+The figures are medians of the five round medians. Keeping round 1 instead of the spare changes no conclusion.
+`el0_wide_gap_80x24` rose 43% (251 to 359 ns for 24 erases). It returns its buffer, so no teardown is in it.
+
+The corrected benchmarks (263.C9) were timed again in a second window, five rounds after a discarded first one:
+
+| Benchmark                                 | Before  | After   | Change | Rounds          |
+| ----------------------------------------- | ------- | ------- | ------ | --------------- |
+| snapshot, `after_el2_wrapped`             | 4.58 us | 4.76 us | +3.8%  | -3.6% to +7.3%  |
+| snapshot, `after_el2_unwrapped`           | 2.77 us | 2.61 us | -5.7%  | -11.4% to -4.8% |
+| `erase_to_end_of_display_from_home_80x24` | 6.24 us | 6.24 us | 0.0%   | -8.0% to +12.4% |
+
+- **The band is about 6% here.** The unwrapped snapshot was faster in every round with identical instruction counts, so
+  that much comes from the build. Times can therefore speak only to the kept wrap; the counts are the evidence for
+  everything else.
+- The wrapped snapshot had read +8% with teardown timed. The lead predicted it would rise once the base shrank. It fell.
 
 ### Task 263: the EL 0 rule and fish
 
