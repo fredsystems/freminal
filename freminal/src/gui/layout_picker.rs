@@ -14,18 +14,21 @@
 //! that holds focus, Up/Down to move the selection (wrapping), Enter to load
 //! the selected layout, Escape to close, and a click on a row to load it.
 //!
-//! The pure pieces ([`filter_layouts`], [`step_selection`], [`key_effect`])
-//! carry the decisions; [`LayoutPicker::show`] only feeds them input and
+//! The filtering, key and selection decisions are the shared ones in
+//! [`super::select_list`]; [`LayoutPicker::show`] only feeds them input and
 //! draws the result.
 
 use std::path::Path;
 
-use egui::{Align2, Color32, Frame, Key};
+use egui::{Align2, Color32, Frame};
 use freminal_common::layout::LayoutSummary;
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
 use super::hover_cursor::HoverAffordance;
+use super::select_list::{
+    ListEffect, SelectionMove, clamp_selection, filter_by_label, resolve_keys, take_list_keys,
+};
 use super::window::PerWindowState;
 
 /// What the picker asks of its owner after a frame.
@@ -53,46 +56,11 @@ pub(super) enum PickerCover {
     Clear,
 }
 
-/// Whether the keyboard moved the selection this frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SelectionMove {
-    /// Up or Down changed the highlighted row; scroll it into view.
-    Moved,
-    /// The highlight did not move by key; leave the scroll position alone.
-    Unchanged,
-}
-
 /// Whether a row is the highlighted one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LayoutRowSelection {
     Selected,
     Unselected,
-}
-
-/// A key the picker reacts to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PickerKey {
-    /// Move the selection to the previous row.
-    Up,
-    /// Move the selection to the next row.
-    Down,
-    /// Load the selected row.
-    Enter,
-    /// Close the picker.
-    Escape,
-}
-
-/// What a [`PickerKey`] does to the picker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum KeyEffect {
-    /// The key changes nothing (an empty list ignores Up, Down and Enter).
-    None,
-    /// The selection moves to this row.
-    Select(usize),
-    /// Load the row at this index of the filtered list.
-    Load(usize),
-    /// Close the picker.
-    Close,
 }
 
 /// The open picker's editable state.
@@ -112,111 +80,8 @@ pub(super) struct LayoutPicker {
 
 /// Indices into `layouts` of the entries whose name contains `query`,
 /// ignoring ASCII case. An empty query keeps every entry. Order is preserved.
-pub(super) fn filter_layouts(layouts: &[LayoutSummary], query: &str) -> Vec<usize> {
-    let needle = query.to_ascii_lowercase();
-    layouts
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.name.to_ascii_lowercase().contains(&needle))
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// A one-row move of the selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Up,
-    Down,
-}
-
-/// The selection after moving one row in a list of `len` rows, wrapping at
-/// both ends. An empty list selects row 0.
-const fn step_selection(selected: usize, len: usize, step: Step) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    match step {
-        Step::Up => {
-            if selected == 0 || selected >= len {
-                len - 1
-            } else {
-                selected - 1
-            }
-        }
-        Step::Down => (selected + 1) % len,
-    }
-}
-
-/// `selected` pulled back inside a list of `len` rows, for when a narrower
-/// filter shrinks the list under the highlight.
-fn clamp_selection(selected: usize, len: usize) -> usize {
-    selected.min(len.saturating_sub(1))
-}
-
-/// What `key` does with `selected` highlighted in a filtered list of `len`.
-pub(super) const fn key_effect(key: PickerKey, selected: usize, len: usize) -> KeyEffect {
-    match key {
-        PickerKey::Escape => KeyEffect::Close,
-        PickerKey::Up | PickerKey::Down if len == 0 => KeyEffect::None,
-        PickerKey::Up => KeyEffect::Select(step_selection(selected, len, Step::Up)),
-        PickerKey::Down => KeyEffect::Select(step_selection(selected, len, Step::Down)),
-        PickerKey::Enter => {
-            if selected < len {
-                KeyEffect::Load(selected)
-            } else {
-                KeyEffect::None
-            }
-        }
-    }
-}
-
-/// Play `keys`, in press order, against a list of `len` rows with `selected`
-/// highlighted. Returns the resulting selection and the decision that ended
-/// the sequence (a load or a close), or [`KeyEffect::None`] if none did. Keys
-/// after the deciding one are dropped.
-fn resolve_keys(keys: &[PickerKey], mut selected: usize, len: usize) -> (usize, KeyEffect) {
-    for &key in keys {
-        match key_effect(key, selected, len) {
-            KeyEffect::None => {}
-            KeyEffect::Select(row) => selected = row,
-            decisive @ (KeyEffect::Load(_) | KeyEffect::Close) => return (selected, decisive),
-        }
-    }
-    (selected, KeyEffect::None)
-}
-
-/// The picker key `key` stands for, if any.
-const fn picker_key(key: Key) -> Option<PickerKey> {
-    match key {
-        Key::ArrowUp => Some(PickerKey::Up),
-        Key::ArrowDown => Some(PickerKey::Down),
-        Key::Enter => Some(PickerKey::Enter),
-        Key::Escape => Some(PickerKey::Escape),
-        _ => None,
-    }
-}
-
-/// Remove the picker's key presses from this frame's input and return them in
-/// press order. Only presses with no modifiers at all are taken, so
-/// Shift+Enter and the like stay with whoever else wants them.
-fn take_picker_keys(input: &mut egui::InputState) -> Vec<PickerKey> {
-    let mut taken = Vec::new();
-    input.events.retain(|event| {
-        if let egui::Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } = event
-            && modifiers.is_none()
-            && let Some(picker_key) = picker_key(*key)
-        {
-            taken.push(picker_key);
-            return false;
-        }
-        true
-    });
-    taken
+fn filter_layouts(layouts: &[LayoutSummary], query: &str) -> Vec<usize> {
+    filter_by_label(layouts, query, |layout| &layout.name)
 }
 
 impl LayoutPicker {
@@ -261,7 +126,7 @@ impl LayoutPicker {
         // arrows do not also act on the TextEdit. They are applied after the
         // field has taken this frame's typed text, so they act on the list the
         // user is looking at.
-        let keys = ctx.input_mut(take_picker_keys);
+        let keys = ctx.input_mut(take_list_keys);
 
         egui::Window::new("Load Layout")
             .collapsible(false)
@@ -297,13 +162,13 @@ impl LayoutPicker {
                     SelectionMove::Moved
                 };
                 match decision {
-                    KeyEffect::Load(row) => {
+                    ListEffect::Choose(row) => {
                         if let Some(layout) = filtered.get(row).and_then(|&i| layouts.get(i)) {
                             outcome = LayoutPickerOutcome::Load(layout.clone());
                         }
                     }
-                    KeyEffect::Close => outcome = LayoutPickerOutcome::Closed,
-                    KeyEffect::None | KeyEffect::Select(_) => {}
+                    ListEffect::Close => outcome = LayoutPickerOutcome::Closed,
+                    ListEffect::None | ListEffect::Select(_) => {}
                 }
 
                 ui.separator();
@@ -505,7 +370,7 @@ fn layout_row(
 mod tests {
     use std::path::PathBuf;
 
-    use egui::Modifiers;
+    use egui::{Key, Modifiers};
 
     use super::*;
     use crate::gui::test_support::gui_with_layout_library;
@@ -538,37 +403,6 @@ mod tests {
     fn a_query_matching_nothing_filters_to_an_empty_list() {
         assert_eq!(filter_layouts(&library(), "zzz"), Vec::<usize>::new());
         assert_eq!(filter_layouts(&[], "dev"), Vec::<usize>::new());
-    }
-
-    #[test]
-    fn selection_wraps_at_both_ends() {
-        assert_eq!(step_selection(0, 3, Step::Down), 1);
-        assert_eq!(step_selection(2, 3, Step::Down), 0);
-        assert_eq!(step_selection(1, 3, Step::Up), 0);
-        assert_eq!(step_selection(0, 3, Step::Up), 2);
-        assert_eq!(step_selection(0, 0, Step::Down), 0);
-    }
-
-    #[test]
-    fn selection_is_clamped_when_the_list_shrinks() {
-        assert_eq!(clamp_selection(5, 2), 1);
-        assert_eq!(clamp_selection(1, 2), 1);
-        assert_eq!(clamp_selection(3, 0), 0);
-    }
-
-    #[test]
-    fn keys_map_to_effects() {
-        assert_eq!(key_effect(PickerKey::Escape, 0, 0), KeyEffect::Close);
-        assert_eq!(key_effect(PickerKey::Down, 0, 3), KeyEffect::Select(1));
-        assert_eq!(key_effect(PickerKey::Up, 0, 3), KeyEffect::Select(2));
-        assert_eq!(key_effect(PickerKey::Enter, 1, 3), KeyEffect::Load(1));
-    }
-
-    #[test]
-    fn navigation_and_enter_do_nothing_on_an_empty_list() {
-        assert_eq!(key_effect(PickerKey::Up, 0, 0), KeyEffect::None);
-        assert_eq!(key_effect(PickerKey::Down, 0, 0), KeyEffect::None);
-        assert_eq!(key_effect(PickerKey::Enter, 0, 0), KeyEffect::None);
     }
 
     #[test]

@@ -256,6 +256,8 @@ file outside its list stops and reports.
 
 #### 260.1 — Extract the select-list decisions
 
+**Done.** The picker's own tests are unchanged apart from the moved ones.
+
 - **Files:** new `freminal/src/gui/select_list.rs`; `layout_picker.rs`; one `mod` line in
   `gui/mod.rs`.
 - **Change:** move `PickerKey`, `KeyEffect`, `Step`, `SelectionMove`, `step_selection`,

@@ -89,6 +89,7 @@ mod published_frame_state;
 pub mod recording;
 mod rendering;
 mod run;
+mod select_list;
 mod selection_unit;
 mod session;
 mod settings_dispatch;
