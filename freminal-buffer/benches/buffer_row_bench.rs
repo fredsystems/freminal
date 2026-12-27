@@ -1094,6 +1094,23 @@ fn bench_erase_display(c: &mut Criterion) {
         );
     });
 
+    // The fill above leaves the cursor on the last cell, so that case erases
+    // almost nothing. From home the whole screen is erased.
+    group.bench_function("erase_to_end_of_display_from_home_80x24", |b| {
+        b.iter_batched(
+            || {
+                let mut buf = Buffer::new(80, 24);
+                buf.insert_text(&data);
+                buf.set_cursor_pos(Some(0), Some(0));
+                buf
+            },
+            |mut buf| {
+                buf.erase_to_end_of_display();
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
     group.finish();
 }
 

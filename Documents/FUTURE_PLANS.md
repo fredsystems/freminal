@@ -1411,6 +1411,29 @@ place keeps its wrap.
 already tracks writes to the last column.
 **Scope:** Medium.
 
+### B.90 — Moving Lines Leaves a Stale Wrap Mark
+
+**Severity: Low** | **Reference: Task 263 (cleanup entry 263.C1)**
+
+Found by Task 263's branch review; older than that task.
+
+IL, DL and a scroll inside a region keep the mark that says the region's top row continues the row above it.
+When an unrelated line lands on that row, the two join on widening, and in line selection and copy: at 10
+columns, `abcdefghijklm`, `two`, then deleting the second row gives `abcdefghijtwo`.
+
+- **Impact:** programs that delete, insert or scroll lines directly below a wrapped line. Cosmetic until a
+  resize, a copy or a line selection.
+- **Peers:** xterm keeps the flag and does not reflow. Ghostty resets it because it reflows
+  (`Terminal.zig`, `rowClearWrap`), and its comment says VTE and iTerm2 do the same.
+- **Decision needed:** depart from xterm, as `R263.1` did for EL 2. `?45` changes with it.
+- **Approach:** end the wrap into the region's top row in place of `Buffer::restore_slot_join`, and decide the
+  row below the region's bottom the same way. A scroll of the whole screen must not split a line that
+  continues into the scrollback.
+- **Verification:** reflow tests for IL, DL, SU, SD and region line feeds, and `multicell_ops` replayed.
+
+**Trigger:** the maintainer rules on departing from xterm, or a report of lines joined after a line delete,
+insert or region scroll. **Scope:** Small to Medium.
+
 ---
 
 ### B.59 — Notification Backend Errors Logged by Kind

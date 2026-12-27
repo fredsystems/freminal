@@ -45,10 +45,7 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{
-    Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, lines::MarginColumn,
-    text_col_span,
-};
+use super::{Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, text_col_span};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -646,26 +643,13 @@ impl Buffer {
     }
 
     /// Open `columns` blank cells at the cursor column on each of the `rows`
-    /// rows from `top`, as ICH opens them (ICH erases the blocks the opening
-    /// tears first). The cursor is left where it was.
+    /// rows from `top`, as for any write in insert mode
+    /// ([`Buffer::open_columns_for_write`]). The cursor is left where it was.
     fn open_columns_for_block(&mut self, top: usize, rows: usize, columns: usize) {
         let cursor = self.cursor.pos;
-        let limit = if self.declrmm_enabled == Declrmm::Enabled {
-            self.scroll_region_right + 1
-        } else {
-            self.width
-        };
         for row_idx in top..top + rows {
             self.cursor.pos.y = row_idx;
-            // Drawing a block is a write, and a write does not end a wrap.
-            // Take the tall blocks the opening would tear apart here, so that
-            // the ICH below finds none to erase.
-            if self.cursor_margin_column() == MarginColumn::Inside {
-                for hit in self.tall_block_hits(row_idx, cursor.x..limit) {
-                    self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
-                }
-            }
-            self.insert_spaces(columns);
+            self.open_columns_for_write(columns);
         }
         self.cursor.pos = cursor;
     }
@@ -831,6 +815,19 @@ impl Buffer {
     fn erase_tall_blocks_found_in(&mut self, row_idx: usize, cols: Range<usize>) {
         for hit in self.tall_block_hits(row_idx, cols) {
             self.erase_tall_block_whole(hit);
+        }
+    }
+
+    /// Blank whole, on every row they cover, the blocks more than one row tall
+    /// that have a cell in `cols` of `row_idx`, leaving every wrap as it is:
+    /// for a write that takes them apart.
+    pub(in crate::buffer) fn blank_tall_blocks_in_range(
+        &mut self,
+        row_idx: usize,
+        cols: Range<usize>,
+    ) {
+        for hit in self.tall_block_hits(row_idx, cols) {
+            self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
         }
     }
 

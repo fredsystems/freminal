@@ -1590,8 +1590,8 @@ impl TerminalHandler {
     ///
     /// In replace mode (the default) the cells are written in bulk via
     /// `self.buffer.insert_clusters(clusters)`.  In insert mode each cell is
-    /// preceded by a `self.buffer.insert_spaces(..)` call, as wide as the
-    /// cell, that shifts existing content right.
+    /// preceded by a `self.buffer.open_columns_for_write(..)` call, as wide as
+    /// the cell, that shifts existing content right.
     fn insert_clusters_irm_aware(&mut self, clusters: &[Cluster]) {
         if self.insert_mode.is_insert() {
             for cluster in clusters {
@@ -1599,7 +1599,7 @@ impl TerminalHandler {
                 // glyph (emoji, CJK) needs two columns shifted open; opening
                 // only one leaves a stray blank cell in front of the glyph and
                 // drifts the cursor by one per wide character.
-                self.buffer.insert_spaces(cluster.width.columns());
+                self.buffer.open_columns_for_write(cluster.width.columns());
                 self.buffer.insert_clusters(std::slice::from_ref(cluster));
             }
         } else {
@@ -6356,6 +6356,45 @@ mod tests {
         assert_eq!(cells[6].tchar(), &TChar::Ascii(b'E'));
         // Cursor advanced by the glyph width (2), from col 2 to col 4.
         assert_eq!(handler.buffer().cursor().pos.x, 4);
+    }
+
+    #[test]
+    fn irm_insert_text_tearing_a_tall_block_keeps_the_wrap_above_it() {
+        use freminal_buffer::{buffer::MulticellBlock, row::RowJoin};
+        use freminal_common::buffer_states::{
+            cell_width::WidthSource,
+            text_sizing::{TextScale, TextSizing},
+        };
+
+        // A scale-2 block ends row 0 and reaches down into row 1, which the
+        // text after it wraps onto.
+        let mut handler = TerminalHandler::new(10, 4);
+        handler.handle_data(b"abcdefgh");
+        handler.buffer.insert_multicells(
+            TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            &[MulticellBlock {
+                text: TChar::Ascii(b'x'),
+                width: 1,
+                source: WidthSource::Natural,
+            }],
+            Irm::Replace,
+        );
+        handler.handle_data(b"klm");
+        assert_eq!(
+            handler.buffer().rows()[1].join,
+            RowJoin::ContinueLogicalLine
+        );
+        handler.handle_cursor_pos(Some(4), Some(2));
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
+
+        handler.handle_data(b"z");
+
+        let rows = handler.buffer().rows();
+        assert_eq!(rows[0].resolve_cell(9).multicell(), None, "torn");
+        assert_eq!(rows[1].join, RowJoin::ContinueLogicalLine);
     }
 
     #[test]

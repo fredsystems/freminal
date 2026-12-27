@@ -3,37 +3,83 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! The oracle for soft wraps across an erase.
+//! The oracles for soft wraps: which operations must end one, and which must
+//! not.
 //!
-//! A row wraps when the row below it continues its logical line. An erase that
-//! blanks the last column of such a row (the halved width on a double-width
-//! row) must end that wrap: kept, it would join unrelated text on a resize, in
-//! a line selection, in a copy and in URL detection.
+//! A row wraps when the row below it continues its logical line. A wrap that
+//! outlives the text it describes joins unrelated text on a resize, in a line
+//! selection, in a copy and in URL detection; one ended while its line is
+//! still there splits it.
 //!
-//! So, for every row that wrapped with something other than a blank on its
-//! last column before an erase of characters, DCH, EL or ED 0 to 2: if that
-//! column is blank afterwards, the row below no longer continues it. This
-//! holds whichever row the control named, since a tall block is erased on
-//! every row it covers. DCH and ECH end the cursor row's wrap whatever they
-//! blank, so for that row this is weaker than the buffer's own rule.
+//! Wraps that must end:
 //!
-//! The rule is not held for insert characters, scrolls or text writes. They
-//! move or draw cells rather than erase rows, so they can put blanks in the
-//! last column of a row that rightly still wraps. ED 3 and ED 22 drop or move
-//! whole rows and are not checked either.
+//! - **A blanked last column.** For every row that wrapped with something
+//!   other than a blank on its last column (the halved width on a
+//!   double-width row) before an erase of characters, DCH, EL or ED 0 to 2: if
+//!   that column is blank afterwards, the row no longer wraps. This holds
+//!   whichever row the control named, since a tall block is erased on every
+//!   row it covers.
+//! - **The cursor row**, after ECH, DCH, EL 0 or EL 2, whatever they blanked.
+//!   Not after a count of zero, or DCH with the cursor outside the left and
+//!   right margins, which do nothing.
+//! - **The first screen row's own mark**, after a full clear (ED 2, ED 0 from
+//!   the top left, ED 1 from the last cell): it no longer continues the
+//!   scrollback.
 //!
-//! A row packed into a compressed block is never read, since reading it would
-//! decompress it and so disturb the storage the target is fuzzing. Rows are
-//! followed by number, which these controls leave alone.
+//! Wraps that must not end, so every row that continued the one above still
+//! does:
+//!
+//! - **After a text write that caused no scroll**, in either insert mode. A
+//!   write scrolls only by wrapping off the bottom margin or the last screen
+//!   row, and leaves the cursor there, since nothing in a write moves it back
+//!   up. So the rule is held when the cursor was on neither row before the
+//!   write and is on neither after it, and no row was added or evicted.
+//! - **After EL 1 short of the last column** that met no tall block: neither
+//!   the cursor nor the glyph or block under it reaches the last column, and
+//!   no cell up to the cursor belongs to a block more than one row tall.
+//!
+//! Not held, so a wrong wrap after these goes unseen: insert characters,
+//! scrolls, line inserts and deletes, unscrolls, resizes and restores of
+//! saved rows (the first four of which move or draw blanks into the last
+//! column of a row that may rightly still wrap); block draws, which can scroll
+//! the screen to make room and leave the cursor above the bottom; a write
+//! that scrolls or adds a row; a wrap ended wrongly by ECH, DCH, EL 0, EL 2,
+//! ED or an EL 1 that meets a tall block, on a row the erase did not blank;
+//! and ED 3 and ED 22, which drop or move whole rows.
+//!
+//! The cells of a row packed into a compressed block are never read, since
+//! reading them would decompress it and so disturb the storage the target is
+//! fuzzing. The joins are metadata and are read for every row. Rows are
+//! followed by number, which these operations leave alone.
 
 use freminal_buffer::{
     buffer::Buffer,
     cell::CellRole,
     row::{Row, RowJoin},
 };
-use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
+use freminal_common::buffer_states::{
+    modes::declrmm::Declrmm, row_number::RowNumber, tchar::TChar,
+};
 
-use super::oracles::OracleFailure;
+use super::{
+    ops::{EraseDisplay, EraseLine, Op},
+    oracles::OracleFailure,
+};
+
+/// How many times each rule has had something to check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WrapChecks {
+    /// Wrapping rows whose last column an erase blanked.
+    pub blanked_rows: usize,
+    /// Wrapping cursor rows after ECH, DCH, EL 0 or EL 2.
+    pub cursor_rows: usize,
+    /// Full clears with a first screen row that was a continuation.
+    pub full_clears: usize,
+    /// Continuations held across a text write.
+    pub kept_by_write: usize,
+    /// Continuations held across an EL 1 short of the last column.
+    pub kept_by_el_1: usize,
+}
 
 /// The last column a row's text wraps at.
 const fn last_column(row: &Row) -> usize {
@@ -58,22 +104,162 @@ fn wraps(buffer: &Buffer, index: usize) -> bool {
         .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
 }
 
+/// The index of the first screen row.
+const fn screen_start(buffer: &Buffer) -> usize {
+    buffer.rows().len().saturating_sub(buffer.terminal_height())
+}
+
+/// The cursor's screen row.
+const fn cursor_screen_row(buffer: &Buffer) -> usize {
+    buffer.cursor().pos.y.saturating_sub(screen_start(buffer))
+}
+
+/// Whether the cursor is on a row a wrapping write can scroll from.
+const fn at_a_bottom(buffer: &Buffer) -> bool {
+    let row = cursor_screen_row(buffer);
+    row == buffer.scroll_region().1 || row + 1 >= buffer.terminal_height()
+}
+
+/// The numbers of the rows that continue the row above them.
+fn continuations(buffer: &Buffer) -> Vec<RowNumber> {
+    buffer
+        .rows()
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.join == RowJoin::ContinueLogicalLine)
+        .map(|(index, _)| buffer.row_number_at(index))
+        .collect()
+}
+
+/// Whether DCH with the cursor where it is does nothing.
+fn outside_margins(buffer: &Buffer) -> bool {
+    let (left, right) = buffer.left_right_margins();
+    buffer.is_declrmm_enabled() == Declrmm::Enabled
+        && !(left..=right).contains(&buffer.cursor().pos.x)
+}
+
+/// The cursor row, when `op` must end its wrap and it has one.
+fn cursor_row_to_end(buffer: &Buffer, op: &Op) -> Option<RowNumber> {
+    let acts = match op {
+        Op::EraseChars(n) => *n > 0,
+        Op::DeleteChars(n) => *n > 0 && !outside_margins(buffer),
+        Op::EraseLine(EraseLine::ToEnd | EraseLine::All) => true,
+        _ => false,
+    };
+    let index = buffer.cursor().pos.y;
+    (acts && wraps(buffer, index)).then(|| buffer.row_number_at(index))
+}
+
+/// Whether `op`, with the cursor where it is, clears the whole screen.
+const fn clears_screen(buffer: &Buffer, op: &Op) -> bool {
+    let cursor = buffer.cursor().pos;
+    match op {
+        Op::EraseDisplay(EraseDisplay::All) => true,
+        Op::EraseDisplay(EraseDisplay::ToEnd) => cursor.x == 0 && cursor.y == screen_start(buffer),
+        Op::EraseDisplay(EraseDisplay::ToStart) => {
+            cursor.x + 1 >= buffer.terminal_width()
+                && cursor_screen_row(buffer) + 1 >= buffer.terminal_height()
+        }
+        _ => false,
+    }
+}
+
+/// Whether EL 1 at the cursor stops short of the last column and meets no
+/// tall block.
+fn el_1_stops_short(buffer: &Buffer) -> bool {
+    let cursor = buffer.cursor().pos;
+    let Some(row) = buffer.rows().get(cursor.y) else {
+        return false;
+    };
+    let under = row.resolve_cell(cursor.x);
+    let end = match under.role() {
+        CellRole::Multicell(block) => {
+            cursor.x.saturating_sub(usize::from(block.dx())) + block.columns()
+        }
+        CellRole::WideHead => cursor.x + 2,
+        CellRole::Narrow | CellRole::WideContinuation => cursor.x + 1,
+    };
+    end <= last_column(row)
+        && !(0..=cursor.x).any(|col| {
+            row.resolve_cell(col)
+                .multicell()
+                .is_some_and(|block| block.rows() > 1)
+        })
+}
+
+/// What an operation must leave in place.
+enum Kept {
+    /// Nothing is held to it.
+    Nothing,
+    /// Every continuation, after a text write that causes no scroll.
+    AcrossWrite {
+        rows: Vec<RowNumber>,
+        retained: usize,
+        first: RowNumber,
+    },
+    /// Every continuation, after an EL 1 short of the last column.
+    AcrossEl1 { rows: Vec<RowNumber> },
+}
+
 /// A wrapping row with something on its last column.
 struct FilledRow {
     number: RowNumber,
     column: usize,
 }
 
-/// The rows to hold to the rule across one erase, captured before it.
-pub struct WrappedRows {
-    rows: Vec<FilledRow>,
+/// What one operation is held to, captured before it.
+pub struct WrapCapture {
+    filled: Vec<FilledRow>,
+    cursor_row: Option<RowNumber>,
+    cleared_top: Option<RowNumber>,
+    kept: Kept,
 }
 
-impl WrappedRows {
-    /// Every readable row that wraps and holds something on its last column.
+impl WrapCapture {
+    /// What `op` is held to on `buffer`.
     #[must_use]
-    pub fn capture(buffer: &Buffer) -> Self {
-        let rows = buffer
+    pub fn capture(buffer: &Buffer, op: &Op) -> Self {
+        let erases = matches!(
+            op,
+            Op::DeleteChars(_)
+                | Op::EraseChars(_)
+                | Op::EraseLine(_)
+                | Op::EraseDisplay(EraseDisplay::ToEnd | EraseDisplay::ToStart | EraseDisplay::All)
+        );
+        let filled = if erases {
+            Self::filled_rows(buffer)
+        } else {
+            Vec::new()
+        };
+        let top = screen_start(buffer);
+        let cleared_top = (clears_screen(buffer, op)
+            && buffer
+                .rows()
+                .get(top)
+                .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine))
+        .then(|| buffer.row_number_at(top));
+        let kept = match op {
+            Op::Text(_) | Op::LongClusters(_) if !at_a_bottom(buffer) => Kept::AcrossWrite {
+                rows: continuations(buffer),
+                retained: buffer.rows().len(),
+                first: buffer.row_number_at(0),
+            },
+            Op::EraseLine(EraseLine::ToStart) if el_1_stops_short(buffer) => Kept::AcrossEl1 {
+                rows: continuations(buffer),
+            },
+            _ => Kept::Nothing,
+        };
+        Self {
+            filled,
+            cursor_row: cursor_row_to_end(buffer, op),
+            cleared_top,
+            kept,
+        }
+    }
+
+    /// Every readable row that wraps and holds something on its last column.
+    fn filled_rows(buffer: &Buffer) -> Vec<FilledRow> {
+        buffer
             .rows()
             .iter()
             .enumerate()
@@ -85,18 +271,61 @@ impl WrappedRows {
                     column,
                 })
             })
-            .collect();
-        Self { rows }
+            .collect()
     }
 
-    /// After the erase: no captured row whose last column is now blank still
-    /// wraps. Returns how many rows had that column blanked.
+    /// Hold `buffer`, after the operation, to the capture, counting in
+    /// `checks` what there was to check.
     ///
     /// # Errors
-    /// Returns the first such row the erase left wrapping.
-    pub fn check(&self, buffer: &Buffer) -> Result<usize, OracleFailure> {
-        let mut blanked = 0;
-        for filled in &self.rows {
+    /// Returns the first row whose wrap is wrong.
+    pub fn check(&self, buffer: &Buffer, checks: &mut WrapChecks) -> Result<(), OracleFailure> {
+        self.check_blanked(buffer, checks)?;
+        if let Some(number) = self.cursor_row {
+            if buffer
+                .row_index_of(number)
+                .is_some_and(|index| wraps(buffer, index))
+            {
+                return Err(OracleFailure::CursorRowStillWraps {
+                    row_number: number.get(),
+                });
+            }
+            checks.cursor_rows += 1;
+        }
+        if let Some(number) = self.cleared_top {
+            if continues(buffer, number) {
+                return Err(OracleFailure::FullClearLeftContinuation {
+                    row_number: number.get(),
+                });
+            }
+            checks.full_clears += 1;
+        }
+        match &self.kept {
+            Kept::Nothing => {}
+            Kept::AcrossWrite {
+                rows,
+                retained,
+                first,
+            } => {
+                if !at_a_bottom(buffer)
+                    && buffer.rows().len() == *retained
+                    && buffer.row_number_at(0) == *first
+                {
+                    Self::check_kept(buffer, rows)?;
+                    checks.kept_by_write += rows.len();
+                }
+            }
+            Kept::AcrossEl1 { rows } => {
+                Self::check_kept(buffer, rows)?;
+                checks.kept_by_el_1 += rows.len();
+            }
+        }
+        Ok(())
+    }
+
+    /// No captured row whose last column is now blank still wraps.
+    fn check_blanked(&self, buffer: &Buffer, checks: &mut WrapChecks) -> Result<(), OracleFailure> {
+        for filled in &self.filled {
             let Some(index) = buffer.row_index_of(filled.number) else {
                 continue;
             };
@@ -112,19 +341,41 @@ impl WrappedRows {
                     column: filled.column,
                 });
             }
-            blanked += 1;
+            checks.blanked_rows += 1;
         }
-        Ok(blanked)
+        Ok(())
     }
+
+    /// Every row in `rows` still continues the row above it.
+    fn check_kept(buffer: &Buffer, rows: &[RowNumber]) -> Result<(), OracleFailure> {
+        rows.iter()
+            .find(|number| !continues(buffer, **number))
+            .map_or(Ok(()), |number| {
+                Err(OracleFailure::WrapEndedWrongly {
+                    row_number: number.get(),
+                })
+            })
+    }
+}
+
+/// Whether the row numbered `number` continues the row above it.
+fn continues(buffer: &Buffer, number: RowNumber) -> bool {
+    buffer
+        .row_index_of(number)
+        .and_then(|index| buffer.rows().get(index))
+        .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine)
 }
 
 #[cfg(test)]
 mod tests {
-    use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+    use freminal_common::buffer_states::{
+        modes::irm::Irm,
+        text_sizing::{TextScale, TextSizing},
+    };
 
     use super::super::{
         driver::Session,
-        ops::{EraseDisplay, EraseLine, Header, Op},
+        ops::{Header, Op},
     };
     use super::*;
 
@@ -137,28 +388,83 @@ mod tests {
         }
     }
 
+    fn text(s: &str) -> Op {
+        Op::Text(s.to_owned())
+    }
+
+    fn at(x: usize, y: usize) -> Op {
+        Op::CursorPosition { x, y }
+    }
+
     /// Row 0 full of text and wrapped onto row 1.
     fn wrapped() -> Session {
         let mut session = Session::new(header());
         for _ in 0..11 {
-            session.apply(&Op::Text("a".to_owned()));
+            session.apply(&text("a"));
         }
         assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
         session
     }
 
+    /// The first screen row continues the last scrollback row.
+    fn wrapped_into_scrollback() -> Session {
+        let mut session = wrapped();
+        session.apply(&at(0, 3));
+        session.apply(&Op::LineFeed);
+        assert_eq!(screen_start(session.buffer()), 1, "setup");
+        assert!(wraps(session.buffer(), 0), "setup");
+        session
+    }
+
+    fn tall_block() -> Op {
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "a".to_owned(),
+        }
+    }
+
+    /// A scale-2 block ending row 0, which wraps onto row 1.
+    fn wrapped_after_a_tall_block() -> Session {
+        let mut session = Session::new(header());
+        session.apply(&at(8, 0));
+        session.apply(&tall_block());
+        session.apply(&text("b"));
+        assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
+        session
+    }
+
+    /// Hold the state `after` leaves to what `claimed` must do, as if
+    /// `claimed` had done it.
+    fn check_as(session: &mut Session, claimed: &Op, after: &[Op]) -> Result<(), OracleFailure> {
+        let capture = WrapCapture::capture(session.buffer(), claimed);
+        for op in after {
+            session.apply(op);
+        }
+        capture.check(session.buffer(), &mut WrapChecks::default())
+    }
+
+    /// Run `op` under every oracle and return what the wrap oracle checked.
+    fn checks_of(mut session: Session, op: Op) -> WrapChecks {
+        assert_eq!(session.run(&[op], 1), Ok(()));
+        session.wrap_checks()
+    }
+
     #[test]
     fn a_last_column_blanked_with_the_wrap_kept_is_reported() {
         let mut session = wrapped();
-        let before = WrappedRows::capture(session.buffer());
-        // A written space blanks the column and, being a write, keeps the wrap:
-        // the state no erase may leave.
-        session.apply(&Op::CursorPosition { x: 9, y: 0 });
-        session.apply(&Op::Text(" ".to_owned()));
-        assert!(wraps(session.buffer(), 0), "setup");
-
+        session.apply(&at(4, 0));
+        // A written space blanks the column and, being a write, keeps the
+        // wrap: the state no erase may leave.
+        let failure = check_as(
+            &mut session,
+            &Op::EraseLine(EraseLine::ToStart),
+            &[at(9, 0), text(" ")],
+        );
         assert_eq!(
-            before.check(session.buffer()),
+            failure,
             Err(OracleFailure::WrapOutlivedBlankedColumn {
                 row_number: session.buffer().row_number_at(0).get(),
                 column: 9,
@@ -167,71 +473,141 @@ mod tests {
     }
 
     #[test]
-    fn a_wrap_kept_over_a_filled_last_column_is_accepted_and_not_counted() {
+    fn a_cursor_row_left_wrapping_is_reported() {
         let mut session = wrapped();
-        let before = WrappedRows::capture(session.buffer());
-        session.apply(&Op::CursorPosition { x: 4, y: 0 });
-        session.apply(&Op::EraseLine(EraseLine::ToStart));
-
-        assert_eq!(before.check(session.buffer()), Ok(0));
+        session.apply(&at(4, 0));
+        let row_number = session.buffer().row_number_at(0).get();
+        for op in [
+            Op::EraseChars(1),
+            Op::DeleteChars(1),
+            Op::EraseLine(EraseLine::ToEnd),
+            Op::EraseLine(EraseLine::All),
+        ] {
+            assert_eq!(
+                check_as(&mut session, &op, &[]),
+                Err(OracleFailure::CursorRowStillWraps { row_number }),
+                "{op:?}"
+            );
+        }
     }
 
     #[test]
-    fn the_oracle_runs_after_the_erases_and_counts_the_rows_they_blank() {
-        let erases = [
-            ("ECH", Op::EraseChars(1), 9),
-            ("DCH", Op::DeleteChars(1), 9),
-            ("EL 0", Op::EraseLine(EraseLine::ToEnd), 4),
-            ("EL 1", Op::EraseLine(EraseLine::ToStart), 9),
-            ("EL 2", Op::EraseLine(EraseLine::All), 4),
-            ("ED 0", Op::EraseDisplay(EraseDisplay::ToEnd), 4),
-            ("ED 2", Op::EraseDisplay(EraseDisplay::All), 4),
-        ];
-        for (name, op, x) in erases {
+    fn a_full_clear_leaving_the_first_row_a_continuation_is_reported() {
+        for (x, y, kind) in [
+            (4, 1, EraseDisplay::All),
+            (0, 0, EraseDisplay::ToEnd),
+            (9, 3, EraseDisplay::ToStart),
+        ] {
+            let mut session = wrapped_into_scrollback();
+            session.apply(&at(x, y));
+            let row_number = session.buffer().row_number_at(1).get();
+            assert_eq!(
+                check_as(&mut session, &Op::EraseDisplay(kind), &[]),
+                Err(OracleFailure::FullClearLeftContinuation { row_number }),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrap_ended_by_a_write_or_a_short_el_1_is_reported() {
+        for claimed in [text("z"), Op::EraseLine(EraseLine::ToStart)] {
             let mut session = wrapped();
-            session.apply(&Op::CursorPosition { x, y: 0 });
-            assert_eq!(session.run(&[op], 1), Ok(()), "{name}");
-            assert_eq!(session.blanked_wraps_checked(), 1, "{name}");
+            session.apply(&at(4, 0));
+            let row_number = session.buffer().row_number_at(1).get();
+            assert_eq!(
+                check_as(&mut session, &claimed, &[Op::EraseLine(EraseLine::All)]),
+                Err(OracleFailure::WrapEndedWrongly { row_number }),
+                "{claimed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_oracle_counts_what_the_erases_give_it_to_check() {
+        let erases = [
+            ("ECH", Op::EraseChars(1), 9, 1, 1),
+            ("DCH", Op::DeleteChars(1), 9, 1, 1),
+            ("EL 0", Op::EraseLine(EraseLine::ToEnd), 4, 1, 1),
+            ("EL 1", Op::EraseLine(EraseLine::ToStart), 9, 1, 0),
+            ("EL 2", Op::EraseLine(EraseLine::All), 4, 1, 1),
+            ("ED 0", Op::EraseDisplay(EraseDisplay::ToEnd), 4, 1, 0),
+            ("ED 2", Op::EraseDisplay(EraseDisplay::All), 4, 1, 0),
+        ];
+        for (name, op, x, blanked_rows, cursor_rows) in erases {
+            let mut session = wrapped();
+            session.apply(&at(x, 0));
+            let checks = checks_of(session, op);
+            assert_eq!(checks.blanked_rows, blanked_rows, "{name}");
+            assert_eq!(checks.cursor_rows, cursor_rows, "{name}");
         }
         // ED 1 reaches row 0 from the row below it.
         let mut session = wrapped();
-        session.apply(&Op::CursorPosition { x: 0, y: 1 });
+        session.apply(&at(0, 1));
         let ed_1 = Op::EraseDisplay(EraseDisplay::ToStart);
-        assert_eq!(session.run(&[ed_1], 1), Ok(()));
-        assert_eq!(session.blanked_wraps_checked(), 1);
+        assert_eq!(checks_of(session, ed_1).blanked_rows, 1);
     }
 
     #[test]
-    fn the_oracle_does_not_run_after_a_write_or_an_insert() {
-        for (name, op) in [
-            ("text", Op::Text(" ".to_owned())),
-            ("ICH", Op::InsertChars(9)),
-            ("ED 3", Op::EraseDisplay(EraseDisplay::Scrollback)),
-        ] {
-            let mut session = wrapped();
-            session.apply(&Op::CursorPosition { x: 9, y: 0 });
-            assert_eq!(session.run(&[op], 1), Ok(()), "{name}");
-            assert_eq!(session.blanked_wraps_checked(), 0, "{name}");
-        }
+    fn the_oracle_counts_a_full_clear_under_a_continuation() {
+        let mut session = wrapped_into_scrollback();
+        session.apply(&at(4, 1));
+        let ed_2 = Op::EraseDisplay(EraseDisplay::All);
+        assert_eq!(checks_of(session, ed_2).full_clears, 1);
+    }
+
+    #[test]
+    fn the_oracle_counts_the_continuations_writes_and_a_short_el_1_keep() {
+        let mut session = wrapped();
+        session.apply(&at(4, 0));
+        assert_eq!(checks_of(session, text("z")).kept_by_write, 1);
+
+        let mut session = wrapped();
+        session.apply(&at(4, 0));
+        let el_1 = Op::EraseLine(EraseLine::ToStart);
+        assert_eq!(checks_of(session, el_1).kept_by_el_1, 1);
+    }
+
+    #[test]
+    fn a_write_or_el_1_the_rule_does_not_cover_is_not_held_to_it() {
+        // A write from the last screen row, and an EL 1 to the last column or
+        // over a tall block.
+        let mut session = wrapped();
+        session.apply(&at(0, 3));
+        assert_eq!(checks_of(session, text("z")).kept_by_write, 0);
+
+        let mut session = wrapped();
+        session.apply(&at(9, 0));
+        let el_1 = Op::EraseLine(EraseLine::ToStart);
+        assert_eq!(checks_of(session, el_1.clone()).kept_by_el_1, 0);
+
+        let mut session = wrapped_after_a_tall_block();
+        session.apply(&at(8, 1));
+        assert_eq!(checks_of(session, el_1).kept_by_el_1, 0);
+    }
+
+    #[test]
+    fn a_write_that_scrolls_is_not_held_to_it() {
+        let mut session = wrapped();
+        session.apply(&at(9, 3));
+        assert_eq!(checks_of(session, text("zz")).kept_by_write, 0);
+    }
+
+    #[test]
+    fn text_in_insert_mode_tearing_a_tall_block_is_held_to_its_wrap() {
+        let mut session = wrapped_after_a_tall_block();
+        session.apply(&Op::InsertMode(Irm::Insert));
+        session.apply(&at(3, 1));
+        assert_eq!(session.run(&[text("z")], 1), Ok(()));
+        assert_eq!(session.wrap_checks().kept_by_write, 1);
+        assert_eq!(session.buffer().rows()[0].resolve_cell(9).multicell(), None);
     }
 
     #[test]
     fn a_tall_block_erased_from_its_lower_row_is_checked_on_the_row_above() {
-        let mut session = Session::new(header());
-        session.apply(&Op::CursorPosition { x: 8, y: 0 });
-        session.apply(&Op::Block {
-            sizing: TextSizing {
-                scale: TextScale::clamped(2),
-                ..TextSizing::default()
-            },
-            text: "a".to_owned(),
-        });
-        session.apply(&Op::Text("b".to_owned()));
-        assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
-
-        session.apply(&Op::CursorPosition { x: 0, y: 1 });
+        let mut session = wrapped_after_a_tall_block();
+        session.apply(&at(0, 1));
         let el_2 = Op::EraseLine(EraseLine::All);
-        assert_eq!(session.run(&[el_2], 1), Ok(()));
-        assert_eq!(session.blanked_wraps_checked(), 1);
+        assert_eq!(checks_of(session, el_2).blanked_rows, 1);
     }
 }

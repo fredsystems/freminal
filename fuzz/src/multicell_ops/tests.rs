@@ -50,6 +50,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("insert_chars", "InsertChars"),
     ("insert_lines", "InsertLines"),
     ("insert_mode", "InsertMode"),
+    ("insert_mode_text_over_tall_block", "Text"),
     ("left_right_margins", "LeftRightMargins"),
     ("line_feed", "LineFeed"),
     ("line_width", "LineWidth"),
@@ -617,7 +618,23 @@ fn the_tall_block_wrap_seed_reaches_the_erased_wrap_oracle() {
         session.run(&input.ops, input.header.snapshot_spacing),
         Ok(())
     );
-    assert_eq!(session.blanked_wraps_checked(), 1);
+    assert_eq!(session.wrap_checks().blanked_rows, 1);
+}
+
+/// The seed wraps a row ending in a tall block, then types on the block's
+/// lower row in insert mode.
+#[test]
+fn the_insert_mode_seed_tears_a_tall_block_and_keeps_the_wrap() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("insert_mode_text_over_tall_block"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(session.wrap_checks().kept_by_write, 1);
+    assert!(!holds_tall_block_cell(&session), "the block was torn");
 }
 
 /// Whether the buffer holds a block whose top row is in the scrollback and

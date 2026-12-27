@@ -34,7 +34,7 @@ use freminal_common::buffer_states::{
 use super::{
     attribute_change::{AttributeSnapshot, apply_choice},
     cluster_identity::ClusterHistory,
-    erased_wrap::WrappedRows,
+    erased_wrap::{WrapCapture, WrapChecks},
     ops::{AlternateEntry, BlockStep, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
     oracles::{OracleFailure, Oracles},
     reclaim_text::{first_text_difference, read_both_screens},
@@ -78,9 +78,8 @@ pub struct Session {
     /// Blocks reaching into the scrollback that the operations able to erase
     /// one were checked against so far.
     straddling_blocks_followed: usize,
-    /// Wrapping rows whose last column an erase blanked, and that were so
-    /// checked to have stopped wrapping.
-    blanked_wraps_checked: usize,
+    /// What the soft-wrap oracles have had to check so far.
+    wrap_checks: WrapChecks,
     /// The screen rows the last [`Op::SaveScreenRows`] copied.
     saved_rows: Option<CapturedRows>,
     /// Blocks seen reaching into the scrollback by the compaction and
@@ -132,18 +131,6 @@ const fn may_erase_straddlers(op: &Op) -> bool {
         )
 }
 
-/// Operations that erase cells and so must end the wrap of a row whose last
-/// column they blank.
-const fn erases_cells(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::DeleteChars(_)
-            | Op::EraseChars(_)
-            | Op::EraseLine(_)
-            | Op::EraseDisplay(EraseDisplay::ToEnd | EraseDisplay::ToStart | EraseDisplay::All)
-    )
-}
-
 impl Session {
     /// A buffer the size the header asks for.
     #[must_use]
@@ -160,7 +147,7 @@ impl Session {
             twin_comparisons: 0,
             refused_blocks_examined: 0,
             straddling_blocks_followed: 0,
-            blanked_wraps_checked: 0,
+            wrap_checks: WrapChecks::default(),
             saved_rows: None,
             carried_straddlers: None,
             images_placed: 0,
@@ -201,11 +188,10 @@ impl Session {
         self.straddling_blocks_followed
     }
 
-    /// How many times an erase has blanked the last column of a wrapping row
-    /// and the row was checked to have stopped wrapping.
+    /// What the soft-wrap oracles have had to check so far.
     #[must_use]
-    pub const fn blanked_wraps_checked(&self) -> usize {
-        self.blanked_wraps_checked
+    pub const fn wrap_checks(&self) -> WrapChecks {
+        self.wrap_checks
     }
 
     /// Apply `ops`, running the structure oracles after each and the snapshot
@@ -266,11 +252,11 @@ impl Session {
                 Op::Block { sizing, .. } => BlockAttempt::capture(&self.buffer, *sizing),
                 _ => None,
             };
-            let wrapped = erases_cells(op).then(|| WrappedRows::capture(&self.buffer));
+            let wraps = WrapCapture::capture(&self.buffer, op);
             self.apply(op);
-            if let Some(wrapped) = wrapped {
-                self.blanked_wraps_checked += wrapped.check(&self.buffer).map_err(fail)?;
-            }
+            wraps
+                .check(&self.buffer, &mut self.wrap_checks)
+                .map_err(fail)?;
             if let Some(attempt) = attempt
                 && attempt.check(&self.buffer).map_err(fail)? == Examined::NothingDrawn
             {
@@ -747,7 +733,7 @@ impl Session {
     fn insert_clusters(&mut self, clusters: &[Cluster]) {
         if self.insert_mode == Irm::Insert {
             for cluster in clusters {
-                self.buffer.insert_spaces(cluster.width.columns());
+                self.buffer.open_columns_for_write(cluster.width.columns());
                 self.buffer.insert_clusters(std::slice::from_ref(cluster));
             }
         } else {

@@ -3772,8 +3772,8 @@ line selection, copy and URL detection joined them too.
   | ICH, DECALN, writing | Kept                                  | Same                                        |
 
 - **The three differences are deliberate. Do not "fix" them back to xterm.** xterm's rule predates
-  reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45` and selection, and
-  keeping it across EL 2 costs xterm nothing. A terminal that reflows pastes unrelated lines together.
+  reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45`, selection, printing and
+  `dabbrev-expand`, and keeping it across EL 2 costs xterm nothing. A terminal that reflows pastes unrelated lines together.
   The terminals that do reflow end the wrap at EL 2:
   - **Ghostty** (`Terminal.zig`, `eraseLine`) resets it and says why in a comment: xterm preserves the
     flag for EL 2, but does not reflow.
@@ -3781,18 +3781,23 @@ line selection, copy and URL detection joined them too.
     it, EL 1 included. Replaying the reproduction through kitty keeps `one` and `two` apart.
   - **tmux** (3.8, `grid_clear_lines`) clears it for a whole-line erase, on that row and on the row above.
 - **The top row after a full clear.** xterm leaves the last scrollback row's flag set, so after `clear` the
-  new prompt still continued old output, and widening joined them. tmux ends that wrap too. EL 2 and a
+  new prompt still continued old output, and widening joined them. tmux ends that wrap too when it clears
+  the screen in place (with `scroll-on-clear` it moves the screen into its history instead). EL 2 and a
   partial ED leave a row's own mark about the row above alone, as xterm, kitty and Ghostty do.
 - **The rule follows what an erase blanked, not which row it named.** Erasing any row of a tall text sizing
   block blanks the block on every row it covers, so each of those rows whose last column it held loses its
   wrap too. This includes a block torn by ICH, a scroll, IL or DL. A text write that tears a block does
-  not end a wrap, because a line still being printed can overwrite a block's lower rows as it wraps.
+  not end a wrap, because a line still being printed can overwrite a block's lower rows as it wraps. If
+  the write also scrolls a region, the scroll ends the wraps of the blocks it tears, like any other scroll.
 - **The cost is in `?45`.** Backspace at column 0 no longer steps back onto a row above that EL 2, or an
-  EL 1 covering the last column, erased; in xterm it does. For EL 0, ECH, DCH and ED the change moves
-  `?45` to what xterm does.
+  EL 1 or ED 1 covering the last column of the cursor row, erased; in xterm it does. For EL 0, ECH, DCH,
+  ED 0, ED 2 and the rows above the cursor in ED 1 the change moves `?45` to what xterm does.
 - **One mark for every reader.** Reflow, `?45`, line selection, copy and URL grouping read the same `join`.
   A second mark for `?45` alone was rejected: the readers would disagree about where a line ends.
 - **Overwriting does not end a wrap,** as in xterm and Ghostty (`FUTURE_PLANS.md` B.89).
+- **Moving lines does not end one either, and that is a known limit** (`FUTURE_PLANS.md` B.90). IL, DL and a
+  scroll inside a region can put an unrelated line below a row that wrapped. The mark stays, as in xterm;
+  Ghostty resets it, for the same reflow reason as here.
 - **Real wraps still join.** Padded rows that autowrapped (a progress bar printed at full width with no
   newline) join on widening and come out shifted on narrowing. kitty breaks the same bytes at the same
   places. That is not a stale mark, and nothing here changes it.
@@ -3816,7 +3821,7 @@ the `?1045` cycle through the scroll region is reduced modulo its height.
   After a failed `?45` wrap below a region the cursor stays on the last row reached; xterm leaves it
   one row up.
 - **Later deviation, also deliberate (Task 263): `?45` does not step back onto a row that EL 2, or an EL 1
-  covering the last column, erased.** xterm keeps its wrap flag there. freminal ends the wrap because it
+  or ED 1 covering the last column of the cursor row, erased.** xterm keeps its wrap flag there. freminal ends the wrap because it
   reflows and xterm does not; see "An Erase Ends a Soft Wrap".
 - **Entering VT52 mode saves and clears what xterm clears** (DECAWM, `?45`, `?1045`, DECLRMM and its
   left/right margins (the top/bottom region is kept), DECOM, IRM, LNM including the Enter key's copy, and the SGR rendition); `ESC <` restores
@@ -7928,7 +7933,8 @@ and rows below a scrolled-back viewport) and a double-click word continues over 
 - **A word crosses a wrap only where copy would not pad.** _Superseded in part by Task 263: an erase of a
   wrapped row's tail now ends the wrap, so copy gives two lines instead of one padded line, and the
   limitation below no longer arises. See "An Erase Ends a Soft Wrap". The rule itself stays, for a wide
-  glyph or block that wrapped whole and was then overwritten by something narrower. As decided in
+  glyph or block that wrapped whole and was then erased or overwritten by something narrower: erasing the
+  lower row ends that row's wrap, not the one above it. As decided in
   Task 221:_ An erase leaves the upper row's tail
   unstored, and copy pads the gap with spaces; xterm clears the wrap flag when the right part is
   erased. One rule, `wrap_gap_joins` in `freminal-common`, serves copy and both walks: a short row

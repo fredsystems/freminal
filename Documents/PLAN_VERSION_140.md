@@ -1592,7 +1592,52 @@ names.
   where it is not; a `fixed` changelog fragment. The
   `DESIGN_DECISIONS.md` record and B.89 were written before the code, as the orchestrator asked. The
   `?45` entry changes too, since it says which rows a backspace steps back onto. **Done.**
-- **263.5 — Branch review and fixes.**
+- **263.5 — Branch review and fixes.** The review found one place where the new rule broke a wrap it must
+  keep: text typed in insert mode opened its columns through ICH, which ended the wrap of a tall block it
+  tore. Both insert paths now share one primitive that tears blocks without ending a wrap, and the fuzz
+  target checks that writing never ends one. EL 1 and ED 1 judge how far they reach only when there is a wrap
+  to end.
+
+### Task 263 cleanup entries
+
+- **263.C1 — Moving lines leaves the same stale mark.** Found by the branch review. IL, DL and a scroll
+  inside a region keep the top row's join (`restore_slot_join`), so the row above is still marked as wrapped
+  onto whatever line lands there. `abcdefghijklm`, `two`, then `CSI 2;1 H CSI M` at 10 columns widens to
+  `abcdefghijtwo`. It predates this task and matches xterm; Ghostty resets the flag and says VTE and iTerm2 do
+  too. **Scheduled:** `FUTURE_PLANS.md` B.90, because departing from xterm there needs a maintainer ruling
+  of its own, as `R263.1` was for EL 2.
+
+### Task 263 measurements
+
+`R263.5` (orchestrator): Callgrind instruction counts run now; the Criterion passes wait for a scheduled
+window. "Before" is a plain export of `d337e475`.
+
+**Prediction, written before any measurement:** ED moves most, because clearing rows that are already blank
+was very cheap and each cleared row now also has its mark checked. The wide-line edits and
+`build_snapshot()` should not move beyond noise.
+
+**The prediction was wrong on both counts that mattered.** EL 1 moved most, not ED, and the wide-line edits
+did move. Only `build_snapshot()` held. First pass, instructions, `d337e475` against `1732cc78`:
+
+| Benchmark                              | Before  | After   | Change |
+| -------------------------------------- | ------- | ------- | ------ |
+| `el1_to_head`                          | 37,440  | 40,840  | +9.08% |
+| `erase_to_end_of_display_80x24`        | 395     | 425     | +7.59% |
+| `ech_from_continuation`                | 21,280  | 22,073  | +3.73% |
+| `erase_display_200x50`                 | 94,294  | 97,776  | +3.69% |
+| `erase_display_80x24_bce`              | 68,722  | 70,409  | +2.45% |
+| `dch_on_continuation`                  | 47,000  | 47,793  | +1.69% |
+| `el0_from_continuation`                | 460,240 | 460,873 | +0.14% |
+| `ich_on_continuation`                  | 243,264 | 243,191 | -0.03% |
+| `su_margins_straddle`, `sd_..`         |         |         | 0      |
+| `build_snapshot()`, six measured cases |         |         | 0      |
+
+- **EL 1 is fixed, not accepted.** It worked out how far the erase reached on every call, even with no wrap to
+  end. EL 1 and ED 1 now look for a wrap first.
+- **`R263.6`** (orchestrator): ED 0's +7.59% is accepted. That benchmark leaves the cursor on the last cell, so
+  it erases almost nothing and 30 fixed instructions look large. A case that starts from home is added, and
+  both numbers are reported.
+- The full clears are the worst case: every row in them really is wrapped, at about 70 instructions a row.
 
 ### Task 263 verification
 

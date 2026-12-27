@@ -47,8 +47,8 @@ wrap there, as for ED 2. DECSED and DECSEL are not implemented (no protected-are
 The stored soft wrap: xterm clears `LINEWRAPPED` on every row `ClearBufRows` clears and, through
 `ClearRight`, on the cursor row of ED 0; `ClearLeft` leaves the cursor row of ED 1 alone. freminal treats
 that row as EL 1 does. It differs from xterm on purpose for a full clear (ED 2, ED 0 from the home
-position, ED 1 on the last cell of the screen): the first screen row starts a new line, as in tmux,
-where xterm leaves the last saved line's flag set. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
+position, ED 1 on the last cell of the screen): the first screen row starts a new line, as in tmux
+when it clears in place (`grid_view_clear`), where xterm leaves the last saved line's flag set. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
 '''
 
 [[reference]]

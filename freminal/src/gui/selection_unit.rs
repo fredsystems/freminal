@@ -111,8 +111,8 @@ fn word_bounds(
 /// last cell reaches the wrap column (the terminal's width, halved on a
 /// double-width row). A gap smaller than the lower row's first cell needs is
 /// the room that glyph or block did not fit in before it moved whole. A wider
-/// gap is left when something narrower then overwrites that head; a copy of
-/// the text pads it with blanks, so the word stops there.
+/// gap is left when that head is overwritten by something narrower or erased;
+/// a copy of the text pads it with blanks, so the word stops there.
 fn wraps_over_gap(
     snap: &TerminalSnapshot,
     upper: usize,
@@ -1261,6 +1261,22 @@ mod tests {
             let (gui, buffer) = both_words(&emu, &snap, 0, 2);
             assert_eq!(gui, buffer, "{name}: upper half");
             assert_eq!(gui, upper, "{name}: upper half");
+        }
+    }
+
+    #[test]
+    fn a_word_stops_at_the_gap_an_erased_wide_head_left_in_the_gui_and_the_buffer() {
+        // ECH erases the glyph that wrapped from the start of the lower row,
+        // which keeps the wrap above it.
+        let (emu, snap) = emulator_with("abcdefghi\u{4e2d}xy\x1b[2;1H\x1b[2X".as_bytes(), None);
+        assert_eq!(snap.row_joins[1], CONT, "setup");
+        let (gui, buffer) = both_words(&emu, &snap, 0, 2);
+        assert_eq!(gui, buffer, "upper half");
+        assert_eq!(gui, ((0, 0), (0, 8)), "upper half");
+        for col in 2..4 {
+            let (gui, buffer) = both_words(&emu, &snap, 1, col);
+            assert_eq!(gui, buffer, "lower half, col {col}");
+            assert_eq!(gui, ((1, 2), (1, 3)), "lower half, col {col}");
         }
     }
 

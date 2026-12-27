@@ -257,10 +257,8 @@ impl Buffer {
         // placement is deleted whole, so every row up to it counts entirely.
         self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..cursor_y + 1));
 
-        // Judged before erasing, while the cells still say how far the glyph or
-        // block under the cursor extends.
-        let reaches_last_column = cursor_y < self.rows.len()
-            && self.end_of_erase_to_beginning(cursor_y, cursor_x) >= self.wrap_width(cursor_y);
+        // Asked before anything is erased.
+        let ends_cursor_wrap = self.erase_to_beginning_ends_wrap(cursor_y, cursor_x);
 
         let tag = self.erase_tag();
 
@@ -285,7 +283,7 @@ impl Buffer {
         for i in visible_start..cursor_y {
             self.end_wrap_of(i);
         }
-        if reaches_last_column {
+        if ends_cursor_wrap {
             self.end_wrap_of(cursor_y);
         }
 
@@ -299,8 +297,8 @@ impl Buffer {
     /// a new line. On the primary screen that ends the wrap of the last
     /// scrollback row, which xterm does not do: a prompt printed after a clear
     /// would otherwise continue old output, and widening would join them. tmux
-    /// ends that wrap too. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft
-    /// Wrap".
+    /// ends that wrap too when it clears in place. See `DESIGN_DECISIONS.md`,
+    /// "An Erase Ends a Soft Wrap".
     pub fn erase_display(&mut self) {
         self.settle_wrap();
         // PTY always operates at live bottom (scroll_offset = 0)
@@ -421,6 +419,20 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
+    /// Whether EL 1 with the cursor on column `col` of row `row` has a wrap to
+    /// end: the row wraps, and the erase reaches its last column. Judged before
+    /// erasing, while the cells still say how far the glyph or block under the
+    /// cursor extends.
+    ///
+    /// Most rows do not wrap, so that is asked first and their cells are not
+    /// read.
+    fn erase_to_beginning_ends_wrap(&self, row: usize, col: usize) -> bool {
+        self.rows
+            .get(row.saturating_add(1))
+            .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
+            && self.end_of_erase_to_beginning(row, col) >= self.wrap_width(row)
+    }
+
     /// The column just past the last one that EL 1 blanks on row `row` with
     /// the cursor on column `col`.
     ///
@@ -456,15 +468,13 @@ impl Buffer {
         if cursor_y < self.rows.len() {
             self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
-            // Judged before erasing, while the cells still say how far the
-            // glyph or block under the cursor extends.
-            let reaches_last_column =
-                self.end_of_erase_to_beginning(cursor_y, cursor_x) >= self.wrap_width(cursor_y);
+            // Asked before anything is erased.
+            let ends_wrap = self.erase_to_beginning_ends_wrap(cursor_y, cursor_x);
 
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
-            if reaches_last_column {
+            if ends_wrap {
                 self.end_wrap_of(cursor_y);
             }
         }

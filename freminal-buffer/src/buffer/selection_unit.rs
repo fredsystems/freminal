@@ -583,8 +583,9 @@ fn word_run_end(
 /// A row only wraps once it is full, so the last entry reaches the wrap
 /// column; stored cells stop short of it when a wide glyph or text sizing
 /// block did not fit and moved whole to the next row ([`wrap_gap_joins`]). A
-/// wider gap is left when something narrower then overwrites that head: the
-/// text extraction copies those columns as blanks, so a word stops there.
+/// wider gap is left when that head is overwritten by something narrower or
+/// erased: the text extraction copies those columns as blanks, so a word stops
+/// there.
 fn wraps_over_gap(wrap_width: usize, upper_end: usize, lower_first: CellRole) -> bool {
     wrap_gap_joins(
         wrap_width.saturating_sub(upper_end.saturating_add(1)),
@@ -1254,6 +1255,29 @@ mod tests {
     /// The word from either half of the wrap, as `(upper click, lower click)`.
     fn both_halves(buf: &Buffer, upper_col: usize) -> (Option<UnitExtent>, Option<UnitExtent>) {
         (word(buf, 0, upper_col), word(buf, 1, 0))
+    }
+
+    #[test]
+    fn an_erased_wrapped_head_is_copied_as_blanks_and_ends_a_word() {
+        let mut buf = two_rows("abcdefghi", "\u{4e2d}xy");
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.erase_chars(2);
+        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+
+        // The column the glyph did not fit in is now a blank of the line, like
+        // the two erased ones.
+        assert_eq!(
+            buf.extract_text(buf.row_number_at(0), 0, buf.row_number_at(1), 9),
+            "abcdefghi   xy"
+        );
+        assert_eq!(
+            word(&buf, 0, 5).map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 8)))
+        );
+        assert_eq!(
+            word(&buf, 1, 2).map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 2), cell(&buf, 1, 3)))
+        );
     }
 
     #[test]

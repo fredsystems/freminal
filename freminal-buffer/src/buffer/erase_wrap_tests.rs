@@ -765,3 +765,39 @@ fn making_a_row_double_width_ends_the_wrap_of_a_torn_blocks_other_row() {
     assert_eq!(buf.rows()[0].resolve_cell(9).multicell(), None, "torn");
     assert_wrap_ended(&buf, 0, "DECDWL under a tall block");
 }
+
+#[test]
+fn a_url_over_the_scrollback_edge_is_not_grouped_after_a_full_clear() {
+    let url = "https://example.com/a/long/path";
+    let mut buf = Buffer::new(20, 4).with_scrollback_limit(100);
+    buf.insert_text(&text(&format!("see {url}")));
+    cursor(&mut buf, 0, 3);
+    buf.handle_lf();
+    assert_eq!(
+        buf.visible_window_start(0),
+        1,
+        "setup: the URL crosses the edge"
+    );
+    // Flatten the scrolled-back window, so the clear has a cache to update.
+    let (_, tags, _, url_indices) = buf.visible_as_tchars_and_tags(1);
+    assert!(!url_indices.is_empty(), "setup");
+    assert!(
+        urls(&tags, &url_indices)
+            .iter()
+            .all(|found| found.as_str() == url),
+        "setup: one URL over both rows"
+    );
+
+    buf.erase_display();
+    // Text that would run on from the URL if the two rows were still one line.
+    cursor(&mut buf, 0, 0);
+    buf.insert_text(&text("tail"));
+
+    let incremental = buf.visible_as_tchars_and_tags(1);
+    let full = buf.visible_as_tchars_and_tags_full_merge(1);
+    assert_eq!(incremental, full);
+    assert_eq!(
+        urls(&incremental.1, &incremental.3),
+        vec!["https://example".to_string()]
+    );
+}
