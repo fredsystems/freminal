@@ -1656,10 +1656,30 @@ matches kept). `81.C9`, `81.C10` and `81.C13` are fixed; `81.C14` is what remain
 - **Stop:** translation after a splice can leave matches out of order.
 - **Gate:** `highlights/10000`.
 
-**Built, not yet timed.** The search for visible matches needs them in row order. A splice cannot break it:
+The search for visible matches needs them in row order. A splice cannot break it:
 rows above it stay, removed rows are dropped, and all rows below move by the same amount; a random test
 covers 5,000 chains, merged and unmerged, on both screens. The debug assertion checks only the matches
 visited and their neighbours. 20,000 random cases agree with the full walk.
+
+**Figures** (2026-12-27, six rounds, order swapped each round, 42 runs, none discarded; medians; before is
+`056389d5`, after is `61383fc6`):
+
+| Benchmark                                | Before   | After    | Change | Expected          |
+| ---------------------------------------- | -------- | -------- | ------ | ----------------- |
+| `search_frame/accept/100000` (control)   | 0.581 ms | 0.582 ms | +0.1%  | none              |
+| `search_frame/splice/100000` (control)   | 0.643 ms | 0.642 ms | -0.1%  | none              |
+| `search/highlights/10000`                | 39.33 µs | 4.68 µs  | -88.1% | large drop        |
+| `search_100k/highlights/100000`          | 39.29 µs | 4.69 µs  | -88.1% | large drop        |
+| `search_frame/splice_and_accept/1000`    | new      | 12.6 µs  | -      | well under 1 ms   |
+| `search_frame/splice_and_accept/100000`  | new      | 1.223 ms | -      | about 1.2 ms      |
+
+- **The highlight IDs count rows of scrollback, not matches.** Both hold 100,000 matches, the cap, so they
+  are one measurement made twice. It was also predicted that the cost would be nearly the same at both
+  sizes; these IDs cannot test that. That it hardly depends on the number of matches follows from the
+  binary search and is not measured.
+- **`81.C16` is confirmed: 1.223 ms** (1.217 to 1.236), 22% over the 1 ms bar, which stays. It equals the
+  sum of its two halves. It is close to a worst case: no old match is in the new answer, so looking for the
+  focused one walks all of it.
 
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
@@ -1809,9 +1829,8 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   one. The same 2,000,000 texts now add 4 KiB. Tests prove that closing search and a re-wrap leave none
   alive, and that a pane with search closed gains none.
 - **`81.C16` — at the match cap, one frame can pass 1 ms.** A frame can both carry the shown matches through
-  a scroll (0.644 ms at 100,000) and take in an answer (0.585 ms). Together that is about 1.2 ms, over the
-  1 ms bar: 7% of a 60 Hz frame and 18% of a 144 Hz frame. Added from two measurements, not measured as
-  one frame. It needs output above a pinned line, about 80,000 matches or more, and an answer landing in
+  a scroll (0.644 ms at 100,000) and take in an answer (0.585 ms). Timed as one frame in 81.7 it is
+  1.223 ms, over the 1 ms bar: 7% of a 60 Hz frame and 18% of a 144 Hz frame. It needs output above a pinned line, about 80,000 matches or more, and an answer landing in
   that frame. All three must
   hold at once. **For scale:** with the same 100,000 matches, the frame in which text arrived took 51 ms
   before 81.6, so this is about 40 times less. The 591 ms figure is not the one to compare with: the
