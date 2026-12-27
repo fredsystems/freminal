@@ -1362,6 +1362,14 @@ impl super::FreminalGui {
                     }
                 }
             }
+            // These have no behaviour yet. A user may already have bound one,
+            // so it must do nothing quietly and cost no frame.
+            KeyAction::OpenCommandPalette
+            | KeyAction::EnterHintsMode
+            | KeyAction::ToggleLigatures => {
+                trace!("{action:?} is not available yet");
+                return;
+            }
             KeyAction::ReloadConfig => {
                 trace!(
                     "ReloadConfig reached apply_deferred_action (it is handled by \
@@ -2852,6 +2860,23 @@ mod follow_up_tests {
             KeyAction::ScrollToBottom,
             KeyAction::ScrollLineUp,
             KeyAction::ScrollLineDown,
+        ] {
+            assert_eq!(
+                follow_up_after(&mut gui, &mut win, action),
+                FollowUpFrame::NotNeeded,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn actions_without_behaviour_yet_request_nothing() {
+        let (mut gui, mut win) = app_with_window(1);
+
+        for action in [
+            KeyAction::OpenCommandPalette,
+            KeyAction::EnterHintsMode,
+            KeyAction::ToggleLigatures,
         ] {
             assert_eq!(
                 follow_up_after(&mut gui, &mut win, action),

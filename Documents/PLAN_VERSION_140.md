@@ -303,6 +303,9 @@ instructions a frame.
 
 #### 260.3 — Pre-allocate the v0.14.0 `KeyAction` variants
 
+**Done.** Their doc comments, which the JSON schema and the website publish, say each does nothing
+yet; the lane that implements one rewrites its text.
+
 - **Files:** `freminal-common/src/keybindings.rs`; `actions.rs` (the no-op arm and its test).
 - **The one exception to "no behaviour change"** (`R260.4`): the three names are accepted in
   `[keybindings]` and listed in Settings → Keybindings and the nightly `keybindings.json`, and do
