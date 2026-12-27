@@ -1336,6 +1336,53 @@ mod tests {
         assert_no_queued_events(&mut handle)
     }
 
+    /// The D-Bus specification has a receiver ignore header fields it does not
+    /// know. A connection that stops reading at one instead lets any peer on
+    /// the bus end the service's session with a single message.
+    #[test]
+    fn a_signal_with_an_unknown_header_field_is_read_and_the_connection_survives() -> TestResult {
+        let (rig, mut handle, _woken) = started(&["body", "actions"])?;
+        assert_eq!(
+            handle.show(instance(1), None, &notification()),
+            SystemDispatch::Queued
+        );
+        assert_eq!(
+            next_event(&handle)?,
+            SystemNotifyEvent::Shown {
+                instance: instance(1)
+            }
+        );
+
+        let action = signal("ActionInvoked").build(&(rig.recorded()[0].assigned_id, "default"))?;
+        rig.write_raw_to_client(&with_unknown_header_field(&action)?)?;
+
+        assert_eq!(
+            next_event(&handle)?,
+            SystemNotifyEvent::Activated {
+                instance: instance(1),
+                action: SystemAction::Default,
+            }
+        );
+        assert_eq!(
+            next_event(&handle)?,
+            SystemNotifyEvent::Closed {
+                instance: instance(1)
+            }
+        );
+        // A later call still gets its reply over the same connection.
+        assert_eq!(
+            handle.show(instance(2), None, &notification()),
+            SystemDispatch::Queued
+        );
+        assert_eq!(
+            next_event(&handle)?,
+            SystemNotifyEvent::Shown {
+                instance: instance(2)
+            }
+        );
+        assert_no_queued_events(&mut handle)
+    }
+
     #[test]
     fn close_calls_close_notification_once_and_the_daemons_signal_becomes_closed() -> TestResult {
         let (rig, mut handle, _woken) = started(&["body", "actions"])?;
