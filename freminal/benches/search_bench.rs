@@ -16,7 +16,7 @@
 //!   floor every search pays for reading the corpus.
 //! - `regex_every_char`: `.`, the most matches a query can produce.
 //! - `regex_heavy`: a counted repetition that matches nothing, so the regex
-//!   engine does the most work and no limit on matches can shorten it.
+//!   engine does a lot of work and no limit on matches can shorten it.
 //! - `highlights`: the matches of `regex_every_char` narrowed to the last
 //!   screen, which a full redraw does while search is open.
 //!
@@ -69,42 +69,49 @@ fn corpus(limit: usize) -> SearchCorpus {
     emulator.internal.handler.search_corpus(0)
 }
 
-/// One query of the group: its ID, the text, and whether it is a regex.
+/// How a query's text is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Syntax {
+    Literal,
+    Regex,
+}
+
+/// One query of the group.
 struct Query {
     id: &'static str,
     text: &'static str,
-    regex: bool,
+    syntax: Syntax,
 }
 
 const QUERIES: [Query; 4] = [
     Query {
         id: "literal_hit",
         text: "needle",
-        regex: false,
+        syntax: Syntax::Literal,
     },
     Query {
         id: "literal_miss",
         text: "zzzz",
-        regex: false,
+        syntax: Syntax::Literal,
     },
     Query {
         id: "regex_every_char",
         text: ".",
-        regex: true,
+        syntax: Syntax::Regex,
     },
     Query {
         id: "regex_heavy",
         text: r"(\w{1,20} ){1,8}zq",
-        regex: true,
+        syntax: Syntax::Regex,
     },
 ];
 
 fn run_group(c: &mut Criterion, name: &str, limit: usize) {
     let corpus = corpus(limit);
-    let search = |text: &str, regex: bool| {
+    let search = |text: &str, syntax: Syntax| {
         run_search(
             text,
-            regex,
+            syntax == Syntax::Regex,
             false,
             &corpus.chars,
             &corpus.widths,
@@ -116,12 +123,12 @@ fn run_group(c: &mut Criterion, name: &str, limit: usize) {
     let mut group = c.benchmark_group(name);
     for query in &QUERIES {
         group.bench_function(BenchmarkId::new(query.id, limit), |b| {
-            b.iter(|| black_box(search(black_box(query.text), query.regex)));
+            b.iter(|| black_box(search(black_box(query.text), query.syntax)));
         });
     }
 
     let state = SearchState {
-        matches: search(".", true).0,
+        matches: search(".", Syntax::Regex).0,
         ..SearchState::default()
     };
     assert!(

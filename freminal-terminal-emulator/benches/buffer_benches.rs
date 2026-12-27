@@ -2930,14 +2930,15 @@ fn bench_scrollback_memory_realworld(c: &mut Criterion) {
 // holds up child output for as long as it takes. The scrollback is full, on a
 // 124x50 grid, and in one of three storage states when the call starts:
 //
-// - `live`: as output left it, before any idle pass.
+// - `live`: as output left it, before any idle pass, and never cut before.
 // - `compacted`: every scrollback row in its compact form.
 // - `compressed`: every eligible row then packed into LZ4 blocks, which is
 //   where an idle terminal settles.
 //
-// Cutting a corpus may itself change the storage state, so the state is
-// restored before every sample, untimed. A live row cannot be restored without
-// rebuilding the emulator, and does not need to be: the call leaves it live.
+// Cutting a corpus changes the storage: it decompresses blocks, and it leaves
+// a flatten cache on every live row that makes the next cut cheaper. So the
+// state is restored before every sample, untimed. Compacting the rows again
+// drops those caches; for `live` the emulator is rebuilt.
 // The reply is dropped outside the timed region, because the GUI drops it.
 //
 // The 100,000-row variant runs only when the Criterion filter names `100k`.
@@ -2962,8 +2963,12 @@ impl CorpusStorage {
         }
     }
 
-    /// Put the emulator's scrollback into this state.
-    fn restore(self, emulator: &mut TerminalEmulator) {
+    /// Put the emulator's scrollback into this state. `rebuild` makes an
+    /// emulator that has only just received its output.
+    fn restore(self, emulator: &mut TerminalEmulator, rebuild: impl FnOnce() -> TerminalEmulator) {
+        if matches!(self, Self::Live) {
+            *emulator = rebuild();
+        }
         let buffer = emulator.internal.handler.buffer_mut();
         match self {
             Self::Live => {}
@@ -2983,12 +2988,12 @@ fn run_search_corpus_group(c: &mut Criterion, name: &str, limit: usize) {
     const SCREEN_ROWS: usize = 50;
 
     let payload = build_output_payload(limit + SCREEN_ROWS);
-    let mut group = c.benchmark_group(name);
-    for storage in CorpusStorage::ALL {
+    let build = || {
         let (mut emulator, _write_rx) = TerminalEmulator::new_headless(Some(limit));
         let _ = emulator.set_win_size(COLUMNS, SCREEN_ROWS, 8, 16);
-        // One rendered frame per read burst, as while a window is shown, so
-        // live rows carry the flatten cache they have in the application.
+        // One rendered frame per read burst, as while a window is shown: the
+        // rows a frame drew carry a flatten cache, the ones that scrolled past
+        // between two frames do not.
         for chunk in payload.chunks(4096) {
             emulator.handle_incoming_data(chunk);
             let _ = emulator.build_snapshot();
@@ -2998,11 +3003,16 @@ fn run_search_corpus_group(c: &mut Criterion, name: &str, limit: usize) {
             limit + SCREEN_ROWS,
             "the scrollback must be full"
         );
+        emulator
+    };
+    let mut group = c.benchmark_group(name);
+    for storage in CorpusStorage::ALL {
+        let mut emulator = build();
         group.bench_function(BenchmarkId::new(storage.label(), limit), |b| {
             b.iter_custom(|iters| {
                 (0..iters)
                     .map(|_| {
-                        storage.restore(&mut emulator);
+                        storage.restore(&mut emulator, build);
                         let start = Instant::now();
                         let corpus = emulator.internal.handler.search_corpus(0);
                         let elapsed = start.elapsed();
