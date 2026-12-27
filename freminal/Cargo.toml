@@ -162,6 +162,10 @@ name = "render_loop_bench"
 
 [[bench]]
 harness = false
+name = "search_bench"
+
+[[bench]]
+harness = false
 name = "tab_bar_bench"
 
 [[bench]]

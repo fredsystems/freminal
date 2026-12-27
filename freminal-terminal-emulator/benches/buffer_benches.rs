@@ -20,6 +20,8 @@
 //!   (`handle_incoming_data()` with every line feed evicting a row)
 //! - The flood pipeline: 4 KiB `seq` chunks through `handle_incoming_data()`
 //!   in batches of 64 and 1, each batch followed by one `build_snapshot()`
+//! - Cutting the scrollback search corpus (`search_corpus()`) from live,
+//!   compacted and compressed scrollback
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
 //! - Key-event encoding (`KeyEvent::encode`) over a representative key mix and
 //!   over a mix exercising every kitty-keyboard flag
@@ -53,7 +55,7 @@ use freminal_terminal_emulator::{
     terminal_handler::ReclaimTrigger,
 };
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------
 // Criterion configuration
@@ -2920,6 +2922,114 @@ fn bench_scrollback_memory_realworld(c: &mut Criterion) {
     }
 }
 
+// ---------------------------------------------------------------
+// bench_search_corpus
+//
+// Cutting the whole-buffer corpus the GUI searches: one
+// `TerminalHandler::search_corpus(0)` call, which runs on the PTY thread and
+// holds up child output for as long as it takes. The scrollback is full, on a
+// 124x50 grid, and in one of three storage states when the call starts:
+//
+// - `live`: as output left it, before any idle pass.
+// - `compacted`: every scrollback row in its compact form.
+// - `compressed`: every eligible row then packed into LZ4 blocks, which is
+//   where an idle terminal settles.
+//
+// Cutting a corpus may itself change the storage state, so the state is
+// restored before every sample, untimed. A live row cannot be restored without
+// rebuilding the emulator, and does not need to be: the call leaves it live.
+// The reply is dropped outside the timed region, because the GUI drops it.
+//
+// The 100,000-row variant runs only when the Criterion filter names `100k`.
+// ---------------------------------------------------------------
+
+/// Storage state of the scrollback when the timed corpus cut starts.
+#[derive(Clone, Copy)]
+enum CorpusStorage {
+    Live,
+    Compacted,
+    Compressed,
+}
+
+impl CorpusStorage {
+    const ALL: [Self; 3] = [Self::Live, Self::Compacted, Self::Compressed];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Compacted => "compacted",
+            Self::Compressed => "compressed",
+        }
+    }
+
+    /// Put the emulator's scrollback into this state.
+    fn restore(self, emulator: &mut TerminalEmulator) {
+        let buffer = emulator.internal.handler.buffer_mut();
+        match self {
+            Self::Live => {}
+            Self::Compacted => {
+                let _ = buffer.compact_idle_scrollback(usize::MAX);
+            }
+            Self::Compressed => {
+                let _ = buffer.compact_idle_scrollback(usize::MAX);
+                let _ = buffer.compress_idle_scrollback(usize::MAX);
+            }
+        }
+    }
+}
+
+fn run_search_corpus_group(c: &mut Criterion, name: &str, limit: usize) {
+    const COLUMNS: usize = 124;
+    const SCREEN_ROWS: usize = 50;
+
+    let payload = build_output_payload(limit + SCREEN_ROWS);
+    let mut group = c.benchmark_group(name);
+    for storage in CorpusStorage::ALL {
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(Some(limit));
+        let _ = emulator.set_win_size(COLUMNS, SCREEN_ROWS, 8, 16);
+        // One rendered frame per read burst, as while a window is shown, so
+        // live rows carry the flatten cache they have in the application.
+        for chunk in payload.chunks(4096) {
+            emulator.handle_incoming_data(chunk);
+            let _ = emulator.build_snapshot();
+        }
+        assert_eq!(
+            emulator.internal.handler.buffer().rows().len(),
+            limit + SCREEN_ROWS,
+            "the scrollback must be full"
+        );
+        group.bench_function(BenchmarkId::new(storage.label(), limit), |b| {
+            b.iter_custom(|iters| {
+                (0..iters)
+                    .map(|_| {
+                        storage.restore(&mut emulator);
+                        let start = Instant::now();
+                        let corpus = emulator.internal.handler.search_corpus(0);
+                        let elapsed = start.elapsed();
+                        drop(std::hint::black_box(corpus));
+                        elapsed
+                    })
+                    .sum()
+            });
+        });
+    }
+    group.finish();
+}
+
+fn bench_search_corpus(c: &mut Criterion) {
+    run_search_corpus_group(c, "bench_search_corpus", 10_000);
+}
+
+fn bench_search_corpus_100k(c: &mut Criterion) {
+    let wanted = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .any(|f| f.contains("100k"));
+    if wanted {
+        run_search_corpus_group(c, "bench_search_corpus_100k", 100_000);
+    }
+}
+
 /// Print one labelled memory report block for an emulator's buffer and return
 /// bytes-per-scrollback-line.
 fn report_emulator_memory(label: &str, state: &str, emulator: &TerminalEmulator) -> usize {
@@ -3288,6 +3398,8 @@ criterion_group!(
         bench_scrolled_back_output,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,
+        bench_search_corpus,
+        bench_search_corpus_100k,
         bench_cluster_text,
         cluster_clock_probe,
 );

@@ -794,7 +794,7 @@ changed and the results, then waits for review.
   `compressed/10000`, timing `TerminalHandler::search_corpus(0)`. Cutting a corpus decompresses the
   rows, so the untimed setup restores the storage state before every sample. Group `search` with IDs
   `literal_hit/10000`, `literal_miss/10000`, `regex_every_char/10000`, `regex_heavy/10000` (the
-  pattern `(\w{1,20} ){1,8}zq`) and `highlights/900000`. 100,000-row variants run only when the
+  pattern `(\w{1,20} ){1,8}zq`) and `highlights/10000`. 100,000-row variants run only when the
   filter names `100k`, as `reflow_full_depth_100k` does. Baseline numbers go in this section.
 - **Prohibitions:** no production change; no new public API for the bench's sake.
 - **Stop:** a scenario cannot be reached through existing public API.
@@ -890,7 +890,7 @@ changed and the results, then waits for review.
 - **Tests:** the existing highlight tests unchanged, plus equality with a full walk over random spans.
 - **Prohibitions:** no change to the returned highlights.
 - **Stop:** translation after a splice can leave matches out of order.
-- **Gate:** `highlights/900000`.
+- **Gate:** `highlights/10000`.
 
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
