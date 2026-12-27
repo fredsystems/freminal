@@ -29,83 +29,6 @@ const PILL_BUTTON_PADDING_Y: f32 = 4.0;
 /// The vertical margin of the bar's panel under pills, per side, in points.
 const PILL_PANEL_MARGIN_Y: i8 = 0;
 
-/// The width of a pill's close button, in points: the room kept for it on
-/// every tab, and the width of its hit area.
-pub(super) const CLOSE_HIT_WIDTH: f32 = 22.0;
-
-/// How far a pill's close button's hit area reaches above and below the room
-/// kept for it, into the frame's own margin and stroke, in points. The room
-/// is an interaction row tall (18 points), so the hit area is that plus twice
-/// this, 24 points, without the layout growing. Not more than the pill
-/// frame's vertical margin plus its stroke.
-pub(super) const CLOSE_HIT_OVERHANG_Y: f32 = 3.0;
-
-/// The diameter of the round fill under a pill's close button while the
-/// pointer is on it, in points.
-pub(super) const CLOSE_CIRCLE_DIAMETER: f32 = 18.0;
-
-/// How far each arm of a pill's close cross reaches from its centre along
-/// each axis, in points.
-pub(super) const CLOSE_CROSS_ARM: f32 = 3.5;
-
-/// The stroke width of a pill's close cross, in points, before it is rounded
-/// to whole physical pixels.
-pub(super) const CLOSE_CROSS_STROKE: f32 = 1.5;
-
-/// Where a pill's close cross, and the round fill behind it, are drawn.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct CloseMark {
-    /// The one centre of the cross and the circle, on the physical pixel grid
-    /// (or half-way between lines, for an odd stroke), in points.
-    pub(super) centre: egui::Pos2,
-    /// The stroke width, a whole number of physical pixels, in points.
-    pub(super) stroke_width: f32,
-}
-
-impl CloseMark {
-    /// The mark for the close button whose room is `slot`, at
-    /// `pixels_per_point`.
-    ///
-    /// The centre is the slot's centre (the pill's own vertical centre, and
-    /// the room's horizontal one). The stroke is rounded to whole physical
-    /// pixels, at least one, and the centre is snapped to the pixel grid for
-    /// an even stroke width and to the middle of a pixel for an odd one, so
-    /// the lines cover whole pixels and stay crisp at any scale factor. The
-    /// snap moves the centre by at most half a physical pixel.
-    pub(super) fn of(slot: egui::Rect, pixels_per_point: f32) -> Self {
-        let pixels = (CLOSE_CROSS_STROKE * pixels_per_point).round().max(1.0);
-        let odd = pixels.rem_euclid(2.0) > 0.5;
-        let snap = |value: f32| {
-            let on_grid = value * pixels_per_point;
-            let snapped = if odd {
-                (on_grid - 0.5).round() + 0.5
-            } else {
-                on_grid.round()
-            };
-            snapped / pixels_per_point
-        };
-        let centre = slot.center();
-        Self {
-            centre: egui::pos2(snap(centre.x), snap(centre.y)),
-            stroke_width: pixels / pixels_per_point,
-        }
-    }
-
-    /// The two segments of the cross.
-    pub(super) fn arms(self) -> [[egui::Pos2; 2]; 2] {
-        let arm = egui::vec2(CLOSE_CROSS_ARM, CLOSE_CROSS_ARM);
-        let flipped = egui::vec2(CLOSE_CROSS_ARM, -CLOSE_CROSS_ARM);
-        [
-            [self.centre - arm, self.centre + arm],
-            [self.centre - flipped, self.centre + flipped],
-        ]
-    }
-}
-
-/// How much of the tab's text colour a pill's close glyph is drawn with while
-/// the pointer is not on the button.
-pub(super) const CLOSE_RESTING_GLYPH_STRENGTH: f32 = 0.85;
-
 /// The thickness of the underline that marks an unseen bell, in points.
 pub(super) const BELL_UNDERLINE_THICKNESS: f32 = 2.0;
 
@@ -249,16 +172,6 @@ pub(super) struct GroupLineBuffers {
     pub(super) segments: Vec<GroupLineSegment>,
 }
 
-/// Whether a tab's close button is drawn, or its room is only kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CloseButton {
-    /// The button is drawn and can be clicked.
-    Shown,
-    /// Nothing is drawn, but the button's room is kept so the label does not
-    /// move when the button appears.
-    Reserved,
-}
-
 /// The geometry of the tab bar under one style profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabGeometry {
@@ -344,7 +257,8 @@ impl TabGeometry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::chrome_paint::surface::{SOFT_ITEM_MARGIN_Y, SurfaceLook};
+    use crate::gui::chrome_paint::close_button::RESTING_GLYPH_STRENGTH;
+    use crate::gui::chrome_paint::surface::SurfaceLook;
     use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
     use freminal_common::themes::all_themes;
 
@@ -392,48 +306,6 @@ mod tests {
     /// `top` at `strength` drawn over the opaque `under`.
     fn over(top: Rgb, strength: f32, under: Rgb) -> Rgb {
         [0, 1, 2].map(|i| top[i].mul_add(strength, under[i] * (1.0 - strength)))
-    }
-
-    #[test]
-    fn the_close_mark_is_whole_pixel_lines_about_the_slots_centre_at_every_scale_factor() {
-        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
-            let slot = egui::Rect::from_min_size(egui::pos2(213.3, 3.1), egui::vec2(22.0, 20.0));
-            let mark = CloseMark::of(slot, ppp);
-            let half_pixel = 0.5 / ppp + 1e-3;
-            assert!(
-                (mark.centre.x - slot.center().x).abs() <= half_pixel,
-                "{ppp}"
-            );
-            assert!(
-                (mark.centre.y - slot.center().y).abs() <= half_pixel,
-                "{ppp}"
-            );
-            // The stroke covers a whole number of physical pixels, and the
-            // centre sits on a pixel line (even) or a pixel middle (odd).
-            let pixels = mark.stroke_width * ppp;
-            assert!((pixels - pixels.round()).abs() < 1e-3, "{ppp}: {pixels}");
-            let odd = pixels.round().rem_euclid(2.0) > 0.5;
-            for centre in [mark.centre.x, mark.centre.y] {
-                let on_grid = centre * ppp;
-                let fraction = on_grid - on_grid.floor();
-                let want = if odd { 0.5 } else { 0.0 };
-                assert!(
-                    (fraction - want).abs() < 1e-3 || (fraction - 1.0 - want).abs() < 1e-3,
-                    "{ppp}: {on_grid}"
-                );
-            }
-            for arm in mark.arms() {
-                let middle = (arm[0].to_vec2() + arm[1].to_vec2()) * 0.5;
-                assert!((middle.x - mark.centre.x).abs() < 1e-3, "{ppp}");
-                assert!((middle.y - mark.centre.y).abs() < 1e-3, "{ppp}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_close_hit_area_stays_inside_the_pill_frames_margin_and_stroke() {
-        // The frame's stroke is one point wide.
-        assert!(CLOSE_HIT_OVERHANG_Y <= f32::from(SOFT_ITEM_MARGIN_Y) + 1.0);
     }
 
     /// `fill` drawn over the opaque `under` with the fill's own alpha. A
@@ -491,7 +363,7 @@ mod tests {
                         // The close glyph at rest, where it is drawn: pills
                         // draw the button on the active and hovered tab only,
                         // square tabs on every tab.
-                        let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
+                        let resting = over(text, RESTING_GLYPH_STRENGTH, fill);
                         if profile == StyleProfile::Retro || look != SurfaceLook::Idle {
                             assert!(
                                 contrast(resting, fill) >= COMPONENT_CONTRAST,

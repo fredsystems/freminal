@@ -212,7 +212,7 @@ mod tests {
             egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
             egui::epaint::Shape::LineSegment { points, .. } => {
                 let span = points[1] - points[0];
-                let arm = 2.0 * crate::gui::tab_geometry::CLOSE_CROSS_ARM;
+                let arm = 2.0 * crate::gui::chrome_paint::close_button::CROSS_ARM;
                 if (span.x.abs() - arm).abs() < 1e-3 && (span.y.abs() - arm).abs() < 1e-3 {
                     out.push(crate::gui::icons::ChromeIcon::Close.glyph());
                 }

@@ -297,7 +297,7 @@ between painters and tab-only geometry should not.
 | `ChromeShape::item_frame(ui, look)`      | The `egui::Frame` of a pill or square item, the same size in every look                                                     | `tab_frame`, `tab_stroke_width`                         |
 | `clipped_row(ui, layout, contents)`      | A row that clips its content and never grows its parent                                                                     | `show_clipped_row`                                      |
 | `Reveal::{Shown, Reserved}`              | Whether a hover-revealed control is drawn, or only its room is kept                                                         | `CloseButton`                                           |
-| `icon_button(ui, shape, reveal, ink)`    | The round-target button, with the rule that a press which began before it appeared belongs to its parent                    | `show_close_button`, `allocate_close_hit`, `CloseDrawn` |
+| `close_button(ui, shape, reveal, ink)`   | The round-target button, with the rule that a press which began before it appeared belongs to its parent                    | `show_close_button`, `allocate_close_hit`, `CloseDrawn` |
 | `count_badge(ui, text, ink)`             | A count in a round pill, with its `widget_info`                                                                             | `show_chip_count`                                       |
 | `item_row(ui, shape, state, contents)`   | **New.** A full-width selectable list row built on `item_frame` and `clipped_row`, exposed as a selectable label            | None                                                    |
 | `card_frame(ui, shape)`                  | **New.** The frame of a floating panel: window fill, border, radius, shadow                                                 | None                                                    |
@@ -308,15 +308,15 @@ line and bell underline. The tab bar's drag, rename and grouping code does not m
 
 #### Surfaces the painters serve
 
-| Surface                          | Task | Uses                                                                                          |
-| -------------------------------- | ---- | --------------------------------------------------------------------------------------------- |
-| Tabs and group chips             | 261  | `item_frame`, `clipped_row`, `icon_button`, `count_badge`                                     |
-| Pane borders, broadcast label    | 261  | `PaneBorderInk`                                                                               |
-| Theme list, palette editor panel | 79   | `item_row` with a hovered look distinct from selected (hover previews), `card_frame`          |
-| Hint labels                      | 82   | The pill shape and a fill/text ink pair; drawn over cells, so it lays itself out              |
-| Command palette                  | 83   | `card_frame`, `item_row` with a trailing key-binding column and a disabled state              |
-| Pane title band                  | 96   | `item_frame` colours for focused and unfocused, `clipped_row`, `icon_button`, `PaneBorderInk` |
-| Settings, search, menus          | 262  | `card_frame`, `item_row`, `icon_button`                                                       |
+| Surface                          | Task | Uses                                                                                           |
+| -------------------------------- | ---- | ---------------------------------------------------------------------------------------------- |
+| Tabs and group chips             | 261  | `item_frame`, `clipped_row`, `close_button`, `count_badge`                                     |
+| Pane borders, broadcast label    | 261  | `PaneBorderInk`                                                                                |
+| Theme list, palette editor panel | 79   | `item_row` with a hovered look distinct from selected (hover previews), `card_frame`           |
+| Hint labels                      | 82   | The pill shape and a fill/text ink pair; drawn over cells, so it lays itself out               |
+| Command palette                  | 83   | `card_frame`, `item_row` with a trailing key-binding column and a disabled state               |
+| Pane title band                  | 96   | `item_frame` colours for focused and unfocused, `clipped_row`, `close_button`, `PaneBorderInk` |
+| Settings, search, menus          | 262  | `card_frame`, `item_row`, `close_button`                                                       |
 
 Two needs follow for 261.5: `item_row` has a disabled state, and it has room for trailing content.
 
@@ -404,17 +404,21 @@ Every subtask runs the version's three verification commands, referred to below 
 
 #### 261.3 — The hover-revealed icon button
 
-- **Scope:** new `chrome_paint/icon_button.rs`; `tab_geometry.rs`; `menu.rs` 1164–3680, its
+- **Scope:** new `chrome_paint/close_button.rs`; `tab_geometry.rs`; `menu.rs` 1164–3680, its
   `CloseDrawn` type (`:221-275`) and its tests.
 - **What:** move `CloseMark`, the `CLOSE_*` constants, `CloseDrawn`, `allocate_close_hit` and
-  `show_close_button` into `icon_button`, taking a `Reveal` and an ink pair. Whether to reveal
+  `show_close_button` into `close_button`, taking a `Reveal` and an ink pair. Whether to reveal
   stays the caller's decision (`close_button_of` stays in the tab bar).
-- **Deliverable:** the painter; the moved geometry tests; a test through `icon_button` alone that a
+- **Deliverable:** the painter; the moved geometry tests; a test through `close_button` alone that a
   press which began on the reserved room does not click.
 - **Verification:** the suite; the record unchanged; the `tab_bar` benches against 261.1.
 - **Prohibitions / stop:** do not change the hit area, the press rule or the cursor affordance. The
   missing accessible name is `261.C4`, not a side effect here. Stop if the record changes, or if a
   bench regresses past 15%.
+- **Done (2026-12-26).** The record is unchanged; every bench is within ±0.7% of 261.1 (minimum of
+  five interleaved passes, used from here on because the machine is shared). The painter is named
+  `close_button`, in `chrome_paint/close_button.rs`: what exists draws one hand-placed cross, and a
+  version for any icon would have had no caller.
 
 #### 261.4 — The count badge
 
@@ -509,7 +513,7 @@ Every subtask runs the version's three verification commands, referred to below 
 #### 261.10 — Close-out
 
 - **Gated by:** `Q261.3`.
-- **Scope:** `chrome_paint/icon_button.rs` and its tab-bar call; `menu.rs` tests; the record file;
+- **Scope:** `chrome_paint/close_button.rs` and its tab-bar call; `menu.rs` tests; the record file;
   `Documents/DESIGN_DECISIONS.md`; this section.
 - **What:** delete the record and its test. Do `261.C4`. Extend "One centralized chrome
   style layer" with the painter module, the `UiFont` rule and the pane-border colours. Run the

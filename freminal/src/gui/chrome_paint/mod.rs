@@ -15,4 +15,5 @@
 //! What only one surface has stays with that surface: the tab strip's gaps,
 //! dividers and group line are in `tab_geometry`.
 
+pub(in crate::gui) mod close_button;
 pub(in crate::gui) mod surface;

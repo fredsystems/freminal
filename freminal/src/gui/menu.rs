@@ -17,6 +17,7 @@ use super::chrome_damage::{
     PasswordIndicator, RecordingDot, TabActivity, TabBarDragState, TabBarPopup, TabBarSample,
     TabBarTooltip, TabBellDot,
 };
+use super::chrome_paint::close_button::{CloseInk, Reveal, close_button};
 use super::chrome_paint::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
 use super::chrome_preview::GalleryTabState;
 use super::colors::rgb_to_color32;
@@ -29,9 +30,8 @@ use super::tab_drag::{
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
 };
 use super::tab_geometry::{
-    CLOSE_CIRCLE_DIAMETER, CLOSE_HIT_OVERHANG_Y, CLOSE_HIT_WIDTH, CLOSE_RESTING_GLYPH_STRENGTH,
-    CloseButton, CloseMark, GROUP_LINE_BAND, GROUP_LINE_RADIUS, GroupLineBuffers, GroupLineSegment,
-    LineEntry, LineFloat, LineMember, TabGeometry, group_line_segments,
+    GROUP_LINE_BAND, GROUP_LINE_RADIUS, GroupLineBuffers, GroupLineSegment, LineEntry, LineFloat,
+    LineMember, TabGeometry, group_line_segments,
 };
 use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
@@ -202,77 +202,6 @@ struct TabFacts<'a> {
     status_look: &'a ProgramStatusLook,
     /// What the tab's right-click menu offers about groups.
     menu: TabMenuFacts<'a>,
-}
-
-/// The pill close buttons that were drawn, and the pass each was last drawn
-/// in, kept in the context's temporary data under one key.
-///
-/// A button counts as drawn in an earlier frame once it has an entry made on
-/// a frame with no pointer button down. An entry is refreshed on every pass
-/// the button is drawn in and dropped when it was not drawn in the pass
-/// before, so the table holds the buttons on screen and nothing of a tab that
-/// has since closed.
-#[derive(Clone, Default)]
-struct CloseDrawn(std::collections::HashMap<egui::Id, u64>);
-
-impl CloseDrawn {
-    /// The key the table is stored under.
-    fn key() -> egui::Id {
-        egui::Id::NULL.with("tab_close_drawn")
-    }
-
-    /// Whether the button `id` was drawn in an earlier frame: an entry counts
-    /// only if it was refreshed in the pass before this one, as
-    /// [`Self::note_drawn`] drops older ones.
-    fn was_drawn(ui: &egui::Ui, id: egui::Id) -> bool {
-        let pass = ui.ctx().cumulative_pass_nr();
-        ui.data(|data| {
-            data.get_temp::<Self>(Self::key()).is_some_and(|table| {
-                table
-                    .0
-                    .get(&id)
-                    .is_some_and(|last| last.saturating_add(1) >= pass)
-            })
-        })
-    }
-
-    /// Note that the button `id` is drawn in this pass. A button not yet in
-    /// the table is added only on a frame with no pointer button down.
-    fn note_drawn(ui: &egui::Ui, id: egui::Id) {
-        let pass = ui.ctx().cumulative_pass_nr();
-        let button_down = ui.input(|i| i.pointer.any_down());
-        ui.data_mut(|data| {
-            let mut table = data.get_temp::<Self>(Self::key()).unwrap_or_default();
-            table.0.retain(|_, last| last.saturating_add(1) >= pass);
-            if let Some(last) = table.0.get_mut(&id) {
-                *last = pass;
-            } else if !button_down {
-                table.0.insert(id, pass);
-            }
-            data.insert_temp(Self::key(), table);
-        });
-    }
-
-    /// Forget the button `id`: it is not drawn, only its room is kept.
-    fn forget(ui: &egui::Ui, id: egui::Id) {
-        ui.data_mut(|data| {
-            if let Some(mut table) = data.get_temp::<Self>(Self::key()) {
-                table.0.remove(&id);
-                data.insert_temp(Self::key(), table);
-            }
-        });
-    }
-}
-
-/// The two colours a pill's close button is drawn with.
-#[derive(Debug, Clone, Copy)]
-struct CloseInk {
-    /// The tab's resolved text colour: the glyph at rest, and the round fill
-    /// under the pointer.
-    text: egui::Color32,
-    /// The tab's resolved fill under the button: the glyph's colour under the
-    /// pointer.
-    under: egui::Color32,
 }
 
 /// What the user did to a group's chip this frame.
@@ -2556,8 +2485,8 @@ impl super::FreminalGui {
             }
         };
         let close = match state {
-            GalleryTabState::Active | GalleryTabState::Hovered => CloseButton::Shown,
-            GalleryTabState::Idle | GalleryTabState::Belled => CloseButton::Reserved,
+            GalleryTabState::Active | GalleryTabState::Hovered => Reveal::Shown,
+            GalleryTabState::Idle | GalleryTabState::Belled => Reveal::Reserved,
         };
         let frame = geometry.shape().item_frame(ui, look);
         let ink = CloseInk {
@@ -2574,7 +2503,7 @@ impl super::FreminalGui {
                     }
                     // The bar's own button: the round target on pills, kept
                     // empty where the tab is not active or hovered.
-                    let _ = Self::show_close_button(ui, geometry, close, ink);
+                    let _ = close_button(ui, geometry.shape(), close, ink);
                 });
             })
             .response;
@@ -3205,18 +3134,18 @@ impl super::FreminalGui {
         style: &TabLabelStyle<'_>,
         resting: (SurfaceLook, TabHover),
         tab_at: (&egui::containers::frame::Prepared, f32),
-    ) -> CloseButton {
+    ) -> Reveal {
         let (resting, hover) = resting;
         let outer = Self::coming_frame(ui, tab_at.0, tab_at.1);
         match style.geometry.shape() {
-            ChromeShape::Hard => CloseButton::Shown,
+            ChromeShape::Hard => Reveal::Shown,
             ChromeShape::Soft => {
                 if resting != SurfaceLook::Idle
                     || (hover == TabHover::Allowed && ui.rect_contains_pointer(outer))
                 {
-                    CloseButton::Shown
+                    Reveal::Shown
                 } else {
-                    CloseButton::Reserved
+                    Reveal::Reserved
                 }
             }
         }
@@ -3228,7 +3157,7 @@ impl super::FreminalGui {
     fn show_tab_close(
         ui: &mut egui::Ui,
         (style, ink): (&TabLabelStyle<'_>, CloseInk),
-        (close, index, count): (CloseButton, usize, usize),
+        (close, index, count): (Reveal, usize, usize),
         action: &mut TabBarAction,
     ) -> Option<egui::Response> {
         let geometry = style.geometry;
@@ -3236,97 +3165,14 @@ impl super::FreminalGui {
         if count <= 1 {
             return None;
         }
-        let (button, acts_as) = Self::show_close_button(ui, geometry, close, ink);
+        let (button, acts_as) = close_button(ui, geometry.shape(), close, ink);
         match acts_as {
-            CloseButton::Reserved => Some(button),
-            CloseButton::Shown => {
+            Reveal::Reserved => Some(button),
+            Reveal::Shown => {
                 if button.clicked() {
                     *action = TabBarAction::Close(index);
                 }
                 None
-            }
-        }
-    }
-
-    /// Take a pill's close button's room, as wide as the button and as tall as
-    /// the tab's content, and return the rect to draw in with the response of
-    /// its hit area. The hit area reaches [`CLOSE_HIT_OVERHANG_Y`] above and
-    /// below the room, into the frame's margin, so it is taller than the room
-    /// without the layout growing.
-    fn allocate_close_hit(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
-        let size = egui::vec2(CLOSE_HIT_WIDTH, ui.spacing().interact_size.y);
-        let (rect, room) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let overhang = egui::vec2(0.0, CLOSE_HIT_OVERHANG_Y);
-        // The row is clipped to the tab's content, which would cut the
-        // overhang off the hit area; widen the clip for the one call.
-        let clip = ui.clip_rect();
-        ui.set_clip_rect(clip.expand2(overhang));
-        let hit = ui.interact(
-            rect.expand2(overhang),
-            room.id.with("hit"),
-            egui::Sense::click_and_drag(),
-        );
-        ui.set_clip_rect(clip);
-        (rect, hit)
-    }
-
-    /// Draw a tab's close button, or keep its room, and return its response
-    /// and whether it acts as a close button.
-    ///
-    /// Square tabs have egui's small button; pills have a round target with a
-    /// small glyph in a muted shade of the tab's text colour and a round fill
-    /// while the pointer is on it. A pill's button closes only once it has
-    /// been drawn for a frame: a press that began on the kept room, before the
-    /// button appeared, belongs to the tab (the caller joins the response to
-    /// the label's), however the button looks when the press is released.
-    fn show_close_button(
-        ui: &mut egui::Ui,
-        geometry: TabGeometry,
-        close: CloseButton,
-        ink: CloseInk,
-    ) -> (egui::Response, CloseButton) {
-        match (geometry.shape(), close) {
-            (ChromeShape::Hard, _) => (
-                ui.small_button(ChromeIcon::Close.rich_text()),
-                CloseButton::Shown,
-            ),
-            // The kept room answers the pointer like the rest of the tab (the
-            // caller joins it to the label's response), and shows no hand.
-            (ChromeShape::Soft, CloseButton::Reserved) => {
-                let (_, response) = Self::allocate_close_hit(ui);
-                CloseDrawn::forget(ui, response.id);
-                (response, CloseButton::Reserved)
-            }
-            (ChromeShape::Soft, CloseButton::Shown) => {
-                let (rect, response) = Self::allocate_close_hit(ui);
-                let was_drawn = CloseDrawn::was_drawn(ui, response.id);
-                // Only frames with no button down count: a press that began in
-                // the frame the button first appeared is the tab's.
-                CloseDrawn::note_drawn(ui, response.id);
-                let hovered = response.hovered();
-                // Under the pointer the colours swap: a circle in the text
-                // colour, and the glyph in the fill that was under it.
-                let mark = CloseMark::of(rect, ui.ctx().pixels_per_point());
-                let ink_colour = if hovered {
-                    ui.painter()
-                        .circle_filled(mark.centre, CLOSE_CIRCLE_DIAMETER / 2.0, ink.text);
-                    ink.under
-                } else {
-                    ink.text.gamma_multiply(CLOSE_RESTING_GLYPH_STRENGTH)
-                };
-                let stroke = egui::Stroke::new(mark.stroke_width, ink_colour);
-                for arm in mark.arms() {
-                    ui.painter().line_segment(arm, stroke);
-                }
-                // A hand-built target: the hand comes from the affordance
-                // vocabulary, as for any widget made with `ui.interact`.
-                let response = response.clickable();
-                let acts_as = if was_drawn {
-                    CloseButton::Shown
-                } else {
-                    CloseButton::Reserved
-                };
-                (response, acts_as)
             }
         }
     }
@@ -3840,7 +3686,7 @@ mod tests {
         match shape {
             egui::epaint::Shape::LineSegment { points, stroke } => {
                 let span = points[1] - points[0];
-                let arm = 2.0 * crate::gui::tab_geometry::CLOSE_CROSS_ARM;
+                let arm = 2.0 * crate::gui::chrome_paint::close_button::CROSS_ARM;
                 if (span.x.abs() - arm).abs() < 1e-3 && (span.y.abs() - arm).abs() < 1e-3 {
                     out.push((*points, stroke.color));
                 }
@@ -5818,7 +5664,7 @@ mod tests {
     /// tab's right edge, inside the frame margin.
     fn close_button_centre(tab: egui::Rect) -> egui::Pos2 {
         egui::pos2(
-            tab.right() - 9.0 - crate::gui::tab_geometry::CLOSE_HIT_WIDTH / 2.0,
+            tab.right() - 9.0 - crate::gui::chrome_paint::close_button::HIT_WIDTH / 2.0,
             tab.center().y,
         )
     }
@@ -6291,7 +6137,8 @@ mod tests {
         );
         assert_eq!(on_body.circles, []);
         let text = ctx.global_style().visuals.widgets.inactive.fg_stroke.color;
-        let muted = text.gamma_multiply(crate::gui::tab_geometry::CLOSE_RESTING_GLYPH_STRENGTH);
+        let muted =
+            text.gamma_multiply(crate::gui::chrome_paint::close_button::RESTING_GLYPH_STRENGTH);
         assert!(
             on_body
                 .close_glyphs
@@ -6312,32 +6159,7 @@ mod tests {
 
     /// How many close buttons the context remembers as drawn.
     fn remembered_close_buttons(ctx: &egui::Context) -> usize {
-        ctx.data(|data| {
-            data.get_temp::<super::CloseDrawn>(super::CloseDrawn::key())
-                .map_or(0, |table| table.0.len())
-        })
-    }
-
-    #[test]
-    fn a_close_button_not_drawn_in_the_previous_pass_does_not_count_as_drawn() {
-        use super::CloseDrawn;
-
-        let ctx = egui::Context::default();
-        for _ in 0..5 {
-            ctx.run_ui(egui::RawInput::default(), |_| {})
-                .drop_without_applying_deltas();
-        }
-        let (fresh, stale) = (egui::Id::NULL.with("fresh"), egui::Id::NULL.with("stale"));
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            let pass = ui.ctx().cumulative_pass_nr();
-            let mut table = CloseDrawn::default();
-            table.0.insert(fresh, pass - 1);
-            table.0.insert(stale, pass - 3);
-            ui.data_mut(|data| data.insert_temp(CloseDrawn::key(), table));
-            assert!(CloseDrawn::was_drawn(ui, fresh), "refreshed last pass");
-            assert!(!CloseDrawn::was_drawn(ui, stale), "an old entry is stale");
-        })
-        .drop_without_applying_deltas();
+        crate::gui::chrome_paint::close_button::remembered(ctx)
     }
 
     #[test]
