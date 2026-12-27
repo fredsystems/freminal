@@ -409,6 +409,9 @@ pub(super) struct ShowHarness {
     /// Keeps the emulator's reply channel open and drained.
     _pty_write_rx: Receiver<freminal_terminal_emulator::io::PtyWrite>,
     screen_rect: egui::Rect,
+    /// The frame time of the passes to come, in seconds; `None` lets egui
+    /// advance it.
+    pub(super) frame_time: Option<f64>,
 }
 
 impl ShowHarness {
@@ -473,7 +476,17 @@ impl ShowHarness {
             emulator,
             _pty_write_rx: pty_write_rx,
             screen_rect,
+            frame_time: None,
         }
+    }
+
+    /// Take the pane's acknowledgement of a followed reflow, as the PTY thread
+    /// does.
+    pub(super) fn acknowledge_reflow(
+        &mut self,
+        generation: freminal_terminal_emulator::ReflowGeneration,
+    ) {
+        self.emulator.acknowledge_reflow(generation);
     }
 
     /// Which rebuild branch the last frame took: what the paint callback
@@ -492,7 +505,17 @@ impl ShowHarness {
     /// Answer a search request from the harness's buffer, as the PTY thread
     /// does.
     pub(super) fn send_search_reply(&mut self) {
-        let corpus = self.emulator.internal.handler.search_corpus(0);
+        let corpus = self.emulator_search_corpus();
+        self.send_corpus(corpus);
+    }
+
+    /// Cut a corpus from the harness's buffer without delivering it yet.
+    pub(super) fn emulator_search_corpus(&mut self) -> SearchCorpus {
+        self.emulator.internal.handler.search_corpus(0)
+    }
+
+    /// Deliver a corpus to the pane.
+    pub(super) fn send_corpus(&self, corpus: SearchCorpus) {
         self.search_reply_tx.send(corpus);
     }
 
@@ -635,6 +658,7 @@ impl ShowHarness {
     ) {
         let raw_input = egui::RawInput {
             screen_rect: Some(self.screen_rect),
+            time: self.frame_time,
             events,
             ..egui::RawInput::default()
         };

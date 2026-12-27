@@ -1787,6 +1787,10 @@ impl TerminalHandler {
     /// The corpus ends with the last row of the window at `scroll_offset`; pass
     /// `0` when calling from the PTY thread.
     ///
+    /// Marks the current reflow generation, so that the reflow log keeps it as
+    /// a boundary while more output arrives (see
+    /// [`ReflowLog::mark_corpus`]).
+    ///
     /// ## The corpus carries the rows it was cut from
     ///
     /// The returned [`SearchCorpus`] pairs the characters with the buffer's
@@ -1816,6 +1820,9 @@ impl TerminalHandler {
             widths.len(),
             "corpus widths must be parallel to corpus chars"
         );
+        // Its consumer has to carry these rows through whatever is recorded
+        // from here on.
+        self.reflow_log.mark_corpus();
         SearchCorpus {
             extent: BufferExtent {
                 row_base: self.buffer.row_base(),

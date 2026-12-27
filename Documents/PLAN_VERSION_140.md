@@ -1558,6 +1558,9 @@ faults. No extraction, compilation or scan happens on the GUI thread. Not releas
 
 #### 81.6b — Searches survive output that renumbers rows (`81.C9`, `R81.15`)
 
+> **81.6 must not ship without 81.6b.** Without it, output that keeps renumbering rows can stop a search
+> from ever finishing. Neither can be cut alone.
+
 - **Scope:** `gui/search_worker.rs`; `view_state.rs`; `search.rs`; `panes/reflow_anchors.rs`. Tests
   also in the files of `R81.14`.
 - **Deliverable:** while a corpus request or a search is outstanding, the pane keeps the splices it has
@@ -1565,6 +1568,31 @@ faults. No extraction, compilation or scan happens on the GUI thread. Not releas
   that grows with matches times splices is done on the worker. The GUI thread translates only what it
   followed after the worker finished, within the existing `SEARCH_TRANSLATION_BUDGET`. A re-wrap still
   drops the search, as today.
+- **What the code showed.** Consecutive scrolls above a pinned line merge into one stage
+  (`SpliceStage::merged_with`), however many lines they moved, so an ordinary stream costs one stage.
+  Only a program that alternates scrolling and unscrolling adds stages.
+- **Design.** The pane keeps the `ReflowEntry`s it follows while a request or search is outstanding, and
+  folds them together where no outstanding corpus can start between them. It hands the chain to the
+  worker with the order. A splice no longer drops the worker's text or stops a scan. The worker
+  translates a finished search through the chain and stamps the answer with the generation it reached;
+  the pane translates only from there. An answer newer than the pane's generation waits until the pane
+  has followed that far, so matches are never translated twice (`81.C10`).
+- **The gap in the log (`R81.18`).** The log holds eight entries, and past that it folds the oldest
+  splices together. When the PTY thread publishes more than eight times between two frames, the fold can
+  swallow the generation a corpus was cut at. That corpus can then not be brought up to date, and under
+  a flood this can repeat. The remedy is for `search_corpus` to mark its generation, and for the log not
+  to fold across the newest mark. **The log does not grow:** it still holds
+  at most eight entries of 256 stages, and still drops every entry the pane has acknowledged, marked or
+  not. That is what makes this safe on a hot path. **Reproduced** by a
+  test that fails without the fix: one batch of output between the pane's last update and the cut, then
+  more than eight snapshots before the next frame. Without that first batch nothing is lost. The test
+  forces this order. It shows that the loss is possible, not how often it happens.
+- **The bar (`81.C13`, `R81.19`).** For 0.2 s after an edit the bar keeps what it showed, then says
+  "Searching…". The clock starts at the first unanswered edit and later keys do not restart it. Holding
+  only continues what was on the bar: once it has moved on, no old count, "No matches" or tint returns,
+  so 81.3's rule stands. A test holds the worker forever and sees the old state released.
+  **Known and accepted:** pressing Enter during the hold moves the focused match at once, but the counter
+  keeps the old position until the hold ends, at most 0.2 s later.
 - **The bound** is a named constant, recorded here in splices, in the scrolled rows it covers, and in
   approximate bytes per pane.
 - **Past the bound** the search is dropped and run again. Show that this cannot starve it, or record
@@ -1576,6 +1604,13 @@ faults. No extraction, compilation or scan happens on the GUI thread. Not releas
 - **Prohibitions:** those of 81.6; no change to `freminal-terminal-emulator` or `freminal-buffer`.
 - **Stop:** the GUI thread would have to do unbounded work, or the reflow log would have to keep entries
   the pane has acknowledged.
+
+**Done.** The bound is `SEARCH_CHAIN_STAGE_LIMIT`, 2,048 stages of 88 bytes: about 180 KiB per searching
+pane, under 400 KiB with each stage in a link of its own. A run of scrolls merges into one stage, however
+many rows it moves, once no request is in flight; while one is, each followed entry is kept apart. The
+review found that matches already shown were not merged before their budget check, so a flood dropped
+more than about 31,000 of them on every frame. Fixed here, with a test that failed first (0 of 100,000
+matches kept). `81.C9`, `81.C10` and `81.C13` are fixed; `81.C14` is what remains.
 
 #### 81.7 — Highlights cost what is visible
 
@@ -1694,20 +1729,33 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   merely delayed. **The branch must not ship with it.** 81.8 as written does not fix it: B.74 is about
   refreshing after in-place edits. **Home: 81.6b (`R81.15`).**
 
-- **`81.C10` — matches can be translated twice.** The pane accepts a corpus cut at a newer reflow
+- **`81.C10` — matches can be translated twice. Older than this task, not caused by 81.6.** The pane accepts a corpus cut at a newer reflow
   generation than it has followed. Matches found in it are numbered the new way, and when the pane then
   follows that reflow `translate_matches` moves them again. They sit on wrong rows until the next search
   replaces them. Found by reading in 81.6, older than this task, not reproduced. **Home: 81.6b**, with a
   test: matches must carry the generation they are numbered in.
 - **`81.C11` — a hidden pane keeps an unread corpus** (left open by `81.C7`). Only a drawn frame reads
-  the reply, so a pane hidden with a request in flight holds one corpus, 17 bytes per cell (about 21 MB
-  at 10,000 rows of 124 columns), until it is shown. 81.6 did not settle it. **Home: 81.8.**
+  the reply, so a pane hidden with a request in flight holds one corpus, 17 bytes per cell, until it is shown:
+  about 21 MB for each such pane at 10,000 full rows of 124 columns, and about 211 MB at the
+  100,000-row maximum. 81.8 must state a bound for it. 81.6 did not settle it. **Home: 81.8.**
 - **`81.C12` — corpora are cut that nobody will read.** During a scan longer than 0.25 s the pane keeps
   requesting, and each new corpus replaces one never searched, at the PTY thread's cost. A request
   should wait while a corpus is still waiting. **Home: 81.8**, with the request pacing.
 - **`81.C13` — the bar changes for a frame on every key.** A search now finishes a frame or more after
   the edit, so an ordinary one shows "Searching…", and drops the red tint, for a moment per key typed.
-  Home: awaiting a ruling.
+  **Home: 81.6b (`R81.19`).**
+- **`81.C14` — one kind of output can still starve a search. This is a new failure mode**: before 81.6 a
+  search blocked its frame and so could not starve. The trade is that of `81.C9`: the block was about
+  0.6 s for everyone at the worst, and this needs a program that alternates scrolling above a pinned line
+  with kitty's unscroll faster than frames arrive. Those steps do not merge, so results are dropped when
+  matches times steps since the last frame pass 250,000 (3 steps at 100,000 matches, 26 at 10,000), or
+  when more than 2,048 steps build up during one search. **Recovery:** the search comes back by itself once the
+  output stops, with no key or other input, on both routes, and tests confirm it. After dropped results
+  the pane asks again within the 0.25 s throttle; past the step limit it asks at once. Then it takes one
+  search. **While the output lasts,** results that land between two batches show until the next one, so a
+  user can see them flash. The tests play the PTY thread's wake and the window's wake themselves.
+  **Home: B.66**, rewritten in 81.10 to show that it was
+  once broader, that its first method could not be built (`R81.4`), what 81.6b shipped, and what is left.
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
@@ -1772,6 +1820,15 @@ Taken by the orchestrator on 2026-12-27.
   surprise, 81.6 is measured alone to attribute the cost. That the stall leaves the GUI thread is proved
   by the frame tests (frames return while the worker is held mid-scan), never by a table of times; the
   pull request must rest that claim on the tests and use the benchmarks for cost only.
+- **`R81.18`** — `reflow_log.rs` and `search_corpus` in `terminal_handler/mod.rs` are granted for 81.6b:
+  a fix that fails under a flood fails when it matters most. The claim must be reproduced, or recorded as
+  unreproduced; the test that fails without the fix is the deliverable; the log must not grow.
+- **`R81.19`** — the bar holds its previous state for a named time, in 81.6b. It must not undo 81.3, must
+  not pass off an old count as the current answer, and a test must show that the hold is released.
+- **`R81.20`** — `81.C14` may wait in B.66. The pull request must call it a new failure mode and give the
+  trade in the same place; the entry must say whether a starved search recovers without the user; and
+  B.66's rewrite must keep its history. In the pull request, keep "the loss is possible" (`R81.18`) apart
+  from any claim about how often it happens.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

@@ -24,7 +24,7 @@ use freminal_common::buffer_states::{
     buffer_type::BufferType, command_block::CommandBlockId, row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
-    AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration, UnitText,
+    AnimationControl, AnimationRunMode, InlineImage, ReflowEntry, ReflowGeneration, UnitText,
     io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
@@ -34,10 +34,13 @@ use tracing::{debug, warn};
 use super::mouse::ImmediateMouseReportState;
 use super::panes::PaneId;
 use super::panes::copy_request::CopyTracker;
+use super::panes::reflow_anchors::merged_within_budget;
 use super::search_engine::{
     CaseMatching, MatchSpan, MatchTotal, QueryError, QuerySyntax, SearchResults,
 };
-use super::search_worker::{SearchAnswer, SearchWorker, WindowWake, WorkerMessage, WorkerSlot};
+use super::search_worker::{
+    SearchAnswer, SearchWorker, SpliceHistory, WindowWake, WorkerMessage, WorkerSlot, carry_span,
+};
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -829,6 +832,45 @@ pub enum SearchStatus {
     Unavailable,
 }
 
+/// The most splice stages a searching pane keeps for what is outstanding; past
+/// it the search is dropped and run again.
+///
+/// Consecutive scrolls merge into one stage however many rows they move, so an
+/// ordinary stream keeps one. A stage is added by alternating scrolls and
+/// unscrolls, and by each frame that splices while a corpus is being
+/// requested. A stage is under 100 bytes, so this is under 200 KiB of stages,
+/// and at most about 200 KiB more when each is in a link of its own. It is also
+/// what a pane can follow of the reflow log at once.
+pub const SEARCH_CHAIN_STAGE_LIMIT: usize = 2048;
+
+/// Whether the search field is tinted to say the query finds nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum BarTint {
+    #[default]
+    Plain,
+    /// The query found nothing, or was rejected.
+    NoMatch,
+}
+
+/// What the search bar says about the search.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BarReport {
+    /// The text of the match counter.
+    pub counter: String,
+    pub tint: BarTint,
+}
+
+/// What the search bar keeps saying for a moment after an edit, so that it
+/// does not change on every key.
+#[derive(Debug, Default)]
+pub struct BarHold {
+    /// What the bar last said.
+    pub shown: BarReport,
+    /// The frame time of the first edit not yet answered, `None` when none
+    /// waits.
+    pub unanswered_since: Option<f64>,
+}
+
 /// State owned by the GUI for the search-in-scrollback overlay.
 ///
 /// All fields are private-to-GUI — the PTY thread never reads them.
@@ -905,6 +947,19 @@ pub struct SearchState {
     /// until one has been sent. Rate-limits refreshes, see
     /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`].
     pub last_corpus_request_at: Option<f64>,
+    /// The reflow generation the pane had followed at that request. Its reply
+    /// is cut at this one or a later one.
+    pub requested_reflow: ReflowGeneration,
+    /// The reflow generation the newest accepted corpus was cut at. Rows
+    /// spliced since then make it stale even when the extent is unchanged.
+    pub corpus_reflow: ReflowGeneration,
+    /// The splices followed that something outstanding still needs.
+    pub splices: SpliceHistory,
+    /// An answer numbered in a generation the pane has not followed yet. It is
+    /// used once it has, so that no match is translated twice.
+    pub waiting_answer: Option<SearchAnswer>,
+    /// What the bar keeps saying while an edit is being searched for.
+    pub bar: BarHold,
 }
 
 impl SearchState {
@@ -948,11 +1003,12 @@ impl SearchState {
     /// `reply` is the newest corpus the PTY thread has sent since the last
     /// frame, `live` the current snapshot's extent, `applied` the newest reflow
     /// generation the pane has followed and `now` the frame time in seconds.
-    /// A reply cut at an older generation than `applied` is dropped; the
-    /// corpus then stays stale, so the same call asks for a fresh one (held by
-    /// the throttle as [`CorpusRequest::RetryAfter`] when one was just made).
+    /// A reply cut at an older generation than `applied` is accepted when the
+    /// splices followed since lead on from it, and dropped otherwise. Either
+    /// way the corpus is then stale, so a fresh one is asked for (held by the
+    /// throttle as [`CorpusRequest::RetryAfter`] when one was just made).
     ///
-    /// A reply is **always accepted**, whatever extent it carries: matches are
+    /// A reply is **accepted whatever extent it carries**: matches are
     /// stable row numbers, so a corpus cut from a slightly older buffer is
     /// correct for every row it contains. (Discarding replies that no longer
     /// match the live extent, as this once did, starved the search at
@@ -970,27 +1026,29 @@ impl SearchState {
         applied: ReflowGeneration,
         now: f64,
     ) -> CorpusRequest {
-        // A reply cut before a reflow or splice the pane has already followed
-        // is numbered from before it. Accepting it would put the search back
-        // on rows the matches no longer name, and a hidden pane, which is not
-        // drawn and so not stepped, finds it waiting when it is shown again.
-        // It is dropped without touching the in-flight state: it answers a
-        // request made before the renumbering, which the renumbering already
-        // forgot, so a newer request may be the one still pending.
-        let reply = reply.filter(|reply| reply.reflow >= applied);
         if let Some(reply) = reply {
-            self.last_known_extent = Some(reply.extent);
-            self.buffer_request_state = BufferRequestState::Idle;
-            self.start_worker();
-            if let WorkerSlot::Running(worker) = &self.worker {
-                worker.post_corpus(reply);
+            if reply.reflow >= applied || self.splices.since(reply.reflow, applied).is_some() {
+                self.last_known_extent = Some(reply.extent);
+                self.corpus_reflow = reply.reflow;
+                self.buffer_request_state = BufferRequestState::Idle;
+                self.start_worker();
+                if let WorkerSlot::Running(worker) = &self.worker {
+                    let cut_at = self.splices.boundary(reply.reflow);
+                    worker.post_corpus(reply, cut_at);
+                }
+            } else if reply.reflow >= self.requested_reflow {
+                // It answers the request in flight, but its rows cannot be
+                // translated, so another is needed. An older reply leaves the
+                // request alone: a newer one may be pending.
+                self.buffer_request_state = BufferRequestState::Idle;
             }
         }
         // A corpus is of no use to a search that cannot run.
         if matches!(self.worker, WorkerSlot::Failed) {
             return CorpusRequest::NotNeeded;
         }
-        if self.buffer_request_state != BufferRequestState::Idle || !self.corpus_is_stale(live) {
+        let stale = self.corpus_is_stale(live) || self.corpus_reflow < applied;
+        if self.buffer_request_state != BufferRequestState::Idle || !stale {
             return CorpusRequest::NotNeeded;
         }
         let elapsed = self.last_corpus_request_at.map(|at| now - at);
@@ -1005,6 +1063,7 @@ impl SearchState {
             _ => {
                 self.buffer_request_state = BufferRequestState::Pending;
                 self.last_corpus_request_at = Some(now);
+                self.requested_reflow = applied;
                 CorpusRequest::Send
             }
         }
@@ -1055,7 +1114,8 @@ impl SearchState {
     /// finished and tell it what to search for now. Never waits for it.
     ///
     /// `applied` is the newest reflow generation the pane has followed. An
-    /// answer numbered before it, or for another query, is ignored.
+    /// answer for another query is ignored, one numbered after `applied`
+    /// waits, and one numbered before it is brought up to it.
     pub fn advance_search(&mut self, applied: ReflowGeneration) {
         if !self.is_open {
             return;
@@ -1065,7 +1125,7 @@ impl SearchState {
             WorkerSlot::NotStarted | WorkerSlot::Failed => None,
         };
         match message {
-            Some(WorkerMessage::Answered(answer)) => self.accept_answer(answer, applied),
+            Some(WorkerMessage::Answered(answer)) => self.waiting_answer = Some(answer),
             Some(WorkerMessage::Died) => {
                 warn!("The search thread ended unexpectedly");
                 self.fail_search();
@@ -1073,6 +1133,7 @@ impl SearchState {
             None => {}
         }
         self.submit_query();
+        self.use_waiting_answer(applied);
         // There is nothing to look for, so the answer is known without asking.
         if self.query.is_empty()
             && !matches!(self.worker, WorkerSlot::Failed)
@@ -1087,6 +1148,13 @@ impl SearchState {
     pub fn submit_query(&mut self) {
         if !self.is_open || matches!(self.worker, WorkerSlot::Failed) {
             return;
+        }
+        if self
+            .waiting_answer
+            .as_ref()
+            .is_some_and(|answer| !self.is_for_this_query(answer))
+        {
+            self.waiting_answer = None;
         }
         let (syntax, case) = self.query_modes();
         if !self.query.is_empty() {
@@ -1130,7 +1198,10 @@ impl SearchState {
             #[cfg(test)]
             self.probe.clone(),
         ) {
-            Ok(worker) => self.worker = WorkerSlot::Running(worker),
+            Ok(mut worker) => {
+                worker.follow(self.splices.chain());
+                self.worker = WorkerSlot::Running(worker);
+            }
             Err(e) => {
                 warn!("Could not start the search thread: {e}");
                 self.fail_search();
@@ -1146,19 +1217,43 @@ impl SearchState {
         self.status = SearchStatus::Unavailable;
     }
 
-    fn accept_answer(&mut self, answer: SearchAnswer, applied: ReflowGeneration) {
+    fn is_for_this_query(&self, answer: &SearchAnswer) -> bool {
         let (syntax, case) = self.query_modes();
-        let current = answer.query.text == self.query
+        answer.query.text == self.query
             && answer.query.syntax == syntax
-            && answer.query.case == case;
-        // An answer can be waiting, unread, from before a renumbering the pane
-        // has since followed: its rows are numbered the old way.
-        if !current || answer.reflow < applied {
+            && answer.query.case == case
+    }
+
+    /// Use the waiting answer, once the pane has followed as far as it is
+    /// numbered.
+    fn use_waiting_answer(&mut self, applied: ReflowGeneration) {
+        let Some(answer) = self
+            .waiting_answer
+            .take_if(|answer| *answer.reflow <= applied)
+        else {
             return;
-        }
+        };
         match answer.outcome {
-            Ok(results) => self.accept_results(results),
             Err(error) => self.reject_query(error),
+            Ok(mut results) => {
+                if *answer.reflow < applied {
+                    // Splices followed since the thread finished. What cannot
+                    // be translated here is dropped; the corpus is stale, so
+                    // another is on its way.
+                    let Some(stages) = self.splices.since(*answer.reflow, applied) else {
+                        return;
+                    };
+                    let Some(merged) = merged_within_budget(results.matches.len(), stages) else {
+                        return;
+                    };
+                    results.matches = results
+                        .matches
+                        .into_iter()
+                        .filter_map(|span| carry_span([&merged], span))
+                        .collect();
+                }
+                self.accept_results(results);
+            }
         }
         // Not the newest corpus's extent: one may be waiting to be searched.
         self.searched_extent = Some(answer.extent);
@@ -1174,7 +1269,10 @@ impl SearchState {
                     && self.last_known_extent.is_some()
                     && self.needs_refresh());
             match &self.worker {
-                WorkerSlot::Running(worker) if owed => worker.wait_for_answer(),
+                // A waiting answer needs the pane to follow, not the thread.
+                WorkerSlot::Running(worker) if owed && self.waiting_answer.is_none() => {
+                    worker.wait_for_answer();
+                }
                 _ => return,
             }
         }
@@ -1199,6 +1297,18 @@ impl SearchState {
             SearchStatus::Searching { previous_error } => previous_error.as_ref(),
             SearchStatus::Idle | SearchStatus::Complete | SearchStatus::Unavailable => None,
         }
+    }
+
+    /// Whether the query as it is now is still to be answered by a search.
+    ///
+    /// Not so for an empty query, which has nothing to search for, or without
+    /// a search thread, which answers nothing.
+    #[must_use]
+    pub fn awaits_answer(&self) -> bool {
+        !self.query.is_empty()
+            && self.status != SearchStatus::Unavailable
+            && (matches!(self.status, SearchStatus::Searching { .. })
+                || !self.matches_are_for_this_query())
     }
 
     /// Whether the last search was for the query and toggles as they are now.
@@ -1293,37 +1403,41 @@ impl SearchState {
         if !self.is_open {
             return;
         }
-        self.set_matches(Vec::new());
-        // Nothing has been found or missed in the reflowed buffer yet. A
-        // rejected pattern is still rejected.
-        if self.status == SearchStatus::Complete {
-            self.status = SearchStatus::Idle;
-        }
-        self.match_total = MatchTotal::Exact;
-        self.current_match = 0;
+        self.drop_matches();
         if let WorkerSlot::Running(worker) = &mut self.worker {
             worker.renumbered();
         }
+        self.splices = SpliceHistory::default();
+        self.waiting_answer = None;
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
         self.buffer_request_state = BufferRequestState::Idle;
     }
 
+    /// Show no matches until another search has finished.
+    pub fn drop_matches(&mut self) {
+        if !self.is_open {
+            return;
+        }
+        self.set_matches(Vec::new());
+        // Nothing has been found or missed in the buffer as it is now. A
+        // rejected pattern is still rejected.
+        if self.status == SearchStatus::Complete {
+            self.status = SearchStatus::Idle;
+        }
+        self.match_total = MatchTotal::Exact;
+        self.current_match = 0;
+    }
+
     /// Rows were renumbered or removed without any text being re-wrapped (a
     /// scroll region at the top of the screen scrolled, or an unscroll):
     /// follow each match to where its text is now.
     ///
-    /// `translate` maps a match to its new position, or `None` when its text
-    /// is gone; such a match is dropped. The focused match stays focused; when
-    /// it was dropped, focus moves to the nearest surviving match after it
-    /// (the last one if none follows).
-    ///
-    /// The search thread's text is numbered from before the change, so it is
-    /// dropped, any scan of it stops, and the next [`Self::step_corpus`]
-    /// fetches a new one; the matches are not re-run until it arrives. Unlike [`Self::invalidate_for_reflow`] the
-    /// refresh throttle is kept: this happens on every frame of sustained
-    /// scrolling output, and a request per frame would defeat it.
+    /// `translate` maps a match to its new position, or `None` when its text is
+    /// gone; such a match is dropped. The focused match stays focused; when it
+    /// was dropped, focus moves to the nearest surviving match after it (the
+    /// last one if none follows).
     ///
     /// Does nothing while the overlay is closed.
     pub fn translate_matches(&mut self, translate: impl Fn(MatchSpan) -> Option<MatchSpan>) {
@@ -1343,12 +1457,41 @@ impl SearchState {
         }
         self.current_match = new_current.min(kept.len().saturating_sub(1));
         self.set_matches(kept);
-        if let WorkerSlot::Running(worker) = &mut self.worker {
-            worker.renumbered();
+    }
+
+    /// Keep the splices the pane has just followed, up to `applied`, for the
+    /// corpora and answers still on their way, and hand them to the search
+    /// thread.
+    ///
+    /// Nothing is stopped: this happens on every frame of output that scrolls
+    /// above pinned lines. Past [`SEARCH_CHAIN_STAGE_LIMIT`] the search is
+    /// dropped as after a re-wrap.
+    pub fn follow_splices<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a ReflowEntry>,
+        applied: ReflowGeneration,
+    ) {
+        if !self.is_open {
+            return;
         }
-        self.last_known_extent = None;
-        self.searched_extent = None;
-        self.buffer_request_state = BufferRequestState::Idle;
+        self.splices.extend(entries, applied);
+        // Handed over before pruning, so that the chain it replaces no longer
+        // holds its generation.
+        self.hand_over_splices();
+        let requested = (self.buffer_request_state == BufferRequestState::Pending)
+            .then_some(self.requested_reflow);
+        if self.splices.prune(requested) {
+            self.hand_over_splices();
+        }
+        if self.splices.stage_count() > SEARCH_CHAIN_STAGE_LIMIT {
+            self.invalidate_for_reflow();
+        }
+    }
+
+    fn hand_over_splices(&mut self) {
+        if let WorkerSlot::Running(worker) = &mut self.worker {
+            worker.follow(self.splices.chain());
+        }
     }
 
     /// Move to the next match, wrapping around.
@@ -1397,6 +1540,10 @@ impl SearchState {
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
         self.match_total = MatchTotal::Exact;
+        self.splices = SpliceHistory::default();
+        self.waiting_answer = None;
+        self.corpus_reflow = ReflowGeneration::ZERO;
+        self.bar = BarHold::default();
         // Ends the thread, without waiting for it.
         self.worker = WorkerSlot::NotStarted;
         self.last_known_extent = None;
@@ -4910,7 +5057,7 @@ mod tests {
     }
 
     #[test]
-    fn translating_matches_discards_the_stale_corpus() {
+    fn translating_matches_keeps_the_corpus() {
         let mut st = SearchState {
             is_open: true,
             ..SearchState::default()
@@ -4925,8 +5072,7 @@ mod tests {
 
         st.translate_matches(shift_down(u64::MAX));
 
-        assert!(st.last_known_extent.is_none());
-        assert_eq!(st.last_known_extent, None);
+        assert_eq!(st.last_known_extent, Some(extent(0, 5)));
         assert_eq!(
             st.matches,
             vec![span(2)],

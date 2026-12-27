@@ -47,7 +47,7 @@ use freminal_terminal_emulator::{
 };
 use tracing::debug;
 
-use crate::gui::search_engine::MatchSpan;
+use crate::gui::search_worker::carry_span;
 use crate::gui::selection_unit::settle_resolved_units;
 use crate::gui::tabs::TabManager;
 use crate::gui::view_state::{LogicalCell, PrimaryOffer, SelectionState, SelectionUnit, ViewState};
@@ -57,10 +57,13 @@ use freminal_common::buffer_states::row_number::RowNumber;
 /// matches after a splice-only reflow; past it the matches are dropped and
 /// re-found instead.
 ///
+/// It also bounds bringing an answer from the search thread up to date.
+///
 /// Translating costs one step per match per stage, on the GUI thread, in the
-/// frame the stages arrive, and a pane that fell behind can hold up to 2048
-/// stages while a search on a common word can hold tens of thousands of
-/// matches. At a few tens of nanoseconds a step, 250 000 steps stay well under
+/// frame the stages arrive. The stages are merged first
+/// ([`merged_within_budget`]), so consecutive scrolls count once, but those
+/// that do not merge can number up to 2048 in a pane that fell behind, while a
+/// search on a common word can hold tens of thousands of matches. At a few tens of nanoseconds a step, 250 000 steps stay well under
 /// a millisecond, which sustained scrolling output can afford every frame;
 /// re-running the search costs one corpus request, paid once.
 const SEARCH_TRANSLATION_BUDGET: usize = 250_000;
@@ -69,6 +72,23 @@ const SEARCH_TRANSLATION_BUDGET: usize = 250_000;
 /// [`SEARCH_TRANSLATION_BUDGET`].
 const fn within_search_budget(matches: usize, stages: usize) -> bool {
     matches.saturating_mul(stages) <= SEARCH_TRANSLATION_BUDGET
+}
+
+/// `stages` as one translation for `matches` search matches, or `None` when
+/// carrying them all through it is past [`SEARCH_TRANSLATION_BUDGET`].
+///
+/// The budget is applied to the merged stages, which are what each match is
+/// then carried through: a flood of output hands a pane many separate scrolls
+/// that make a single stage.
+pub fn merged_within_budget<'a>(
+    matches: usize,
+    stages: impl IntoIterator<Item = &'a ReflowRemap>,
+) -> Option<ReflowRemap> {
+    let mut merged = ReflowRemap::default();
+    for stage in stages {
+        merged.chain(stage.clone());
+    }
+    within_search_budget(matches, merged.stage_count()).then_some(merged)
 }
 
 /// What [`follow_reflow`] did to a pane's anchors.
@@ -119,26 +139,6 @@ impl Translation<'_> {
                     MappedCell::Gone => None,
                 }
             })
-    }
-
-    /// `span` where its text is after every stage, or `None` if either end's
-    /// row is gone. Only meaningful for splice-only stages, which keep every
-    /// row's text and columns, so a single-row span stays a single-row span.
-    fn match_span(&self, span: MatchSpan) -> Option<MatchSpan> {
-        let (row, col_start) = self.follow(span.row, span.col_start)?;
-        let (end_row, col_end) = self.follow(span.row, span.col_end)?;
-        (row == end_row).then_some(MatchSpan {
-            row,
-            col_start,
-            col_end,
-        })
-    }
-
-    /// How many stages a cell is carried through: the work done per anchor.
-    fn total_stages(&self) -> usize {
-        self.stages.iter().fold(0usize, |total, stage| {
-            total.saturating_add(stage.stage_count())
-        })
     }
 
     /// Whether every stage only renumbers or removes whole rows.
@@ -207,16 +207,16 @@ fn drop_anchors(view_state: &mut ViewState) {
 /// `input_tx`. A failed send means the pane is closing and is only logged.
 ///
 /// Search matches follow their text when every missed stage is splice-only
-/// (rows renumbered or removed, none re-wrapped) and the work fits
-/// [`SEARCH_TRANSLATION_BUDGET`]; past the budget they are dropped as after a
-/// re-wrap. A match is a single-row span
+/// (rows renumbered or removed, none re-wrapped). A match is a single-row span
 /// and keeps its columns, so each is translated, a match on a removed row is
 /// dropped, and the focused match stays focused
-/// ([`SearchState::translate_matches`]). The refresh throttle is kept, since
-/// sustained scrolling output publishes such a stage every frame. After a
-/// re-wrap a match can be split across rows or joined with another, so there
-/// is nothing sound to translate it to: the matches are dropped and the search
-/// asks for a fresh corpus on the next frame regardless of its refresh
+/// ([`SearchState::translate_matches`]); past [`SEARCH_TRANSLATION_BUDGET`],
+/// counted after merging the stages, they are dropped instead. The splices are also kept for the corpora and
+/// results still on their way ([`SearchState::follow_splices`]), so that
+/// output which splices on every frame does not stop a search from finishing.
+/// After a re-wrap a match can be split across rows or joined with another, so
+/// there is nothing sound to translate it to: the matches are dropped and the
+/// search asks for a fresh corpus on the next frame regardless of its refresh
 /// throttle ([`SearchState::invalidate_for_reflow`]), so no highlight is drawn
 /// on the wrong text in the meantime.
 ///
@@ -228,6 +228,7 @@ fn drop_anchors(view_state: &mut ViewState) {
 ///
 /// [`SearchState::invalidate_for_reflow`]: crate::gui::view_state::SearchState::invalidate_for_reflow
 /// [`SearchState::translate_matches`]: crate::gui::view_state::SearchState::translate_matches
+/// [`SearchState::follow_splices`]: crate::gui::view_state::SearchState::follow_splices
 pub fn follow_reflow(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
@@ -244,15 +245,25 @@ pub fn follow_reflow(
                 last_col: snap.term_width.saturating_sub(1),
             };
             translation.apply(view_state);
-            if translation.is_splice_only()
-                && within_search_budget(
-                    view_state.search_state.matches.len(),
-                    translation.total_stages(),
-                )
-            {
-                view_state
-                    .search_state
-                    .translate_matches(|span| translation.match_span(span));
+            if translation.is_splice_only() {
+                let search = &mut view_state.search_state;
+                // Merging is not free, and an ordinary frame has no matches.
+                if search.is_open && !search.matches.is_empty() {
+                    match merged_within_budget(search.matches.len(), stages.iter().copied()) {
+                        Some(merged) => {
+                            search.translate_matches(|span| carry_span([&merged], span));
+                        }
+                        None => search.drop_matches(),
+                    }
+                }
+                let followed = view_state.applied_reflow;
+                search.follow_splices(
+                    snap.reflow_log
+                        .iter()
+                        .flat_map(|log| log.entries())
+                        .filter(|entry| entry.generation() > followed),
+                    snap.reflow_latest,
+                );
             } else {
                 view_state.search_state.invalidate_for_reflow();
             }
@@ -322,6 +333,7 @@ mod tests {
 
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::panes::copy_request::{CopyDestination, CopyPoll, SelectionAfterCopy};
+    use crate::gui::search_engine::MATCH_CAP;
     use crate::gui::tabs::{Tab, TabId};
     use crate::gui::test_support::pane_with_input_rx;
     use crate::gui::view_state::RowResidency;
@@ -459,6 +471,14 @@ mod tests {
 
         fn follow(&mut self, snap: &TerminalSnapshot) -> ReflowFollow {
             follow_reflow(&mut self.view, snap, &self.tx)
+        }
+
+        /// Follow everything published and acknowledge it, as a frame and the
+        /// PTY thread do between them.
+        fn follow_and_acknowledge(&mut self) {
+            let snap = self.snapshot();
+            let _ = self.follow(&snap);
+            self.emu.acknowledge_reflow(self.view.applied_reflow);
         }
 
         fn sent(&self) -> Vec<InputEvent> {
@@ -1141,7 +1161,9 @@ mod tests {
         snap: &TerminalSnapshot,
     ) -> Vec<crate::gui::search_engine::MatchSpan> {
         let corpus = emu.internal.handler.search_corpus(0);
-        let _ = search.step_corpus(Some(corpus), snap.extent(), ReflowGeneration::ZERO, 10.0);
+        // The pane has followed as far as the buffer the corpus is cut from.
+        let applied = snap.reflow_latest;
+        let _ = search.step_corpus(Some(corpus), snap.extent(), applied, 10.0);
         assert!(
             search.needs_refresh(),
             "a new corpus makes the search re-run"
@@ -1151,7 +1173,7 @@ mod tests {
             Some(snap.extent()),
             "corpus accepted"
         );
-        search.settle(ReflowGeneration::ZERO);
+        search.settle(applied);
         search.matches.clone()
     }
 
@@ -1205,11 +1227,19 @@ mod tests {
         );
     }
 
+    /// What becomes of a corpus reply cut before a renumbering the pane has
+    /// followed since.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LateCorpus {
+        Dropped,
+        CarriedForward,
+    }
+
     /// A hidden pane is followed but never drawn, so a corpus reply cut before
     /// the renumbering sits in its channel until the pane is shown again. Run
     /// the exchange around `renumber`: a request is made, the reply is cut,
     /// the renumbering is published and followed, then the stale reply arrives.
-    fn stale_corpus_reply_after(renumber: impl FnOnce(&mut World)) {
+    fn stale_corpus_reply_after(renumber: impl FnOnce(&mut World), expected: LateCorpus) {
         use crate::gui::view_state::CorpusRequest;
 
         let mut world = world_with_a_search_match();
@@ -1225,6 +1255,7 @@ mod tests {
             "fixture: a request is in flight"
         );
         let stale = world.emu.internal.handler.search_corpus(0);
+        let stale_extent = stale.extent;
 
         renumber(&mut world);
         let snap = world.snapshot();
@@ -1239,6 +1270,26 @@ mod tests {
             .view
             .search_state
             .step_corpus(Some(stale), snap.extent(), applied, 11.01);
+        if expected == LateCorpus::CarriedForward {
+            assert_eq!(
+                world.view.search_state.last_known_extent,
+                Some(stale_extent),
+                "the splices followed lead on from the reply"
+            );
+            world.view.search_state.settle(applied);
+            let line_42 = row_of_line(&world.emu, &snap, 42);
+            assert_eq!(
+                world
+                    .view
+                    .search_state
+                    .matches
+                    .iter()
+                    .map(|m| m.row)
+                    .collect::<Vec<_>>(),
+                vec![line_42]
+            );
+            return;
+        }
         assert_eq!(
             world.view.search_state.last_known_extent, None,
             "the reply predates the followed renumbering and is not accepted"
@@ -1265,12 +1316,15 @@ mod tests {
 
     #[test]
     fn a_corpus_cut_before_a_followed_resize_reflow_is_dropped() {
-        stale_corpus_reply_after(|world| world.resize(20));
+        stale_corpus_reply_after(|world| world.resize(20), LateCorpus::Dropped);
     }
 
     #[test]
-    fn a_corpus_cut_before_a_followed_scroll_splice_is_dropped() {
-        stale_corpus_reply_after(|world| world.emu.handle_incoming_data(b"\x1b[2+T"));
+    fn a_corpus_cut_before_a_followed_scroll_splice_is_carried_forward() {
+        stale_corpus_reply_after(
+            |world| world.emu.handle_incoming_data(b"\x1b[2+T"),
+            LateCorpus::CarriedForward,
+        );
     }
 
     /// With no reflow to follow the search is untouched.
@@ -1580,14 +1634,101 @@ mod tests {
 
         let search = &mut world.view.search_state;
         assert_eq!(search.matches, Vec::new(), "too many to translate");
+        assert!(!search.found_nothing());
         assert_eq!(
-            search.last_corpus_request_at, None,
-            "a fresh search at once"
+            search.last_corpus_request_at,
+            Some(10.0),
+            "the refresh throttle is kept"
         );
         assert_eq!(
-            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
-            crate::gui::view_state::CorpusRequest::Send
+            search.step_corpus(None, snap.extent(), snap.reflow_latest, 10.3),
+            crate::gui::view_state::CorpusRequest::Send,
+            "a fresh search follows"
         );
+    }
+
+    /// A full set of matches, half on each of the two real ones.
+    fn fill_matches_to_the_cap(world: &mut World) {
+        let both = world.view.search_state.matches.clone();
+        world.view.search_state.matches = both
+            .iter()
+            .flat_map(|&span| vec![span; MATCH_CAP / 2])
+            .collect();
+    }
+
+    /// The reflow log entries published since the pane last followed, and the
+    /// stages in them.
+    fn missed(world: &World, snap: &TerminalSnapshot) -> (usize, usize) {
+        let ReflowSince::Stages(stages) = snap.reflow_since(world.view.applied_reflow) else {
+            panic!("fixture: the log reaches back to the pane");
+        };
+        (
+            stages.len(),
+            stages.iter().map(|stage| stage.stage_count()).sum(),
+        )
+    }
+
+    /// A flood leaves a pane a full log to follow in one frame. Its scrolls
+    /// make one stage between them, which is what translating the matches
+    /// costs.
+    #[test]
+    fn many_published_scrolls_followed_at_once_keep_a_full_set_of_matches() {
+        let mut world = world_with_matches_around_a_region();
+        fill_matches_to_the_cap(&mut world);
+
+        for _ in 0..MAX_REFLOW_LOG_ENTRIES + 4 {
+            world.emu.handle_incoming_data(b"\n");
+            let _ = world.snapshot();
+        }
+        let snap = world.snapshot();
+        let (_, stages) = missed(&world, &snap);
+        assert!(
+            !within_search_budget(MATCH_CAP, stages),
+            "fixture: {stages} stages counted one by one are past the budget"
+        );
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let matches = &world.view.search_state.matches;
+        assert_eq!(matches.len(), MATCH_CAP, "none dropped");
+        assert_eq!(
+            row_starting_with(&world.emu, &snap, "STATA"),
+            Some(matches[0].row)
+        );
+        assert_eq!(
+            row_starting_with(&world.emu, &snap, "STATUS"),
+            Some(matches[MATCH_CAP - 1].row)
+        );
+    }
+
+    /// Scrolls and unscrolls in turn do not merge, so each is a step of its
+    /// own for every match.
+    #[test]
+    fn stages_that_do_not_merge_past_the_search_budget_drop_the_matches() {
+        let mut world = world_with_matches_around_a_region();
+        fill_matches_to_the_cap(&mut world);
+
+        for _ in 0..3 {
+            world.emu.handle_incoming_data(b"\n");
+            let _ = world.snapshot();
+            world.emu.handle_incoming_data(b"\x1b[1+T");
+            let _ = world.snapshot();
+        }
+        let snap = world.snapshot();
+        let mut merged = ReflowRemap::default();
+        let ReflowSince::Stages(stages) = snap.reflow_since(world.view.applied_reflow) else {
+            panic!("fixture: the log reaches back to the pane");
+        };
+        for stage in stages {
+            merged.chain(stage.clone());
+        }
+        assert!(
+            !within_search_budget(MATCH_CAP, merged.stage_count()),
+            "fixture: {} stages after merging",
+            merged.stage_count()
+        );
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(world.view.search_state.matches, Vec::new());
     }
 
     #[test]
@@ -1648,6 +1789,60 @@ mod tests {
             search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
             crate::gui::view_state::CorpusRequest::Send
         );
+    }
+
+    /// The output a flood publishes between two frames can be more snapshots
+    /// than the reflow log has entries, so that it folds splices together. The
+    /// generation of a corpus already cut must survive that, or a search never
+    /// finishes while the flood lasts.
+    fn a_corpus_survives_a_flood(batches_before_cut: usize) {
+        let mut world = world_with_matches_around_a_region();
+        world.follow_and_acknowledge();
+        let applied = world.view.applied_reflow;
+        // A frame has asked for a corpus; the PTY thread serves it after
+        // `batches_before_cut` more batches of output.
+        world.view.search_state.buffer_request_state =
+            crate::gui::view_state::BufferRequestState::Pending;
+        world.view.search_state.requested_reflow = applied;
+        world.view.search_state.matches.clear();
+        for _ in 0..batches_before_cut {
+            world.emu.handle_incoming_data(b"\n");
+            let _ = world.snapshot();
+        }
+        let corpus = world.emu.internal.handler.search_corpus(0);
+        assert!(corpus.reflow >= applied);
+        for _ in 0..MAX_REFLOW_LOG_ENTRIES + 2 {
+            world.emu.handle_incoming_data(b"\n");
+            let _ = world.snapshot();
+        }
+
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+        let applied = world.view.applied_reflow;
+        let extent = corpus.extent;
+        let _ = world
+            .view
+            .search_state
+            .step_corpus(Some(corpus), snap.extent(), applied, 11.01);
+        assert_eq!(
+            world.view.search_state.last_known_extent,
+            Some(extent),
+            "the corpus cut before the flood is used"
+        );
+        // Owed even when the extent is that of the corpus already searched.
+        world.view.search_state.searched_extent = None;
+        world.view.search_state.settle(applied);
+        assert_eq!(match_texts(&world), vec!["STAT", "STAT"]);
+    }
+
+    #[test]
+    fn a_corpus_cut_as_the_pane_follows_survives_a_flood() {
+        a_corpus_survives_a_flood(0);
+    }
+
+    #[test]
+    fn a_corpus_cut_after_more_output_survives_a_flood() {
+        a_corpus_survives_a_flood(1);
     }
 
     #[test]

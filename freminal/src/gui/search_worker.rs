@@ -22,10 +22,23 @@
 //!
 //! # What stops a scan
 //!
-//! A different query, a renumbering of the buffer's rows, or closing. A newer
-//! corpus does not: while output streams one arrives several times a second,
-//! and a scan longer than that gap would never finish. It waits, replacing any
-//! other that waits, and is searched next.
+//! A different query, a re-wrap or other renumbering that cannot be followed,
+//! or closing. A newer corpus does not: while output streams one arrives
+//! several times a second, and a scan longer than that gap would never finish.
+//! It waits, replacing any other that waits, and is searched next.
+//!
+//! # Rows that move while a search runs
+//!
+//! A scroll above pinned lines, or an unscroll, renumbers rows by splicing.
+//! That can happen on every frame, so it stops nothing. Instead the pane keeps
+//! the splices it follows ([`SpliceHistory`]) and hands them over with the
+//! query; the thread brings its matches up to date through them when a scan
+//! ends, and says which generation they reached.
+//!
+//! The history folds the splices together wherever nothing can still need the
+//! generation between two of them. Whatever can (a corpus, the text made from
+//! it, a chain handed to the thread, an unread answer) holds a [`Boundary`]
+//! for it, so the reference count says whether it is still wanted.
 
 use std::fmt;
 use std::sync::{
@@ -35,15 +48,183 @@ use std::sync::{
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam_channel::{Receiver, Sender};
-use freminal_terminal_emulator::{ReflowGeneration, io::SearchCorpus, snapshot::BufferExtent};
+use freminal_terminal_emulator::{
+    MappedCell, ReflowEntry, ReflowGeneration, ReflowRemap, io::SearchCorpus,
+    snapshot::BufferExtent,
+};
 
 use super::search_engine::{
-    CaseMatching, CompiledQuery, QueryError, QuerySyntax, ScanControl, ScanOutcome, ScanStep,
-    SearchQuery, SearchResults, SearchText,
+    CaseMatching, CompiledQuery, MatchSpan, QueryError, QuerySyntax, ScanControl, ScanOutcome,
+    ScanStep, SearchQuery, SearchResults, SearchText,
 };
 
 /// The revision that tells the worker to end.
 const CLOSED: u64 = u64::MAX;
+
+/// A reflow generation that something may still have to translate rows from.
+///
+/// Its holder keeps it alive; [`SpliceHistory`] keeps the splices on either
+/// side of it apart for as long as anyone else holds it.
+pub type Boundary = Arc<ReflowGeneration>;
+
+/// The splices between two generations, folded into one translation.
+#[derive(Debug, Clone)]
+pub struct SpliceLink {
+    start: ReflowGeneration,
+    end: ReflowGeneration,
+    remap: Arc<ReflowRemap>,
+}
+
+/// The remaps that carry rows numbered at `from` to the generation `end`,
+/// where `links` lead. `None` when `from` cannot be translated: it is older
+/// than the links reach, newer than `end`, or inside one of them.
+fn links_since(
+    links: &[SpliceLink],
+    end: ReflowGeneration,
+    from: ReflowGeneration,
+) -> Option<&[SpliceLink]> {
+    if from == end {
+        return Some(&[]);
+    }
+    let first = links.iter().position(|link| link.start == from)?;
+    links.get(first..)
+}
+
+/// Where `span` is after `stages`, or `None` when its text is gone. Only
+/// meaningful for splice-only stages, which keep every row's text and columns,
+/// so a single-row span stays a single-row span.
+pub fn carry_span<'a>(
+    stages: impl IntoIterator<Item = &'a ReflowRemap>,
+    span: MatchSpan,
+) -> Option<MatchSpan> {
+    stages.into_iter().try_fold(span, |span, stage| {
+        let MappedCell::At(row, col_start) = stage.follow_cell(span.row, span.col_start) else {
+            return None;
+        };
+        let MappedCell::At(end_row, col_end) = stage.follow_cell(span.row, span.col_end) else {
+            return None;
+        };
+        (row == end_row).then_some(MatchSpan {
+            row,
+            col_start,
+            col_end,
+        })
+    })
+}
+
+/// The splices up to one generation, as handed to the worker.
+#[derive(Debug, Default)]
+pub struct SpliceChain {
+    links: Vec<SpliceLink>,
+    /// The generation the links lead to.
+    end: Boundary,
+}
+
+/// The splices a searching pane has followed that something outstanding still
+/// needs, oldest first.
+#[derive(Debug, Default)]
+pub struct SpliceHistory {
+    links: Vec<SpliceLink>,
+    /// The generation the pane had followed when links were last added.
+    end: Boundary,
+    /// Every other generation handed out, while someone still holds it.
+    pins: Vec<Boundary>,
+}
+
+impl SpliceHistory {
+    /// Add the entries the pane has just followed, up to `applied`.
+    pub fn extend<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a ReflowEntry>,
+        applied: ReflowGeneration,
+    ) {
+        for entry in entries {
+            // Links that do not lead on to this entry lead nowhere.
+            if self
+                .links
+                .last()
+                .is_some_and(|link| link.end != entry.start())
+            {
+                self.links.clear();
+            }
+            self.links.push(SpliceLink {
+                start: entry.start(),
+                end: entry.generation(),
+                remap: Arc::new(entry.remap().clone()),
+            });
+        }
+        let previous = std::mem::replace(&mut self.end, Arc::new(applied));
+        self.pins.push(previous);
+    }
+
+    /// A boundary for something cut at `generation`.
+    pub fn boundary(&mut self, generation: ReflowGeneration) -> Boundary {
+        let boundary = Arc::new(generation);
+        self.pins.push(Arc::clone(&boundary));
+        boundary
+    }
+
+    /// Forget the splices nothing can need, and fold together those whose
+    /// shared generation nothing can start at. A corpus still being requested
+    /// will be cut at `requested` or later, at a generation not yet known.
+    ///
+    /// Returns whether the links changed.
+    pub fn prune(&mut self, requested: Option<ReflowGeneration>) -> bool {
+        self.pins.retain(|pin| Arc::strong_count(pin) > 1);
+        let before = self.links.len();
+        let Some(oldest) = self.pins.iter().map(|pin| **pin).chain(requested).min() else {
+            self.links.clear();
+            return before > 0;
+        };
+        self.links.retain(|link| link.end > oldest);
+        let needed = |generation: ReflowGeneration| {
+            requested.is_some_and(|since| generation >= since)
+                || self.pins.iter().any(|pin| **pin == generation)
+        };
+        let mut folded: Vec<SpliceLink> = Vec::with_capacity(self.links.len());
+        for link in self.links.drain(..) {
+            match folded.last_mut() {
+                Some(last) if !needed(last.end) => {
+                    last.end = link.end;
+                    Arc::make_mut(&mut last.remap).chain(Arc::unwrap_or_clone(link.remap));
+                }
+                _ => folded.push(link),
+            }
+        }
+        self.links = folded;
+        self.links.len() != before
+    }
+
+    /// What the worker is handed.
+    #[must_use]
+    pub fn chain(&self) -> Arc<SpliceChain> {
+        Arc::new(SpliceChain {
+            links: self.links.clone(),
+            end: Arc::clone(&self.end),
+        })
+    }
+
+    /// The stages kept, in all links.
+    #[must_use]
+    pub fn stage_count(&self) -> usize {
+        self.links.iter().fold(0usize, |total, link| {
+            total.saturating_add(link.remap.stage_count())
+        })
+    }
+
+    /// The remaps that carry rows numbered at `from` to `applied`, where the
+    /// pane is, or `None` when they cannot be. They never can when the pane has
+    /// followed something that was not added here.
+    pub fn since(
+        &self,
+        from: ReflowGeneration,
+        applied: ReflowGeneration,
+    ) -> Option<impl Iterator<Item = &ReflowRemap>> {
+        links_since(&self.links, *self.end, from)
+            .filter(|_| *self.end == applied)
+            .map(|links| links.iter().map(|link| link.remap.as_ref()))
+    }
+}
 
 /// Asks the window that draws the pane for a frame.
 pub type SearchWake = Arc<dyn Fn() + Send + Sync>;
@@ -73,8 +254,8 @@ pub struct SearchAnswer {
     pub query: Arc<SearchQuery>,
     /// The extent of the corpus it was searched in.
     pub extent: BufferExtent,
-    /// The reflow generation that corpus numbers its rows in.
-    pub reflow: ReflowGeneration,
+    /// The reflow generation the matches' rows are numbered in.
+    pub reflow: Boundary,
     /// The matches, or why the query could not be searched for.
     pub outcome: Result<SearchResults, QueryError>,
 }
@@ -93,16 +274,20 @@ pub enum WorkerMessage {
 struct Order {
     /// `None` until a query has been submitted.
     query: Option<Arc<SearchQuery>>,
-    /// How many times the buffer's rows have been renumbered. Text and corpora
-    /// from before the latest renumbering name the wrong rows.
+    /// How many times the rows have been renumbered beyond following. Text and
+    /// corpora from before the latest time name the wrong rows.
     era: u64,
-    /// Counts orders, so that a scan can tell that a newer one exists.
+    /// Counts the orders that stop a scan of the one before.
     revision: u64,
+    /// The splices followed, to bring matches up to date through.
+    chain: Arc<SpliceChain>,
 }
 
 /// A corpus on its way to the worker.
 struct PostedCorpus {
     corpus: SearchCorpus,
+    /// The generation it was cut at.
+    reflow: Boundary,
     /// [`Order::era`] when the GUI handed it over.
     era: u64,
 }
@@ -128,6 +313,7 @@ pub struct SearchWorker {
     query: Option<Arc<SearchQuery>>,
     era: u64,
     revision: u64,
+    chain: Arc<SpliceChain>,
     /// One item for each answer published, for a test to wait on.
     #[cfg(test)]
     answered: Receiver<()>,
@@ -170,6 +356,7 @@ impl SearchWorker {
             query: None,
             era: 0,
             revision: 0,
+            chain: Arc::default(),
             #[cfg(test)]
             answered,
         })
@@ -192,17 +379,27 @@ impl SearchWorker {
         self.publish_order();
     }
 
-    /// The buffer's rows were renumbered: stop any scan, and forget the text
-    /// and every corpus handed over so far.
+    /// The rows were renumbered in a way that cannot be followed: stop any
+    /// scan, and forget the text and every corpus handed over so far.
     pub fn renumbered(&mut self) {
         self.era += 1;
+        self.chain = Arc::default();
         self.publish_order();
     }
 
-    /// Hand over a corpus to be searched, replacing one still waiting.
-    pub fn post_corpus(&self, corpus: SearchCorpus) {
+    /// Hand over the splices followed. A running scan continues, and uses them
+    /// when it ends.
+    pub fn follow(&mut self, chain: Arc<SpliceChain>) {
+        self.chain = chain;
+        self.store_order();
+    }
+
+    /// Hand over a corpus, cut at `reflow`, to be searched, replacing one
+    /// still waiting.
+    pub fn post_corpus(&self, corpus: SearchCorpus, reflow: Boundary) {
         self.shared.corpus.store(Some(Arc::new(PostedCorpus {
             corpus,
+            reflow,
             era: self.era,
         })));
         self.ring();
@@ -216,13 +413,18 @@ impl SearchWorker {
 
     fn publish_order(&mut self) {
         self.revision += 1;
+        self.store_order();
+        self.shared.revision.store(self.revision, Ordering::Release);
+        self.ring();
+    }
+
+    fn store_order(&self) {
         self.shared.order.store(Arc::new(Order {
             query: self.query.clone(),
             era: self.era,
             revision: self.revision,
+            chain: Arc::clone(&self.chain),
         }));
-        self.shared.revision.store(self.revision, Ordering::Release);
-        self.ring();
     }
 
     fn ring(&self) {
@@ -271,7 +473,7 @@ pub enum WorkerSlot {
 struct Extracted {
     text: SearchText,
     extent: BufferExtent,
-    reflow: ReflowGeneration,
+    reflow: Boundary,
     era: u64,
     /// Counts extractions, to tell one corpus from the next.
     serial: u64,
@@ -323,6 +525,40 @@ impl ScanControl for Watch<'_> {
     }
 }
 
+/// Bring the matches found in `text` up to where `order`'s splices lead.
+///
+/// Returns the answer's rows and generation, or `None` when there is nothing
+/// to say: the splices do not reach back to the text, or a newer order stops
+/// the work.
+fn bring_forward(
+    shared: &Shared,
+    order: &Order,
+    text: &Boundary,
+    mut results: SearchResults,
+) -> Option<(SearchResults, Boundary)> {
+    let chain = &order.chain;
+    // Text cut past the splices is already numbered as it will be: the answer
+    // waits for the pane to get there.
+    if **text > *chain.end {
+        return Some((results, Arc::clone(text)));
+    }
+    let links = links_since(&chain.links, *chain.end, **text)?;
+    if !links.is_empty() {
+        let mut kept = Vec::with_capacity(results.matches.len());
+        for span in results.matches {
+            if shared.revision.load(Ordering::Acquire) > order.revision {
+                return None;
+            }
+            kept.extend(carry_span(
+                links.iter().map(|link| link.remap.as_ref()),
+                span,
+            ));
+        }
+        results.matches = kept;
+    }
+    Some((results, Arc::clone(&chain.end)))
+}
+
 /// Move a posted corpus into `waiting`, freeing the one it replaces here and
 /// not on the GUI thread.
 fn receive_corpus(shared: &Shared, waiting: &mut Option<Arc<PostedCorpus>>) {
@@ -358,13 +594,13 @@ impl Searcher {
                     corpus.extent.row_base,
                 ),
                 extent: corpus.extent,
-                reflow: corpus.reflow,
+                reflow: Arc::clone(&posted.reflow),
                 era: posted.era,
                 serial: self.extractions,
             });
         }
 
-        let Some(query) = order.query.as_ref().filter(|query| !query.text.is_empty()) else {
+        let Some(query) = order.query.clone().filter(|query| !query.text.is_empty()) else {
             return Step::Idle;
         };
         let Some(text) = self.text.as_ref() else {
@@ -374,12 +610,15 @@ impl Searcher {
         if self.answered == Some((revision, text.serial)) {
             return Step::Idle;
         }
+        // Its splices will be out of date by the time the scan ends, and
+        // holding them would keep the pane from folding them.
+        drop(order);
 
         let compiled = match self.compiled.take() {
-            Some(compiled) if compiled.0 == *query => compiled,
+            Some(compiled) if compiled.0 == query => compiled,
             _ => (
-                Arc::clone(query),
-                CompiledQuery::new(SearchQuery::clone(query)),
+                Arc::clone(&query),
+                CompiledQuery::new(SearchQuery::clone(&query)),
             ),
         };
         let outcome = match &compiled.1 {
@@ -400,16 +639,26 @@ impl Searcher {
         };
         self.compiled = Some(compiled);
 
-        let answer = outcome.map(|outcome| {
-            self.answered = Some((revision, text.serial));
-            SearchAnswer {
-                query: Arc::clone(query),
-                extent: text.extent,
-                reflow: text.reflow,
-                outcome,
-            }
-        });
-        Step::Worked(answer)
+        let Some(outcome) = outcome else {
+            return Step::Worked(None);
+        };
+        let latest = shared.order.load_full();
+        if latest.era > text.era {
+            return Step::Worked(None);
+        }
+        self.answered = Some((revision, text.serial));
+        let numbered = match outcome {
+            Ok(results) => bring_forward(shared, &latest, &text.reflow, results)
+                .map(|(results, reflow)| (Ok(results), reflow)),
+            // A refusal names no row.
+            Err(error) => Some((Err(error), Arc::clone(&text.reflow))),
+        };
+        Step::Worked(numbered.map(|(outcome, reflow)| SearchAnswer {
+            query,
+            extent: text.extent,
+            reflow,
+            outcome,
+        }))
     }
 }
 
@@ -482,7 +731,7 @@ pub(super) mod tests {
     use super::*;
 
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::thread::ThreadId;
     use std::time::Duration;
 
@@ -490,9 +739,15 @@ pub(super) mod tests {
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
 
-    use crate::gui::search_engine::{COMPILATIONS, EXTRACTIONS, SCANS};
+    use crate::gui::search_engine::{COMPILATIONS, EXTRACTIONS, MATCH_CAP, MatchTotal, SCANS};
     use crate::gui::test_support::ShowHarness;
-    use crate::gui::view_state::{SearchState, SearchStatus, ViewState};
+    use crate::gui::view_state::{
+        BufferRequestState, CorpusRequest, LogicalCell, SEARCH_CHAIN_STAGE_LIMIT, SearchState,
+        SearchStatus, ViewState,
+    };
+    use freminal_terminal_emulator::{
+        MAX_REFLOW_LOG_ENTRIES, ReflowLog, io::InputEvent, snapshot::TerminalSnapshot,
+    };
 
     /// How long a test waits for the worker before it fails. Only a failure
     /// gets this far.
@@ -579,6 +834,34 @@ pub(super) mod tests {
                 },
                 probe,
             )
+        }
+
+        /// A probe whose worker stops at the first row it is asked about
+        /// once the flag is set, and only that once.
+        fn once_armed() -> (Self, WorkerProbe, Arc<AtomicBool>) {
+            let armed = Arc::new(AtomicBool::new(false));
+            let (entered_tx, entered) = crossbeam_channel::unbounded();
+            let (release, release_rx) = crossbeam_channel::unbounded::<()>();
+            let expired = Arc::new(AtomicUsize::new(0));
+            let timed_out = Arc::clone(&expired);
+            let flag = Arc::clone(&armed);
+            let probe = WorkerProbe {
+                before_row: Some(Arc::new(move || {
+                    if flag.swap(false, Ordering::SeqCst) {
+                        let _ = entered_tx.send(());
+                        if release_rx.recv_timeout(GUARD).is_err() {
+                            timed_out.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                })),
+                ..WorkerProbe::default()
+            };
+            let hold = Self {
+                entered,
+                release,
+                expired,
+            };
+            (hold, probe, armed)
         }
 
         fn wait_until_held(&self) {
@@ -703,6 +986,7 @@ pub(super) mod tests {
             ..open_search(query, probe)
         };
         let snap = harness.feed(b"alpha one\r\nbeta two\r\ngamma three\r\n");
+        harness.follow_reflow(&snap);
         harness.send_search_reply();
         harness.show_frame(&snap, Vec::new());
         hold.wait_until_held();
@@ -711,6 +995,7 @@ pub(super) mod tests {
 
     fn frames(harness: &mut ShowHarness, events: Vec<egui::Event>) {
         let snap = harness.feed(b"");
+        harness.follow_reflow(&snap);
         harness.show_frame(&snap, events);
         harness.show_frame(&snap, Vec::new());
         harness.show_frame(&snap, Vec::new());
@@ -728,6 +1013,12 @@ pub(super) mod tests {
     fn frames_return_while_a_scan_is_held_through_typing_and_a_new_corpus() {
         let (mut harness, hold, _wakes) = held_pane("alpha");
         frames(&mut harness, Vec::new());
+        assert!(!painted(&harness, "Searching\u{2026}"), "held");
+        // Past the hold, with no input and no answer. Each pass is a sixtieth
+        // of a second.
+        for _ in 0..5 {
+            frames(&mut harness, Vec::new());
+        }
         assert!(painted(&harness, "Searching\u{2026}"));
         assert!(!painted(&harness, "No matches"));
 
@@ -943,6 +1234,7 @@ pub(super) mod tests {
         let mut harness = ShowHarness::new();
         harness.view_state.search_state = open_search("alpha", WorkerProbe::default());
         let snap = harness.feed(b"alpha one\r\n");
+        harness.follow_reflow(&snap);
         harness.send_search_reply();
         harness.show_frame(&snap, Vec::new());
         worker(&harness.view_state.search_state).wait_for_answer();
@@ -981,6 +1273,596 @@ pub(super) mod tests {
         search.close();
         search.wake = WindowWake::default();
         assert_eq!(wakes.iter().count(), 0, "the scan of old text never ended");
+    }
+
+    // ── Rows that move while a search runs ──────────────────────────────────
+
+    /// A pane with search open for "needle" over lines that alternately hold
+    /// it and do not, and a pinned last line holding it, under a scroll region
+    /// that starts on the first row. Each line feed there renumbers the pinned
+    /// line.
+    fn pinned_pane(probe: WorkerProbe) -> (ShowHarness, TerminalSnapshot) {
+        let mut harness = ShowHarness::new();
+        harness.view_state.search_state = open_search("needle", probe);
+        let _ = harness.feed("needle\r\n-\r\n".repeat(20).as_bytes());
+        let snap = harness.feed(b"\x1b[12;1Hneedle pinned\x1b[1;11r\x1b[11;1H");
+        harness.follow_reflow(&snap);
+        (harness, snap)
+    }
+
+    /// Scroll the region by one line, as output does, and follow it.
+    fn scroll(harness: &mut ShowHarness) -> TerminalSnapshot {
+        let applied = harness.view_state.applied_reflow;
+        let snap = harness.feed(b"\r\n-");
+        harness.follow_reflow(&snap);
+        assert!(
+            harness.view_state.applied_reflow > applied,
+            "fixture: the line feed spliced"
+        );
+        snap
+    }
+
+    /// Every match is on a "needle", and one is on the pinned line.
+    fn assert_on_needles(harness: &ShowHarness, snap: &TerminalSnapshot) {
+        let matches = &harness.view_state.search_state.matches;
+        assert!(matches.len() >= 20, "{matches:?}");
+        for m in matches {
+            for (col, letter) in [(m.col_start, "n"), (m.col_end, "e")] {
+                let cell = LogicalCell { row: m.row, col };
+                assert_eq!(harness.text_at(cell), letter, "{m:?}");
+            }
+        }
+        let pinned = harness.row_starting_with(snap, "needle pinned");
+        assert!(
+            matches.iter().any(|m| m.row == pinned),
+            "no match on the pinned line, row {pinned:?}: {matches:?}"
+        );
+    }
+
+    #[test]
+    fn a_scan_held_while_the_region_scrolls_answers_with_the_rows_as_they_are_then() {
+        let (hold, mut probe) = Hold::at_row(2);
+        // How many scans the worker's thread has begun.
+        let scans = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&scans);
+        let stop_there = probe.before_row.take().expect("a hook");
+        probe.before_row = Some(Arc::new(move || {
+            seen.store(SCANS.with(std::cell::Cell::get), Ordering::SeqCst);
+            stop_there();
+        }));
+        let (mut harness, snap) = pinned_pane(probe);
+        harness.send_search_reply();
+        harness.show_frame(&snap, Vec::new());
+        hold.wait_until_held();
+
+        let mut snap = snap;
+        for _ in 0..30 {
+            snap = scroll(&mut harness);
+        }
+        hold.release();
+        harness.settle_search();
+
+        assert_on_needles(&harness, &snap);
+        assert_eq!(scans.load(Ordering::SeqCst), 1, "the held scan ran on");
+    }
+
+    /// The thread holds the text of one corpus while the next waits, so the
+    /// pane has to keep the generation of each apart from what follows.
+    #[test]
+    fn a_waiting_corpus_is_carried_through_splices_followed_after_it_arrived() {
+        let (hold, probe) = Hold::at_row(2);
+        let (mut harness, snap) = pinned_pane(probe);
+        harness.send_search_reply();
+        harness.show_frame(&snap, Vec::new());
+        hold.wait_until_held();
+
+        let _ = scroll(&mut harness);
+        let snap = harness.feed(b"\r\nneedle new");
+        harness.follow_reflow(&snap);
+        // As a frame does before the PTY thread cuts a corpus: a request is in
+        // flight, so its generation is kept until the reply arrives.
+        let search = &mut harness.view_state.search_state;
+        search.buffer_request_state = BufferRequestState::Pending;
+        search.requested_reflow = harness.view_state.applied_reflow;
+        let second = harness.emulator_search_corpus();
+        let snap = scroll(&mut harness);
+        harness.send_corpus(second);
+        harness.show_frame(&snap, Vec::new());
+        let mut snap = snap;
+        for _ in 0..5 {
+            snap = scroll(&mut harness);
+        }
+        hold.release();
+        // The held scan's answer, then the waiting corpus's.
+        worker(&harness.view_state.search_state).wait_for_answer();
+        worker(&harness.view_state.search_state).wait_for_answer();
+        harness.show_frame(&snap, Vec::new());
+
+        assert_on_needles(&harness, &snap);
+        let new = harness.row_starting_with(&snap, "needle new");
+        let matches = &harness.view_state.search_state.matches;
+        assert!(matches.iter().any(|m| m.row == new), "{matches:?}");
+    }
+
+    // ── A search that output starves recovers by itself ─────────────────────
+
+    /// A frame of a 60 Hz window.
+    const FRAME: f64 = 1.0 / 60.0;
+
+    /// A window that draws only when something asks it to, and takes no input.
+    struct IdleWindow {
+        harness: ShowHarness,
+        wakes: Receiver<()>,
+        now: f64,
+        /// Corpus requests sent and not answered.
+        requests: usize,
+    }
+
+    impl IdleWindow {
+        /// An open search for `query` over what `setup` puts in the terminal,
+        /// answered.
+        fn searched(query: &str, setup: &[u8]) -> Self {
+            let mut harness = ShowHarness::new();
+            let (wake, wakes) = wake_channel();
+            harness.view_state.search_state = SearchState {
+                wake,
+                ..open_search(query, WorkerProbe::default())
+            };
+            let _ = harness.feed(setup);
+            let mut window = Self {
+                harness,
+                wakes,
+                now: 1.0,
+                requests: 0,
+            };
+            window.frame(&[]);
+            let _ = window.idle();
+            assert!(!window.matches().is_empty(), "fixture: searched");
+            window
+        }
+
+        fn matches(&self) -> &[MatchSpan] {
+            &self.harness.view_state.search_state.matches
+        }
+
+        /// Publish `batches` one by one, then follow them and draw.
+        fn frame(&mut self, batches: &[&[u8]]) -> TerminalSnapshot {
+            let mut snap = self.harness.feed(b"");
+            for batch in batches {
+                snap = self.harness.feed(batch);
+            }
+            self.harness.follow_reflow(&snap);
+            self.draw(&snap);
+            snap
+        }
+
+        fn draw(&mut self, snap: &TerminalSnapshot) {
+            // One frame serves however many wakes came before it.
+            while self.wakes.try_recv().is_ok() {}
+            self.harness.frame_time = Some(self.now);
+            self.harness.show_frame(snap, Vec::new());
+            while let Ok(sent) = self.harness.input_rx.try_recv() {
+                match sent {
+                    InputEvent::RequestSearchBuffer => self.requests += 1,
+                    InputEvent::ReflowApplied(generation) => {
+                        self.harness.acknowledge_reflow(generation);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        /// Answer every request sent, as the PTY thread does.
+        fn serve(&mut self) {
+            for _ in 0..std::mem::take(&mut self.requests) {
+                self.harness.send_search_reply();
+            }
+        }
+
+        /// Draw, with no output and no input, every frame that is asked for,
+        /// until nothing asks. Returns when each frame was drawn, in seconds
+        /// from the start, what asked for it, and how many matches it left.
+        fn idle(&mut self) -> Vec<(f64, &'static str, usize)> {
+            let started = self.now;
+            let mut drawn = Vec::new();
+            let mut delay = self.harness.cache.take_pending_repaint_delay();
+            while drawn.len() < 200 {
+                // Long enough for any scan while nothing is shown. With
+                // results up, only a wake already on its way is waited for.
+                let patience = if self.matches().is_empty() {
+                    GUARD
+                } else {
+                    Duration::from_millis(200)
+                };
+                let asked_by = if self.requests > 0 {
+                    // The PTY thread repaints the window when it answers.
+                    self.serve();
+                    self.now += FRAME;
+                    "corpus"
+                } else if self.wakes.try_recv().is_ok() {
+                    self.now += FRAME;
+                    "search"
+                } else if let Some(wait) = delay {
+                    self.now += wait.as_secs_f64().max(FRAME);
+                    "timer"
+                } else if self.wakes.recv_timeout(patience).is_ok() {
+                    self.now += FRAME;
+                    "search"
+                } else {
+                    return drawn;
+                };
+                self.frame(&[]);
+                delay = self.harness.cache.take_pending_repaint_delay();
+                drawn.push((self.now - started, asked_by, self.matches().len()));
+            }
+            panic!("the window never goes idle: {drawn:?}");
+        }
+
+        /// Once output has stopped: the search comes back by itself, on the
+        /// right rows, and stays.
+        fn assert_recovers(&mut self, expected: usize, pinned: &str) {
+            assert_eq!(self.matches(), [], "fixture: nothing is shown");
+            let drawn = self.idle();
+            assert_eq!(self.matches().len(), expected, "{drawn:?}");
+            let found = drawn
+                .iter()
+                .find(|(_, _, matches)| *matches == expected)
+                .map(|(at, ..)| *at);
+            assert!(
+                found.is_some_and(|at| {
+                    at <= 4.0_f64.mul_add(FRAME, SearchState::CORPUS_REFRESH_INTERVAL_SECONDS)
+                }),
+                "one throttle and one search: {drawn:?}"
+            );
+            let results = self.matches().to_vec();
+            for _ in 0..30 {
+                self.now += FRAME;
+                self.frame(&[]);
+                assert_eq!(self.matches(), results, "the results stay");
+            }
+            let snap = self.harness.feed(b"");
+            let pinned = self.harness.row_starting_with(&snap, pinned);
+            assert!(results.iter().any(|m| m.row == pinned));
+            let query = &self.harness.view_state.search_state.query;
+            let ends = [query.chars().next(), query.chars().last()];
+            for m in &results {
+                for (col, letter) in [m.col_start, m.col_end].into_iter().zip(ends) {
+                    let cell = LogicalCell { row: m.row, col };
+                    let found = self.harness.text_at(cell);
+                    assert_eq!(found.chars().next(), letter, "{m:?}");
+                }
+            }
+        }
+    }
+
+    /// A line feed above the pinned last line, and the unscroll that takes it
+    /// back. The two do not merge.
+    const SCROLL: &[u8] = b"\n";
+    const UNSCROLL: &[u8] = b"\x1b[1+T";
+
+    #[test]
+    fn matches_dropped_on_every_frame_come_back_once_the_output_stops() {
+        let mut setup = format!("{}\r\n", "a".repeat(40)).repeat(2400);
+        setup.push_str("\x1b[12;1Ha pinned\x1b[1;11r\x1b[11;1H");
+        let mut window = IdleWindow::searched("a", setup.as_bytes());
+        let all = window.matches().len();
+        assert!(all > 90_000, "fixture: {all}");
+
+        let mut shown = 0;
+        for _ in 0..60 {
+            window.now += FRAME;
+            let batches = [SCROLL, UNSCROLL, SCROLL, UNSCROLL, SCROLL, UNSCROLL];
+            let mut snap = window.harness.feed(b"");
+            for batch in batches {
+                snap = window.harness.feed(batch);
+            }
+            window.harness.follow_reflow(&snap);
+            assert_eq!(window.matches(), [], "no result outlives the output");
+            window.draw(&snap);
+            if window.requests > 0 {
+                window.serve();
+                window.now += FRAME;
+                window.frame(&[]);
+                // Let the search finish, and draw the frame it asks for.
+                window.wakes.recv_timeout(GUARD).expect("a finished search");
+                window.now += FRAME;
+                window.frame(&[]);
+                if !window.matches().is_empty() {
+                    shown += 1;
+                }
+            }
+        }
+        let _ = window.frame(&[SCROLL, UNSCROLL, SCROLL, UNSCROLL, SCROLL, UNSCROLL]);
+
+        window.assert_recovers(all, "a pinned");
+        assert!(shown > 0, "fixture: searches finished during the output");
+    }
+
+    #[test]
+    fn a_search_dropped_at_the_stage_limit_comes_back_once_the_output_stops() {
+        let mut setup = "needle\r\n-\r\n".repeat(20);
+        setup.push_str("\x1b[12;1Hneedle pinned\x1b[1;11r\x1b[11;1H");
+        let mut window = IdleWindow::searched("needle", setup.as_bytes());
+        let all = window.matches().len();
+
+        // Fifty scrolls and unscrolls a batch, within what one log entry
+        // holds. The PTY thread answers no request while this lasts.
+        let batch = [SCROLL, UNSCROLL].concat().repeat(50);
+        let mut frames = 0;
+        while !window.matches().is_empty() {
+            window.now += FRAME;
+            let _ = window.frame(&[batch.as_slice(); 4]);
+            frames += 1;
+            assert!(frames <= 8, "the stage limit was not reached");
+        }
+        assert!(
+            frames * 400 > SEARCH_CHAIN_STAGE_LIMIT,
+            "fixture: dropped by the limit, not before it: {frames}"
+        );
+        assert!(window.requests > 0, "a fresh search was asked for");
+
+        window.assert_recovers(all, "needle pinned");
+    }
+
+    #[test]
+    fn frames_return_and_matches_arrive_with_a_splice_and_a_corpus_on_every_frame() {
+        let (hold, probe) = Hold::at_row(2);
+        let (mut harness, snap) = pinned_pane(probe);
+        harness.send_search_reply();
+        harness.show_frame(&snap, Vec::new());
+        hold.wait_until_held();
+
+        let frame = |harness: &mut ShowHarness| {
+            let snap = scroll(harness);
+            harness.send_search_reply();
+            harness.show_frame(&snap, Vec::new());
+            snap
+        };
+        for _ in 0..30 {
+            let _ = frame(&mut harness);
+        }
+        assert_eq!(harness.view_state.search_state.matches, Vec::new());
+        hold.release();
+        // The held scan's answer is read after yet another splice.
+        worker(&harness.view_state.search_state).wait_for_answer();
+        let snap = frame(&mut harness);
+
+        assert_on_needles(&harness, &snap);
+    }
+
+    #[test]
+    fn a_corpus_cut_before_splices_the_pane_has_followed_is_searched() {
+        let (mut harness, snap) = pinned_pane(WorkerProbe::default());
+        // The frame that asks for a corpus.
+        harness.show_frame(&snap, Vec::new());
+        let _ = scroll(&mut harness);
+        let late = harness.emulator_search_corpus();
+        let _ = scroll(&mut harness);
+        let snap = scroll(&mut harness);
+        harness.send_corpus(late);
+        harness.show_frame(&snap, Vec::new());
+        harness.settle_search();
+
+        assert_on_needles(&harness, &snap);
+    }
+
+    #[test]
+    fn an_answer_newer_than_the_pane_waits_and_is_not_translated_again() {
+        let (mut harness, old) = pinned_pane(WorkerProbe::default());
+        let new = harness.feed(b"\r\n-\r\n-");
+        harness.send_search_reply();
+        harness.show_frame(&old, Vec::new());
+        worker(&harness.view_state.search_state).wait_for_answer();
+        harness.show_frame(&old, Vec::new());
+
+        let search = &harness.view_state.search_state;
+        assert_eq!(search.matches, Vec::new(), "the pane is not there yet");
+        assert!(search.waiting_answer.is_some());
+
+        harness.follow_reflow(&new);
+        harness.show_frame(&new, Vec::new());
+        assert!(harness.view_state.search_state.waiting_answer.is_none());
+        assert_on_needles(&harness, &new);
+    }
+
+    #[test]
+    fn a_resize_during_a_scan_drops_its_result() {
+        let (hold, probe) = Hold::at_row(2);
+        let (mut harness, snap) = pinned_pane(probe);
+        harness.send_search_reply();
+        harness.show_frame(&snap, Vec::new());
+        hold.wait_until_held();
+
+        let narrow = harness.resize_to_cols(20);
+        harness.follow_reflow(&narrow);
+        hold.release();
+        harness.show_frame(&narrow, Vec::new());
+
+        let search = &harness.view_state.search_state;
+        assert_eq!(search.matches, Vec::new());
+        assert_eq!(search.last_known_extent, None);
+        assert_eq!(search.splices.stage_count(), 0);
+    }
+
+    #[test]
+    fn many_scrolls_are_kept_as_one_stage() {
+        let (mut harness, snap) = pinned_pane(WorkerProbe::default());
+        harness.send_search_reply();
+        harness.show_frame(&snap, Vec::new());
+        harness.settle_search();
+
+        for _ in 0..50 {
+            let _ = scroll(&mut harness);
+            assert_eq!(harness.view_state.search_state.splices.stage_count(), 1);
+        }
+    }
+
+    #[test]
+    fn nothing_outstanding_keeps_no_splices() {
+        let (mut harness, _) = pinned_pane(WorkerProbe::default());
+        for _ in 0..3 {
+            let _ = scroll(&mut harness);
+        }
+        assert_eq!(harness.view_state.search_state.splices.stage_count(), 0);
+    }
+
+    #[test]
+    fn a_removed_row_loses_its_match_and_the_focus_stays_on_its_text() {
+        let (hold, probe, armed) = Hold::once_armed();
+        let (mut harness, snap) = pinned_pane(probe);
+        harness.send_search_reply();
+        harness.show_frame(&snap, Vec::new());
+        harness.settle_search();
+        let before = harness.view_state.search_state.matches.len();
+        // The pinned line is the newest match.
+        harness.view_state.search_state.current_match = before - 1;
+
+        // Search a second corpus, held, while an unscroll removes rows.
+        armed.store(true, Ordering::SeqCst);
+        harness.send_search_reply();
+        harness.show_frame(&snap, Vec::new());
+        hold.wait_until_held();
+        let snap = harness.feed(b"\x1b[3+T");
+        harness.follow_reflow(&snap);
+        let followed = harness.view_state.search_state.matches.clone();
+        assert!(
+            followed.len() < before,
+            "fixture: matched rows were removed"
+        );
+        hold.release();
+        worker(&harness.view_state.search_state).wait_for_answer();
+        harness.show_frame(&snap, Vec::new());
+
+        let search = &harness.view_state.search_state;
+        assert_eq!(search.matches, followed, "the scan's rows are gone too");
+        let pinned = harness.row_starting_with(&snap, "needle pinned");
+        assert_eq!(search.current().map(|m| m.row), Some(pinned));
+    }
+
+    #[test]
+    fn a_splice_that_keeps_the_extent_still_makes_the_corpus_stale() {
+        let mut search = open_search("x", WorkerProbe::default());
+        give(&mut search, &["x"]);
+
+        let spliced = ReflowGeneration::ZERO.next();
+        assert_eq!(
+            search.step_corpus(None, extent(1), spliced, 10.0),
+            CorpusRequest::Send
+        );
+    }
+
+    /// A log of `count` splices that add one stage each to a chain that keeps
+    /// them apart.
+    fn splice_log(count: usize) -> ReflowLog {
+        let mut log = ReflowLog::default();
+        for _ in 0..count {
+            log.push(ReflowRemap::splice(
+                RowNumber::ZERO,
+                0,
+                1,
+                RowNumber::ZERO.saturating_add(1),
+            ));
+        }
+        log
+    }
+
+    #[test]
+    fn a_reply_from_inside_a_folded_span_is_dropped_and_asked_for_again() {
+        // One past what the log holds, so that its first two entries are
+        // folded and the generation between them is gone.
+        let log = splice_log(MAX_REFLOW_LOG_ENTRIES + 1);
+        let inside = ReflowGeneration::ZERO.next();
+        let applied = log.latest();
+        for (cut, accepted) in [(inside, false), (inside.next(), true)] {
+            let mut search = open_search("x", WorkerProbe::default());
+            let request = search.step_corpus(None, extent(1), ReflowGeneration::ZERO, 0.0);
+            assert_eq!(request, CorpusRequest::Send);
+            search.follow_splices(log.entries(), applied);
+
+            let request = search.step_corpus(Some(corpus_at(&["x"], cut)), extent(1), applied, 1.0);
+            assert_eq!(
+                search.last_known_extent.is_some(),
+                accepted,
+                "cut at {cut:?}"
+            );
+            // Stale either way, so another is asked for.
+            assert_eq!(request, CorpusRequest::Send);
+        }
+    }
+
+    /// While a request is in flight every followed splice is a link of its
+    /// own. Consecutive scrolls among them still cost one stage a match, so a
+    /// full set of matches is brought up to date.
+    #[test]
+    fn an_answer_is_carried_through_separately_held_scrolls_as_one_stage() {
+        let mut search = open_search("x", WorkerProbe::default());
+        let _ = search.step_corpus(None, extent(1), ReflowGeneration::ZERO, 0.0);
+        let mut log = ReflowLog::default();
+        for n in 0..3 {
+            log.push(ReflowRemap::splice(
+                RowNumber::ZERO.saturating_add(5 + n),
+                0,
+                1,
+                RowNumber::ZERO.saturating_add(20 + n),
+            ));
+        }
+        search.follow_splices(log.entries(), log.latest());
+        assert_eq!(search.splices.stage_count(), 3, "fixture: held apart");
+
+        let below = MatchSpan {
+            row: RowNumber::ZERO.saturating_add(10),
+            col_start: 0,
+            col_end: 0,
+        };
+        search.waiting_answer = Some(SearchAnswer {
+            query: Arc::new(SearchQuery {
+                text: "x".to_owned(),
+                syntax: QuerySyntax::Literal,
+                case: CaseMatching::Insensitive,
+            }),
+            extent: extent(20),
+            reflow: Arc::default(),
+            outcome: Ok(SearchResults {
+                matches: vec![below; MATCH_CAP],
+                total: MatchTotal::Exact,
+            }),
+        });
+        search.advance_search(log.latest());
+
+        assert_eq!(search.matches.len(), MATCH_CAP);
+        assert_eq!(search.matches[0].row, RowNumber::ZERO.saturating_add(13));
+    }
+
+    #[test]
+    fn the_stage_limit_is_kept_up_to_and_dropped_past() {
+        for (stages, kept) in [
+            (SEARCH_CHAIN_STAGE_LIMIT - 1, SEARCH_CHAIN_STAGE_LIMIT - 1),
+            (SEARCH_CHAIN_STAGE_LIMIT, SEARCH_CHAIN_STAGE_LIMIT),
+            (SEARCH_CHAIN_STAGE_LIMIT + 1, 0),
+        ] {
+            let mut search = open_search("x", WorkerProbe::default());
+            // A request in flight keeps every boundary after it.
+            let _ = search.step_corpus(None, extent(1), ReflowGeneration::ZERO, 0.0);
+            let mut log = ReflowLog::default();
+            for _ in 0..stages {
+                let applied = log.latest();
+                // As the PTY thread does once the pane acknowledges.
+                log.prune_through(applied);
+                log.push(ReflowRemap::splice(
+                    RowNumber::ZERO,
+                    0,
+                    1,
+                    RowNumber::ZERO.saturating_add(1),
+                ));
+                search.follow_splices(log.entries(), log.latest());
+            }
+            assert_eq!(search.splices.stage_count(), kept, "{stages} stages");
+            assert_eq!(
+                search.buffer_request_state == BufferRequestState::Pending,
+                kept > 0,
+                "past the limit the search starts again"
+            );
+        }
     }
 
     // ── What the bar is told ────────────────────────────────────────────────
@@ -1035,6 +1917,7 @@ pub(super) mod tests {
         };
         harness.view_state.search_state = open_search("x", probe);
         let snap = harness.feed(b"x");
+        harness.follow_reflow(&snap);
         harness.send_search_reply();
         harness.show_frame(&snap, Vec::new());
         harness.show_frame(&snap, Vec::new());
@@ -1048,6 +1931,7 @@ pub(super) mod tests {
         // Nothing more is fetched for a search that cannot run.
         let _ = harness.input_rx.try_iter().count();
         let snap = harness.feed(b"\r\nmore");
+        harness.follow_reflow(&snap);
         harness.show_frame(&snap, Vec::new());
         assert!(
             harness.input_rx.try_iter().all(|event| !matches!(
@@ -1159,6 +2043,7 @@ pub(super) mod tests {
         // An empty query first: its corpus is extracted too, but not here.
         harness.view_state.search_state = open_search("", probe);
         let snap = harness.feed(b"hello");
+        harness.follow_reflow(&snap);
         harness.send_search_reply();
         harness.show_frame(&snap, Vec::new());
         harness.view_state.search_state.query = "hello".to_owned();
@@ -1202,11 +2087,13 @@ pub(super) mod tests {
                 })),
                 era: 0,
                 revision,
+                chain: Arc::default(),
             }));
         };
         let post = || {
             shared.corpus.store(Some(Arc::new(PostedCorpus {
                 corpus: corpus(&["x"]),
+                reflow: Arc::default(),
                 era: 0,
             })));
         };

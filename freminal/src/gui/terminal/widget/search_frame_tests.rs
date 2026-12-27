@@ -18,6 +18,7 @@ use crate::gui::test_support::ShowHarness;
 /// of the bar's: egui only measures a new area on its first frame.
 fn searching(harness: &mut ShowHarness, query: &str) -> TerminalSnapshot {
     let snap = harness.feed(b"hello");
+    harness.follow_reflow(&snap);
     let search = &mut harness.view_state.search_state;
     search.is_open = true;
     search.regex_mode = true;
@@ -69,6 +70,7 @@ fn a_search_that_finds_nothing_says_so_on_every_frame() {
 fn a_frame_with_search_open_searches_the_reply_it_takes() {
     let mut harness = ShowHarness::new();
     let snap = harness.feed(b"hello");
+    harness.follow_reflow(&snap);
     harness.view_state.search_state.is_open = true;
     harness.view_state.search_state.query = "ell".to_owned();
 
@@ -86,6 +88,7 @@ fn a_frame_with_search_open_searches_the_reply_it_takes() {
 fn a_frame_with_search_closed_throws_a_late_reply_away() {
     let mut harness = ShowHarness::new();
     let snap = harness.feed(b"hello");
+    harness.follow_reflow(&snap);
     assert!(!harness.view_state.search_state.is_open);
 
     harness.send_search_reply();

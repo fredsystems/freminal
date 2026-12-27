@@ -38,7 +38,7 @@ use super::{
     panes::PaneId,
     renderer::MatchHighlight,
     search_engine::{MatchTotal, QUERY_CHAR_LIMIT},
-    view_state::{SearchState, SearchStatus, ViewState},
+    view_state::{BarReport, BarTint, SearchState, SearchStatus, ViewState},
 };
 
 // ---------------------------------------------------------------------------
@@ -307,6 +307,52 @@ pub fn jump_to_next_command(view_state: &mut ViewState, snap: &TerminalSnapshot)
 //  Overlay UI
 // ---------------------------------------------------------------------------
 
+/// How long after an edit the bar goes on saying what it said before it, in
+/// seconds of frame time.
+///
+/// Long enough for a frame and a trip to the search thread and back, so that an
+/// ordinary search changes the bar once; short enough that what is still shown
+/// is not taken for the answer.
+const EDIT_HOLD_SECONDS: f64 = 0.2;
+
+/// What the counter says while a search is awaited.
+const SEARCHING: &str = "Searching\u{2026}";
+
+/// What the bar says at frame time `now`, and how long until it says something
+/// else with no further input.
+///
+/// While the query awaits its answer the bar goes on saying what it said, for
+/// [`EDIT_HOLD_SECONDS`] from the first edit not answered. Later edits do not
+/// extend that, or steady typing over a slow search would hold an old answer
+/// for good.
+fn bar_report(search: &mut SearchState, now: f64) -> (BarReport, Option<std::time::Duration>) {
+    if !search.awaits_answer() {
+        let nothing = !search.query.is_empty()
+            && (search.found_nothing() || matches!(search.status, SearchStatus::Rejected(_)));
+        search.bar.unanswered_since = None;
+        search.bar.shown = BarReport {
+            counter: match_counter(search),
+            tint: if nothing {
+                BarTint::NoMatch
+            } else {
+                BarTint::Plain
+            },
+        };
+        return (search.bar.shown.clone(), None);
+    }
+    let since = *search.bar.unanswered_since.get_or_insert(now);
+    let left = since + EDIT_HOLD_SECONDS - now;
+    if left > 0.0 {
+        let left = std::time::Duration::try_from_secs_f64(left).ok();
+        return (search.bar.shown.clone(), left);
+    }
+    search.bar.shown = BarReport {
+        counter: SEARCHING.to_owned(),
+        tint: BarTint::Plain,
+    };
+    (search.bar.shown.clone(), None)
+}
+
 /// The text of the search bar's match counter.
 ///
 /// "No matches" is said only of a search that finished. A query that was
@@ -318,7 +364,7 @@ fn match_counter(search: &SearchState) -> String {
     } else if search.query.is_empty() {
         String::new()
     } else if matches!(search.status, SearchStatus::Searching { .. }) {
-        "Searching\u{2026}".to_owned()
+        SEARCHING.to_owned()
     } else if !search.matches.is_empty() {
         let more = match search.match_total {
             MatchTotal::Exact => "",
@@ -355,11 +401,8 @@ fn show_search_bar_row_1(
         // When the query found nothing or was rejected, tint the text-edit
         // background red so that state is visible even without reading the
         // labels.
-        let search = &view_state.search_state;
-        // Only a finished search tints the field; `query_error` also reports
-        // the previous query's error while the next is being searched for.
-        let no_matches = !search.query.is_empty()
-            && (search.found_nothing() || matches!(search.status, SearchStatus::Rejected(_)));
+        let now = ui.input(|i| i.time);
+        let (before_edit, _) = bar_report(&mut view_state.search_state, now);
         // Tint from the palette error color so the no-match
         // state follows the theme (no hard-coded red).
         let error_color = ui.visuals().error_fg_color;
@@ -370,7 +413,7 @@ fn show_search_bar_row_1(
             .desired_width(180.0)
             .char_limit(QUERY_CHAR_LIMIT)
             .lock_focus(true);
-        if no_matches {
+        if before_edit.tint == BarTint::NoMatch {
             text_edit = text_edit.background_color(no_match_bg);
         }
 
@@ -397,8 +440,12 @@ fn show_search_bar_row_1(
             response.request_focus();
         }
 
-        // Match counter.
-        ui.label(match_counter(&view_state.search_state));
+        // Match counter. Asked again, as the field may just have been edited.
+        let (report, changes_in) = bar_report(&mut view_state.search_state, now);
+        if let Some(wait) = changes_in {
+            ui.ctx().request_repaint_after(wait);
+        }
+        ui.label(report.counter);
 
         // ← Prev button.
         let prev_response = ui.button("<").on_hover_text("Previous match");
@@ -624,6 +671,164 @@ mod tests {
             }
         }
         chars
+    }
+
+    // ── What the bar keeps saying after an edit ──────────────────────────
+
+    /// An open search whose answer for `query`, `rows` matches, has been
+    /// shown.
+    fn answered(query: &str, rows: usize) -> SearchState {
+        let mut search = SearchState {
+            is_open: true,
+            query: query.to_owned(),
+            ..SearchState::default()
+        };
+        answer(&mut search, rows);
+        let _ = bar_report(&mut search, 0.0);
+        search
+    }
+
+    fn answer(search: &mut SearchState, matches: usize) {
+        let span = MatchSpan {
+            row: RowNumber::ZERO,
+            col_start: 0,
+            col_end: 0,
+        };
+        search.replace_matches(vec![span; matches]);
+    }
+
+    /// Edit the query, as a key in the field does before the search thread is
+    /// told.
+    fn edit(search: &mut SearchState, query: &str) {
+        query.clone_into(&mut search.query);
+    }
+
+    fn says(search: &mut SearchState, now: f64) -> (String, BarTint) {
+        let (report, _) = bar_report(search, now);
+        (report.counter, report.tint)
+    }
+
+    fn plain(counter: &str) -> (String, BarTint) {
+        (counter.to_owned(), BarTint::Plain)
+    }
+
+    fn found_none() -> (String, BarTint) {
+        ("No matches".to_owned(), BarTint::NoMatch)
+    }
+
+    #[test]
+    fn an_edit_is_held_until_the_limit_and_no_longer() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        let (report, changes_in) = bar_report(&mut search, 10.0);
+        assert_eq!(report.counter, "1/2");
+        assert_eq!(
+            changes_in,
+            Some(std::time::Duration::from_secs_f64(EDIT_HOLD_SECONDS))
+        );
+        assert_eq!(says(&mut search, 10.0 + 0.199), plain("1/2"));
+        let (report, changes_in) = bar_report(&mut search, 10.0 + 0.201);
+        assert_eq!(report.counter, SEARCHING);
+        assert_eq!(changes_in, None);
+    }
+
+    #[test]
+    fn keys_typed_during_the_hold_do_not_extend_it() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        assert_eq!(says(&mut search, 10.0), plain("1/2"));
+        edit(&mut search, "abc");
+        assert_eq!(says(&mut search, 10.15), plain("1/2"));
+        edit(&mut search, "abcd");
+        assert_eq!(says(&mut search, 10.21), plain(SEARCHING));
+    }
+
+    #[test]
+    fn a_held_no_matches_does_not_return_once_searching_was_said() {
+        let mut search = answered("zz", 0);
+        assert_eq!(search.bar.shown.counter, "No matches");
+        edit(&mut search, "zzz");
+        assert_eq!(says(&mut search, 10.0), found_none(), "held");
+        assert_eq!(says(&mut search, 10.3), plain(SEARCHING));
+        edit(&mut search, "zzzz");
+        assert_eq!(says(&mut search, 10.31), plain(SEARCHING));
+    }
+
+    #[test]
+    fn a_held_count_gives_way_to_the_new_answer_at_once() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        assert_eq!(says(&mut search, 10.0), plain("1/2"));
+        answer(&mut search, 0);
+        assert_eq!(says(&mut search, 10.01), found_none());
+        // The next edit starts a hold of its own.
+        edit(&mut search, "a");
+        assert_eq!(says(&mut search, 11.0), found_none());
+    }
+
+    #[test]
+    fn a_cleared_query_leaves_nothing_to_hold() {
+        let mut search = answered("zz", 0);
+        edit(&mut search, "");
+        assert_eq!(says(&mut search, 10.0), plain(""));
+        edit(&mut search, "y");
+        assert_eq!(says(&mut search, 10.01), plain(""));
+    }
+
+    #[test]
+    fn a_broken_pattern_typed_after_a_good_query_never_says_no_matches() {
+        let mut search = answered("a", 2);
+        search.regex_mode = true;
+        answer(&mut search, 2);
+        let _ = bar_report(&mut search, 9.0);
+        edit(&mut search, "a(");
+        for now in [10.0, 10.1, 10.3] {
+            assert_ne!(says(&mut search, now).0, "No matches", "at {now}");
+        }
+        search.reject_query(QueryError::PatternTooLarge);
+        assert_eq!(says(&mut search, 10.4), (String::new(), BarTint::NoMatch));
+    }
+
+    #[test]
+    fn an_unavailable_search_is_said_at_once() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        search.status = SearchStatus::Unavailable;
+        assert_eq!(says(&mut search, 10.0), plain("Search unavailable"));
+    }
+
+    #[test]
+    fn the_bar_asks_for_a_frame_when_the_hold_ends() {
+        let ctx = egui::Context::default();
+        // Fades and the blinking text cursor ask for frames of their own.
+        ctx.all_styles_mut(|style| {
+            style.animation_time = 0.0;
+            style.visuals.text_cursor.blink = false;
+        });
+        let mut view_state = ViewState::new();
+        view_state.search_state = answered("a", 2);
+        edit(&mut view_state.search_state, "ab");
+        let terminal_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut wait = std::time::Duration::MAX;
+        // Several passes at one time, past those egui asks for to lay out the
+        // new area and give the field the focus.
+        for _ in 0..5 {
+            let input = egui::RawInput {
+                time: Some(10.0),
+                screen_rect: Some(terminal_rect),
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let _ = show_search_bar(ui, &mut view_state, terminal_rect, PaneId::first());
+            });
+            // Nothing paints it.
+            output.textures_delta.clear();
+            wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(
+            wait <= std::time::Duration::from_secs_f64(EDIT_HOLD_SECONDS) && !wait.is_zero(),
+            "{wait:?}"
+        );
     }
 
     // ── SearchOverlaySafety::combine ─────────────────────────────────────
