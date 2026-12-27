@@ -537,10 +537,9 @@ pub(super) struct PerWindowState {
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must
     /// run against the active pane's `ViewState` + PTY `input_tx`.
     ///
-    /// The menu bar itself cannot dispatch these directly because it runs
-    /// with `&mut PerWindowState` (no pane view-state access), so it pushes
-    /// here.  Drained and dispatched at the top of the active pane's input
-    /// processing each frame.
+    /// The menu bar pushes here instead of dispatching while it draws.
+    /// Drained each frame by `FreminalGui::dispatch_menu_action`, after the
+    /// chrome dialogs are drawn and before the pane loop.
     pub(super) pending_menu_actions: Vec<freminal_common::keybindings::KeyAction>,
 
     /// The panes where Reset Terminal was refused because their program had

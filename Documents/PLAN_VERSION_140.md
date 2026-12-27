@@ -321,6 +321,9 @@ yet; the lane that implements one rewrites its text.
 
 #### 260.4 — One invoke path for any `KeyAction`
 
+**Done**, with `260.C5` fixed here. The Copy arm moved unchanged into its own function to keep the
+exhaustive match within the line limit.
+
 - **Files:** `actions.rs`; `terminal/input.rs` (visibility of `dispatch_binding_action` and
   `ResetRefusal` only); `window.rs` (the comment at 537 only).
 - **Change:** `dispatch_menu_action` sends the scroll actions, `ClearScrollback`, the folds and the
@@ -488,7 +491,8 @@ stated. The orchestrator confirmed every home on 2026-12-26.
 - **`260.C4` — Zoom Pane has no pane-count guard on the key path** (`actions.rs:1224`). A lone pane
   can be marked zoomed, and `spawn_split_pane` was not seen to clear the mark, so a later split may
   leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.**
-- **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Home: 260.4.**
+- **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Fixed in
+  260.4.**
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
   menu asks for a name; the action saves at once under a timestamp, because the same action is also
   the prompt's own confirmation. A palette entry would inherit that. Ruled a bug (`R260.8`).

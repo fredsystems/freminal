@@ -649,6 +649,9 @@ fn request_output_range_copy(
 /// this call site.  Those actions are collected in `deferred_actions` so the
 /// caller can propagate them to the GUI layer.
 ///
+/// `view_state` must already have followed `snap`'s reflows and hold its scroll
+/// offset, as the frame's pane loop leaves it.
+///
 /// **All bound keys are consumed** — they are never forwarded to the PTY,
 /// regardless of whether the action is handled here or deferred.
 ///
@@ -661,7 +664,7 @@ fn request_output_range_copy(
 // functions that each forward one variant, which adds indirection without
 // clarity. Suppressing for this specific function.
 #[allow(clippy::too_many_lines)]
-pub(super) fn dispatch_binding_action(
+pub(in crate::gui) fn dispatch_binding_action(
     action: KeyAction,
     view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
