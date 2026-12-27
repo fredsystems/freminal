@@ -140,8 +140,57 @@ fn expand_by_shadow_margin(area_rect: Rect, shadow: Shadow) -> Rect {
 /// the window) or in the other screen's namespace is simply not drawn.
 ///
 /// The current match uses `is_current = true`; all others use `is_current = false`.
+///
+/// The matches must be in ascending row order, which is the order a search
+/// returns them in and which translating them through splices keeps. Only the
+/// matches in the window are then visited, however many there are.
 #[must_use]
 pub fn matches_to_highlights(
+    state: &SearchState,
+    window_start: RowNumber,
+    term_height: usize,
+) -> Vec<MatchHighlight> {
+    let first = state
+        .matches
+        .partition_point(|span| span.row < window_start);
+    let highlights: Vec<_> = state
+        .matches
+        .iter()
+        .enumerate()
+        .skip(first)
+        .map_while(|(i, span)| {
+            // `None` past the window, and for the other screen's rows, which
+            // all number after every primary row.
+            let row = span
+                .row
+                .rows_after(window_start)
+                .filter(|&row| row < term_height)?;
+            Some(MatchHighlight {
+                row,
+                col_start: span.col_start,
+                col_end: span.col_end,
+                is_current: i == state.current_match,
+            })
+        })
+        .collect();
+    // Only what was looked at, and its neighbours: checking every match would
+    // cost the walk this avoids.
+    debug_assert!(
+        state
+            .matches
+            .iter()
+            .skip(first.saturating_sub(1))
+            .take(highlights.len().saturating_add(2))
+            .is_sorted_by_key(|span| span.row),
+        "search matches are in row order"
+    );
+    highlights
+}
+
+/// [`matches_to_highlights`] by looking at every match, whatever their order:
+/// what the binary search is checked against.
+#[cfg(test)]
+fn matches_to_highlights_by_walking(
     state: &SearchState,
     window_start: RowNumber,
     term_height: usize,
@@ -582,13 +631,20 @@ mod tests {
     use crate::gui::test_support::natural_widths;
     use std::sync::Arc;
 
+    use proptest::prelude::*;
+    use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
+
+    use crate::gui::search_worker::carry_span;
+
     use crate::gui::search_worker::WorkerSlot;
     use freminal_common::buffer_states::cluster_table::{
         ClusterLookup, ClusterTable, ClusterTableView,
     };
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
-    use freminal_terminal_emulator::{ReflowGeneration, io::SearchCorpus, snapshot::BufferExtent};
+    use freminal_terminal_emulator::{
+        ReflowGeneration, ReflowRemap, io::SearchCorpus, snapshot::BufferExtent,
+    };
 
     fn literal(text: &str) -> SearchQuery {
         SearchQuery {
@@ -671,6 +727,200 @@ mod tests {
             }
         }
         chars
+    }
+
+    // ── The binary search against a walk of every match ───────────────────
+
+    /// The columns of the random matches' grid.
+    const COLUMNS: usize = 80;
+
+    /// The first row number of the alternate screen.
+    const ALTERNATE_FIRST: u64 = 1 << 63;
+
+    /// A runner that generates the same cases on every run.
+    fn reproducible(cases: u32) -> TestRunner {
+        TestRunner::new_with_rng(
+            ProptestConfig::with_cases(cases),
+            TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+        )
+    }
+
+    /// Matches in document order, several often sharing a row, some ending in
+    /// the last column; `gaps` are the rows between one match and the next.
+    fn spans_from(first: u64, matches: &[(usize, usize, usize)]) -> Vec<MatchSpan> {
+        let mut row = RowNumber::new(first);
+        let mut col = 0;
+        matches
+            .iter()
+            .map(|&(gap, skip, len)| {
+                if gap > 0 || col + skip >= COLUMNS {
+                    row = row.saturating_add(gap.max(1));
+                    col = 0;
+                }
+                let col_start = col + skip;
+                let col_end = (col_start + len).min(COLUMNS - 1);
+                col = col_end + 1;
+                MatchSpan {
+                    row,
+                    col_start,
+                    col_end,
+                }
+            })
+            .collect()
+    }
+
+    fn matches_strategy() -> impl Strategy<Value = Vec<(usize, usize, usize)>> {
+        prop::collection::vec(
+            (
+                prop_oneof![3 => Just(0_usize), 2 => Just(1), 1 => 2..6_usize],
+                prop_oneof![4 => 0..12_usize, 1 => Just(COLUMNS - 1)],
+                0..10_usize,
+            ),
+            0..60,
+        )
+    }
+
+    #[test]
+    fn highlights_by_binary_search_are_the_highlights_of_a_full_walk() {
+        let alternate = ALTERNATE_FIRST;
+        assert_eq!(RowNumber::new(alternate), RowNumber::ALTERNATE_BASE);
+        let bases = [0, 1_000, alternate];
+        let strategy = (
+            0..bases.len(),
+            matches_strategy(),
+            // Matches of the other screen after primary ones.
+            prop::option::weighted(0.2, matches_strategy()),
+            0..bases.len(),
+            0..80_usize,
+            0..14_usize,
+            0..64_usize,
+        );
+        // Windows seen: with no matches, with none visible among some, with
+        // the current match visible and not, and cut off at each end.
+        let seen = std::cell::RefCell::new([0_usize; 6]);
+        reproducible(20_000)
+            .run(
+                &strategy,
+                |(base, matches, others, window_base, offset, term_height, current)| {
+                    let mut spans = spans_from(bases[base], &matches);
+                    if base < 2
+                        && let Some(others) = others
+                    {
+                        spans.extend(spans_from(alternate, &others));
+                    }
+                    let state = SearchState {
+                        matches: spans,
+                        current_match: current,
+                        ..SearchState::default()
+                    };
+                    // From before the first match to past the last, mostly on
+                    // the screen the matches are on.
+                    let window_base = if window_base == 0 {
+                        bases[window_base]
+                    } else {
+                        bases[base]
+                    };
+                    let start = RowNumber::new(window_base).saturating_add(offset);
+                    let start = start.checked_offset(-10).unwrap_or(start);
+
+                    let walked = matches_to_highlights_by_walking(&state, start, term_height);
+                    prop_assert_eq!(&matches_to_highlights(&state, start, term_height), &walked);
+
+                    let mut seen = seen.borrow_mut();
+                    let shown_current = walked.iter().any(|h| h.is_current);
+                    let rows: Vec<_> = state.matches.iter().map(|m| m.row).collect();
+                    seen[0] += usize::from(rows.is_empty());
+                    seen[1] += usize::from(!rows.is_empty() && walked.is_empty());
+                    seen[2] += usize::from(shown_current);
+                    seen[3] += usize::from(!walked.is_empty() && !shown_current);
+                    seen[4] += usize::from(!walked.is_empty() && rows[0] < start);
+                    seen[5] += usize::from(
+                        !walked.is_empty()
+                            && rows
+                                .last()
+                                .is_some_and(|&row| row >= start.saturating_add(term_height)),
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let seen = seen.into_inner();
+        assert!(seen.iter().all(|&count| count > 100), "{seen:?}");
+    }
+
+    /// What the binary search relies on: whatever splices do to matches, those
+    /// that survive stay in order. Any splice at all, merged or not, on either
+    /// screen, including ones no store could produce.
+    #[test]
+    fn splices_keep_matches_in_document_order() {
+        let alternate = ALTERNATE_FIRST;
+        // Against zero and the boundary between the screens, where a move can
+        // leave a namespace.
+        let bases = [0, 1_000, alternate - 30, alternate];
+        let splice = (0..bases.len(), 0..60_u64, 0..8_usize, 0..8_usize, 0..90_u64);
+        let strategy = (
+            0..bases.len(),
+            matches_strategy(),
+            prop::option::weighted(0.3, matches_strategy()),
+            prop::collection::vec(splice, 1..12),
+        );
+        reproducible(5_000)
+            .run(&strategy, |(base, matches, others, splices)| {
+                let mut spans = spans_from(bases[base], &matches);
+                if base < 2
+                    && let Some(others) = others
+                {
+                    spans.extend(spans_from(alternate, &others));
+                }
+                let stages: Vec<_> = splices
+                    .iter()
+                    .map(|&(base, at, removed, inserted, old_end)| {
+                        ReflowRemap::splice(
+                            RowNumber::new(bases[base] + at),
+                            removed,
+                            inserted,
+                            RowNumber::new(bases[base] + old_end),
+                        )
+                    })
+                    .collect();
+                let mut merged = ReflowRemap::default();
+                for stage in &stages {
+                    merged.chain(stage.clone());
+                }
+                for carried in [
+                    spans
+                        .iter()
+                        .filter_map(|&span| carry_span(&stages, span))
+                        .collect::<Vec<_>>(),
+                    spans
+                        .iter()
+                        .filter_map(|&span| carry_span([&merged], span))
+                        .collect(),
+                ] {
+                    prop_assert!(
+                        carried.is_sorted_by_key(|m| (m.row, m.col_start)),
+                        "{carried:?}"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "search matches are in row order")]
+    fn highlights_refuse_matches_out_of_row_order() {
+        let at = |row| MatchSpan {
+            row: RowNumber::new(row),
+            col_start: 0,
+            col_end: 0,
+        };
+        let state = SearchState {
+            matches: vec![at(5), at(3)],
+            ..SearchState::default()
+        };
+        let _ = matches_to_highlights(&state, RowNumber::ZERO, 10);
     }
 
     // ── What the bar keeps saying after an edit ──────────────────────────

@@ -1633,16 +1633,33 @@ matches kept). `81.C9`, `81.C10` and `81.C13` are fixed; `81.C14` is what remain
 - **New code only, against 1 ms:** idle 34.5 ns; one scroll with 1,000 matches 6.7 µs and with 100,000
   0.644 ms; three stages that do not merge 8.3 µs at 1,000, and 0.57 µs at 100,000, where the matches are
   dropped; taking in an answer 5.9 µs and 0.585 ms. `refresh` leaves out the taking in.
+- **What `splice` times:** carrying every shown match through the scroll. In that benchmark all of them are
+  in scrollback, where rows keep their numbers, so each is checked and none changes row. That is the usual
+  case, since only rows below the scrolled region are renumbered. `splice_and_accept` (81.7) has matches
+  that do change row.
 
 #### 81.7 — Highlights cost what is visible
 
-- **Scope:** `search.rs`.
+- **Scope:** `search.rs`; `benches/search_bench.rs`; for `81.C16` only, `view_state.rs`,
+  `search_worker.rs` and the production part of `reflow_anchors.rs` (`R81.25`).
+- **`81.C16`, in this order:** time the frame that both moves 100,000 matches and takes in an answer. Only
+  if it passes 1 ms, try to bring it under.
+- **If moving the old matches is skipped,** the answer that replaces them must already be in hand, for the
+  current query, and certain to be used in the same frame. An expected answer is not enough: it can be
+  dropped (`81.C14`, or the work limit), and the highlights would then stay on the wrong rows. A test must
+  show that a dropped or late answer leaves the highlights moved.
 - **Deliverable:** `matches_to_highlights` finds the visible matches by binary search, relying on the
   document order that 81.5 guarantees and debug-asserts.
 - **Tests:** the existing highlight tests unchanged, plus equality with a full walk over random spans.
+  The full walk stays as a test-only function: it is the oracle for the fast path.
 - **Prohibitions:** no change to the returned highlights.
 - **Stop:** translation after a splice can leave matches out of order.
 - **Gate:** `highlights/10000`.
+
+**Built, not yet timed.** The search for visible matches needs them in row order. A splice cannot break it:
+rows above it stay, removed rows are dropped, and all rows below move by the same amount; a random test
+covers 5,000 chains, merged and unmerged, on both screens. The debug assertion checks only the matches
+visited and their neighbours. 20,000 random cases agree with the full walk.
 
 #### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
 
@@ -1791,8 +1808,8 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   are dropped as each text arrives, so at most eight are kept, one for each thing that can still need
   one. The same 2,000,000 texts now add 4 KiB. Tests prove that closing search and a re-wrap leave none
   alive, and that a pane with search closed gains none.
-- **`81.C16` — at the match cap, one frame can pass 1 ms.** A frame can both move the shown matches after a
-  scroll (0.644 ms at 100,000) and take in an answer (0.585 ms). Together that is about 1.2 ms, over the
+- **`81.C16` — at the match cap, one frame can pass 1 ms.** A frame can both carry the shown matches through
+  a scroll (0.644 ms at 100,000) and take in an answer (0.585 ms). Together that is about 1.2 ms, over the
   1 ms bar: 7% of a 60 Hz frame and 18% of a 144 Hz frame. Added from two measurements, not measured as
   one frame. It needs output above a pinned line, about 80,000 matches or more, and an answer landing in
   that frame. All three must
@@ -1903,6 +1920,8 @@ Taken by the orchestrator on 2026-12-27.
 - **Also for the pull request:** put the hand-over figure and the taking-in figure side by side; mention
   the one run in 55 that the script discarded and repeated; and state the idle frame, 34.5 ns, since
   search open with nothing happening is the common case.
+- **`R81.25`** — the files above are granted for 81.7 only. In the pull request, compare `81.C16`'s frame
+  with 51 ms (about 40 times less), and keep that apart from the heavy regex's 591 ms to 5.2 µs.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions
