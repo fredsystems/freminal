@@ -19,6 +19,7 @@ use freminal_buffer::{
     row::{LineWidth, Row},
 };
 use freminal_common::buffer_states::{
+    buffer_type::BufferType,
     cell_width::WidthSource,
     ftcs::MarkerKey,
     kitty_graphics::ImageUsageHint,
@@ -487,11 +488,17 @@ impl Session {
             Op::InsertMode(mode) => self.insert_mode = *mode,
             Op::LineWidth(width) => self.set_line_width(*width),
             Op::Resize { columns, rows } => {
+                let width = self.buffer.terminal_width();
                 // The PTY thread always sits at the live bottom (offset 0).
                 let _ = self.buffer.set_size(*columns, *rows, 0);
                 // The handler hands the remap on to the things that follow
                 // rows; nothing here does, so it is dropped.
                 let _ = self.buffer.take_reflow_remap();
+                // Any width change reflows the primary screen, showing or
+                // parked. The alternate screen is only clipped.
+                if self.buffer.terminal_width() != width {
+                    self.oracles.forget_screen(BufferType::Primary);
+                }
             }
             Op::EnterAlternate(entry) => self.enter_alternate(*entry),
             Op::LeaveAlternate => {
@@ -513,6 +520,8 @@ impl Session {
                 self.insert_mode = Irm::Replace;
                 self.reverse_wrap = ReverseWrapAround::DontWrap;
                 self.xt_rev_wrap2 = XtRevWrap2::Disabled;
+                self.oracles.forget_screen(BufferType::Primary);
+                self.oracles.forget_screen(BufferType::Alternate);
             }
             Op::TabForwardOne => self.buffer.advance_to_next_tab_stop(),
             Op::TabForward(n) => self.buffer.tab_forward(*n),
@@ -652,6 +661,7 @@ impl Session {
             AlternateEntry::SavingAndCleared => {
                 self.buffer.save_cursor();
                 self.buffer.switch_to_alternate_cleared();
+                self.oracles.forget_screen(BufferType::Alternate);
             }
         }
     }

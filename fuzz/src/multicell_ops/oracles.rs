@@ -16,11 +16,12 @@
 //! the number of the block's top row, remembered from when the row could be
 //! read.
 //!
-//! Each screen's memory of partial blocks follows that screen's rows, not the
-//! operation that changed them or which screen is showing: once every row that
-//! held a block at the last check of a screen has left its numbering (a reflow,
-//! which the parked primary also gets, a full reset, a cleared alternate
-//! screen), the memory is forgotten.
+//! Each screen keeps its own memory of partial blocks, forgotten when the
+//! driver says an operation replaced that screen's rows
+//! ([`Oracles::forget_screen`]): a reflow, which the parked primary also gets,
+//! a full reset, a cleared alternate screen. Row numbers cannot tell this: a
+//! scroll region starting at the top row saves lines to history and renumbers
+//! the rows below it, so the numbers move past a block that has not.
 //!
 //! What the block rules cannot judge:
 //!
@@ -473,9 +474,6 @@ pub struct Oracles {
     tops: HashMap<BufferType, Vec<TopRow>>,
     /// The top-left cells the check in progress has read, by row index.
     seen_tops: Vec<(usize, usize, BlockSignature)>,
-    /// One past the newest row of each screen that held a block, or was packed
-    /// and so may have, at its last check.
-    held_end: HashMap<BufferType, RowNumber>,
     /// The window at the last snapshot, for the epoch rule.
     previous: Option<WindowRender>,
 }
@@ -534,6 +532,15 @@ impl Oracles {
         Self::default()
     }
 
+    /// Forget the partial blocks of `screen`, whose rows have all been
+    /// replaced: a reflow erases every block it cannot keep whole, and a fresh
+    /// store holds none, so whatever is found partial afterwards must be so on
+    /// its own.
+    pub(super) fn forget_screen(&mut self, screen: BufferType) {
+        self.partial.remove(&screen);
+        self.tops.remove(&screen);
+    }
+
     /// The structure oracles, after one operation.
     ///
     /// # Errors
@@ -564,39 +571,10 @@ impl Oracles {
         clusters: &ClusterTable,
         first: RowNumber,
     ) -> Result<(), OracleFailure> {
-        self.forget_replaced_rows(first);
         self.excuse_evicted_tops(rows, first);
         self.check_rows(rows, clusters)?;
         self.remember_tops(rows, first);
-        self.remember_held_end(rows, first);
         Ok(())
-    }
-
-    /// Forget this screen's partial blocks once none of the rows that held
-    /// one is retained. A reflow and a fresh store number their rows past all
-    /// earlier ones, and leave no block partial: whatever is found partial
-    /// afterwards must be so on its own.
-    fn forget_replaced_rows(&mut self, first: RowNumber) {
-        if self
-            .held_end
-            .get(&self.screen)
-            .is_some_and(|end| first >= *end)
-        {
-            self.partial.remove(&self.screen);
-            self.tops.remove(&self.screen);
-        }
-    }
-
-    /// Record how far down this screen's rows a block may be.
-    fn remember_held_end(&mut self, rows: &[Row], first: RowNumber) {
-        let last = rows
-            .iter()
-            .rposition(|row| row.is_evicted() || row.blocks() != RowBlocks::Absent);
-        self.held_end.remove(&self.screen);
-        if let Some(index) = last {
-            self.held_end
-                .insert(self.screen, first.saturating_add(index + 1));
-        }
     }
 
     /// Record as partial every block whose top row was numbered below `first`,
@@ -690,10 +668,9 @@ impl Oracles {
     /// a signature not met has no remnant left, and a fresh block like it is
     /// held to being whole again.
     ///
-    /// A packed row cannot be read without decompressing it, so a block whose
-    /// top row is packed is invisible to the scan. An edit can tear such a
-    /// block (its lower rows, on the screen, are erased while the top row sits
-    /// in history), and an unscroll can later restore the top row on its own.
+    /// A packed row cannot be read without decompressing it, so what is left
+    /// of a partial block there is invisible to the scan, and comes back when
+    /// the row is unpacked (an unscroll, a read of the history).
     /// While any row is packed, the signatures remembered from earlier checks
     /// are therefore kept alongside the ones just met: this adds no signature
     /// to them, and the memory is dropped again as soon as no row is packed,

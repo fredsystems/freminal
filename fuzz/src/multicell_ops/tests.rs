@@ -476,6 +476,76 @@ fn a_primary_reflow_keeps_the_alternate_screens_partial_blocks() {
     assert_eq!(Session::new(header).run(&ops, 1), Ok(()));
 }
 
+/// A scroll region starting at the top row saves lines to history and
+/// renumbers the rows below it, so one long write moves the oldest row number
+/// past a partial block that has stayed on the screen. It is still partial.
+#[test]
+fn a_partial_block_stays_excused_when_a_region_scroll_renumbers_past_it() {
+    use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+    let header = Header {
+        columns: 4,
+        rows: 6,
+        scrollback_limit: 1,
+        snapshot_spacing: 1,
+    };
+    let ops = [
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "a".to_owned(),
+        },
+        Op::CursorPosition { x: 0, y: 5 },
+        Op::LineFeed,
+        Op::LineFeed,
+        Op::Unscroll(1),
+        Op::CursorPosition { x: 0, y: 0 },
+        Op::InsertLines(3),
+        Op::ScrollRegion { top: 1, bottom: 2 },
+        Op::CursorPosition { x: 0, y: 1 },
+        Op::Text("m".repeat(30)),
+    ];
+    assert_eq!(Session::new(header).run(&ops, 1), Ok(()));
+}
+
+/// Saved rows that hold only the lower half of a block, below blank rows, do
+/// not put that half back: the screen it is restored to was cleared, so
+/// nothing is left of the block to excuse it.
+#[test]
+fn restoring_rows_does_not_bring_back_the_lower_half_of_a_block() {
+    use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+    use super::ops::EraseDisplay;
+
+    let header = Header {
+        columns: 4,
+        rows: 6,
+        scrollback_limit: 1,
+        snapshot_spacing: 1,
+    };
+    let ops = [
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "a".to_owned(),
+        },
+        Op::CursorPosition { x: 0, y: 5 },
+        Op::LineFeed,
+        Op::LineFeed,
+        Op::Unscroll(1),
+        Op::CursorPosition { x: 0, y: 0 },
+        Op::InsertLines(3),
+        Op::SaveScreenRows { first: 0, last: 5 },
+        Op::EraseDisplay(EraseDisplay::All),
+        Op::RestoreScreenRows,
+    ];
+    assert_eq!(Session::new(header).run(&ops, 1), Ok(()));
+}
+
 /// What every committed input decodes to, one line each. A change to how
 /// bytes become operations that alters one of these moves the meaning of a
 /// saved input, and the corpus kept outside the repository with it: add
