@@ -370,8 +370,8 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 159 | GUI Anchors Through Reflow                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 158 (same lane)          |
 | 258 | Remove the Legacy OSC 133 Marker            | `PLAN_VERSION_140.md` (Task 258)              | Planned     | None (was B.79)               |
 | 259 | GUI-Originated Changes in Recordings        | `PLAN_VERSION_140.md` (Task 259)              | Planned     | Task 210 (was B.36)           |
-| 260 | v0.14.0 UI and Action Foundation            | `PLAN_VERSION_140.md` (Task 260)              | Planned     | None                          |
-| 261 | Chrome Painter Idiom and Chrome Font        | `PLAN_VERSION_140.md` (Task 261)              | Planned     | None (absorbs B.13)           |
+| 260 | v0.14.0 UI and Action Foundation            | `PLAN_VERSION_140.md` (Task 260)              | Complete    | None                          |
+| 261 | Chrome Painter Idiom and Chrome Font        | `PLAN_VERSION_140.md` (Task 261)              | In progress | None (absorbs B.13)           |
 | 262 | Modern-Look Retrofit                        | `PLAN_VERSION_140.md` (Task 262)              | Planned     | Tasks 261, 79, 83             |
 
 ---
@@ -1091,6 +1091,7 @@ Update this section as tasks complete:
 | 249  | 2026-12-24 | 2026-12-26 | R249.1-R249.2; 249.1-249.5, C1; fixes Task 251 (same root cause); PR #735                                 |
 | 251  | 2026-12-24 | 2026-12-26 | fixed by Task 249 (EL erases the whole block); PR #735                                                    |
 | 257  | 2026-12-24 | 2026-12-26 | R257.1-R257.6; 257.0-257.4, C1-C4; hands-on build confirmed; PR #736                                      |
+| 260  | 2026-12-26 | 2026-12-27 | 260.1-260.6, C1-C8 (C1 B.83, C2/C6/C8 to 83, C3/C4 to 96, C7 fixed here); PR #741 (`d6223e22`)            |
 
 ---
 
