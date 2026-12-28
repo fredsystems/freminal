@@ -1207,7 +1207,9 @@ findings come from reading the code, not from running it. The text below says "p
 `panes/mod.rs`, `layout_ops.rs`, `freminal-common/src/layout.rs` and `docs/layouts.md` until it
 merges, so 78.1 and everything from 78.4 wait for it. Subtasks keep their numbers.
 
-Serial. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
+Serial. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three commands under
+"Verification" above. **Every commit that changes code also passes `cargo xtask check-msrv`,
+`cargo xtask check-macos` and `cargo xtask check-windows` first** (`R78.3`).
 An implementer that needs a file outside its list stops and reports.
 
 - **78.1 — One seed for every pane.** _Files:_ `tab_spawning.rs`, `app_impl.rs` (the two spawns).
@@ -1308,6 +1310,10 @@ An implementer that needs a file outside its list stops and reports.
   later animation task), so 78.10 waits for a further grant.
 - **`R78.2` (orchestrator, 2026-12-28).** `78.C1` is fixed here after 78.5, `main.rs` included, and is
   reproduced before it is fixed. `78.C2` goes to `FUTURE_PLANS.md` B.94.
+- **`R78.3` (orchestrator, 2026-12-28).** Granted for 78.2 and 78.3: `freminal-common/src/lib.rs`,
+  `freminal-common/src/config_write.rs`, `nix/home-manager-module.nix` and
+  `xtask/src/site_data/config.rs`. The minimum-Rust and macOS checks join this task's verification,
+  because `cargo xtask test` covers neither and both failed in CI on Task 81's pull request.
 - **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
   itself, in 78.11, once Task 263 has merged.
 
