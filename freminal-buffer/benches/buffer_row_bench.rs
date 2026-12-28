@@ -2549,14 +2549,15 @@ fn bench_wide_line_edits(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
-// Benchmark: EL 0 on rows that do not wrap, and on a wide glyph's gap
+// Benchmark: EL 0 on rows that do not wrap, and on a wide glyph's gap, empty
+// and holding old text
 // ---------------------------------------------------------------
 
 /// Columns of the EL 0 screens.
 const EL_COLS: usize = 80;
 /// Rows EL 0 is run on in each sample.
 const EL_ROWS: usize = 24;
-/// The column the text of the wrapped screen leaves unwritten on each row.
+/// The column the text of the wrapped screens leaves a gap on each row.
 const EL_GAP_COLUMN: usize = EL_COLS - 1;
 
 /// An 80x24 screen of 24 short lines, so no row continues the one above it.
@@ -2586,16 +2587,32 @@ fn wide_gap_el_buffer() -> Buffer {
         "a".repeat(EL_GAP_COLUMN) + &format!("中{}", "a".repeat(EL_COLS - 3)).repeat(EL_ROWS);
     let mut buf = Buffer::new(EL_COLS, EL_ROWS + 1);
     buf.insert_text(&TChar::from_str_lossy(&text, &mut ClusterTable::new()));
-    assert_wide_gaps(&buf);
+    assert_wide_gaps(&buf, &TChar::Space);
     buf
 }
 
-/// Every row after the first continues the line, past a one-column gap.
-fn assert_wide_gaps(buf: &Buffer) {
+/// The letter [`wide_gap_old_text_el_buffer`] leaves in each gap.
+const EL_OLD_LETTER: TChar = TChar::Ascii(b'b');
+
+/// [`wide_gap_el_buffer`] with a letter in each row's gap, as old text there
+/// would be. Writing it ends no wrap.
+fn wide_gap_old_text_el_buffer() -> Buffer {
+    let mut buf = wide_gap_el_buffer();
+    for y in 0..EL_ROWS {
+        buf.set_cursor_pos(Some(EL_GAP_COLUMN), Some(y));
+        buf.insert_text(&[EL_OLD_LETTER]);
+    }
+    assert_wide_gaps(&buf, &EL_OLD_LETTER);
+    buf
+}
+
+/// Every row after the first continues the line, past a one-column gap holding
+/// `gap`, onto a wide glyph.
+fn assert_wide_gaps(buf: &Buffer, gap: &TChar) {
     assert_eq!(buf.rows().len(), EL_ROWS + 1);
     for pair in buf.rows().windows(2) {
         assert_eq!(pair[1].join, RowJoin::ContinueLogicalLine);
-        assert_eq!(pair[0].resolve_cell(EL_GAP_COLUMN).tchar(), &TChar::Space);
+        assert_eq!(pair[0].resolve_cell(EL_GAP_COLUMN).tchar(), gap);
         assert!(pair[1].resolve_cell(0).is_head());
     }
 }
@@ -2617,9 +2634,14 @@ fn bench_erase_line(c: &mut Criterion) {
     // No EL 0 may run here: a count of its instructions would include it,
     // whichever benchmark is selected. That these erases keep every wrap is
     // checked by the tests of the erase functions.
-    let cases: [ElCase; 2] = [
+    let cases: [ElCase; 3] = [
         ("el0_unwrapped_80x24", unwrapped_el_buffer, 40),
         ("el0_wide_gap_80x24", wide_gap_el_buffer, EL_GAP_COLUMN),
+        (
+            "el0_wide_gap_old_text_80x24",
+            wide_gap_old_text_el_buffer,
+            EL_GAP_COLUMN,
+        ),
     ];
     for (id, build, column) in cases {
         group.bench_function(id, |b| {

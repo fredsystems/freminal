@@ -297,3 +297,160 @@ fn a_line_one_column_short_over_an_old_wrap_of_wide_characters_still_joins() {
 
     assert_eq!(emu.internal.handler.buffer().rows()[1].join, CONT);
 }
+
+/// `bytes` on a `cols` by `height` screen, then the margins turned off and the
+/// screen widened to 30 columns: every row holding text.
+fn widened(cols: usize, height: usize, bytes: &str) -> Vec<(RowJoin, String)> {
+    let (mut emu, _rx) = emulator(cols, height);
+    emu.handle_incoming_data(bytes.as_bytes());
+    emu.handle_incoming_data(b"\x1b[?69l");
+    resize(&mut emu, 30, height);
+    rows(&emu)
+}
+
+/// EL 0 over columns that hold nothing, past column 0, leaves the line whole.
+#[test]
+fn el_0_over_an_empty_gap_keeps_the_line_whole() {
+    let cases = [
+        (
+            "under a left margin",
+            (12, 5),
+            "\x1b[?69h\x1b[3;10s\x1b[1;3Habcdefg\u{4e2d}kl\x1b[1;10H\x1b[K",
+            "  abcdefg  \u{4e2d} kl",
+        ),
+        (
+            "with the margins off again",
+            (12, 5),
+            "\x1b[?69h\x1b[3;10s\x1b[1;3Habcdefg\u{4e2d}kl\x1b[?69l\x1b[1;10H\x1b[K",
+            "  abcdefg  \u{4e2d} kl",
+        ),
+        (
+            "after a scroll inside margins",
+            (10, 2),
+            "\x1b[?69h\x1b[1;4s\x1b[1;1Habcdef\x1b[1;6s\x1b[2;1HABCDE\u{4e2d}G\x1b[?69l\x1b[1;6H\x1b[K",
+            "ABCDE\u{4e2d} G",
+        ),
+        (
+            "at a right margin with the margins off again",
+            (12, 5),
+            "\x1b[?69h\x1b[1;8s\x1b[1;1Habcdefg\u{4e2d}kl\x1b[?69l\x1b[1;9H\x1b[K",
+            "abcdefg\u{4e2d} kl",
+        ),
+        (
+            "with text left of the margin and the margins off again",
+            (12, 5),
+            "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Habcdefg\u{4e2d}kl\x1b[?69l\x1b[1;10H\x1b[K",
+            "  abcdefgP \u{4e2d} kl",
+        ),
+    ];
+    for (case, (cols, height), bytes, line) in cases {
+        assert_eq!(
+            widened(cols, height, bytes),
+            expected(&[(NEW, line)]),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_combining_mark_after_el_2_is_dropped_as_after_a_newline() {
+    let erased = widened(
+        10,
+        5,
+        "abcdefghijklm\x1b[1;1H\x1b[2Kabcdefghij\x1b[2;1H\u{301}",
+    );
+    let newline = widened(10, 5, "abcdefghij\r\nklm\x1b[2;1H\u{301}");
+
+    assert_eq!(erased, newline);
+    assert_eq!(erased, expected(&[(NEW, "abcdefghij"), (NEW, "klm")]));
+}
+
+#[test]
+fn words_cleared_over_an_erased_narrow_wrap_stay_apart() {
+    let cases = [
+        ("EL 2", "\x1b[2Kone\r\n\x1b[2Ktwo"),
+        ("EL 0 before the text", "\x1b[Kone\r\n\x1b[Ktwo"),
+        ("EL 0 after the text", "one\x1b[K\r\ntwo\x1b[K"),
+    ];
+    for (case, bytes) in cases {
+        let rows = widened(10, 4, &format!("abcdefghijklm\x1b[H{bytes}"));
+        assert_eq!(rows, expected(&[(NEW, "one"), (NEW, "two")]), "{case}");
+    }
+}
+
+/// The wide character that did not fit starts the next row at the left margin,
+/// and EL 0 over the old text in the gap leaves the line whole.
+#[test]
+fn el_0_over_old_text_in_a_gap_at_a_left_margin_keeps_the_line_whole() {
+    let cases = [
+        (
+            "under the margins",
+            (12, 5),
+            "\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[1;10H\x1b[K",
+            "  abcdefg  \u{4e2d} kl",
+        ),
+        (
+            "with the margins off again",
+            (12, 5),
+            "\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[?69l\x1b[1;10H\x1b[K",
+            "  abcdefg  \u{4e2d} kl",
+        ),
+        (
+            "with text left of the margin",
+            (12, 5),
+            "\x1b[?69h\x1b[3;10s\x1b[2;1HP\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[1;10H\x1b[K",
+            "  abcdefgP \u{4e2d} kl",
+        ),
+        (
+            "with margins set after the wrap",
+            (10, 5),
+            "zzzzzzzzzz\x1b[1;1Habcdefghi\u{4e2d}kl\x1b[?69h\x1b[3;10s\x1b[1;10H\x1b[K",
+            "abcdefghi\u{4e2d} kl",
+        ),
+        (
+            "with text right of the margins",
+            (14, 4),
+            "\x1b[1;12HXYZ\x1b[?69h\x1b[3;10s\x1b[1;3Habcdefg\u{4e2d}kl\x1b[1;10H\x1b[K",
+            "  abcdefg  \u{4e2d} kl",
+        ),
+    ];
+    for (case, (cols, height), bytes, line) in cases {
+        assert_eq!(
+            widened(cols, height, bytes),
+            expected(&[(NEW, line)]),
+            "{case}"
+        );
+    }
+}
+
+/// A known limit: a scroll inside margins leaves the row's record of the
+/// column it wrapped at behind, so EL 0 over old text in the gap counts no
+/// column blanked there and ends a wrap that is real.
+#[test]
+fn el_0_over_old_text_after_a_scroll_inside_margins_splits_the_line() {
+    let rows = widened(
+        10,
+        2,
+        "\x1b[?69h\x1b[1;4s\x1b[1;1Habcdef\x1b[1;6s\x1b[2;1Hzzzzzz\x1b[2;1HABCDE\u{4e2d}G\x1b[?69l\x1b[1;6H\x1b[K",
+    );
+
+    assert_eq!(rows, expected(&[(NEW, "ABCDE"), (NEW, "\u{4e2d} G")]));
+}
+
+/// A known limit: the wide glyph wrapped to column 2, the left margin then,
+/// and nothing records that. With the margins off again the first text of the
+/// next row is the `P` left of it, so EL 0 over old text in the gap does not
+/// find the glyph and ends a wrap that is real.
+#[test]
+fn el_0_over_old_text_with_the_margins_gone_and_text_left_of_them_splits_the_line() {
+    let rows = widened(
+        12,
+        5,
+        "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[?69l\x1b[1;10H\x1b[K",
+    );
+
+    assert_eq!(
+        rows,
+        expected(&[(NEW, "  abcdefg"), (NEW, "P \u{4e2d} kl")])
+    );
+}

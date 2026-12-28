@@ -795,11 +795,10 @@ fn the_tall_block_wrap_seed_holds_the_wrap_above_the_erased_block() {
 }
 
 /// The seed clears the one column a wide glyph did not fit in, after the glyph
-/// has wrapped past it. It was written to reach that allowance of the
-/// erased-wrap oracle, which no other committed input did, and comes from no
-/// crash.
+/// has wrapped past it. It was written to reach that case of the erased-wrap
+/// oracle and comes from no crash.
 #[test]
-fn the_wide_gap_wrap_seed_reaches_the_allowance_for_a_kept_wrap() {
+fn the_wide_gap_wrap_seed_reaches_the_rule_for_an_erase_of_blanks() {
     let bytes =
         crate::corpus_files::read(&corpus_dir("seeds").join("erase_keeps_wrap_over_wide_gap"));
     let input = decode_input(&bytes);
@@ -808,7 +807,7 @@ fn the_wide_gap_wrap_seed_reaches_the_allowance_for_a_kept_wrap() {
         session.run(&input.ops, input.header.snapshot_spacing),
         Ok(())
     );
-    assert_eq!(session.wrap_checks().kept_over_gap, 1);
+    assert_eq!(session.wrap_checks().kept_over_blanks, 1);
 }
 
 /// The seed wraps a row ending in a tall block, then types on the block's
@@ -1031,5 +1030,26 @@ fn a_whole_copy_of_an_erased_block_is_not_taken_for_its_stub() {
             holds_tall_block_cell(&session),
             "{name}: a whole block of the same shape is on the screen"
         );
+    }
+}
+
+/// Each input clears, with EL 0, a column holding old text where a wide glyph
+/// did not fit under a left margin: the one committed way into the case of the
+/// erased-wrap oracle that allows a kept wrap over text.
+#[test]
+fn the_left_margin_gap_inputs_reach_the_allowance_for_a_kept_wrap() {
+    for name in [
+        "el_0_over_old_text_in_a_gap_at_a_left_margin",
+        "el_0_over_old_text_in_a_gap_with_text_left_of_the_margin",
+    ] {
+        let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
+        let input = decode_input(&bytes);
+        let mut session = Session::new(input.header);
+        assert_eq!(
+            session.run(&input.ops, input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        assert_eq!(session.wrap_checks().kept_over_gap, 1, "{name}");
     }
 }

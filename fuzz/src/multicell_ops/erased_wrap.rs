@@ -23,9 +23,14 @@
 //!
 //! Wraps that must end:
 //!
-//! - **The cursor row**, after ECH, DCH, EL 0 or EL 2, whatever they blanked.
-//!   Not after a count of zero, or DCH with the cursor outside the left and
-//!   right margins, which do nothing.
+//! - **The cursor row**, after ECH, DCH or EL 2, whatever they blanked. Not
+//!   after a count of zero, or DCH with the cursor outside the left and right
+//!   margins, which do nothing.
+//! - **The cursor row after EL 0** that starts at column 0, or that erases
+//!   text with no gap to allow for (below). It starts at the cursor, or at the
+//!   head of a wide glyph or the left edge of a block under the cursor, and it
+//!   erases text when a stored cell from there on is anything but a narrow
+//!   space outside any block.
 //! - **The rows ED clears**: the cursor row and every row below it (ED 0), the
 //!   screen rows above the cursor (ED 1), every screen row (ED 2).
 //! - **The cursor row after EL 1 or ED 1**, exactly when no text is left on
@@ -34,15 +39,19 @@
 //!   the top left, ED 1 from the last cell): it no longer continues the
 //!   scrollback.
 //!
-//! The cursor row's wrap may stay after one EL 0: it starts past column 0 and
-//! blanks at least one column, up to the column the row wrapped at, and fewer
-//! than the wide glyph or text sizing block starting the next row needs. A
-//! shell clears the column such a character did not fit in before printing it.
-//! The column is the one the buffer recorded when a write wrapped off the row,
+//! The cursor row's wrap may stay after an EL 0 that erases text over a gap:
+//! it starts past column 0 and blanks at least one column, up to the column
+//! the row wrapped at, and fewer than the wide glyph or text sizing block
+//! starting the next row needs. A shell clears the column such a character did
+//! not fit in before printing it, and the gap may hold text from before the
+//! line wrapped. That character is looked for at the first text of the next
+//! row and, while DECLRMM is on, at the left margin. The column the row
+//! wrapped at is the one the buffer recorded when a write wrapped off the row,
 //! else the last column, and nothing else here reads it.
 //!
 //! Wraps that must not end, so every row that wrapped still does:
 //!
+//! - **The cursor row after EL 0** past column 0 that erases no text.
 //! - **After ECH, DCH, ICH, EL, ED 0 or 1 short of a full clear, DECDWL,
 //!   DECDHL or DECSWL**, every wrapping row the rules above do not name,
 //!   whatever its cells did. The cursor row is one of them after ICH and a
@@ -54,14 +63,17 @@
 //!   write and is on neither after it, and no row was added or evicted.
 //!
 //! Not held, so a wrong wrap after these goes unseen: an EL 0 allowed to keep
-//! the cursor row's wrap where the record of the column is missing or stale; an
-//! EL 0 that ends a wrap it may keep; scrolls, line inserts and deletes,
-//! unscrolls, resizes and restores of saved rows; block draws, which can
-//! scroll the screen to make room and leave the cursor above the bottom; a
-//! write that scrolls or adds a row; the rows a full clear does not clear;
-//! ED 3 and ED 22, which drop or move whole rows; and what the cells of packed
-//! rows hold, which are never read, since reading them would decompress them
-//! and so disturb the storage the target is fuzzing.
+//! the cursor row's wrap where the record of the column is missing or stale;
+//! where the next row's first text, or its cell at the left margin now in
+//! force, is a wide glyph or block other than the one that did not fit; where
+//! the margins have changed since the wrap and other text hides that one, so
+//! that the wrap may be ended; an EL 0 that ends a wrap it may keep; scrolls,
+//! line inserts and deletes, unscrolls, resizes and restores of saved rows;
+//! block draws, which can scroll the screen to make room and leave the cursor
+//! above the bottom; a write that scrolls or adds a row; the rows a full clear
+//! does not clear; ED 3 and ED 22, which drop or move whole rows; and what the
+//! cells of packed rows hold, which are never read, since reading them would
+//! decompress them and so disturb the storage the target is fuzzing.
 //!
 //! The joins are metadata and are read for every row. Rows are followed by
 //! number, which these operations leave alone.
@@ -70,7 +82,7 @@ use std::ops::Range;
 
 use freminal_buffer::{
     buffer::Buffer,
-    cell::CellRole,
+    cell::{Cell, CellRole},
     row::{Row, RowJoin},
 };
 use freminal_common::buffer_states::{
@@ -87,9 +99,11 @@ use super::{
 pub struct WrapChecks {
     /// Wrapping cursor rows ECH, DCH, EL 0, EL 2 or ED 0 ended.
     pub cursor_rows: usize,
-    /// Cursor rows left wrapping by an EL 0 over fewer columns than the next
-    /// row's first character needs.
+    /// Cursor rows left wrapping by an EL 0 that erased text over fewer
+    /// columns than the next row's first character needs.
     pub kept_over_gap: usize,
+    /// Cursor rows left wrapping by an EL 0 past column 0 that erased no text.
+    pub kept_over_blanks: usize,
     /// Wrapping rows other than the cursor row that ED ended.
     pub cleared_rows: usize,
     /// Wrapping cursor rows EL 1 or ED 1 left blank, and so ended.
@@ -117,11 +131,14 @@ fn wrap_column(row: &Row) -> usize {
     })
 }
 
-/// Whether no text is left on the row.
-fn holds_no_text(row: &Row) -> bool {
-    row.cells().iter().all(|cell| {
-        cell.role() == CellRole::Narrow && matches!(cell.tchar(), TChar::Space | TChar::Ascii(b' '))
-    })
+/// Whether the cell is anything but a narrow space outside any block.
+fn is_text(cell: &Cell) -> bool {
+    cell.role() != CellRole::Narrow || !matches!(cell.tchar(), TChar::Space | TChar::Ascii(b' '))
+}
+
+/// Whether no text is left on the row from column `first` on.
+fn holds_no_text_from(row: &Row, first: usize) -> bool {
+    !row.cells().iter().skip(first).any(is_text)
 }
 
 /// Whether the row below the row at `index` continues it.
@@ -180,9 +197,18 @@ const fn clears_screen(buffer: &Buffer, op: &Op) -> bool {
     }
 }
 
-/// The cursor row, when `op` is an EL 0 that may leave its wrap: see the
+/// What an EL 0 must do to the cursor row's wrap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum El0 {
+    End,
+    Keep,
+    /// It erased text over what may be a gap.
+    Either,
+}
+
+/// What `op` must do to the cursor row's wrap, when it is an EL 0: see the
 /// module documentation. Worked out from the cells before the erase.
-fn el_0_gap_row(buffer: &Buffer, op: &Op) -> Option<RowNumber> {
+fn el_0_verdict(buffer: &Buffer, op: &Op) -> Option<El0> {
     if !matches!(op, Op::EraseLine(EraseLine::ToEnd)) {
         return None;
     }
@@ -193,17 +219,39 @@ fn el_0_gap_row(buffer: &Buffer, op: &Op) -> Option<RowNumber> {
         CellRole::WideContinuation => cursor.x.saturating_sub(1),
         CellRole::Narrow | CellRole::WideHead => cursor.x,
     };
-    let gap = (wrap_column(row) + 1).saturating_sub(first);
-    let below = buffer
+    Some(if first == 0 {
+        El0::End
+    } else if holds_no_text_from(row, first) {
+        El0::Keep
+    } else if may_be_a_gap(buffer, (wrap_column(row) + 1).saturating_sub(first)) {
+        El0::Either
+    } else {
+        El0::End
+    })
+}
+
+/// Whether `blanked` columns at the end of the cursor row may be a gap that
+/// the character starting the next row did not fit in.
+fn may_be_a_gap(buffer: &Buffer, blanked: usize) -> bool {
+    let Some(below) = buffer
         .rows()
-        .get(cursor.y + 1)
-        .filter(|below| !below.is_evicted())?;
-    let needs = match below.resolve_cell(0).role() {
-        CellRole::WideHead => 2,
-        CellRole::Multicell(block) if block.dx() == 0 && block.dy() == 0 => block.columns(),
-        CellRole::Narrow | CellRole::WideContinuation | CellRole::Multicell(_) => 1,
+        .get(buffer.cursor().pos.y + 1)
+        .filter(|below| !below.is_evicted())
+    else {
+        return false;
     };
-    (first > 0 && gap > 0 && gap < needs).then(|| buffer.row_number_at(cursor.y))
+    let first_text = below.cells().iter().position(is_text);
+    let left_margin =
+        (buffer.is_declrmm_enabled() == Declrmm::Enabled).then(|| buffer.left_right_margins().0);
+    blanked > 0
+        && first_text.into_iter().chain(left_margin).any(|col| {
+            let needs = match below.resolve_cell(col).role() {
+                CellRole::WideHead => 2,
+                CellRole::Multicell(block) if block.dx() == 0 && block.dy() == 0 => block.columns(),
+                CellRole::Narrow | CellRole::WideContinuation | CellRole::Multicell(_) => 1,
+            };
+            blanked < needs
+        })
 }
 
 /// What `op` does to wraps by what its sequence clears, with the cursor where
@@ -260,6 +308,8 @@ pub struct WrapCapture {
     by_text: Option<RowNumber>,
     /// The cursor row, when its wrap may stay: no rule then ends it.
     gap_row: Option<RowNumber>,
+    /// The cursor row, when EL 0 erases no text there and so must keep it.
+    kept_blank: Option<RowNumber>,
     /// The cursor row.
     cursor: Option<RowNumber>,
     cleared_top: Option<RowNumber>,
@@ -273,8 +323,9 @@ impl WrapCapture {
         let cursor = buffer.cursor().pos.y;
         let clears_screen = clears_screen(buffer, op);
         let top = screen_start(buffer);
+        let el_0 = el_0_verdict(buffer, op);
         let mut capture = Self {
-            gap_row: el_0_gap_row(buffer, op),
+            gap_row: (el_0 == Some(El0::Either)).then(|| buffer.row_number_at(cursor)),
             cursor: (cursor < buffer.rows().len()).then(|| buffer.row_number_at(cursor)),
             cleared_top: (clears_screen
                 && buffer
@@ -297,6 +348,8 @@ impl WrapCapture {
             let number = buffer.row_number_at(index);
             if cleared.by_text == Some(index) {
                 capture.by_text = Some(number);
+            } else if index == cursor && el_0 == Some(El0::Keep) {
+                capture.kept_blank = Some(number);
             } else if cleared.ends.contains(&index) {
                 capture.ended.push(number);
             } else if !clears_screen {
@@ -338,6 +391,7 @@ impl WrapCapture {
             checks.held += 1;
         }
         self.check_by_text(buffer, checks)?;
+        self.check_kept_blank(buffer, checks)?;
         if let Some(number) = self.cleared_top {
             if continues(buffer, number) {
                 return Err(OracleFailure::FullClearLeftContinuation {
@@ -366,7 +420,10 @@ impl WrapCapture {
         let Some(index) = buffer.row_index_of(number) else {
             return Ok(());
         };
-        let blank = buffer.rows().get(index).is_some_and(holds_no_text);
+        let blank = buffer
+            .rows()
+            .get(index)
+            .is_some_and(|row| holds_no_text_from(row, 0));
         match (blank, wraps(buffer, index)) {
             (true, true) => Err(OracleFailure::ErasedRowStillWraps {
                 row_number: number.get(),
@@ -381,6 +438,25 @@ impl WrapCapture {
                 Ok(())
             }
         }
+    }
+
+    /// The cursor row of an EL 0 that erased no text still wraps.
+    fn check_kept_blank(
+        &self,
+        buffer: &Buffer,
+        checks: &mut WrapChecks,
+    ) -> Result<(), OracleFailure> {
+        let Some(index) = self
+            .kept_blank
+            .and_then(|number| buffer.row_index_of(number))
+        else {
+            return Ok(());
+        };
+        if !wraps(buffer, index) {
+            return Err(ended_wrongly(buffer, index));
+        }
+        checks.kept_over_blanks += 1;
+        Ok(())
     }
 
     /// Every row a write found continuing still does.
@@ -583,11 +659,14 @@ mod tests {
     #[test]
     fn an_el_0_over_the_gap_a_wide_glyph_left_keeps_the_wrap() {
         // The gap alone, and the gap under text the erase blanks.
-        for line in ["abcdefghi\u{4e2d}", "abcdefghij\u{4e2d}"] {
+        for (line, over_blanks, over_gap) in
+            [("abcdefghi\u{4e2d}", 1, 0), ("abcdefghij\u{4e2d}", 0, 1)]
+        {
             let mut session = wrapped_before(line);
             session.apply(&at(9, 0));
             let checks = checks_of(session, Op::EraseLine(EraseLine::ToEnd));
-            assert_eq!(checks.kept_over_gap, 1, "{line}");
+            assert_eq!(checks.kept_over_blanks, over_blanks, "{line}");
+            assert_eq!(checks.kept_over_gap, over_gap, "{line}");
             assert_eq!(checks.cursor_rows, 0, "{line}");
         }
     }
@@ -607,17 +686,67 @@ mod tests {
     }
 
     #[test]
-    fn a_wrap_kept_by_an_el_0_past_the_end_of_a_double_width_row_is_reported() {
+    fn an_el_0_past_the_end_of_a_double_width_row_must_keep_the_wrap() {
         // The row wraps at column 5, so the erase blanks no column.
         let mut session = Session::new(header());
         session.apply(&Op::LineWidth(LineWidth::DoubleWidth));
         session.apply(&text("abcdefg"));
         assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
         session.apply(&at(5, 0));
-        let row_number = session.buffer().row_number_at(0).get();
+        let el_0 = Op::EraseLine(EraseLine::ToEnd);
+        assert_eq!(check_as(&mut session, &el_0, &[]), Ok(()));
+        let row_number = session.buffer().row_number_at(1).get();
         assert_eq!(
-            check_as(&mut session, &Op::EraseLine(EraseLine::ToEnd), &[]),
-            Err(OracleFailure::ErasedRowStillWraps { row_number })
+            check_as(&mut session, &el_0, &[Op::EraseLine(EraseLine::All)]),
+            Err(OracleFailure::WrapEndedWrongly { row_number })
+        );
+    }
+
+    /// Ten columns under margins from column 3, old text overwritten by a line
+    /// whose wide glyph starts the next row at the margin, and `left` written
+    /// left of the margin there.
+    fn wrapped_at_a_left_margin(left: &str) -> Session {
+        let mut session = Session::new(header());
+        session.apply(&Op::LeftRightMarginMode(Declrmm::Enabled));
+        session.apply(&Op::LeftRightMargins { left: 3, right: 10 });
+        session.apply(&at(0, 1));
+        session.apply(&text(left));
+        for line in ["xxxxxxxx", "abcdefg\u{4e2d}"] {
+            session.apply(&at(2, 0));
+            session.apply(&text(line));
+        }
+        assert!(wraps(session.buffer(), 0), "setup: row 0 wraps");
+        session
+    }
+
+    #[test]
+    fn the_el_0_allowance_looks_at_the_first_text_and_at_the_left_margin() {
+        for left in ["", "P"] {
+            let mut session = wrapped_at_a_left_margin(left);
+            session.apply(&at(9, 0));
+            let checks = checks_of(session, Op::EraseLine(EraseLine::ToEnd));
+            assert_eq!(checks.kept_over_gap, 1, "{left:?}");
+        }
+        // With the margins off, the glyph is the row's first text.
+        let mut session = wrapped_at_a_left_margin("");
+        session.apply(&Op::LeftRightMarginMode(Declrmm::Disabled));
+        session.apply(&at(9, 0));
+        let checks = checks_of(session, Op::EraseLine(EraseLine::ToEnd));
+        assert_eq!(checks.kept_over_gap, 1);
+    }
+
+    #[test]
+    fn a_wrap_ended_by_an_el_0_over_blank_columns_is_reported() {
+        let mut session = wrapped_before("abcdefghi\u{4e2d}");
+        session.apply(&at(9, 0));
+        let row_number = session.buffer().row_number_at(1).get();
+        assert_eq!(
+            check_as(
+                &mut session,
+                &Op::EraseLine(EraseLine::ToEnd),
+                &[Op::EraseLine(EraseLine::All)]
+            ),
+            Err(OracleFailure::WrapEndedWrongly { row_number })
         );
     }
 
@@ -821,10 +950,16 @@ mod tests {
 
     #[test]
     fn the_el_0_allowance_goes_by_the_column_the_row_wrapped_at() {
-        let mut session = wrapped_at_a_margin();
-        session.apply(&at(5, 0));
-        let el_0 = Op::EraseLine(EraseLine::ToEnd);
-        assert_eq!(checks_of(session, el_0).kept_over_gap, 1);
+        // Column 5 holds nothing until a character is written there.
+        for (written, over_blanks, over_gap) in [("", 1, 0), ("x", 0, 1)] {
+            let mut session = wrapped_at_a_margin();
+            session.apply(&at(5, 0));
+            session.apply(&text(written));
+            session.apply(&at(5, 0));
+            let checks = checks_of(session, Op::EraseLine(EraseLine::ToEnd));
+            assert_eq!(checks.kept_over_blanks, over_blanks, "{written:?}");
+            assert_eq!(checks.kept_over_gap, over_gap, "{written:?}");
+        }
     }
 
     #[test]

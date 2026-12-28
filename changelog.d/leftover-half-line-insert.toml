@@ -1,4 +1,4 @@
 kind = "fixed"
 area = "terminal"
-summary = "Inserting, deleting or scrolling lines no longer erases what is left of a large character whose top had already gone."
+summary = "Inserting, deleting or scrolling lines no longer erases what is left of a large character whose top had already gone, unless the move cuts through it."
 prs = [752]

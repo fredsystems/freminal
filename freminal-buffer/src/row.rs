@@ -359,6 +359,16 @@ fn erase_blank_tag(tag: &FormatTag) -> FormatTag {
     }
 }
 
+/// Whether `cell` is anything but an ordinary blank, a narrow space that is no
+/// part of a wide glyph or a text sizing block. The colour or attributes of a
+/// blank do not count.
+const fn is_text(cell: &Cell) -> bool {
+    !matches!(cell.tchar(), TChar::Space | TChar::Ascii(b' '))
+        || cell.is_head()
+        || cell.is_continuation()
+        || cell.multicell().is_some()
+}
+
 impl Row {
     /// Create a new empty row with the given logical width, marked as a `ScrollFill` placeholder.
     #[must_use]
@@ -1829,16 +1839,20 @@ impl Row {
     }
 
     /// Whether no text is left on the row: every stored cell is an ordinary
-    /// blank, a narrow space that is no part of a wide glyph or a text sizing
-    /// block. The colour or attributes of a blank do not count. A packed row
-    /// stores no cells to look at, so ask only of a live one.
+    /// blank (see [`is_text`]). A packed row stores no cells to look at, so
+    /// ask only of a live one.
     pub(crate) fn holds_no_text(&self) -> bool {
-        self.cells().iter().all(|cell| {
-            matches!(cell.tchar(), TChar::Space | TChar::Ascii(b' '))
-                && !cell.is_head()
-                && !cell.is_continuation()
-                && cell.multicell().is_none()
-        })
+        self.holds_no_text_from(0)
+    }
+
+    /// [`Self::holds_no_text`] for column `col` and everything right of it.
+    pub(crate) fn holds_no_text_from(&self, col: usize) -> bool {
+        !self.cells().iter().skip(col).any(is_text)
+    }
+
+    /// The first stored cell that is text. Ask only of a live row.
+    pub(crate) fn first_text_cell(&self) -> Option<&Cell> {
+        self.cells().iter().find(|cell| is_text(cell))
     }
 
     /// Give the row `join`, and the origin that goes with it.

@@ -448,7 +448,8 @@ impl Buffer {
     /// The last column the row at retained index `idx` wrapped at, as
     /// recorded when a write wrapped off it, else the last column a write
     /// would wrap at now. Only EL 0's exception for a wide character that did
-    /// not fit uses it; no other erase judges a wrap by a column.
+    /// not fit uses it, and only for an erase of text; no other erase judges a
+    /// wrap by a column.
     ///
     /// The record can be missing on a row that wraps (the alternate screen was
     /// narrowed past it, or a row operation put a continuation under the row),

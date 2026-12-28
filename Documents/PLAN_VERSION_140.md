@@ -1618,6 +1618,20 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.28`** (orchestrator) — a quiet window is available to time the kept wrap again on the final code.
 - **`R263.29`** (orchestrator) — 263.C12's fix stays although its wrap reason is gone: it is written, tested and
   reviewed, and it stops text vanishing. 263.C11 and 263.C14 are not written yet, so they go to Task 264.
+- **`R263.30`** (maintainer) — EL 0 ends the wrap only if it erased text or started at column 0. The wide character
+  exception stays for gaps that hold old text. Refines `R263.7` and `R263.27`.
+- **`R263.31`** (maintainer) and **`R263.33`** (orchestrator) — dropping a combining mark at the start of a row whose wrap
+  has ended is intended, with a changelog entry. The reason is that the row starts a line, not that text was erased: ECH and
+  DCH end a wrap wherever they act.
+- **`R263.32`** (orchestrator) — the exception looks for the wide character where the next row's text starts, not at
+  column 0. No second rule by the width of the erased text: it would be one more guess on top of a wrong record.
+- **`R263.34`** (maintainer) — two regressions ship as documented limits: 263.C17 and 263.C19, each only where old text is
+  still in a wide character's gap. Both are run on `d337e475` and on the final code first; one that does not reproduce is
+  not listed. The pull request calls them regressions and gives the steps. Both reproduced. With margins still on, the
+  263.C19 case stays whole.
+- **`R263.35`** (orchestrator) — `el0_wide_gap_80x24` used to time EL 0's wide character exception. Its gap is empty, so since
+  `R263.30` it times an erase of blanks, and its figures, counts and times, cannot be compared across that commit.
+  `el0_wide_gap_old_text_80x24` times the exception now. Both are published with that said.
 
 ### Task 263: which rows an erase affects
 
@@ -1789,11 +1803,27 @@ joins are the same in every one.
   left a stale mark, as `main` does: DECDWL over a block at the wrap column, and two on a widened alternate screen.
   **Fixed here** for all five, by using the recorded column. The fuzz check made the same assumption and could not see
   it; it now uses the record too. A row with no record is still judged at its current last column. **Superseded by
-  `R263.27`:** only EL 0's exception still reads the record.
+  `R263.27`:** of the erases, only EL 0's exception still reads the record.
 - **263.C14 — What DECALN leaves of a block can vanish.** Found by the second audit by reading; run by the lead on
   `d337e475` and on this branch, with the same result. DECALN overwrites a block's lower rows and leaves its top rows in
   the scrollback, which also makes "a block only loses whole rows from the top" false. Two code comments said that and
   are corrected. **Scheduled:** Task 264, which holds the steps.
+
+- **263.C15 — EL 0 split lines it had erased nothing from.** Found by the third audit (R57) and by running R51;
+  **introduced by this branch**. With a left margin, a stale record, or the cursor right of the column a row wrapped at,
+  EL 0 over blank columns ended a real wrap. **Fixed here** (`R263.30`).
+- **263.C16 — EL 0 looked for the wide character at column 0.** Found by the lead building the case the text rule leaves;
+  **introduced by this branch**. With a left margin and old text in the gap, a real wrap was ended. **Fixed here**
+  (`R263.32`). The same gap behind a stale record is still split: 263.C17.
+- **263.C17 — A scroll inside left and right margins leaves the wrap column behind.** Found by the second audit (R51); the
+  record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. On this branch it can also make
+  EL 0 split a line, when the gap holds old text. **Scheduled:** Task 264, which holds the sizing.
+- **263.C18 — ED 1 on the last cell of a double-width last row is not a full clear.** Found by the third audit (R62), run by
+  the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Scheduled:** Task 264.
+- **263.C19 — The column a wrap landed on is not recorded.** Found by the lead building the case option A leaves;
+  **introduced by this branch**. With a left margin, text left of it on the next row, and margins then turned off, EL 0
+  over old text in a wide character's gap ends a real wrap. The recorded column is right there, so 263.C17 does not fix
+  it. **Scheduled:** Task 264.
 
 ### Task 263 measurements
 
@@ -1966,7 +1996,7 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
-- **Also here:** 263.C11 and 263.C14, below.
+- **Also here:** 263.C11, 263.C14 and 263.C17 to 263.C19, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
 
@@ -2006,6 +2036,44 @@ The buffer then holds 3 rows and no scrollback. Row 0 is `abcdefghij` with no bl
     overwritten them. `holds_whole_block` (`row_restore.rs`) does not notice such a remnant either, by reading, so a
     restore copies it as if whole.
 - **Verification:** a unit test for each that fails before the fix.
+
+### Task 264: the recorded wrap column after a margin scroll
+
+263.C17. A scroll inside left and right margins moves the text of some columns. The wrap mark and `Row::wrap_column` stay
+with the slot.
+
+- **On `d337e475`:** 10x2, `CSI ?69h CSI 1;4s CSI 1;1H abcdef CSI 1;6s CSI 2;1H ABCDE中G CSI 2;1H U+0301`. The mark goes to the
+  `D` in column 3, because the record still says 3.
+- **Since Task 263:** the same with `zzzzzz` written on row 2 first and then `CSI ?69l CSI 1;6H CSI K` splits `ABCDE中G`. A test in
+  `reflow_wrap_marks.rs` pins it as a limit.
+- **Sizing, by reading:** about 30 to 50 lines in three places. `scroll_slice_up_columns` and `scroll_slice_down_columns`
+  carry every margin scroll. `advance_row_for_wrap` must also record the wrap that causes such a scroll; it records
+  none today, so moving records alone does not fix the case. Nothing in reflow changes.
+- **To decide:** when a record moves, stays or is dropped, since only some of the columns move and the marks do not.
+- **Fixed together with 263.C19**, under its constraint that `Row` must not grow.
+- **Verification:** the two cases above, the combining character tests, `su_margins_straddle` and `sd_margins_straddle`.
+
+### Task 264: the column a wrap landed on
+
+263.C19. `Row::wrap_column` holds the last column written on the row that wrapped. Nothing holds the column the text went on at
+in the next row. Margins on columns 1 to 10 and 3 to 10 both record column 9, but the first lands on column 0 and the
+second on column 2.
+
+- **Steps, run on both:** one line on `d337e475`, split since Task 263. 12x5, `CSI 2;1H P CSI ?69h CSI 3;10s CSI 1;3H zzzzzzzz CSI 1;3H abcdefg中kl CSI ?69l CSI 1;10H CSI K`.
+- **Approach:** record the landing column when the wrap happens. It needs the same upkeep as the wrap column, so do it with
+  263.C17.
+- **Constraint: `Row` and `Cell` must not grow.** Growth of either is a stop condition. `wrap_column` took the last two bytes
+  of padding known to be free, so a second column may need another home. Settle where it lives, with a size assertion,
+  before writing any code; if it cannot be done without growth, stop and report.
+- **263.C17 and 263.C19 are fixed together.** They are two causes: one column goes stale, the other is never recorded. EL 0's
+  exception needs both, and both need the same upkeep when a scroll moves columns.
+- **Verification:** the steps above stay one line.
+
+### Task 264: ED 1 on a double-width last row
+
+263.C18. `erase_to_beginning_of_display` compares the cursor with the screen's width and not with the halved width of the
+row. On 10x3: `L1`, `L2`, 32 characters, then `CSI 3;1H CSI 2K ESC # 6 abcde CSI 3;5H CSI 1J`. The first screen row stays a
+continuation. Check first what xterm does on a double-width row.
 
 ---
 

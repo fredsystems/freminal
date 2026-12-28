@@ -3761,17 +3761,17 @@ line selection, copy and URL detection joined them too.
   `charproc.c`, `screen.c`) flags the row that wraps; freminal marks the row it wraps onto, so ending
   the wrap of row R means giving row R+1 `NewLogicalLine`.
 
-  | Operation            | xterm's flag on the row               | freminal                                    |
-  | -------------------- | ------------------------------------- | ------------------------------------------- |
-  | ECH, DCH             | Cleared, whatever the count           | Same                                        |
-  | EL 0                 | Cleared                               | Same, but **a wide head's gap keeps it**    |
-  | EL 1                 | Kept                                  | **Ended if no text is left on the row**     |
-  | EL 2                 | Kept                                  | **Ended**                                   |
-  | ED 0                 | Cleared from the cursor row down      | Same                                        |
-  | ED 1                 | Cleared above, kept on the cursor row | Same, and the cursor row as EL 1            |
-  | ED 2, ED 0 from home | Cleared on every screen row           | Same, and **the top row starts a new line** |
-  | ICH, DECALN, writing | Kept                                  | Same                                        |
-  | DECDWL, DECDHL       | Not compared                          | Kept                                        |
+  | Operation            | xterm's flag on the row               | freminal                                                                             |
+  | -------------------- | ------------------------------------- | ------------------------------------------------------------------------------------ |
+  | ECH, DCH             | Cleared, whatever the count           | Same                                                                                 |
+  | EL 0                 | Cleared                               | **Ended if it erased text or began at column 0**, but **a wide head's gap keeps it** |
+  | EL 1                 | Kept                                  | **Ended if no text is left on the row**                                              |
+  | EL 2                 | Kept                                  | **Ended**                                                                            |
+  | ED 0                 | Cleared from the cursor row down      | Same                                                                                 |
+  | ED 1                 | Cleared above, kept on the cursor row | Same, and the cursor row as EL 1                                                     |
+  | ED 2, ED 0 from home | Cleared on every screen row           | Same, and **the top row starts a new line**                                          |
+  | ICH, DECALN, writing | Kept                                  | Same                                                                                 |
+  | DECDWL, DECDHL       | Not compared                          | Kept                                                                                 |
 
 - **The differences are deliberate, and they are one principle. Do not "fix" them back to xterm.** xterm's
   rule predates reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45`, selection, printing and
@@ -3782,8 +3782,13 @@ line selection, copy and URL detection joined them too.
   - **kitty** (0.51.1) keeps the flag in the row's last cell, so any erase that covers that cell clears
     it, EL 1 included. Replaying the reproduction through kitty keeps `one` and `two` apart.
   - **tmux** (3.8, `grid_clear_lines`) clears it for a whole-line erase, on that row and on the row above.
-- **EL 0 keeps the wrap over a wide character's gap** (`R263.7`). When a wide glyph or block does not fit in
-  what is left of a row, it moves whole to the next one and leaves a gap. An EL 0 that blanks at least one
+- **EL 0 goes by text, as EL 1 does** (`R263.30`). It ends the wrap only when it started at column 0 or erased text. Over
+  blank columns it changes nothing a reader can see, so the line is still there. xterm clears its flag here. This decision
+  needs no wrap column and no margin, so neither can make it split a line whose text was left alone. The cost: an old
+  stale mark survives an EL 0 over blank columns, as before Task 263.
+- **EL 0 also keeps the wrap over a wide character's gap** (`R263.7`), which matters when old text is still in the
+  gap. When a wide glyph or block does not fit in what is left of a row, it moves whole to the next one and leaves a
+  gap. An EL 0 past column 0 that blanks at least one
   column and fewer than that glyph or block needs keeps the wrap: fish sends exactly this when it redraws a
   wrapped line of wide characters. The test is `wrap_gap_joins`, which copy and word selection already use.
   EL 0 from column 0 always ends the wrap. xterm clears its flag here. This is the same principle as EL 2,
@@ -3801,8 +3806,10 @@ line selection, copy and URL detection joined them too.
   - **Known limit:** text that ends less than one such character or block short of the edge (one column for a
     wide glyph, more for a block), printed with EL 0 over an old wrapped line of them, still joins the row
     below. Its bytes are the same as fish's.
-  - **Known limit:** a left margin is not considered. The next row's first character is read at column 0, so
-    with a left margin an unrelated wide character there can keep a wrap.
+  - **Where the next row starts.** A wrap lands on the left margin, not always on column 0. The character is looked for
+    at the row's first text and, while margins are on, at the left margin.
+  - **Known limit:** with margins turned off again and unrelated text left of where the margin was, the character is not
+    found, and EL 0 over old text in the gap ends the wrap. An unrelated wide character in either place can keep one.
   - **Known limit:** when that EL 0 has a coloured background, the gap is stored as a blank, and copying and
     widening keep it (`abcdefghi 中`). With the default background nothing is stored and the copy has no blank.
 - **The top row after a full clear.** xterm leaves the last scrollback row's flag set, so after `clear` the
@@ -3823,19 +3830,26 @@ line selection, copy and URL detection joined them too.
 - **EL 1 and ED 1 look at what is left on the cursor row.** Its wrap ends only when no text is left anywhere on the
   row. This needs no column, so nothing can make it wrong about where the row wrapped. A row of nothing but spaces
   counts as no text, even if the spaces were printed.
-- **EL 0's wide character exception is the one reader of the recorded column.** Without a record it uses the row's
-  current last column, which is a guess. With a stale record it can decide wrongly either way.
+- **Among the erases, only EL 0's wide character exception reads the recorded column.** (Placing a combining mark reads it
+  too.) Without a record it uses the row's current last column, which is a guess. With a stale record it can decide wrongly
+  either way.
   - **Known limit:** after a line is written under narrow left and right margins and a scroll inside wider ones moves
-    other text onto its row, EL 0 over a real wide character's gap ends the wrap, and EL 0 over text can keep it. The
-    first splits a line that was whole before Task 263.
+    other text onto its row, the record is wrong. EL 0 over a real gap that holds old text then ends the wrap, which splits
+    a line that was whole before Task 263, and EL 0 over text can keep it. The record itself is Task 264's.
 - **A line move treats a leftover block half as whole on its own.** A block counts as cut from above only if the row above
-  holds its previous row, so IL, RI, SD and a scroll of the region above no longer erase what is left of a block whose
-  top was evicted. This was first done for the wider rule. It does not depend on it: the half used to vanish.
-- **The cost is in `?45`.** Backspace at column 0 no longer steps back onto a row above that EL 2 erased, or that
+  holds its previous row, so IL, DL, RI, SD, an unscroll and a scroll of the region above no longer erase what is left of a
+  block whose top was evicted, unless they cut between the rows that are left. This was
+  first done for the wider rule. It does not depend on it: the half used to vanish.
+- **Two other things follow the mark.** The first is `?45`. Backspace at column 0 no longer steps back onto a row
+  above that EL 2 erased, or that
   EL 1 or ED 1 left without text; in xterm it does. Over a wide
   head's gap that EL 0 erased, it does step back, and in xterm it does not. For any other EL 0, ECH, DCH,
   ED 0, ED 2 and the rows above the cursor in ED 1 the change moves `?45` to what xterm does.
-- **One mark for every reader.** Reflow, `?45`, line selection, copy and URL grouping read the same `join`.
+  The second is a combining mark typed at the start of a row whose wrap has ended (`R263.31`, `R263.33`). The row above no
+  longer continues onto this one, so the mark has no base character in its line and is dropped, as on any row that starts a
+  line. Before, it was added to the last character of the row above.
+- **One mark for every reader.** Reflow, `?45`, line selection, copy, URL grouping and combining marks read the same
+  `join`.
   A second mark for `?45` alone was rejected: the readers would disagree about where a line ends.
 - **Overwriting does not end a wrap,** as in xterm and Ghostty (`FUTURE_PLANS.md` B.89).
 - **Moving lines does not end one either, and that is a known limit** (`FUTURE_PLANS.md` B.90). IL, DL and a
