@@ -423,34 +423,148 @@ fn el_0_over_old_text_in_a_gap_at_a_left_margin_keeps_the_line_whole() {
     }
 }
 
-/// A known limit: a scroll inside margins leaves the row's record of the
-/// column it wrapped at behind, so EL 0 over old text in the gap counts no
-/// column blanked there and ends a wrap that is real.
+/// A scroll inside margins leaves the row's record of the column it wrapped
+/// at behind, here left of where its text now ends. The `z` erased stands
+/// right of the recorded column, so it does not count as text of the line, and
+/// the line stays whole.
 #[test]
-fn el_0_over_old_text_after_a_scroll_inside_margins_splits_the_line() {
+fn el_0_right_of_a_stale_record_after_a_scroll_inside_margins_keeps_the_line_whole() {
     let rows = widened(
         10,
         2,
         "\x1b[?69h\x1b[1;4s\x1b[1;1Habcdef\x1b[1;6s\x1b[2;1Hzzzzzz\x1b[2;1HABCDE\u{4e2d}G\x1b[?69l\x1b[1;6H\x1b[K",
     );
 
-    assert_eq!(rows, expected(&[(NEW, "ABCDE"), (NEW, "\u{4e2d} G")]));
+    assert_eq!(rows, expected(&[(NEW, "ABCDE\u{4e2d} G")]));
 }
 
 /// A known limit: the wide glyph wrapped to column 2, the left margin then,
-/// and nothing records that. With the margins off again the first text of the
-/// next row is the `P` left of it, so EL 0 over old text in the gap does not
-/// find the glyph and ends a wrap that is real.
+/// and nothing records that. With the margins turned off, reset or changed,
+/// the glyph is not at the margin in force, and the first text of the next row
+/// is the `P` left of it. So EL 0 over old text in the gap does not find the
+/// glyph and ends a wrap that is real.
 #[test]
-fn el_0_over_old_text_with_the_margins_gone_and_text_left_of_them_splits_the_line() {
+fn el_0_over_old_text_with_the_margins_since_moved_and_text_left_of_them_splits_the_line() {
+    let cases = [
+        ("turned off", "\x1b[?69l"),
+        ("reset", "\x1b[s"),
+        ("changed", "\x1b[2;10s"),
+    ];
+    for (case, margins) in cases {
+        let rows = widened(
+            12,
+            5,
+            &format!(
+                "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl{margins}\x1b[1;10H\x1b[K"
+            ),
+        );
+
+        assert_eq!(
+            rows,
+            expected(&[(NEW, "  abcdefg"), (NEW, "P \u{4e2d} kl")]),
+            "{case}"
+        );
+    }
+}
+
+/// EL 0 counts only the wrapped line's own text: not what stands right of the
+/// column the row wrapped at, and not a lower row of a text sizing block.
+#[test]
+fn el_0_over_cells_that_are_not_the_lines_text_keeps_the_line_whole() {
+    let cases = [
+        (
+            "older text right of a double-width row",
+            (10, 4),
+            "0123456789\x1b[1;1H\x1b#6abcdefgh\x1b[1;6H\x1b[K",
+            &["abcdefgh"][..],
+        ),
+        (
+            "text written on the row after it was widened",
+            (10, 5),
+            "\x1b#6abcdefgh\x1b[1;1H\x1b#5\x1b[1;8HXY\x1b[1;8H\x1b[K",
+            &["abcdefgh"][..],
+        ),
+        (
+            "text right of the margin",
+            (14, 5),
+            "\x1b[1;12HXYZ\x1b[?69h\x1b[1;8s\x1b[1;1Habcdefghkl\x1b[1;12H\x1b[K",
+            &["abcdefghkl"][..],
+        ),
+        (
+            "text right of where the margin was",
+            (14, 5),
+            "\x1b[1;12HXYZ\x1b[?69h\x1b[1;8s\x1b[1;1Habcdefghkl\x1b[?69l\x1b[1;12H\x1b[K",
+            &["abcdefghkl"][..],
+        ),
+        (
+            "text right of a margin a wide glyph wrapped at",
+            (14, 5),
+            "\x1b[1;12HXYZ\x1b[?69h\x1b[1;8s\x1b[1;1Habcdefg\u{4e2d}kl\x1b[1;12H\x1b[K",
+            &["abcdefg\u{4e2d} kl"][..],
+        ),
+        (
+            "a lower row left of the glyph that did not fit",
+            (10, 5),
+            "\x1b]66;s=2;X\x07zzzzzzzz\x1b[1;3Hcdefghi\u{4e2d}kl\x1b[1;10H\x1b[K",
+            &["  cdefghi  \u{4e2d} kl"][..],
+        ),
+        (
+            "a lower row left of the block that did not fit",
+            (10, 5),
+            "\x1b]66;s=2;X\x07zzzzzzzz\x1b[1;3Hcdefgh\x1b]66;w=3;Q\x07kl\x1b[1;9H\x1b[K",
+            &["  cdefgh     kl"][..],
+        ),
+        (
+            "a lower row at the end of the row",
+            (10, 5),
+            "\x1b[1;9H\x1b]66;s=2;X\x07\x1b[2;1Habcdefghij\x1b[2;9H\x1b[K",
+            &["", "abcdefghij"][..],
+        ),
+        (
+            "a lower row at the end of the row, before a wide glyph",
+            (10, 5),
+            "\x1b[1;9H\x1b]66;s=2;X\x07\x1b[2;1Habcdefg\u{4e2d}k\x1b[2;8H\x1b[K",
+            &["", "abcdefg\u{4e2d} k"][..],
+        ),
+    ];
+    for (case, (cols, height), bytes, lines) in cases {
+        let lines: Vec<_> = lines.iter().map(|&line| (NEW, line)).collect();
+        assert_eq!(widened(cols, height, bytes), expected(&lines), "{case}");
+    }
+}
+
+/// A known limit: the record of where a row wrapped can be older than its
+/// text. Here `abcdef` wrapped at a right margin, and a longer line was then
+/// written over it with the margins off, so EL 0 over that line's end counts
+/// no text and keeps a wrap that nothing of it follows.
+#[test]
+fn el_0_right_of_a_record_older_than_the_text_keeps_the_wrap() {
     let rows = widened(
-        12,
-        5,
-        "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[?69l\x1b[1;10H\x1b[K",
+        10,
+        4,
+        "\x1b[?69h\x1b[1;4sabcdef\x1b[?69l\x1b[HlongerX\x1b[6G\x1b[K\r\ntwo",
     );
 
-    assert_eq!(
-        rows,
-        expected(&[(NEW, "  abcdefg"), (NEW, "P \u{4e2d} kl")])
-    );
+    assert_eq!(rows, expected(&[(NEW, "longetwo")]));
+}
+
+#[test]
+fn ed_22_on_the_alternate_screen_ends_the_wraps_as_ed_2_does() {
+    let (mut emu, _rx) = emulator(5, 6);
+    emu.handle_incoming_data("\x1b[?47hab\u{4e2d}cda\x1b[22J".as_bytes());
+    emu.handle_incoming_data(b"\x1b[1;1Hone\x1b[2;1Htwo");
+
+    resize(&mut emu, 30, 6);
+
+    assert_eq!(rows(&emu), expected(&[(NEW, "one"), (NEW, "two")]));
+}
+
+#[test]
+fn ed_22_on_the_primary_screen_keeps_the_wraps_of_the_rows_it_pushes() {
+    let (mut emu, _rx) = emulator(5, 6);
+    emu.handle_incoming_data("ab\u{4e2d}cda\x1b[22J".as_bytes());
+
+    resize(&mut emu, 30, 6);
+
+    assert_eq!(rows(&emu), expected(&[(NEW, "ab\u{4e2d} cda")]));
 }

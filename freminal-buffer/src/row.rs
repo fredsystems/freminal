@@ -369,6 +369,13 @@ const fn is_text(cell: &Cell) -> bool {
         || cell.multicell().is_some()
 }
 
+/// Whether `cell` is text of the line its row holds: text ([`is_text`]) other
+/// than a lower row of a text sizing block, which belongs to the line the
+/// block starts on.
+fn is_line_text(cell: &Cell) -> bool {
+    is_text(cell) && cell.multicell().is_none_or(|part| part.dy() == 0)
+}
+
 impl Row {
     /// Create a new empty row with the given logical width, marked as a `ScrollFill` placeholder.
     #[must_use]
@@ -1839,20 +1846,27 @@ impl Row {
     }
 
     /// Whether no text is left on the row: every stored cell is an ordinary
-    /// blank (see [`is_text`]). A packed row stores no cells to look at, so
-    /// ask only of a live one.
+    /// blank (see [`is_text`]). Text of any line counts, a block's lower rows
+    /// among it. A packed row stores no cells to look at, so ask only of a
+    /// live one.
     pub(crate) fn holds_no_text(&self) -> bool {
-        self.holds_no_text_from(0)
+        !self.cells().iter().any(is_text)
     }
 
-    /// [`Self::holds_no_text`] for column `col` and everything right of it.
-    pub(crate) fn holds_no_text_from(&self, col: usize) -> bool {
-        !self.cells().iter().skip(col).any(is_text)
+    /// Whether any of `columns` holds text of the row's own line (see
+    /// [`is_line_text`]). Ask only of a live row.
+    pub(crate) fn holds_line_text_in(&self, columns: RangeInclusive<usize>) -> bool {
+        self.cells()
+            .iter()
+            .take(columns.end().saturating_add(1))
+            .skip(*columns.start())
+            .any(is_line_text)
     }
 
-    /// The first stored cell that is text. Ask only of a live row.
-    pub(crate) fn first_text_cell(&self) -> Option<&Cell> {
-        self.cells().iter().find(|cell| is_text(cell))
+    /// The first stored cell that is text of the row's own line (see
+    /// [`is_line_text`]). Ask only of a live row.
+    pub(crate) fn first_line_text_cell(&self) -> Option<&Cell> {
+        self.cells().iter().find(|cell| is_line_text(cell))
     }
 
     /// Give the row `join`, and the origin that goes with it.

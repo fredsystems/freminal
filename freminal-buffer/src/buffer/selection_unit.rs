@@ -602,8 +602,8 @@ fn word_run_end(
 /// column; stored cells stop short of it when a wide glyph or text sizing
 /// block did not fit and moved whole to the next row ([`wrap_gap_joins`]). A
 /// wider gap is left when that head is overwritten by something narrower or
-/// erased: the text extraction copies those columns as blanks, so a word stops
-/// there.
+/// erased, or when an EL 0 blanks the end of the upper row and keeps its wrap:
+/// the text extraction copies those columns as blanks, so a word stops there.
 fn wraps_over_gap(wrap_width: usize, upper_end: usize, lower_first: CellRole) -> bool {
     wrap_gap_joins(
         wrap_width.saturating_sub(upper_end.saturating_add(1)),

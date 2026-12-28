@@ -636,6 +636,66 @@ fn el_0_finds_a_block_that_did_not_fit_at_a_left_margin() {
     assert!(!el_0_keeps(wrapped_before_a_block_at_a_left_margin(""), 7));
 }
 
+/// `abcdef` wrapped at a right margin on column 5, the margins off again and
+/// `x` written on column 6.
+fn wrapped_at_a_margin_with_text_right_of_it() -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 4);
+    set_narrow_margins(&mut buf);
+    buf.insert_text(&text("abcdefg"));
+    buf.set_declrmm(Declrmm::Disabled);
+    cursor(&mut buf, 6, 0);
+    buf.insert_text(&text("x"));
+    assert_eq!(buf.rows()[0].wrap_column(), Some(5), "setup");
+    buf
+}
+
+#[test]
+fn el_0_counts_text_only_up_to_the_column_the_row_wrapped_at() {
+    assert!(!el_0_keeps(wrapped_at_a_margin_with_text_right_of_it(), 5));
+    assert!(el_0_keeps(wrapped_at_a_margin_with_text_right_of_it(), 6));
+}
+
+#[test]
+fn el_0_over_a_blocks_top_row_at_the_end_of_a_row_ends_the_wrap() {
+    let mut buf = written("abcdefgh");
+    insert_block(&mut buf, 2, 1);
+    buf.insert_text(&text("klm"));
+
+    assert!(!el_0_keeps(buf, 8));
+}
+
+/// A block on columns 8 and 9 of rows 0 and 1, and `abcdefghij` written from
+/// the start of row 1, which wraps before the block's lower row.
+fn wrapped_before_a_blocks_lower_row() -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 4);
+    cursor(&mut buf, 8, 0);
+    insert_block(&mut buf, 2, 1);
+    cursor(&mut buf, 0, 1);
+    buf.insert_text(&text("abcdefghij"));
+    assert_joined(&buf, 1, "setup");
+    buf
+}
+
+#[test]
+fn el_0_over_a_blocks_lower_row_at_the_end_of_a_row_keeps_the_wrap() {
+    let mut buf = wrapped_before_a_blocks_lower_row();
+    cursor(&mut buf, 8, 1);
+    buf.erase_line_to_end();
+
+    assert_eq!(buf.rows()[1].resolve_cell(8).multicell(), None, "erased");
+    assert_wrap_kept(&buf, 1, "EL 0 over the lower row");
+}
+
+#[test]
+fn el_1_leaving_only_a_blocks_lower_row_keeps_the_wrap() {
+    let mut buf = wrapped_before_a_blocks_lower_row();
+    cursor(&mut buf, 7, 1);
+    buf.erase_line_to_beginning();
+
+    assert!(buf.rows()[1].resolve_cell(8).multicell().is_some(), "left");
+    assert_wrap_kept(&buf, 1, "EL 1 short of the block");
+}
+
 #[test]
 fn el_0_on_a_double_width_row_measures_the_gap_from_half_the_width() {
     for (column, kept) in [(4, true), (3, false)] {
@@ -648,12 +708,16 @@ fn el_0_on_a_double_width_row_measures_the_gap_from_half_the_width() {
 
 #[test]
 fn el_0_past_the_end_of_a_double_width_row_keeps_the_wrap() {
-    // A double-width row wraps at column 5, so these erases blank no column.
-    for column in [5, 6, 7] {
-        let mut buf = Buffer::new(WIDTH, 4);
-        buf.set_cursor_line_width(LineWidth::DoubleWidth);
-        buf.insert_text(&text("abcdefg"));
-        assert!(el_0_keeps(buf, column), "column {column}");
+    // A double-width row wraps after column 4, so these erases blank none of
+    // the line, whether or not older text is stored right of it.
+    for older in ["", "0123456789"] {
+        for column in [5, 6, 7] {
+            let mut buf = written(older);
+            cursor(&mut buf, 0, 0);
+            buf.set_cursor_line_width(LineWidth::DoubleWidth);
+            buf.insert_text(&text("abcdefg"));
+            assert!(el_0_keeps(buf, column), "{older:?} at column {column}");
+        }
     }
 }
 

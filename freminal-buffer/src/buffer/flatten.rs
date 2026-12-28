@@ -2986,7 +2986,9 @@ impl Buffer {
     /// spaces, but only those inside the selection (`col_begin` onward; a row
     /// that wraps is never the last row of the range, so there is no end
     /// column to respect). Erasing the head from the lower row leaves the same
-    /// gap: that ends the lower row's wrap, not this one's.
+    /// gap: that ends the lower row's wrap, not this one's. So does an EL 0
+    /// that blanks the end of this row and keeps its wrap, as it does over
+    /// printed blanks.
     fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
         let Some(row) = self.rows.get(row_idx) else {
             return 0;

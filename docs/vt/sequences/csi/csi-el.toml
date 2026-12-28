@@ -13,12 +13,13 @@ first. `CSI 1 K` and `CSI 2 K` leave it in place, so the next printed character 
 
 `CSI 2 K` also ends a line that had wrapped onto the next row: the next row then starts a
 line of its own when the window is resized, and when text is selected or copied. `CSI 0 K` does so when it
-erases text or starts at the first column, and `CSI 1 K` only when it leaves no text on the row. xterm
+starts at the first column or erases some of that line's text, and `CSI 1 K` only when it leaves no text on the row. xterm
 keeps the two rows joined after `CSI 1 K` and `CSI 2 K`.
 
 `CSI 0 K` also leaves the rows joined when it starts past the first column and erases at least one column, and
 fewer than the wide character starting the next row needs. That is the gap left when such a character does not fit and
 moves to the next row, and some shells clear it as they redraw. xterm separates the rows after every `CSI 0 K`.
+Text right of where the row wrapped, and the lower rows of a tall character, are not that line's text.
 '''
 example = 'printf "\e[2K"'
 internal_notes = '''
@@ -35,7 +36,7 @@ xterm `ClearRight` (`util.c`, EL 0) calls `ResetWrap`; `ClearLeft` (EL 1) and `C
 do not.
 
 The stored soft wrap: `ClearRight` clears xterm's `LINEWRAPPED` flag; `ClearLeft` and `ClearLine` do not.
-freminal keeps the wrap at an EL 0 that starts past column 0 and either erases no text, or blanks at least one
+freminal keeps the wrap at an EL 0 that starts past column 0 and either erases no text of the wrapped line, or blanks at least one
 column and fewer than the wide glyph or text sizing block starting the next row needs (`wrap_gap_joins`): fish
 sends this when it redraws a wrapped line of wide characters. The rule counts columns and cannot tell a gap from text there.
 freminal ends the wrap at EL 2, and at an EL 1 that leaves only blanks on the row, on purpose: xterm never rewraps

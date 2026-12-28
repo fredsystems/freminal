@@ -15,7 +15,7 @@ and then it is not stepped back onto; xterm still does after `CSI 2 K`, and afte
 leaves no text on the cursor's row.
 
 `CSI 1 K` and `CSI 1 J` that leave text on the cursor's row keep the wrap, as in xterm. `CSI 0 K` past the first
-column also keeps it when it erases no text, or fewer columns than the wide character starting the current row
+column also keeps it when it erases none of that line's text, or fewer columns than the wide character starting the current row
 needs. The cursor then does step back; xterm does not after any `CSI 0 K`.
 """
 internal_notes = """

@@ -1632,6 +1632,13 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.35`** (orchestrator) — `el0_wide_gap_80x24` used to time EL 0's wide character exception. Its gap is empty, so since
   `R263.30` it times an erase of blanks, and its figures, counts and times, cannot be compared across that commit.
   `el0_wide_gap_old_text_80x24` times the exception now. Both are published with that said.
+- **`R263.36`** (maintainer) — EL 0 counts only the wrapped line's own text: nothing right of the column the row wrapped at,
+  and no lower row of a tall block, in the erased text or when looking for the wide character on the next row. Refines
+  `R263.30`, and withdraws the lead's advice to leave the case of old text right of a margin.
+- **`R263.37`** (maintainer) — the waiver of `R263.34` covers 263.C19 alone, in its wider form: margins turned off, reset or
+  changed after the wrap. 263.C17 no longer splits a line.
+- **`R263.38`** (maintainer) — if the fifth audit refutes the claim, EL 0's wide character exception is dropped and the rest
+  ships. No new ruling and no further patch.
 
 ### Task 263: which rows an erase affects
 
@@ -1814,16 +1821,22 @@ joins are the same in every one.
   EL 0 over blank columns ended a real wrap. **Fixed here** (`R263.30`).
 - **263.C16 — EL 0 looked for the wide character at column 0.** Found by the lead building the case the text rule leaves;
   **introduced by this branch**. With a left margin and old text in the gap, a real wrap was ended. **Fixed here**
-  (`R263.32`). The same gap behind a stale record is still split: 263.C17.
+  (`R263.32`).
 - **263.C17 — A scroll inside left and right margins leaves the wrap column behind.** Found by the second audit (R51); the
-  record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. On this branch it can also make
-  EL 0 split a line, when the gap holds old text. **Scheduled:** Task 264, which holds the sizing.
+  record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. It made EL 0 split a line until
+  263.C20 was fixed; now it can only make EL 0 keep a stale mark. **Scheduled:** Task 264, which holds the sizing.
 - **263.C18 — ED 1 on the last cell of a double-width last row is not a full clear.** Found by the third audit (R62), run by
   the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Scheduled:** Task 264.
 - **263.C19 — The column a wrap landed on is not recorded.** Found by the lead building the case option A leaves;
-  **introduced by this branch**. With a left margin, text left of it on the next row, and margins then turned off, EL 0
-  over old text in a wide character's gap ends a real wrap. The recorded column is right there, so 263.C17 does not fix
+  **introduced by this branch**. With a left margin, text left of it on the next row, and margins then turned off, reset
+  or changed, EL 0 over old text in a wide character's gap ends a real wrap. The recorded column is right there, so 263.C17 does not fix
   it. **Scheduled:** Task 264.
+- **263.C20 — EL 0 counted text that was not the wrapped line's.** Found by the fourth audit (R68 to R70), run by the lead;
+  **introduced by this branch**. Old text right of the wrap column, or a tall block's lower half, made EL 0 split a line it
+  had not touched, without any margins on a double-width row. **Fixed here** (`R263.36`), which also ends the split of
+  263.C17.
+- **263.C21 — The fuzz check would have reported a correct buffer.** Found by the fourth audit (R73). It asked the same wrong
+  question as 263.C20, so it demanded those splits. **Fixed here.**
 
 ### Task 263 measurements
 
@@ -1946,6 +1959,42 @@ count is the same. The times above were taken before 263.C10 and not repeated.
 
 The fuzz gate was run again on that code: `multicell_ops` for 301 seconds on a shared machine, 81,096 runs, no failure.
 
+**After `R263.30` and `R263.32`** (`50688efd`), two identical Callgrind runs each, the same benchmark files on both sides:
+
+| Benchmark                                 | Before  | After   | Change |
+| ----------------------------------------- | ------- | ------- | ------ |
+| `erase_to_end_of_display_from_home_80x24` | 30,313  | 30,565  | +0.83% |
+| `erase_to_end_of_display_80x24`           | 395     | 421     | +6.58% |
+| `erase_display_200x50`                    | 94,164  | 94,429  | +0.28% |
+| `erase_display_80x24_bce`                 | 68,695  | 68,830  | +0.20% |
+| `el1_to_head`                             | 37,440  | 38,389  | +2.53% |
+| `ech_from_continuation`                   | 21,280  | 22,073  | +3.73% |
+| `dch_on_continuation`                     | 47,000  | 47,793  | +1.69% |
+| `ich_on_continuation`                     | 243,264 | 243,264 | 0      |
+| `el0_from_continuation`                   | 460,240 | 461,108 | +0.19% |
+| `el0_unwrapped_80x24`                     | 60,000  | 60,516  | +0.86% |
+| `el0_wide_gap_80x24` (changed meaning)    | 4,584   | 6,408   | +40%   |
+| `el0_wide_gap_old_text_80x24` (new)       | 8,856   | 14,208  | +60%   |
+| snapshot, `after_el2_wrapped`             | 75,081  | 86,709  | +15.5% |
+| snapshot, `after_el2_unwrapped`           | 58,003  | 58,003  | 0      |
+
+SU and SD, the scrollback erases and the other six `build_snapshot()` cases are equal on both sides. `el0_wide_gap_80x24` used
+to time the wide character exception and now times an erase of blanks, so neither its earlier +61% (4,584 to 7,368, at
+`d1aa6e32`) nor its +43% in time can be compared across this commit.
+
+The fuzz gate on that code: `multicell_ops` for 301 seconds on a shared machine, 82,970 runs, no failure.
+
+**EL 0 never ends a wrap that `50688efd` keeps** (`R263.36`). A program linked both builds, fed them the same random bytes and
+resizes, and compared cells, wraps, wrap columns and the cursor after every step. The one difference allowed was at an EL 0:
+the old build ends the cursor row's wrap and the new one keeps it.
+
+| Sequences | Steps       | EL 0 on a wrapped row | Both end  | Both keep | Only the new one keeps | Anything else |
+| --------- | ----------- | --------------------- | --------- | --------- | ---------------------- | ------------- |
+| 3,000,000 | 234,683,177 | 6,670,593             | 5,395,498 | 1,101,838 | 173,257                | 0             |
+
+With the two builds swapped it reports violations within 116 sequences, so it can fail. Each sequence stops at its first
+difference, so nothing is known about what follows one.
+
 ### Task 263: the EL 0 rule and fish
 
 The re-review found that fish loses a real wrap when a character is inserted into the first row of a wrapped
@@ -2044,8 +2093,8 @@ with the slot.
 
 - **On `d337e475`:** 10x2, `CSI ?69h CSI 1;4s CSI 1;1H abcdef CSI 1;6s CSI 2;1H ABCDE中G CSI 2;1H U+0301`. The mark goes to the
   `D` in column 3, because the record still says 3.
-- **Since Task 263:** the same with `zzzzzz` written on row 2 first and then `CSI ?69l CSI 1;6H CSI K` splits `ABCDE中G`. A test in
-  `reflow_wrap_marks.rs` pins it as a limit.
+- **Since Task 263:** EL 0 reads the record too. One that is too small makes it keep a stale mark: 10x4, `CSI ?69h CSI 1;4s
+  abcdef CSI ?69l CSI H longerX CSI 6G CSI K CR LF two`. A test in `reflow_wrap_marks.rs` pins it as a limit.
 - **Sizing, by reading:** about 30 to 50 lines in three places. `scroll_slice_up_columns` and `scroll_slice_down_columns`
   carry every margin scroll. `advance_row_for_wrap` must also record the wrap that causes such a scroll; it records
   none today, so moving records alone does not fix the case. Nothing in reflow changes.

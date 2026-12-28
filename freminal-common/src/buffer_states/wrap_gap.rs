@@ -51,11 +51,10 @@ impl WrappedHead {
 /// character is drawn there." A wide glyph is moved the same way.
 ///
 /// Any other gap is blanks of the line: a copy pads it with spaces and a word
-/// stops there. It is left when a wrapped head is overwritten or erased, and
-/// what is at the start of the row now needs fewer columns. An erase of the
-/// upper row ends its wrap, but an EL 0 starting past column 0 keeps it when
-/// it erases no text, and when it erases text over at least one column and
-/// fewer than `head` needs, and those columns are then taken for this gap.
+/// stops there. It is left when a wrapped head is overwritten or erased and
+/// what is at the start of the row now needs fewer columns, or when an erase
+/// blanks the end of the upper row and keeps its wrap. Which erases do is
+/// documented with the buffer's erase operations.
 #[must_use]
 pub const fn wrap_gap_joins(gap: usize, head: WrappedHead) -> bool {
     gap == 0 || gap < head.columns()

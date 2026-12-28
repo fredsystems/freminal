@@ -143,18 +143,19 @@
 //!   translation sends its top row, or gone: no lower-row cell of it is left in
 //!   any retained row. A block that cannot be told from another (same size,
 //!   text and left column), or that has a packed row, is not followed.
-//! - **Soft wraps end when they must, and only then** (`erased_wrap`): an erase
-//!   ends wraps only on the rows its sequence clears itself. The cursor row
-//!   after ECH, DCH or EL 2, after an EL 0 from column 0, and after an EL 0
-//!   that erased text (except over a gap that the next row's wide glyph or
-//!   block may not have fitted in), the rows ED clears, and the first screen
-//!   row's mark after a full clear are not left wrapped; the cursor row after
-//!   EL 1 or ED 1 ends its wrap exactly when no text is left on it; the cursor
-//!   row still wraps after an EL 0 past column 0 that erased no text; every
-//!   other wrapping row still wraps after ECH, DCH, ICH, EL, partial ED and a
-//!   line size change, whatever its cells did; and a text write that caused no
-//!   scroll (either insert mode) ends no wrap. What is not held is listed
-//!   there.
+//! - **Soft wraps end when they must, and only then** (`erased_wrap`): an
+//!   erase ends wraps only on the rows its sequence clears itself. The cursor
+//!   row after ECH, DCH or EL 2, after an EL 0 from column 0, and after an EL 0
+//!   that erased text of the wrapped line (except over a gap that the next
+//!   row's wide glyph or block did not fit in, and either way where only some
+//!   other cell of that row holds one too big for the columns blanked), the
+//!   rows ED clears, and the first screen row's mark after a full clear are not
+//!   left wrapped; the cursor row after EL 1 or ED 1 ends its wrap exactly when
+//!   no text is left on it; the cursor row still wraps after any other EL 0;
+//!   every other wrapping row still wraps after ECH, DCH, ICH, EL, partial ED
+//!   and a line size change, whatever its cells did; and a text write that
+//!   caused no scroll (either insert mode) ends no wrap. What is not held is
+//!   listed there.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!

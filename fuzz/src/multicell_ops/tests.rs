@@ -1053,3 +1053,34 @@ fn the_left_margin_gap_inputs_reach_the_allowance_for_a_kept_wrap() {
         assert_eq!(session.wrap_checks().kept_over_gap, 1, "{name}");
     }
 }
+
+/// Each input clears, with EL 0, cells that are not text of the wrapped line,
+/// or a gap before a wide glyph that a block's lower row stands left of.
+#[test]
+fn the_line_text_inputs_reach_the_rules_that_keep_a_wrap() {
+    for (name, over_blanks, over_gap) in [
+        (
+            "el_0_over_a_double_width_row_with_older_text_right_of_it",
+            1,
+            0,
+        ),
+        ("el_0_over_a_blocks_lower_row_at_the_end_of_a_row", 1, 0),
+        (
+            "el_0_over_a_gap_with_a_blocks_lower_row_before_the_wide_glyph",
+            0,
+            1,
+        ),
+    ] {
+        let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
+        let input = decode_input(&bytes);
+        let mut session = Session::new(input.header);
+        assert_eq!(
+            session.run(&input.ops, input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        let checks = session.wrap_checks();
+        assert_eq!(checks.kept_over_blanks, over_blanks, "{name}");
+        assert_eq!(checks.kept_over_gap, over_gap, "{name}");
+    }
+}
