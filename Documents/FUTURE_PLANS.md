@@ -1614,7 +1614,7 @@ to the PTY thread's loop. **Scope:** Small.
 
 ---
 
-### B.97 — Local Gates Miss What CI Builds
+### B.98 — Local Gates Miss What CI Builds
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C24)**
 
@@ -1635,13 +1635,14 @@ selects, and a failure when the compiler is not the declared version; the stand-
 
 ---
 
-### B.98 — Two Branches Can Give Different Entries the Same Number
+### B.99 — Two Branches Can Give Different Entries the Same Number
 
-**Severity: Low** | **Reference: Task 81 (`R81.44`)**
+**Severity: Low** | **Reference: Task 81 (`R81.44`, `R81.45`)**
 
 Entries here are numbered by hand on each branch. Two branches that take the same number merge without a
 conflict, and one identifier then names two entries. Tasks 81 and 265 both took B.92; it was found by reading
-all the branches.
+all the branches. **This entry collided too, while it was being written:** it and the one above were numbered
+B.98 and B.97, and Task 78 had just taken B.97 on its own branch.
 
 **Approach:** a check that no `### B.N` or `### C.N` heading in this file repeats. Run by CI, which builds the
 merge result, it catches a collision with anything already on `main`. Two open branches still collide unseen

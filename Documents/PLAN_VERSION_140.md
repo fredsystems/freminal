@@ -2055,7 +2055,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   `PaneTree::set_split_ratio`, which Task 265 had removed on `main`. Text merges cleanly, so only CI, which
   builds the merge, could fail, and it failed on every platform. The branch alone compiles with 1.96.0 and on
   ARM Linux and macOS. **Fixed:** the test sets its ratios with `resize_split`, which both sides have. The
-  gaps in the local checks are B.97.
+  gaps in the local checks are B.98.
 - **`81.C25` — the check in the `refresh` benchmarks could fail on correct code** (CodeRabbit). It required
   that the search was unanswered after a frame, but the thread may answer before the frame ends. Shown by
   delaying that point: it panics. **Fixed** by checking between the frame's two halves, where no answer can
@@ -2250,6 +2250,8 @@ Taken by the orchestrator on 2026-12-27.
   neither counted nor timed: 81.8's 5 instructions are on the PTY thread. Most exposed are the two scrolls that
   move every match (-23.9% and -25.8%), since the work limit is checked on that path.
 - **`R81.44`** — B.92 belongs to Task 265, which merges first; `81.C18`'s entry is B.96.
+- **`R81.45`** — B.97 belongs to Task 78. The gaps in the local checks are B.98, and the check for repeated
+  entry numbers is B.99.
 - **Pull request #753** opened at `2b1a3928`. Still to come in it, after 263 is merged in: `81.C17b`, `81.C22`
   and a new five-minute fuzz run, the first with the stricter check of R7 (`81.C23`).
 - **For the pull request, on the review (`81.C23`):** keep its four groups apart. Say of R8 that nobody can
