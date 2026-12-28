@@ -2161,10 +2161,11 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   | A symbol, then ASCII, on every row        | not taken  | +1.1%  |
 
   Of text that fits, box drawing is the worst case measured, just inside the 5%: its cells still have to be decoded, and each is checked
-  against the text limit. Text past the limit is written until it is full, thrown away, measured, and the
+  against the text limit. **Measure box drawing again whenever extraction changes.** Text past the limit is written until it is full, thrown away, measured, and the
   rows kept are written again: up to 256 MiB is written for nothing. With 279 MB of repeated blocks that is still
   53% fewer instructions than writing all of it before the limit. Instructions do not show the cost of moving
   that much memory, which was not timed.
+  The commit of `81.C31` (`81ef5727`) was not tested on its own before it was pushed; only the tip was.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
