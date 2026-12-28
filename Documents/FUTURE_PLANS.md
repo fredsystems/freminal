@@ -1764,7 +1764,7 @@ compiler for `check-macos`. **Trigger:** the next change to `xtask` or the dev s
 Entries here are numbered by hand on each branch. Two branches that take the same number merge without a
 conflict, and one identifier then names two entries. Tasks 81 and 265 both took B.92; it was found by reading
 all the branches. **This entry collided too, while it was being written:** it and the one above were numbered
-B.98 and B.97, and Task 78 had just taken B.97 on its own branch.
+B.98 and B.97, and Task 78 took B.97 on its own branch at about the same time.
 
 **Approach:** a check that no `### B.N` or `### C.N` heading in this file repeats. Run by CI, which builds the
 merge result, it catches a collision with anything already on `main`. Two open branches still collide unseen

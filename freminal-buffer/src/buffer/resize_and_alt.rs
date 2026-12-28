@@ -83,7 +83,9 @@ impl Buffer {
     ///
     /// A width of 0 is taken as 1. No text can be wrapped into 0 columns, so
     /// the reflow would leave every row as it is and the clip after it would
-    /// then empty them all, scrollback included.
+    /// then empty them all, scrollback included. One column is not lossless
+    /// either: a wide character does not fit in it and is blanked, and, as at
+    /// any narrow width, the extra rows can pass the scrollback limit.
     pub fn set_size(&mut self, new_width: usize, new_height: usize, scroll_offset: usize) -> usize {
         let new_width = new_width.max(1);
         let width_changed = new_width != self.width;

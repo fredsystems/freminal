@@ -3,6 +3,7 @@ area = "tabs-and-panes"
 prs = [753]
 summary = "Squeezing a pane too narrow for a single column no longer erases everything in it."
 details = """
-Characters two columns wide, such as Chinese or Japanese text and most emoji, are still lost when a pane is
-only one column wide.
+Making a pane very narrow can still lose text. Long lines wrap into many rows, and rows over the scrollback
+limit are dropped, oldest first. At one column wide, characters two columns wide, such as Chinese or
+Japanese text and most emoji, are lost too.
 """

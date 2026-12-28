@@ -2014,7 +2014,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
 - **`81.C17` — a pane 0 columns wide loses its whole history. Older than this task.** Found by the 81.8
   enumeration.
   - **Reproduced in the emulator:** 100 lines of text, a resize to 0 columns, and nothing is left after
-    returning to 80; going through 1 column loses nothing. The reflow does nothing at width 0 and the
+    returning to 80; going through 1 column loses nothing of that sample (see `81.C26`). The reflow does nothing at width 0 and the
     clipping that follows empties every row, scrollback included.
   - **Read from the code, not reproduced in a window:** that a pane reaches 0 columns. `pane_grid` keeps at
     least 1 row and not at least 1 column, and nothing records why. A split may take 10% of its parent, with
@@ -2023,11 +2023,14 @@ from generated documentation. With the work staged, undoing a fault is `git rest
     a pane narrower than one cell. Still not reproduced in a window.
   - **Fixed (`R81.33`)** in its own commit: at least 1 column in `pane_grid`, which every resize goes
     through. Three older tests expected 0 columns; they date from when the function was moved and gave no
-    reason. The emulator test of the text loss arrives with `81.C17b`, since until then it would fail.
+    reason. The text loss is tested in the buffer, with `81.C17b`.
 - **`81.C17b` — `Buffer::set_size` itself accepts a width of 0.** The guard behind `81.C17`, for any other
   caller. **Fixed (`R81.41`)** once Task 263 was merged: a width of 0 is taken as 1, so it goes through the same
   reflow and clip as any other narrowing, and nothing 263 verified changes. All four new tests fail without it.
-  Nothing calls it with 0 since `81.C17`. A caller that did would still have the program told 0 columns.
+  **Left over, waiting for the ruling of `81.C26`:** the emulator compares the size asked for with the buffer's, so
+  each repeated request for 0 columns would count as a change, tell the program 0 columns and make an open
+  search read the text again. Nothing asks for 0 since `81.C17`. The fix is the same floor at the top of
+  `set_win_size` and the resize event in `interface.rs`, with the emulator test `R81.33` asked for.
 - **`81.C18` — output can stall after a dropped consent request. Older than this task.** Read from the
   code, not reproduced. **Home: `FUTURE_PLANS.md` B.96** (`R81.34`, `R81.44`).
 - **`81.C19` — an allowed image can renumber rows without recording it.** Same enumeration. With a scroll
@@ -2071,17 +2074,18 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   checked nothing. No longer checked there: that the second half does not search on the GUI thread, which
   the frame tests prove by holding the thread. Same family as R9 in `81.C23`: there a check could pass over
   a fault, here it could fail without one.
-- **`81.C26` — a pane one column wide loses the wide characters in its scrollback. Older than this task.**
+- **`81.C26` — a very narrow pane still loses text for good. Older than this task.** Two separate losses.
+  **History:** each long line becomes many rows, and rows over the scrollback limit are dropped, oldest first.
+  Of 5,000 lines of 43 characters at the default limit, 228 are left after 1 column, 456 after 2 and 2,005
+  after 10 (measured by the reviewer). No floor of a few columns prevents that. **Wide characters:**
   Found by the tests of `81.C17b` and reproduced in the buffer: "ab 世界 cd" taken to 1 column and back to 80
   comes back without the two characters; through 2 columns it is whole. The reflow keeps a wide character
   whole on a row too short for it, and the clip after it blanks the character. Discarding one as it is
   _written_ is decided (kitty does the same); losing stored ones is not. **Approach:** a floor of 2 columns
   in place of 1, in `pane_grid` and `Buffer::set_size`. **Open:** needs a ruling, since `R81.33` set the
-  floor at 1.
+  floor at 1. The history loss needs a home of its own.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
-
-`FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
 ### Task 81 rulings
 
@@ -2267,8 +2271,11 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.44`** — B.92 belongs to Task 265, which merges first; `81.C18`'s entry is B.96.
 - **`R81.45`** — B.97 belongs to Task 78. The gaps in the local checks are B.98, and the check for repeated
   entry numbers is B.99.
-- **Pull request #753** opened at `2b1a3928`. Still to come in it, after 263 is merged in: `81.C17b`, `81.C22`
-  and a new five-minute fuzz run, the first with the stricter check of R7 (`81.C23`).
+- **Pull request #753** opened at `2b1a3928`. `81.C17b` and `81.C22` followed once 263 was
+  merged in. So did a second five-minute fuzz run, the first with the stricter check of R7 (`81.C23`) and with
+  263's buffer: 72,613 executions, no finding. Of its 1,408 new saved inputs, 213 cut the search text 245 times:
+  32 times over compacted rows, 53 over compressed ones, 149 with scrollback, 49 on the alternate screen and 14
+  with a first row whose block had lost its top. This counts saved inputs, not executions.
 - **For the pull request, on the review (`81.C23`):** keep its four groups apart. Say of R8 that nobody can
   record a figure from the wrong row state, but CI, which only compiles benchmarks, would not notice if the
   setup broke. Say of R9 that the test could pass over a real fault, not that it was flaky. Say of R1: for up
