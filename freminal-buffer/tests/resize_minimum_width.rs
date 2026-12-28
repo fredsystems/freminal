@@ -8,8 +8,6 @@
 //! No text can be laid out in 0 columns and no wide character in one, and a
 //! pane squeezed that far comes back: what it held must still be there.
 
-#![allow(clippy::unwrap_used)]
-
 use freminal_buffer::buffer::Buffer;
 use freminal_buffer::row::Row;
 use freminal_common::buffer_states::tchar::TChar;

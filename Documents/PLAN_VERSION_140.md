@@ -2123,6 +2123,7 @@ Taken by the orchestrator on 2026-12-27.
   large and a counted repetition copies it.
 - **`R81.4` (`Q81.4`)** — B.74 is in, as 81.8. B.66 is out, and its entry now records why the
   mechanism it proposed cannot work.
+  **Superseded in part by `R81.15`.**
 - **`R81.5` (`Q81.6`, files)** — the files listed per subtask are granted, and Task 261's tab-bar
   code in `menu.rs` stays off limits.
 - **`R81.6` (`Q81.5`, maintainer)** — literal search with match case off folds Unicode, exactly as
@@ -2206,6 +2207,7 @@ Taken by the orchestrator on 2026-12-27.
     assertion fires.
 - **`R81.23`** — the control's lean is accepted, with the run's resolution of about 1% stated beside the
   two guards it limits.
+  **The figure is superseded by `R81.35`.**
 - **`R81.24`** — `81.C16` goes to 81.7: measured as one frame, never shipped as a sum, and the bar stays.
 - **Also for the pull request:** put the hand-over figure and the taking-in figure side by side; mention
   the one run in 55 that the script discarded and repeated; and state the idle frame, 34.5 ns, since
@@ -2270,6 +2272,7 @@ Taken by the orchestrator on 2026-12-27.
   being shown the known ones, every way displayed text can change without a new output batch.
 - **`R81.33`** — `pane_grid.rs` granted for `81.C17`, with a test over split ratios and window widths. An
   emulator test of the text loss goes in a new file. The buffer guard is `81.C17b`, after 263 merges.
+  **The floor of 1 is superseded by `R81.46`.**
 - **`R81.34`** — `81.C18` becomes a `FUTURE_PLANS.md` entry (now B.96), reproduction first.
 - **`R81.36`** — `reflow_log.rs` granted for the comment of `81.C20`, in the commit for 81.8's first part.
 - **`R81.37`, withdrawn** — it asked for `f2ed2b57` to be split or retitled because a report called it a
