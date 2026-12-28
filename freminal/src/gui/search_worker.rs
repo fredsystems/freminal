@@ -851,13 +851,15 @@ pub(super) mod tests {
     use std::thread::ThreadId;
     use std::time::Duration;
 
-    use freminal_common::buffer_states::cluster_table::ClusterTableView;
+    use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
 
     use conv2::ValueFrom;
 
-    use crate::gui::search_engine::{COMPILATIONS, EXTRACTIONS, MATCH_CAP, MatchTotal, SCANS};
+    use crate::gui::search_engine::{
+        COMPILATIONS, EXTRACTIONS, MATCH_CAP, MatchTotal, SCANS, SEARCH_TEXT_LIMIT, SearchedRows,
+    };
     use crate::gui::test_support::ShowHarness;
     use crate::gui::view_state::{
         BufferRequestState, CorpusRequest, LogicalCell, SEARCH_CHAIN_STAGE_LIMIT, SearchState,
@@ -1128,6 +1130,52 @@ pub(super) mod tests {
             .search_state
             .settle(ReflowGeneration::ZERO);
         frames(harness, Vec::new());
+    }
+
+    /// The search thread applies the text limit, and says so with its answer.
+    #[test]
+    fn rows_past_the_text_limit_are_reported_as_not_searched() {
+        let mut clusters = ClusterTable::new();
+        let block = clusters
+            .intern_multicell(&"x".repeat(4096))
+            .expect("there is room for one");
+        // One byte over the limit, with the row below it.
+        let mut chars = vec![TChar::Cluster(block); SEARCH_TEXT_LIMIT / 4096];
+        chars.extend([TChar::NewLine, TChar::Ascii(b'a')]);
+        let corpus = SearchCorpus {
+            widths: vec![1; chars.len()],
+            chars,
+            clusters: clusters.view(),
+            ..corpus(&["-", "-"])
+        };
+        let (wake, wakes) = wake_channel();
+        let mut search = SearchState {
+            wake,
+            ..open_search("a", WorkerProbe::default())
+        };
+        let _ = search.step_corpus(
+            Some(corpus),
+            extent(2),
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.0,
+        );
+        advance(&mut search);
+        next_answer(&mut search, &wakes);
+        assert_eq!(matched_rows(&search), [1]);
+        assert_eq!(search.searched_rows, SearchedRows::NewestOnly);
+
+        "x".clone_into(&mut search.query);
+        advance(&mut search);
+        next_answer(&mut search, &wakes);
+        assert!(search.found_nothing());
+        assert_eq!(search.searched_rows, SearchedRows::NewestOnly);
+
+        give(&mut search, &["x"]);
+        advance(&mut search);
+        next_answer(&mut search, &wakes);
+        assert_eq!(matched_rows(&search), [0]);
+        assert_eq!(search.searched_rows, SearchedRows::All, "it all fits again");
     }
 
     #[test]
@@ -2210,6 +2258,7 @@ pub(super) mod tests {
             outcome: Ok(SearchResults {
                 matches: vec![below; MATCH_CAP],
                 total: MatchTotal::Exact,
+                searched: SearchedRows::All,
             }),
         });
         search.advance_search(log.latest());
@@ -2701,6 +2750,8 @@ pub(super) mod tests {
             hold_once(Arc::clone(&armed), || panic!("the search thread dies here"));
         let (wake, wakes) = wake_channel();
         let mut window = window_with_a_waiting_corpus(hook, wake, wakes, &held, &armed);
+        // As if the results on show had come from only the newest rows.
+        window.harness.view_state.search_state.searched_rows = SearchedRows::NewestOnly;
 
         release.send(()).expect("the worker is held");
         window
@@ -2712,6 +2763,7 @@ pub(super) mod tests {
 
         let search = &window.harness.view_state.search_state;
         assert_eq!(search.status, SearchStatus::Unavailable);
+        assert_eq!(search.searched_rows, SearchedRows::All);
         assert_eq!(window.requests, 0);
         assert_eq!(window.idle(), [], "and nothing is left waiting");
     }

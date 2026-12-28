@@ -39,7 +39,7 @@ use super::hover_cursor::HoverAffordance;
 use super::{
     panes::PaneId,
     renderer::MatchHighlight,
-    search_engine::{MatchTotal, QUERY_CHAR_LIMIT},
+    search_engine::{MatchTotal, QUERY_CHAR_LIMIT, SearchedRows},
     view_state::{BarReport, BarTint, SearchState, SearchStatus, ViewState},
 };
 
@@ -372,6 +372,10 @@ const EDIT_HOLD_SECONDS: f64 = 0.2;
 /// What the counter says while a search is awaited.
 const SEARCHING: &str = "Searching\u{2026}";
 
+/// What the bar adds when the search did not read every row, so that "No
+/// matches" is not taken to cover the older ones.
+const OLDER_ROWS_NOT_SEARCHED: &str = "Older rows not searched";
+
 /// What the bar says at frame time `now`, and how long until it says something
 /// else with no further input.
 ///
@@ -384,8 +388,14 @@ fn bar_report(search: &mut SearchState, now: f64) -> (BarReport, Option<std::tim
         let nothing = !search.query.is_empty()
             && (search.found_nothing() || matches!(search.status, SearchStatus::Rejected(_)));
         search.bar.unanswered_since = None;
+        let counter = match_counter(search);
         search.bar.shown = BarReport {
-            counter: match_counter(search),
+            searched: if counter.is_empty() {
+                SearchedRows::All
+            } else {
+                search.searched_rows
+            },
+            counter,
             tint: if nothing {
                 BarTint::NoMatch
             } else {
@@ -402,6 +412,7 @@ fn bar_report(search: &mut SearchState, now: f64) -> (BarReport, Option<std::tim
     }
     search.bar.shown = BarReport {
         counter: SEARCHING.to_owned(),
+        searched: SearchedRows::All,
         tint: BarTint::Plain,
     };
     (search.bar.shown.clone(), None)
@@ -552,6 +563,14 @@ fn show_search_bar_row_2(ui: &mut Ui, view_state: &mut ViewState) -> SearchOverl
             let error_color = ui.visuals().error_fg_color;
             ui.colored_label(error_color, error.to_string());
         }
+        // Below the counter and not after it, which would make the bar wider
+        // than a narrow pane.
+        match view_state.search_state.bar.shown.searched {
+            SearchedRows::All => {}
+            SearchedRows::NewestOnly => {
+                ui.label(OLDER_ROWS_NOT_SEARCHED);
+            }
+        }
     });
 
     safety
@@ -639,7 +658,7 @@ mod tests {
     use super::*;
     use crate::gui::search_engine::{
         CaseMatching, CompiledQuery, MATCH_CAP, MatchSpan, QueryError, QuerySyntax, ScanOutcome,
-        SearchQuery, SearchText, Uninterrupted,
+        SearchQuery, SearchResults, SearchText, Uninterrupted,
     };
     use crate::gui::test_support::natural_widths;
     use std::sync::Arc;
@@ -1166,8 +1185,87 @@ mod tests {
         assert_eq!(search.match_total, MatchTotal::Exact);
     }
 
-    /// Draw the search bar once, delivering `events` to it.
-    fn frame(ctx: &egui::Context, view_state: &mut ViewState, events: Vec<egui::Event>) {
+    /// Every pairing of the two limits, with and without matches, as drawn.
+    #[test]
+    fn the_bar_says_when_older_rows_were_not_searched() {
+        use MatchTotal::{Capped, Exact};
+        use SearchedRows::{All, NewestOnly};
+        let span = MatchSpan {
+            row: RowNumber::ZERO,
+            col_start: 0,
+            col_end: 0,
+        };
+        let ctx = egui::Context::default();
+        let mut view_state = ViewState::new();
+        view_state.search_state.is_open = true;
+        view_state.search_state.query = "a".to_owned();
+        for (found, total, searched, counter) in [
+            (0, Exact, All, "No matches"),
+            (0, Exact, NewestOnly, "No matches"),
+            (2, Exact, All, "1/2"),
+            (2, Exact, NewestOnly, "1/2"),
+            (2, Capped, All, "1/2+"),
+            (2, Capped, NewestOnly, "1/2+"),
+        ] {
+            view_state.search_state.accept_results(SearchResults {
+                matches: vec![span; found],
+                total,
+                searched,
+            });
+            let mut bar = Vec::new();
+            // The first frame of a new area only measures it.
+            for _ in 0..3 {
+                bar = frame(&ctx, &mut view_state, Vec::new());
+            }
+            let shown = |text: &str| bar.iter().any(|painted| painted == text);
+            assert!(shown(counter), "{bar:?}");
+            assert_eq!(
+                shown(OLDER_ROWS_NOT_SEARCHED),
+                searched == NewestOnly,
+                "{bar:?}"
+            );
+        }
+
+        // Nothing is counted for an empty query, so there is nothing to add.
+        view_state.search_state.query.clear();
+        view_state.search_state.accept_results(SearchResults {
+            searched: NewestOnly,
+            ..SearchResults::default()
+        });
+        let bar = frame(&ctx, &mut view_state, Vec::new());
+        assert!(!bar.iter().any(|text| text == OLDER_ROWS_NOT_SEARCHED));
+    }
+
+    /// Whatever drops the results drops what was said of them.
+    #[test]
+    fn a_note_on_older_rows_goes_with_its_results() {
+        let drops: [fn(&mut SearchState); 3] =
+            [SearchState::close, SearchState::drop_matches, |search| {
+                search.replace_matches(Vec::new());
+            }];
+        for drop in drops {
+            let mut search = SearchState {
+                is_open: true,
+                query: "a".to_owned(),
+                ..SearchState::default()
+            };
+            search.accept_results(SearchResults {
+                searched: SearchedRows::NewestOnly,
+                ..SearchResults::default()
+            });
+            assert_eq!(search.searched_rows, SearchedRows::NewestOnly);
+            drop(&mut search);
+            assert_eq!(search.searched_rows, SearchedRows::All);
+        }
+    }
+
+    /// Draw the search bar once, delivering `events` to it. Returns the texts
+    /// it painted.
+    fn frame(
+        ctx: &egui::Context,
+        view_state: &mut ViewState,
+        events: Vec<egui::Event>,
+    ) -> Vec<String> {
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         let input = egui::RawInput {
             screen_rect: Some(rect),
@@ -1179,6 +1277,23 @@ mod tests {
         });
         // Nothing is painted, so the glyph atlas uploads are thrown away.
         output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn collect_texts(shape: &egui::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_texts(shape, texts);
+                }
+            }
+            _ => {}
+        }
     }
 
     #[test]

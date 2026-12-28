@@ -2112,7 +2112,9 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   runner (`a_resize_still_invalidates_the_search_and_resets_the_focus`). The next request waits ten times as
   long as the last copy took, and the test expects it 0.01 s later, so a copy slower than 1 ms fails it.
   **Reproduced on Linux** by fixing the cost: at 0.9 ms every test passes, at 1.1 ms only this one fails, on the
-  same line. At 1 s eleven more fail. Not a race and not a product fault. **Fixed:** the tests cut their text
+  same line. At 1 s eleven more fail. The CI log agrees: 2.08 ms of the wait was left after 10 ms, so that copy
+  took 1.208 ms. It is a matter of machine speed, not of macOS: a loaded Linux machine would fail it too. Not a
+  race and not a product fault. **Fixed:** the tests cut their text
   through one helper that sets the cost to zero, and all pass with the real cost forced to 1 s.
 - **`81.C29` — one row could hold far more matches than the cap before it was applied.** Found by CodeRabbit.
   A text sizing block holds up to 4,096 characters in one column; a 200-column row of them gave 819,200
@@ -2122,8 +2124,18 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   checking `81.C29`; new with this task. The buffer stores a repeated block text once, but
   `SearchText::extract` writes it out for every cell: 8,000 blocks (32.9 MB sent) became 32.8 MB of text from
   a corpus of 8,039 entries. A full default scrollback at 200 columns would come to about 8 GB (calculated), held
-  while search is open. The program has to send all of it, and the user has to open search. Before this task one
-  row at a time was written out. **Open:** needs a ruling.
+  while search is open. **Little has to be sent:** `CSI b` repeats a character with 120 combining marks, so 3,441
+  bytes of output wrote out to 484 MB (measured by running it; the limit now holds it at 256 MiB). The user has
+  to open search. Before this task one
+  row at a time was written out. **Fixed (`R81.51`):** `SEARCH_TEXT_LIMIT`, 256 MiB of text, from the newest
+  rows, whole rows only. The start is found before anything is written, so no text past the limit is ever
+  written out; the buffer can still grow to at most twice the text while it fills. The bar adds "Older rows not
+  searched" under the counter, whether that says "No matches", a count, or a capped count such as `1/100000+`. Only text counts. Where each cell starts is held as well, 16 bytes for each cell of a row that is
+  not plain ASCII; the scrollback bounds that, and counting it would let ordinary text reach the limit.
+  **How far ordinary text is from it:** 100,000 full rows of 200 columns, the largest scrollback allowed, are
+  20 MB of ASCII, 60 MB of box drawing and 80 MB of four-byte characters. Combining marks take more: it is
+  reached there at over 13 bytes a column. **Cost**, in instructions of the extraction: +4.6% for ASCII, +3.4%
+  for box drawing, +14% if any cell is a cluster longer than 14 bytes. It is on the search thread.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
@@ -2328,6 +2340,12 @@ Taken by the orchestrator on 2026-12-27.
   **The test changes were not used:** a reviewer pointed out that a terminal can still be built at one column,
   so the four tests kept their names and checks.
 - **`R81.49`** — `81.C27` is B.101, and not work for this pull request.
+- **`R81.51`** — `81.C30` gets a named limit of 256 MiB, with tests at it, a row under and a row over. The bar
+  must tell "nothing matched" from "older rows were not searched", and be able to show both limits at once.
+  `search_engine.rs`, `search_worker.rs`, `view_state.rs` and `search.rs` granted.
+- **`R81.52`** — writing out long rows only while they are scanned is `FUTURE_PLANS.md` B.105. The ruling was
+  given on the lead's statement that a program has to send all of the text. That was wrong (see `81.C30`); a
+  review found it afterwards. The limit covers that case too.
 - **Pull request #753** opened at `2b1a3928`. `81.C17b` and `81.C22` followed once 263 was
   merged in. So did a second five-minute fuzz run, the first with the stricter check of R7 (`81.C23`) and with
   263's buffer: 72,613 executions, no finding. Of its 1,408 new saved inputs, 213 cut the search text 245 times:

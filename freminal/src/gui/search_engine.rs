@@ -20,7 +20,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use freminal_common::buffer_states::{
-    cluster_table::ClusterLookup, row_number::RowNumber, tchar::TChar,
+    cluster_table::ClusterLookup,
+    row_number::RowNumber,
+    tchar::{TCHAR_MAX_UTF8_LEN, TChar},
 };
 use regex::{Regex, RegexBuilder};
 
@@ -35,6 +37,18 @@ use regex::{Regex, RegexBuilder};
 /// this. When there are more, the newest are kept, because they are the ones
 /// nearest the live screen.
 pub const MATCH_CAP: usize = 100_000;
+
+/// The most text a search reads, in bytes of UTF-8 (256 MiB).
+///
+/// The scrollback does not bound this by itself: the buffer stores the text of
+/// a repeated text sizing block or long combining sequence once, up to 4,096
+/// bytes for one column, and a search needs it written out for each. A few
+/// kilobytes of output can repeat one across the whole scrollback. The newest rows are read, as many as
+/// fit whole. 100,000 full rows of 200 four-byte characters are 80 MB.
+///
+/// Only text counts. Where each cell starts is held as well, but takes a fixed
+/// size per cell, which the scrollback does bound.
+pub const SEARCH_TEXT_LIMIT: usize = 256 * (1 << 20);
 
 /// The longest query, in characters.
 ///
@@ -237,6 +251,16 @@ pub enum MatchTotal {
     Capped,
 }
 
+/// Which rows a search read.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SearchedRows {
+    /// All of them.
+    #[default]
+    All,
+    /// Only the newest: the older ones did not fit in [`SEARCH_TEXT_LIMIT`].
+    NewestOnly,
+}
+
 /// What a finished scan found.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SearchResults {
@@ -245,6 +269,9 @@ pub struct SearchResults {
     pub matches: Vec<MatchSpan>,
     /// Whether there are more matches than [`Self::matches`] holds.
     pub total: MatchTotal,
+    /// Whether every row was read. Finding nothing in the newest rows says
+    /// nothing about the older ones.
+    pub searched: SearchedRows,
 }
 
 /// How a scan ended.
@@ -346,6 +373,72 @@ pub struct SearchText {
     rows: Vec<RowEnd>,
     /// The marks of the rows that need them; see [`Row::marks`].
     marks: Vec<CellMark>,
+    /// Whether the corpus had older rows that are not here.
+    searched: SearchedRows,
+}
+
+/// The text of `cell`. A damaged cell reads as U+FFFD.
+fn cell_text<'a>(cell: &'a TChar, clusters: &'a impl ClusterLookup) -> &'a str {
+    std::str::from_utf8(cell.as_bytes_with(clusters)).unwrap_or("\u{FFFD}")
+}
+
+/// The length of [`cell_text`], without decoding a cell whose length is known.
+fn cell_text_len(cell: &TChar, clusters: &impl ClusterLookup) -> usize {
+    match cell {
+        TChar::Ascii(byte) if byte.is_ascii() => 1,
+        TChar::Space => 1,
+        _ => cell_text(cell, clusters).len(),
+    }
+}
+
+/// The newest rows of a corpus whose text fits in a limit.
+struct NewestRows {
+    /// Index of their first cell.
+    start: usize,
+    /// The bytes to set aside for their text: its length where that had to be
+    /// measured, and otherwise one for each cell.
+    capacity: usize,
+}
+
+impl NewestRows {
+    /// Take whole rows from the end of `chars` while their text is no longer
+    /// than `limit`. Reads no further back than the first row that does not
+    /// fit.
+    fn fitting(chars: &[TChar], clusters: &impl ClusterLookup, limit: usize) -> Self {
+        // Only a cluster can be longer than an inline cell. Without any, most
+        // text is known to fit by the number of its cells.
+        if chars.len().saturating_mul(TCHAR_MAX_UTF8_LEN) <= limit
+            && !chars.iter().any(|cell| matches!(cell, TChar::Cluster(_)))
+        {
+            return Self {
+                start: 0,
+                capacity: chars.len(),
+            };
+        }
+        let mut kept = Self {
+            start: chars.len(),
+            capacity: 0,
+        };
+        let mut text_len: usize = 0;
+        for (index, cell) in chars.iter().enumerate().rev() {
+            if matches!(cell, TChar::NewLine) {
+                // The row after this one is complete, and fits.
+                kept = Self {
+                    start: index + 1,
+                    capacity: text_len,
+                };
+                continue;
+            }
+            text_len = text_len.saturating_add(cell_text_len(cell, clusters));
+            if text_len > limit {
+                return kept;
+            }
+        }
+        Self {
+            start: 0,
+            capacity: text_len,
+        }
+    }
 }
 
 impl SearchText {
@@ -357,12 +450,26 @@ impl SearchText {
     /// one column the buffer gave it and a wide cell takes two. A span missing
     /// from a short slice counts as one column (a caller bug, caught by a
     /// debug assertion). Row `i` is numbered `first_row + i`.
+    ///
+    /// At most [`SEARCH_TEXT_LIMIT`] bytes of text are taken, from the newest
+    /// rows.
     #[must_use]
     pub fn extract(
         chars: &[TChar],
         widths: &[u8],
         clusters: &impl ClusterLookup,
         first_row: RowNumber,
+    ) -> Self {
+        Self::extract_within(chars, widths, clusters, first_row, SEARCH_TEXT_LIMIT)
+    }
+
+    /// [`Self::extract`] with a limit of `limit` bytes.
+    fn extract_within(
+        chars: &[TChar],
+        widths: &[u8],
+        clusters: &impl ClusterLookup,
+        first_row: RowNumber,
+        limit: usize,
     ) -> Self {
         debug_assert_eq!(
             chars.len(),
@@ -371,11 +478,24 @@ impl SearchText {
         );
         #[cfg(test)]
         EXTRACTIONS.with(|count| count.set(count.get() + 1));
+        let NewestRows { start, capacity } = NewestRows::fitting(chars, clusters, limit);
+        let (skipped, chars) = chars.split_at(start);
+        let widths = widths.get(start..).unwrap_or_default();
+        // Every row left out ends with a newline.
+        let skipped_rows = skipped
+            .iter()
+            .filter(|cell| matches!(cell, TChar::NewLine))
+            .count();
         let mut extracted = Self {
-            first_row,
-            text: String::with_capacity(chars.len()),
+            first_row: first_row.saturating_add(skipped_rows),
+            text: String::with_capacity(capacity),
             rows: Vec::new(),
             marks: Vec::new(),
+            searched: if start == 0 {
+                SearchedRows::All
+            } else {
+                SearchedRows::NewestOnly
+            },
         };
         let mut row_start = 0;
         let mut marks_start = 0;
@@ -390,7 +510,7 @@ impl SearchText {
             }
             // A cell takes its columns whether or not its bytes decode, so a
             // damaged cell cannot shift every later match on the row.
-            let text = std::str::from_utf8(cell.as_bytes_with(clusters)).unwrap_or("\u{FFFD}");
+            let text = cell_text(cell, clusters);
             let width = widths.get(index).copied().map_or(1, usize::from);
             let byte = extracted.text.len() - row_start;
             let one_to_one = text.len() == 1 && width == 1;
@@ -412,6 +532,7 @@ impl SearchText {
             extracted.end_row(row_start, marks_start, col);
         }
         extracted.text.shrink_to_fit();
+        extracted.marks.shrink_to_fit();
         extracted
     }
 
@@ -451,10 +572,13 @@ impl SearchText {
     pub fn scan(&self, query: &CompiledQuery, control: &mut impl ScanControl) -> ScanOutcome {
         #[cfg(test)]
         SCANS.with(|count| count.set(count.get() + 1));
-        let mut results = SearchResults::default();
         if query.query.text.is_empty() {
-            return ScanOutcome::Finished(results);
+            return ScanOutcome::Finished(SearchResults::default());
         }
+        let mut results = SearchResults {
+            searched: self.searched,
+            ..SearchResults::default()
+        };
         // The columns of one row's matches, left to right: the last ones, no
         // more than there is room for. A row can hold far more matches than it
         // has columns, because a single text sizing block can carry thousands
@@ -546,7 +670,6 @@ mod tests {
     use crate::gui::test_support::natural_widths;
 
     use freminal_common::buffer_states::cluster_table::ClusterTable;
-    use freminal_common::buffer_states::tchar::TCHAR_MAX_UTF8_LEN;
     use proptest::prelude::*;
 
     fn literal(text: &str) -> SearchQuery {
@@ -781,6 +904,144 @@ mod tests {
         assert_eq!(results.matches.len(), MATCH_CAP);
         assert_eq!(results.total, MatchTotal::Capped);
         assert_eq!(positions(&results).first(), Some(&(2, 0)));
+    }
+
+    // ── The text limit ────────────────────────────────────────────────────
+
+    /// Rows of `a`, `lens` long, oldest first and numbered from zero, read
+    /// with a limit of `limit` bytes.
+    fn limited(lens: &[usize], limit: usize) -> SearchText {
+        let mut chars = Vec::new();
+        for &len in lens {
+            chars.resize(chars.len() + len, TChar::Ascii(b'a'));
+            chars.push(TChar::NewLine);
+        }
+        SearchText::extract_within(
+            &chars,
+            &natural_widths(&chars),
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+            limit,
+        )
+    }
+
+    #[test]
+    fn the_newest_rows_that_fit_whole_are_read() {
+        use SearchedRows::{All, NewestOnly};
+        for (what, limit, rows, first, searched) in [
+            ("a row under the limit", 40, 3, 0, All),
+            ("exactly at the limit", 30, 3, 0, All),
+            ("one byte over it", 29, 2, 1, NewestOnly),
+            ("a row over it", 20, 2, 1, NewestOnly),
+            ("room for one row", 19, 1, 2, NewestOnly),
+            ("no row fits", 9, 0, 3, NewestOnly),
+        ] {
+            let text = limited(&[10, 10, 10], limit);
+            assert_eq!(text.searched, searched, "{what}");
+            assert_eq!(text.rows.len(), rows, "{what}");
+            assert_eq!(text.text.len(), rows * 10, "{what}");
+            assert_eq!(text.text.capacity(), text.text.len(), "{what}");
+            // The rows keep the numbers they have in the buffer.
+            assert_eq!(text.first_row, RowNumber::ZERO.saturating_add(first));
+            let results = scan(&text, literal("aaaaaaaaaa"));
+            let expected: Vec<(u64, usize)> = (first..3)
+                .map(|row| (u64::try_from(row).expect("small"), 0))
+                .collect();
+            assert_eq!(positions(&results), expected, "{what}");
+            assert_eq!(results.searched, searched, "{what}");
+        }
+    }
+
+    /// The widths are cut at the same cell as the text: the row that is left
+    /// out is narrow and the one that stays is not.
+    #[test]
+    fn a_kept_row_keeps_its_own_widths() {
+        let mut chars = vec![TChar::Ascii(b'a'); 4];
+        chars.push(TChar::NewLine);
+        chars.extend([TChar::from('\u{4E16}'), TChar::Ascii(b'b')]);
+        let widths = [1, 1, 1, 1, 0, 2, 1];
+        let text =
+            SearchText::extract_within(&chars, &widths, &ClusterTable::new(), RowNumber::ZERO, 4);
+        assert_eq!(text.searched, SearchedRows::NewestOnly);
+        assert_eq!(positions(&scan(&text, literal("b"))), [(1, 2)]);
+    }
+
+    #[test]
+    fn a_row_that_does_not_fit_hides_the_shorter_ones_above_it() {
+        // The rows read have no gaps, so what was not searched is one block.
+        let text = limited(&[1, 50, 1], 10);
+        assert_eq!(text.rows.len(), 1);
+        assert_eq!(text.searched, SearchedRows::NewestOnly);
+    }
+
+    #[test]
+    fn a_last_row_with_no_newline_counts_towards_the_limit() {
+        let chars = [
+            TChar::Ascii(b'a'),
+            TChar::NewLine,
+            TChar::Ascii(b'b'),
+            TChar::Ascii(b'c'),
+        ];
+        for (limit, start, text_len) in [(3, 0, 3), (2, 2, 2), (1, 4, 0)] {
+            let kept = NewestRows::fitting(&chars, &ClusterTable::new(), limit);
+            assert_eq!((kept.start, kept.capacity), (start, text_len), "{limit}");
+        }
+    }
+
+    /// Text known to fit by its cells is not measured. The longest inline cells
+    /// must not get past the limit that way.
+    #[test]
+    fn the_longest_inline_cells_are_held_to_the_limit() {
+        let longest = TChar::Utf8([b'x'; TCHAR_MAX_UTF8_LEN], 14);
+        let chars = [longest, TChar::NewLine, longest];
+        for (limit, start) in [(3 * 14, 0), (3 * 14 - 1, 0), (2 * 14, 0), (2 * 14 - 1, 2)] {
+            let kept = NewestRows::fitting(&chars, &ClusterTable::new(), limit);
+            assert_eq!(kept.start, start, "{limit}");
+        }
+    }
+
+    /// The limit itself, with the repeated blocks it exists for. Only measured,
+    /// not written out.
+    #[test]
+    fn the_text_limit_counts_a_repeated_block_every_time() {
+        let mut clusters = ClusterTable::new();
+        let id = clusters
+            .intern_multicell(&"x".repeat(4096))
+            .expect("there is room for one");
+        // 65,536 blocks of 4,096 bytes are the limit exactly.
+        let row = 256;
+        let mut chars = vec![TChar::Cluster(id); row * 256];
+        assert_eq!(chars.len() * 4096, SEARCH_TEXT_LIMIT);
+        for at in (1..256).rev() {
+            chars.insert(at * row, TChar::NewLine);
+        }
+        let start_with = |top: &[TChar]| {
+            let chars = [top, &chars].concat();
+            NewestRows::fitting(&chars, &clusters, SEARCH_TEXT_LIMIT).start
+        };
+        assert_eq!(start_with(&[]), 0, "at the limit");
+        assert_eq!(start_with(&[TChar::NewLine]), 0, "a blank row adds nothing");
+        let over = [TChar::Ascii(b'a'), TChar::NewLine];
+        assert_eq!(start_with(&over), 2, "one byte over");
+        assert_eq!(
+            NewestRows::fitting(&chars[row + 1..], &clusters, SEARCH_TEXT_LIMIT).start,
+            0,
+            "a row under"
+        );
+    }
+
+    #[test]
+    fn a_search_can_pass_both_limits() {
+        let text = limited(&[10, MATCH_CAP + 5], MATCH_CAP + 5);
+        let results = scan(&text, literal("a"));
+        assert_eq!(results.total, MatchTotal::Capped);
+        assert_eq!(results.searched, SearchedRows::NewestOnly);
+        assert_eq!(results.matches.len(), MATCH_CAP);
+
+        let text = limited(&[10, MATCH_CAP], MATCH_CAP);
+        let results = scan(&text, literal("a"));
+        assert_eq!(results.total, MatchTotal::Exact, "all that were read");
+        assert_eq!(results.searched, SearchedRows::NewestOnly);
     }
 
     /// One row alone can pass the cap: a program can put thousands of
@@ -1061,6 +1322,11 @@ mod tests {
                 let expected = per_byte(cells, &clusters);
                 let row = text.row(index).expect("row");
                 prop_assert_eq!(row.text, expected.text.as_str());
+                let measured: usize = cells
+                    .iter()
+                    .map(|(cell, _)| cell_text_len(cell, &clusters))
+                    .sum();
+                prop_assert_eq!(measured, expected.text.len());
                 let boundaries: Vec<usize> = (0..=row.text.len())
                     .filter(|&at| row.text.is_char_boundary(at))
                     .collect();

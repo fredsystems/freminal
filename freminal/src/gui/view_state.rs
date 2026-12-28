@@ -37,7 +37,7 @@ use super::panes::PaneId;
 use super::panes::copy_request::CopyTracker;
 use super::panes::reflow_anchors::merged_within_budget;
 use super::search_engine::{
-    CaseMatching, MatchSpan, MatchTotal, QueryError, QuerySyntax, SearchResults,
+    CaseMatching, MatchSpan, MatchTotal, QueryError, QuerySyntax, SearchResults, SearchedRows,
 };
 use super::search_worker::{
     SearchAnswer, SearchWorker, SpliceHistory, WindowWake, WorkerMessage, WorkerSlot, carry_span,
@@ -882,6 +882,8 @@ pub enum BarTint {
 pub struct BarReport {
     /// The text of the match counter.
     pub counter: String,
+    /// Which rows the counter speaks for.
+    pub searched: SearchedRows,
     pub tint: BarTint,
 }
 
@@ -998,6 +1000,8 @@ pub struct SearchState {
     pub matches: Vec<MatchSpan>,
     /// Whether [`Self::matches`] is every match, or as many as a search keeps.
     pub match_total: MatchTotal,
+    /// Whether the search behind [`Self::matches`] read every row.
+    pub searched_rows: SearchedRows,
     /// Index into `matches` indicating the "current" (focused) match.
     ///
     /// Wraps around: navigating forward from the last match returns to 0.
@@ -1265,6 +1269,7 @@ impl SearchState {
         let focused = if same_search { self.current() } else { None };
         self.set_matches(found);
         self.match_total = MatchTotal::Exact;
+        self.searched_rows = SearchedRows::All;
         self.current_match = focused
             .and_then(|f| self.matches.iter().position(|m| *m == f))
             .unwrap_or(0);
@@ -1276,6 +1281,7 @@ impl SearchState {
     pub fn accept_results(&mut self, results: SearchResults) {
         self.replace_matches(results.matches);
         self.match_total = results.total;
+        self.searched_rows = results.searched;
     }
 
     /// Ask for a frame through `repaint_handle` when a search finishes.
@@ -1391,6 +1397,7 @@ impl SearchState {
         self.worker = WorkerSlot::Failed;
         self.set_matches(Vec::new());
         self.match_total = MatchTotal::Exact;
+        self.searched_rows = SearchedRows::All;
         self.current_match = 0;
         self.status = SearchStatus::Unavailable;
     }
@@ -1633,6 +1640,7 @@ impl SearchState {
             };
         }
         self.match_total = MatchTotal::Exact;
+        self.searched_rows = SearchedRows::All;
         self.current_match = 0;
     }
 
@@ -1784,6 +1792,7 @@ impl SearchState {
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
         self.match_total = MatchTotal::Exact;
+        self.searched_rows = SearchedRows::All;
         self.splices = SpliceHistory::default();
         self.waiting_answer = None;
         self.corpus_reflow = ReflowGeneration::ZERO;

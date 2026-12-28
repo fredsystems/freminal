@@ -4,4 +4,7 @@ prs = [753]
 summary = "Search keeps the newest 100,000 matches and accepts up to 1,024 characters."
 details = """
 When there are more matches, the counter shows a plus sign, as in `1/100000+`.
+
+Search reads up to 256 MiB of text, starting from the newest. The search bar says so when older rows
+were not searched. Ordinary text does not get that far.
 """

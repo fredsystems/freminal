@@ -1831,6 +1831,28 @@ Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 
 ---
 
+### B.105 — Search All the Text, However Long It Is Written Out
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C30, `R81.52`)**
+
+Search reads at most 256 MiB of text (`SEARCH_TEXT_LIMIT` in `freminal/src/gui/search_engine.rs`), from the
+newest rows. Past that the bar says "Older rows not searched". The buffer stores the text of a repeated text sizing
+block (OSC 66) or long combining sequence once, up to 4,096 bytes for one column, but a search needs it written
+out for each. A full default scrollback of such blocks at 200 columns would be about 8 GB (calculated). `CSI b`
+repeats the last character, so 3,441 bytes of output were enough for 484 MB (measured).
+
+**The full fix:** keep such rows as stored, and write each out only while it is scanned. Everything is then
+searched and only one long row is held at a time.
+
+**Why it was not done:** the limit is in proportion. It holds whatever is sent, ordinary text does not reach it, and
+100,000 full rows of 200 four-byte characters are 80 MB. The full fix changes what the search thread keeps
+between queries, from finished text to the copy of the buffer, and with it the memory of every ordinary search.
+
+**Trigger:** a user who meets the limit with real text, or a second consumer of the search text that needs all
+of it. **Scope:** Medium.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are
