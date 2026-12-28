@@ -18,6 +18,7 @@ use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
+use crate::preset::PresetsConfig;
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
 
@@ -72,6 +73,11 @@ pub struct Config {
     pub keyboard: KeyboardConfig,
     /// Text selection and the middle-click paste of the PRIMARY selection (Linux and BSD).
     pub selection: SelectionConfig,
+    /// Presets: named bundles of settings that a pane can be opened with, one `[presets.NAME]` table each. A name must not be blank. When more than one configuration file has a `[presets]` section, the one read last is used on its own: presets from different files are not combined. There are none by default.
+    // Always written, even when empty: the user's file has to be able to say
+    // "no presets", or deleting the last one would bring back those of an
+    // earlier file such as the system config.
+    pub presets: PresetsConfig,
     /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
@@ -122,6 +128,7 @@ impl Default for Config {
             progress: ProgressConfig::default(),
             keyboard: KeyboardConfig::default(),
             selection: SelectionConfig::default(),
+            presets: PresetsConfig::default(),
             keybindings: KeybindingsConfig::default(),
             managed_by: None,
             startup: StartupConfig::default(),
@@ -2382,6 +2389,7 @@ struct ConfigPartial {
     pub progress: Option<ProgressConfig>,
     pub keyboard: Option<KeyboardConfig>,
     pub selection: Option<SelectionConfig>,
+    pub presets: Option<PresetsConfig>,
     pub keybindings: Option<KeybindingsConfig>,
     pub managed_by: Option<String>,
     pub startup: Option<StartupConfig>,
@@ -2478,6 +2486,11 @@ impl Config {
         }
         if let Some(selection) = partial.selection {
             self.selection = selection;
+        }
+        // Replaced as a whole, not merged by name, so that a later file can
+        // remove a preset.
+        if let Some(presets) = partial.presets {
+            self.presets = presets;
         }
         if let Some(keybindings) = partial.keybindings {
             // Merge override maps: later layers add to / overwrite earlier ones.
@@ -2601,6 +2614,10 @@ impl Config {
                 self.theme.light_name
             )));
         }
+
+        self.presets
+            .validate()
+            .map_err(|error| ConfigError::Validation(error.to_string()))?;
 
         // Validate keybinding overrides: every action name must be recognized,
         // and every combo string must parse (or be "none" / empty to disable).
@@ -2891,8 +2908,9 @@ pub fn config_layer_paths_with(
 /// never persisted to disk.
 ///
 /// On Unix a new file is created readable by its owner alone, and an existing
-/// file is made so when `config` holds a file-transfer password; see
-/// `write_config_file`. A mode that cannot be set never fails the save.
+/// file is made so when `config` holds a file-transfer password or a preset
+/// with environment variables; see `write_config_file`. A mode that cannot be
+/// set never fails the save.
 ///
 /// # Errors
 ///
@@ -2919,10 +2937,12 @@ pub fn save_config(config: &Config, path: Option<&Path>) -> Result<(), ConfigErr
     let toml_str =
         toml::to_string_pretty(config).map_err(|e| ConfigError::Serialize(e.to_string()))?;
 
-    let contents = if config.security.kitty_file_transfer_password.is_some() {
-        ConfigContents::HoldsPassword
+    let contents = if config.security.kitty_file_transfer_password.is_some()
+        || config.presets.any_sets_env()
+    {
+        ConfigContents::HoldsSecrets
     } else {
-        ConfigContents::NoPassword
+        ConfigContents::NoSecrets
     };
     write_config_file(&target, &toml_str, contents).map_err(|source| ConfigError::Write {
         path: target,
@@ -3300,6 +3320,7 @@ pub(crate) mod test_env {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preset::{Preset, PresetEnv};
 
     /// Minimal wrapper used to assert the TOML key/value form of
     /// [`GutterPosition`] independent of the full [`Config`] document.
@@ -4838,6 +4859,21 @@ mode = "none"
         original.selection.middle_click_paste = !Config::default().selection.middle_click_paste;
         original.selection.word_characters = WordCharacterSet::new(":,→");
         original.selection.word_characters_forward = WordCharacterSet::new("-");
+        let preset = Preset {
+            dark_theme: Some("dracula".to_owned()),
+            light_theme: Some("catppuccin-latte".to_owned()),
+            bell: Some(BellMode::Both),
+            shell: Some("/bin/zsh".to_owned()),
+            command: Some("ssh build-host".to_owned()),
+            env: PresetEnv::new(std::collections::BTreeMap::from([(
+                "AWS_PROFILE".to_owned(),
+                "work".to_owned(),
+            )])),
+        };
+        original
+            .presets
+            .by_name
+            .insert("work".to_owned(), preset.clone());
         original
             .keybindings
             .overrides
@@ -5032,6 +5068,11 @@ mode = "none"
             loaded.onboarding.first_run_complete, original.onboarding.first_run_complete,
             "onboarding section dropped"
         );
+        assert_eq!(
+            loaded.presets.get("work"),
+            Some(&preset),
+            "presets section dropped"
+        );
 
         // Exhaustiveness guard: this destructure has NO `..` rest pattern, so
         // adding a new field to `Config` breaks compilation here until the
@@ -5064,6 +5105,7 @@ mode = "none"
             progress: _,
             keyboard: _,
             selection: _,
+            presets: _,
             keybindings: _,
             managed_by: _,
             startup: _,
@@ -6907,6 +6949,43 @@ path = "/tmp/my.frag"
         let fresh = dir.path().join("fresh.toml");
         save_config(&Config::default(), Some(&fresh)).expect("save");
         assert_eq!(mode(&fresh), 0o600, "a new file is owner only");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_config_makes_the_file_private_only_when_a_preset_sets_env() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode =
+            |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        let mut cfg = Config::default();
+        cfg.presets.by_name.insert(
+            "work".to_owned(),
+            Preset {
+                command: Some("top".to_owned()),
+                ..Preset::default()
+            },
+        );
+        save_config(&cfg, Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o644, "no env: the mode is kept");
+
+        cfg.presets.by_name.insert(
+            "secret".to_owned(),
+            Preset {
+                env: PresetEnv::new(std::collections::BTreeMap::from([(
+                    "TOKEN".to_owned(),
+                    "s3cret".to_owned(),
+                )])),
+                ..Preset::default()
+            },
+        );
+        save_config(&cfg, Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o600, "a preset with env: owner only");
     }
 
     // --- save_config / load_config with explicit path ---

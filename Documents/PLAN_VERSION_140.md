@@ -1217,7 +1217,9 @@ An implementer that needs a file outside its list stops and reports.
 - **78.1 — One seed for every pane.** _Files:_ `tab_spawning.rs`, `app_impl.rs` (the two spawns).
   `layout_pane_initial_state` becomes `pane_initial_state`, and the four copies call it. No behaviour
   change. _Tests:_ the existing spawn tests pass unchanged; the seed carries each configured value.
-- **78.2 — The `[presets]` section.** _Files:_ new `freminal-common/src/preset.rs`; `config.rs`;
+- **78.2 — The `[presets]` section. Done 2026-12-28.** A value that is not a table where a preset
+  belongs is also refused without being quoted: `env` written directly under `[presets]` is an easy
+  mistake. _Files:_ new `freminal-common/src/preset.rs`; `config.rs`;
   `lib.rs` (one `mod` line); `config_write.rs`.
   - `Preset` has six optional keys. `PresetsConfig` is a `BTreeMap` by name, so lists are
     alphabetical: the TOML parser does not keep file order. Both derive the schema, with a doc comment
