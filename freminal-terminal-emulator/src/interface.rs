@@ -4797,7 +4797,12 @@ mod tests {
     }
 
     /// The child is told the size the screen has, also when one column was asked
-    /// for: it reports its own window size here.
+    /// for: it reports its own window size here, with `stty`, which must be on
+    /// the `PATH`.
+    ///
+    /// The size reaches the child twice, when the PTY is opened and in a resize
+    /// queued right after. The resize is applied before `stty` runs, so a wrong
+    /// size in the first alone is not seen here.
     #[cfg(unix)]
     #[test]
     fn a_terminal_asked_to_start_one_column_wide_starts_at_two() {

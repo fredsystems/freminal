@@ -1804,12 +1804,12 @@ reflow (B.10). **Scope:** Medium.
 
 ---
 
-### B.101 — Two Places Do Not Use the Minimum Pane Width
+### B.101 — Places That Do Not Use the Minimum Pane Width
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C27, `R81.49`)**
 
-A terminal is never narrower than two columns (`MIN_COLUMNS`). Two places do not use that value. Neither loses
-text, and both were found by reading.
+A terminal is never narrower than two columns (`MIN_COLUMNS`). Three places do not use that value. None of them
+loses text.
 
 - **The size shown while resizing** (`start_resize_overlay` in `freminal/src/gui/app_impl.rs`) has its own
   minimum of 1. A window under two cells wide shows 1 column while the screen has 2.
@@ -1818,9 +1818,15 @@ text, and both were found by reading.
   `pane_grid`, which never gives fewer than 2. Nothing at that point enforces it, so a new sender asking for
   less would record a width the terminal never had, and nothing would fail.
 
-**Approach:** use `MIN_COLUMNS` for the readout, and record the width the emulator has after the resize.
+- **The size a new pane is recorded as starting at** (`reported_spawn_grid` and `spawn_grid` in
+  `freminal/src/gui/pty.rs`) is read before `TerminalEmulator::new` raises it. A pane asked to start at 1
+  column is noted as 1 while it has 2, so the next frame sends one resize that changes nothing. The comments
+  there say the two sizes are the same.
+
+**Approach:** take the starting size from the emulator after it is built, use `MIN_COLUMNS` for the readout, and record the width the emulator has after the resize.
 **Home of the recording half:** Task 259 (GUI-originated changes in recordings, v0.14.0), which works in the
-same code and should take it when it runs. **Trigger for the readout:** the next change to the resize readout.
+same code and should take it when it runs. **Trigger for the
+other two:** the next change to the resize readout or to how a pane is spawned.
 Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 
 ---

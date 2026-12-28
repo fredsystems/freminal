@@ -2087,7 +2087,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   of `terminal_state` now run at 2 and no longer reproduce their bugs: `wide-glyph-one-column-primary-oom`,
   `wide-glyph-one-column-alternate-hang` and `bs-one-column-underflow`. They stay. Those states are tested on
   one-column buffers in `freminal-buffer`, `wide_glyph_one_column.rs` still tests the hang through an emulator
-  built at one column, and `multicell_ops` can still start at one. Five `terminal_state` seeds that ask for one
+  built at one column, and `multicell_ops` can still start at one. Six `terminal_state` seeds that ask for one
   column also run at 2 now; they guard no recorded bug.
   **Review of the fix** found that a pane could still _start_ at 1 column, by splitting one 2 or 3 columns
   wide, and lose wide characters before the first resize. With column switching (DECCOLM) in that moment the
@@ -2098,6 +2098,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   window under two cells wide shows 1 column while the screen has 2. (2) A recording takes the width before
   `handle_resize_event` raises it (`pty.rs`); nothing sends less than 2 today. **Fix:** use `MIN_COLUMNS` in
   both. **Home: `FUTURE_PLANS.md` B.101** (`R81.49`); Task 259 takes the recording half.
+  A second review added two comments in `pty.rs` to it, about the size a pane is recorded as starting at.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
