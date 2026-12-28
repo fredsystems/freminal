@@ -1404,6 +1404,13 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.24` (orchestrator, 2026-12-28) — `78.C14` is fixed here, command history included.** It is one wrong
   idiom repeated, and leaving one list would leave the idiom. `view_state.rs` is not edited until Task 81,
   which rewrites much of it, is merged into this branch and the merged tree is built.
+- **`R78.25` (orchestrator, 2026-12-28) — the command history list moves onto `select_list`, after that
+  merge, and `FUTURE_PLANS.md` B.83 closes with it.** A second copy of the fix would keep two versions of one
+  list, which is what caused this. **Fallback:** if the move needs `select_list` itself reshaped, or is much
+  larger than a copy of the fix, stop and report; B.83 then stays open with what was learned. The list will no
+  longer act on Enter or the arrows with Ctrl, Alt or Shift held. Nothing designed that; it is what happens
+  when key handling does not check. The maintainer has this as a question, with this as the default, and the
+  changelog says so.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1524,15 +1531,20 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   finishes while the list is open is added at the top, and the history file loads in the background, so the
   highlight comes to rest on another command and Enter inserts that one. _Impact:_ medium: the text is typed
   without Enter, so the user can still see it before it runs. Also there: the rows are filtered before the
-  frame's typing is applied, so text and Enter in one frame act on the old list. _Fix:_ hold on to the
-  entry's text, which is unique in the list, with the same behaviour as `select_list.rs` when it goes. _All
+  frame's typing is applied, so text and Enter in one frame act on the old list. The two halves differ in
+  how likely they are, not in what they do: Enter only ever types the text. _Fix:_ move the
+  list onto `select_list` (`R78.25`), keyed by the entry's text, which is unique in it. The late filter was
+  already recorded as B.83, with a highlight that does not scroll into view. **How the fault spread:** the
+  command history had it first; the layout picker was modelled on that list; Task 260 moved the layout
+  picker's logic into `select_list`; the preset list uses that. It was shared, not copied. _All
   verdicts:_
   - Preset list and layout picker: had the fault, fixed in `78.C12`.
   - Command history: has it, as above.
   - Menu of all tabs (`menu.rs`): has it, lower impact. egui knows its entries by position, so when a tab
     closes by itself while the menu is open, focus can come to rest on another tab. Easily undone.
   - Layouts menu (`menu.rs`): has it in the same way, when another window saves a layout. _Fix for both:_
-    name each entry's widget after the tab or the file.
+    name each entry's widget after the tab or the file. These two are ordinary egui menus and not part of
+    that chain: they stay menus, and are not to be moved onto `select_list`.
   - Consent prompts: **sound, and need no new check.** A prompt cannot be answered until it has been drawn
     (`ConsentQueue::drawn_head`), which is what the lists above lacked.
 

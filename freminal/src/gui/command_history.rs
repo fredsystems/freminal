@@ -419,11 +419,6 @@ pub fn show_command_history_palette(
     texts: &HashMap<CommandBlockId, String>,
 ) -> PaletteAction {
     let merged = merge_entries(seed, recent, texts);
-    let filtered = filter_entries(&merged, &state.query);
-
-    if !filtered.is_empty() && state.selected >= filtered.len() {
-        state.selected = filtered.len() - 1;
-    }
 
     let anchor_pos = Pos2::new(terminal_rect.center().x, terminal_rect.top() + 24.0);
 
@@ -464,6 +459,13 @@ pub fn show_command_history_palette(
                     // can start typing immediately on open.
                     if !response.has_focus() {
                         response.request_focus();
+                    }
+
+                    // Filter only now that the field has taken this frame's
+                    // typing, so the keys below act on the list it asks for.
+                    let filtered = filter_entries(&merged, &state.query);
+                    if !filtered.is_empty() && state.selected >= filtered.len() {
+                        state.selected = filtered.len() - 1;
                     }
 
                     // Keyboard navigation (handled before list render so the
@@ -1020,6 +1022,108 @@ mod tests {
         assert!(!state.is_open);
         assert_eq!(state.query, "");
         assert_eq!(state.selected, 0);
+    }
+
+    // ── the palette in a frame ──────────────────────────────────────
+
+    /// Draw the palette for one frame under `events`, over a seed of
+    /// `history`, newest last.
+    fn palette_frame(
+        ctx: &egui::Context,
+        state: &mut CommandHistoryState,
+        history: &[&str],
+        events: Vec<egui::Event>,
+    ) -> PaletteAction {
+        let seed: Vec<String> = history.iter().map(|&cmd| cmd.to_owned()).collect();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let raw_input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut action = PaletteAction::None;
+        let output = ctx.run_ui(raw_input, |ui| {
+            action = show_command_history_palette(
+                ui,
+                state,
+                screen,
+                PaneId::first(),
+                Some(&seed),
+                &VecDeque::new(),
+                &HashMap::new(),
+            );
+        });
+        output.drop_without_applying_deltas();
+        action
+    }
+
+    /// An open palette whose text field has the focus.
+    fn open_palette(history: &[&str]) -> (egui::Context, CommandHistoryState) {
+        let ctx = egui::Context::default();
+        let mut state = CommandHistoryState::default();
+        state.open();
+        for _ in 0..2 {
+            palette_frame(&ctx, &mut state, history, Vec::new());
+        }
+        (ctx, state)
+    }
+
+    fn press(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn typed(text: &str) -> egui::Event {
+        egui::Event::Text(text.to_owned())
+    }
+
+    #[test]
+    fn text_and_enter_in_one_frame_choose_from_the_narrowed_list() {
+        let history = ["pwd", "ls"];
+        let (ctx, mut state) = open_palette(&history);
+        let events = vec![typed("pw"), press(Key::Enter)];
+        assert_eq!(
+            palette_frame(&ctx, &mut state, &history, events),
+            PaletteAction::Submit("pwd".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_selection_past_the_narrowed_list_is_brought_inside_it_at_once() {
+        let history = ["pwd", "ls", "top"];
+        let (ctx, mut state) = open_palette(&history);
+        state.selected = 2;
+        let events = vec![typed("ls"), press(Key::Enter)];
+        assert_eq!(
+            palette_frame(&ctx, &mut state, &history, events),
+            PaletteAction::Submit("ls".to_owned())
+        );
+        assert_eq!(state.selected, 0);
+    }
+
+    #[test]
+    fn an_arrow_in_the_frame_of_the_typing_moves_within_the_narrowed_list() {
+        // Listed newest first: ls, ping, pwd.
+        let history = ["pwd", "ping", "ls"];
+        let (ctx, mut state) = open_palette(&history);
+        let events = vec![typed("p"), press(Key::ArrowUp)];
+        palette_frame(&ctx, &mut state, &history, events);
+        // Up from the first of the two matches wraps to the second.
+        assert_eq!(state.selected, 1);
+    }
+
+    #[test]
+    fn typing_keeps_the_selected_position_while_the_list_still_reaches_it() {
+        let history = ["pwd", "ping", "ls"];
+        let (ctx, mut state) = open_palette(&history);
+        state.selected = 1;
+        palette_frame(&ctx, &mut state, &history, vec![typed("p")]);
+        assert_eq!(state.selected, 1);
     }
 
     // ── send_command_text ───────────────────────────────────────────
