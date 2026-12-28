@@ -1236,7 +1236,9 @@ An implementer that needs a file outside its list stops and reports.
     preset; two layers; an unknown theme and an empty name; no `env` value in `Debug` or in a
     wrong-type error, for `env` as a string and for a number inside it; the file mode with and without
     `env`.
-- **78.3 — The rest of the config checklist.** _Files:_ `config_example.toml`,
+- **78.3 — The rest of the config checklist. Done 2026-12-28.** The Nix module was evaluated for real,
+  as no test covers it: unset keys are left out, an empty preset is kept, and an unknown key or bell
+  value is refused. _Files:_ `config_example.toml`,
   `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix option is passed through
   whole, as `keybindings` is. The published section points at the user documentation, since a map has
   no option rows. The example says that adding one preset hides any the system file provides
@@ -1280,7 +1282,9 @@ An implementer that needs a file outside its list stops and reports.
 - **78.11 — Documentation and branch review.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
   (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, and
   a `[presets]` seed for the `config_toml` fuzz target (after Task 263 merges). A "Presets" section in
-  the existing page, not a new page.
+  the existing page, not a new page. **If any of Task 78 is merged before this subtask, that heading
+  goes in first:** 78.3's published text links to `/docs/configuration/#presets`. No check here sees
+  the link, but the website's own suite follows links into these pages.
 
 ### Task 78 rulings
 
@@ -1321,12 +1325,15 @@ An implementer that needs a file outside its list stops and reports.
   `env`.** freminal cannot tell a secret from an ordinary variable, so the warning would fire on the
   documented example, `AWS_PROFILE = "work"`. The documentation covers it instead (78.3). The same
   warning for the file-transfer password, which is always a secret, is `FUTURE_PLANS.md` B.97.
+- **`R78.12` (orchestrator, 2026-12-28) — `--shell` stays in force for the whole run.** A reloaded
+  `[shell] path` applies unless `--shell` was given. `docs/configuration.md` is corrected to say so,
+  with `78.C1`; any other stale statement on that page is a cleanup entry.
 - **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
   itself, in 78.11, once Task 263 has merged.
 
 ### Task 78 cleanup entries
 
-All three are older than this task.
+All four are older than this task.
 
 - **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** (`main.rs:378`,
   `interface.rs:673`). _Found by reading; to be reproduced before it is fixed._ _Impact:_ startup copies the configured shell into the command-line arguments,
@@ -1334,7 +1341,10 @@ All three are older than this task.
   start the old shell. The Shell tab says "next session"; Reload Config says nothing. _Scope and fix:_
   `main.rs` and the spawn sites: keep `--shell` apart, and take the configured path from the live
   config at each spawn. _Tests:_ a tab opened after a reload starts the new shell; `--shell` still
-  wins. _Home:_ this task, after 78.5 (`R78.2`).
+  wins. _Also:_ `docs/configuration.md` ("Reload the file after editing
+  it") says that after a reload `--shell` "no longer applies". By reading, it still does. `R78.12` keeps
+  the code's behaviour and corrects the page; confirm it in the same run. _Home:_ this task, after 78.5
+  (`R78.2`).
 - **`78.C2` — Settings Apply saves command-line overrides** (`main.rs:175`, `settings.rs:366`,
   `:3395`). _Home:_ `FUTURE_PLANS.md` B.94, which holds the detail.
 - **`78.C3` — A layout's `env` value can be shown in an error** (`freminal-common/src/layout.rs:177`).
@@ -1343,6 +1353,11 @@ All three are older than this task.
   secret reaches the log and, by reading, the error toast, though the error type's documentation says
   it cannot. The existing test checks only a second, correctly typed value. _Scope and fix:_
   `layout.rs` uses the `env` type from 78.2. _Tests:_ both cases above. _Home:_ this task, with 78.9.
+- **`78.C4` — The Home Manager `keybindings` description lists only some actions**
+  (`nix/home-manager-module.nix`). Found in 78.3. _Impact:_ low: its "Available actions" leaves out many,
+  such as `split_vertical` and `new_window`, so they look unsupported there, though they work. _Scope and
+  fix:_ replace the list, which nothing keeps current, with a pointer to the published keybindings
+  reference. _Tests:_ the Nix linters and `cargo xtask site-data` pass. _Home:_ this task, with 78.11.
 
 ---
 

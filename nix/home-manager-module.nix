@@ -221,6 +221,8 @@ let
 
       keybindingsSection = s.keybindings;
 
+      presetsSection = s.presets;
+
       shaderSection = lib.filterAttrs (_: v: v != null) {
         inherit (s.shader) path hot_reload;
       };
@@ -262,7 +264,8 @@ let
       // lib.optionalAttrs (onboardingSection != { }) { onboarding = onboardingSection; }
       // lib.optionalAttrs (keyboardSection != { }) { keyboard = keyboardSection; }
       // lib.optionalAttrs (selectionSection != { }) { selection = selectionSection; }
-      // lib.optionalAttrs (keybindingsSection != { }) { keybindings = keybindingsSection; };
+      // lib.optionalAttrs (keybindingsSection != { }) { keybindings = keybindingsSection; }
+      // lib.optionalAttrs (presetsSection != { }) { presets = presetsSection; };
     in
     result;
 in
@@ -1647,6 +1650,113 @@ in
 
           toggle_tab_group_collapsed collapses the active tab's group; a
           collapsed group is expanded by clicking its chip in the tab bar.
+        '';
+      };
+
+      presets = mkOption {
+        type = types.attrsOf (
+          types.submodule {
+            options = {
+              dark_theme = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = ''
+                  The colour theme used when the dark theme applies: the name of
+                  a built-in theme, as for theme.dark_name. Null keeps the
+                  global setting.
+                '';
+              };
+
+              light_theme = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = ''
+                  The colour theme used when the light theme applies: the name of
+                  a built-in theme, as for theme.light_name. Null keeps the
+                  global setting.
+                '';
+              };
+
+              bell = mkOption {
+                type = types.nullOr (
+                  types.enum [
+                    "visual"
+                    "none"
+                    "audio"
+                    "both"
+                  ]
+                );
+                default = null;
+                description = ''
+                  What happens when a program rings the terminal bell, with the
+                  same values as bell.mode. Null keeps the global setting.
+                '';
+              };
+
+              shell = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = ''
+                  The path of the shell program to start. Null keeps the global
+                  setting.
+                '';
+              };
+
+              command = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = ''
+                  A command that is typed into the shell once it has started.
+                  Null types nothing.
+                '';
+              };
+
+              env = mkOption {
+                type = types.attrsOf types.str;
+                default = { };
+                description = ''
+                  Extra environment variables for the pane, as names to strings.
+
+                  WARNING: a value set here is written into the generated
+                  config.toml, a read-only link into the world-readable Nix
+                  store, so every user of the machine can read it. Do not put a
+                  secret here. Instead, keep it in a file outside the store (for
+                  example one managed by sops-nix or agenix) and point the
+                  FREMINAL_CONFIG environment variable at that file. That file's
+                  [presets] replaces the one from Nix whole, so it must hold
+                  EVERY preset you want, not only the ones with secrets.
+                '';
+              };
+            };
+          }
+        );
+        default = { };
+        # TOML has no null, so keys that are not set are left out of the file.
+        apply = lib.mapAttrs (
+          _: lib.filterAttrs (name: value: value != null && !(name == "env" && value == { }))
+        );
+        example = lib.literalExpression ''
+          {
+            work = {
+              shell = "/run/current-system/sw/bin/zsh";
+              command = "ssh build-host";
+              env.AWS_PROFILE = "work";
+              bell = "none";
+              dark_theme = "dracula";
+              light_theme = "catppuccin-latte";
+            };
+          }
+        '';
+        description = ''
+          Named bundles of settings that a pane can be opened with. Each
+          attribute name is a preset's name, which must not be blank. Every key
+          of a preset is optional.
+
+          WARNING: everything set here is written to the world-readable Nix
+          store, so do not put a secret here (see env). If you keep presets in a
+          file named by the FREMINAL_CONFIG environment variable instead, that
+          file's [presets] replaces the one from Nix whole, so it must hold
+          EVERY preset you want.
         '';
       };
     };
