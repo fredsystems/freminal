@@ -1683,6 +1683,62 @@ test. **Trigger:** a config section that holds a token or password (Tasks 86 and
 
 ---
 
+### B.106 — A Keyboard Way Into the Menus
+
+**Severity: Medium** (every feature should work without a mouse) | **Reference: `R78.26`**
+
+No key action opens the menu bar or the menu of all tabs. While no menu or dialog is open, the active pane
+takes the focus on every frame and keeps Tab for the program in it, so egui's own focus never reaches the
+window's bars. Many menu entries have a key action of their own; some, such as Keybindings and About in the
+Help menu, do not.
+
+**A second fault waits behind it, in a window with tab groups:** Tab does not get past the first visible
+group label (chip). `show_group_chip` in `menu.rs` registers the chip twice in a frame under one egui id:
+first the frame it paints, which cannot take the focus, then `.interact(sense)`, which can. egui takes the
+focus from a widget that is registered as unable to hold it (`Memory::ignore_focus`), so the chip gets the
+focus, loses it in the next frame, and Tab starts again from the first widget. Everything drawn after that
+chip is cut off from Tab: the tabs behind it, the `+` button and the menu of all tabs. Shift+Tab still
+reaches that menu from the other end. It shows only once a menu has been opened with the mouse, and it
+arrived with the chips in Task 180 (v0.13.4).
+
+**What was measured:** in a test over the real tab bar, with the chip's clickable part given an id of its
+own, Tab passed through the chip and every entry of the menu. The state before that change was not measured
+again for this entry: it rests on an earlier test run in which Tab never reached the menu, and on egui's
+source. The application itself was not tried.
+
+**Approach:** first the chip: `ui.interact` with its own id over the painted rect, about three lines, as
+`list_row` in `select_list.rs` does. Then a key action that opens the menu bar and one that opens the menu of
+all tabs, with the focus on the first entry, arrows to move, Escape to return to the terminal, and a decision
+on what they do when the bar is hidden. Give the entries without a key action one, or accept that the menu is
+their only route. Tests: Tab visits every widget of a bar with groups; each menu opened by key can be used
+and left without a mouse.
+**Trigger:** the next work on the menu bar or tab bar. **Scope:** Medium; the chip alone is Trivial.
+
+---
+
+### B.107 — Loading a Layout Ends Running Commands Without Asking
+
+**Severity: High** (loses running work) | **Reference: `R78.26`**
+
+**This is a defect.** Closing a pane, a tab or a window that has a running command asks first, by default
+(`[close_guard] enabled`). Loading a layout replaces every tab of the window without that check
+(`apply_layout_to_window` in `layout_ops.rs` assigns the new tabs over the old ones), both from the Layouts
+menu and from the layout picker. Whatever was running in the window is ended, and nothing asks at any point.
+Found by reading; not tried in the application. The documentation says "no confirmation", which describes
+the tabs being replaced but not that running commands are lost.
+
+**Approach:** use the existing check and its settings, as a window close does: gather the running commands of
+the window, and if there are any, ask with the existing close prompt, naming them, before the layout is
+applied. Both routes go through `queue_layout_load`, so one place can cover them. **Do not ask on every
+load:** a window with nothing running loads as it does now. The startup layout and a restored session replace
+nothing and must never ask. Decide what the prompt holds on to if the layout file changes while it is open.
+Update `docs/layouts.md`, which says "no confirmation" twice, and the `[close_guard]` documentation. Tests:
+each route with and without a running command, with the guard off, and with the prompt declined, which must
+leave every tab as it was.
+**Trigger:** the maintainer may schedule it at any time. **Scope:** Small to Medium.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

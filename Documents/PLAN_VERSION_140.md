@@ -1411,6 +1411,9 @@ An implementer that needs a file outside its list stops and reports.
   longer act on Enter or the arrows with Ctrl, Alt or Shift held. Nothing designed that; it is what happens
   when key handling does not check. The maintainer has this as a question, with this as the default, and the
   changelog says so.
+- **`R78.26` (orchestrator, 2026-12-28) — a keyboard way into the menus is `FUTURE_PLANS.md` B.106, and asking
+  before a layout load that would end running commands is B.107.** Neither is fixed here. The maintainer may
+  schedule B.107 sooner.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1527,7 +1530,9 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
 - **`78.C14` — The command history list can insert another command than the one highlighted**
   (`command_history.rs`, `show_command_history_palette`; `view_state.rs`, `CommandHistoryState`). Older than
   this task. **How it was found:** G4, one review finding about presets, turned out to hold for the layout
-  picker too, so every list that Enter acts on was then checked. The highlight is a row number. A command that
+  picker too, so every list that Enter acts on was then checked. **The fault has a keyboard and a pointer
+  form:** Enter on a highlight that moved, and a press whose release lands on another entry. A check of a new
+  list must cover both. The highlight is a row number. A command that
   finishes while the list is open is added at the top, and the history file loads in the background, so the
   highlight comes to rest on another command and Enter inserts that one. _Impact:_ medium: the text is typed
   without Enter, so the user can still see it before it runs. Also there: the rows are filtered before the
@@ -1542,11 +1547,16 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   - Command history: has it, as above.
   - Menu of all tabs (`menu.rs`): has it, lower impact. egui knows its entries by position, so when a tab
     closes by itself while the menu is open, focus can come to rest on another tab. Easily undone.
-  - Layouts menu (`menu.rs`): has it in the same way, when another window saves a layout. _Fix for both:_
-    name each entry's widget after the tab or the file. These two are ordinary egui menus and not part of
+  - Layouts menu (`menu.rs`): has it in the same way, when another window saves a layout. **The most severe
+    of these:** Enter loads another layout, which replaces every tab of the window without asking (B.107).
+    _Fixed for both menus 2026-12-28:_ name each entry's widget after the tab or the file. These two are ordinary egui menus and not part of
     that chain: they stay menus, and are not to be moved onto `select_list`.
-  - Consent prompts: **sound, and need no new check.** A prompt cannot be answered until it has been drawn
-    (`ConsentQueue::drawn_head`), which is what the lists above lacked.
+  - Consent prompts: a prompt cannot be answered until it has been drawn (`ConsentQueue::drawn_head`), which
+    is what the lists above lacked, so an answer goes to the prompt the user saw. **They were first recorded
+    here as sound; what the close prompt acts on is not.** `CloseScope::Tab` holds a tab's position, and
+    `CloseScope::Pane` means whichever pane has the focus when the user answers. By reading: if another tab or
+    the pane itself closes while the prompt is open, confirming closes a different one. `CloseScope::Group`
+    holds tab ids and is right. _Status:_ reported, awaiting a ruling on where it is fixed.
 
   _Tests:_ rows change, then Enter, for each. _Home:_ this task; the highlight of the command history waits
   for Task 81 to merge (`R78.24`).
