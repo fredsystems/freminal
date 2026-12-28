@@ -2074,7 +2074,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   a fault, here it could fail without one.
 - **`81.C26` — a very narrow pane still loses text for good. Older than this task.** Two separate losses.
   **History:** each long line becomes many rows, and rows over the scrollback limit are dropped, oldest first.
-  Of 5,000 lines of 43 characters at the default limit, 228 are left after 1 column, 456 after 2 and 2,005
+  Of 5,000 lines of 44 characters at the default limit, 228 are left after 1 column, 456 after 2 and 2,005
   after 10 (measured by the reviewer). No floor of a few columns prevents that. **Wide characters:**
   Found by the tests of `81.C17b` and reproduced in the buffer: "ab 世界 cd" taken to 1 column and back to 80
   comes back without the two characters; through 2 columns it is whole. The reflow keeps a wide character
@@ -2086,7 +2086,18 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   B.100** (`R81.47`, `R81.48`). One column is no longer reachable through a resize, so three saved fuzz inputs
   of `terminal_state` now run at 2 and no longer reproduce their bugs: `wide-glyph-one-column-primary-oom`,
   `wide-glyph-one-column-alternate-hang` and `bs-one-column-underflow`. They stay. Those states are tested on
-  one-column buffers in `freminal-buffer`, and `multicell_ops` can still start at one column.
+  one-column buffers in `freminal-buffer`, `wide_glyph_one_column.rs` still tests the hang through an emulator
+  built at one column, and `multicell_ops` can still start at one. Five `terminal_state` seeds that ask for one
+  column also run at 2 now; they guard no recorded bug.
+  **Review of the fix** found that a pane could still _start_ at 1 column, by splitting one 2 or 3 columns
+  wide, and lose wide characters before the first resize. With column switching (DECCOLM) in that moment the
+  program could also be left with the wrong width. **Fixed** in `TerminalEmulator::new`, which every pane goes
+  through. The review also found that the 1-column figure above belongs to lines of 44 characters, not 43.
+- **`81.C27` — two places still work out or store a width without the minimum of `81.C26`.** Review of that fix,
+  by reading. (1) The resize readout (`app_impl.rs`, `start_resize_overlay`) keeps its own minimum of 1, so a
+  window under two cells wide shows 1 column while the screen has 2. (2) A recording takes the width before
+  `handle_resize_event` raises it (`pty.rs`); nothing sends less than 2 today. **Fix:** use `MIN_COLUMNS` in
+  both. **Home:** waiting for a ruling; Task 78 is changing both files.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 

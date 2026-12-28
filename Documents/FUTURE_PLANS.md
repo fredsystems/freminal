@@ -1779,7 +1779,7 @@ Small.
 
 **History.** A narrow pane wraps each long line into many rows, and every row counts against the scrollback limit. Rows
 over the limit are dropped, oldest first, and widening the pane does not bring them back. Measured with 5,000
-lines of 43 characters and the default limit of 10,000 rows, taken from 80 columns to a narrow width and back:
+lines of 44 characters and the default limit of 10,000 rows, taken from 80 columns to a narrow width and back:
 
 | Narrow width | Lines left of 5,000 |
 | ------------ | ------------------- |

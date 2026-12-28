@@ -46,7 +46,7 @@
 //! no scroll window, and a snapshot every fourth chunk. That is what the
 //! committed inputs in `fuzz/regressions/terminal_state/` rely on (those that
 //! asked for one column now run at two and no longer reach what they were saved
-//! for; the unit tests of `freminal-buffer` build one-column buffers), and the
+//! for; the tests of `freminal-buffer` build one-column buffers), and the
 //! only cost to fuzzing is that inputs starting `FF FF` (one in 65,536) take
 //! this path.
 //!

@@ -11,15 +11,22 @@
 //! was the `terminal_state` fuzz timeout committed as
 //! `fuzz/regressions/terminal_state/cht-huge-count-hang`.
 
-use freminal_common::pty_write::PtyWrite;
-use freminal_terminal_emulator::interface::MIN_COLUMNS;
+use freminal_common::pty_write::{FreminalTerminalSize, PtyWrite};
 use freminal_terminal_emulator::state::internal::TerminalState;
 
+/// A terminal built at this size. It is not resized to it, because a resize
+/// stops at two columns.
 fn make_state(cols: usize, rows: usize) -> TerminalState {
     // The receiver is dropped: nothing in these streams needs a reply.
     let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
-    let mut state = TerminalState::new(tx, None);
-    state.set_win_size(cols, rows, 8, 16);
+    let size = FreminalTerminalSize {
+        width: cols,
+        height: rows,
+        pixel_width: cols * 8,
+        pixel_height: rows * 16,
+    };
+    let mut state = TerminalState::with_size(tx, None, &size);
+    assert_eq!(state.win_size(), (cols, rows));
     state
 }
 
@@ -67,13 +74,9 @@ fn cbt_with_huge_count_goes_home() {
     assert_eq!(cursor_x(&state), 0);
 }
 
-/// Formerly run at one column, which is no longer reachable through a resize.
-/// `freminal-buffer/tests/wide_glyph_wider_than_line.rs` covers the one-column
-/// buffer for wide glyphs, not for tabs; what hung here was the count, at any
-/// width.
 #[test]
-fn cht_with_huge_count_on_the_narrowest_terminal() {
-    let mut state = make_state(MIN_COLUMNS, 1);
+fn cht_with_huge_count_on_a_one_column_terminal() {
+    let mut state = make_state(1, 1);
     state.handle_incoming_data(b"\x1b[4294967295I");
-    assert_eq!(cursor_x(&state), MIN_COLUMNS - 1);
+    assert_eq!(cursor_x(&state), 0);
 }
