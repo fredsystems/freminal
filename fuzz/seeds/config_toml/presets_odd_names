@@ -1,0 +1,9 @@
+[presets."two words"]
+bell = "both"
+[presets."a.b"]
+[presets."quote\"and\\slash"]
+[presets.env]
+[presets."ümläut 日本"]
+command = ""
+shell = ""
+[presets."   padded   "]

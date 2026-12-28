@@ -6,8 +6,8 @@ order: 30
 
 A layout is a TOML file that describes a workspace: which windows to open, which tabs each one
 has, how each tab is split into panes, and what each pane starts with (a directory, a command, a
-shell, environment variables, a title). Layouts are plain text, so you can edit them by hand,
-share them and keep them in version control next to a project.
+shell, environment variables, a title, a preset). Layouts are plain text, so you can edit them by
+hand, share them and keep them in version control next to a project.
 
 ## Where layout files live
 
@@ -200,6 +200,7 @@ A pane can set:
 | `command`   | Typed into the pane's shell, followed by Enter, once the shell starts.   |
 | `shell`     | Program to run instead of your default shell, for this pane only.        |
 | `env`       | Extra environment variables: `env = { FOO = "bar" }`.                    |
+| `preset`    | Name of a [preset](#open-a-pane-with-a-preset) to open the pane with.    |
 | `title`     | Starting title for the pane.                                             |
 | `active`    | Give this pane focus when the layout opens.                              |
 
@@ -209,10 +210,31 @@ write a full path on Windows.
 If a `directory` does not exist, is not a folder, or cannot be checked within a fraction of a
 second, the pane starts in the default folder instead of failing.
 
+## Open a pane with a preset
+
+A pane can name one of the [presets](configuration.md#presets) in your config:
+
+```toml
+[[tabs]]
+
+  [[tabs.panes]]
+  id = "main"
+  preset = "work"
+```
+
+The pane gets the preset's theme, bell, shell, command and environment variables. What the pane
+entry sets itself wins: its own `shell` and `command` replace the preset's, and its `env` is added
+to the preset's variables, replacing those with the same name.
+
+The name is taken literally, with no variables. If your config has no preset of that name, the pane
+opens without it and freminal says so. A layout stores only the name, so you need the preset in your
+own config to use a layout that someone else wrote.
+
 ## Use variables in a layout
 
 Variables let one layout serve many projects. They work in `directory`, `command`, `shell`,
-`title` and the values of `env`:
+`title` and the values of `env`. They are not filled in within `preset`, or within the preset's own
+values:
 
 - `${name}` is a named variable. Give it a default under `[layout.variables]`.
 - `$1`, `$2`, and so on are the extra words you put after `--layout` on the command line.
@@ -229,10 +251,12 @@ From the command line, pass the layout's name (the file name without `.toml`) or
 be repeated:
 
 ```sh
-freminal --layout dev ~/projects/frontend
 freminal --layout dev --var project_dir=~/projects/backend
-freminal --layout ./layouts/work.toml
+freminal --layout ./layouts/work.toml ~/projects/frontend
 ```
+
+Extra words fill in only `$1`, `$2` and so on. They do not change a named variable, so the `dev`
+layout above, which uses `${project_dir}`, needs `--var`.
 
 `--layout` cannot be combined with `-e`. If you also pass `--working-directory`, panes that do
 not set their own `directory` start there. See [the command-line reference](/docs/cli/).
@@ -272,7 +296,7 @@ put them in. Loading from the picker works like the menu: it replaces the curren
 and panes with no confirmation.
 
 Layouts run what they contain: `command`, `shell` and `env` take effect as soon as the layout
-loads, with no prompt. Read a layout you did not write before you open it, and keep the layouts
+loads, with no prompt. So do the command, shell and environment of a preset the layout names. Read a layout you did not write before you open it, and keep the layouts
 folder writable only by you.
 
 ## Save your current session
@@ -285,8 +309,9 @@ file. The new layout appears in the Layouts menu straight away.
 A saved layout records each window's size and position, the tabs and their order, the
 [tab groups](#tab-groups-in-a-layout) with their names, colours and collapsed state, the split
 structure and ratios, each pane's folder and title, the active tab and its active pane, and the
-names you gave tabs. It does not record running programs, `command`, `shell` or `env`; add those
-by hand afterwards. Folders are saved as absolute paths, and you can swap them for variables.
+names you gave tabs, and the name of each pane's preset. It does not record running programs, or
+any `command`, `shell` or `env`, including the values of a preset; add those by hand afterwards.
+Folders are saved as absolute paths, and you can swap them for variables.
 
 Freminal reads a pane's folder from the shell when shell integration is on (see
 [shell integration](shell-integration.md)) and otherwise asks the operating system, so folders
@@ -306,6 +331,15 @@ Freminal keeps a layout called `last_session.toml` in the layouts folder. It rew
 once a minute when something has changed, and again when you close freminal. At the next launch
 it opens that layout, so your windows, tabs, splits and folders come back. Programs that were
 running are not restarted.
+
+A pane with a [preset](#open-a-pane-with-a-preset) comes back with that preset's theme, bell, shell
+and environment variables, as your config defines them now. The preset's command is not typed,
+because you did not ask for these panes just now. (A layout you open yourself, including this file
+opened from the Layouts menu, does type it.)
+
+Only the preset's name is saved, so a pane you gave another preset with Switch Preset comes back
+with **that** preset's shell and environment, not those of the program that was running in it. A
+pane you switched to "No preset" comes back with your global settings.
 
 Restore is on by default. To turn it off:
 

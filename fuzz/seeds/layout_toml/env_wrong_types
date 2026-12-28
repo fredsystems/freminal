@@ -1,0 +1,5 @@
+[[tabs]]
+[[tabs.panes]]
+id = "main"
+env = { DUMMY_NAME = 12345 }
+preset = ["dummy-value"]

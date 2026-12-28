@@ -678,8 +678,8 @@ pub enum KeyAction {
     NewTabWithPreset,
     /// Open a list of the presets and give the focused pane the one chosen.
     ///
-    /// The list works as that of [`Self::NewTabWithPreset`] does, with a "No
-    /// preset" row first. The pane's theme and bell change at once. The
+    /// The list works like the one that opens a new tab with a preset, with a
+    /// "No preset" row first. The pane's theme and bell change at once. The
     /// program running in it is left alone: nothing is started or typed, and
     /// its shell, environment and command stay as they were.
     ///
@@ -877,7 +877,7 @@ pub enum KeyAction {
     ///
     /// Default binding: `Ctrl+Shift+M`.  Deliberately NOT `Ctrl+R`
     /// (collides with the shell's reverse-i-search), NOT `Ctrl+Shift+R`
-    /// (taken by [`Self::ToggleRecording`]), NOT `Ctrl+Shift+P` (reserved
+    /// (taken by `toggle_recording`), NOT `Ctrl+Shift+P` (reserved
     /// for the forthcoming command palette).
     ShowCommandHistory,
     /// Open the command palette, a searchable list of every action.

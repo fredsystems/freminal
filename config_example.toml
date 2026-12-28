@@ -995,7 +995,7 @@ limit = 10000
 # env values are stored as plain text. freminal makes the file readable by you
 # alone when it saves one that holds them (Linux, BSD, macOS), but it protects
 # only files it saves itself: set the permissions yourself on a file you write by
-# hand.
+# hand or reach through a symbolic link.
 #
 # [presets.work]
 # shell = "/bin/zsh"

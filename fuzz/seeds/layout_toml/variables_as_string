@@ -1,0 +1,6 @@
+[layout]
+variables = "dummy_name=dummy-value"
+
+[[tabs]]
+[[tabs.panes]]
+id = "main"

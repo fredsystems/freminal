@@ -37,7 +37,7 @@ pub struct Preset {
     /// A command that is typed into the shell once it has started. When left out, nothing is typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// Extra environment variables for the pane, as a table of names to strings. The values are stored as plain text, so when any preset sets one, freminal saves the configuration file readable by you alone (Linux, BSD and macOS). When left out, no variables are added.
+    /// Extra environment variables for the pane, as a table of names to strings. The values are stored as plain text, so when any preset sets one, freminal saves the configuration file readable by you alone (Linux, BSD and macOS), unless its path is a symbolic link. When left out, no variables are added.
     #[serde(skip_serializing_if = "PresetEnv::is_empty")]
     pub env: PresetEnv,
 }

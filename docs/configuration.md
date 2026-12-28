@@ -143,6 +143,87 @@ above. A reload re-reads the config files only. `--shell` stays in force for as 
 runs, so a changed `[shell] path` reaches panes opened after the reload only if you started
 freminal without it. `--hide-menu-bar` no longer applies after a reload.
 
+## Presets
+
+A preset is a named set of settings that you can open a tab or pane with: its own theme, shell,
+startup command, environment variables and bell. Use one for work you set up the same way every
+time, such as a shell on a build host that should look different from your local ones.
+
+```toml
+[presets.work]
+shell = "/bin/zsh"
+command = "ssh build-host"
+env = { AWS_PROFILE = "work" }
+bell = "none"
+dark_theme = "dracula"
+light_theme = "catppuccin-latte"
+```
+
+The name after `presets.` is what you see in freminal's lists. It must not be empty or only spaces.
+Every key is optional:
+
+| Key           | What it sets                                      | When left out          |
+| ------------- | ------------------------------------------------- | ---------------------- |
+| `dark_theme`  | Theme used when the dark theme applies            | `[theme] dark_name`    |
+| `light_theme` | Theme used when the light theme applies           | `[theme] light_name`   |
+| `bell`        | `"visual"`, `"none"`, `"audio"` or `"both"`       | `[bell] mode`          |
+| `shell`       | Path of the shell program to start                | Your usual shell       |
+| `command`     | Typed into the shell, followed by Enter           | Nothing is typed       |
+| `env`         | Extra environment variables, as names to strings  | No variables are added |
+
+Whether the dark or the light theme applies is still decided by `[theme] mode`. A preset's `shell`
+wins over `--shell`. `shell` and `env` values are used exactly as written, with no `~` or `$NAME`
+expansion. A preset cannot set the font or the opacity.
+
+### Open and switch presets
+
+- **New Tab with Preset** opens a new tab with the preset you pick. Press `Ctrl+Shift+Alt+T`
+  (`Cmd+Option+Shift+T` on macOS), or choose New Tab with Preset from the Tab menu.
+- **Switch Preset** gives the focused pane another preset, or "No preset". Press `Ctrl+Shift+Alt+P`
+  (`Cmd+Option+Shift+P` on macOS), or choose Switch Preset from the Pane menu.
+
+Both open a list. Type to filter it by name, press Up and Down to move the highlight, press Enter
+or click to choose, and press Escape to close it. You can rebind them as `new_tab_with_preset` and
+`switch_preset`; see the [keybindings reference](/docs/keybindings/).
+
+Switching changes the pane's theme and bell at once. The program already running in the pane keeps
+the shell and environment it started with, and the new preset's command is not typed.
+
+When you split a pane that has a preset, the new pane takes the same preset, with its theme, bell,
+shell and environment, but its command is not typed again. A plain new tab or window uses your
+global settings. To open a new window with a preset, name the preset in a
+[layout](layouts.md#open-a-pane-with-a-preset).
+
+### Edit presets in the Settings window
+
+The Presets tab of the [Settings window](#change-settings-in-the-settings-window) lists your
+presets. You can add, duplicate, rename and delete them, and edit every key. Environment values are
+hidden until you choose Show values. As with other settings, changes take effect when you click
+Apply or OK. An open pane then takes a changed theme or bell; a changed shell, command or
+environment applies to panes opened afterwards.
+
+Renaming or deleting a preset leaves the panes that use it running, with your global theme and
+bell. A layout that names the old name opens that pane without a preset and tells you.
+
+### Keep secrets and recordings in mind
+
+`env` values are plain text in the config file. When freminal saves a config file in which any
+preset sets a variable, it makes the file readable by you alone (Linux, BSD and macOS). It does not
+change the permissions of a file you write by hand, of one that home-manager generates, or of the
+target of a symbolic link. Set those yourself, and do not put a secret into a home-manager setting:
+the Nix store is readable by every user of the machine.
+
+A preset's command is typed into the shell, so a [recording](recording.md) holds it as it holds
+anything you type.
+
+### Presets in more than one config file
+
+When several [config files](#how-settings-are-layered) have presets, the last one read replaces the
+whole set. Presets are not combined: if your user file defines one preset, you no longer see any
+from the system file. Keep every preset you want in the same file.
+
+With home-manager, set them under `programs.freminal.settings.presets`.
+
 ## Manage settings with home-manager
 
 If you use Nix, the home-manager module generates `config.toml` for you from a `settings`

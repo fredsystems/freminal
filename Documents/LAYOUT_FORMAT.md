@@ -21,10 +21,11 @@ each one's name and description, with a Delete button.
 name = "Development"
 description = "Standard dev workspace: editor, server, logs"
 
-# Variables — can be overridden from CLI: freminal --layout dev.toml ~/projects/myapp
-# $1, $2, etc. are positional args. Named vars use ${VAR_NAME}.
+# Named variables, used as ${VAR_NAME}. Override one from the command line:
+# freminal --layout dev.toml --var project_dir=~/projects/myapp
+# $1, $2, etc. are positional args and do not change a named variable.
 [layout.variables]
-project_dir = "~/projects/default"  # default value, overridden by $1 if provided
+project_dir = "~/projects/default"  # default value
 
 # --- Window definitions ---
 # Each [[windows]] entry defines a separate OS window.
@@ -290,6 +291,7 @@ terminal panes.
 | `command`   | String | No       | Command to run after shell starts                        |
 | `shell`     | String | No       | Override the default shell for this pane                 |
 | `env`       | Table  | No       | Extra environment variables: `env = { FOO = "bar" }`     |
+| `preset`    | String | No       | Name of a `[presets.<name>]` table in the config         |
 | `title`     | String | No       | Initial pane title (before shell OSC overrides)          |
 | `active`    | Bool   | No       | If true, this pane/tab has focus on launch               |
 
@@ -306,20 +308,43 @@ self-contained and easy to add, remove, or reorder.
 
 ---
 
+## Presets
+
+A leaf may name a preset from the config (`preset = "work"`). The pane takes the
+preset's theme and bell, and is spawned with its shell, command and environment
+under the leaf's own values:
+
+- the leaf's `shell` and `command` replace the preset's;
+- the leaf's `env` is merged over the preset's by key;
+- an empty `shell` or `command` in the preset counts as unset.
+
+The name is literal: variable substitution is not applied to it, nor to any
+value the preset holds. `preset` on a split node is ignored.
+
+A name the config does not have is not an error. The pane opens without the
+preset, a message says so, and the pane keeps the name, so that it is saved
+again and takes the preset's theme and bell if a config reload provides it.
+
+The preset's command is typed when the user opens the layout (command line,
+`[startup] layout`, menu or picker), and not when the last session is restored.
+A leaf's own `command` is typed either way.
+
+---
+
 ## Variable Substitution
 
 Layouts support variable substitution for reusability across projects. One
 layout file can target many projects:
 
 ```sh
-freminal --layout dev.toml ~/projects/frontend
-freminal --layout dev.toml ~/projects/backend
+freminal --layout project.toml ~/projects/frontend
+freminal --layout dev.toml --var project_dir=~/projects/backend
 ```
 
 ### Substitution Forms
 
-- **Positional args:** `$1`, `$2`, etc. from the command line (in the example
-  above, `~/projects/frontend` is `$1`).
+- **Positional args:** `$1`, `$2`, etc. from the command line (in the first
+  example above, `~/projects/frontend` is `$1`).
 - **Named variables:** `${VAR_NAME}` references `[layout.variables]` defaults,
   overridable via `--var NAME=VALUE`.
 - **Environment variables:** `$ENV{HOME}`, `$ENV{USER}` for system env vars.
@@ -339,13 +364,15 @@ projects while still exporting project-scoped environment variables:
 
 ```toml
 [[windows.tabs.panes]]
+id = "main"
 directory = "$1"
 env = { PROJECT_ROOT = "$1", AWS_PROFILE = "$ENV{AWS_PROFILE}" }
 ```
 
-The resolved env map is layered into the pane's PTY environment beneath the
+The resolved env map is applied to the pane's PTY environment over the
 spawn-time defaults (`TERM_PROGRAM`, etc.), so a layout can override those by
-naming the same key.
+naming the same key. The variables that load shell integration are set again
+afterwards.
 
 ---
 
@@ -362,6 +389,7 @@ naming the same key.
   existing directory, otherwise read from the OS process (`/proc/<pid>/cwd` on
   Linux, `sysinfo` on macOS and Windows)
 - Per-pane title (current OSC title)
+- The name of each pane's preset, as the pane has it now
 - The active tab and its active pane
 
 The output is a valid layout TOML file. Directories are written as absolute
@@ -372,6 +400,11 @@ we cannot reliably restart an arbitrary program the user was running. Saving
 CWDs and window geometry covers 90% of the restore value. A saved pane never
 carries `command`, `shell` or `env`, even when the layout it came from set
 them, and no foreground process is recorded, as a field or as a comment.
+
+Of a preset only the name is saved. Its values written beside the name would win
+over later edits to the preset. It follows that a pane switched to another
+preset is restored with that preset's shell and environment, not those of the
+program that was running in it.
 
 When neither source yields a working directory (no OSC 7 report and the
 process cannot be inspected), the pane is saved without `directory`.
@@ -408,8 +441,9 @@ Freminal saves the current layout to `last_session.toml` about once a minute
 when the session has changed, and again when it closes. It does this whether or
 not `restore_last_session` is enabled; the setting only decides whether the
 file is restored. On next launch (if no `--layout` flag or `startup.layout` is
-given), it restores from this file. Topology, geometry, and CWDs are restored;
-running programs are not (they have exited).
+given), it restores from this file. Topology, geometry, CWDs and preset names are
+restored; running programs are not (they have exited), and a preset's command is
+not typed.
 
 Some cases do not replace the file outright. A session with no open window
 is never saved. The save made as the last window closes is skipped when
@@ -438,7 +472,9 @@ A layout file is executable configuration, equivalent to a shell script. The
 `command`, `shell` and `env` fields (and each pane's working directory) are
 applied with no confirmation prompt when the layout is loaded: `command` is
 typed into the pane's shell as if you had entered it, `shell` selects the
-program that is spawned, and `env` is exported into the pane's environment.
+program that is spawned, and `env` is exported into the pane's environment. A
+`preset` name applies the shell, command and environment of that preset in the
+user's own config in the same way.
 
 A layout can reach Freminal from several places, and all of them apply it
 without asking:
@@ -451,7 +487,7 @@ without asking:
 - The `[startup] layout` config key, which takes the same name or path.
 - The Layouts menu, which loads from the library.
 
-Terminal output cannot write `command`, `shell` or `env`. A program running in
+Terminal output cannot write `command`, `shell`, `env` or `preset`. A program running in
 a pane can only influence the working directory recorded when a layout is
 saved (through OSC 7), and that value is validated before it is used.
 

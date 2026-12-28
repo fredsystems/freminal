@@ -1,0 +1,7 @@
+kind = "changed"
+area = "config"
+summary = "Errors in config and layout files name the key that is wrong and no longer quote its value."
+details = """
+The line and column are still given. A value can be a password or a token, and these messages reach
+the log and on-screen notices. Anything that matched on the old wording needs updating.
+"""

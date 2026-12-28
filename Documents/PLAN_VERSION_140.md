@@ -1298,7 +1298,7 @@ An implementer that needs a file outside its list stops and reports.
   gets no command, so it still counts as having had no input.
 - **78.10 — Menu entries. Done 2026-12-28.** _Files:_ `menu.rs` (free since Task 265 merged). "New Tab with
   Preset…" and "Switch Preset…", through `pending_menu_actions`. _Tests:_ each queues its action.
-- **78.11 — Documentation and branch review.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
+- **78.11 — Documentation and branch review.** — **documentation done 2026-12-28.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
   (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, and
   a `[presets]` seed for the `config_toml` fuzz target (after Task 263 merges). A "Presets" section in
   the existing page, not a new page. **If any of Task 78 is merged before this subtask, that heading
@@ -1434,7 +1434,7 @@ All of them are older than this task.
   secret reaches the log and, by reading, the error toast, though the error type's documentation says
   it cannot. The existing test checks only a second, correctly typed value. _Scope and fix:_
   `layout.rs` uses the `env` type from 78.2. _Tests:_ both cases above. _Home:_ this task, with 78.9.
-- **`78.C4` — The Home Manager `keybindings` description lists only some actions**
+- **`78.C4` — The Home Manager `keybindings` description lists only some actions** — **fixed 2026-12-28, in 78.11**
   (`nix/home-manager-module.nix`). Found in 78.3. _Impact:_ low: its "Available actions" leaves out many,
   such as `split_vertical` and `new_window`, so they look unsupported there, though they work. _Scope and
   fix:_ replace the list, which nothing keeps current, with a pointer to the published keybindings
@@ -1474,6 +1474,14 @@ All of them are older than this task.
   this fix. Only presets have that check (the rest is B.104). `theme = ["SECRET"]` still loads and is quoted; that is
   accepted, because nothing next to it holds secrets, so no ordinary mistake puts one there. A new
   section that holds secrets beside a value `validate` quotes needs the same check.
+- **`78.C10` — Four wrong statements next to the preset documentation** — **fixed 2026-12-28, in 78.11.** Found
+  while writing it. (1) The published text of `switch_preset` showed a Rust path (this
+  task's own fault), and so did the older text of the command history action.
+  (2) `LAYOUT_FORMAT.md` and `docs/layouts.md` said or implied that `$1` overrides a named variable; only
+  `--var` does. (3) `LAYOUT_FORMAT.md` said a pane's `env` goes beneath the spawn defaults; it goes over
+  them. (4) `config_example.toml` and the published text of a preset's `env` did not say that a config
+  reached through a symbolic link keeps its permissions. _Impact:_ low, documentation only. _Tests:_
+  `cargo xtask site-data`, and a search of its output for `Self::`.
 
 ---
 
