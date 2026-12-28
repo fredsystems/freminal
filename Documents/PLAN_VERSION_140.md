@@ -1855,8 +1855,8 @@ joins are the same in every one.
   column 0 ends no wrap (`R263.40`). **Scheduled:** Task 264, which holds the reproduction.
 - **263.C24 — fish leaves some wrapped commands of wide characters in two lines.** Found by recording shells for the ECH and DCH
   question; the same on `d337e475`. fish sends `CR LF` itself at some row ends, and no wrap is marked there. On
-  `d337e475` such a row could still join by a mark left from an earlier, longer command, and now it does not (9 of
-  150 random sessions; 38 have such a row on `d337e475` too). **Scheduled:** Task 264.
+  `d337e475` such a row could still join by a mark left from an earlier, longer command, and now it does not (10 of
+  150 random sessions, and 4 of 100 in the run with Tab and Ctrl-D; 38 of the 150 have such a row on `d337e475` too). **Scheduled:** Task 264.
 
 ### Task 263 measurements
 
@@ -2067,18 +2067,27 @@ both at 10 columns: `abcdefghijklm`, the cursor on `e`, DCH 1, widened. `d337e47
 
 **What that does to a command being edited.** Shells were recorded at 20 columns with clean configurations: a wrapped command, the
 cursor moved into it, then 35 random edits (deleting characters and words, inserting, yanking, undoing). The bytes were replayed on
-both builds, and after every edit the rows holding the command were compared.
+both builds, and after every edit the wraps between the command's rows were compared. Line selection and widening were looked at only in
+a separate set of 96 fixed edits.
 
-| Shell | Sessions | Steps  | DCH that ended a wrap | Commands split that `d337e475` keeps whole |
-| ----- | -------- | ------ | --------------------- | ------------------------------------------ |
-| zsh   | 700      | 27,300 | 5,020                 | 0                                          |
-| bash  | 250      | 9,750  | 170                   | 0                                          |
-| fish  | 150      | 5,850  | 0                     | 9 (263.C24)                                |
+| Shell | Sessions | Steps  | DCH that ended a wrap | Sessions with a command split that `d337e475` keeps whole |
+| ----- | -------- | ------ | --------------------- | --------------------------------------------------------- |
+| zsh   | 700      | 27,300 | 5,020                 | 0                                                         |
+| bash  | 250      | 9,750  | 170                   | 0                                                         |
+| fish  | 150      | 5,850  | 0                     | 10 (263.C24)                                              |
+
+Those runs left out Tab and Ctrl-D, which print lists under the command. A second run included both: 700 sessions, 27,300 steps, the same
+number of rows on both builds at every step. Every row joined on `d337e475` and not here was classified, 260 in 107 sessions:
+
+| Shell | Sessions | With a difference | Completion list rows | Shell had exited | Raw key echo or other output | Command split |
+| ----- | -------- | ----------------- | -------------------- | ---------------- | ---------------------------- | ------------- |
+| zsh   | 400      | 74                | 74                   | 0                | 0                            | 0             |
+| bash  | 200      | 16                | 0                    | 16 (Ctrl-D)      | 0                            | 0             |
+| fish  | 100      | 17                | 7                    | 0                | 6                            | 4 (263.C24)   |
 
 - **zsh** ends the wrap and restores it in the same redraw: after each DCH it writes the row's last character and the next row's first,
   which autowraps. **bash** deletes only on the command's last row; the 170 are commands that got a row shorter. No shell sent ECH.
-- **Not covered:** Tab and Ctrl-D in the random edits, because they print lists under the command (Ctrl-D in 12 fixed edits split nothing),
-  vi mode, plugins that redraw the line, right prompts, other widths, and other programs' line editors.
+- **Not covered:** vi mode, plugins that redraw the line, right prompts, other widths, and other programs' line editors.
 
 ### Task 263: the EL 0 rule and fish
 
