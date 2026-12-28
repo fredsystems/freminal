@@ -22,11 +22,24 @@ use freminal_common::themes::{self, ThemePalette};
 use super::effective_theme::EffectiveTheme;
 use super::restored_session::LayoutSource;
 
+/// What the panes of a window show where its committed theme is `committed`:
+/// a theme being previewed stands in for the global palette, and the colour
+/// scheme stays the committed one. A pane's preset still has the last word.
+pub(super) fn previewing(
+    committed: EffectiveTheme,
+    preview: Option<&'static ThemePalette>,
+) -> EffectiveTheme {
+    EffectiveTheme {
+        palette: preview.unwrap_or(committed.palette),
+        ..committed
+    }
+}
+
 /// The theme a push gives the panes of a window.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ThemePush {
-    /// The window's effective theme. A pane whose preset sets the theme for
-    /// that scheme shows the preset's instead.
+    /// The theme the window shows, committed or [`previewing`]. A pane whose
+    /// preset sets the theme for that scheme shows the preset's instead.
     Effective(EffectiveTheme),
     /// A theme being previewed. It stands in for the global palette, so a
     /// pane whose preset sets the theme for `scheme`, the window's committed
@@ -380,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn the_leafs_own_shell_command_and_env_keys_win() {
+    fn a_leaf_overrides_the_presets_shell_command_and_env_keys() {
         let leaf = ResolvedLeaf {
             shell: Some("/bin/leaf-shell".to_owned()),
             command: Some("leaf command".to_owned()),
@@ -419,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_preset_only_the_leafs_values_are_used() {
+    fn without_a_preset_only_the_values_of_the_leaf_are_used() {
         let launch = PaneLaunch::new(None, Some(&leaf()));
 
         assert_eq!(launch.shell(), None);

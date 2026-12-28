@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use conv2::ConvUtil as _;
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
@@ -14,7 +15,7 @@ use tracing::{error, warn};
 
 use super::effective_theme::EffectiveTheme;
 use super::layout_ops::{LayoutPaneSpawn, send_startup_command};
-use super::pane_preset::{PaneLaunch, PanePreset};
+use super::pane_preset::{PaneLaunch, PanePreset, previewing};
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::restored_session::LayoutSource;
 use super::settings_dispatch::option_as_alt_for;
@@ -118,6 +119,16 @@ impl FreminalGui {
         }
     }
 
+    /// The theme a window with the OS preference `os_preference` shows, which
+    /// its new panes start with: the configured one, or the one being
+    /// previewed. A pane's preset still has the last word.
+    pub(super) fn shown_theme(&self, os_preference: ColorScheme) -> EffectiveTheme {
+        previewing(
+            EffectiveTheme::resolve(&self.config.theme, os_preference),
+            self.preview_theme,
+        )
+    }
+
     /// The shell a new pane starts: its `own` (a layout leaf's or preset's),
     /// else `--shell`, else the `[shell] path` configured now. `None` starts
     /// the platform default.
@@ -174,7 +185,7 @@ impl FreminalGui {
             preset_name.and_then(|name| self.config.presets.get(name)),
             None,
         );
-        let theme = preset.theme(win.effective_theme(&self.config.theme));
+        let theme = preset.theme(self.shown_theme(win.os_color_scheme));
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
         let (last_cols, last_rows) = win
@@ -323,7 +334,7 @@ impl FreminalGui {
             preset_name.and_then(|name| self.config.presets.get(name)),
             None,
         );
-        let theme = preset.theme(win.effective_theme(&self.config.theme));
+        let theme = preset.theme(self.shown_theme(win.os_color_scheme));
 
         let initial_size = Self::initial_size_for_split(win, direction);
 
@@ -662,20 +673,22 @@ mod spawn_site_tests {
     use super::{PaneSpawnSite, panes, spawn_size_for_grid};
     use crate::gui::FreminalGui;
     use crate::gui::effective_theme::EffectiveTheme;
-    use crate::gui::layout_ops::LayoutPaneSpawn;
+    use crate::gui::layout_ops::{LayoutPaneSpawn, PendingLayoutWindow};
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pane_preset::PanePreset;
     use crate::gui::pane_preset::test_support::{ask_shell, private_shell, with_presets};
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
     use crate::gui::renderer::WindowPostRenderer;
     use crate::gui::restored_session::LayoutSource;
-    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::test_support::{RecordingSink, gui_with_windows};
     use crate::gui::window::PerWindowState;
     use freminal_common::args::Args;
     use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{Config, ThemeConfig, load_config_layers};
     use freminal_common::layout::ResolvedLeaf;
+    use freminal_common::layout::{ResolvedNode, ResolvedTab, ResolvedWindow};
     use freminal_common::preset::{Preset, PresetEnv};
+    use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD, ThemePalette};
     use freminal_windowing::WindowId;
     use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1161,5 +1174,160 @@ mod spawn_site_tests {
             "the --shell of the fixture"
         );
         assert_eq!(gui.toasts.borrow().len(), 0, "no toast for a split");
+    }
+
+    // ── Panes opened while a theme is previewed ──────
+
+    /// Wait for the first snapshot `pane` publishes with `theme`. The
+    /// placeholder a pane starts with (zero width) does not count.
+    fn wait_for_theme(pane: &panes::Pane, theme: &ThemePalette) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let snap = pane.arc_swap.load();
+            if snap.term_width > 0 && snap.theme.name == theme.name {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pane {} shows {}, not {}",
+                pane.id,
+                snap.theme.name,
+                theme.name
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The first snapshot `pane` publishes must already have `theme`.
+    fn assert_starts_in(pane: &panes::Pane, theme: &ThemePalette) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let snap = pane.arc_swap.load();
+            if snap.term_width > 0 {
+                assert_eq!(snap.theme.name, theme.name, "pane {}", pane.id);
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "no snapshot");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Discard the previews, the way a close from inside the window's frame
+    /// does.
+    fn cancel_preview(gui: &mut FreminalGui, win: &mut PerWindowState) {
+        gui.end_settings_session(&RecordingSink::default(), Some(win));
+    }
+
+    #[test]
+    fn a_tab_opened_during_a_preview_starts_in_it_and_cancel_takes_it_back() {
+        let (mut gui, mut win) = gui_with_one_window();
+        gui.preview_theme = Some(&NORD);
+
+        gui.spawn_new_tab(&mut win);
+
+        assert_starts_in(split_of(&win), &NORD);
+        cancel_preview(&mut gui, &mut win);
+        wait_for_theme(split_of(&win), &CATPPUCCIN_MOCHA);
+    }
+
+    #[test]
+    fn a_split_made_during_a_preview_starts_in_it_and_cancel_takes_it_back() {
+        let (mut gui, mut win) = gui_with_one_window();
+        gui.preview_theme = Some(&NORD);
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+
+        assert_starts_in(split_of(&win), &NORD);
+        cancel_preview(&mut gui, &mut win);
+        wait_for_theme(split_of(&win), &CATPPUCCIN_MOCHA);
+    }
+
+    #[test]
+    fn a_preset_tab_opened_during_a_preview_keeps_the_presets_theme() {
+        let (mut gui, mut win) = gui_with_one_window();
+        let (_shell_dir, shell) = private_shell();
+        gui.config = with_presets(
+            gui.config.clone(),
+            &[(
+                "work",
+                Preset {
+                    dark_theme: Some("dracula".to_owned()),
+                    shell: Some(shell),
+                    ..Preset::default()
+                },
+            )],
+        );
+        gui.preview_theme = Some(&NORD);
+
+        gui.open_preset_tab(&mut win, "work");
+
+        assert_starts_in(split_of(&win), &DRACULA);
+    }
+
+    /// A layout window of one pane.
+    fn one_leaf_window() -> ResolvedWindow {
+        ResolvedWindow {
+            size: None,
+            position: None,
+            monitor: None,
+            tab_groups: Vec::new(),
+            tabs: vec![ResolvedTab {
+                title: None,
+                custom_name: None,
+                root: Some(ResolvedNode::Leaf(leaf_without_shell(None))),
+                active: true,
+                group: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn layout_panes_loaded_during_a_preview_start_in_it_and_cancel_takes_it_back() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.preview_theme = Some(&NORD);
+        let window_id = WindowId::for_test(1);
+        let _ = gui.apply_layout_to_window(&one_leaf_window(), LayoutSource::Library, window_id);
+        let loaded = |gui: &FreminalGui| {
+            let win = gui.windows.get(&window_id).expect("the window");
+            split_of(win).arc_swap.clone()
+        };
+        let snapshots = loaded(&gui);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while snapshots.load().term_width == 0 {
+            assert!(std::time::Instant::now() < deadline, "no snapshot");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The load also sends the pane its theme. Once the shell has answered,
+        // everything sent before the question has been handled.
+        let pane = split_of(&gui.windows[&window_id]);
+        let _ = ask_shell(&pane.input_tx, &["0"]);
+        wait_for_theme(pane, &NORD);
+
+        gui.end_settings_session(&RecordingSink::default(), None);
+        wait_for_theme(split_of(&gui.windows[&window_id]), &CATPPUCCIN_MOCHA);
+    }
+
+    #[test]
+    fn a_layout_window_opened_during_a_preview_starts_in_it() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.preview_theme = Some(&NORD);
+        gui.pending_layout_windows
+            .push_back(PendingLayoutWindow::new(
+                one_leaf_window(),
+                LayoutSource::Library,
+            ));
+        let window_id = WindowId::for_test(2);
+
+        gui.build_window_from_pending_layout(
+            window_id,
+            &egui::Context::default(),
+            None,
+            (640, 480),
+            ColorScheme::Dark,
+            None,
+        )
+        .expect("the window was built");
+
+        assert_starts_in(split_of(&gui.windows[&window_id]), &NORD);
     }
 }

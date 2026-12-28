@@ -1398,7 +1398,7 @@ An implementer that needs a file outside its list stops and reports.
   stays, and the commit says it stays for clarity.
 - **`R78.22` (orchestrator, 2026-12-28) — the fuzz check for quoted values is `FUTURE_PLANS.md` B.103**, not
   this task.
-- **`R78.23` (orchestrator, 2026-12-28) — refusing a list in every section is `FUTURE_PLANS.md` B.104**, not
+- **`R78.23` (orchestrator, 2026-12-28) — refusing anything but a table in every section is `FUTURE_PLANS.md` B.104**, not
   this task. Until then the rule for a new section is a comment in `config.rs`, where its author will
   meet it.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
@@ -1414,7 +1414,7 @@ An implementer that needs a file outside its list stops and reports.
 
 ### Task 78 cleanup entries
 
-All of them are older than this task.
+All of them are older than this task, except parts of `78.C10` and `78.C11`.
 
 - **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** — **fixed 2026-12-28** (`main.rs:378`,
   `interface.rs:673`). _Found by reading, then reproduced by a test._ _Impact:_ startup copies the configured shell into the command-line arguments,
@@ -1441,12 +1441,17 @@ All of them are older than this task.
   such as `split_vertical` and `new_window`, so they look unsupported there, though they work. _Scope and
   fix:_ replace the list, which nothing keeps current, with a pointer to the published keybindings
   reference. _Tests:_ the Nix linters and `cargo xtask site-data` pass. _Home:_ this task, with 78.11.
-- **`78.C6` — Cancelling a theme preview gives every window one theme** — **fixed 2026-12-28** (`settings_dispatch.rs`,
+- **`78.C6` — Cancelling a theme preview gives every window one theme** — **partly fixed 2026-12-28 with 78.4b,
+  the rest in `78.C11`** (`settings_dispatch.rs`,
   `apply_preview_theme`). Older than this task. In `auto` mode the committed theme is resolved once
   and sent to all windows, so a window whose light/dark preference differs keeps the wrong palette
   until the next reload. _Fix:_ on the way back, push each window its own effective theme. _Tests:_
   two windows with different preferences, preview then Cancel. _Found_ while reviewing 78.4; it is wrong on
-  `main` too. _Scheduled:_ this task, with 78.4b, which is the same code path.
+  `main` too. _Scheduled:_ this task, with 78.4b, which is the same code path. **The first fix missed a
+  path, and this entry was marked fixed too early:** Settings discarded by closing its owner window. That
+  window is out of `self.windows` during its own frame, so the revert skipped it, and it kept the
+  discarded theme if the close was then cancelled. The cursor, opacity and other previews missed it in the
+  same way.
 - **`78.C7` — Keyboard focus can move to an invisible Settings control, and a read-only tab cannot be
   scrolled without a mouse** (`settings.rs`, the scroll area all tabs share). Found while reviewing 78.8.
   _Impact:_ the first half affects every user of a tall Settings tab. 78.8 handles both for the Presets
@@ -1484,6 +1489,14 @@ All of them are older than this task.
   them. (4) `config_example.toml` and the published text of a preset's `env` did not say that a config
   reached through a symbolic link keeps its permissions. _Impact:_ low, documentation only. _Tests:_
   `cargo xtask site-data`, and a search of its output for `Self::`.
+- **`78.C11` — The whole-branch review: theme previews** (G1, G2, G5). Each was found by reading and then
+  reproduced by a failing test. **G1**, the rest of `78.C6`: the revert now covers the window whose frame is
+  running. **G2, a regression made by this branch, not an older fault:** the operating system changing between
+  light and dark during a preview, followed by Apply, could leave dark-theme text on a light fill. It used to
+  correct itself, because the chrome followed the pane's theme; 78.4 made the chrome use the window's. Now one
+  place styles an open window, and panes keep the preview. **G5:** a tab, split, layout pane or window opened
+  during a preview starts in the previewed theme. _Untested:_ the calls from `App::update`, and the seed of
+  a new window, which need a real window. _Status:_ fixed 2026-12-28.
 
 ---
 

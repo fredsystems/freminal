@@ -2951,7 +2951,7 @@ color = \"grey\"\n";
     }
 
     #[test]
-    fn a_leafs_preset_is_read_literally_and_resolved() {
+    fn the_preset_of_a_leaf_is_read_literally_and_resolved() {
         let layout = parse(
             "[layout.variables]\nx = \"v\"\n[[tabs]]\n[[tabs.panes]]\nid = \"main\"\n\
              preset = \"${x}-$1\"\ncommand = \"${x}\"\n",

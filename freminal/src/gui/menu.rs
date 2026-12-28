@@ -2000,8 +2000,7 @@ impl super::FreminalGui {
     /// fill beneath its panes: the one the Settings window is previewing, or
     /// else the configured one.
     pub(super) fn chrome_palette(&self, win: &PerWindowState) -> &'static ThemePalette {
-        self.preview_theme
-            .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
+        self.shown_theme(win.os_color_scheme).palette
     }
 
     /// The theme the overflow menu draws its group headers' swatches in: only

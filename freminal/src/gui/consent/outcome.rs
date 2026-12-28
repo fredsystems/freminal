@@ -57,7 +57,7 @@ impl FreminalGui {
         for outcome in [forced, shown] {
             if self.apply_consent_outcome(&outcome, win, ui, window_id) == SettingsTeardown::Needed
             {
-                self.finish_settings_discard(ui.ctx(), handle);
+                self.finish_settings_discard(win, ui.ctx(), handle);
             }
         }
     }
@@ -170,8 +170,10 @@ impl FreminalGui {
     /// after a confirmed close discarded unsaved settings edits.
     ///
     /// `handle` is available in the frame, unlike in `on_close_requested`.
+    /// `win` is the window being closed.
     fn finish_settings_discard(
         &mut self,
+        win: &mut PerWindowState,
         ctx: &egui::Context,
         handle: &freminal_windowing::WindowHandle<'_>,
     ) {
@@ -179,7 +181,7 @@ impl FreminalGui {
         // so its self-close branch never runs: end the
         // session now, or the discarded previews stay
         // live and written into `self.config`.
-        self.end_settings_session(handle);
+        self.discard_settings_from(win, handle);
         if let Some(sid) = self.settings_window_id.take() {
             handle.close_window(sid);
         }

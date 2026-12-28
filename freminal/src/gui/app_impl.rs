@@ -1294,7 +1294,7 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Subsequent window — spawn a new PTY tab.
-            let theme = EffectiveTheme::resolve(&self.config.theme, os_scheme);
+            let theme = self.shown_theme(os_scheme);
             rendering::set_egui_options(
                 ctx,
                 theme.palette,
@@ -2044,7 +2044,7 @@ impl freminal_windowing::App for FreminalGui {
             // session cleanup lives in one place: see
             // `end_settings_session`.
             if !self.settings_modal.is_open {
-                self.end_settings_session(handle);
+                self.end_settings_session(handle, None);
                 self.persist_window_state();
                 self.settings_window_id = None;
                 self.settings_owner = None;
@@ -2264,15 +2264,8 @@ impl freminal_windowing::App for FreminalGui {
 
         // ── Detect OS dark/light preference changes ───────────────────────────
         let current_os_scheme = os_color_scheme(ctx);
-        if current_os_scheme != win.os_color_scheme
-            && let Some(palette) = win.follow_os_color_scheme(current_os_scheme, &self.config.theme)
-        {
-            rendering::update_egui_theme(
-                ctx,
-                palette,
-                self.config.ui.background_opacity,
-                &self.gui_theme,
-            );
+        if current_os_scheme != win.os_color_scheme {
+            self.follow_os_scheme_in_frame(&mut win, current_os_scheme);
         }
 
         // ── Shader hot-reload ─────────────────────────────────────────────────
@@ -2427,60 +2420,19 @@ impl freminal_windowing::App for FreminalGui {
             p.view_state.scroll_offset = snap.scroll_offset;
         }
 
-        // Apply the full palette-derived chrome `Visuals` BEFORE any
-        // chrome is drawn this frame.  The menu bar and tab bar are rendered
-        // immediately below, so the style must be in place first — applying it
-        // after them (as it was) left the bars styled by the *previous* frame's
-        // palette, so a live theme change did not reach the menu/tab bar until
-        // a later frame happened to repaint them (the "bars don't update"
-        // symptom).
+        // Style the chrome BEFORE any of it is drawn this frame: the menu bar
+        // and tab bar are rendered immediately below, and a style applied
+        // after them leaves them in the previous frame's palette until
+        // something else repaints them.
         //
-        // Gated: only call `global_style_mut` when the inputs have changed.
-        // `global_style_mut` triggers `Arc::make_mut` on the egui `Style`,
-        // which clones every frame unless skipped — and `build_visuals` itself
-        // is non-trivial, so the cache short-circuits the rebuild on the
-        // steady-state (unchanged) path.
-        //
-        // Chrome styles from the window's own theme (`chrome_palette`): the
-        // live preview while the Settings theme picker is showing one, else
-        // the window's effective theme.  Never from a pane's snapshot: a pane
-        // may have a theme of its own, which must not recolour the window as
-        // focus moves.  Nor does it depend on the GUI happening to read the
-        // post-`ThemeChange` snapshot (a race that left the background/chrome
-        // stale until a mouseover repaint).
-        let bg_opacity = self.config.ui.background_opacity;
-        // Hoisted out of the block below (rather than a plain `let` inside
-        // it) so the chrome-damage signal computed further down can
-        // read this frame's style-change verdict too.
-        let chrome_style_changed;
-        // What the panel fill paints beneath every pane this frame. Taken with
-        // the style, so a pane compares itself with the colour actually there.
-        let window_fill;
-        {
-            let gui_theme = self.gui_theme;
-            let chrome_theme = self.chrome_palette(&win);
-            window_fill = WindowFill {
-                color: chrome_theme.background,
-                opacity: bg_opacity,
-            };
-            chrome_style_changed = match win.style_cache {
-                Some((prev_theme, prev_opacity, prev_gui_theme)) => {
-                    !std::ptr::eq(prev_theme, chrome_theme)
-                        || prev_opacity.to_bits() != bg_opacity.to_bits()
-                        || prev_gui_theme != gui_theme
-                }
-                None => true,
-            };
-            if chrome_style_changed {
-                let visuals =
-                    crate::gui::chrome_style::build_visuals(&gui_theme, chrome_theme, bg_opacity);
-                ctx.global_style_mut(|style| {
-                    style.visuals = visuals;
-                    crate::gui::chrome_style::apply_chrome_spacing(style, &gui_theme);
-                });
-                win.style_cache = Some((chrome_theme, bg_opacity, gui_theme));
-            }
-        }
+        // `window_fill` is what the panel fill paints beneath every pane this
+        // frame: taken with the style, so a pane compares itself with the
+        // colour actually there.
+        let ChromeStyleFrame {
+            window_fill,
+            restyle,
+        } = self.style_window_chrome(ctx, &mut win);
+        let chrome_style_changed = restyle == ChromeRestyle::Restyled;
 
         // Build the root Ui, menu bar, and tab bar; `CentralPanel` reserves
         // the remaining space for `central_body` below.
@@ -5208,7 +5160,68 @@ impl freminal_windowing::App for FreminalGui {
     }
 }
 
+/// Whether a frame had to rebuild its window's chrome style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChromeRestyle {
+    Restyled,
+    Unchanged,
+}
+
+/// What [`FreminalGui::style_window_chrome`] leaves the rest of a frame.
+pub(super) struct ChromeStyleFrame {
+    pub(super) window_fill: WindowFill,
+    pub(super) restyle: ChromeRestyle,
+}
+
 impl FreminalGui {
+    /// Follow an operating-system light/dark change that `win`'s frame saw.
+    pub(super) fn follow_os_scheme_in_frame(&self, win: &mut PerWindowState, scheme: ColorScheme) {
+        win.follow_os_color_scheme(scheme, &self.config.theme, self.preview_theme);
+    }
+
+    /// Bring the egui style of `win` up to the theme its chrome is drawn in.
+    /// Must run before any chrome is drawn in the frame. This is the one
+    /// place that restyles an open terminal window, so the cache it gates on
+    /// always describes what egui holds.
+    ///
+    /// Gated because `global_style_mut` clones the egui `Style` and building
+    /// the visuals is not free. The theme is the window's own
+    /// ([`Self::chrome_palette`]), never a pane's snapshot: a pane may have a
+    /// theme of its own, which must not recolour the window as focus moves,
+    /// and the snapshot may not yet carry a theme that was just sent.
+    pub(super) fn style_window_chrome(
+        &self,
+        ctx: &egui::Context,
+        win: &mut PerWindowState,
+    ) -> ChromeStyleFrame {
+        let bg_opacity = self.config.ui.background_opacity;
+        let gui_theme = self.gui_theme;
+        let chrome_theme = self.chrome_palette(win);
+        let window_fill = WindowFill {
+            color: chrome_theme.background,
+            opacity: bg_opacity,
+        };
+        let changed = match win.style_cache {
+            Some((prev_theme, prev_opacity, prev_gui_theme)) => {
+                !std::ptr::eq(prev_theme, chrome_theme)
+                    || prev_opacity.to_bits() != bg_opacity.to_bits()
+                    || prev_gui_theme != gui_theme
+            }
+            None => true,
+        };
+        let restyle = if changed {
+            rendering::update_egui_theme(ctx, chrome_theme, bg_opacity, &gui_theme);
+            win.style_cache = Some((chrome_theme, bg_opacity, gui_theme));
+            ChromeRestyle::Restyled
+        } else {
+            ChromeRestyle::Unchanged
+        };
+        ChromeStyleFrame {
+            window_fill,
+            restyle,
+        }
+    }
+
     /// Build a terminal widget for a new window, sharing the app's font
     /// fallback index. A widget that cannot load its bundled fonts means the
     /// build is broken, so this logs and exits (finishing any recording first)

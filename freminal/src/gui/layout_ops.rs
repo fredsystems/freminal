@@ -230,13 +230,6 @@ pub(super) fn send_startup_command(
 }
 
 impl FreminalGui {
-    /// The theme a layout's panes are seeded with when their window's OS
-    /// preference is `os_preference`: the window's effective palette and
-    /// colour scheme, so a pane's first snapshot already shows them.
-    pub(super) fn layout_theme(&self, os_preference: ColorScheme) -> EffectiveTheme {
-        EffectiveTheme::resolve(&self.config.theme, os_preference)
-    }
-
     /// Spawn the pane of one layout leaf, noting its startup command and whether
     /// the layout marks it active.
     fn spawn_layout_leaf(
@@ -778,7 +771,7 @@ impl FreminalGui {
             let repaint_handle = Arc::clone(&win.repaint_handle);
             let window_post = Arc::clone(&win.window_post);
             let initial_size = self.runtime_layout_spawn_size(win);
-            let theme = self.layout_theme(win.os_color_scheme);
+            let theme = self.shown_theme(win.os_color_scheme);
             // `win` borrow ends here; we can now call &self methods.
 
             let (new_tabs_opt, cmds) = self.build_tabs_for_window(
@@ -799,9 +792,9 @@ impl FreminalGui {
                 && let Some(win) = self.windows.get_mut(&window_id)
             {
                 win.tabs = new_tabs;
-                // The panes started with the window's effective theme; this
-                // corrects them if the OS preference changed meanwhile.
-                win.send_effective_theme(&self.config.theme);
+                // The panes started with this theme; the push also tells each
+                // the window's colour scheme.
+                win.send_effective_theme(&self.config.theme, self.preview_theme);
                 // The old tabs' recency, targets and in-flight resizes name
                 // panes that no longer exist; the new tabs are sized afresh,
                 // like a new window's.
@@ -988,7 +981,7 @@ impl FreminalGui {
             copy: _,
         } = self.pending_layout_windows.pop_front()?;
 
-        let effective = self.layout_theme(os_color_scheme);
+        let effective = self.shown_theme(os_color_scheme);
         rendering::set_egui_options(
             ctx,
             effective.palette,
@@ -2537,7 +2530,7 @@ mod spawn_site_tests {
                 ("pending layout window", os_scheme),
                 ("layout loaded at runtime", running_window),
             ] {
-                let seed = gui.pane_initial_state(gui.layout_theme(os_preference));
+                let seed = gui.pane_initial_state(gui.shown_theme(os_preference));
                 assert_eq!(
                     seed.theme.name, palette.name,
                     "{path}, {mode:?}, OS {os_scheme:?}: palette"
@@ -2569,7 +2562,7 @@ mod spawn_site_tests {
             .unwrap_or_else(|| panic!("window 1 exists"));
         win.os_color_scheme = ColorScheme::Dark;
 
-        win.send_effective_theme(&gui.config.theme);
+        win.send_effective_theme(&gui.config.theme, None);
 
         let mut count = 0;
         for tab in &win.tabs {
@@ -2675,7 +2668,7 @@ mod spawn_site_tests {
     }
 
     #[test]
-    fn a_leafs_own_values_win_over_its_preset() {
+    fn values_set_on_a_leaf_win_over_its_preset() {
         let (_preset_dir, preset_shell) = private_shell();
         let (_leaf_dir, leaf_shell) = private_shell();
         let mut gui = gui_with_work_preset(&preset_shell);
@@ -2728,7 +2721,7 @@ mod spawn_site_tests {
     }
 
     #[test]
-    fn a_restored_session_types_the_leafs_command_but_no_presets() {
+    fn a_restored_session_types_the_command_of_a_leaf_but_no_preset_command() {
         let (_dir, shell) = private_shell();
         let mut gui = gui_with_work_preset(&shell);
 
@@ -2842,7 +2835,7 @@ mod spawn_site_tests {
         let preset = name.map_or_else(PanePreset::default, |name| {
             PanePreset::named(name, &gui.config.presets)
         });
-        let theme = gui.layout_theme(ColorScheme::Dark);
+        let theme = gui.shown_theme(ColorScheme::Dark);
         let win = gui
             .windows
             .get_mut(&WindowId::for_test(1))

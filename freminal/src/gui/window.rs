@@ -16,7 +16,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::effective_theme::EffectiveTheme;
-use super::pane_preset::{PanePreset, ThemePush};
+use super::pane_preset::{PanePreset, ThemePush, previewing};
 use super::panes::Pane;
 use super::{
     PaneBorderDrag,
@@ -910,28 +910,24 @@ impl PerWindowState {
             return;
         };
         pane.preset = preset;
-        // A preview gives a pane nothing when its preset sets the theme; the
-        // pane then shows what the committed theme gives it, the preset's.
-        let push = preview
-            .map(|palette| ThemePush::Preview {
-                palette,
-                scheme: theme.color_scheme,
-            })
-            .filter(|push| pane.preset.pushed_palette(*push).is_some())
-            .unwrap_or(ThemePush::Effective(theme));
+        let push = ThemePush::Effective(previewing(theme, preview));
         if let Some(event) = theme_event(pane, push) {
             send_or_log!(pane.input_tx, event, "Failed to send to pane");
         }
         pane.render_cache.invalidate_theme_cache();
     }
 
-    /// Push this window's effective theme under `theme` to every pane: the
-    /// active palette (the OS preference decides in `auto` mode), then the
-    /// colour scheme, so an application told of a scheme change already
+    /// Push this window's theme under `theme` to every pane: the active
+    /// palette (the OS preference decides in `auto` mode) or `preview`, then
+    /// the colour scheme, so an application told of a scheme change already
     /// reads the new colours.
-    pub(super) fn send_effective_theme(&self, theme: &ThemeConfig) {
+    pub(super) fn send_effective_theme(
+        &self,
+        theme: &ThemeConfig,
+        preview: Option<&'static ThemePalette>,
+    ) {
         let effective = self.effective_theme(theme);
-        self.send_theme(ThemePush::Effective(effective));
+        self.send_theme(ThemePush::Effective(previewing(effective, preview)));
         self.send_to_every_pane(|_| Some(InputEvent::ColorSchemeUpdate(effective.color_scheme)));
     }
 
@@ -946,29 +942,30 @@ impl PerWindowState {
     }
 
     /// Record that the operating system now prefers `scheme` and bring the
-    /// panes up to date: in `auto` mode each gets its palette, then every
-    /// pane is told the effective colour scheme.
+    /// panes up to date: in `auto` mode each gets its palette, or `preview`
+    /// while one is showing, then every pane is told the effective colour
+    /// scheme.
     ///
-    /// Returns the window's new global palette, for the chrome, when the
-    /// palettes changed.
+    /// Owes a frame when the palettes changed. The chrome is not touched
+    /// here: each frame styles it from the window's theme.
     pub(super) fn follow_os_color_scheme(
         &mut self,
         scheme: ColorScheme,
         theme: &ThemeConfig,
-    ) -> Option<&'static ThemePalette> {
+        preview: Option<&'static ThemePalette>,
+    ) {
         self.os_color_scheme = scheme;
-        let palette = (theme.mode == ThemeMode::Auto).then(|| {
-            let effective = self.effective_theme(theme);
-            self.send_theme(ThemePush::Effective(effective));
+        if theme.mode == ThemeMode::Auto {
+            let shown = previewing(self.effective_theme(theme), preview);
+            self.send_theme(ThemePush::Effective(shown));
             self.invalidate_theme_caches();
-            effective.palette
-        });
+            self.follow_up.request();
+        }
         // In `auto` mode this changes the effective colour scheme; each pane
         // reports the change if its application asked (`?2031`). Sent after
         // the palette so an application that re-reads the colours on the
         // report sees the new ones.
         self.send_color_scheme(theme.mode);
-        palette
     }
 
     /// Resolve this window's queued key records against the egui events of
@@ -2492,6 +2489,7 @@ mod color_scheme_tests {
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
 
+    use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
     use crate::gui::test_support::gui_with_windows;
 
@@ -2570,9 +2568,9 @@ mod color_scheme_tests {
             .get_mut(&WindowId::for_test(1))
             .unwrap_or_else(|| panic!("the fixture has window 1"));
 
-        let chrome = win.follow_os_color_scheme(ColorScheme::Dark, &theme);
+        win.follow_os_color_scheme(ColorScheme::Dark, &theme, None);
 
-        assert_eq!(chrome.map(|p| p.name), Some("Catppuccin Mocha"));
+        assert_eq!(std::mem::take(&mut win.follow_up), FollowUpFrame::Needed);
         let seen: Vec<_> = panes.iter().map(theme_events).collect();
         assert_eq!(
             seen,
@@ -2583,9 +2581,9 @@ mod color_scheme_tests {
             ]
         );
 
-        let chrome = win.follow_os_color_scheme(ColorScheme::Light, &theme);
+        win.follow_os_color_scheme(ColorScheme::Light, &theme, None);
 
-        assert_eq!(chrome.map(|p| p.name), Some("Catppuccin Latte"));
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
         let seen: Vec<_> = panes.iter().map(theme_events).collect();
         assert_eq!(
             seen,
@@ -2606,9 +2604,9 @@ mod color_scheme_tests {
             .get_mut(&WindowId::for_test(1))
             .unwrap_or_else(|| panic!("the fixture has window 1"));
 
-        let chrome = win.follow_os_color_scheme(ColorScheme::Dark, &theme);
+        win.follow_os_color_scheme(ColorScheme::Dark, &theme, None);
 
-        assert!(chrome.is_none());
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
         assert_eq!(win.os_color_scheme, ColorScheme::Dark);
         for rx in &panes {
             assert_eq!(theme_events(rx), ["scheme Dark"]);
@@ -2623,7 +2621,7 @@ mod color_scheme_tests {
             .get(&WindowId::for_test(1))
             .unwrap_or_else(|| panic!("the fixture has window 1"));
 
-        win.send_effective_theme(&gui.config.theme);
+        win.send_effective_theme(&gui.config.theme, None);
 
         let seen: Vec<_> = panes.iter().map(theme_events).collect();
         assert_eq!(

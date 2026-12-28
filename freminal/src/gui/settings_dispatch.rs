@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
@@ -14,6 +15,7 @@ use freminal_windowing::WindowId;
 use tracing::{error, warn};
 
 use super::FreminalGui;
+use super::follow_up_frame::RepaintSink;
 use super::host_capabilities::background_transparency;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
@@ -42,6 +44,20 @@ pub(super) const fn option_as_alt_for(
         MacosOptionAsAlt::Left => OptionAsAlt::OnlyLeft,
         MacosOptionAsAlt::Right => OptionAsAlt::OnlyRight,
         MacosOptionAsAlt::Both => OptionAsAlt::Both,
+    }
+}
+
+/// The repaint requests a preview change makes, so that a test can run one
+/// without an event loop.
+pub(super) trait PreviewRepaintSink: RepaintSink {
+    /// Ask for a repaint of `window_id` once `delay` has passed.
+    fn request_repaint_after(&self, window_id: WindowId, delay: Duration);
+}
+
+impl PreviewRepaintSink for freminal_windowing::WindowHandle<'_> {
+    fn request_repaint_after(&self, window_id: WindowId, delay: Duration) {
+        // Inherent method of the same name: this delegates, it does not recurse.
+        Self::request_repaint_after(self, window_id, delay);
     }
 }
 
@@ -582,34 +598,44 @@ impl FreminalGui {
         &mut self,
         next: &VisualPreview,
         trigger: PreviewTrigger,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        mut current: Option<&mut PerWindowState>,
     ) {
         let diff = next.diff_from(&self.applied_preview);
 
-        if self.change_preview_theme(&diff, trigger) == ThemePanes::Sent {
+        if self.change_preview_theme(&diff, trigger, current.as_deref_mut()) == ThemePanes::Sent {
             self.schedule_pty_roundtrip_repaint(handle);
         }
-        self.apply_preview_background_opacity(&diff, handle);
-        self.apply_preview_transparent_background_colors(&diff, handle);
+        self.apply_preview_background_opacity(&diff, handle, current.as_deref());
+        self.apply_preview_transparent_background_colors(&diff, handle, current.as_deref());
         self.apply_preview_profile(&diff, handle);
-        self.apply_preview_cursor(&diff, next, handle);
-        self.apply_preview_ligatures(&diff, handle);
+        self.apply_preview_cursor(&diff, next, handle, current.as_deref_mut());
+        self.apply_preview_ligatures(&diff, handle, current.as_deref_mut());
         self.apply_preview_background_image(&diff, handle);
         self.apply_preview_hide_menu_bar(&diff, handle);
         self.apply_preview_gutter(&diff, handle);
         self.apply_preview_tab_bar_position(&diff, handle);
-        self.apply_preview_progress_enabled(&diff, handle);
+        self.apply_preview_progress_enabled(&diff, handle, current.as_deref_mut());
 
         match trigger {
             PreviewTrigger::Edit => {
-                self.apply_preview_font_debounced(&diff, next, handle);
-                self.apply_preview_background_image_path_debounced(&diff, next, handle);
-                self.apply_preview_shader_path_debounced(&diff, next, handle);
+                self.apply_preview_font_debounced(&diff, next, handle, current.as_deref_mut());
+                self.apply_preview_background_image_path_debounced(
+                    &diff,
+                    next,
+                    handle,
+                    current.as_deref(),
+                );
+                self.apply_preview_shader_path_debounced(&diff, next, handle, current.as_deref());
             }
             PreviewTrigger::Revert => {
-                self.apply_preview_font_immediate(next, handle);
-                self.apply_preview_background_image_path_immediate(next, handle);
-                self.apply_preview_shader_path_immediate(next, handle);
+                self.apply_preview_font_immediate(next, handle, current.as_deref_mut());
+                self.apply_preview_background_image_path_immediate(
+                    next,
+                    handle,
+                    current.as_deref(),
+                );
+                self.apply_preview_shader_path_immediate(next, handle, current.as_deref());
             }
         }
 
@@ -634,9 +660,13 @@ impl FreminalGui {
     /// revert has already run; either way `apply_visual_preview` finds
     /// nothing left to change, and the debounced fields compare against
     /// their own baselines (see `debounced_revert_needs_push`).
-    pub(super) fn end_settings_session(&mut self, handle: &freminal_windowing::WindowHandle<'_>) {
+    pub(super) fn end_settings_session(
+        &mut self,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&mut PerWindowState>,
+    ) {
         let committed = self.settings_modal.committed_preview().clone();
-        self.apply_visual_preview(&committed, PreviewTrigger::Revert, handle);
+        self.apply_visual_preview(&committed, PreviewTrigger::Revert, handle, current);
         // Drop the live chrome preview override. After Apply the committed
         // theme flows via the snapshot; after a revert the broadcast above
         // restored it. Clearing also re-enables per-window Auto-mode
@@ -651,6 +681,19 @@ impl FreminalGui {
         self.shader_error_route = visual_preview::shader_error_route_on_settings_close();
     }
 
+    /// End a session whose unsaved edits were discarded by closing `owner`,
+    /// from inside `owner`'s frame. The window is out of `self.windows` for
+    /// that frame, and stays open if a later prompt is cancelled, so the
+    /// previews are reverted in it too and it is owed a frame.
+    pub(super) fn discard_settings_from(
+        &mut self,
+        owner: &mut PerWindowState,
+        handle: &impl PreviewRepaintSink,
+    ) {
+        self.end_settings_session(handle, Some(owner));
+        owner.follow_up.request();
+    }
+
     /// Request an immediate repaint plus a short follow-up on every window.
     ///
     /// Shared by every preview change whose effect only becomes visible
@@ -660,7 +703,7 @@ impl FreminalGui {
     /// cursor blink, no output) would otherwise only refresh on the next
     /// external event (mouseover). The 50ms follow-up guarantees the GUI
     /// re-reads the updated snapshot even when idle.
-    fn schedule_pty_roundtrip_repaint(&self, handle: &freminal_windowing::WindowHandle<'_>) {
+    fn schedule_pty_roundtrip_repaint(&self, handle: &impl PreviewRepaintSink) {
         for &wid in self.windows.keys() {
             handle.request_repaint(wid);
             handle.request_repaint_after(wid, std::time::Duration::from_millis(50));
@@ -671,7 +714,7 @@ impl FreminalGui {
     ///
     /// Used for preview changes applied entirely GUI-side (no PTY round
     /// trip), where a single repaint is enough to make the change visible.
-    fn request_repaint_all_windows(&self, handle: &freminal_windowing::WindowHandle<'_>) {
+    fn request_repaint_all_windows(&self, handle: &impl PreviewRepaintSink) {
         for &wid in self.windows.keys() {
             handle.request_repaint(wid);
         }
@@ -692,6 +735,7 @@ impl FreminalGui {
         &mut self,
         diff: &VisualPreviewDiff,
         trigger: PreviewTrigger,
+        current: Option<&mut PerWindowState>,
     ) -> ThemePanes {
         match trigger {
             PreviewTrigger::Edit => {
@@ -708,13 +752,13 @@ impl FreminalGui {
                 // and deterministically (the per-frame style hook reads
                 // `self.preview_theme`), independent of the PTY round-trip.
                 self.preview_theme = Some(theme);
-                self.push_theme_preview(theme);
+                self.push_theme_preview(theme, current.as_deref());
             }
             PreviewTrigger::Revert => {
                 if self.preview_theme.take().is_none() {
                     return ThemePanes::Untouched;
                 }
-                for win in self.windows.values_mut() {
+                for win in with_current(self.windows.values_mut(), current) {
                     win.send_theme(ThemePush::Effective(
                         win.effective_theme(&self.config.theme),
                     ));
@@ -729,8 +773,8 @@ impl FreminalGui {
     /// *buffer* re-themes too (its renderer reads the snapshot's theme, set on
     /// the PTY side). A pane whose preset sets the theme for its window's
     /// committed colour scheme keeps it.
-    fn push_theme_preview(&self, palette: &'static ThemePalette) {
-        for win in self.windows.values() {
+    fn push_theme_preview(&self, palette: &'static ThemePalette, current: Option<&PerWindowState>) {
+        for win in with_current(self.windows.values(), current) {
             win.send_theme(ThemePush::Preview {
                 palette,
                 scheme: win.color_scheme(self.config.theme.mode),
@@ -745,14 +789,15 @@ impl FreminalGui {
     fn apply_preview_background_opacity(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         let Some(opacity) = diff.background_opacity else {
             return;
         };
         self.config.ui.background_opacity = opacity;
         let transparency = background_transparency(&self.config);
-        for win in self.windows.values() {
+        for win in with_current(self.windows.values(), current) {
             win.send_background_transparency(transparency);
         }
         self.request_repaint_all_windows(handle);
@@ -768,7 +813,8 @@ impl FreminalGui {
     fn apply_preview_transparent_background_colors(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         let Some(colors) = &diff.transparent_background_colors else {
             return;
@@ -782,7 +828,7 @@ impl FreminalGui {
         if transparency == before {
             return;
         }
-        for win in self.windows.values() {
+        for win in with_current(self.windows.values(), current) {
             win.send_background_transparency(transparency);
         }
         self.request_repaint_all_windows(handle);
@@ -792,7 +838,7 @@ impl FreminalGui {
     fn apply_preview_profile(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
     ) {
         let Some(profile) = diff.profile else {
             return;
@@ -812,7 +858,8 @@ impl FreminalGui {
         &mut self,
         diff: &VisualPreviewDiff,
         next: &VisualPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        mut current: Option<&mut PerWindowState>,
     ) {
         if diff.cursor_shape.is_some() || diff.cursor_blink.is_some() {
             // Like the initial pane-spawn seed and `apply_new_config`, this
@@ -822,7 +869,7 @@ impl FreminalGui {
                 &next.cursor.shape,
                 next.cursor.blink,
             );
-            for win in self.windows.values() {
+            for win in with_current(self.windows.values(), current.as_deref()) {
                 for tab in &win.tabs {
                     match tab.pane_tree.iter_panes() {
                         Ok(panes) => {
@@ -847,7 +894,7 @@ impl FreminalGui {
         }
 
         if diff.cursor_trail.is_some() || diff.cursor_trail_duration_ms.is_some() {
-            for win in self.windows.values_mut() {
+            for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
                 win.terminal_widget
                     .set_cursor_trail_preview(next.cursor.trail, next.cursor.trail_duration_ms);
             }
@@ -859,7 +906,7 @@ impl FreminalGui {
         // reads the committed config, which is fine: a non-focused cursor
         // never blinks, so it never asks for a blink wake.
         if let Some(style) = diff.cursor_unfocused_style {
-            for win in self.windows.values_mut() {
+            for win in with_current(self.windows.values_mut(), current) {
                 win.terminal_widget
                     .set_unfocused_cursor_style_preview(style);
             }
@@ -876,12 +923,13 @@ impl FreminalGui {
     fn apply_preview_ligatures(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&mut PerWindowState>,
     ) {
         let Some(ligatures) = diff.ligatures else {
             return;
         };
-        for win in self.windows.values_mut() {
+        for win in with_current(self.windows.values_mut(), current) {
             if win.terminal_widget.set_ligatures_preview(ligatures) {
                 win.invalidate_all_pane_atlases();
             }
@@ -894,7 +942,7 @@ impl FreminalGui {
     fn apply_preview_background_image(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
     ) {
         let changed =
             diff.background_image_opacity.is_some() || diff.background_image_mode.is_some();
@@ -915,7 +963,7 @@ impl FreminalGui {
     fn apply_preview_hide_menu_bar(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
     ) {
         let Some(hidden) = diff.hide_menu_bar else {
             return;
@@ -942,11 +990,7 @@ impl FreminalGui {
     /// revert -- `PreviewTrigger::Revert` restores the committed gutter
     /// through this same helper, so the PTY resize back happens
     /// automatically too.
-    fn apply_preview_gutter(
-        &mut self,
-        diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
-    ) {
+    fn apply_preview_gutter(&mut self, diff: &VisualPreviewDiff, handle: &impl PreviewRepaintSink) {
         let Some(gutter) = diff.gutter else {
             return;
         };
@@ -959,12 +1003,13 @@ impl FreminalGui {
     fn apply_preview_progress_enabled(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&mut PerWindowState>,
     ) {
         let Some(enabled) = diff.progress_enabled else {
             return;
         };
-        for win in self.windows.values_mut() {
+        for win in with_current(self.windows.values_mut(), current) {
             win.terminal_widget.set_progress_enabled_preview(enabled);
         }
         self.request_repaint_all_windows(handle);
@@ -975,7 +1020,7 @@ impl FreminalGui {
     fn apply_preview_tab_bar_position(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
     ) {
         let Some(position) = diff.tab_bar_position else {
             return;
@@ -998,7 +1043,8 @@ impl FreminalGui {
         &mut self,
         diff: &VisualPreviewDiff,
         next: &VisualPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&mut PerWindowState>,
     ) {
         let font_changed = diff.font_family.is_some()
             || diff.font_size.is_some()
@@ -1013,7 +1059,7 @@ impl FreminalGui {
             self.font_preview_debounce
                 .note(next.font.clone(), now, FONT_PREVIEW_DEBOUNCE)
         {
-            self.apply_settled_font_preview(&previous_applied, &settled, handle);
+            self.apply_settled_font_preview(&previous_applied, &settled, handle, current);
         } else if let Some(settings_window_id) = self.settings_window_id {
             // A stable draft produces no further `SettingsAction::Preview`
             // on its own, so the debounce would otherwise never get a
@@ -1035,29 +1081,26 @@ impl FreminalGui {
     /// that ever applies a settled value once the user stops editing. Named
     /// generically because the font, background-image and shader debounce
     /// holders all need the exact same per-frame poll.
-    pub(super) fn tick_visual_preview_debounces(
-        &mut self,
-        handle: &freminal_windowing::WindowHandle<'_>,
-    ) {
+    pub(super) fn tick_visual_preview_debounces(&mut self, handle: &impl PreviewRepaintSink) {
         let now = std::time::Instant::now();
 
         let previous_applied = self.font_preview_debounce.applied().clone();
         if let Some(settled) = self.font_preview_debounce.poll(now, FONT_PREVIEW_DEBOUNCE) {
-            self.apply_settled_font_preview(&previous_applied, &settled, handle);
+            self.apply_settled_font_preview(&previous_applied, &settled, handle, None);
         }
 
         if let Some(settled) = self
             .background_image_preview_debounce
             .poll(now, PATH_PREVIEW_DEBOUNCE)
         {
-            self.push_background_image_to_all_panes(settled.as_ref(), handle);
+            self.push_background_image_to_all_panes(settled.as_ref(), handle, None);
         }
 
         if let Some(settled) = self
             .shader_preview_debounce
             .poll(now, PATH_PREVIEW_DEBOUNCE)
         {
-            self.push_shader_to_all_windows(settled, PreviewTrigger::Edit, handle);
+            self.push_shader_to_all_windows(settled, PreviewTrigger::Edit, handle, None);
         }
     }
 
@@ -1071,13 +1114,14 @@ impl FreminalGui {
     fn apply_preview_font_immediate(
         &mut self,
         next: &VisualPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        mut current: Option<&mut PerWindowState>,
     ) {
         // Restore the committed font in `self.config` before the early
         // return below: the per-frame zoom sync reads `config.font.size`, so
         // the config must hold the committed value even when nothing needs
         // pushing to the font manager.
-        self.write_font_preview_into_config(&next.font);
+        self.write_font_preview_into_config(&next.font, current.as_deref_mut());
         let previous_applied = self.font_preview_debounce.applied().clone();
         let had_pending = self.font_preview_debounce.is_pending();
         self.font_preview_debounce
@@ -1095,7 +1139,7 @@ impl FreminalGui {
         // correctness -- always landing on the right family/size/line-height
         // regardless of which subset drifted during the cancelled preview --
         // matters more than reusing the cheaper `set_font_size` path here.
-        for win in self.windows.values_mut() {
+        for win in with_current(self.windows.values_mut(), current) {
             let changed = win.terminal_widget.apply_font_preview_rebuild(
                 next.font.family.as_deref(),
                 next.font.size,
@@ -1117,9 +1161,13 @@ impl FreminalGui {
     /// Marking dirty only schedules a check: the next frame's flush rebuilds
     /// the chrome fonts when the family differs and does nothing otherwise
     /// (see [`FontPreview::write_into`]).
-    fn write_font_preview_into_config(&mut self, font: &FontPreview) {
+    fn write_font_preview_into_config(
+        &mut self,
+        font: &FontPreview,
+        current: Option<&mut PerWindowState>,
+    ) {
         if font.write_into(&mut self.config.font) {
-            for win in self.windows.values_mut() {
+            for win in with_current(self.windows.values_mut(), current) {
                 win.terminal_widget.mark_egui_fonts_dirty();
             }
         }
@@ -1132,12 +1180,13 @@ impl FreminalGui {
         &mut self,
         previous: &FontPreview,
         settled: &FontPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        mut current: Option<&mut PerWindowState>,
     ) {
-        self.write_font_preview_into_config(settled);
+        self.write_font_preview_into_config(settled, current.as_deref_mut());
         let needs_rebuild = settled.family != previous.family
             || (settled.line_height - previous.line_height).abs() > f32::EPSILON;
-        for win in self.windows.values_mut() {
+        for win in with_current(self.windows.values_mut(), current) {
             let changed = if needs_rebuild {
                 win.terminal_widget.apply_font_preview_rebuild(
                     settled.family.as_deref(),
@@ -1170,7 +1219,8 @@ impl FreminalGui {
         &mut self,
         diff: &VisualPreviewDiff,
         next: &VisualPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         if diff.background_image_path.is_none() {
             return;
@@ -1182,7 +1232,7 @@ impl FreminalGui {
             now,
             PATH_PREVIEW_DEBOUNCE,
         ) {
-            self.push_background_image_to_all_panes(settled.as_ref(), handle);
+            self.push_background_image_to_all_panes(settled.as_ref(), handle, current);
         } else if let Some(settings_window_id) = self.settings_window_id {
             // Mirrors `apply_preview_font_debounced`'s wake: a stable draft
             // produces no further `SettingsAction::Preview` on its own, so
@@ -1200,7 +1250,8 @@ impl FreminalGui {
     fn apply_preview_background_image_path_immediate(
         &mut self,
         next: &VisualPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         let previous_applied = self.background_image_preview_debounce.applied().clone();
         let had_pending = self.background_image_preview_debounce.is_pending();
@@ -1216,7 +1267,11 @@ impl FreminalGui {
             // nothing to do.
             return;
         }
-        self.push_background_image_to_all_panes(next.background_image_path.as_ref(), handle);
+        self.push_background_image_to_all_panes(
+            next.background_image_path.as_ref(),
+            handle,
+            current,
+        );
     }
 
     /// Push a settled (or reverted) background image path to every pane in
@@ -1232,10 +1287,11 @@ impl FreminalGui {
     fn push_background_image_to_all_panes(
         &mut self,
         path: Option<&std::path::PathBuf>,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         self.config.ui.background_image = path.cloned();
-        for win in self.windows.values() {
+        for win in with_current(self.windows.values(), current) {
             for tab in &win.tabs {
                 match tab.pane_tree.iter_panes() {
                     Ok(panes) => {
@@ -1271,7 +1327,8 @@ impl FreminalGui {
         &mut self,
         diff: &VisualPreviewDiff,
         next: &VisualPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         if diff.shader_path.is_none() {
             return;
@@ -1282,7 +1339,7 @@ impl FreminalGui {
             self.shader_preview_debounce
                 .note(next.shader_path.clone(), now, PATH_PREVIEW_DEBOUNCE)
         {
-            self.push_shader_to_all_windows(settled, PreviewTrigger::Edit, handle);
+            self.push_shader_to_all_windows(settled, PreviewTrigger::Edit, handle, current);
         } else if let Some(settings_window_id) = self.settings_window_id {
             handle.request_repaint_after(settings_window_id, PATH_PREVIEW_DEBOUNCE);
         }
@@ -1301,7 +1358,8 @@ impl FreminalGui {
     fn apply_preview_shader_path_immediate(
         &mut self,
         next: &VisualPreview,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         let previous_applied = self.shader_preview_debounce.applied().clone();
         let had_pending = self.shader_preview_debounce.is_pending();
@@ -1320,7 +1378,12 @@ impl FreminalGui {
             // pushes anything.
             return;
         }
-        self.push_shader_to_all_windows(next.shader_path.clone(), PreviewTrigger::Revert, handle);
+        self.push_shader_to_all_windows(
+            next.shader_path.clone(),
+            PreviewTrigger::Revert,
+            handle,
+            current,
+        );
     }
 
     /// Push a settled (or reverted) shader path to every window's
@@ -1340,11 +1403,12 @@ impl FreminalGui {
         &mut self,
         path: Option<std::path::PathBuf>,
         origin: PreviewTrigger,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        handle: &impl PreviewRepaintSink,
+        current: Option<&PerWindowState>,
     ) {
         self.config.shader.path.clone_from(&path);
         let Some(p) = path else {
-            for win in self.windows.values() {
+            for win in with_current(self.windows.values(), current) {
                 if let Ok(mut wpr) = win.window_post.lock() {
                     wpr.request_shader_clear();
                 }
@@ -1355,7 +1419,7 @@ impl FreminalGui {
         };
         match std::fs::read_to_string(&p) {
             Ok(src) => {
-                for win in self.windows.values() {
+                for win in with_current(self.windows.values(), current) {
                     if let Ok(mut wpr) = win.window_post.lock() {
                         wpr.pending_shader = Some(Some(src.clone()));
                     }
@@ -1395,7 +1459,7 @@ impl FreminalGui {
                 self.apply_new_config(new_cfg, handle, None);
             }
             SettingsAction::Preview(next, trigger) => {
-                self.apply_visual_preview(next, *trigger, handle);
+                self.apply_visual_preview(next, *trigger, handle, None);
             }
             SettingsAction::TestNotification => {
                 // Route a sample notification through the draft `[notifications]`
@@ -1718,7 +1782,11 @@ mod tests {
 
     // ── Preset themes under reload, apply and preview ──────
 
+    use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
+    use crate::gui::test_support::RecordingSink;
+    use freminal_common::config::CursorShapeConfig;
     use freminal_common::config::ThemeMode;
     use freminal_common::preset::Preset;
     use freminal_common::themes;
@@ -1856,7 +1924,7 @@ mod tests {
         trigger: PreviewTrigger,
     ) -> ThemePanes {
         let diff = next.diff_from(&gui.applied_preview);
-        let outcome = gui.change_preview_theme(&diff, trigger);
+        let outcome = gui.change_preview_theme(&diff, trigger, None);
         gui.applied_preview = next;
         outcome
     }
@@ -1966,7 +2034,7 @@ mod tests {
         let (gui, panes) = three_looks(ThemeMode::Light);
         let nord = themes::by_slug("nord").expect("a built-in theme");
 
-        gui.push_theme_preview(nord);
+        gui.push_theme_preview(nord, None);
 
         assert_eq!(
             seen(&panes),
@@ -1986,7 +2054,7 @@ mod tests {
             win.os_color_scheme = ColorScheme::Dark;
         }
 
-        gui.push_theme_preview(nord);
+        gui.push_theme_preview(nord, None);
 
         assert_eq!(
             seen(&panes),
@@ -1999,7 +2067,7 @@ mod tests {
         let (mut gui, panes) = three_looks(ThemeMode::Dark);
         let nord = themes::by_slug("nord").expect("a built-in theme");
         gui.preview_theme = Some(nord);
-        gui.push_theme_preview(nord);
+        gui.push_theme_preview(nord, None);
         drop(seen(&panes));
 
         // The applied theme is the one that was committed all along.
@@ -2451,6 +2519,231 @@ mod tests {
         assert_eq!(
             gui.menu_bar_override,
             MenuBarSessionOverride::Set(MenuBarVisibility::Hidden)
+        );
+    }
+    // ── Ending a session from inside the owner window's frame ──────
+
+    impl super::PreviewRepaintSink for RecordingSink {
+        fn request_repaint_after(&self, _: WindowId, _: std::time::Duration) {}
+    }
+
+    /// The theme, cursor and background opacity events waiting on `rx`.
+    fn appearance_events(rx: &crossbeam_channel::Receiver<InputEvent>) -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::ThemeChange(palette) => Some(format!("theme {}", palette.name)),
+                InputEvent::CursorConfigChange(style) => Some(format!("cursor {style:?}")),
+                InputEvent::BackgroundTransparencyChange(t) => {
+                    Some(format!("opacity {}", t.window_opacity))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Discard is answered inside the owner window's frame, when that window
+    /// is out of the map. The window stays if a running command's prompt is
+    /// then cancelled, so its revert cannot be skipped.
+    #[test]
+    fn ending_a_session_reverts_the_window_that_is_out_of_the_map() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+        let window_id = WindowId::for_test(1);
+        let sink = RecordingSink::default();
+        gui.settings_modal
+            .open(&gui.config, Vec::new(), ColorScheme::Light);
+        gui.applied_preview = gui.settings_modal.committed_preview().clone();
+        let committed = gui.applied_preview.clone();
+
+        let mut next = committed.clone();
+        next.theme_slug = "nord".to_owned();
+        next.cursor.shape = CursorShapeConfig::Bar;
+        next.background_opacity = 0.5;
+        next.ligatures = match committed.ligatures {
+            LigatureShaping::Enabled => LigatureShaping::Disabled,
+            LigatureShaping::Disabled => LigatureShaping::Enabled,
+        };
+        gui.apply_visual_preview(&next, PreviewTrigger::Edit, &sink, None);
+        for rx in &panes {
+            drop(appearance_events(rx));
+        }
+
+        let mut owner = gui.windows.remove(&window_id).expect("the owner window");
+        gui.discard_settings_from(&mut owner, &sink);
+        assert_eq!(owner.follow_up, FollowUpFrame::Needed);
+
+        let cursor = format!(
+            "cursor {:?}",
+            freminal_common::cursor::CursorVisualStyle::from_config(
+                &gui.config.cursor.shape,
+                gui.config.cursor.blink,
+            )
+        );
+        let expected = ["Dracula", "Catppuccin Mocha", "Dracula"].map(|theme| {
+            vec![
+                format!("theme {theme}"),
+                "opacity 1".to_owned(),
+                cursor.clone(),
+            ]
+        });
+        let seen: Vec<_> = panes.iter().map(appearance_events).collect();
+        assert_eq!(seen, expected);
+        assert!(
+            !owner
+                .terminal_widget
+                .set_ligatures_preview(committed.ligatures),
+            "the widget already holds the committed ligatures"
+        );
+    }
+    // ── An OS light/dark change during a theme preview ──────
+
+    /// The window of an `auto` config whose OS preference is dark, previewing
+    /// Nord, with a pane without a preset and one whose preset sets both
+    /// themes. The events of the preview are drained.
+    fn previewing_on_a_dark_desktop() -> (
+        crate::gui::FreminalGui,
+        egui::Context,
+        Vec<crossbeam_channel::Receiver<InputEvent>>,
+    ) {
+        let config = preset_config(ThemeMode::Auto, &both_and_dark_only());
+        let (mut gui, mut windows) = gui_with_windows(&config, &[2]);
+        let panes = windows.remove(0);
+        let window_id = WindowId::for_test(1);
+        give_preset(&mut gui, window_id, panes[1].0, "both");
+        gui.settings_modal
+            .open(&gui.config, Vec::new(), ColorScheme::Dark);
+        gui.applied_preview = gui.settings_modal.committed_preview().clone();
+        let mut win = gui.windows.remove(&window_id).expect("the window");
+        win.os_color_scheme = ColorScheme::Dark;
+        gui.windows.insert(window_id, win);
+
+        let next = VisualPreview {
+            theme_slug: "nord".to_owned(),
+            ..gui.applied_preview.clone()
+        };
+        gui.apply_visual_preview(&next, PreviewTrigger::Edit, &RecordingSink::default(), None);
+        let ctx = egui::Context::default();
+        let _ = chrome_frame(&mut gui, &ctx, None);
+        let panes: Vec<_> = panes.into_iter().map(|(_, rx)| rx).collect();
+        drop(seen(&panes));
+        (gui, ctx, panes)
+    }
+
+    /// The chrome steps of one frame of the window, which first sees the OS
+    /// preference `change`, if there is one. Returns the colour beneath the
+    /// panes.
+    fn chrome_frame(
+        gui: &mut crate::gui::FreminalGui,
+        ctx: &egui::Context,
+        change: Option<ColorScheme>,
+    ) -> (u8, u8, u8) {
+        let window_id = WindowId::for_test(1);
+        let mut win = gui.windows.remove(&window_id).expect("the window");
+        if let Some(scheme) = change {
+            gui.follow_os_scheme_in_frame(&mut win, scheme);
+        }
+        let frame = gui.style_window_chrome(ctx, &mut win);
+        gui.windows.insert(window_id, win);
+        frame.window_fill.color
+    }
+
+    /// The chrome, and the fill beneath the panes, are those of `theme`.
+    fn assert_chrome_is(
+        gui: &crate::gui::FreminalGui,
+        ctx: &egui::Context,
+        fill: (u8, u8, u8),
+        theme: &themes::ThemePalette,
+    ) {
+        assert_eq!(fill, theme.background, "the fill beneath the panes");
+        let expected = crate::gui::chrome_style::build_visuals(
+            &gui.gui_theme,
+            theme,
+            gui.config.ui.background_opacity,
+        );
+        assert!(
+            ctx.global_style().visuals == expected,
+            "the chrome is not drawn in {}",
+            theme.name
+        );
+    }
+
+    #[test]
+    fn an_os_change_during_a_preview_keeps_the_previewed_theme() {
+        let (mut gui, ctx, panes) = previewing_on_a_dark_desktop();
+
+        let fill = chrome_frame(&mut gui, &ctx, Some(ColorScheme::Light));
+
+        assert_chrome_is(&gui, &ctx, fill, &themes::NORD);
+        assert_eq!(
+            seen(&panes),
+            [
+                ["theme Nord", "scheme Light"],
+                ["theme Solarized Light", "scheme Light"],
+            ]
+        );
+        assert_eq!(
+            gui.windows[&WindowId::for_test(1)].follow_up,
+            FollowUpFrame::Needed
+        );
+    }
+
+    #[test]
+    fn applying_after_an_os_change_shows_the_applied_theme() {
+        let (mut gui, ctx, panes) = previewing_on_a_dark_desktop();
+        let _ = chrome_frame(&mut gui, &ctx, Some(ColorScheme::Light));
+        drop(seen(&panes));
+
+        let mut applied = gui.config.clone();
+        applied.theme.mode = ThemeMode::Dark;
+        applied.theme.dark_name = "nord".to_owned();
+        gui.apply_config_state(applied, None);
+        let fill = chrome_frame(&mut gui, &ctx, None);
+
+        assert_chrome_is(&gui, &ctx, fill, &themes::NORD);
+        assert_eq!(
+            seen(&panes),
+            [
+                ["theme Nord", "scheme Dark"],
+                ["theme Dracula", "scheme Dark"],
+            ]
+        );
+    }
+
+    #[test]
+    fn cancelling_after_an_os_change_shows_the_theme_of_the_new_scheme() {
+        let (mut gui, ctx, panes) = previewing_on_a_dark_desktop();
+        let _ = chrome_frame(&mut gui, &ctx, Some(ColorScheme::Light));
+        drop(seen(&panes));
+
+        gui.end_settings_session(&RecordingSink::default(), None);
+        let fill = chrome_frame(&mut gui, &ctx, None);
+
+        assert_chrome_is(&gui, &ctx, fill, &themes::CATPPUCCIN_LATTE);
+        assert_eq!(
+            seen(&panes),
+            [["theme Catppuccin Latte"], ["theme Solarized Light"]]
+        );
+    }
+
+    #[test]
+    fn an_os_change_without_a_preview_restyles_in_the_same_frame() {
+        let (mut gui, ctx, panes) = previewing_on_a_dark_desktop();
+        gui.end_settings_session(&RecordingSink::default(), None);
+        let _ = chrome_frame(&mut gui, &ctx, None);
+        drop(seen(&panes));
+
+        let fill = chrome_frame(&mut gui, &ctx, Some(ColorScheme::Light));
+
+        assert_chrome_is(&gui, &ctx, fill, &themes::CATPPUCCIN_LATTE);
+        assert_eq!(
+            seen(&panes),
+            [
+                ["theme Catppuccin Latte", "scheme Light"],
+                ["theme Solarized Light", "scheme Light"],
+            ]
+        );
+        assert_eq!(
+            gui.windows[&WindowId::for_test(1)].follow_up,
+            FollowUpFrame::Needed
         );
     }
 }
