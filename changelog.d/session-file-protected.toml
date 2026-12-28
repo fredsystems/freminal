@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "layouts"
+prs = [754]
 summary = "A last session that cannot be fully restored is no longer lost when freminal next saves."
 details = """
 Freminal restores your windows, tabs and splits from the same file it saves them to. If they did not

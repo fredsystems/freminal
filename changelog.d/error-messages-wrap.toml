@@ -1,5 +1,6 @@
 kind = "changed"
 area = "ui"
+prs = [754]
 summary = "Error messages that were cut off after one line now wrap, up to six lines."
 details = """
 Messages that already fit look the same as before. Failed commands, programs that
