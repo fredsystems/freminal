@@ -31,7 +31,7 @@ pub(in crate::gui) struct ToastButtonInput {
 /// Per-toast input to [`layout_toasts`](super::layout::layout_toasts): its
 /// measured content plus its current animation phase.
 ///
-/// Carries the exact text (`label_text`/`detail_text`, needed to build the
+/// Carries the exact text (`label_text`/`detail_lines`, needed to build the
 /// actual [`ToastTextRun`](crate::gui::renderer::ToastTextRun)s), the
 /// physical pixel size each was measured at
 /// (`label_size_px`/`detail_size_px`/`icon_size_px` — needed so the run
@@ -62,17 +62,15 @@ pub(in crate::gui) struct ToastLayoutInput {
     pub label_size_px: f32,
     /// Measured `label_text`, in **physical** pixels (see [`ToastTextMetrics`]).
     pub label: ToastTextMetrics,
-    /// The exact detail string that was measured — already
-    /// whitespace-normalized and fitted the same way as [`Self::label_text`].
-    /// Empty when `has_detail` is `false`.
-    pub detail_text: String,
-    /// The physical pixel size `detail_text` was measured/rasterized at.
+    /// The exact detail lines that were measured, wrapped by
+    /// [`wrap_text`](super::layout::wrap_text). Empty for a toast without a
+    /// detail.
+    pub detail_lines: Vec<String>,
+    /// The physical pixel size `detail_lines` were measured/rasterized at.
     pub detail_size_px: f32,
-    /// Measured `detail_text`, in physical pixels. Zero-valued when
-    /// `has_detail` is `false`.
+    /// The height and ascent of one of `detail_lines` and the width of the
+    /// widest, in physical pixels. Zero-valued without a detail.
     pub detail: ToastTextMetrics,
-    /// Whether this toast has a detail line to render.
-    pub has_detail: bool,
     /// The physical pixel size the icon glyph was measured/rasterized at.
     pub icon_size_px: f32,
     /// Measured icon glyph (a single glyph), in physical pixels.
@@ -117,8 +115,11 @@ pub(super) struct ToastLayoutMetrics {
 /// Height, physical pixels, of the label (and optional detail) block.
 pub(super) fn text_block_height(input: &ToastLayoutInput, detail_gap: f32) -> f32 {
     let mut text_height = input.label.height;
-    if input.has_detail {
-        text_height += detail_gap + input.detail.height;
+    if !input.detail_lines.is_empty() {
+        text_height += detail_gap;
+    }
+    for _ in &input.detail_lines {
+        text_height += input.detail.height;
     }
     text_height
 }

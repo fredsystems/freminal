@@ -56,6 +56,7 @@ use super::osc99::{
 };
 use super::panes::{self, PaneId};
 use super::program_status_watch::ProgramStatusAttentionRequest;
+use super::restored_session::RestoredSession;
 use super::tabs::TabManager;
 use super::viewport_effects::{PendingViewportEffects, ViewportEffect, ViewportFacts};
 use super::window::PerWindowState;
@@ -347,12 +348,16 @@ pub(super) fn drain_command_finished_events(
 /// processing further dead panes — the caller owns `self.windows` and
 /// `ctx`, so it performs the reinsert-and-close dance itself.
 ///
+/// Each pane whose program ended by itself, closed or held open, is recorded
+/// in `restored_session`, which decides what a save may do.
+///
 /// Extracted from `App::update` as a zero-egui, zero-`self.windows`
 /// helper: it never calls `ctx.send_viewport_cmd` and never
 /// touches `self.windows`.
 pub(super) fn process_dead_panes(
     win: &mut PerWindowState,
     recording_swap: &RecordingSwap,
+    restored_session: &mut RestoredSession,
 ) -> DeadPaneOutcome {
     // Collect (tab_index, pane_id) pairs for dead panes, then process them
     // in reverse order to avoid index shifting issues.
@@ -364,7 +369,11 @@ pub(super) fn process_dead_panes(
                 // and marks it, and a held pane the user asked to close (by
                 // sending it input) closes here too, so there is one close
                 // path for both.
-                if pane.poll_exit() == panes::PaneExit::Close {
+                let exit = pane.poll_exit();
+                if let Some(input) = pane.ended {
+                    restored_session.note_ended(pane.id, input);
+                }
+                if exit == panes::PaneExit::Close {
                     dead_panes.push((tab_idx, pane.id));
                 }
             }

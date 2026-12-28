@@ -90,10 +90,12 @@ mod program_status_watch;
 mod published_frame_state;
 pub mod recording;
 mod rendering;
+mod restored_session;
 mod run;
 mod select_list;
 mod selection_unit;
 mod session;
+mod session_backup;
 mod settings_dispatch;
 mod spawn_error;
 #[doc(hidden)]
@@ -115,6 +117,7 @@ pub(crate) mod window;
 mod window_lifecycle;
 mod window_overlay;
 
+use layout_ops::{PendingLayoutWindow, SourcedLayout};
 use tracing::error;
 
 /// Action requested by the tab bar UI.
@@ -453,7 +456,7 @@ struct FreminalGui {
     /// Populated by `apply_layout`.  Each call to `on_window_created` (for a
     /// non-settings, non-initial window) pops one entry from this queue and
     /// uses it instead of spawning a default single-pane window.
-    pending_layout_windows: std::collections::VecDeque<freminal_common::layout::ResolvedWindow>,
+    pending_layout_windows: std::collections::VecDeque<PendingLayoutWindow>,
 
     /// The layout library directory, resolved once by `main` and handed in
     /// through [`StartupState`]. Saved layouts, the auto-saved session and
@@ -472,7 +475,7 @@ struct FreminalGui {
     /// applied once `update()` has access to `WindowHandle`.
     ///
     /// `None` when no layout application is pending.
-    pending_load_layout: Option<freminal_common::layout::ResolvedLayout>,
+    pending_load_layout: Option<SourcedLayout>,
 
     /// When `Some`, the Layouts menu is showing an inline name-entry prompt.
     /// The string holds the name being typed; an empty string is a valid
@@ -618,6 +621,13 @@ struct FreminalGui {
     /// successful auto-save.  Only the *automatic* path consults this — an
     /// explicit "Save Layout As..." always writes.
     last_session_fingerprint: Option<u64>,
+
+    /// Whether `last_session.toml` must be copied before a save replaces it.
+    /// A `Cell` because the layout-loading code that finds out takes `&self`.
+    session_copy: std::cell::Cell<session_backup::SessionCopyNeed>,
+
+    /// What became of the panes restored from `last_session.toml`.
+    restored_session: restored_session::RestoredSession,
 
     /// Set by the background auto-save timer thread (every
     /// [`SESSION_AUTOSAVE_INTERVAL`]) to request that `update()` re-evaluate
@@ -897,6 +907,8 @@ impl FreminalGui {
             published_copies: panes::copy_request::PublishedCopies::default(),
             fatal_error: None,
             last_session_fingerprint: None,
+            session_copy: std::cell::Cell::new(session_backup::SessionCopyNeed::NotNeeded),
+            restored_session: restored_session::RestoredSession::new(),
             session_save_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fallback_index,
         };
