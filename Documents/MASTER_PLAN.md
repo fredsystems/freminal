@@ -1099,7 +1099,7 @@ Update this section as tasks complete:
 | 261  | 2026-12-26 | 2026-12-27 | 261.1-261.10, C1-C14 (C5 to 262, C10 to 88), R261.1-R261.13, three gates; PR #748 (`d337e475`)            |
 | 263  | 2026-12-27 | 2026-12-28 | EL 0 ends a wrap only at column 0; 3M-sequence differential; C11, C17-C24 to Task 264; PR #752            |
 | 265  | 2026-12-27 |            | cleanup entries only: C1 via PR #751, C5-C7 via PR #754; subtasks 265.1-265.7 not started                 |
-| 81   | 2026-12-27 |            | search off the GUI thread, caps, benchmarks; C1-C26, R81.1-R81.47; PR #753 open                           |
+| 81   | 2026-12-27 |            | search off the GUI thread, caps; C1-C30 (C30 part B.105), R81.1-R81.52; PR #753                           |
 | 78   | 2026-12-28 |            | 78.1-78.3, 78.4+78.5, 78.4b, C1/C6 fixed; R78.1-R78.15 ruled; presets land per pane                       |
 
 ---
