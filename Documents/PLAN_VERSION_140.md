@@ -1548,9 +1548,12 @@ extracted. Before, both cost the same.
     result is accepted by its query, not by being the newest job; row numbers are stable, so a result
     from a slightly older corpus is right for the rows it holds.
   - **A new query never discards a corpus that has not been extracted yet.**
-- **The deliverable is that no frame waits for a search, not that a worker exists.** The proof: a test
-  holds the worker in the middle of a scan while whole frames are drawn, and they return. It covers
-  typing another query, a corpus arriving, closing, reopening and dropping the pane.
+  - **Superseded in part by 81.6b:** a splice no longer abandons a scan, and a result older than the pane's
+    reflow generation is translated and not dropped. See `R81.13` for the rule now.
+- **The deliverable is what the frames do, not that a worker exists.** What is tested: frames drawn while
+  the worker is held in the middle of a scan return. That covers typing another query, a corpus arriving,
+  closing, reopening and dropping the pane. It does not show that no frame can ever wait for anything to do
+  with search.
 - **Prohibitions:** no lock shared with the PTY thread; no blocking receive or join on the GUI
   thread; no wall-clock assertion.
 - **Stop:** the wake cannot reach a window without a new `freminal-windowing` API.
@@ -2150,6 +2153,11 @@ Taken by the orchestrator on 2026-12-27.
   older than the pane's. Both checks are needed. Cancelling on a renumbering stops a running scan, but a
   result may already be finished and unread when the pane follows one. Eviction needs neither: row
   numbers are never reused, so a match on an evicted row names nothing rather than the wrong row.
+  **Superseded in part by 81.6b (`R81.15`):** a renumbering that can be followed (a splice) no longer
+  cancels a scan, and an older result is no longer rejected for its age. **The rule now:** a result is
+  used when its query is the current one and its rows can be brought to the pane's generation. An older
+  one is translated through the splices followed since, and dropped only if it cannot be. A newer one
+  waits until the pane has followed that far. A re-wrap, a changed query or closing still ends a scan.
 - **`R81.14`** — granted for tests only: the test modules of `reflow_anchors.rs` and
   `terminal/input.rs`, `search_frame_tests.rs`, and `test_support.rs` for helpers several tests share.
 - **`R81.15`** — `81.C9` is fixed here, in 81.6b, before the branch ships. A task fixes the defects it
@@ -2279,8 +2287,8 @@ Taken by the orchestrator on 2026-12-27.
   `resize_and_alt.rs` and `row.rs`. The new test file is not contended.
 - **`R81.42`** — Task 81 started on 2026-12-27, the date of its first commit.
 - **`R81.43`** — no new measurement for the frame figures, which were taken at `d326cfb9` or earlier, before
-  81.7b, 81.8 and `81.C23`. That no frame waits for a search is proved by the frame tests, and the figures only
-  say how large the benefit is. All three changes touch code that runs in a frame, and their cost there was
+  81.7b, 81.8 and `81.C23`. The frame tests show that frames return while the worker is held mid-scan, and
+  the figures only say how large the benefit is. All three changes touch code that runs in a frame, and their cost there was
   neither counted nor timed: 81.8's 5 instructions are on the PTY thread. Most exposed are the two scrolls that
   move every match (-23.9% and -25.8%), since the work limit is checked on that path.
 - **`R81.44`** — B.92 belongs to Task 265, which merges first; `81.C18`'s entry is B.96.
