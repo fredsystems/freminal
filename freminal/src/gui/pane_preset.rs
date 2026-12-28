@@ -149,6 +149,7 @@ impl PaneLaunch {
         if let Some(leaf) = leaf {
             env.extend(
                 leaf.env
+                    .vars()
                     .iter()
                     .map(|(name, value)| (name.clone(), value.clone())),
             );
@@ -348,7 +349,7 @@ mod tests {
             directory: None,
             command: None,
             shell: None,
-            env: HashMap::new(),
+            env: PresetEnv::default(),
             preset: None,
             title: None,
             active: false,
@@ -383,10 +384,10 @@ mod tests {
         let leaf = ResolvedLeaf {
             shell: Some("/bin/leaf-shell".to_owned()),
             command: Some("leaf command".to_owned()),
-            env: HashMap::from([
+            env: PresetEnv::new(BTreeMap::from([
                 ("SHARED".to_owned(), "from the leaf".to_owned()),
                 ("LEAF_ONLY".to_owned(), "leaf".to_owned()),
-            ]),
+            ])),
             ..leaf()
         };
 

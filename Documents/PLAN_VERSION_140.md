@@ -1291,7 +1291,7 @@ An implementer that needs a file outside its list stops and reports.
   every key, all from the keyboard. Changes take effect on Apply. _Tests:_ each edit reaches the saved
   file; a duplicate or empty name is refused; a managed config stays read-only. **Second hands-on
   build.**
-- **78.9 — Presets in saved layouts and sessions.** _Files:_ `panes/mod.rs`, `layout_ops.rs`,
+- **78.9 — Presets in saved layouts and sessions. Done 2026-12-28.** _Files:_ `panes/mod.rs`, `layout_ops.rs`,
   `freminal-common/src/layout.rs`. Saving a layout or the session writes each pane's preset name, and
   `78.C3` is fixed here. _Tests:_ a save and restore keeps the preset and sends no command; a saved
   layout opened later does send it. The save-or-skip rule from Task 265 is unchanged: a restored pane
@@ -1403,7 +1403,7 @@ All of them are older than this task.
   would catch the old copy coming back.
 - **`78.C2` — Settings Apply saves command-line overrides** (`main.rs:175`, `settings.rs:366`,
   `:3395`). _Home:_ `FUTURE_PLANS.md` B.94, which holds the detail.
-- **`78.C3` — A layout's `env` value can be shown in an error** (`freminal-common/src/layout.rs:177`).
+- **`78.C3` — A layout's `env` value can be shown in an error** — **fixed 2026-12-28, in 78.9** (`freminal-common/src/layout.rs:177`).
   _Reproduced_ by loading two layouts: `env = { TOKEN = 90210 }` gives "invalid type: integer `90210`,
   expected a string", and `env = "TOKEN=SECRET-ENV"` quotes the whole string. _Impact:_ low. A mistyped
   secret reaches the log and, by reading, the error toast, though the error type's documentation says
@@ -1425,6 +1425,13 @@ All of them are older than this task.
   _Impact:_ the first half affects every user of a tall Settings tab. 78.8 handles both for the Presets
   tab only. _Home:_ `FUTURE_PLANS.md` B.102 (`R78.18`, `R78.19`), which holds the detail: a change to the
   whole Settings window needs its own review.
+- **`78.C8` — A layout variable's value can be shown in an error** (`freminal-common/src/layout.rs`,
+  `LayoutMeta::variables`). The fault of `78.C3` one table higher, found while fixing it. _Reproduced:_
+  `token = 90210` under `[layout.variables]` is quoted in the load error, `variables = "token=SECRET"` is
+  quoted whole, and `Debug` of a layout shows every value. _Impact:_ low: a secret kept in a variable and
+  used as `${token}` in `env` reaches the log and the toast when it is mistyped. _Fix:_ a type for the
+  table that fails with a fixed message and shows names only. _Tests:_ each case above. _Home:_ this
+  task, next.
 
 ---
 

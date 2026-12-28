@@ -1353,6 +1353,7 @@ mod spawn_site_tests {
     use super::{FreminalGui, LayoutPaneSpawn, LayoutSource, NewTabSpec, PendingLayoutWindow};
     use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pane_preset::PanePreset;
     use crate::gui::pane_preset::test_support::{ask_shell, private_shell, with_presets};
     use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
@@ -1361,7 +1362,7 @@ mod spawn_site_tests {
     use crate::gui::tab_groups::test_support::{assert_invariants, dummy_tab, members};
     use crate::gui::tab_spawning::spawn_size_for_grid;
     use crate::gui::tabs::TabId;
-    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::test_support::{gui_with_layout_library, gui_with_windows};
     use freminal_common::args::Args;
     use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{Config, GutterPosition, ThemeConfig, ThemeMode};
@@ -1397,7 +1398,7 @@ mod spawn_site_tests {
             directory: Some("/".to_owned()),
             command: None,
             shell: Some("/bin/sh".to_owned()),
-            env: std::collections::HashMap::new(),
+            env: PresetEnv::default(),
             preset: None,
             title: None,
             active: false,
@@ -2681,7 +2682,10 @@ mod spawn_site_tests {
         let leaf = ResolvedLeaf {
             shell: Some(leaf_shell.clone()),
             command: Some(": leaf".to_owned()),
-            env: std::collections::HashMap::from([("SHARED_VAR".to_owned(), "leaf".to_owned())]),
+            env: PresetEnv::new(std::collections::BTreeMap::from([(
+                "SHARED_VAR".to_owned(),
+                "leaf".to_owned(),
+            )])),
             ..preset_leaf("work")
         };
 
@@ -2780,5 +2784,159 @@ mod spawn_site_tests {
                 Some(std::path::Path::new(&shell))
             );
         }
+    }
+
+    // -----------------------------------------------------------------------
+    //  Saving presets
+    // -----------------------------------------------------------------------
+
+    /// A GUI with the presets `work` and `play`, whose window has loaded one
+    /// tab of three panes, left to right: `work`, `play` and no preset.
+    fn gui_with_three_preset_panes() -> FreminalGui {
+        let preset = |shell: &str| Preset {
+            shell: Some(shell.to_owned()),
+            ..Preset::default()
+        };
+        let config = with_presets(
+            Config::default(),
+            &[("work", preset("/bin/sh")), ("play", preset("/bin/sh"))],
+        );
+        let mut gui = gui_with_windows(&config, &[1]).0;
+        let pane = |preset: Option<&str>| {
+            ResolvedNode::Leaf(ResolvedLeaf {
+                preset: preset.map(str::to_owned),
+                ..leaf("pane")
+            })
+        };
+        let tab = ResolvedTab {
+            root: Some(beside(
+                0.5,
+                pane(Some("work")),
+                beside(0.5, pane(Some("play")), pane(None)),
+            )),
+            ..single_tab("main")
+        };
+        gui.apply_layout_to_window(
+            &window_of(vec![tab]),
+            LayoutSource::Library,
+            WindowId::for_test(1),
+        );
+        gui
+    }
+
+    /// The preset written for each leaf of the first saved tab, in tree
+    /// order, after checking that no split node has one.
+    fn saved_presets(gui: &FreminalGui) -> Vec<Option<String>> {
+        let layout = gui.build_layout("saved", None);
+        let panes = &layout.windows[0].tabs[0].panes;
+        assert!(panes.iter().all(|p| p.is_leaf() || p.preset.is_none()));
+        panes
+            .iter()
+            .filter(|pane| pane.is_leaf())
+            .map(|pane| pane.preset.clone())
+            .collect()
+    }
+
+    /// Give the pane at `index` of the fixture tab the preset `name`, or none.
+    fn switch_preset(gui: &mut FreminalGui, index: usize, name: Option<&str>) {
+        let preset = name.map_or_else(PanePreset::default, |name| {
+            PanePreset::named(name, &gui.config.presets)
+        });
+        let theme = gui.layout_theme(ColorScheme::Dark);
+        let win = gui
+            .windows
+            .get_mut(&WindowId::for_test(1))
+            .expect("the window");
+        let id = win.tabs.active_tab().pane_tree.iter_panes().expect("panes")[index].id;
+        win.set_pane_preset(id, preset, theme, None);
+    }
+
+    fn names(names: [Option<&str>; 3]) -> Vec<Option<String>> {
+        names.map(|name| name.map(str::to_owned)).to_vec()
+    }
+
+    #[test]
+    fn a_saved_tab_writes_each_panes_preset() {
+        let gui = gui_with_three_preset_panes();
+
+        assert_eq!(
+            saved_presets(&gui),
+            names([Some("work"), Some("play"), None])
+        );
+        let text = gui
+            .build_layout("saved", None)
+            .to_toml_string()
+            .expect("serialize");
+        assert_eq!(text.matches("preset =").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_switched_pane_is_saved_with_the_preset_it_has_now() {
+        let mut gui = gui_with_three_preset_panes();
+
+        switch_preset(&mut gui, 0, Some("play"));
+        switch_preset(&mut gui, 1, None);
+        switch_preset(&mut gui, 2, Some("gone"));
+
+        assert_eq!(
+            saved_presets(&gui),
+            names([Some("play"), None, Some("gone")])
+        );
+    }
+
+    /// Only the name is saved: a preset's values written beside it would win
+    /// over later edits to the preset.
+    #[test]
+    fn a_saved_layout_opened_from_the_library_types_the_preset_command() {
+        let (_shell_dir, shell) = private_shell();
+        let preset = Preset {
+            shell: Some(shell.clone()),
+            command: Some(": preset".to_owned()),
+            env: PresetEnv::new(std::collections::BTreeMap::from([(
+                "PRESET_VAR".to_owned(),
+                "PRESET-SECRET".to_owned(),
+            )])),
+            ..Preset::default()
+        };
+        let config = with_presets(Config::default(), &[("work", preset)]);
+        let (mut gui, _, dir) = gui_with_layout_library(&config, &[1]);
+        load(&mut gui, preset_leaf("work"), LayoutSource::Library);
+        let path = dir.path().join("dev.toml");
+
+        gui.save_layout(&path, "Dev", None).expect("save");
+
+        let text = std::fs::read_to_string(&path).expect("read the layout");
+        assert!(text.contains("preset = \"work\""), "{text}");
+        for part in [
+            "command",
+            "shell",
+            "env",
+            "PRESET_VAR",
+            "PRESET-SECRET",
+            shell.as_str(),
+        ] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+
+        gui.queue_layout_load(&freminal_common::layout::LayoutSummary {
+            path,
+            name: "Dev".to_owned(),
+            description: None,
+        });
+        let queued = gui.pending_load_layout.take().expect("it is queued");
+        let commands = gui.apply_layout_to_window(
+            &queued.layout.windows[0],
+            queued.source,
+            WindowId::for_test(1),
+        );
+
+        let commands: Vec<&str> = commands.iter().map(|(_, c)| c.as_str()).collect();
+        assert_eq!(commands, [": preset"]);
+        let pane = loaded_pane(&gui);
+        assert_eq!(pane.preset.name(), Some("work"));
+        assert_eq!(
+            pane.shell_program.as_deref(),
+            Some(std::path::Path::new(&shell))
+        );
     }
 }

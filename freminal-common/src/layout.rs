@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::ParseDetail;
+use crate::preset::PresetEnv;
 use crate::tab_group::{GroupCollapse, TabGroupColor};
 
 // ---------------------------------------------------------------------------
@@ -172,9 +173,10 @@ pub struct LayoutPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
 
-    /// Extra environment variables for this pane.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
+    /// Extra environment variables for this pane. A value may be a secret, so
+    /// no `Debug` output or load error shows one.
+    #[serde(default, skip_serializing_if = "PresetEnv::is_empty")]
+    pub env: PresetEnv,
 
     /// The name of the `[presets.<name>]` table this leaf pane is opened
     /// with. The leaf's own `shell`, `command` and `env` win over the
@@ -515,11 +517,13 @@ impl Layout {
                 directory: p.directory.as_deref().map(substitute),
                 command: p.command.as_deref().map(substitute),
                 shell: p.shell.as_deref().map(substitute),
-                env: p
-                    .env
-                    .iter()
-                    .map(|(k, v)| (k.clone(), substitute(v)))
-                    .collect(),
+                env: PresetEnv::new(
+                    p.env
+                        .vars()
+                        .iter()
+                        .map(|(k, v)| (k.clone(), substitute(v)))
+                        .collect(),
+                ),
                 title: p.title.as_deref().map(substitute),
                 // A preset is named literally: no variable substitution.
                 preset: p.preset.clone(),
@@ -820,7 +824,7 @@ pub struct ResolvedLeaf {
     /// Shell override.
     pub shell: Option<String>,
     /// Extra environment variables.
-    pub env: HashMap<String, String>,
+    pub env: PresetEnv,
     /// The preset the pane is opened with, by name.
     pub preset: Option<String>,
     /// Initial title.
@@ -1084,7 +1088,7 @@ fn build_node(
             directory: pane.directory.clone(),
             command: pane.command.clone(),
             shell: pane.shell.clone(),
-            env: pane.env.clone().into_iter().collect(),
+            env: pane.env.clone(),
             preset: pane.preset.clone(),
             title: pane.title.clone(),
             active: pane.active,
@@ -1327,6 +1331,89 @@ project_dir = "~/default"
         assert!(shown.contains("line 9, column "), "{shown}");
         assert!(!shown.contains("SECRET-ENV"), "{shown}");
         assert!(!format!("{err:?}").contains("SECRET-ENV"));
+    }
+
+    /// A one-pane layout whose pane has `line` in it.
+    fn layout_with_pane_line(line: &str) -> String {
+        format!("[layout]\nname = \"x\"\n\n[[tabs]]\n\n[[tabs.panes]]\nid = \"p\"\n{line}\n")
+    }
+
+    /// Everything an `env` load error reaches a log or a toast as, and its
+    /// `Debug`.
+    #[test]
+    fn a_wrongly_typed_env_is_never_quoted() {
+        for (line, secret) in [
+            ("env = { TOKEN = 90210 }", "90210"),
+            ("env = \"TOKEN=SECRET-ENV\"", "SECRET-ENV"),
+            ("env = { TOKEN = [\"SECRET-ENV\"] }", "SECRET-ENV"),
+            ("env = [\"SECRET-ENV\"]", "SECRET-ENV"),
+            ("env = 90210", "90210"),
+            ("env = { TOKEN = SECRET-ENV }", "SECRET-ENV"),
+            (
+                "env = { TOKEN = \"a\", TOKEN = \"SECRET-ENV\" }",
+                "SECRET-ENV",
+            ),
+        ] {
+            let text = layout_with_pane_line(line);
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("l.toml");
+            std::fs::write(&path, &text).expect("write the layout");
+
+            let err = Layout::from_file(&path).expect_err(line);
+            let (_, errors) = discover_layouts_with_errors(dir.path());
+
+            assert!(err.to_string().contains("line 8, column "), "{err}");
+            for shown in [
+                err.to_string(),
+                format!("{err:?}"),
+                format!("{err:#?}"),
+                errors[0].1.clone(),
+            ] {
+                assert!(!shown.contains(secret), "{line}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn debug_output_of_a_layout_shows_env_names_and_no_values() {
+        let layout = Layout::from_str_content(
+            Path::new("l.toml"),
+            &layout_with_pane_line("env = { TOKEN = \"SECRET-ENV\" }"),
+        )
+        .expect("parse");
+        let resolved = layout
+            .apply_variables(&[], &HashMap::new())
+            .resolve()
+            .expect("resolve");
+
+        for shown in [
+            format!("{layout:?}"),
+            format!("{layout:#?}"),
+            format!("{resolved:?}"),
+            format!("{resolved:#?}"),
+        ] {
+            assert!(shown.contains("TOKEN"), "{shown}");
+            assert!(!shown.contains("SECRET-ENV"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_normal_env_is_written_as_a_table_and_loads_back() {
+        let layout = Layout::from_str_content(
+            Path::new("l.toml"),
+            &layout_with_pane_line("env = { B = \"two words\", A = \"1\" }"),
+        )
+        .expect("parse");
+
+        let written = layout.to_toml_string().expect("serialize");
+
+        assert!(
+            written.ends_with("[tabs.panes.env]\nA = \"1\"\nB = \"two words\"\n"),
+            "{written}"
+        );
+        let loaded = Layout::from_str_content(Path::new("l.toml"), &written).expect("reparse");
+        assert_eq!(loaded.to_toml_string().expect("serialize"), written);
+        assert_eq!(loaded.tabs[0].panes[0].env, layout.tabs[0].panes[0].env);
     }
 
     #[test]
@@ -1764,7 +1851,7 @@ name = "Resolve"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: BTreeMap::new(),
+                        env: PresetEnv::default(),
                         preset: None,
                         title: None,
                         active: true,
@@ -2102,10 +2189,10 @@ title = "Work"
             .iter()
             .find(|l| l.id == "left")
             .expect("left leaf missing");
-        assert_eq!(left.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(left.env.vars().get("FOO").map(String::as_str), Some("bar"));
         // `${project_dir}` resolves to the named variable's value.
         assert_eq!(
-            left.env.get("PROJECT_ROOT").map(String::as_str),
+            left.env.vars().get("PROJECT_ROOT").map(String::as_str),
             Some("/srv/project")
         );
 
@@ -2114,12 +2201,12 @@ title = "Work"
             .find(|l| l.id == "right")
             .expect("right leaf missing");
         assert_eq!(
-            right.env.get("LANG").map(String::as_str),
+            right.env.vars().get("LANG").map(String::as_str),
             Some("en_US.UTF-8")
         );
         // `$1` resolves to the supplied positional argument.
         assert_eq!(
-            right.env.get("FROM_POS").map(String::as_str),
+            right.env.vars().get("FROM_POS").map(String::as_str),
             Some("positional-value")
         );
     }
@@ -2151,7 +2238,7 @@ title = "Work"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: BTreeMap::new(),
+                        env: PresetEnv::default(),
                         preset: None,
                         title: None,
                         active: false,
@@ -2165,7 +2252,10 @@ title = "Work"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: BTreeMap::from([("ALPHA".to_owned(), "one".to_owned())]),
+                        env: PresetEnv::new(BTreeMap::from([(
+                            "ALPHA".to_owned(),
+                            "one".to_owned(),
+                        )])),
                         preset: None,
                         title: None,
                         active: true,
@@ -2179,7 +2269,10 @@ title = "Work"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: BTreeMap::from([("BETA".to_owned(), "two".to_owned())]),
+                        env: PresetEnv::new(BTreeMap::from([(
+                            "BETA".to_owned(),
+                            "two".to_owned(),
+                        )])),
                         preset: None,
                         title: None,
                         active: false,
@@ -2199,12 +2292,15 @@ title = "Work"
             Layout::from_str_content(Path::new("save_env.toml"), &toml_str).expect("reparse");
         let panes = &reparsed.tabs[0].panes;
         let top = panes.iter().find(|p| p.id == "top").expect("top missing");
-        assert_eq!(top.env.get("ALPHA").map(String::as_str), Some("one"));
+        assert_eq!(top.env.vars().get("ALPHA").map(String::as_str), Some("one"));
         let bottom = panes
             .iter()
             .find(|p| p.id == "bottom")
             .expect("bottom missing");
-        assert_eq!(bottom.env.get("BETA").map(String::as_str), Some("two"));
+        assert_eq!(
+            bottom.env.vars().get("BETA").map(String::as_str),
+            Some("two")
+        );
     }
 
     #[test]
@@ -2687,7 +2783,7 @@ color = \"grey\"\n";
                 directory: None,
                 command: None,
                 shell: None,
-                env: BTreeMap::new(),
+                env: PresetEnv::default(),
                 preset: None,
                 title: None,
                 active: false,

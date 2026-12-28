@@ -1562,8 +1562,11 @@ fn collect_layout_panes<F>(
                 directory: cwd,
                 command: None,
                 shell: None,
-                env: std::collections::BTreeMap::new(),
-                preset: None,
+                env: freminal_common::preset::PresetEnv::default(),
+                // The name the pane has now, configured or not. The preset's
+                // own shell, command and env stay out: written beside the name
+                // they would win over later edits to the preset.
+                preset: pane.preset.name().map(str::to_owned),
                 title: if pane.title.is_empty() || pane.title == "Terminal" {
                     None
                 } else {
@@ -1609,7 +1612,7 @@ fn collect_layout_panes<F>(
                 directory: None,
                 command: None,
                 shell: None,
-                env: std::collections::BTreeMap::new(),
+                env: freminal_common::preset::PresetEnv::default(),
                 preset: None,
                 title: None,
                 active: false,
