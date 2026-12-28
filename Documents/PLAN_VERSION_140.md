@@ -1844,6 +1844,18 @@ The corrected benchmarks (263.C9) were timed again in a second window, five roun
   everything else.
 - The wrapped snapshot had read +8% with teardown timed. The lead predicted it would rise once the base shrank. It fell.
 
+**After 263.C10** (`b73c44e1`), two Callgrind runs each. Two published counts moved, both snapshots, and both repeat:
+
+| Benchmark                       | Before | Published | Now    | Change |
+| ------------------------------- | ------ | --------- | ------ | ------ |
+| snapshot, `after_el2_wrapped`   | 75,081 | 86,709    | 86,661 | +15.4% |
+| snapshot, `after_el2_unwrapped` | 58,003 | 58,003    | 57,977 | -0.04% |
+
+263.C10 changed no snapshot code, so the likely cause is how the build is laid out; that was not checked. Every other
+count is the same. The times above were taken before 263.C10 and not repeated.
+
+The fuzz gate was run again on that code: `multicell_ops` for 301 seconds on a shared machine, 81,096 runs, no failure.
+
 ### Task 263: the EL 0 rule and fish
 
 The re-review found that fish loses a real wrap when a character is inserted into the first row of a wrapped
