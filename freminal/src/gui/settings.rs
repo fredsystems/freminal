@@ -1244,7 +1244,7 @@ impl SettingsModal {
         ui.add_space(8.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
-            "Changes take effect on next session.",
+            "Changes apply to newly opened panes.",
         );
     }
 

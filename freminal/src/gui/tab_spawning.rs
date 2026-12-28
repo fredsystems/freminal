@@ -108,6 +108,18 @@ impl FreminalGui {
         }
     }
 
+    /// The shell a new pane starts: its `own` (a layout leaf's or preset's),
+    /// else `--shell`, else the `[shell] path` configured now. `None` starts
+    /// the platform default.
+    ///
+    /// `--shell` holds for the whole run, while the config is read on each
+    /// call so that a changed `[shell] path` reaches the panes opened later.
+    /// An empty configured path is the same as none.
+    pub(super) fn pane_shell<'a>(&'a self, own: Option<&'a str>) -> Option<&'a str> {
+        own.or(self.args.shell.as_deref())
+            .or_else(|| self.config.shell_path().filter(|path| !path.is_empty()))
+    }
+
     /// Spawn a new PTY-backed tab and add it to the tab manager.
     ///
     /// Uses the stored `Args` and `Config` to configure the new terminal.
@@ -161,7 +173,7 @@ impl FreminalGui {
             pty::PtyTabConfig {
                 spawn: pane_spawn_choice(PaneSpawnSite::NewTab, &self.args),
                 cwd: cwd_path,
-                shell_override: None,
+                shell_override: self.pane_shell(None),
                 extra_env: None,
                 term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
                 recording_swap: self.recording_swap.clone(),
@@ -291,7 +303,7 @@ impl FreminalGui {
             pty::PtyTabConfig {
                 spawn: pane_spawn_choice(PaneSpawnSite::Split, &self.args),
                 cwd: cwd_path,
-                shell_override: launch.shell(),
+                shell_override: self.pane_shell(launch.shell()),
                 extra_env: launch.extra_env(),
                 term: TermName::resolve(
                     &self.config.shell,
@@ -445,7 +457,7 @@ impl FreminalGui {
             pty::PtyTabConfig {
                 spawn: pane_spawn_choice(site, &self.args),
                 cwd,
-                shell_override: launch.shell(),
+                shell_override: self.pane_shell(launch.shell()),
                 extra_env: launch.extra_env(),
                 term: TermName::resolve(
                     &self.config.shell,
@@ -614,7 +626,7 @@ mod spawn_site_tests {
     use crate::gui::window::PerWindowState;
     use freminal_common::args::Args;
     use freminal_common::buffer_states::modes::theme::ColorScheme;
-    use freminal_common::config::{Config, ThemeConfig};
+    use freminal_common::config::{Config, ThemeConfig, load_config_layers};
     use freminal_common::layout::ResolvedLeaf;
     use freminal_common::preset::{Preset, PresetEnv};
     use freminal_windowing::WindowId;
@@ -653,6 +665,150 @@ mod spawn_site_tests {
         program: RecordedProgram::Shell,
         exit_policy: PaneExitPolicy::Close,
     };
+
+    /// Replace the app's config with what reading a file holding `toml`
+    /// gives, which is what a reload does: no command-line flag is applied.
+    fn reload(gui: &mut FreminalGui, toml: &str) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, toml).expect("write the config");
+        let (config, _) = load_config_layers(&[file]).expect("the config loads");
+        gui.config = config;
+    }
+
+    /// Reload a config whose `[shell] path` is `shell`.
+    fn reload_with_shell(gui: &mut FreminalGui, shell: &str) {
+        reload(gui, &format!("version = 1\n[shell]\npath = \"{shell}\"\n"));
+    }
+
+    /// An app started without `--shell`, and its one window.
+    fn gui_without_cli_shell() -> (FreminalGui, PerWindowState) {
+        use clap::Parser as _;
+        let (mut gui, win) = gui_with_one_window();
+        gui.args = Args::parse_from(["freminal"]);
+        (gui, win)
+    }
+
+    /// A layout leaf with no shell of its own.
+    fn leaf_without_shell(preset: Option<&str>) -> ResolvedLeaf {
+        ResolvedLeaf {
+            id: "main".to_owned(),
+            directory: Some(EXISTING_DIRECTORY.to_owned()),
+            command: None,
+            shell: None,
+            env: std::collections::HashMap::new(),
+            preset: preset.map(str::to_owned),
+            title: None,
+            active: true,
+        }
+    }
+
+    /// Open a new tab, a split and a layout pane, and check that each one's
+    /// shell was started as `shell`.
+    fn assert_every_new_pane_starts(gui: &FreminalGui, win: &mut PerWindowState, shell: &str) {
+        gui.spawn_new_tab(win);
+        assert_eq!(win.tabs.tab_count(), 2, "the tab was added");
+        assert_eq!(started_as(split_of(win)), shell, "new tab");
+
+        gui.spawn_split_pane(win, panes::SplitDirection::Horizontal);
+        assert_eq!(win.tabs.active_tab().pane_tree.pane_count().ok(), Some(2));
+        assert_eq!(started_as(split_of(win)), shell, "split");
+
+        let leaf = leaf_pane(gui, &leaf_without_shell(None));
+        assert_eq!(started_as(&leaf), shell, "layout pane");
+        assert_eq!(
+            leaf.shell_program.as_deref(),
+            Some(std::path::Path::new(shell)),
+            "the history loader is told the same shell"
+        );
+    }
+
+    fn leaf_pane(gui: &FreminalGui, leaf: &ResolvedLeaf) -> panes::Pane {
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let size = spawn_size_for_grid(80, 24, 8, 16);
+        gui.spawn_pane_from_leaf(
+            leaf,
+            LayoutPaneSpawn {
+                repaint_handle: &repaint_handle,
+                window_post: &window_post,
+                initial_size: &size,
+                theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                source: LayoutSource::Library,
+            },
+            PaneSpawnSite::LayoutPane,
+        )
+        .expect("the leaf spawned")
+        .pane
+    }
+
+    /// The program the shell of `pane` was started as.
+    fn started_as(pane: &panes::Pane) -> String {
+        let answer = ask_shell(&pane.input_tx, &["0"]);
+        answer
+            .split_once("|0=")
+            .map(|(_, program)| program.to_owned())
+            .expect("the shell reports its program")
+    }
+
+    #[test]
+    fn panes_opened_after_a_reload_start_the_new_shell() {
+        let (mut gui, mut win) = gui_without_cli_shell();
+        let (_old_dir, old) = private_shell();
+        let (_new_dir, new) = private_shell();
+        reload_with_shell(&mut gui, &old);
+        reload_with_shell(&mut gui, &new);
+
+        assert_every_new_pane_starts(&gui, &mut win, &new);
+    }
+
+    #[test]
+    fn the_cli_shell_still_applies_after_a_reload() {
+        let (mut gui, mut win) = gui_with_one_window();
+        let (_cli_dir, cli) = private_shell();
+        let (_new_dir, new) = private_shell();
+        gui.args.shell = Some(cli.clone());
+        reload_with_shell(&mut gui, &new);
+
+        assert_every_new_pane_starts(&gui, &mut win, &cli);
+    }
+
+    #[test]
+    fn a_reload_that_removes_the_shell_returns_to_the_platform_default() {
+        let (mut gui, _win) = gui_without_cli_shell();
+        reload_with_shell(&mut gui, "/bin/sh");
+        assert_eq!(gui.pane_shell(None), Some("/bin/sh"));
+
+        reload(&mut gui, "version = 1\n");
+        assert_eq!(gui.pane_shell(None), None);
+
+        reload_with_shell(&mut gui, "");
+        assert_eq!(gui.pane_shell(None), None, "an empty path is unset");
+    }
+
+    #[test]
+    fn a_presets_shell_beats_the_cli_shell_and_the_configured_one() {
+        let (mut gui, _win) = gui_with_one_window();
+        let (_cli_dir, cli) = private_shell();
+        let (_new_dir, new) = private_shell();
+        let (_preset_dir, preset_shell) = private_shell();
+        gui.args.shell = Some(cli);
+        reload_with_shell(&mut gui, &new);
+        gui.config = with_presets(
+            gui.config.clone(),
+            &[(
+                "work",
+                Preset {
+                    shell: Some(preset_shell.clone()),
+                    ..Preset::default()
+                },
+            )],
+        );
+
+        let pane = leaf_pane(&gui, &leaf_without_shell(Some("work")));
+
+        assert_eq!(started_as(&pane), preset_shell);
+    }
 
     /// A new tab opens the shell and closes with its child; it does not repeat
     /// the command-line command or hold.

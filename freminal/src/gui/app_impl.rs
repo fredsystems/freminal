@@ -1337,7 +1337,7 @@ impl freminal_windowing::App for FreminalGui {
                 super::pty::PtyTabConfig {
                     spawn: self.new_window_spawn_choice(),
                     cwd: None,
-                    shell_override: None,
+                    shell_override: self.pane_shell(None),
                     extra_env: None,
                     term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
                     recording_swap: self.recording_swap.clone(),
@@ -5638,7 +5638,7 @@ impl FreminalGui {
             super::pty::PtyTabConfig {
                 spawn: self.startup_spawn_choice(),
                 cwd: first_tab_cwd.as_deref(),
-                shell_override: None,
+                shell_override: self.pane_shell(None),
                 extra_env: None,
                 term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
                 recording_swap: self.recording_swap.clone(),

@@ -139,8 +139,9 @@ instead. A file you create after starting freminal is read the next time it star
 can make the change in the Settings window.
 
 Reload Config has no default shortcut. Bind one with the `reload_config` action, as in the example
-above. A reload re-reads the file only, so a flag such as `--shell` or `--hide-menu-bar` that you
-started freminal with no longer applies afterwards.
+above. A reload re-reads the config files only. `--shell` stays in force for as long as freminal
+runs, so a changed `[shell] path` reaches panes opened after the reload only if you started
+freminal without it. `--hide-menu-bar` no longer applies after a reload.
 
 ## Manage settings with home-manager
 

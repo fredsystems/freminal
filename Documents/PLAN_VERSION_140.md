@@ -1247,7 +1247,7 @@ An implementer that needs a file outside its list stops and reports.
   says that a value set there is readable by every user of the machine, to keep a secret in a
   `FREMINAL_CONFIG` file outside the store instead, and that such a file's `[presets]` replaces the Nix
   one whole, so it must hold every preset. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
-- **78.4 — A pane's own theme and bell. Done 2026-12-28**, except `78.C5`. _Files:_ new `freminal/src/gui/pane_preset.rs`;
+- **78.4 — A pane's own theme and bell. Done 2026-12-28**, except 78.4b. _Files:_ new `freminal/src/gui/pane_preset.rs`;
   `panes/mod.rs`; `window.rs`; `settings_dispatch.rs`; `app_impl.rs` (the light/dark change);
   `frame_drain.rs`; one `mod` line; the `from_channels` callers. A pane holds a `PanePreset`: the
   preset's name, and the themes and bell resolved from it. `PerWindowState::send_effective_theme` sends
@@ -1258,6 +1258,15 @@ An implementer that needs a file outside its list stops and reports.
   leaves a preset's theme alone and still reaches the other panes; a reload that edits, removes or
   restores the preset; both bell paths. _Cost:_ callgrind on the window-command drain, before and
   after, with this plan's +2% and +5% limits.
+- **78.4b — A pane paints its own background.** Part of this feature, not a cleanup entry (`R78.14`);
+  commit `d389748b` calls it `78.C5`. _Files:_ `app_impl.rs`, `terminal/widget.rs`,
+  `terminal/frame_dirty.rs`, and `renderer/gpu.rs` for `PaneBackground`. A pane leaves its default
+  background unpainted when it equals its own theme's, expecting the window's fill beneath to match.
+  That fill follows the focused pane's theme, so two panes with different themes show one background,
+  and the menu and tab bars change colour with focus. The chrome is drawn in the window's own theme
+  instead, and a pane is given the colour beneath it and rebuilds when that changes. _Found by reading,
+  not on screen: the maintainer checks it first at 78.6._ _Tests:_ two themes side by side, at full and
+  partial opacity; the chrome after a focus change; the rebuild when only the colour beneath changes.
 - **78.5 — Spawning with a preset: splits and layouts. Done 2026-12-28.** _Files:_ `tab_spawning.rs`, `layout_ops.rs`,
   `freminal-common/src/layout.rs`. One function turns a preset into the shell, `env` (with `TERM`
   resolved from it) and seed theme for a spawn. A split takes the focused pane's preset without its
@@ -1341,15 +1350,18 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.13` (orchestrator, 2026-12-28) — the cost of the per-pane bell is judged by Callgrind
   instruction counts, never by time.** Two builds of the same code differ by 2% to 6% in timed runs
   here. The theme pushes share one guard, not a check at each call site.
+- **`R78.14` (orchestrator, 2026-12-28) — this task may edit `terminal/widget.rs` and
+  `terminal/frame_dirty.rs`.** Task 81 also changes `widget.rs`, near lines 58, 4239 to 4307, 6186 to
+  6220 and 9426. When `main` is next merged in, build the merged tree before changing anything.
 - **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
   itself, in 78.11, once Task 263 has merged.
 
 ### Task 78 cleanup entries
 
-All four are older than this task.
+All of them are older than this task.
 
-- **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** (`main.rs:378`,
-  `interface.rs:673`). _Found by reading; to be reproduced before it is fixed._ _Impact:_ startup copies the configured shell into the command-line arguments,
+- **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** — **fixed 2026-12-28** (`main.rs:378`,
+  `interface.rs:673`). _Found by reading, then reproduced by a test._ _Impact:_ startup copies the configured shell into the command-line arguments,
   and every later spawn reads it from there. After Settings Apply or Reload Config, new tabs still
   start the old shell. The Shell tab says "next session"; Reload Config says nothing. _Scope and fix:_
   `main.rs` and the spawn sites: keep `--shell` apart, and take the configured path from the live
@@ -1357,7 +1369,9 @@ All four are older than this task.
   wins. _Also:_ `docs/configuration.md` ("Reload the file after editing
   it") says that after a reload `--shell` "no longer applies". By reading, it still does. `R78.12` keeps
   the code's behaviour and corrects the page; confirm it in the same run. _Home:_ this task, after 78.5
-  (`R78.2`).
+  (`R78.2`). _Not tested:_ the startup and new-window spawns, which need a live event loop
+  (a new window after a reload is on the maintainer's list for 78.6), and `main.rs` itself: nothing
+  would catch the old copy coming back.
 - **`78.C2` — Settings Apply saves command-line overrides** (`main.rs:175`, `settings.rs:366`,
   `:3395`). _Home:_ `FUTURE_PLANS.md` B.94, which holds the detail.
 - **`78.C3` — A layout's `env` value can be shown in an error** (`freminal-common/src/layout.rs:177`).
@@ -1371,20 +1385,12 @@ All four are older than this task.
   such as `split_vertical` and `new_window`, so they look unsupported there, though they work. _Scope and
   fix:_ replace the list, which nothing keeps current, with a pointer to the published keybindings
   reference. _Tests:_ the Nix linters and `cargo xtask site-data` pass. _Home:_ this task, with 78.11.
-- **`78.C5` — A preset's background colour is missing in an unfocused pane.** Found reviewing 78.4, by
-  reading. A pane leaves its default background unpainted when it equals its own theme's
-  (`terminal/widget.rs:5058`, `PaneBackground`), expecting the window's fill beneath to match. That
-  fill follows the focused pane's theme (`app_impl.rs:2456`), so two panes with different themes show
-  one background, and the menu and tab bars change colour with focus. _Fix:_ draw the chrome in the
-  window's own theme (`chrome_palette`), give the pane the colour of the fill beneath it, and repaint
-  the pane when that colour changes. _Tests:_ a pixel or draw-list test of two themes side by side,
-  at full and partial opacity, and the bars after a focus change. _Scheduled:_ this task, before 78.6;
-  needs leave to edit `terminal/widget.rs`, and `terminal/frame_dirty.rs` for the repaint.
 - **`78.C6` — Cancelling a theme preview gives every window one theme** (`settings_dispatch.rs`,
   `apply_preview_theme`). Older than this task. In `auto` mode the committed theme is resolved once
   and sent to all windows, so a window whose light/dark preference differs keeps the wrong palette
   until the next reload. _Fix:_ on the way back, push each window its own effective theme. _Tests:_
-  two windows with different preferences, preview then Cancel. _Scheduled:_ this task, with `78.C5`.
+  two windows with different preferences, preview then Cancel. _Found_ while reviewing 78.4; it is wrong on
+  `main` too. _Scheduled:_ this task, with 78.4b, which is the same code path.
 
 ---
 
