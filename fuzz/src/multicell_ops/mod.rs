@@ -149,7 +149,10 @@
 //!   one column and fewer than the next row's first wide glyph or block needs),
 //!   and no first screen row after a full clear is left wrapped; a text write
 //!   that caused no scroll (either insert mode) and an EL 1 short of the last
-//!   column that met no tall block end no wrap. What is not held is listed
+//!   column that met no tall block end no wrap; and after ECH, DCH, EL 0, EL 2,
+//!   ED short of a full clear or an EL 1 not covered before, a row beside the
+//!   cursor row and beside the rows ED blanks itself keeps its wrap while the
+//!   cell on its last wrapping column is unchanged. What is not held is listed
 //!   there.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.

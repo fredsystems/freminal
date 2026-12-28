@@ -159,7 +159,8 @@ pub enum OracleFailure {
     /// A full clear left the first screen row continuing the scrollback.
     FullClearLeftContinuation { row_number: u64 },
     /// A text write that caused no scroll, or an EL 1 short of the last
-    /// column, ended a wrap.
+    /// column, ended a wrap; or an erase ended the wrap of a row beside the
+    /// ones it blanks whose last wrapping column it left unchanged.
     WrapEndedWrongly { row_number: u64 },
     /// The visible window is not the last `height` retained rows (all of them
     /// while the store holds fewer than that).

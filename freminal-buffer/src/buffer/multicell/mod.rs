@@ -872,29 +872,21 @@ impl Buffer {
     /// Erase the whole of the block `hit` met, on every row it covers, rows in
     /// the scrollback included (decompressed first). A row above the first one
     /// the buffer holds (the block's top was evicted) is skipped. Rows of the
-    /// scrollback the block does not cover are untouched. Each row the block
-    /// held the last column of loses its soft wrap.
+    /// scrollback the block does not cover are untouched. Each row whose last
+    /// wrapping column the erase blanked loses its soft wrap.
     fn erase_tall_block_whole(&mut self, hit: TallBlockHit) {
         self.erase_tall_block_from(hit, 0);
     }
 
     /// Erase the block `hit` met on every row it covers from `first_row` down,
-    /// and end the soft wrap of each of those rows whose last column it held:
-    /// an erase that blanks a row's last column ends that row's wrap, whichever
-    /// row the sequence named. A text write that tears a block does not come
-    /// through here, since writing does not end a wrap.
+    /// and end the soft wrap of each row whose last wrapping column the erase
+    /// blanked: that ends the row's wrap, whichever row the sequence named. A
+    /// row the block's geometry covers but that no longer holds it keeps its
+    /// wrap. A text write that tears a block does not come through here, since
+    /// writing does not end a wrap.
     fn erase_tall_block_from(&mut self, hit: TallBlockHit, first_row: usize) {
-        self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row);
-        let past_block = hit.start_col + hit.geometry.columns();
-        for offset in 0..hit.geometry.rows() {
-            // A row above the first one the buffer holds was evicted.
-            let Some(row_idx) = (hit.at_row + offset).checked_sub(usize::from(hit.geometry.dy()))
-            else {
-                continue;
-            };
-            if row_idx >= first_row && past_block >= self.wrap_width(row_idx) {
-                self.end_wrap_of(row_idx);
-            }
+        for row_idx in self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row) {
+            self.end_wrap_of(row_idx);
         }
     }
 
@@ -904,12 +896,16 @@ impl Buffer {
     /// of them, so a block reaching into those rows is erased there too
     /// instead of leaving a stub of itself on the screen. Every other caller
     /// passes 0, so every row the block covers goes, scrollback included.
+    ///
+    /// Returns the rows on which a cell in the last wrapping column was
+    /// blanked. No wrap is ended here.
     fn blank_tall_block_from(
         &mut self,
         hit: TallBlockHit,
         blanking: BlockBlanking,
         first_row: usize,
-    ) {
+    ) -> Vec<usize> {
+        let mut edge_rows = Vec::new();
         let erase_tag = self.erase_tag();
         let tag = match blanking {
             BlockBlanking::Erase => Some(&erase_tag),
@@ -933,8 +929,12 @@ impl Buffer {
                 continue;
             };
             self.ensure_decompressed(row_idx..row_idx + 1);
-            self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
+            let blanked = self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
+            if blanked.holds(self.wrap_width(row_idx).saturating_sub(1)) {
+                edge_rows.push(row_idx);
+            }
         }
+        edge_rows
     }
 
     /// Erase, whole, every block more than one row tall that has a cell in

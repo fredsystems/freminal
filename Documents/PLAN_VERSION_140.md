@@ -1599,6 +1599,10 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.18`** (orchestrator) — a check of a benchmark's fixture may inspect it but not call the measured function,
   because Callgrind counts calls made during setup.
 - **`R263.19`** (orchestrator) — the unstable ED 0 benchmarks are recorded (263.C8), neither fixed nor deleted here.
+- **`R263.20`** (orchestrator) — the wrap fix of 263.C10 goes by the cells the blanking step really cleared, not by a
+  second check made beforehand. Two passes that must agree could come to disagree; one cannot.
+- **`R263.21`** (orchestrator) — 263.C11 and 263.C12 go to Task 264. Both are older than this branch and neither
+  touches a wrap mark.
 
 ### Task 263: which rows an erase affects
 
@@ -1718,6 +1722,18 @@ names.
   two snapshots after EL 2 dropped the buffer, the snapshot or the emulator inside the timed part. **Fixed here:** they
   use `iter_batched` or `iter_batched_ref` and return the value, which Criterion 0.8.2 drops after stopping the clock.
   Plain `iter` would still time it. Timed again; no instruction count changed.
+- **263.C10 — An erase ended the wrap of a row the block had left.** Found by the pull request's review; **introduced by
+  this branch**. `erase_tall_block_from` worked out a tall block's rows from its shape. When the top rows had been
+  evicted and an unrelated line stood there, that line lost its wrap, which splits it in a copy, a selection and a
+  resize. **Fixed here** (`R263.20`), with the reproducer as a unit test and a fuzz regression input. The fuzz check had
+  listed this kind of fault under "not held"; it now holds it. **Audit:** every erase that ends wraps on a tall block's
+  other rows goes through this one function, and no other code of this branch has the fault.
+  `blank_tall_blocks_in_range` compares each cell first and ends no wrap, `holds_whole_block` checks that the block's
+  top-left cell is there, and the EL 0 and EL 1 helpers look only along the cursor's own row, where a block is whole
+  because it loses only whole rows.
+- **263.C11 — Copying a block's lower half can copy another block's text.** Found by that audit; reproduced on
+  `d337e475`. **Scheduled:** Task 264 (`R263.21`), which holds the steps.
+- **263.C12 — Inserting a line erases a block's lower half instead of moving it.** As 263.C11.
 
 ### Task 263 measurements
 
@@ -1878,8 +1894,44 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
+- **Also here:** 263.C11 and 263.C12, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
+
+### Task 264: two faults in what is left of a tall block
+
+A tall block whose top rows were evicted leaves its lower rows on the screen, and any row can come to stand above
+them. Two functions still take the missing rows' place from the block's shape. Both faults were reproduced on
+`d337e475`, before Task 263.
+
+**Common setup**, rows and columns counted from 0:
+
+1. `Buffer::new(10, 3).with_scrollback_limit(2)`.
+2. `set_cursor_pos(Some(8), Some(0))`, then `insert_multicells` with one block: scale 2, text `x`, width 1,
+   `WidthSource::Explicit`, `Irm::Replace`. It covers columns 8 and 9 of rows 0 and 1.
+3. `handle_lf()` five times, then `unscroll_n(2)`.
+4. `set_cursor_pos(Some(0), Some(0))`, then `insert_lines(1)`.
+5. `set_cursor_pos(Some(0), Some(0))`, then `insert_text` of `abcdefghijk`.
+
+The buffer then holds 3 rows and no scrollback. Row 0 is `abcdefghij` with no block cell and wraps onto row 1. Row 1 is
+`k`, with the block's lower half (`dy` 1) on columns 8 and 9. `wrapped_onto_a_blocks_lower_half` in
+`freminal-buffer/src/buffer/erase_wrap_tests.rs` builds exactly this.
+
+- **263.C11 — another block's text is copied** (`write_block_once`, `flatten.rs`).
+  - **Steps:** after the setup, `set_cursor_pos(Some(8), Some(0))` and insert a second block: scale 1, text `x`, width 2.
+    It covers columns 8 and 9 of row 0 only. Then copy row 1 alone:
+    `extract_text(row_number_at(1), 0, row_number_at(1), 9)`.
+  - **Expected:** `k`. **Actual:** `k`, seven spaces, `x`. The `x` is the second block's.
+  - **Cause:** the function goes up `dy` rows and accepts any block's top-left cell there. It does not ask whether that
+    cell has this block's shape. `holds_whole_block` (`row_restore.rs`) makes that comparison.
+- **263.C12 — the lower half is erased, not moved** (`erase_blocks_met_by_lines`, `multicell/mod.rs`).
+  - **Steps:** after the setup, `set_cursor_pos(Some(0), Some(1))`, then `insert_lines(1)`.
+  - **Expected:** the lower half on columns 8 and 9 of row 2, with `dy` 1. **Actual:** no block cell there.
+  - **Cause:** the block's top is taken as `at_row - dy`, which is above the inserted line, so the block counts as
+    crossing it. No cell of it is above.
+- **Suspected, not reproduced:** `erase_blocks_crossing_seam` (`multicell/mod.rs`) uses the same test on a block's top.
+  Nobody has tried to reproduce a fault there. Try it, and record whether it fails or why it is safe.
+- **Verification:** each case as a unit test that fails before its fix.
 
 ---
 

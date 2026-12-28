@@ -17,7 +17,7 @@ use freminal_common::buffer_states::{
         xt_rev_wrap2::XtRevWrap2,
     },
     tchar::TChar,
-    text_sizing::{TextScale, TextSizing},
+    text_sizing::{MulticellGeometry, TextScale, TextSizing},
 };
 
 use crate::{
@@ -967,4 +967,102 @@ fn a_url_over_the_scrollback_edge_is_not_grouped_after_a_full_clear() {
         urls(&incremental.1, &incremental.3),
         vec!["https://example".to_string()]
     );
+}
+
+/// The lower half of a block, on the last two columns of screen row 1, whose
+/// top half was evicted, below a row that is not part of the block and wraps
+/// onto it.
+fn wrapped_onto_a_blocks_lower_half() -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(2);
+    cursor(&mut buf, WIDTH - 2, 0);
+    insert_block(&mut buf, 2, 1);
+    for _ in 0..5 {
+        buf.handle_lf();
+    }
+    buf.unscroll_n(2);
+    cursor(&mut buf, 0, 0);
+    buf.insert_lines(1);
+    cursor(&mut buf, 0, 0);
+    buf.insert_text(&text("abcdefghijk"));
+
+    assert_eq!(buf.rows().len(), 3, "setup: no scrollback");
+    for col in [WIDTH - 2, WIDTH - 1] {
+        let below = buf.rows()[1].resolve_cell(col).multicell();
+        assert_eq!(
+            below.map(MulticellGeometry::dy),
+            Some(1),
+            "setup: lower half"
+        );
+        assert_eq!(buf.rows()[0].resolve_cell(col).multicell(), None, "setup");
+    }
+    assert_wrap_kept(&buf, 0, "setup");
+    buf
+}
+
+#[test]
+fn erasing_a_blocks_lower_half_keeps_the_wrap_of_an_unrelated_row_above() {
+    let mut buf = wrapped_onto_a_blocks_lower_half();
+    cursor(&mut buf, WIDTH - 2, 1);
+    buf.erase_chars(1);
+    assert_eq!(buf.rows()[1].resolve_cell(WIDTH - 1).multicell(), None);
+    assert_wrap_kept(&buf, 0, "ECH on the lower half");
+}
+
+/// Run `erase` with the cursor at `column` of the lower half's row, which
+/// must take the lower half away and leave the unrelated row above wrapping.
+fn assert_lower_half_erase_keeps_the_wrap_above(column: usize, erase: Erase) {
+    let mut buf = wrapped_onto_a_blocks_lower_half();
+    cursor(&mut buf, column, 1);
+    erase(&mut buf);
+    assert_eq!(
+        buf.rows()[1].resolve_cell(WIDTH - 1).multicell(),
+        None,
+        "the lower half is erased"
+    );
+    assert_wrap_kept(&buf, 0, "the unrelated row above");
+}
+
+#[test]
+fn el_0_on_a_blocks_lower_half_keeps_the_wrap_of_an_unrelated_row_above() {
+    assert_lower_half_erase_keeps_the_wrap_above(WIDTH - 2, Buffer::erase_line_to_end);
+}
+
+#[test]
+fn el_2_on_a_blocks_lower_half_keeps_the_wrap_of_an_unrelated_row_above() {
+    assert_lower_half_erase_keeps_the_wrap_above(0, Buffer::erase_line);
+}
+
+#[test]
+fn dch_on_a_blocks_lower_half_keeps_the_wrap_of_an_unrelated_row_above() {
+    assert_lower_half_erase_keeps_the_wrap_above(WIDTH - 2, |buf| buf.delete_chars(1));
+}
+
+#[test]
+fn ich_on_a_blocks_lower_half_keeps_the_wrap_of_an_unrelated_row_above() {
+    assert_lower_half_erase_keeps_the_wrap_above(WIDTH - 1, |buf| buf.insert_spaces(1));
+}
+
+#[test]
+fn ed_0_on_a_blocks_lower_half_keeps_the_wrap_of_an_unrelated_row_above() {
+    assert_lower_half_erase_keeps_the_wrap_above(WIDTH - 2, Buffer::erase_to_end_of_display);
+}
+
+#[test]
+fn erasing_a_blocks_lower_half_ends_the_wrap_of_its_own_row() {
+    // The lower half ends screen row 1, and text wraps from there onto row 2.
+    let mut buf = wrapped_onto_a_blocks_lower_half();
+    cursor(&mut buf, 1, 1);
+    buf.insert_text(&text("lmnopqrsXY"));
+    assert!(
+        buf.rows()[1].resolve_cell(WIDTH - 1).multicell().is_some(),
+        "setup"
+    );
+    assert_wrap_kept(&buf, 1, "setup");
+
+    // ICH ends no wrap of its own: only the block it tears does.
+    cursor(&mut buf, WIDTH - 1, 1);
+    buf.insert_spaces(1);
+
+    assert_wrap_ended(&buf, 1, "the row the lower half is on");
+    assert_wrap_kept(&buf, 0, "the unrelated row above");
 }
