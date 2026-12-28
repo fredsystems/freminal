@@ -445,24 +445,6 @@ impl Buffer {
         })
     }
 
-    /// The last column the row at retained index `idx` wrapped at, as
-    /// recorded when a write wrapped off it, else the last column a write
-    /// would wrap at now. Only EL 0's exception for a wide character that did
-    /// not fit uses it, and only for an erase of text; no other erase judges a
-    /// wrap by a column.
-    ///
-    /// The record can be missing on a row that wraps (the alternate screen was
-    /// narrowed past it, or a row operation put a continuation under the row),
-    /// and after a scroll confined to margins it can be stale. Ending the
-    /// row's wrap, or clearing the row, forgets it, so ask before doing
-    /// either.
-    pub(super) fn wrapped_column(&self, idx: usize) -> usize {
-        self.rows
-            .get(idx)
-            .and_then(Row::wrap_column)
-            .unwrap_or_else(|| self.wrap_width(idx).saturating_sub(1))
-    }
-
     /// Whether the row at retained index `idx` exists and continues the row
     /// above it. Reads `join` only.
     fn continues_line(&self, idx: usize) -> bool {
@@ -599,11 +581,10 @@ fn word_run_end(
 /// reaches, and the part the lower row's first entry plays.
 ///
 /// A row only wraps once it is full, so the last entry reaches the wrap
-/// column; stored cells stop short of it when a wide glyph or text sizing
-/// block did not fit and moved whole to the next row ([`wrap_gap_joins`]). A
-/// wider gap is left when that head is overwritten by something narrower or
-/// erased, or when an EL 0 blanks the end of the upper row and keeps its wrap:
-/// the text extraction copies those columns as blanks, so a word stops there.
+/// column; stored cells stop short of it only when trailing blanks were erased
+/// (the text extraction copies those columns as blanks, so a word stops
+/// there), or when a wide glyph or text sizing block did not fit and moved
+/// whole to the next row ([`wrap_gap_joins`]).
 fn wraps_over_gap(wrap_width: usize, upper_end: usize, lower_first: CellRole) -> bool {
     wrap_gap_joins(
         wrap_width.saturating_sub(upper_end.saturating_add(1)),
@@ -1250,24 +1231,22 @@ mod tests {
         assert_eq!(heap(&buf), before, "no row kept a decompaction behind");
     }
 
-    // ── A wrap over a short upper row ───────────────────────────────────
+    // ── A wrap over an erased tail ──────────────────────────────────────
 
-    /// A 10-column buffer that holds `upper` on its first row and `lower`
-    /// soft wrapped onto its second.
-    fn two_rows(upper: &str, lower: &str) -> Buffer {
+    /// A 10-column buffer that holds `upper` on its first row, `lower` soft
+    /// wrapped onto its second, then has the first row erased from column
+    /// `erase_from` on (stored rows are sparse, so the erased columns hold no
+    /// cell; the join stays).
+    fn erased_tail(upper: &str, lower: &str, erase_from: usize) -> Buffer {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
         write(&mut buf, upper);
         write(&mut buf, lower);
         assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+        if erase_from < buf.width {
+            buf.set_cursor_pos(Some(erase_from), Some(0));
+            buf.erase_line_to_end();
+        }
         buf
-    }
-
-    /// Write `text` from the first column of the second row, over the head
-    /// that wrapped there. The first row stays as short as the head left it.
-    fn overwrite_the_head(buf: &mut Buffer, text: &str) {
-        buf.set_cursor_pos(Some(0), Some(1));
-        write(buf, text);
-        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
     }
 
     /// The word from either half of the wrap, as `(upper click, lower click)`.
@@ -1277,7 +1256,7 @@ mod tests {
 
     #[test]
     fn an_erased_wrapped_head_is_copied_as_blanks_and_ends_a_word() {
-        let mut buf = two_rows("abcdefghi", "\u{4e2d}xy");
+        let mut buf = erased_tail("abcdefghi", "\u{4e2d}xy", 10);
         buf.set_cursor_pos(Some(0), Some(1));
         buf.erase_chars(2);
         assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
@@ -1300,11 +1279,7 @@ mod tests {
 
     #[test]
     fn a_word_stops_at_an_erased_tail_of_the_upper_row() {
-        // The erase ends the wrap, so the rows are two lines.
-        let mut buf = two_rows("abcdefghij", "klm");
-        buf.set_cursor_pos(Some(6), Some(0));
-        buf.erase_line_to_end();
-        assert_eq!(buf.rows()[1].join, RowJoin::NewLogicalLine);
+        let buf = erased_tail("abcdefghij", "klm", 6);
         let (upper, lower) = both_halves(&buf, 5);
         assert_eq!(
             upper.map(|u| (u.start, u.end)),
@@ -1320,7 +1295,7 @@ mod tests {
 
     #[test]
     fn a_word_joins_over_a_wrap_with_no_gap() {
-        let buf = two_rows("abcdefghij", "klm");
+        let buf = erased_tail("abcdefghij", "klm", 10);
         let (upper, lower) = both_halves(&buf, 5);
         let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, 2)));
         assert_eq!(upper.map(|u| (u.start, u.end)), whole);
@@ -1329,7 +1304,7 @@ mod tests {
 
     #[test]
     fn a_word_joins_over_a_gap_of_one_before_a_wide_head() {
-        let buf = two_rows("abcdefghi", "\u{4e2d}xy");
+        let buf = erased_tail("abcdefghi", "\u{4e2d}xy", 9);
         assert_eq!(buf.rows()[0].cells().len(), 9, "setup: one column short");
         let (upper, lower) = both_halves(&buf, 5);
         let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, 3)));
@@ -1339,28 +1314,11 @@ mod tests {
 
     #[test]
     fn a_word_stops_at_a_gap_of_one_before_a_narrow_head() {
-        let mut buf = two_rows("abcdefghi", "\u{4e2d}xy");
-        overwrite_the_head(&mut buf, "kl");
+        let buf = erased_tail("abcdefghij", "klm", 9);
         let (upper, lower) = both_halves(&buf, 5);
         assert_eq!(
             upper.map(|u| (u.start, u.end)),
             Some((cell(&buf, 0, 0), cell(&buf, 0, 8)))
-        );
-        assert_eq!(
-            lower.map(|u| (u.start, u.end)),
-            Some((cell(&buf, 1, 0), cell(&buf, 1, 3)))
-        );
-    }
-
-    #[test]
-    fn a_word_stops_at_a_gap_of_several_columns_before_a_narrow_head() {
-        let mut buf = block_after("abcdefg", 1, 4);
-        overwrite_the_head(&mut buf, "klm");
-        assert_eq!(buf.rows()[0].cells().len(), 7, "setup: three short");
-        let (upper, lower) = both_halves(&buf, 5);
-        assert_eq!(
-            upper.map(|u| (u.start, u.end)),
-            Some((cell(&buf, 0, 0), cell(&buf, 0, 6)))
         );
         assert_eq!(
             lower.map(|u| (u.start, u.end)),
@@ -1391,7 +1349,8 @@ mod tests {
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
         write(&mut buf, "abcd\u{4e2d}");
         assert_eq!(buf.rows()[0].cells().len(), 4, "setup: one column short");
-        overwrite_the_head(&mut buf, "klm");
+        buf.set_cursor_pos(Some(0), Some(1));
+        write(&mut buf, "klm");
         let (upper, lower) = both_halves(&buf, 2);
         assert_eq!(
             upper.map(|u| (u.start, u.end)),
@@ -1404,33 +1363,18 @@ mod tests {
     }
 
     #[test]
-    fn a_word_stops_at_a_gap_of_several_columns_on_a_double_width_row() {
-        use freminal_common::buffer_states::{
-            cell_width::WidthSource, modes::irm::Irm, text_sizing::TextSizing,
-        };
-
+    fn a_word_stops_at_a_gap_on_a_double_width_row() {
         use crate::row::LineWidth;
 
-        // A four-column block after two letters: three columns are left of the
-        // halved width of five.
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
-        write(&mut buf, "ab");
-        buf.insert_multicells(
-            TextSizing::default(),
-            &[crate::buffer::MulticellBlock {
-                text: TChar::Ascii(b'x'),
-                width: 4,
-                source: WidthSource::Explicit,
-            }],
-            Irm::Replace,
-        );
-        assert_eq!(buf.rows()[0].cells().len(), 2, "setup: three short");
-        overwrite_the_head(&mut buf, "klm");
-        let (upper, lower) = both_halves(&buf, 1);
+        write(&mut buf, "abcdefgh");
+        buf.set_cursor_pos(Some(3), Some(0));
+        buf.erase_line_to_end();
+        let (upper, lower) = both_halves(&buf, 2);
         assert_eq!(
             upper.map(|u| (u.start, u.end)),
-            Some((cell(&buf, 0, 0), cell(&buf, 0, 1)))
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 2)))
         );
         assert_eq!(
             lower.map(|u| (u.start, u.end)),
@@ -1485,36 +1429,15 @@ mod tests {
         }
     }
 
-    /// A block of `columns` columns written over the head that wrapped onto the
-    /// second row.
-    fn overwrite_the_head_with_a_block(buf: &mut Buffer, columns: u8) {
-        use freminal_common::buffer_states::{
-            cell_width::WidthSource, modes::irm::Irm, text_sizing::TextSizing,
-        };
-
-        buf.set_cursor_pos(Some(0), Some(1));
-        buf.insert_multicells(
-            TextSizing::default(),
-            &[crate::buffer::MulticellBlock {
-                text: TChar::Ascii(b'y'),
-                width: columns,
-                source: WidthSource::Explicit,
-            }],
-            Irm::Replace,
-        );
-        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
-    }
-
     #[test]
     fn a_word_stops_at_a_tail_wider_than_the_block_after_it() {
-        // A four-column block left three columns; a two-column one replaces
-        // it.
-        let mut buf = block_after("abcdefg", 1, 4);
-        overwrite_the_head_with_a_block(&mut buf, 2);
+        let mut buf = block_after("abcdefghij", 1, 2);
+        buf.set_cursor_pos(Some(5), Some(0));
+        buf.erase_line_to_end();
         let (upper, lower) = both_halves(&buf, 2);
         assert_eq!(
             upper.map(|u| (u.start, u.end)),
-            Some((cell(&buf, 0, 0), cell(&buf, 0, 6)))
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 4)))
         );
         assert_eq!(
             lower.map(|u| (u.start, u.end)),
@@ -1524,8 +1447,9 @@ mod tests {
 
     #[test]
     fn a_word_stops_at_a_tail_as_wide_as_the_block_after_it() {
-        let mut buf = block_after("abcdefgh", 1, 3);
-        overwrite_the_head_with_a_block(&mut buf, 2);
+        let mut buf = block_after("abcdefghij", 1, 2);
+        buf.set_cursor_pos(Some(8), Some(0));
+        buf.erase_line_to_end();
         let (upper, lower) = both_halves(&buf, 2);
         assert_eq!(
             upper.map(|u| (u.start, u.end)),

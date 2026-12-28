@@ -798,7 +798,7 @@ fn the_tall_block_wrap_seed_holds_the_wrap_above_the_erased_block() {
 /// has wrapped past it. It was written to reach that case of the erased-wrap
 /// oracle and comes from no crash.
 #[test]
-fn the_wide_gap_wrap_seed_reaches_the_rule_for_an_erase_of_blanks() {
+fn the_wide_gap_wrap_seed_reaches_the_rule_for_an_el_0_past_column_0() {
     let bytes =
         crate::corpus_files::read(&corpus_dir("seeds").join("erase_keeps_wrap_over_wide_gap"));
     let input = decode_input(&bytes);
@@ -807,7 +807,7 @@ fn the_wide_gap_wrap_seed_reaches_the_rule_for_an_erase_of_blanks() {
         session.run(&input.ops, input.header.snapshot_spacing),
         Ok(())
     );
-    assert_eq!(session.wrap_checks().kept_over_blanks, 1);
+    assert_eq!(session.wrap_checks().el_0_past_column_0, 1);
 }
 
 /// The seed wraps a row ending in a tall block, then types on the block's
@@ -1033,14 +1033,16 @@ fn a_whole_copy_of_an_erased_block_is_not_taken_for_its_stub() {
     }
 }
 
-/// Each input clears, with EL 0, a column holding old text where a wide glyph
-/// did not fit under a left margin: the one committed way into the case of the
-/// erased-wrap oracle that allows a kept wrap over text.
+/// Each input holds one EL 0 past column 0 on a wrapping row, over a gap, old
+/// text or a block's lower row, and the wrap stays.
 #[test]
-fn the_left_margin_gap_inputs_reach_the_allowance_for_a_kept_wrap() {
+fn the_el_0_inputs_reach_the_rule_that_keeps_a_wrap() {
     for name in [
         "el_0_over_old_text_in_a_gap_at_a_left_margin",
         "el_0_over_old_text_in_a_gap_with_text_left_of_the_margin",
+        "el_0_over_a_double_width_row_with_older_text_right_of_it",
+        "el_0_over_a_blocks_lower_row_at_the_end_of_a_row",
+        "el_0_over_a_gap_with_a_blocks_lower_row_before_the_wide_glyph",
     ] {
         let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
         let input = decode_input(&bytes);
@@ -1050,37 +1052,6 @@ fn the_left_margin_gap_inputs_reach_the_allowance_for_a_kept_wrap() {
             Ok(()),
             "{name}"
         );
-        assert_eq!(session.wrap_checks().kept_over_gap, 1, "{name}");
-    }
-}
-
-/// Each input clears, with EL 0, cells that are not text of the wrapped line,
-/// or a gap before a wide glyph that a block's lower row stands left of.
-#[test]
-fn the_line_text_inputs_reach_the_rules_that_keep_a_wrap() {
-    for (name, over_blanks, over_gap) in [
-        (
-            "el_0_over_a_double_width_row_with_older_text_right_of_it",
-            1,
-            0,
-        ),
-        ("el_0_over_a_blocks_lower_row_at_the_end_of_a_row", 1, 0),
-        (
-            "el_0_over_a_gap_with_a_blocks_lower_row_before_the_wide_glyph",
-            0,
-            1,
-        ),
-    ] {
-        let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
-        let input = decode_input(&bytes);
-        let mut session = Session::new(input.header);
-        assert_eq!(
-            session.run(&input.ops, input.header.snapshot_spacing),
-            Ok(()),
-            "{name}"
-        );
-        let checks = session.wrap_checks();
-        assert_eq!(checks.kept_over_blanks, over_blanks, "{name}");
-        assert_eq!(checks.kept_over_gap, over_gap, "{name}");
+        assert_eq!(session.wrap_checks().el_0_past_column_0, 1, "{name}");
     }
 }

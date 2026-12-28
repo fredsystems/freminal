@@ -152,8 +152,8 @@ pub enum OracleFailure {
     /// cluster table.
     ReplayDiverged,
     /// A row an erase clears was left wrapping: the cursor row of ECH, DCH,
-    /// EL 0 or EL 2, a row ED clears, or the cursor row EL 1 or ED 1 left
-    /// blank.
+    /// EL 2 or an EL 0 from column 0, a row ED clears, or the cursor row EL 1
+    /// or ED 1 left blank.
     ErasedRowStillWraps { row_number: u64 },
     /// A full clear left the first screen row continuing the scrollback.
     FullClearLeftContinuation { row_number: u64 },

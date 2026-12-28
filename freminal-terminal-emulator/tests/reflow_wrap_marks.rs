@@ -151,7 +151,7 @@ fn lines_printed_over_an_erased_wrap_stay_apart_when_widened() {
 fn an_erase_of_a_wrapped_row_decides_the_join_of_the_next() {
     let cases: [(&str, &str, RowJoin); 13] = [
         ("EL 0 from column 0", "\r\x1b[K", NEW),
-        ("EL 0 from mid-row", "\x1b[6G\x1b[K", NEW),
+        ("EL 0 from mid-row", "\x1b[6G\x1b[K", CONT),
         ("EL 1 on the last column", "\x1b[20G\x1b[1K", NEW),
         ("EL 2", "\x1b[2K", NEW),
         ("ECH", "\x1b[6G\x1b[3X", NEW),
@@ -273,7 +273,6 @@ fn lines_each_cleared_as_they_are_printed_over_an_old_wrap_stay_apart() {
     let cases = [
         ("EL 2", "\x1b[2Kone\r\n\x1b[2Ktwo"),
         ("EL 0 before the text", "\x1b[Kone\r\n\x1b[Ktwo"),
-        ("EL 0 after the text", "one\x1b[K\r\ntwo\x1b[K"),
     ];
     for (case, bytes) in cases {
         let mut emu = over_an_old_wrap(bytes);
@@ -288,16 +287,6 @@ fn lines_each_cleared_as_they_are_printed_over_an_old_wrap_stay_apart() {
     }
 }
 
-/// A known limit: a line that leaves exactly one column and clears it is, from
-/// the screen alone, a line about to wrap a wide character, so over an old
-/// wrapped line of wide characters the two rows stay joined.
-#[test]
-fn a_line_one_column_short_over_an_old_wrap_of_wide_characters_still_joins() {
-    let emu = over_an_old_wrap("abcdefghijklmnopqrs\x1b[K");
-
-    assert_eq!(emu.internal.handler.buffer().rows()[1].join, CONT);
-}
-
 /// `bytes` on a `cols` by `height` screen, then the margins turned off and the
 /// screen widened to 30 columns: every row holding text.
 fn widened(cols: usize, height: usize, bytes: &str) -> Vec<(RowJoin, String)> {
@@ -308,7 +297,7 @@ fn widened(cols: usize, height: usize, bytes: &str) -> Vec<(RowJoin, String)> {
     rows(&emu)
 }
 
-/// EL 0 over columns that hold nothing, past column 0, leaves the line whole.
+/// EL 0 past column 0 over columns that hold nothing leaves the line whole.
 #[test]
 fn el_0_over_an_empty_gap_keeps_the_line_whole() {
     let cases = [
@@ -370,12 +359,30 @@ fn words_cleared_over_an_erased_narrow_wrap_stay_apart() {
     let cases = [
         ("EL 2", "\x1b[2Kone\r\n\x1b[2Ktwo"),
         ("EL 0 before the text", "\x1b[Kone\r\n\x1b[Ktwo"),
-        ("EL 0 after the text", "one\x1b[K\r\ntwo\x1b[K"),
     ];
     for (case, bytes) in cases {
         let rows = widened(10, 4, &format!("abcdefghijklm\x1b[H{bytes}"));
         assert_eq!(rows, expected(&[(NEW, "one"), (NEW, "two")]), "{case}");
     }
+}
+
+/// A known limit: an EL 0 after a word starts past column 0, so it leaves the
+/// old wrap, and the next word joins the first.
+#[test]
+fn words_each_cleared_after_they_are_printed_over_an_old_wrap_join() {
+    let rows = widened(10, 4, "abcdefghijklm\x1b[Hone\x1b[K\r\ntwo\x1b[K");
+
+    assert_eq!(rows, expected(&[(NEW, "onetwo")]));
+}
+
+/// With reverse wraparound on, a backspace from the second row of a line that
+/// EL 0 cleared part of the first row of still steps back up, so the letter
+/// written there overwrites none of the second row.
+#[test]
+fn a_reverse_wrap_after_el_0_on_the_row_above_loses_no_character() {
+    let rows = widened(10, 5, "\x1b[?45habcdefghijkl\x1b[1;5H\x1b[K\x1b[2;1H\x08X");
+
+    assert_eq!(rows, expected(&[(NEW, "abcd     Xkl")]));
 }
 
 /// The wide character that did not fit starts the next row at the left margin,
@@ -402,6 +409,24 @@ fn el_0_over_old_text_in_a_gap_at_a_left_margin_keeps_the_line_whole() {
             "  abcdefgP \u{4e2d} kl",
         ),
         (
+            "with text left of the margin and the margins off again",
+            (12, 5),
+            "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[?69l\x1b[1;10H\x1b[K",
+            "  abcdefgP \u{4e2d} kl",
+        ),
+        (
+            "with text left of the margin and the margins reset",
+            (12, 5),
+            "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[s\x1b[1;10H\x1b[K",
+            "  abcdefgP \u{4e2d} kl",
+        ),
+        (
+            "with text left of the margin and the margins changed",
+            (12, 5),
+            "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl\x1b[2;10s\x1b[1;10H\x1b[K",
+            "  abcdefgP \u{4e2d} kl",
+        ),
+        (
             "with margins set after the wrap",
             (10, 5),
             "zzzzzzzzzz\x1b[1;1Habcdefghi\u{4e2d}kl\x1b[?69h\x1b[3;10s\x1b[1;10H\x1b[K",
@@ -424,11 +449,9 @@ fn el_0_over_old_text_in_a_gap_at_a_left_margin_keeps_the_line_whole() {
 }
 
 /// A scroll inside margins leaves the row's record of the column it wrapped
-/// at behind, here left of where its text now ends. The `z` erased stands
-/// right of the recorded column, so it does not count as text of the line, and
-/// the line stays whole.
+/// at behind, here left of where its text now ends. EL 0 does not go by it.
 #[test]
-fn el_0_right_of_a_stale_record_after_a_scroll_inside_margins_keeps_the_line_whole() {
+fn el_0_over_text_after_a_scroll_inside_margins_keeps_the_line_whole() {
     let rows = widened(
         10,
         2,
@@ -438,39 +461,11 @@ fn el_0_right_of_a_stale_record_after_a_scroll_inside_margins_keeps_the_line_who
     assert_eq!(rows, expected(&[(NEW, "ABCDE\u{4e2d} G")]));
 }
 
-/// A known limit: the wide glyph wrapped to column 2, the left margin then,
-/// and nothing records that. With the margins turned off, reset or changed,
-/// the glyph is not at the margin in force, and the first text of the next row
-/// is the `P` left of it. So EL 0 over old text in the gap does not find the
-/// glyph and ends a wrap that is real.
+/// EL 0 past column 0 leaves the line whole whatever it blanks: older text
+/// right of where the row wrapped, a lower row of a text sizing block, or
+/// text of the line itself.
 #[test]
-fn el_0_over_old_text_with_the_margins_since_moved_and_text_left_of_them_splits_the_line() {
-    let cases = [
-        ("turned off", "\x1b[?69l"),
-        ("reset", "\x1b[s"),
-        ("changed", "\x1b[2;10s"),
-    ];
-    for (case, margins) in cases {
-        let rows = widened(
-            12,
-            5,
-            &format!(
-                "\x1b[2;1HP\x1b[?69h\x1b[3;10s\x1b[1;3Hzzzzzzzz\x1b[1;3Habcdefg\u{4e2d}kl{margins}\x1b[1;10H\x1b[K"
-            ),
-        );
-
-        assert_eq!(
-            rows,
-            expected(&[(NEW, "  abcdefg"), (NEW, "P \u{4e2d} kl")]),
-            "{case}"
-        );
-    }
-}
-
-/// EL 0 counts only the wrapped line's own text: not what stands right of the
-/// column the row wrapped at, and not a lower row of a text sizing block.
-#[test]
-fn el_0_over_cells_that_are_not_the_lines_text_keeps_the_line_whole() {
+fn el_0_past_column_0_over_stored_text_keeps_the_line_whole() {
     let cases = [
         (
             "older text right of a double-width row",
@@ -526,26 +521,29 @@ fn el_0_over_cells_that_are_not_the_lines_text_keeps_the_line_whole() {
             "\x1b[1;9H\x1b]66;s=2;X\x07\x1b[2;1Habcdefg\u{4e2d}k\x1b[2;8H\x1b[K",
             &["", "abcdefg\u{4e2d} k"][..],
         ),
+        (
+            "a lower row left of the line's own wrapped text",
+            (10, 5),
+            "\x1b[1;9H\x1b]66;s=2;X\x07\x1b[2;1Hzzzzzzzz\x1b[2;1Habcdefg\u{4e2d}kl\x1b[2;8H\x1b[K",
+            &["", "abcdefg\u{4e2d} kl"][..],
+        ),
+        (
+            "over letters before a wide glyph",
+            (10, 5),
+            "zzzzzzzzzz\x1b[Habcdefghi\u{4e2d}kl\x1b[2;1Hxy\x1b[1;10H\x1b[K",
+            &["abcdefghixykl"][..],
+        ),
+        (
+            "text on a row written under margins",
+            (10, 2),
+            "0123456789pq\x1b[?69h\x1b[1;4s\x1b[2;1Habcdef\x1b[1;5H\x1b[K",
+            &["abcdef"][..],
+        ),
     ];
     for (case, (cols, height), bytes, lines) in cases {
         let lines: Vec<_> = lines.iter().map(|&line| (NEW, line)).collect();
         assert_eq!(widened(cols, height, bytes), expected(&lines), "{case}");
     }
-}
-
-/// A known limit: the record of where a row wrapped can be older than its
-/// text. Here `abcdef` wrapped at a right margin, and a longer line was then
-/// written over it with the margins off, so EL 0 over that line's end counts
-/// no text and keeps a wrap that nothing of it follows.
-#[test]
-fn el_0_right_of_a_record_older_than_the_text_keeps_the_wrap() {
-    let rows = widened(
-        10,
-        4,
-        "\x1b[?69h\x1b[1;4sabcdef\x1b[?69l\x1b[HlongerX\x1b[6G\x1b[K\r\ntwo",
-    );
-
-    assert_eq!(rows, expected(&[(NEW, "longetwo")]));
 }
 
 #[test]

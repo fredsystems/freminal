@@ -3,13 +3,13 @@ area = "terminal"
 summary = "Widening the window no longer joins separate lines that were printed over an erased, wrapped line."
 prs = [752]
 details = """
-Erasing the text of a wrapped line now ends the wrap, so text printed in its place is a line of its own: when the
-window is resized, when a line is selected or copied, and when a link is detected. Erasing to the end of a
-row without touching the line's own text, or clearing only the start of a row, leaves the line whole. Clearing the screen
-also stops the new prompt from joining the last line of the scrollback.
+Clearing a wrapped line now ends the wrap, so text printed in its place is a line of its own: when the window is
+resized, when a line is selected or copied, and when a link is detected. Clearing the screen also stops the new prompt
+from joining the last line of the scrollback.
 
-Two things follow from this. Copying a wrapped line whose last text was erased gives two lines instead of one
-padded with spaces. With reverse wraparound (`?45`) on, a backspace at the start of a row does not step
-back onto a row above whose wrap was ended. Neither happens when the program erased to the end of the line
-(`CSI 0 K`) over at least one column and fewer than the wide character starting the next row needs.
+Clearing from the middle of a row to its end (`CSI 0 K`) leaves the line whole, as before. So a program
+that prints its new text first and clears the rest of the row afterwards can still have two lines joined.
+
+With reverse wraparound (`?45`) on, a backspace at the start of a row does not step back onto a row above
+whose wrap was ended.
 """

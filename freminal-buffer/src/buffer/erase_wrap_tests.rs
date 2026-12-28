@@ -9,19 +9,15 @@
 //! A wrap of row R is recorded on row R + 1 (`RowJoin::ContinueLogicalLine`),
 //! so ending it gives row R + 1 `RowJoin::NewLogicalLine`.
 
-use freminal_common::{
-    buffer_states::{
-        cell_width::WidthSource,
-        cursor::StateColors,
-        format_tag::FormatTag,
-        modes::{
-            declrmm::Declrmm, irm::Irm, reverse_wrap_around::ReverseWrapAround,
-            xt_rev_wrap2::XtRevWrap2,
-        },
-        tchar::TChar,
-        text_sizing::{MulticellGeometry, TextScale, TextSizing},
+use freminal_common::buffer_states::{
+    cell_width::WidthSource,
+    format_tag::FormatTag,
+    modes::{
+        declrmm::Declrmm, irm::Irm, reverse_wrap_around::ReverseWrapAround,
+        xt_rev_wrap2::XtRevWrap2,
     },
-    colors::TerminalColor,
+    tchar::TChar,
+    text_sizing::{MulticellGeometry, TextScale, TextSizing},
 };
 
 use crate::{
@@ -77,9 +73,8 @@ type Setup = fn() -> Buffer;
 
 #[test]
 fn ech_el_and_dch_end_the_wrap_of_the_cursor_row() {
-    let cases: [(&str, usize, Erase); 7] = [
+    let cases: [(&str, usize, Erase); 6] = [
         ("ECH 1 mid-row", 4, |b| b.erase_chars(1)),
-        ("EL 0 mid-row", 4, Buffer::erase_line_to_end),
         ("EL 0 from column 0", 0, Buffer::erase_line_to_end),
         ("EL 2", 4, Buffer::erase_line),
         (
@@ -455,7 +450,7 @@ fn reverse_wrap_steps_back_onto_an_erased_row_only_while_it_still_wraps() {
 fn a_line_selection_and_a_copy_stop_at_an_erased_tail() {
     let mut buf = wrapped();
     cursor(&mut buf, 6, 0);
-    buf.erase_line_to_end();
+    buf.erase_chars(4);
 
     let line = buf
         .resolve_line_around(buf.row_number_at(0))
@@ -485,183 +480,55 @@ fn insert_block(buf: &mut Buffer, scale: u8, width: u8) {
 }
 
 /// EL 0 at `column` of row 0, which must have wrapped, and whether it then
-/// still does.
+/// still does, with the column it wrapped at still recorded.
 fn el_0_keeps(mut buf: Buffer, column: usize) -> bool {
     assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+    let wrapped_at = buf.rows()[0].wrap_column();
+    assert!(wrapped_at.is_some(), "setup");
     cursor(&mut buf, column, 0);
     buf.erase_line_to_end();
-    buf.rows()[1].join == RowJoin::ContinueLogicalLine
+    let kept = buf.rows()[1].join == RowJoin::ContinueLogicalLine;
+    assert_eq!(buf.rows()[0].wrap_column(), wrapped_at.filter(|_| kept));
+    kept
 }
 
 #[test]
-fn el_0_keeps_the_wrap_only_over_a_gap_the_next_wide_glyph_left() {
-    // (case, text, cursor column, kept)
-    let cases = [
-        (
-            "one column before a wide glyph",
-            "abcdefghi\u{4e2d}",
-            9,
-            true,
-        ),
-        (
-            "over text before a wide glyph",
-            "abcdefghij\u{4e2d}",
-            9,
-            true,
-        ),
-        (
-            "two columns before a wide glyph",
-            "abcdefghi\u{4e2d}",
-            8,
-            false,
-        ),
-        ("one column before a narrow one", "abcdefghijk", 9, false),
-        ("from column 0", "abcdefghi\u{4e2d}", 0, false),
-    ];
-    for (case, line, column, kept) in cases {
-        assert_eq!(el_0_keeps(written(line), column), kept, "{case}");
-    }
-}
-
-#[test]
-fn el_0_counts_the_columns_a_block_starting_the_next_row_needs() {
-    // (scale, cursor column, kept): a block of `scale` columns does not fit in
-    // the one column left and moves to the next row.
-    let cases = [(2, 9, true), (2, 8, false), (3, 8, true), (3, 7, false)];
-    for (scale, column, kept) in cases {
-        let mut buf = written("abcdefghi");
-        insert_block(&mut buf, scale, 1);
+fn el_0_ends_the_wrap_only_with_the_cursor_in_column_0() {
+    for column in [0, 1, 5, 9] {
         assert_eq!(
-            el_0_keeps(buf, column),
-            kept,
-            "scale {scale} from column {column}"
+            el_0_keeps(wrapped(), column),
+            column != 0,
+            "column {column}"
         );
     }
 }
 
 #[test]
-fn el_0_on_the_second_column_of_a_block_blanks_both() {
-    // A block on columns 8 and 9, and a wide glyph wrapped after it.
-    let mut buf = written("abcdefgh");
-    insert_block(&mut buf, 1, 2);
-    buf.insert_text(&text("\u{4e2d}"));
-    assert!(buf.rows()[0].resolve_cell(9).multicell().is_some(), "setup");
-
-    assert!(!el_0_keeps(buf, 9));
-}
-
-#[test]
-fn el_0_over_a_gap_keeps_the_wrap_even_where_it_erases_a_tall_block() {
-    // A two-column block ends row 0 and a three-column one starts row 1, so
-    // the two columns EL 0 names are a gap the second block could have left.
-    let mut buf = written("abcdefgh");
-    insert_block(&mut buf, 2, 1);
-    insert_block(&mut buf, 3, 1);
-    assert!(buf.rows()[0].resolve_cell(9).multicell().is_some(), "setup");
-
-    assert!(el_0_keeps(buf, 8));
-}
-
-#[test]
-fn el_0_over_blank_columns_keeps_the_wrap() {
-    // A row wrapped at a right margin, so nothing is stored right of it.
-    let at_a_margin = || {
-        let mut buf = Buffer::new(WIDTH, 4);
-        set_narrow_margins(&mut buf);
-        buf.insert_text(&text("abcdefg"));
-        buf.set_declrmm(Declrmm::Disabled);
-        assert_eq!(buf.rows()[0].cells().len(), 6, "setup");
+fn el_0_goes_by_the_cursor_column_on_a_glyph_or_block_at_column_0() {
+    let glyph: Setup = || written("\u{4e2d}        klm");
+    let block: Setup = || {
+        let mut buf = written("");
+        insert_block(&mut buf, 1, 2);
+        buf.insert_text(&text("        klm"));
         buf
     };
-    for column in [6, 9] {
-        assert!(el_0_keeps(at_a_margin(), column), "nothing at {column}");
+    for (case, setup) in [("wide glyph", glyph), ("block", block)] {
+        let mut buf = setup();
+        cursor(&mut buf, 1, 0);
+        buf.erase_line_to_end();
+        assert!(
+            buf.rows()[0].resolve_cell(0).multicell().is_none(),
+            "{case}"
+        );
+        assert_eq!(
+            buf.rows()[0].resolve_cell(0).tchar(),
+            &TChar::Space,
+            "{case}"
+        );
+        assert_wrap_kept(&buf, 0, case);
+
+        assert!(!el_0_keeps(setup(), 0), "{case}: from column 0");
     }
-
-    // Spaces written in a background colour.
-    let mut buf = written("abcdef");
-    let blue = FormatTag {
-        colors: StateColors::default().with_background_color(TerminalColor::Blue),
-        ..FormatTag::default()
-    };
-    buf.set_format(blue);
-    buf.insert_text(&text("    "));
-    buf.set_format(FormatTag::default());
-    buf.insert_text(&text("klm"));
-    assert_eq!(buf.rows()[0].cells().len(), WIDTH, "setup");
-    assert!(el_0_keeps(buf, 6), "coloured blanks");
-}
-
-#[test]
-fn el_0_from_column_0_ends_the_wrap_of_a_row_left_blank() {
-    assert!(!el_0_keeps(written("          klm"), 0));
-}
-
-#[test]
-fn el_0_over_one_letter_ends_the_wrap() {
-    assert!(!el_0_keeps(written("      g   klm"), 6));
-}
-
-#[test]
-fn el_0_on_the_second_half_of_a_wide_glyph_at_column_0_ends_the_wrap() {
-    let buf = written("\u{4e2d}        klm");
-    assert!(buf.rows()[0].resolve_cell(1).is_continuation(), "setup");
-
-    assert!(!el_0_keeps(buf, 1));
-}
-
-/// Under margins from column 3, `abcdef` over old text and then a block three
-/// columns wide, which does not fit in the two columns left and starts the
-/// next row at the margin.
-fn wrapped_before_a_block_at_a_left_margin(left_of_the_margin: &str) -> Buffer {
-    let mut buf = Buffer::new(WIDTH, 5);
-    set_margins(&mut buf, 3, WIDTH);
-    cursor(&mut buf, 0, 1);
-    buf.insert_text(&text(left_of_the_margin));
-    cursor(&mut buf, 2, 0);
-    buf.insert_text(&text("zzzzzzzz"));
-    cursor(&mut buf, 2, 0);
-    buf.insert_text(&text("abcdef"));
-    insert_block(&mut buf, 3, 1);
-    assert!(buf.rows()[1].resolve_cell(2).multicell().is_some(), "setup");
-    buf
-}
-
-#[test]
-fn el_0_finds_a_block_that_did_not_fit_at_a_left_margin() {
-    for left_of_the_margin in ["", "P"] {
-        let buf = wrapped_before_a_block_at_a_left_margin(left_of_the_margin);
-        assert!(el_0_keeps(buf, 8), "{left_of_the_margin:?} left of it");
-    }
-    // Three columns are what the block needs, so they were no gap for it.
-    assert!(!el_0_keeps(wrapped_before_a_block_at_a_left_margin(""), 7));
-}
-
-/// `abcdef` wrapped at a right margin on column 5, the margins off again and
-/// `x` written on column 6.
-fn wrapped_at_a_margin_with_text_right_of_it() -> Buffer {
-    let mut buf = Buffer::new(WIDTH, 4);
-    set_narrow_margins(&mut buf);
-    buf.insert_text(&text("abcdefg"));
-    buf.set_declrmm(Declrmm::Disabled);
-    cursor(&mut buf, 6, 0);
-    buf.insert_text(&text("x"));
-    assert_eq!(buf.rows()[0].wrap_column(), Some(5), "setup");
-    buf
-}
-
-#[test]
-fn el_0_counts_text_only_up_to_the_column_the_row_wrapped_at() {
-    assert!(!el_0_keeps(wrapped_at_a_margin_with_text_right_of_it(), 5));
-    assert!(el_0_keeps(wrapped_at_a_margin_with_text_right_of_it(), 6));
-}
-
-#[test]
-fn el_0_over_a_blocks_top_row_at_the_end_of_a_row_ends_the_wrap() {
-    let mut buf = written("abcdefgh");
-    insert_block(&mut buf, 2, 1);
-    buf.insert_text(&text("klm"));
-
-    assert!(!el_0_keeps(buf, 8));
 }
 
 /// A block on columns 8 and 9 of rows 0 and 1, and `abcdefghij` written from
@@ -677,16 +544,6 @@ fn wrapped_before_a_blocks_lower_row() -> Buffer {
 }
 
 #[test]
-fn el_0_over_a_blocks_lower_row_at_the_end_of_a_row_keeps_the_wrap() {
-    let mut buf = wrapped_before_a_blocks_lower_row();
-    cursor(&mut buf, 8, 1);
-    buf.erase_line_to_end();
-
-    assert_eq!(buf.rows()[1].resolve_cell(8).multicell(), None, "erased");
-    assert_wrap_kept(&buf, 1, "EL 0 over the lower row");
-}
-
-#[test]
 fn el_1_leaving_only_a_blocks_lower_row_keeps_the_wrap() {
     let mut buf = wrapped_before_a_blocks_lower_row();
     cursor(&mut buf, 7, 1);
@@ -694,57 +551,6 @@ fn el_1_leaving_only_a_blocks_lower_row_keeps_the_wrap() {
 
     assert!(buf.rows()[1].resolve_cell(8).multicell().is_some(), "left");
     assert_wrap_kept(&buf, 1, "EL 1 short of the block");
-}
-
-#[test]
-fn el_0_on_a_double_width_row_measures_the_gap_from_half_the_width() {
-    for (column, kept) in [(4, true), (3, false)] {
-        let mut buf = Buffer::new(WIDTH, 4);
-        buf.set_cursor_line_width(LineWidth::DoubleWidth);
-        buf.insert_text(&text("abcd\u{4e2d}"));
-        assert_eq!(el_0_keeps(buf, column), kept, "column {column}");
-    }
-}
-
-#[test]
-fn el_0_past_the_end_of_a_double_width_row_keeps_the_wrap() {
-    // A double-width row wraps after column 4, so these erases blank none of
-    // the line, whether or not older text is stored right of it.
-    for older in ["", "0123456789"] {
-        for column in [5, 6, 7] {
-            let mut buf = written(older);
-            cursor(&mut buf, 0, 0);
-            buf.set_cursor_line_width(LineWidth::DoubleWidth);
-            buf.insert_text(&text("abcdefg"));
-            assert!(el_0_keeps(buf, column), "{older:?} at column {column}");
-        }
-    }
-}
-
-#[test]
-fn el_0_on_the_second_half_of_a_wide_glyph_at_the_edge_ends_the_wrap() {
-    // The erase takes the whole glyph, two columns, which is what the next
-    // one needs.
-    let buf = written("abcdefgh\u{4e2d}\u{4e2d}");
-    assert_eq!(
-        buf.rows()[0].resolve_cell(8).tchar(),
-        &TChar::from('\u{4e2d}')
-    );
-
-    assert!(!el_0_keeps(buf, 9));
-}
-
-#[test]
-fn el_0_from_column_0_ends_the_wrap_even_before_a_block_wider_than_the_row() {
-    // A double-width row wraps at column 5, and the block after it is six
-    // columns wide.
-    let mut buf = Buffer::new(WIDTH, 8);
-    buf.set_cursor_line_width(LineWidth::DoubleWidth);
-    buf.insert_text(&text("abcdef"));
-    cursor(&mut buf, 0, 1);
-    insert_block(&mut buf, 6, 1);
-
-    assert!(!el_0_keeps(buf, 0));
 }
 
 /// The URL strings of the visible window's tags.
@@ -1299,18 +1105,6 @@ fn el_1_leaving_a_widened_row_blank_ends_its_wrap() {
     assert_wrap_ended(&buf, 0, "EL 1 over all the row's text");
 }
 
-#[test]
-fn el_0_keeps_the_wrap_over_a_wide_glyph_gap_at_the_right_margin() {
-    let mut buf = Buffer::new(WIDTH, 4);
-    set_narrow_margins(&mut buf);
-    buf.insert_text(&text("abcde\u{4e2d}"));
-    buf.set_declrmm(Declrmm::Disabled);
-    assert_eq!(buf.rows()[0].wrap_column(), Some(5), "setup");
-    assert!(buf.rows()[1].resolve_cell(0).is_head(), "setup");
-
-    assert!(el_0_keeps(buf, 5));
-}
-
 /// The bottom row of a block of `scale` on the last columns of screen row 0,
 /// its other rows evicted, on a screen of `height` rows.
 fn leftover_bottom_row(scale: u8, height: usize) -> Buffer {
@@ -1533,31 +1327,6 @@ fn an_erase_after_margins_changed_under_a_line_keeps_it_whole() {
     assert_joined(&buf, 0, "EL 1 leaving EF");
 }
 
-/// A known limit, not a wish: a scroll inside margins moves the text and leaves
-/// each row's record of where it wrapped, so EL 0 measures the gap of the wide
-/// glyph on row 1 from the wrong column.
-#[test]
-fn el_0_over_text_goes_by_a_stale_record_after_a_scroll_inside_margins() {
-    let lines = || {
-        let mut buf = Buffer::new(WIDTH, 2).with_scrollback_limit(10);
-        set_margins(&mut buf, 1, 4);
-        cursor(&mut buf, 0, 0);
-        buf.insert_text(&text("abcdef"));
-        set_margins(&mut buf, 1, 6);
-        cursor(&mut buf, 0, 1);
-        buf.insert_text(&text("ABCDE\u{4e2d}G"));
-        buf.set_declrmm(Declrmm::Disabled);
-        assert_joined(&buf, 0, "setup");
-        assert_eq!(buf.rows()[0].wrap_column(), Some(3), "it wrapped at 5");
-        buf
-    };
-    assert!(
-        el_0_keeps(lines(), 5),
-        "the gap itself, which holds nothing"
-    );
-    assert!(el_0_keeps(lines(), 3), "two letters of text");
-}
-
 /// `from` captured, rows 0 and 1, and restored after a reset.
 fn restored(from: &mut Buffer) {
     let rows = from.capture_visible_rows(0, 1).expect("rows 0 and 1");
@@ -1589,10 +1358,22 @@ fn an_erase_after_a_restore_of_a_margin_line_keeps_it_whole() {
 }
 
 #[test]
-fn el_0_after_a_restore_still_knows_where_the_row_wrapped() {
-    let buf = restored_margin_line("abcde\u{4e2d}f");
-    assert_eq!(buf.rows()[0].wrap_column(), Some(5));
-    assert!(el_0_keeps(buf, 5));
+fn a_combining_mark_after_a_restore_attaches_where_the_row_wrapped() {
+    // Text right of the margin, then a line that wraps at the margin, after
+    // column 5.
+    let mut buf = Buffer::new(WIDTH, 4);
+    cursor(&mut buf, 6, 0);
+    buf.insert_text(&text("wxyz"));
+    set_narrow_margins(&mut buf);
+    buf.insert_text(&text("abcdefg"));
+    buf.set_declrmm(Declrmm::Disabled);
+    restored(&mut buf);
+
+    cursor(&mut buf, 0, 1);
+    let previous = buf.previous_cell_for_attach().expect("row 1 continues");
+
+    assert_eq!((previous.row, previous.col), (0, 5));
+    assert_eq!(previous.text, TChar::from('f'));
 }
 
 #[test]

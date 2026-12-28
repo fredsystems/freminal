@@ -14,9 +14,8 @@ The cursor steps back only onto a row that wrapped onto the current one. Erasing
 and then it is not stepped back onto; xterm still does after `CSI 2 K`, and after a `CSI 1 K` or `CSI 1 J` that
 leaves no text on the cursor's row.
 
-`CSI 1 K` and `CSI 1 J` that leave text on the cursor's row keep the wrap, as in xterm. `CSI 0 K` past the first
-column also keeps it when it erases none of that line's text, or fewer columns than the wide character starting the current row
-needs. The cursor then does step back; xterm does not after any `CSI 0 K`.
+`CSI 1 K` and `CSI 1 J` that leave text on the cursor's row keep the wrap, as in xterm. So does `CSI 0 K`
+past the first column. The cursor then does step back; xterm does not after any `CSI 0 K`.
 """
 internal_notes = """
 Mode stored in the handler (`reverse_wrap`). Reset to the default by RIS and DECSTR. Applies to

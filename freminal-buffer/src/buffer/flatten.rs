@@ -2878,12 +2878,11 @@ impl Buffer {
     /// line, as xterm, kitty and `WezTerm` do. Trailing whitespace is trimmed
     /// only at a hard line end (the last row of a logical line, or the end of
     /// the range): blanks at the end of a row that continues onto the next
-    /// are real content and are kept, and a wrapping row whose stored cells
-    /// stop short of the wrap column by more than the next row's head accounts
-    /// for is padded with spaces there, within the selection. A wide glyph that
-    /// did not fit at the end of a row and wrapped to the next leaves no
-    /// padding cell behind (the row is stored one column short), and no space
-    /// is added for it.
+    /// are real content and are kept, and a wrapping row whose stored cells stop
+    /// short of the wrap column (its tail was erased) is padded with spaces
+    /// there, within the selection. A wide glyph that did not fit at the end
+    /// of a row and wrapped to the next leaves no padding cell behind (the row
+    /// is stored one column short), and no space is added for it.
     ///
     /// The join flag is a plain field of the row, kept when its cells are
     /// compacted or moved into a compressed block, so it is read the same way
@@ -2974,21 +2973,18 @@ impl Buffer {
     ///
     /// Text only wraps once the row is full, so a wrapping row fills its wrap
     /// column: the row's own width, halved on a double-width or double-height
-    /// row. Stored cells stop short of it when a wide glyph or a text sizing
-    /// block did not fit in the columns left and moved whole to the next row.
+    /// row. Stored cells stop short of it when trailing blanks were erased
+    /// (stored rows are sparse); those columns are real blanks of the line and
+    /// are copied as spaces, but only those inside the selection (`col_begin`
+    /// onward; a row that wraps is never the last row of the range, so there
+    /// is no end column to respect).
+    ///
+    /// The one other way a wrapping row is short: a wide glyph or a text sizing
+    /// block did not fit in the columns left, and moved whole to the next row.
     /// That leaves columns nobody wrote and no padding cell, so the row is
     /// short by fewer columns than the next row's first entry needs and nothing
     /// is added then ([`wrap_gap_joins`]). (Such an entry never wraps while it
     /// fits, so there is no "wrapped although it fit" case.)
-    ///
-    /// When something narrower then overwrites that head, the gap is no longer
-    /// the head's: its columns are blanks of the line and are copied as
-    /// spaces, but only those inside the selection (`col_begin` onward; a row
-    /// that wraps is never the last row of the range, so there is no end
-    /// column to respect). Erasing the head from the lower row leaves the same
-    /// gap: that ends the lower row's wrap, not this one's. So does an EL 0
-    /// that blanks the end of this row and keeps its wrap, as it does over
-    /// printed blanks.
     fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
         let Some(row) = self.rows.get(row_idx) else {
             return 0;
@@ -6640,49 +6636,31 @@ mod extract_wrapped_line_tests {
         }
     }
 
-    /// Put the cursor on the first column of the second row, where the head
-    /// that wrapped starts.
-    fn on_the_wrapped_head(buf: &mut Buffer) {
-        buf.set_cursor_pos(Some(0), Some(1));
-    }
-
-    /// Replace the block that wrapped onto the second row with a two-column
-    /// one, leaving the first row as short as the old block left it.
-    fn replace_the_head_with_a_two_column_block(buf: &mut Buffer) {
-        use crate::buffer::multicell::MulticellBlock;
-        use freminal_common::buffer_states::{
-            cell_width::WidthSource, modes::irm::Irm, text_sizing::TextSizing,
-        };
-
-        on_the_wrapped_head(buf);
-        buf.insert_multicells(
-            TextSizing::default(),
-            &[MulticellBlock {
-                text: TChar::Ascii(b'x'),
-                width: 2,
-                source: WidthSource::Explicit,
-            }],
-            Irm::Replace,
-        );
-        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine, "setup");
-    }
-
     #[test]
     fn a_tail_wider_than_the_block_that_follows_it_copies_as_spaces() {
-        // A four-column block leaves three columns, more than the two of the
-        // block that replaces it.
-        let mut buf = buffer_with_block("abcdefg", 1, 4);
-        replace_the_head_with_a_two_column_block(&mut buf);
-        assert_eq!(first_line(&buf), "abcdefg   x");
+        // A full row, then a block on the next row, then the first row's
+        // tail erased: five blank columns, more than the block's two.
+        let mut buf = buffer_with_block("abcdefghij", 1, 2);
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine, "setup");
+        buf.set_cursor_pos(Some(5), Some(0));
+        buf.erase_line_to_end();
+        assert_eq!(first_line(&buf), "abcde     x");
     }
 
     #[test]
     fn a_tail_as_wide_as_the_block_that_follows_it_copies_as_spaces() {
-        // The replacing block would have fit in the two columns left, so the
-        // gap is not its own.
-        let mut buf = buffer_with_block("abcdefgh", 1, 3);
-        replace_the_head_with_a_two_column_block(&mut buf);
+        // The block would have fit in the two erased columns, so it did not
+        // wrap for lack of room: the gap is an erased tail.
+        let mut buf = buffer_with_block("abcdefghij", 1, 2);
+        buf.set_cursor_pos(Some(8), Some(0));
+        buf.erase_line_to_end();
         assert_eq!(first_line(&buf), "abcdefgh  x");
+    }
+
+    /// Put the cursor on the first column of the second row, where the head
+    /// that wrapped starts.
+    fn on_the_wrapped_head(buf: &mut Buffer) {
+        buf.set_cursor_pos(Some(0), Some(1));
     }
 
     #[test]
@@ -6694,60 +6672,50 @@ mod extract_wrapped_line_tests {
         assert_eq!(first_line(&buf), "abcdefghi kl");
     }
 
-    /// Seven letters, then `klm` over the four-column block that wrapped for
-    /// lack of room: the first row is three columns short of a narrow head.
-    fn buffer_with_a_short_wrapping_row() -> Buffer {
-        let mut buf = buffer_with_block("abcdefg", 1, 4);
-        on_the_wrapped_head(&mut buf);
-        buf.insert_text(&text("klm"));
-        assert_eq!(buf.rows[0].stored_cell_count(), 7, "setup");
-        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine, "setup");
+    /// The wrapped line with the tail of its first row erased from column 6.
+    fn buffer_with_erased_first_row_tail() -> Buffer {
+        let mut buf = buffer_with(LONG);
+        buf.set_cursor_pos(Some(6), Some(0));
+        buf.erase_line_to_end();
+        assert_eq!(buf.rows[0].stored_cell_count(), 6, "the tail is not stored");
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
         buf
     }
 
     #[test]
-    fn a_short_wrapping_row_copies_its_gap_as_spaces() {
-        let buf = buffer_with_a_short_wrapping_row();
+    fn an_erased_tail_on_a_wrapping_row_copies_as_spaces() {
+        let buf = buffer_with_erased_first_row_tail();
 
-        assert_eq!(first_line(&buf), "abcdefg   klm");
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(2), WIDTH - 1),
+            "abcdef    klmnopqrstuvwxy"
+        );
     }
 
     #[test]
-    fn gap_blanks_are_padded_only_inside_the_selection() {
-        let buf = buffer_with_a_short_wrapping_row();
+    fn erased_blanks_are_padded_only_inside_the_selection() {
+        let buf = buffer_with_erased_first_row_tail();
 
-        // Selection begins inside the stored text: the whole gap.
-        assert_eq!(buf.extract_text(row(0), 3, row(1), 2), "defg   klm");
-        // Selection begins inside the gap: only its columns 8 and 9.
-        assert_eq!(buf.extract_text(row(0), 8, row(1), 2), "  klm");
+        // Selection begins inside the stored text: the whole erased tail.
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "def    klmnopqrstuvw"
+        );
+        // Selection begins inside the erased tail: only its columns 8 and 9.
+        assert_eq!(buf.extract_text(row(0), 8, row(2), 2), "  klmnopqrstuvw");
         // A range ending on the wrapping row itself has no wrap to join.
-        assert_eq!(buf.extract_text(row(0), 0, row(0), WIDTH - 1), "abcdefg");
+        assert_eq!(buf.extract_text(row(0), 0, row(0), WIDTH - 1), "abcdef");
     }
 
     #[test]
     fn a_double_width_row_pads_to_its_own_wrap_column() {
-        use crate::buffer::multicell::MulticellBlock;
-        use freminal_common::buffer_states::{
-            cell_width::WidthSource, modes::irm::Irm, text_sizing::TextSizing,
-        };
-
-        // A double-width row holds half as many columns, so it wraps at 5. A
-        // four-column block after three letters leaves two of them.
+        // A double-width row holds half as many columns, so it wraps at 5.
         let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
         buf.set_cursor_line_width(crate::row::LineWidth::DoubleWidth);
-        buf.insert_text(&text("abc"));
-        buf.insert_multicells(
-            TextSizing::default(),
-            &[MulticellBlock {
-                text: TChar::Ascii(b'x'),
-                width: 4,
-                source: WidthSource::Explicit,
-            }],
-            Irm::Replace,
-        );
-        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine, "setup");
-        on_the_wrapped_head(&mut buf);
-        buf.insert_text(&text("fgh"));
+        buf.insert_text(&text("abcdefgh"));
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+        buf.set_cursor_pos(Some(3), Some(0));
+        buf.erase_line_to_end();
 
         assert_eq!(buf.extract_text(row(0), 0, row(1), WIDTH - 1), "abc  fgh");
     }

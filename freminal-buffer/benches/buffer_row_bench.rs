@@ -2632,8 +2632,9 @@ fn bench_erase_line(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_erase_line");
 
     // No EL 0 may run here: a count of its instructions would include it,
-    // whichever benchmark is selected. That these erases keep every wrap is
-    // checked by the tests of the erase functions.
+    // whichever benchmark is selected. Every one of these erases starts past
+    // column 0, and so keeps every wrap; the tests of the erase functions
+    // check that.
     let cases: [ElCase; 3] = [
         ("el0_unwrapped_80x24", unwrapped_el_buffer, 40),
         ("el0_wide_gap_80x24", wide_gap_el_buffer, EL_GAP_COLUMN),

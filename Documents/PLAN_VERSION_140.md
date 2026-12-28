@@ -1639,6 +1639,14 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
   changed after the wrap. 263.C17 no longer splits a line.
 - **`R263.38`** (maintainer) — if the fifth audit refutes the claim, EL 0's wide character exception is dropped and the rest
   ships. No new ruling and no further patch.
+- **`R263.39`** (orchestrator) — Task 264 also tightens the fuzz check. It accepts either outcome only because the landing
+  column is not recorded; once it is, the check demands the right one. **Void since `R263.40`:** the check no longer accepts
+  either outcome.
+- **`R263.40`** (maintainer) — EL 0 ends the wrap only from column 0. From any other column it leaves every wrap exactly as
+  `main` does, whatever it blanks. This replaces `R263.7`, `R263.30`, `R263.32`, `R263.36` and `R263.38`, and voids the waivers of
+  `R263.34` and `R263.37`. `R263.3` holds for the other erases only. The fifth audit refuted `R263.36` with eight sequences (R78 to
+  R85). `R263.38` would not have helped: tried in a scratch copy, dropping the exception fixed none of them and split one more line.
+  Accepted with it: `one` / `two` with EL 0 after each word join, as on `main` (263.C23).
 
 ### Task 263: which rows an erase affects
 
@@ -1823,20 +1831,24 @@ joins are the same in every one.
   **introduced by this branch**. With a left margin and old text in the gap, a real wrap was ended. **Fixed here**
   (`R263.32`).
 - **263.C17 — A scroll inside left and right margins leaves the wrap column behind.** Found by the second audit (R51); the
-  record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. It made EL 0 split a line until
-  263.C20 was fixed; now it can only make EL 0 keep a stale mark. **Scheduled:** Task 264, which holds the sizing.
+  record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. Since `R263.40` no erase reads the
+  record, so that is all it does. **Scheduled:** Task 264, which holds the sizing.
 - **263.C18 — ED 1 on the last cell of a double-width last row is not a full clear.** Found by the third audit (R62), run by
   the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Scheduled:** Task 264.
 - **263.C19 — The column a wrap landed on is not recorded.** Found by the lead building the case option A leaves;
-  **introduced by this branch**. With a left margin, text left of it on the next row, and margins then turned off, reset
-  or changed, EL 0 over old text in a wide character's gap ends a real wrap. The recorded column is right there, so 263.C17 does not fix
-  it. **Scheduled:** Task 264.
+  **introduced by this branch**. With margins turned off, reset or changed after the wrap, EL 0 over old text in a wide
+  character's gap ended a real wrap. **Fixed here** (`R263.40`). Nothing needs that column any more, so it is not scheduled.
 - **263.C20 — EL 0 counted text that was not the wrapped line's.** Found by the fourth audit (R68 to R70), run by the lead;
   **introduced by this branch**. Old text right of the wrap column, or a tall block's lower half, made EL 0 split a line it
   had not touched, without any margins on a double-width row. **Fixed here** (`R263.36`), which also ends the split of
-  263.C17.
+  263.C17. **Not enough:** the fifth audit found eight more (R78 to R85). `R263.40` ends the whole group.
 - **263.C21 — The fuzz check would have reported a correct buffer.** Found by the fourth audit (R73). It asked the same wrong
   question as 263.C20, so it demanded those splits. **Fixed here.**
+- **263.C22 — The fuzz target rarely reaches EL 0 on a wrapped row.** Found by the lead while counting for `R263.39`; the EL 0
+  rules are this branch's. The 13,289 saved inputs hold 430 such erases, and the 129 committed ones hold 8. The evidence for
+  EL 0 is the comparison of two builds, not the fuzz runs. **Scheduled:** Task 264.
+- **263.C23 — `one` and `two` still join when EL 0 follows each word.** Older than this task, the same on `d337e475`: EL 0 past
+  column 0 ends no wrap (`R263.40`). **Scheduled:** Task 264, which holds the reproduction.
 
 ### Task 263 measurements
 
@@ -1984,6 +1996,10 @@ to time the wide character exception and now times an erase of blanks, so neithe
 
 The fuzz gate on that code: `multicell_ops` for 301 seconds on a shared machine, 82,970 runs, no failure.
 
+**After `R263.36`** (`8e219a88`) four counts moved, all EL 0's: `el0_from_continuation` 461,309 (+0.23%), `el0_unwrapped_80x24`
+60,637 (+1.06%), `el0_wide_gap_80x24` 6,864 (+50%) and `el0_wide_gap_old_text_80x24` 14,448 (+63%). The rest of the table above
+repeats exactly. The fuzz gate: 80,606 runs in 301 seconds on a shared machine, no failure.
+
 **EL 0 never ends a wrap that `50688efd` keeps** (`R263.36`). A program linked both builds, fed them the same random bytes and
 resizes, and compared cells, wraps, wrap columns and the cursor after every step. The one difference allowed was at an EL 0:
 the old build ends the cursor row's wrap and the new one keeps it.
@@ -1994,6 +2010,46 @@ the old build ends the cursor row's wrap and the new one keeps it.
 
 With the two builds swapped it reports violations within 116 sequences, so it can fail. Each sequence stops at its first
 difference, so nothing is known about what follows one.
+
+**How often the fuzz check accepts either outcome**, as a share of EL 0 on a wrapped row, counted in a scratch copy:
+
+| Inputs                                       | EL 0 on a wrapped row | Either accepted | Share | Of those, margins off |
+| -------------------------------------------- | --------------------- | --------------- | ----- | --------------------- |
+| The random inputs of the comparison above    | 6,670,593             | 89,065          | 1.3%  | 34,634                |
+| `multicell_ops`, 13,289 locally saved inputs | 430                   | 2               | 0.5%  | 2                     |
+| `multicell_ops`, 129 committed inputs        | 8                     | 0               | 0     | 0                     |
+
+Applied to the first row, the check's rules expect 1,275,095 wraps kept, exactly as many as the new build kept.
+
+**EL 0 past column 0 leaves every wrap as `main` does** (`R263.40`). A program linked `d337e475` and the final code, fed both the
+same random bytes and resizes, and compared cells, wraps, wrap columns and the cursor after every step. Two runs of
+3,000,000 sequences each:
+
+| Run                                    | Steps       | EL 0 past column 0 | On a wrapped row | Of those, builds still equal | Violations |
+| -------------------------------------- | ----------- | ------------------ | ---------------- | ---------------------------- | ---------- |
+| Every operation                        | 240,000,000 | 25,804,107         | 6,564,882        | 3,209,449                    | 0          |
+| Without the erases that may end a wrap | 232,748,359 | 27,241,786         | 9,638,314        | 9,638,308                    | 0          |
+
+- **Two checks.** While the builds are equal, they must stay equal across such an EL 0. At every one, equal or not, neither build may
+  change a wrap or a recorded wrap column.
+- **The limit.** An erase that is meant to differ makes the builds diverge, in 84% of the sequences of the first run. From there
+  only the second check holds. The second run leaves those erases out, so nearly all of it is compared in full.
+- **The control.** With one EL 0 past column 0 (from column 7) made to end the wrap, both checks fail, each within 200 sequences.
+- **Ten sequences of the second run differ for another reason,** and all ten were read: `main` erases what is left of a block whose
+  top has gone, and this branch moves it (`R263.29`). No wrap differs.
+- The byte tests for EL 0 past column 0 were also run on `d337e475`, and all pass there.
+
+**After `R263.40`**, two identical Callgrind runs each. The four EL 0 counts are the only ones that moved:
+
+| Benchmark                     | Before  | After   | Change |
+| ----------------------------- | ------- | ------- | ------ |
+| `el0_from_continuation`       | 460,240 | 460,280 | +0.01% |
+| `el0_unwrapped_80x24`         | 60,000  | 60,024  | +0.04% |
+| `el0_wide_gap_80x24`          | 4,584   | 4,608   | +0.52% |
+| `el0_wide_gap_old_text_80x24` | 8,856   | 8,880   | +0.27% |
+
+That is one instruction per erase. The +50% and +63% above were the cost of deciding what an erase had erased. Both wide gap
+benchmarks now time a plain EL 0 past column 0, so `R263.35` applies to them again.
 
 ### Task 263: the EL 0 rule and fish
 
@@ -2014,6 +2070,9 @@ The last column keeps the wrap only when EL 0 starts past column 0 and the colum
 the wide glyph or block starting the next row needs, which is the test `wrap_gap_joins` already makes for copy
 and word selection. **Adopted (`R263.7`).** The one test it fails erased exactly such a gap, so it pinned the old
 rule. The last row but one is what the rule still gets wrong, and is recorded as a known limit.
+
+**Replaced by `R263.40`,** which takes the "Only from column 0" column. Its cost was measured here from the start: the third row
+joins, as on `main`.
 
 ### Task 263 verification
 
@@ -2045,7 +2104,7 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
-- **Also here:** 263.C11, 263.C14 and 263.C17 to 263.C19, below.
+- **Also here:** 263.C11, 263.C14, 263.C17, 263.C18, 263.C22 and 263.C23, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
 
@@ -2093,30 +2152,31 @@ with the slot.
 
 - **On `d337e475`:** 10x2, `CSI ?69h CSI 1;4s CSI 1;1H abcdef CSI 1;6s CSI 2;1H ABCDE中G CSI 2;1H U+0301`. The mark goes to the
   `D` in column 3, because the record still says 3.
-- **Since Task 263:** EL 0 reads the record too. One that is too small makes it keep a stale mark: 10x4, `CSI ?69h CSI 1;4s
-  abcdef CSI ?69l CSI H longerX CSI 6G CSI K CR LF two`. A test in `reflow_wrap_marks.rs` pins it as a limit.
+- **Only combining marks are affected.** No erase reads the record.
 - **Sizing, by reading:** about 30 to 50 lines in three places. `scroll_slice_up_columns` and `scroll_slice_down_columns`
   carry every margin scroll. `advance_row_for_wrap` must also record the wrap that causes such a scroll; it records
   none today, so moving records alone does not fix the case. Nothing in reflow changes.
 - **To decide:** when a record moves, stays or is dropped, since only some of the columns move and the marks do not.
-- **Fixed together with 263.C19**, under its constraint that `Row` must not grow.
-- **Verification:** the two cases above, the combining character tests, `su_margins_straddle` and `sd_margins_straddle`.
+- **Constraint: `Row` and `Cell` must not grow.** Growth of either is a stop condition.
+- **Verification:** the case above, the combining character tests, `su_margins_straddle` and `sd_margins_straddle`.
 
-### Task 264: the column a wrap landed on
+### Task 264: words cleared after they are printed
 
-263.C19. `Row::wrap_column` holds the last column written on the row that wrapped. Nothing holds the column the text went on at
-in the next row. Margins on columns 1 to 10 and 3 to 10 both record column 9, but the first lands on column 0 and the
-second on column 2.
+263.C23. A program that goes back over a wrapped line, prints a word and then clears the rest of the row leaves the old wrap.
 
-- **Steps, run on both:** one line on `d337e475`, split since Task 263. 12x5, `CSI 2;1H P CSI ?69h CSI 3;10s CSI 1;3H zzzzzzzz CSI 1;3H abcdefg中kl CSI ?69l CSI 1;10H CSI K`.
-- **Approach:** record the landing column when the wrap happens. It needs the same upkeep as the wrap column, so do it with
-  263.C17.
-- **Constraint: `Row` and `Cell` must not grow.** Growth of either is a stop condition. `wrap_column` took the last two bytes
-  of padding known to be free, so a second column may need another home. Settle where it lives, with a size assertion,
-  before writing any code; if it cannot be done without growth, stop and report.
-- **263.C17 and 263.C19 are fixed together.** They are two causes: one column goes stale, the other is never recorded. EL 0's
-  exception needs both, and both need the same upkeep when a scroll moves columns.
-- **Verification:** the steps above stay one line.
+- **Steps, the same on `d337e475`:** 10x4, `abcdefghijklm CSI H one CSI K CR LF two CSI K`, then widen to 30 columns.
+- **Expected:** `one` and `two`. **Actual:** `onetwo`.
+- **What does not work:** judging EL 0 by what it blanked, by whose text that was, or by where the row wrapped or landed. Task 263
+  built each of these and each split real lines (`DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap"). From column 1 on, EL 0 must
+  keep every wrap that `main` keeps.
+- **Approach:** none chosen. `FUTURE_PLANS.md` B.89 is the same fault with no erase at all, so look for one answer to both, on
+  the write and not on the erase. If there is none without splitting real lines, close this as a limit.
+- **Verification:** the steps above, the fish session in `reflow_wrap_marks.rs`, and a comparison of two builds on random input.
+
+### Task 264: reaching EL 0 on wrapped rows
+
+263.C22. The `multicell_ops` inputs hold very few EL 0s on a wrapped row (430 in 13,289 saved, 8 in 129 committed). Make the target
+reach them more often, and count them.
 
 ### Task 264: ED 1 on a double-width last row
 
