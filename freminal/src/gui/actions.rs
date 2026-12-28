@@ -809,6 +809,7 @@ impl super::FreminalGui {
             // Everything else needs full GUI state — route through the
             // existing deferred-action pipeline.
             KeyAction::NewTab
+            | KeyAction::NewTabWithPreset
             | KeyAction::CloseTab
             | KeyAction::NextTab
             | KeyAction::PrevTab
@@ -1095,6 +1096,8 @@ impl super::FreminalGui {
                 }
             }
             KeyAction::NewTab => self.spawn_new_tab(win),
+            // Opening an open list resets its filter and selection.
+            KeyAction::NewTabWithPreset => win.preset_picker.open(),
             KeyAction::ForceClose => {
                 // Resolve the close prompt as Force Close when it is the one
                 // on screen. No-op otherwise (handled where the flag is
@@ -3035,6 +3038,21 @@ mod follow_up_tests {
         // Dispatching again while open keeps it open.
         gui.apply_deferred_action(KeyAction::LoadLayout, &mut win, window_id());
         assert!(win.layout_picker.is_open());
+    }
+
+    #[test]
+    fn new_tab_with_preset_opens_the_list_in_the_dispatching_window_and_requests_a_frame() {
+        let (mut gui, mut win) = app_with_window(1);
+        assert!(!win.preset_picker.is_open());
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::NewTabWithPreset),
+            FollowUpFrame::Needed
+        );
+
+        assert!(win.preset_picker.is_open());
+        assert!(!win.layout_picker.is_open());
+        assert_eq!(win.tabs.tab_count(), 1, "nothing is opened yet");
     }
 
     #[test]

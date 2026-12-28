@@ -830,6 +830,11 @@ limit = 10000
 #
 #   Tab management:
 #     new_tab         = "Ctrl+Shift+T"
+#     new_tab_with_preset = "Ctrl+Shift+Alt+T"
+#                                           (list the [presets.<name>] tables:
+#                                            type to filter, Up/Down and Enter
+#                                            to open a new tab with the one
+#                                            chosen, Escape to close)
 #     close_tab       = (unbound)           (reassigned to close_pane; configure manually)
 #     next_tab        = "Ctrl+Tab"
 #     prev_tab        = "Ctrl+Shift+Tab"

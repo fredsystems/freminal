@@ -563,6 +563,12 @@ pub(super) struct PerWindowState {
     /// this window's tabs.
     pub(super) layout_picker: super::layout_picker::LayoutPicker,
 
+    /// The preset list of this window.
+    ///
+    /// Opened by `KeyAction::NewTabWithPreset` and rendered every frame while
+    /// open as a floating overlay. A chosen preset opens a tab in this window.
+    pub(super) preset_picker: super::preset_picker::PresetPicker,
+
     /// The clipboard reads this window asked the windowing layer for and has
     /// not been answered: OSC 52 queries, and pastes requested through the
     /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the

@@ -172,7 +172,8 @@ impl PaneLaunch {
     }
 
     /// The command to type into the shell of a pane built from a layout read
-    /// from `source`.
+    /// from `source`. A tab the user opens with a preset is asked for, as a
+    /// library layout is.
     ///
     /// A restored session opens panes the user did not just ask for, so it
     /// types only what the layout file itself says, never a preset's command.

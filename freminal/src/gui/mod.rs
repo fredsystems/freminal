@@ -86,6 +86,7 @@ mod paste_events;
 pub mod paste_guard;
 mod platform;
 mod pointer_motion;
+mod preset_picker;
 mod program_status_badge;
 mod program_status_watch;
 mod published_frame_state;

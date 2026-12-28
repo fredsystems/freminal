@@ -13,9 +13,10 @@ use freminal_terminal_emulator::io::InputEvent;
 use tracing::{error, warn};
 
 use super::effective_theme::EffectiveTheme;
-use super::layout_ops::LayoutPaneSpawn;
+use super::layout_ops::{LayoutPaneSpawn, send_startup_command};
 use super::pane_preset::{PaneLaunch, PanePreset};
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
+use super::restored_session::LayoutSource;
 use super::settings_dispatch::option_as_alt_for;
 use super::spawn_error::describe_spawn_error;
 use super::tab_groups::TabGroupId;
@@ -73,6 +74,15 @@ pub(super) enum TabPlacement {
     End,
     /// After the last tab of the group.
     EndOfGroup(TabGroupId),
+}
+
+/// What a newly spawned tab is opened with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewTabContent<'a> {
+    /// The configured shell, with no preset.
+    Plain,
+    /// The preset of this name.
+    Preset(&'a str),
 }
 
 /// The pane spawned for a layout leaf, and what is to be typed into it.
@@ -134,7 +144,37 @@ impl FreminalGui {
     /// A tab placed in a group that no longer exists is kept as a plain new
     /// tab at the end: the shell is already running.
     pub(super) fn spawn_tab_placed(&self, win: &mut PerWindowState, placement: TabPlacement) {
-        let theme = win.effective_theme(&self.config.theme);
+        self.spawn_tab(win, placement, NewTabContent::Plain);
+    }
+
+    /// Open a new tab with the preset `name`, placed and started in the
+    /// directory [`Self::spawn_new_tab`] would use, and type the preset's
+    /// command into its shell. Requests the frame that shows the tab.
+    pub(super) fn open_preset_tab(&self, win: &mut PerWindowState, name: &str) {
+        self.spawn_tab(win, TabPlacement::End, NewTabContent::Preset(name));
+        win.follow_up.request();
+    }
+
+    /// The one new-tab spawn behind [`Self::spawn_tab_placed`] and
+    /// [`Self::open_preset_tab`].
+    fn spawn_tab(
+        &self,
+        win: &mut PerWindowState,
+        placement: TabPlacement,
+        content: NewTabContent<'_>,
+    ) {
+        let preset_name = match content {
+            NewTabContent::Plain => None,
+            NewTabContent::Preset(name) => Some(name),
+        };
+        let preset = preset_name.map_or_else(PanePreset::default, |name| {
+            PanePreset::named(name, &self.config.presets)
+        });
+        let launch = PaneLaunch::new(
+            preset_name.and_then(|name| self.config.presets.get(name)),
+            None,
+        );
+        let theme = preset.theme(win.effective_theme(&self.config.theme));
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
         let (last_cols, last_rows) = win
@@ -173,9 +213,13 @@ impl FreminalGui {
             pty::PtyTabConfig {
                 spawn: pane_spawn_choice(PaneSpawnSite::NewTab, &self.args),
                 cwd: cwd_path,
-                shell_override: self.pane_shell(None),
-                extra_env: None,
-                term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
+                shell_override: self.pane_shell(launch.shell()),
+                extra_env: launch.extra_env(),
+                term: TermName::resolve(
+                    &self.config.shell,
+                    TermPlatform::current(),
+                    launch.extra_env(),
+                ),
                 recording_swap: self.recording_swap.clone(),
                 recording_pane_id: pane_id.raw().try_into().unwrap_or(u32::MAX),
                 term_program: pty::term_program_from_config(&self.config.shell_integration),
@@ -189,8 +233,11 @@ impl FreminalGui {
                     channels,
                     Arc::clone(&win.window_post),
                     "Terminal".to_owned(),
-                    PanePreset::default(),
+                    preset,
                 );
+                if let Some(command) = launch.startup_command(LayoutSource::Library) {
+                    send_startup_command(&pane.input_tx, pane.id, command);
+                }
                 let tab = tabs::Tab::new(id, pane);
                 match placement {
                     TabPlacement::End => win.tabs.add_tab(tab),

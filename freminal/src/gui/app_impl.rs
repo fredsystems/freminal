@@ -2505,6 +2505,7 @@ impl freminal_windowing::App for FreminalGui {
         // that same Escape. The menu dropdown and the tab bar popup report
         // `Open` on the frame they close, so they need no sample.
         let picker_cover = self.picker_cover(&win);
+        let preset_picker_cover = self.preset_picker_cover(&win);
 
         // Every pane's program-status records, loaded once for the frame. The
         // tab bar's badges, the chrome sample and the attention drain below all
@@ -2924,6 +2925,18 @@ impl freminal_windowing::App for FreminalGui {
                 all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
             }
 
+            // Preset list.  A floating overlay that yields as the layout
+            // picker does, and that the layout picker yields to, so it is
+            // drawn first. The tab it asks for is opened with the deferred
+            // actions, after the panes of the current tab have been drawn.
+            let chosen_preset = self.show_preset_picker(
+                ctx,
+                &mut win,
+                preset_picker_cover,
+                drawn_menu_dropdown,
+                drawn_tab_bar_popup,
+            );
+
             // Layout picker.  A floating overlay, so it is available whether
             // or not the menu bar is shown.  It yields to every other dialog,
             // menu and popup (see `show_layout_picker`).
@@ -3014,10 +3027,11 @@ impl freminal_windowing::App for FreminalGui {
                 || drawn_tab_bar_drag == chrome_damage::TabBarDragState::Dragging
                 // Every dialog and in-window text editor, the tab rename
                 // included, takes the keyboard from the terminal. The layout
-                // picker is one: its window extent (old and new, from egui's
-                // area rect) is knowable but not wired into chrome damage, so
-                // it is boundable with work and falls back to a full present
-                // through `ChromeSignals::any_overlay_open`.
+                // picker and the preset list are two: the window extent of
+                // each (old and new, from egui's area rect) is knowable but
+                // not wired into chrome damage, so it is boundable with work
+                // and falls back to a full present through
+                // `ChromeSignals::any_overlay_open`.
                 || self.modal_open(&win);
 
             // ── Pane border drag-to-resize ───────────────────────────
@@ -4392,6 +4406,9 @@ impl freminal_windowing::App for FreminalGui {
             // layer because they require full GUI state.
             for action in all_deferred_actions {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
+            }
+            if let Some(name) = chosen_preset {
+                self.open_preset_tab(&mut win, &name);
             }
 
             // Say so, in the pane where each Reset Terminal was refused,
@@ -5816,6 +5833,7 @@ impl FreminalGui {
             pending_menu_actions: Vec::new(),
             refused_resets: Vec::new(),
             layout_picker: super::layout_picker::LayoutPicker::default(),
+            preset_picker: super::preset_picker::PresetPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
             pending_force_close: false,

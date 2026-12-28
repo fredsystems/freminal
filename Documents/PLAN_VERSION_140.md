@@ -1275,7 +1275,7 @@ An implementer that needs a file outside its list stops and reports.
   session does not (`R78.7`). A missing preset opens the pane without it and says so. _Tests:_ what
   each spawn was given; precedence for each field; a split sends no command; an old layout loads as
   before.
-- **78.6 — New Tab with Preset.** _Files:_ new `freminal/src/gui/preset_picker.rs`; `tab_spawning.rs`; `keybindings.rs`;
+- **78.6 — New Tab with Preset. Done 2026-12-28.** _Files:_ new `freminal/src/gui/preset_picker.rs`; `tab_spawning.rs`; `keybindings.rs`;
   `actions.rs`; `action_applicability.rs`; `window_overlay.rs`; `window.rs`; `app_impl.rs`;
   `config_example.toml`; one `mod` line. A filterable list on `select_list`, registered as a
   `WindowOverlay` before the layout picker. With no presets it says how to add one. _Tests:_ typing
@@ -1353,6 +1353,16 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.14` (orchestrator, 2026-12-28) — this task may edit `terminal/widget.rs` and
   `terminal/frame_dirty.rs`.** Task 81 also changes `widget.rs`, near lines 58, 4239 to 4307, 6186 to
   6220 and 9426. When `main` is next merged in, build the merged tree before changing anything.
+- **`R78.15` (orchestrator, 2026-12-28) — `MASTER_PLAN.md` is edited by the orchestrator only.** This
+  branch carries no change to it.
+- **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
+  the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
+  bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
+  `chrome_palette` finds the window's theme by name in the list of 27. That lookup is new for the
+  chrome, was already made for the window clear, and is not in the benchmark. Its cost, a few hundred
+  instructions at most, is a bound reasoned from reading the code, not a measurement. It is not cached:
+  a stored copy would have to be kept right through every reload, preview and light/dark change, and
+  `78.C6` is what happens when one path forgets.
 - **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
   itself, in 78.11, once Task 263 has merged.
 

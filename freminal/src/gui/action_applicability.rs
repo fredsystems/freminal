@@ -219,6 +219,7 @@ impl FreminalGui {
             | KeyAction::EnterHintsMode
             | KeyAction::ToggleLigatures => ActionApplicability::DoesNothing,
             KeyAction::NewTab
+            | KeyAction::NewTabWithPreset
             | KeyAction::RenameTab
             | KeyAction::AddTabToNewGroup
             | KeyAction::Paste
@@ -486,6 +487,7 @@ mod tests {
             applying,
             [
                 KeyAction::NewTab,
+                KeyAction::NewTabWithPreset,
                 KeyAction::SwitchToTab1,
                 KeyAction::RenameTab,
                 KeyAction::AddTabToNewGroup,

@@ -3,19 +3,21 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! The decisions behind a filterable list with one highlighted row: which
-//! entries a query keeps, which keys the list takes, and what each key does.
+//! A filterable list with one highlighted row: which entries a query keeps,
+//! which keys the list takes, what each key does, and the window that shows it.
 //!
-//! An overlay that shows such a list (the layout picker) feeds these input and
-//! draws the result. Nothing here draws, so everything is testable without a
-//! frame.
+//! The layout picker and the preset list both show one through
+//! [`show_list_window`] and supply what a row holds. The decisions under it
+//! draw nothing, so they are testable without a frame.
 //!
 //! A frame uses them in this order: take the keys with [`take_list_keys`]
 //! before adding the filter field, so Enter and the arrows do not also act on
-//! it; filter again after the field has taken the frame's typed text; then
-//! play the keys with [`resolve_keys`], so they act on the list the user sees.
+//! it; filter after the field has taken the frame's typed text; then play the
+//! keys with [`resolve_keys`], so they act on the list the user sees.
 
-use egui::Key;
+use egui::{Align2, Color32, Frame, Key};
+
+use super::hover_cursor::HoverAffordance;
 
 /// Whether the keyboard moved the selection this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +169,215 @@ pub(super) fn take_list_keys(input: &mut egui::InputState) -> Vec<ListKey> {
         true
     });
     taken
+}
+
+/// The editable state of an open list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ListState {
+    /// The filter text.
+    pub(super) query: String,
+    /// Index into the filtered list of the highlighted row.
+    pub(super) selected: usize,
+}
+
+/// What tells one list window from another.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ListWindow {
+    /// The window's title, which is also its identity in egui.
+    pub(super) title: &'static str,
+    /// The identity of the scrolling list.
+    pub(super) list_id: &'static str,
+    /// The line of key hints under the list.
+    pub(super) footer: &'static str,
+}
+
+/// What the user decided in a list window this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListOutcome {
+    /// Nothing was decided.
+    Idle,
+    /// The item at this index of the unfiltered items was chosen.
+    Chosen(usize),
+    /// The list was dismissed.
+    Closed,
+}
+
+/// Whether a row is the highlighted one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowSelection {
+    Selected,
+    Unselected,
+}
+
+/// Draw a centred window holding a filter field over `items` for one frame.
+///
+/// `label` is what the filter matches, `row` draws one item, and `empty_hint`
+/// is shown when there are no items at all. Up/Down/Enter/Escape are consumed
+/// so they reach neither the filter field nor the terminal. The caller closes
+/// the list on any outcome but [`ListOutcome::Idle`].
+pub(super) fn show_list_window<T>(
+    ctx: &egui::Context,
+    window: ListWindow,
+    state: &mut ListState,
+    items: &[T],
+    label: impl Fn(&T) -> &str,
+    empty_hint: impl FnOnce() -> String,
+    row: impl Fn(&mut egui::Ui, &T),
+) -> ListOutcome {
+    let mut outcome = ListOutcome::Idle;
+
+    // Take the keys before the filter field is added so Enter and the arrows
+    // do not also act on the TextEdit. They are applied after the field has
+    // taken this frame's typed text, so they act on the list the user is
+    // looking at.
+    let keys = ctx.input_mut(take_list_keys);
+
+    egui::Window::new(window.title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(360.0);
+            ui.set_max_width(560.0);
+
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut state.query)
+                    .hint_text("Filter…")
+                    .desired_width(f32::INFINITY)
+                    // Hold focus so Tab and clicks inside the dialog do not
+                    // bounce focus back to the terminal.
+                    .lock_focus(true),
+            );
+            // Pull focus every frame the field lacks it; requesting once on
+            // open is not enough.
+            if !response.has_focus() {
+                response.request_focus();
+            }
+            // Derive the rows from the text as it stands now, so the keys and
+            // the list drawn below agree with the field above.
+            let filtered = filter_by_label(items, &state.query, label);
+            let before = clamp_selection(state.selected, filtered.len());
+            let (selected, decision) = resolve_keys(&keys, before, filtered.len());
+            state.selected = selected;
+            let selection_move = if selected == before {
+                SelectionMove::Unchanged
+            } else {
+                SelectionMove::Moved
+            };
+            match decision {
+                ListEffect::Choose(position) => {
+                    if let Some(&index) = filtered.get(position) {
+                        outcome = ListOutcome::Chosen(index);
+                    }
+                }
+                ListEffect::Close => outcome = ListOutcome::Closed,
+                ListEffect::None | ListEffect::Select(_) => {}
+            }
+
+            ui.separator();
+
+            if items.is_empty() {
+                ui.label(empty_hint());
+            } else if filtered.is_empty() {
+                ui.label("No matches.");
+            } else {
+                let (_, clicked) = show_rows(
+                    ui,
+                    window.list_id,
+                    items,
+                    &filtered,
+                    state.selected,
+                    selection_move,
+                    &row,
+                );
+                if let Some(index) = clicked {
+                    outcome = ListOutcome::Chosen(index);
+                }
+            }
+
+            ui.separator();
+            ui.small(window.footer);
+        });
+
+    outcome
+}
+
+/// Draw the scrolling list of `filtered` rows with `selected` highlighted, and
+/// return the scroll area with the highlighted row's rectangle, and the index
+/// of the item clicked.
+///
+/// When the keyboard just moved the selection (`selection_move`) the
+/// highlighted row is scrolled into view by the least amount that shows it,
+/// so stepping through a long list keeps the highlight visible without the
+/// list jumping. A mouse wheel or click never triggers it, so the list stays
+/// where the user scrolled it.
+pub(super) fn show_rows<T>(
+    ui: &mut egui::Ui,
+    list_id: &str,
+    items: &[T],
+    filtered: &[usize],
+    selected: usize,
+    selection_move: SelectionMove,
+    row: &impl Fn(&mut egui::Ui, &T),
+) -> (
+    egui::scroll_area::ScrollAreaOutput<Option<egui::Rect>>,
+    Option<usize>,
+) {
+    let mut clicked = None;
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt(list_id)
+        .max_height(360.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let mut selected_rect = None;
+            for (position, &index) in filtered.iter().enumerate() {
+                let Some(item) = items.get(index) else {
+                    continue;
+                };
+                let selection = if position == selected {
+                    RowSelection::Selected
+                } else {
+                    RowSelection::Unselected
+                };
+                let response = list_row(ui, selection, |ui| row(ui, item));
+                if selection == RowSelection::Selected {
+                    selected_rect = Some(response.rect);
+                    if selection_move == SelectionMove::Moved {
+                        response.scroll_to_me(None);
+                    }
+                }
+                if response.clicked() {
+                    clicked = Some(index);
+                }
+            }
+            selected_rect
+        });
+    (scroll, clicked)
+}
+
+/// Draw one row around `content` and return its response; a click on it
+/// chooses the row.
+fn list_row(
+    ui: &mut egui::Ui,
+    selection: RowSelection,
+    content: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let fill = match selection {
+        RowSelection::Selected => ui.visuals().selection.bg_fill,
+        RowSelection::Unselected => Color32::TRANSPARENT,
+    };
+    Frame::NONE
+        .fill(fill)
+        .inner_margin(egui::Margin::symmetric(4, 2))
+        .show(ui, |ui| {
+            // Span the list so the whole row, not just its text, is the
+            // click target and the selection highlight.
+            ui.set_min_width(ui.available_width());
+            content(ui);
+        })
+        .response
+        .interact(egui::Sense::click())
+        .clickable()
 }
 
 #[cfg(test)]

@@ -215,9 +215,9 @@ fn restore_tab_groups(
     }
 }
 
-/// Send a layout startup command to a pane as typed input: the command
-/// text followed by a newline, in one `InputEvent::Key`.
-fn send_startup_command(
+/// Send a startup command (a layout's or a preset's) to a pane as typed
+/// input: the command text followed by a newline, in one `InputEvent::Key`.
+pub(super) fn send_startup_command(
     input_tx: &crossbeam_channel::Sender<InputEvent>,
     pane_id: panes::PaneId,
     command: &str,
@@ -225,7 +225,7 @@ fn send_startup_command(
     let mut payload = command.as_bytes().to_owned();
     payload.push(b'\n');
     if let Err(e) = input_tx.send(InputEvent::Key(payload)) {
-        error!("layout: failed to inject command into pane {pane_id:?}: {e}");
+        error!("failed to type a startup command into pane {pane_id:?}: {e}");
     }
 }
 

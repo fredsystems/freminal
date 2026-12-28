@@ -21,6 +21,7 @@
 //! also yields to them.
 
 use super::FreminalGui;
+use super::chrome_damage::{MenuDropdown, TabBarPopup};
 use super::window::PerWindowState;
 
 /// Declare the overlays from one list, highest priority first, so that a
@@ -54,8 +55,8 @@ window_overlays! {
     /// for all of them is what keeps two overlays from each yielding to the
     /// other, which would hide both while they still held the keyboard.
     ///
-    /// Yielding is each overlay's own choice: only the layout picker does,
-    /// and the others are drawn whenever they are open.
+    /// Yielding is each overlay's own choice: only the two filterable lists
+    /// do, and the others are drawn whenever they are open.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum WindowOverlay {
         /// The consent prompt at the head of the window's queue (paste,
@@ -71,6 +72,8 @@ window_overlays! {
         About,
         /// The first-run welcome overlay.
         Welcome,
+        /// The filterable list of presets to open a tab with.
+        PresetPicker,
         /// The filterable list of layouts.
         LayoutPicker,
     }
@@ -126,9 +129,11 @@ impl WindowOverlay {
     /// How the chrome damage decision learns of this overlay.
     const fn presence_source(self) -> PresenceSource {
         match self {
-            Self::SaveLayoutPrompt | Self::About | Self::Welcome | Self::LayoutPicker => {
-                PresenceSource::Sampled
-            }
+            Self::SaveLayoutPrompt
+            | Self::About
+            | Self::Welcome
+            | Self::PresetPicker
+            | Self::LayoutPicker => PresenceSource::Sampled,
             Self::ConsentPrompt | Self::TabRenameEditor | Self::TabGroupEditor => {
                 PresenceSource::OwnSignal
             }
@@ -175,6 +180,7 @@ impl FreminalGui {
             WindowOverlay::SaveLayoutPrompt => self.pending_save_layout.is_some(),
             WindowOverlay::About => self.about_window_open,
             WindowOverlay::Welcome => self.welcome.is_open(),
+            WindowOverlay::PresetPicker => win.preset_picker.is_open(),
             WindowOverlay::LayoutPicker => win.layout_picker.is_open(),
         })
     }
@@ -199,6 +205,7 @@ impl FreminalGui {
     }
 
     /// Whether any overlay the layout picker yields to is open.
+    #[cfg(test)]
     pub(super) fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
         self.higher_priority_overlay_open(win, WindowOverlay::LayoutPicker)
     }
@@ -215,6 +222,37 @@ impl FreminalGui {
             OverlayCover::Covered
         } else {
             OverlayCover::Clear
+        }
+    }
+
+    /// Whether `overlay`, one that yields, is to stay hidden this frame. It
+    /// is while any of these holds:
+    ///
+    /// - a menu dropdown or the tab bar's popup is open (`menu`, `tab_popup`,
+    ///   as drawn earlier this frame);
+    /// - `at_frame_start` is `Covered`: something it yields to was open when
+    ///   the frame began, which keeps it hidden for the frame that closes
+    ///   that, so that it cannot take the same Escape;
+    /// - one of those opened since (the live state is checked too).
+    ///
+    /// Search bars and the command-history palette are per-pane overlays that
+    /// the terminal widget gates itself rather than through `ui_overlay_open`,
+    /// and they count as well.
+    pub(super) fn yielding_overlay_cover(
+        &self,
+        win: &PerWindowState,
+        overlay: WindowOverlay,
+        at_frame_start: OverlayCover,
+        menu: MenuDropdown,
+        tab_popup: TabBarPopup,
+    ) -> OverlayCover {
+        if at_frame_start == OverlayCover::Covered
+            || menu == MenuDropdown::Open
+            || tab_popup == TabBarPopup::Open
+        {
+            OverlayCover::Covered
+        } else {
+            self.overlay_cover(win, overlay)
         }
     }
 }
@@ -273,6 +311,7 @@ mod tests {
             WindowOverlay::SaveLayoutPrompt => gui.pending_save_layout = Some(String::new()),
             WindowOverlay::About => gui.about_window_open = true,
             WindowOverlay::Welcome => gui.welcome.open(),
+            WindowOverlay::PresetPicker => win.preset_picker.open(),
             WindowOverlay::LayoutPicker => win.layout_picker.open(),
         }
     }
@@ -286,6 +325,24 @@ mod tests {
         assert_eq!(
             WindowOverlay::ALL.last(),
             Some(&WindowOverlay::LayoutPicker)
+        );
+    }
+
+    /// Both lists take Up, Down, Enter and Escape, so one of them has to
+    /// yield: the layout picker does.
+    #[test]
+    fn the_layout_picker_yields_to_the_preset_list_and_not_the_reverse() {
+        let (mut gui, mut win) = quiet_window();
+        open(&mut gui, &mut win, WindowOverlay::PresetPicker);
+        open(&mut gui, &mut win, WindowOverlay::LayoutPicker);
+
+        assert_eq!(
+            gui.overlay_cover(&win, WindowOverlay::LayoutPicker),
+            OverlayCover::Covered
+        );
+        assert_eq!(
+            gui.overlay_cover(&win, WindowOverlay::PresetPicker),
+            OverlayCover::Clear
         );
     }
 

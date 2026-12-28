@@ -20,17 +20,20 @@
 
 use std::path::Path;
 
-use egui::{Align2, Color32, Frame};
 use freminal_common::layout::LayoutSummary;
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
-use super::hover_cursor::HoverAffordance;
-use super::select_list::{
-    ListEffect, SelectionMove, clamp_selection, filter_by_label, resolve_keys, take_list_keys,
-};
+use super::select_list::{ListOutcome, ListState, ListWindow, show_list_window};
 use super::window::PerWindowState;
-use super::window_overlay::{OverlayCover, WindowOverlay, pane_overlay_open};
+use super::window_overlay::{OverlayCover, WindowOverlay};
+
+/// The picker's window.
+const WINDOW: ListWindow = ListWindow {
+    title: "Load Layout",
+    list_id: "layout_picker_list",
+    footer: "Enter: load   Esc: close   ↑/↓: navigate",
+};
 
 /// What the picker asks of its owner after a frame.
 #[derive(Debug, Clone)]
@@ -43,39 +46,17 @@ pub(super) enum LayoutPickerOutcome {
     Closed,
 }
 
-/// Whether a row is the highlighted one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LayoutRowSelection {
-    Selected,
-    Unselected,
-}
-
-/// The open picker's editable state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct PickerState {
-    /// The filter text.
-    query: String,
-    /// Index into the filtered list of the highlighted row.
-    selected: usize,
-}
-
 /// The layout picker of one window. Closed until [`Self::open`] is called.
 #[derive(Debug, Default)]
 pub(super) struct LayoutPicker {
-    state: Option<PickerState>,
-}
-
-/// Indices into `layouts` of the entries whose name contains `query`,
-/// ignoring ASCII case. An empty query keeps every entry. Order is preserved.
-fn filter_layouts(layouts: &[LayoutSummary], query: &str) -> Vec<usize> {
-    filter_by_label(layouts, query, |layout| &layout.name)
+    state: Option<ListState>,
 }
 
 impl LayoutPicker {
     /// Open the picker with an empty filter and the first row highlighted.
     /// Opening an open picker resets it the same way.
     pub(super) fn open(&mut self) {
-        self.state = Some(PickerState::default());
+        self.state = Some(ListState::default());
     }
 
     /// Close the picker.
@@ -103,80 +84,24 @@ impl LayoutPicker {
         let Some(state) = self.state.as_mut() else {
             return LayoutPickerOutcome::Idle;
         };
-
-        let mut filtered = filter_layouts(layouts, &state.query);
-        state.selected = clamp_selection(state.selected, filtered.len());
-
-        let mut outcome = LayoutPickerOutcome::Idle;
-
-        // Take the keys before the filter field is added so Enter and the
-        // arrows do not also act on the TextEdit. They are applied after the
-        // field has taken this frame's typed text, so they act on the list the
-        // user is looking at.
-        let keys = ctx.input_mut(take_list_keys);
-
-        egui::Window::new("Load Layout")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_min_width(360.0);
-                ui.set_max_width(560.0);
-
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut state.query)
-                        .hint_text("Filter…")
-                        .desired_width(f32::INFINITY)
-                        // Hold focus so Tab and clicks inside the dialog do
-                        // not bounce focus back to the terminal.
-                        .lock_focus(true),
-                );
-                // Pull focus every frame the field lacks it; requesting once
-                // on open is not enough.
-                if !response.has_focus() {
-                    response.request_focus();
-                }
-                // Re-derive the rows from the text as it stands now, so the
-                // keys and the list drawn below agree with the field above.
-                filtered = filter_layouts(layouts, &state.query);
-                state.selected = clamp_selection(state.selected, filtered.len());
-                let before = state.selected;
-                let (selected, decision) = resolve_keys(&keys, state.selected, filtered.len());
-                state.selected = selected;
-                let selection_move = if selected == before {
-                    SelectionMove::Unchanged
-                } else {
-                    SelectionMove::Moved
-                };
-                match decision {
-                    ListEffect::Choose(row) => {
-                        if let Some(layout) = filtered.get(row).and_then(|&i| layouts.get(i)) {
-                            outcome = LayoutPickerOutcome::Load(layout.clone());
-                        }
-                    }
-                    ListEffect::Close => outcome = LayoutPickerOutcome::Closed,
-                    ListEffect::None | ListEffect::Select(_) => {}
-                }
-
-                ui.separator();
-
-                if layouts.is_empty() {
-                    ui.label(empty_library_hint(layouts_dir));
-                } else if filtered.is_empty() {
-                    ui.label("No matches.");
-                } else {
-                    let (_, clicked) =
-                        show_rows(ui, layouts, &filtered, state.selected, selection_move);
-                    if let Some(index) = clicked
-                        && let Some(layout) = layouts.get(index)
-                    {
-                        outcome = LayoutPickerOutcome::Load(layout.clone());
-                    }
-                }
-
-                ui.separator();
-                ui.small("Enter: load   Esc: close   ↑/↓: navigate");
-            });
+        let decision = show_list_window(
+            ctx,
+            WINDOW,
+            state,
+            layouts,
+            |layout| &layout.name,
+            || empty_library_hint(layouts_dir),
+            layout_row,
+        );
+        let outcome = match decision {
+            ListOutcome::Idle => LayoutPickerOutcome::Idle,
+            ListOutcome::Chosen(index) => layouts
+                .get(index)
+                .map_or(LayoutPickerOutcome::Idle, |layout| {
+                    LayoutPickerOutcome::Load(layout.clone())
+                }),
+            ListOutcome::Closed => LayoutPickerOutcome::Closed,
+        };
 
         if !matches!(outcome, LayoutPickerOutcome::Idle) {
             self.close();
@@ -195,19 +120,8 @@ impl FreminalGui {
     /// Draw `win`'s layout picker for this frame and act on its outcome.
     ///
     /// The picker yields to everything else that takes the keyboard or
-    /// focus. It is not drawn while any of these holds, and stays open,
-    /// returning once they are gone:
-    ///
-    /// - a menu dropdown or the tab bar's popup is open (`menu`, `tab_popup`,
-    ///   as drawn earlier this frame);
-    /// - `cover` is `Covered`: a dialog, editor, search bar or command-history
-    ///   palette was open when the frame began, which keeps the picker hidden
-    ///   for the frame that closes it so it cannot take the same Escape;
-    /// - one of those opened since (the live state is checked too).
-    ///
-    /// Search bars and the palette are per-pane overlays that the terminal
-    /// widget gates itself rather than through `ui_overlay_open`, so they are
-    /// not part of [`Self::modal_other_than_layout_picker_open`].
+    /// focus (see [`Self::yielding_overlay_cover`]). While hidden it stays
+    /// open, returning once they are gone.
     pub(super) fn show_layout_picker(
         &mut self,
         ctx: &egui::Context,
@@ -216,12 +130,9 @@ impl FreminalGui {
         menu: MenuDropdown,
         tab_popup: TabBarPopup,
     ) {
-        if cover == OverlayCover::Covered
-            || self.modal_other_than_layout_picker_open(win)
-            || pane_overlay_open(win)
-            || menu == MenuDropdown::Open
-            || tab_popup == TabBarPopup::Open
-        {
+        let cover =
+            self.yielding_overlay_cover(win, WindowOverlay::LayoutPicker, cover, menu, tab_popup);
+        if cover == OverlayCover::Covered {
             return;
         }
         let outcome = win.layout_picker.show(
@@ -252,83 +163,15 @@ fn empty_library_hint(layouts_dir: Option<&Path>) -> String {
     )
 }
 
-/// Draw the scrolling list of `filtered` rows with `selected` highlighted.
-///
-/// When the keyboard just moved the selection (`selection_move`) the
-/// highlighted row is scrolled into view by the least amount that shows it,
-/// so stepping through a long library keeps the highlight visible without the
-/// list jumping. A mouse wheel or click never triggers it, so the list stays
-/// where the user scrolled it.
-fn show_rows(
-    ui: &mut egui::Ui,
-    layouts: &[LayoutSummary],
-    filtered: &[usize],
-    selected: usize,
-    selection_move: SelectionMove,
-) -> (
-    egui::scroll_area::ScrollAreaOutput<Option<egui::Rect>>,
-    Option<usize>,
-) {
-    let mut clicked = None;
-    let scroll = egui::ScrollArea::vertical()
-        .id_salt("layout_picker_list")
-        .max_height(360.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let mut selected_rect = None;
-            for (row, &index) in filtered.iter().enumerate() {
-                let Some(layout) = layouts.get(index) else {
-                    continue;
-                };
-                let selection = if row == selected {
-                    LayoutRowSelection::Selected
-                } else {
-                    LayoutRowSelection::Unselected
-                };
-                let response = layout_row(ui, layout, selection);
-                if selection == LayoutRowSelection::Selected {
-                    selected_rect = Some(response.rect);
-                    if selection_move == SelectionMove::Moved {
-                        response.scroll_to_me(None);
-                    }
-                }
-                if response.clicked() {
-                    clicked = Some(index);
-                }
-            }
-            selected_rect
-        });
-    (scroll, clicked)
-}
-
-/// Draw one row (the layout's name, and its description when it has one) and
-/// return its response; a click on it loads the layout.
-fn layout_row(
-    ui: &mut egui::Ui,
-    layout: &LayoutSummary,
-    selection: LayoutRowSelection,
-) -> egui::Response {
-    let fill = match selection {
-        LayoutRowSelection::Selected => ui.visuals().selection.bg_fill,
-        LayoutRowSelection::Unselected => Color32::TRANSPARENT,
-    };
-    Frame::NONE
-        .fill(fill)
-        .inner_margin(egui::Margin::symmetric(4, 2))
-        .show(ui, |ui| {
-            // Span the list so the whole row, not just its text, is the
-            // click target and the selection highlight.
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(&layout.name).truncate());
-                if let Some(description) = &layout.description {
-                    ui.add(egui::Label::new(egui::RichText::new(description).weak()).truncate());
-                }
-            });
-        })
-        .response
-        .interact(egui::Sense::click())
-        .clickable()
+/// Draw what one row holds: the layout's name, and its description when it
+/// has one.
+fn layout_row(ui: &mut egui::Ui, layout: &LayoutSummary) {
+    ui.horizontal(|ui| {
+        ui.add(egui::Label::new(&layout.name).truncate());
+        if let Some(description) = &layout.description {
+            ui.add(egui::Label::new(egui::RichText::new(description).weak()).truncate());
+        }
+    });
 }
 
 #[cfg(test)]
@@ -338,8 +181,13 @@ mod tests {
     use egui::{Key, Modifiers};
 
     use super::*;
+    use crate::gui::select_list::{SelectionMove, filter_by_label, show_rows};
     use crate::gui::test_support::gui_with_layout_library;
     use freminal_common::config::Config;
+
+    fn filter_layouts(layouts: &[LayoutSummary], query: &str) -> Vec<usize> {
+        filter_by_label(layouts, query, |layout| &layout.name)
+    }
 
     fn layout(name: &str) -> LayoutSummary {
         LayoutSummary {
@@ -388,7 +236,7 @@ mod tests {
             state.selected = 2;
         }
         picker.open();
-        assert_eq!(picker.state, Some(PickerState::default()));
+        assert_eq!(picker.state, Some(ListState::default()));
         picker.close();
         assert!(!picker.is_open());
     }
@@ -747,7 +595,15 @@ mod tests {
         };
         let mut seen = None;
         let output = ctx.run_ui(raw, |ui| {
-            let (scroll, _) = show_rows(ui, layouts, &filtered, selected, selection_move);
+            let (scroll, _) = show_rows(
+                ui,
+                WINDOW.list_id,
+                layouts,
+                &filtered,
+                selected,
+                selection_move,
+                &layout_row,
+            );
             seen = scroll.inner.map(|row| (scroll.inner_rect, row));
         });
         output.drop_without_applying_deltas();

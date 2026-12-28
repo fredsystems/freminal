@@ -666,6 +666,16 @@ pub enum KeyAction {
     // -- Tab actions --------------------------------------------------------
     /// Create a new tab.
     NewTab,
+    /// Open a list of the presets and start a new tab with the one chosen.
+    ///
+    /// The list shows the `[presets.<name>]` tables of the config. Type to
+    /// filter by name, use Up/Down to move the highlight, and press Enter or
+    /// click a preset to open the tab. Escape closes the list without opening
+    /// anything. The tab starts in the focused pane's directory, and the
+    /// preset's command, if it has one, is typed into its shell.
+    ///
+    /// Default binding: `Ctrl+Shift+Alt+T`.
+    NewTabWithPreset,
     /// Close the active tab.
     CloseTab,
     /// Switch to the next tab.
@@ -953,6 +963,7 @@ impl KeyAction {
     pub const fn name(self) -> &'static str {
         match self {
             Self::NewTab => "new_tab",
+            Self::NewTabWithPreset => "new_tab_with_preset",
             Self::CloseTab => "close_tab",
             Self::NextTab => "next_tab",
             Self::PrevTab => "prev_tab",
@@ -1034,6 +1045,7 @@ impl KeyAction {
     pub const fn display_label(self) -> &'static str {
         match self {
             Self::NewTab => "New Tab",
+            Self::NewTabWithPreset => "New Tab with Preset",
             Self::CloseTab => "Close Tab",
             Self::NextTab => "Next Tab",
             Self::PrevTab => "Previous Tab",
@@ -1112,6 +1124,7 @@ impl KeyAction {
     /// generating documentation.
     pub const ALL: &[Self] = &[
         Self::NewTab,
+        Self::NewTabWithPreset,
         Self::CloseTab,
         Self::NextTab,
         Self::PrevTab,
@@ -1202,6 +1215,7 @@ impl FromStr for KeyAction {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_ascii_lowercase().as_str() {
             "new_tab" => Ok(Self::NewTab),
+            "new_tab_with_preset" => Ok(Self::NewTabWithPreset),
             "close_tab" => Ok(Self::CloseTab),
             "next_tab" => Ok(Self::NextTab),
             "prev_tab" => Ok(Self::PrevTab),
@@ -1420,6 +1434,11 @@ fn register_tab_bindings(map: &mut BindingMap) {
     map.bind(
         KeyCombo::new(BindingKey::T, BindingModifiers::CTRL_SHIFT),
         KeyAction::NewTab,
+    );
+    // One modifier beyond `NewTab`: the same new tab, chosen from a list.
+    map.bind(
+        KeyCombo::new(BindingKey::T, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::NewTabWithPreset,
     );
     // Note: Ctrl+Shift+W is now ClosePane (registered in register_pane_bindings).
     // CloseTab has no default binding but can be configured by the user.
@@ -2008,7 +2027,7 @@ mod tests {
         // roundtrip test above covers ALL, and name() is exhaustive.
         assert_eq!(
             KeyAction::ALL.len(),
-            70,
+            71,
             "KeyAction::ALL should contain all variants"
         );
     }
@@ -2052,6 +2071,28 @@ mod tests {
             "paste_unsafe".parse::<KeyAction>(),
             Ok(KeyAction::PasteUnsafe)
         );
+    }
+
+    #[test]
+    fn new_tab_with_preset_parses_and_round_trips() {
+        let action = KeyAction::NewTabWithPreset;
+
+        assert_eq!(action.name(), "new_tab_with_preset");
+        assert_eq!(action.display_label(), "New Tab with Preset");
+        assert_eq!(KeyAction::from_str("new_tab_with_preset"), Ok(action));
+        assert_eq!(KeyAction::from_str(&action.to_string()), Ok(action));
+        assert!(KeyAction::ALL.contains(&action));
+    }
+
+    #[test]
+    fn new_tab_with_preset_has_its_own_default_combo() {
+        let map = BindingMap::default();
+        let combo = KeyCombo::new(BindingKey::T, BindingModifiers::CTRL_SHIFT_ALT);
+        let new_tab = KeyCombo::new(BindingKey::T, BindingModifiers::CTRL_SHIFT);
+
+        assert_eq!(map.lookup(&combo), Some(KeyAction::NewTabWithPreset));
+        assert_eq!(map.combo_for(KeyAction::NewTabWithPreset), Some(combo));
+        assert_eq!(map.lookup(&new_tab), Some(KeyAction::NewTab));
     }
 
     #[test]
@@ -2418,11 +2459,12 @@ mod tests {
         //        + ZoomPane(1) + NewWindow(1) + QuitAll(1) + ClearScrollback(1)
         //        + ToggleRecording(1) + UnfoldAll(1)
         //        + CopyLastCommandOutput(1) + ShowCommandHistory(1)
-        //        + ToggleBroadcastInput(1) + ResetTerminal(1) = 50
+        //        + ToggleBroadcastInput(1) + ResetTerminal(1)
+        //        + NewTabWithPreset(1) = 51
         assert_eq!(
             map.len(),
-            50,
-            "default binding map should have exactly 50 bindings"
+            51,
+            "default binding map should have exactly 51 bindings"
         );
     }
 
