@@ -5,10 +5,11 @@
 
 //! Parser-level coverage for ED (Erase in Display) and EL (Erase in Line).
 //! Exercises valid modes, default params, overflow, and malformed sequences,
-//! and verifies parser recovery.
+//! and verifies parser recovery. Also what an erase leaves in the snapshot's
+//! row joins.
 
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
-use freminal_terminal_emulator::ansi::FreminalAnsiParser;
+use freminal_terminal_emulator::{RowJoin, ansi::FreminalAnsiParser, interface::TerminalEmulator};
 
 fn push_seq(seq: &str) -> Vec<TerminalOutput> {
     let mut parser = FreminalAnsiParser::default();
@@ -81,4 +82,21 @@ fn ed_el_overflow_and_malformed_and_recovery() {
         !rec.is_empty(),
         "Recovery path produced no output after malformed + valid sequences"
     );
+}
+
+#[test]
+fn el_2_in_a_soft_wrapped_screen_ends_only_the_wrap_onto_the_next_row() {
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator.internal.set_win_size(80, 24, 8, 16);
+    // One line that fills the screen.
+    emulator.internal.handle_incoming_data(&[b'a'; 80 * 24]);
+    let mut expected = [RowJoin::ContinueLogicalLine; 24];
+    expected[0] = RowJoin::NewLogicalLine;
+    assert_eq!(*emulator.build_snapshot().row_joins, expected, "setup");
+
+    // EL 2 on screen row 11, counting from 0.
+    emulator.internal.handle_incoming_data(b"\x1b[12;1H\x1b[2K");
+
+    expected[12] = RowJoin::NewLogicalLine;
+    assert_eq!(*emulator.build_snapshot().row_joins, expected);
 }

@@ -1390,6 +1390,52 @@ or the goldens. **Scope:** Small (one workflow trigger, one reordered comparison
 
 ---
 
+### B.89 — Full Rows Overwritten Without an Erase Stay Joined
+
+**Severity: Low** | **Reference: Task 263 (ruling R263.4)**
+
+An erase ends a soft wrap; writing over the row does not. A program that goes back to a wrapped line and
+prints full-width rows over it, each ended by a newline and with no erase first, leaves the second row
+marked as a continuation of the first, and widening the window joins them. xterm and Ghostty keep the
+wrap here too. kitty does not: its flag lives in the last cell, so writing that cell clears it.
+
+**Why it is deferred:** the fix is a check on the text write path, whenever a write covers the row's last
+column without wrapping. That is the hottest path in the buffer, and the change would affect
+every program that repaints a wrapped line in place, not only those that erase.
+
+**Approach:** end the wrap when a line feed or cursor move leaves a row whose last column was rewritten
+since the row last wrapped, which keeps the check off the per-cell path. Measure the parser and insert
+benchmarks before and after. Tests: rewritten full rows stay apart on widening, and a line repainted in
+place keeps its wrap.
+**Trigger:** a report of lines joined on widening where the recording shows no erase, or other work that
+already tracks writes to the last column.
+**Scope:** Medium.
+
+### B.90 — Moving Lines Leaves a Stale Wrap Mark
+
+**Severity: Low** | **Reference: Task 263 (cleanup entry 263.C1)**
+
+Found by Task 263's branch review; older than that task.
+
+IL, DL and a scroll inside a region keep the mark that says the region's top row continues the row above it.
+When an unrelated line lands on that row, the two join on widening, and in line selection and copy: at 10
+columns, `abcdefghijklm`, `two`, then deleting the second row gives `abcdefghijtwo`.
+
+- **Impact:** programs that delete, insert or scroll lines directly below a wrapped line. Cosmetic until a
+  resize, a copy or a line selection.
+- **Peers:** xterm keeps the flag and does not reflow. Ghostty resets it because it reflows
+  (`Terminal.zig`, `rowClearWrap`), and its comment says VTE and iTerm2 do the same.
+- **Decision needed:** depart from xterm, as `R263.1` did for EL 2. `?45` changes with it.
+- **Approach:** end the wrap into the region's top row in place of `Buffer::restore_slot_join`, and decide the
+  row below the region's bottom the same way. A scroll of the whole screen must not split a line that
+  continues into the scrollback.
+- **Verification:** reflow tests for IL, DL, SU, SD and region line feeds, and `multicell_ops` replayed.
+
+**Trigger:** the maintainer rules on departing from xterm, or a report of lines joined after a line delete,
+insert or region scroll. **Scope:** Small to Medium.
+
+---
+
 ### B.91 — A Pane That Cannot Start Takes Its Layout Neighbors With It
 
 **Severity: Low** | **Reference: `265.C4`**
@@ -1424,6 +1470,38 @@ Measured after that limit, for one error toast: 50 chars a frame for a 40-char d
 chars, and 2,211 for anything from 1,024 chars up. That took about 2, 31 and 44 µs in a release
 build on a shared machine, so the times are approximate. Judge from that whether it is worth doing.
 **Scope:** Small.
+
+---
+
+### B.93 — The ED 0 Benchmarks Do Not Give Stable Times
+
+**Severity: Low** | **Reference: Task 263 (cleanup entry 263.C8)**
+
+Found by Task 263's Criterion run. `bench_erase_display/erase_to_end_of_display_80x24` and
+`erase_to_end_of_display_from_home_80x24` moved between -33% and +61% from round to round, before against after, on
+a machine at least 97% idle at each sample. Most other benchmarks in the same rounds stayed within a few percent.
+
+- **Impact:** a time from either is not evidence for or against a small change until this is diagnosed. Nothing in the
+  output says so. Their Callgrind counts repeat exactly and can be used.
+- **Measured since:** both cases on one unchanged build, five rounds, with the buffer dropped inside the timed part and
+  with it returned:
+
+  | Case          | Dropped               | Returned              |
+  | ------------- | --------------------- | --------------------- |
+  | Cursor at end | 8.9 us, -43% to +6%   | 0.6 us, -28% to +9%   |
+  | From home     | 9.1 us, -9% to +10%   | 5.8 us, -5% to +8%    |
+
+- **Known:** freeing the buffer is about 93% of what the cursor-at-end case measures.
+- **Not known:** why the times move. Returning the buffer narrows the spread and does not end it, so there is another
+  cause. `erase_display_200x50` also drops its buffer inside the timed part and stayed within 5%.
+- **State:** the from-home case now returns its buffer. It is much steadier and **still not fit to judge a small
+  change**. The cursor-at-end case is unchanged.
+- **Approach:** find the other cause first, then correct the cursor-at-end case. That changes what it times, so earlier
+  times stop being comparable. The full clears, the scrollback erases and most existing snapshot benchmarks also time a
+  drop. Do not delete any of them.
+- **Verification:** five rounds of one unchanged build agree within 2%.
+
+**Trigger:** the next change to ED 0, or to a benchmark shaped like these, that needs a time. **Scope:** Small.
 
 ---
 

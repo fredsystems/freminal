@@ -1415,6 +1415,62 @@ fn settle_setup_reflow(emulator: &mut TerminalEmulator) {
     );
 }
 
+/// The partial-dirty path with a line erase as the edit, on a screen that is
+/// one soft-wrapped line and on one of 24 separate lines. EL 2 on the middle
+/// row ends its wrap onto the row below it, which only the first screen has.
+/// The wrap onto the erased row itself stays.
+fn bench_snapshot_after_el2(
+    group: &mut criterion::BenchmarkGroup<criterion::measurement::WallTime>,
+) {
+    let text_row = [b'a'; 80];
+    // EL 2 on screen row 11, counting from 0.
+    let erase = b"\x1b[12;1H\x1b[2K";
+    for (id, separator, join) in [
+        (
+            "build_snapshot_80x24_after_el2_wrapped",
+            &b""[..],
+            freminal_terminal_emulator::RowJoin::ContinueLogicalLine,
+        ),
+        (
+            "build_snapshot_80x24_after_el2_unwrapped",
+            &b"\r\n"[..],
+            freminal_terminal_emulator::RowJoin::NewLogicalLine,
+        ),
+    ] {
+        let screen = [&text_row[..]; 24].join(separator);
+        let build = || {
+            let mut emulator = TerminalEmulator::dummy_for_bench();
+            emulator.internal.set_win_size(80, 24, 8, 16);
+            emulator.internal.handle_incoming_data(&screen);
+            // Warm the cache: mark all rows clean.
+            let warm = emulator.build_snapshot();
+            settle_setup_reflow(&mut emulator);
+            (emulator, warm)
+        };
+
+        let (_, warm) = build();
+        assert_eq!(warm.row_joins.len(), 24, "fixture must fill the screen");
+        assert!(
+            warm.row_joins[1..].iter().all(|row| *row == join),
+            "fixture rows must be joined as the id says"
+        );
+
+        group.bench_function(id, |b| {
+            // The emulator is borrowed and the snapshot returned, so that
+            // dropping them is not timed.
+            b.iter_batched_ref(
+                || {
+                    let (mut emulator, _) = build();
+                    emulator.internal.handle_incoming_data(erase);
+                    emulator
+                },
+                |emulator| std::hint::black_box(emulator.build_snapshot()),
+                criterion::BatchSize::PerIteration,
+            );
+        });
+    }
+}
+
 // ---------------------------------------------------------------
 // bench_build_snapshot — snapshot production cost on pre-populated emulator
 //
@@ -1438,6 +1494,10 @@ fn settle_setup_reflow(emulator: &mut TerminalEmulator) {
 //   build_snapshot_80x24_clean_pending_reflow
 //     The clean path without the acknowledgement: every snapshot carries one
 //     pending reflow entry, as between a resize and the GUI's next frame.
+//
+//   build_snapshot_80x24_after_el2_wrapped / _unwrapped
+//     The partial-dirty path after EL 2 on one middle row, on a screen of one
+//     soft-wrapped line (the erase ends one wrap) and on one of 24 lines.
 //
 //   build_snapshot_80x24_partial_dirty
 //     Measures the *partial-dirty path*: exactly ONE visible row is dirtied
@@ -1557,6 +1617,8 @@ fn bench_build_snapshot(c: &mut Criterion) {
             criterion::BatchSize::PerIteration,
         );
     });
+
+    bench_snapshot_after_el2(&mut group);
 
     // ── Dirty path over non-ASCII text ──────────────────────────────────────
     // Same shape as the dirty path above: a freshly filled emulator and one

@@ -19,7 +19,9 @@
 //! refers to a table: a hyperlink is an `Arc<Url>` and travels with the
 //! cell's format tag.
 
-use freminal_common::buffer_states::{cluster_table::ClusterTable, tchar::TChar};
+use freminal_common::buffer_states::{
+    cluster_table::ClusterTable, tchar::TChar, text_sizing::MulticellGeometry,
+};
 
 use crate::{
     cell::{Cell, CellRole},
@@ -46,6 +48,8 @@ struct CapturedRow {
     origin: RowOrigin,
     join: RowJoin,
     line_width: LineWidth,
+    /// Where a write wrapped off the row, if it is known.
+    wrap_column: Option<usize>,
 }
 
 /// Rows of the live screen copied out of a [`Buffer`], owned and free of row
@@ -81,26 +85,58 @@ pub enum RestoreOutcome {
     WidthChanged,
 }
 
-/// Blank every cell of a text sizing block that does not lie wholly within
-/// `rows`, keeping each blanked cell's format tag.
+/// Blank every cell of a text sizing block that `rows` does not hold the
+/// top-left cell and all the rows of, keeping each blanked cell's format tag.
 ///
 /// A block is stored whole or not at all, and a cut at the top or bottom of a
-/// captured range would leave part of one.
+/// captured range would leave part of one. So would copying the part of a block
+/// that is left on the screen after its top rows have gone, however much room
+/// there is above it.
 fn blank_cut_blocks(rows: &mut [Vec<Cell>]) {
-    let count = rows.len();
-    for (index, cells) in rows.iter_mut().enumerate() {
-        for cell in cells.iter_mut() {
-            let Some(geometry) = cell.multicell() else {
-                continue;
-            };
-            let whole = index
-                .checked_sub(usize::from(geometry.dy()))
-                .is_some_and(|top| top + geometry.rows() <= count);
-            if !whole {
-                *cell = Cell::blank_with_tag(cell.tag().clone());
-            }
-        }
+    // Decided from the rows as copied, before any cell is blanked.
+    let cut: Vec<(usize, usize)> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(row, cells)| {
+            let rows = &*rows;
+            cells.iter().enumerate().filter_map(move |(col, cell)| {
+                let geometry = cell.multicell()?;
+                (!holds_whole_block(rows, row, col, geometry)).then_some((row, col))
+            })
+        })
+        .collect();
+    for (row, col) in cut {
+        let cell = &mut rows[row][col];
+        *cell = Cell::blank_with_tag(cell.tag().clone());
     }
+}
+
+/// Whether `rows` holds the whole height of the block the cell at `row`,
+/// `col` belongs to: its top-left cell is where `geometry` puts it, and its
+/// last row is among `rows`.
+///
+/// The shape is enough to know the block, and its text need not match. History
+/// eviction and the alternate screen take a block's top rows, which the
+/// top-left test catches. DECALN can overwrite a block's lower rows and leave
+/// its top rows in the scrollback; this does not look for that, so such a
+/// remnant brought back onto the screen is copied as if it were whole.
+fn holds_whole_block(
+    rows: &[Vec<Cell>],
+    row: usize,
+    col: usize,
+    geometry: MulticellGeometry,
+) -> bool {
+    let (Some(top), Some(left)) = (
+        row.checked_sub(usize::from(geometry.dy())),
+        col.checked_sub(usize::from(geometry.dx())),
+    ) else {
+        return false;
+    };
+    top + geometry.rows() <= rows.len()
+        && rows[top]
+            .get(left)
+            .and_then(Cell::multicell)
+            .is_some_and(|origin| geometry.with_offset(0, 0) == Some(origin))
 }
 
 /// The cell for `captured`, with its text interned in `table`.
@@ -154,7 +190,10 @@ impl Buffer {
     /// (`first > last`), or when a row of it is past the screen height or has
     /// not been created yet.
     ///
-    /// Text sizing blocks that the range cuts are blanked in the copy.
+    /// A text sizing block is copied only when the range holds its top-left
+    /// cell and has room for all its rows. The cells of any other, such as one
+    /// the range cuts or what is left of one whose top rows have gone, are
+    /// blanked in the copy.
     #[must_use]
     pub fn capture_visible_rows(&self, first: usize, last: usize) -> Option<CapturedRows> {
         if first > last || last >= self.height {
@@ -165,22 +204,25 @@ impl Buffer {
         for screen_row in first..=last {
             let row = &self.rows[self.screen_row_index(screen_row)?];
             cell_rows.push(row.cells().to_vec());
-            rows.push((row.origin, row.join, row.line_width));
+            rows.push((row.origin, row.join, row.line_width, row.wrap_column()));
         }
         blank_cut_blocks(&mut cell_rows);
 
         let rows = cell_rows
             .into_iter()
             .zip(rows)
-            .map(|(cells, (origin, join, line_width))| CapturedRow {
-                cells: cells
-                    .into_iter()
-                    .map(|cell| self.captured_cell(cell))
-                    .collect(),
-                origin,
-                join,
-                line_width,
-            })
+            .map(
+                |(cells, (origin, join, line_width, wrap_column))| CapturedRow {
+                    cells: cells
+                        .into_iter()
+                        .map(|cell| self.captured_cell(cell))
+                        .collect(),
+                    origin,
+                    join,
+                    line_width,
+                    wrap_column,
+                },
+            )
             .collect();
         Some(CapturedRows {
             rows,
@@ -214,7 +256,8 @@ impl Buffer {
     /// Write `rows` at screen rows `0..n` of the active screen, clipped to the
     /// screen height, replacing what those rows held.
     ///
-    /// Each row gets its captured cells, origin, join and line width. Rows
+    /// Each row gets its captured cells, origin, join and line width, and the
+    /// column it wrapped at when the next row written continues it. Rows
     /// below the written ones are left as they were, and rows the screen has
     /// not grown yet are created. The written rows are marked dirty and their
     /// flatten cache entries dropped, as every other write does, so they are
@@ -263,6 +306,15 @@ impl Buffer {
             row.line_width = captured.line_width;
             for cell in cells {
                 row.cells_mut_push(cell);
+            }
+            // The column is a statement about the row below, so it goes back
+            // only with a continuation restored under this row.
+            if let Some(column) = captured.wrap_column
+                && rows.rows[..count]
+                    .get(screen_row + 1)
+                    .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
+            {
+                row.set_wrap_column(column);
             }
             row.mark_dirty();
             self.rows.invalidate(index);

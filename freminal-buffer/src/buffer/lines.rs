@@ -853,6 +853,8 @@ impl Buffer {
     ///
     /// Wide-glyph cleanup is delegated to [`Row::delete_cells_at`] /
     /// [`Row::delete_cells_at_with_right_limit`].
+    ///
+    /// A delete ends the row's soft wrap, as xterm's `DeleteChar` does.
     pub fn delete_chars(&mut self, n: usize) {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
@@ -904,6 +906,7 @@ impl Buffer {
         } else {
             self.rows[row].delete_cells_at(col, n, &tag);
         }
+        self.end_wrap_of(row);
 
         self.debug_assert_invariants();
     }

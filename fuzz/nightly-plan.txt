@@ -19,6 +19,9 @@
 # when it started running two parsers per input were added rather than taken:
 # no other entry was plateaued with minutes to spare, and 93 minutes plus the
 # job's overhead allowance stays far inside its time limit.
+#
+# TEMPORARY: the total is 97 while multicell_ops has four extra minutes (see
+# its entry). Nothing here expires on its own; put it back by hand.
 
 # Sits on the trust boundary (terminal output), grew every night, gained 1,030
 # edges on the first night with the newest code, and is the slowest per input.
@@ -49,7 +52,14 @@ file_transfer_session 6
 # ft 43724 to 44495), so it gets four minutes: the three local-file parsers
 # below gave up four between them, being the lowest-risk targets with the
 # slowest growth.
-multicell_ops 4
+#
+# TEMPORARY, 8 instead of 4 until it has had 14 nightly runs: the target now
+# unpacks and checks the compressed history when an input ends, and judges a
+# primary screen left behind the alternate one. The corpus was collected while
+# it could not see either, so passing it says little about them. The minutes
+# are added, not taken from another target. Then return it to 4, unless
+# coverage is still growing in the last quarter of its runs.
+multicell_ops 8
 # The packed cell attribute word (weight, blink, every SGR decoration) against
 # an independent per-field model, through the real handler, scrollback
 # compaction and the row byte encoding. Direct data-model target, so fast and

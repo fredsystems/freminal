@@ -31,12 +31,25 @@
 //!   One case is not checked, the place the buffer is documented to leave a
 //!   partial block: a block whose top rows have left the retained rows
 //!   (scrollback eviction, or the alternate screen dropping top rows), and the
-//!   lower rows that are left of it as they move. While any retained row is
-//!   packed into a compressed block, the partial blocks remembered from
-//!   earlier checks are kept even when no cell of them is seen: a block whose
-//!   top row is packed is invisible to the scan, and an unscroll can restore
-//!   the top row on its own. The memory is dropped again once no row is
+//!   lower rows that are left of it as they move. Each screen's memory of them
+//!   is forgotten when that screen's rows are replaced, by a reflow (the parked
+//!   primary's too), a reset or a cleared alternate screen. While any retained
+//!   row is packed into a compressed block, the partial blocks remembered from
+//!   earlier checks are kept even when no cell of them is seen: what is left
+//!   of one can sit in a packed row, out of the scan's sight, and come back
+//!   when that row is unpacked. The memory is dropped again once no row is
 //!   packed.
+//!
+//!   Compressed history is not read while the input runs, nor is the primary
+//!   screen while the alternate one shows. After the last operation the
+//!   history is unpacked and these structure rules are run over the primary
+//!   screen once more ([`Session::judge_history`]): when it has packed rows,
+//!   and always when the input ends on the alternate screen. Left unjudged:
+//!   damage in rows dropped before the input ends; a torn block with the size,
+//!   sizing, text and column of a partial one that is remembered, whether or
+//!   not any row is packed, and, while one is, even after the partial one is
+//!   gone; and a block whose top row left the buffer while a row it should
+//!   still cover was packed, which is taken to be partial.
 //! - **Row marks cover the cells**: a row's block mark is at least what its
 //!   cells need.
 //! - **Wide glyphs are whole**: every filler cell directly follows a head,
@@ -130,6 +143,16 @@
 //!   translation sends its top row, or gone: no lower-row cell of it is left in
 //!   any retained row. A block that cannot be told from another (same size,
 //!   text and left column), or that has a packed row, is not followed.
+//! - **Soft wraps end when they must, and only then** (`erased_wrap`): an erase
+//!   ends wraps only on the rows its sequence clears itself. The cursor row
+//!   after ECH, DCH or EL 2 and after an EL 0 with the cursor in column 0, the
+//!   rows ED clears, and the first screen row's mark after a full clear are not
+//!   left wrapped; the cursor row after EL 1 or ED 1 ends its wrap exactly when
+//!   no text is left on it; every other wrapping row, the cursor row of an EL 0
+//!   from any other column among them, still wraps after ECH, DCH, ICH, EL,
+//!   partial ED and a line size change, whatever its cells did; and a text
+//!   write that caused no scroll (either insert mode) ends no wrap. What is not
+//!   held is listed there.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -153,6 +176,7 @@
 mod attribute_change;
 mod cluster_identity;
 mod driver;
+mod erased_wrap;
 mod ops;
 mod oracles;
 mod reclaim_text;
@@ -164,7 +188,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub use driver::{RunFailure, Session};
+pub use driver::{HistoryJudgement, RunFailure, Session};
 pub use ops::{
     AlternateEntry, AttributeChoice, EraseDisplay, EraseLine, Header, Input, MAX_OPS, Op,
     SCROLLBACK_LIMITS, SNAPSHOT_SPACINGS, decode_input,

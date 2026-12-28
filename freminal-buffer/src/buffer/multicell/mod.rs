@@ -82,6 +82,14 @@ pub(super) struct LowerRowSkip {
     pub(super) resume_col: usize,
 }
 
+/// Whether a block reaches across the boundary above a row
+/// (see `Buffer::boundary_above`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundaryAbove {
+    Crossed,
+    Clear,
+}
+
 /// What blanking a block does to the cells it takes apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockBlanking {
@@ -859,7 +867,8 @@ impl Buffer {
     /// Erase the whole of the block `hit` met, on every row it covers, rows in
     /// the scrollback included (decompressed first). A row above the first one
     /// the buffer holds (the block's top was evicted) is skipped. Rows of the
-    /// scrollback the block does not cover are untouched.
+    /// scrollback the block does not cover are untouched. No soft wrap changes:
+    /// an erase ends wraps only on the rows its sequence clears itself.
     fn erase_tall_block_whole(&mut self, hit: TallBlockHit) {
         self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
     }
@@ -947,10 +956,47 @@ impl Buffer {
             return;
         }
         for hit in self.tall_block_hits(seam, 0..self.width) {
-            let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
-            if top < seam {
+            if self.boundary_above(hit) == BoundaryAbove::Crossed {
                 self.erase_tall_block_whole(hit);
             }
+        }
+    }
+
+    /// Whether the block `hit` met really reaches across the boundary above
+    /// the row it was found on: the row above holds the block's previous row,
+    /// in the cell at the block's left edge.
+    ///
+    /// The block's geometry alone cannot say. When the upper rows of a block
+    /// are evicted the lower ones stay, still numbered from the lost top, and
+    /// nothing above them is theirs. DECALN can also overwrite a block's lower
+    /// rows and leave its top rows in the scrollback. Either way the question
+    /// is only about this boundary, and the block crosses it exactly when the
+    /// rows on both sides are its own, which the row found and the one above
+    /// it settle. A packed row is read without being restored.
+    fn boundary_above(&self, hit: TallBlockHit) -> BoundaryAbove {
+        let Some((above, expected)) = hit
+            .at_row
+            .checked_sub(1)
+            .zip(hit.geometry.dy().checked_sub(1))
+            .and_then(|(above, dy)| Some((above, hit.geometry.with_offset(0, dy)?)))
+        else {
+            return BoundaryAbove::Clear;
+        };
+        if self
+            .rows
+            .get(above)
+            .is_none_or(|row| row.blocks() != RowBlocks::Tall)
+        {
+            return BoundaryAbove::Clear;
+        }
+        let held = self
+            .row_cells_for_read(above)
+            .get(hit.start_col)
+            .and_then(Cell::multicell);
+        if held == Some(expected) {
+            BoundaryAbove::Crossed
+        } else {
+            BoundaryAbove::Clear
         }
     }
 
@@ -1144,11 +1190,17 @@ impl Buffer {
         }
         // A block that reaches past the edge opposite the lines that leave.
         for hit in self.tall_block_hits(edge, cols) {
-            let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
-            let bottom = top + hit.geometry.rows() - 1;
             let crosses = match direction {
-                IndexDirection::Up => bottom > last,
-                IndexDirection::Down => top < first,
+                IndexDirection::Up => {
+                    // Counted down from the row it was found on: counting from
+                    // the top would be wrong for a block whose top is evicted.
+                    let below = hit
+                        .geometry
+                        .rows()
+                        .saturating_sub(usize::from(hit.geometry.dy()) + 1);
+                    hit.at_row + below > last
+                }
+                IndexDirection::Down => self.boundary_above(hit) == BoundaryAbove::Crossed,
             };
             if crosses {
                 self.erase_tall_block_whole(hit);
