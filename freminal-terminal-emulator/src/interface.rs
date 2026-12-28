@@ -11,6 +11,19 @@ use std::time::{Duration, Instant};
 /// The fewest columns a terminal can be resized to (see `Buffer::MIN_COLUMNS`).
 pub const MIN_COLUMNS: usize = freminal_buffer::buffer::Buffer::MIN_COLUMNS;
 
+/// The size to start a terminal at when `size` was asked for: a width below
+/// [`MIN_COLUMNS`] becomes that many, with cells as wide as they were. A width
+/// of 0 is left alone, because it means the width is not known yet.
+const fn spawn_size(mut size: FreminalTerminalSize) -> FreminalTerminalSize {
+    if let Some(cell_width) = size.pixel_width.checked_div(size.width)
+        && size.width < MIN_COLUMNS
+    {
+        size.width = MIN_COLUMNS;
+        size.pixel_width = cell_width.saturating_mul(MIN_COLUMNS);
+    }
+    size
+}
+
 /// Cached flat representation of the visible window stored between snapshots.
 ///
 /// Two separate `Arc<Vec<T>>` fields match the types in `TerminalSnapshot`
@@ -634,6 +647,10 @@ impl TerminalEmulator {
     /// environment's `term` is set on the child's environment and reported by
     /// XTGETTCAP `TN`, so the two cannot disagree.
     ///
+    /// An `initial_size` one column wide starts the terminal, and the child, at
+    /// [`MIN_COLUMNS`]: a resize would take it there anyway, after wide
+    /// characters written before it were lost.
+    ///
     /// # Errors
     ///
     pub fn new(
@@ -652,6 +669,7 @@ impl TerminalEmulator {
             sudo_terminfo,
             term,
         } = spawn_env;
+        let initial_size = spawn_size(initial_size);
         // Two channels feed the PTY writer thread:
         // `write_tx`, unbounded, carries user input; `reply_tx`, bounded,
         // carries terminal-generated replies, so output made of queries cannot
@@ -4776,6 +4794,66 @@ mod tests {
             (132, 43),
             "the first snapshot must carry the spawn grid, not the default one"
         );
+    }
+
+    /// The child is told the size the screen has, also when one column was asked
+    /// for: it reports its own window size here.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_asked_to_start_one_column_wide_starts_at_two() {
+        let initial_size = FreminalTerminalSize {
+            width: 1,
+            height: 5,
+            pixel_width: 8,
+            pixel_height: 5 * 16,
+        };
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from("stty size"),
+        ];
+        let term = freminal_common::term_name::TermName::default();
+        let cwd = std::env::temp_dir();
+        let spawn_env = PaneSpawnEnv {
+            program: crate::io::PaneProgram::Command(&command),
+            cwd: Some(&cwd),
+            extra_env: None,
+            shell_override: None,
+            term_program: crate::io::TermProgramEnv::Omit,
+            sudo_terminfo: crate::io::SudoTerminfo::Unchanged,
+            term: &term,
+        };
+
+        let (mut emu, pty_rx) =
+            TerminalEmulator::new(&Args::default(), None, initial_size, 0, spawn_env)
+                .expect("spawn a PTY child");
+        assert_eq!(emu.win_size(), (2, 5));
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut told = Vec::new();
+        while !told.contains(&b'\n') {
+            let read = pty_rx.recv_deadline(deadline).expect("the child reports");
+            told.extend_from_slice(&read.buf[..read.read_amount]);
+        }
+        assert_eq!(String::from_utf8_lossy(&told).trim(), "5 2");
+    }
+
+    #[test]
+    fn a_spawn_size_keeps_its_cell_width_and_an_unknown_width() {
+        let size = |width, pixel_width| {
+            let size = spawn_size(FreminalTerminalSize {
+                width,
+                height: 5,
+                pixel_width,
+                pixel_height: 80,
+            });
+            (size.width, size.pixel_width)
+        };
+        assert_eq!(size(1, 8), (2, 16));
+        assert_eq!(size(1, 0), (2, 0));
+        assert_eq!(size(2, 16), (2, 16));
+        assert_eq!(size(80, 640), (80, 640));
+        assert_eq!(size(0, 0), (0, 0), "0 stands for the default width");
     }
 
     // ── PTY read backpressure ────────────────────────────────────────────────
