@@ -1618,7 +1618,8 @@ to the PTY thread's loop. **Scope:** Small.
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C24)**
 
-Three gaps, found when every platform failed on a pull request whose branch had passed every local check:
+Four gaps. The first three were found when every platform failed on a pull request whose branch had passed
+every check on the list:
 
 - **Nothing builds the merge result.** CI builds the branch merged with `main`. A method removed on one side
   and called on the other merges without a conflict and does not compile.
@@ -1626,12 +1627,15 @@ Three gaps, found when every platform failed on a pull request whose branch had 
   the path: 1.101.0 in the dev shell, not 1.96.0. It passes there whatever the code needs.
 - **`cargo xtask check-macos` leaves out `freminal` and `freminal-notify`**, since one build script needs
   Apple's headers. A stand-in C compiler that writes empty files is enough to lint both from Linux.
+- **`cargo xtask lint-typos` is not on the list of mandatory checks in `agents.md`.** Of the local commands,
+  only `lint` and `ci` include it. It reads test data as well as prose: it failed on a two-letter search
+  pattern that no reviewer would question.
 
 **Approach:** an `xtask` command that writes out the merge of `HEAD` and `origin/main` (`git merge-tree
---write-tree`, `git archive`) and runs `cargo check --workspace --all-targets --all-features` on it, added to
-the list of checks before a pull request in `agents.md`; a 1.96.0 toolchain in the dev shell that `check-msrv`
-selects, and a failure when the compiler is not the declared version; the stand-in compiler for
-`check-macos`. **Trigger:** the next change to `xtask` or the dev shell. **Scope:** Small.
+--write-tree`, `git archive`) and runs `cargo check --workspace --all-targets --all-features` on it, added with
+`lint-typos` to the list of checks before a pull request in `agents.md`; a 1.96.0 toolchain in the dev shell
+that `check-msrv` selects, and a failure when the compiler is not the declared version; the stand-in
+compiler for `check-macos`. **Trigger:** the next change to `xtask` or the dev shell. **Scope:** Small.
 
 ---
 

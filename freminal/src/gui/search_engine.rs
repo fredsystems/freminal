@@ -629,10 +629,11 @@ mod tests {
 
     #[test]
     fn anchors_are_the_ends_of_a_row_and_no_match_crosses_rows() {
-        let text = text_of(&["ab", "ab"]);
-        assert_eq!(positions(&scan(&text, pattern("^a"))), [(0, 0), (1, 0)]);
-        assert_eq!(positions(&scan(&text, pattern("b$"))), [(0, 1), (1, 1)]);
-        assert_eq!(positions(&scan(&text, pattern("ba"))), []);
+        let text = text_of(&["xy", "xy"]);
+        assert_eq!(positions(&scan(&text, pattern("^x"))), [(0, 0), (1, 0)]);
+        assert_eq!(positions(&scan(&text, pattern("y$"))), [(0, 1), (1, 1)]);
+        // The end of the first row and the start of the second.
+        assert_eq!(positions(&scan(&text, pattern("yx"))), []);
     }
 
     #[test]
