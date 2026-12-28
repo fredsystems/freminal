@@ -8372,7 +8372,8 @@ the global theme.
 
 ### Parse errors drop values and keep keys
 
-A config or layout parse error names the key, line and column and never quotes the value: the
+A config or layout parse error gives the line and column, names the key when the file is valid TOML,
+and never quotes the value: the
 message reaches the log and a toast, and any value may be a secret. Keys are not secrets, and an
 error with neither would be useless. This covers only what the parser reports. Validation runs on
 values that loaded, and quotes some on purpose (an unknown theme name). Because a derived struct

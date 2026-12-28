@@ -108,13 +108,13 @@ This applies to new panes. You lose the extra capabilities that only the fremina
 
 A `[shell] term` value is rejected, with a warning in the log, if it is empty, longer than 128 bytes, or contains whitespace, control characters or `/`. Freminal then uses the default. It does not check that an entry of that name exists, so a typo gives you the "unknown terminal type" message above.
 
-A `TERM` in a pane's or layout's `env` table overrides the setting for that pane (an empty value is ignored; on Windows the key matches in any case). It is used exactly as written, without the checks above:
+A `TERM` in the `env` table of a layout's pane or of a [preset](configuration.md#presets) overrides the setting for that pane (an empty value is ignored; on Windows the key matches in any case). It is used exactly as written, without the checks above:
 
 ```toml
 env = { TERM = "xterm-256color" }
 ```
 
-The order is: the pane's `env`, then `[shell] term`, then the default. See [layouts](layouts.md) for the `env` table, and the [config reference](/docs/config/) for every option.
+The order is: the pane's `env`, then its preset's `env`, then `[shell] term`, then the default. See [layouts](layouts.md) for the `env` table, and the [config reference](/docs/config/) for every option.
 
 ## Keep TERMINFO under sudo
 

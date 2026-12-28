@@ -13,6 +13,9 @@ to choose which edge it sits on. See [the configuration reference](/docs/config/
 
 - **Open a tab:** click the `+` button at the end of the strip, choose **Tab** > **New Tab**, or
   press the `new_tab` key. The new tab goes at the end of the strip.
+- **Open a tab with a preset:** choose **Tab** > **New Tab with Preset...**, or press the
+  `new_tab_with_preset` key, and pick one from the list. See
+  [presets](configuration.md#presets).
 - **Switch tabs:** click a tab, choose **Tab** > **Next Tab** or **Previous Tab**, or use the
   keys in the table below.
 - **Close a tab:** click the close button on the tab, or choose **Tab** > **Close Tab**. A
@@ -34,6 +37,7 @@ how to write a chord are in [the keybindings reference](/docs/keybindings/).
 | Action                       | Default chord                    |
 | ---------------------------- | -------------------------------- |
 | `new_tab`                    | `Ctrl+Shift+T`                   |
+| `new_tab_with_preset`        | `Ctrl+Shift+Alt+T`               |
 | `close_tab`                  | none                             |
 | `next_tab`                   | `Ctrl+Tab`                       |
 | `prev_tab`                   | `Ctrl+Shift+Tab`                 |

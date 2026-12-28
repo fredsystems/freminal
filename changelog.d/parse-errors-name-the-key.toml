@@ -1,7 +1,11 @@
 kind = "changed"
 area = "config"
-summary = "Errors in config and layout files name the key that is wrong and no longer quote its value."
+summary = "A value of the wrong type in a config or layout file is now reported by its key, without quoting the value."
 details = """
-The line and column are still given. A value can be a password or a token, and these messages reach
-the log and on-screen notices. Anything that matched on the old wording needs updating.
+Such a value can be a password or a token, and these messages reach the log and on-screen notices. The
+line and column are still given. The old wording is gone, so anything that matched on it needs
+updating.
+
+A value of the right type that freminal then refuses, such as an unknown theme name, is still shown. A
+file that is not valid TOML is reported by line and column only.
 """

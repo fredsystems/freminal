@@ -209,9 +209,14 @@ bell. A layout that names the old name opens that pane without a preset and tell
 
 `env` values are plain text in the config file. When freminal saves a config file in which any
 preset sets a variable, it makes the file readable by you alone (Linux, BSD and macOS). It does not
-change the permissions of a file you write by hand, of one that home-manager generates, or of the
-target of a symbolic link. Set those yourself, and do not put a secret into a home-manager setting:
-the Nix store is readable by every user of the machine.
+change the permissions of a file you write by hand or of the target of a symbolic link, so set those
+yourself.
+
+Do not put a secret into a home-manager setting. The file home-manager generates is in the Nix store,
+which every user of the machine can read, and you cannot change its permissions. Put your presets in
+a file of your own outside the store, readable by you alone, and point the `FREMINAL_CONFIG`
+environment variable at it. Its `[presets]` replaces the whole set, so it must hold every preset you
+want.
 
 A preset's command is typed into the shell, so a [recording](recording.md) holds it as it holds
 anything you type.

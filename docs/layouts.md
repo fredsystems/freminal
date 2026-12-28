@@ -233,12 +233,13 @@ own config to use a layout that someone else wrote.
 ## Use variables in a layout
 
 Variables let one layout serve many projects. They work in `directory`, `command`, `shell`,
-`title` and the values of `env`. They are not filled in within `preset`, or within the preset's own
-values:
+`title` and the values of `env`:
 
 - `${name}` is a named variable. Give it a default under `[layout.variables]`.
 - `$1`, `$2`, and so on are the extra words you put after `--layout` on the command line.
 - `$ENV{NAME}` is an environment variable, such as `$ENV{HOME}`.
+
+They are not filled in within `preset`, or within the preset's own values.
 
 A reference that cannot be filled in stays as written, so a missing `$1` shows up as a literal
 `$1`. Give every variable a default if you also load the layout from the menu, which passes no
@@ -296,8 +297,8 @@ put them in. Loading from the picker works like the menu: it replaces the curren
 and panes with no confirmation.
 
 Layouts run what they contain: `command`, `shell` and `env` take effect as soon as the layout
-loads, with no prompt. So do the command, shell and environment of a preset the layout names. Read a layout you did not write before you open it, and keep the layouts
-folder writable only by you.
+loads, with no prompt. So do the command, shell and environment of a preset the layout names. Read a
+layout you did not write before you open it, and keep the layouts folder writable only by you.
 
 ## Save your current session
 
@@ -308,7 +309,7 @@ file. The new layout appears in the Layouts menu straight away.
 
 A saved layout records each window's size and position, the tabs and their order, the
 [tab groups](#tab-groups-in-a-layout) with their names, colours and collapsed state, the split
-structure and ratios, each pane's folder and title, the active tab and its active pane, and the
+structure and ratios, each pane's folder and title, the active tab and its active pane, the
 names you gave tabs, and the name of each pane's preset. It does not record running programs, or
 any `command`, `shell` or `env`, including the values of a preset; add those by hand afterwards.
 Folders are saved as absolute paths, and you can swap them for variables.
