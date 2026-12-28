@@ -889,13 +889,30 @@ impl super::FreminalGui {
     /// Render the "Tab" dropdown menu contents.
     ///
     /// Returns a `TabBarAction` if the user clicked a tab management item.
-    pub(super) fn show_tab_menu(&self, ui: &mut egui::Ui, win: &PerWindowState) -> TabBarAction {
+    /// "New Tab with Preset..." has none: it queues its `KeyAction` onto
+    /// `win.pending_menu_actions`, as the Edit menu's entries do.
+    pub(super) fn show_tab_menu(
+        &self,
+        ui: &mut egui::Ui,
+        win: &mut PerWindowState,
+    ) -> TabBarAction {
         if ui
             .add(self.menu_button_for("New Tab", KeyAction::NewTab))
             .clicked()
         {
             ui.close();
             return TabBarAction::NewTab;
+        }
+
+        if ui
+            .add_enabled(
+                self.applies(KeyAction::NewTabWithPreset, win),
+                self.menu_button_for("New Tab with Preset...", KeyAction::NewTabWithPreset),
+            )
+            .clicked()
+        {
+            win.pending_menu_actions.push(KeyAction::NewTabWithPreset);
+            ui.close();
         }
 
         let active = win.tabs.active_index();
@@ -1021,6 +1038,19 @@ impl super::FreminalGui {
             } else {
                 tab.zoomed_pane = Some(current);
             }
+            ui.close();
+        }
+
+        ui.separator();
+
+        if ui
+            .add_enabled(
+                self.applies(KeyAction::SwitchPreset, win),
+                self.menu_button_for("Switch Preset...", KeyAction::SwitchPreset),
+            )
+            .clicked()
+        {
+            win.pending_menu_actions.push(KeyAction::SwitchPreset);
             ui.close();
         }
     }
@@ -10097,7 +10127,7 @@ mod tests {
     fn tab_menu_frame(
         ctx: &egui::Context,
         gui: &FreminalGui,
-        win: &PerWindowState,
+        win: &mut PerWindowState,
         events: Vec<egui::Event>,
     ) -> (TabBarAction, Vec<(String, egui::Rect)>) {
         let raw = egui::RawInput {
@@ -10121,7 +10151,11 @@ mod tests {
     }
 
     /// Click the Tab menu's entry `label`, and return what the menu chose.
-    fn click_tab_menu_entry(gui: &FreminalGui, win: &PerWindowState, label: &str) -> TabBarAction {
+    fn click_tab_menu_entry(
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        label: &str,
+    ) -> TabBarAction {
         let ctx = egui::Context::default();
         tab_menu_frame(&ctx, gui, win, Vec::new());
         let (_, texts) = tab_menu_frame(&ctx, gui, win, Vec::new());
@@ -10141,7 +10175,7 @@ mod tests {
         win.tabs
             .set_group_collapse(id, GroupCollapse::Collapsed)
             .expect("collapses");
-        let next = click_tab_menu_entry(&gui, &win, "Next Tab");
+        let next = click_tab_menu_entry(&gui, &mut win, "Next Tab");
         assert!(matches!(next, TabBarAction::NextTab), "the key's action");
         gui.dispatch_tab_bar_action(next, &mut win);
         assert_eq!(win.tabs.active_index(), 3, "next skips the hidden tabs");
@@ -10150,7 +10184,7 @@ mod tests {
             Some(GroupCollapse::Collapsed),
             "and does not expand the group"
         );
-        let previous = click_tab_menu_entry(&gui, &win, "Previous Tab");
+        let previous = click_tab_menu_entry(&gui, &mut win, "Previous Tab");
         assert!(matches!(previous, TabBarAction::PrevTab));
         gui.dispatch_tab_bar_action(previous, &mut win);
         assert_eq!(win.tabs.active_index(), 0, "previous skips them too");
@@ -10161,13 +10195,13 @@ mod tests {
         // The group holds every tab, and the active one is in it.
         let (gui, mut win, _id) = grouped_window(3, 0..3, Some("all"));
         win.tabs.switch_to(1).expect("tab 1");
-        let action = click_tab_menu_entry(&gui, &win, "Collapse Tab's Group");
+        let action = click_tab_menu_entry(&gui, &mut win, "Collapse Tab's Group");
         assert!(matches!(action, TabBarAction::None), "a disabled entry");
 
         // With a tab outside the group, it works.
         let (gui, mut win, id) = grouped_window(4, 1..3, Some("some"));
         win.tabs.switch_to(1).expect("tab 1");
-        let action = click_tab_menu_entry(&gui, &win, "Collapse Tab's Group");
+        let action = click_tab_menu_entry(&gui, &mut win, "Collapse Tab's Group");
         assert!(matches!(action, TabBarAction::ToggleGroupCollapsed(group) if group == id));
     }
 
@@ -10332,6 +10366,314 @@ mod tests {
         assert_eq!(open(&switched), [false, true], "the hover moves on to Tab");
         let back = menu_bar_after(&ctx, &mut gui, &mut win, moved(edit));
         assert_eq!(open(&back), [true, false], "and back to Edit");
+    }
+
+    // ---- the preset entries ----
+
+    use crate::gui::chrome_damage::MenuDropdown;
+    use crate::gui::preset_picker::{PresetPickerOutcome, PresetSelection};
+
+    /// A menu entry that opens the preset list.
+    #[derive(Debug, Clone, Copy)]
+    enum PresetEntry {
+        NewTab,
+        Switch,
+    }
+
+    impl PresetEntry {
+        const ALL: [Self; 2] = [Self::NewTab, Self::Switch];
+
+        const fn menu(self) -> &'static str {
+            match self {
+                Self::NewTab => "Tab",
+                Self::Switch => "Pane",
+            }
+        }
+
+        const fn label(self) -> &'static str {
+            match self {
+                Self::NewTab => "New Tab with Preset...",
+                Self::Switch => "Switch Preset...",
+            }
+        }
+
+        const fn action(self) -> KeyAction {
+            match self {
+                Self::NewTab => KeyAction::NewTabWithPreset,
+                Self::Switch => KeyAction::SwitchPreset,
+            }
+        }
+    }
+
+    /// How a menu entry is pressed. egui closes a menu by itself on a pointer
+    /// click only, so the two are different paths.
+    #[derive(Debug, Clone, Copy)]
+    enum Press {
+        Pointer,
+        Keyboard,
+    }
+
+    /// An app with the preset `dim`, one window of one tab, and no welcome
+    /// overlay.
+    fn preset_app() -> (FreminalGui, PerWindowState) {
+        let config = crate::gui::pane_preset::test_support::with_presets(
+            Config::default(),
+            &[(
+                "dim",
+                crate::gui::pane_preset::test_support::looks(None, None, None),
+            )],
+        );
+        let (mut gui, _panes) = gui_with_windows(&config, &[1]);
+        let _ = gui.welcome.dismiss();
+        let win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        (gui, win)
+    }
+
+    /// One frame of the contents of the menu that holds `entry`, drawn
+    /// straight into the root ui. Returns the text it drew.
+    fn entry_menu_frame(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        entry: PresetEntry,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| match entry {
+            PresetEntry::NewTab => {
+                let chosen = gui.show_tab_menu(ui, win);
+                assert!(matches!(chosen, TabBarAction::None), "no tab bar action");
+            }
+            PresetEntry::Switch => gui.show_pane_menu(ui, win),
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in &output.shapes {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        shown
+    }
+
+    fn place_of(texts: &[(String, egui::Rect)], wanted: &str) -> egui::Pos2 {
+        texts
+            .iter()
+            .find_map(|(text, rect)| (text == wanted).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("{wanted} is not drawn: {texts:?}"))
+    }
+
+    /// Click the entry in its menu's contents.
+    fn click_preset_entry(gui: &FreminalGui, win: &mut PerWindowState, entry: PresetEntry) {
+        let ctx = egui::Context::default();
+        entry_menu_frame(&ctx, gui, win, entry, Vec::new());
+        let texts = entry_menu_frame(&ctx, gui, win, entry, Vec::new());
+        let at = place_of(&texts, entry.label());
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![pointer_button(at, true)],
+            vec![pointer_button(at, false)],
+        ] {
+            entry_menu_frame(&ctx, gui, win, entry, events);
+        }
+    }
+
+    #[test]
+    fn each_preset_entry_is_drawn_with_its_key_and_queues_its_action() {
+        for entry in PresetEntry::ALL {
+            let (gui, mut win) = preset_app();
+            let ctx = egui::Context::default();
+            entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let texts = entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let key = gui
+                .binding_map
+                .combo_for(entry.action())
+                .expect("the action is bound by default")
+                .display_platform();
+            let row = place_of(&texts, entry.label()).y;
+            assert!(
+                texts
+                    .iter()
+                    .any(|(text, rect)| *text == key && (rect.center().y - row).abs() < 2.0),
+                "{entry:?} shows {key}: {texts:?}"
+            );
+
+            click_preset_entry(&gui, &mut win, entry);
+
+            assert_eq!(win.pending_menu_actions, vec![entry.action()], "{entry:?}");
+        }
+    }
+
+    #[test]
+    fn each_preset_entry_queues_its_action_from_the_keyboard() {
+        for entry in PresetEntry::ALL {
+            let (gui, mut win) = preset_app();
+            let ctx = egui::Context::default();
+            entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let texts = entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let at = place_of(&texts, entry.label());
+            let focused = |ctx: &egui::Context| {
+                ctx.memory(egui::Memory::focused)
+                    .and_then(|id| ctx.read_response(id))
+                    .is_some_and(|response| response.rect.contains(at))
+            };
+
+            let mut tabs = 0;
+            while !focused(&ctx) {
+                assert!(tabs < 12, "Tab never reaches {entry:?}");
+                entry_menu_frame(&ctx, &gui, &mut win, entry, vec![key(egui::Key::Tab)]);
+                tabs += 1;
+            }
+            assert_eq!(win.pending_menu_actions, Vec::<KeyAction>::new());
+            entry_menu_frame(&ctx, &gui, &mut win, entry, vec![key(egui::Key::Enter)]);
+
+            assert_eq!(win.pending_menu_actions, vec![entry.action()], "{entry:?}");
+        }
+    }
+
+    #[test]
+    fn switch_preset_is_disabled_without_a_pane_to_switch() {
+        let (gui, mut win) = preset_app();
+        win.tabs.active_tab_mut().active_pane =
+            crate::gui::panes::PaneIdGenerator::new(100).next_id();
+
+        click_preset_entry(&gui, &mut win, PresetEntry::Switch);
+
+        assert_eq!(win.pending_menu_actions, Vec::<KeyAction>::new());
+    }
+
+    /// One frame of the menu bar with the preset list over it, then the
+    /// queued menu actions, in the order `update()` does them.
+    fn bar_and_list_frame(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, egui::Rect)>, PresetPickerOutcome) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, SCREEN_HEIGHT),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut outcome = PresetPickerOutcome::Idle;
+        let mut output = ctx.run_ui(raw, |ui| {
+            let cover = gui.preset_picker_cover(win);
+            let (_, menu_open) = egui::Panel::top("menu_bar")
+                .show(ui, |ui| gui.show_menu_bar(ui, win, window_id()))
+                .inner;
+            let menu = if menu_open {
+                MenuDropdown::Open
+            } else {
+                MenuDropdown::Closed
+            };
+            outcome = gui.show_preset_picker(ui.ctx(), win, cover, menu, TabBarPopup::Closed);
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in std::mem::take(&mut output.shapes) {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        let mut deferred = Vec::new();
+        for queued in std::mem::take(&mut win.pending_menu_actions) {
+            FreminalGui::dispatch_menu_action(win, queued, &mut deferred);
+        }
+        for action in deferred {
+            gui.apply_deferred_action(action, win, window_id());
+        }
+        (shown, outcome)
+    }
+
+    fn bar_and_list_click(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        label: &str,
+    ) {
+        bar_and_list_frame(ctx, gui, win, Vec::new());
+        let (texts, _) = bar_and_list_frame(ctx, gui, win, Vec::new());
+        let at = place_of(&texts, label);
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![pointer_button(at, true)],
+            vec![pointer_button(at, false)],
+        ] {
+            bar_and_list_frame(ctx, gui, win, events);
+        }
+    }
+
+    /// Tab to the entry `label` of the open dropdown and press Enter.
+    fn bar_and_list_enter(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        label: &str,
+    ) {
+        bar_and_list_frame(ctx, gui, win, Vec::new());
+        let (texts, _) = bar_and_list_frame(ctx, gui, win, Vec::new());
+        let at = place_of(&texts, label);
+        let focused = |ctx: &egui::Context| {
+            ctx.memory(egui::Memory::focused)
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| response.rect.contains(at))
+        };
+        let mut tabs = 0;
+        while !focused(ctx) {
+            assert!(tabs < 30, "Tab never reaches {label}");
+            bar_and_list_frame(ctx, gui, win, vec![key(egui::Key::Tab)]);
+            tabs += 1;
+        }
+        bar_and_list_frame(ctx, gui, win, vec![key(egui::Key::Enter)]);
+    }
+
+    /// Through the real menu bar: the dropdown closes, the list it leaves
+    /// behind takes typing, and it is open for the entry's purpose.
+    #[test]
+    fn a_preset_entry_opens_the_list_for_its_purpose_and_it_takes_typing() {
+        for (entry, press) in PresetEntry::ALL
+            .into_iter()
+            .flat_map(|entry| [(entry, Press::Pointer), (entry, Press::Keyboard)])
+        {
+            let (mut gui, mut win) = preset_app();
+            let pane = win.tabs.active_tab().active_pane;
+            let ctx = egui::Context::default();
+
+            bar_and_list_click(&ctx, &mut gui, &mut win, entry.menu());
+            match press {
+                Press::Pointer => bar_and_list_click(&ctx, &mut gui, &mut win, entry.label()),
+                Press::Keyboard => bar_and_list_enter(&ctx, &mut gui, &mut win, entry.label()),
+            }
+            assert!(win.preset_picker.is_open(), "{entry:?} {press:?}");
+            bar_and_list_frame(&ctx, &mut gui, &mut win, Vec::new());
+            let (texts, _) = bar_and_list_frame(&ctx, &mut gui, &mut win, Vec::new());
+            assert!(
+                texts.iter().all(|(text, _)| text != entry.label()),
+                "{press:?}: the menu closed: {texts:?}"
+            );
+
+            let (_, outcome) = bar_and_list_frame(
+                &ctx,
+                &mut gui,
+                &mut win,
+                vec![egui::Event::Text("dim".to_owned()), key(egui::Key::Enter)],
+            );
+
+            let expected = match entry {
+                PresetEntry::NewTab => PresetPickerOutcome::Open("dim".to_owned()),
+                PresetEntry::Switch => PresetPickerOutcome::Switch {
+                    pane,
+                    to: PresetSelection::Named("dim".to_owned()),
+                },
+            };
+            assert_eq!(outcome, expected, "{entry:?} {press:?}");
+        }
     }
 }
 
