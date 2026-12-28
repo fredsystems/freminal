@@ -1722,6 +1722,12 @@ checks that they do. `splice_all` is new: every match is pinned below the scroll
 scroll renumbers rows of the window only, so 124 by 50 cells allow at most 5,952 such matches. The 100,000
 ID needs a window 1,002 rows tall, which no display has; it bounds the cost and is not a case to expect.
 
+**Found later: `splice`, `splice_unmerged` and `splice_all` also timed a debug print**, in both trees and in
+both tables here. It is 372 instructions beside 2,053 and 2,860 for `splice`, 3,667 and 4,191 for
+`splice_unmerged`, and 196,188 and more for `splice_all`. So the "after" figures of the first two are too high
+by 8 to 15% (by instruction count), and nothing to speak of for the third. The gains are not overstated. The
+print is out of the timing now; the figures were not measured again.
+
 **Final figures** (2026-12-27, 13:10 to 13:20, six rounds, order swapped each round, 42 runs, none
 discarded by the script; medians; before is `61383fc6` with the corrected benchmark, after is `d326cfb9`):
 
@@ -2102,6 +2108,22 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   `handle_resize_event` raises it (`pty.rs`); nothing sends less than 2 today. **Fix:** use `MIN_COLUMNS` in
   both. **Home: `FUTURE_PLANS.md` B.101** (`R81.49`); Task 259 takes the recording half.
   A second review added two comments in `pty.rs` to it, about the size a pane is recorded as starting at.
+- **`81.C28` — twelve tests depended on how long a real copy of the text took.** One failed on the macOS CI
+  runner (`a_resize_still_invalidates_the_search_and_resets_the_focus`). The next request waits ten times as
+  long as the last copy took, and the test expects it 0.01 s later, so a copy slower than 1 ms fails it.
+  **Reproduced on Linux** by fixing the cost: at 0.9 ms every test passes, at 1.1 ms only this one fails, on the
+  same line. At 1 s eleven more fail. Not a race and not a product fault. **Fixed:** the tests cut their text
+  through one helper that sets the cost to zero, and all pass with the real cost forced to 1 s.
+- **`81.C29` — one row could hold far more matches than the cap before it was applied.** Found by CodeRabbit.
+  A text sizing block holds up to 4,096 characters in one column; a 200-column row of them gave 819,200
+  matches for `.` (measured). **Fixed:** a row never holds more than there is room for. The matches kept are the
+  same as before, the rightmost of the row. Instruction counts of a scan are within 1.5% of before.
+- **`81.C30` — the text a search holds is not bounded by the size of the screen or the scrollback.** Found while
+  checking `81.C29`; new with this task. The buffer stores a repeated block text once, but
+  `SearchText::extract` writes it out for every cell: 8,000 blocks (32.9 MB sent) became 32.8 MB of text from
+  a corpus of 8,039 entries. A full default scrollback at 200 columns would come to about 8 GB (calculated), held
+  while search is open. The program has to send all of it, and the user has to open search. Before this task one
+  row at a time was written out. **Open:** needs a ruling.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 

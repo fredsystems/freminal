@@ -334,9 +334,11 @@ impl Pane {
         snap
     }
 
-    fn follow(&mut self, snap: &TerminalSnapshot) -> String {
-        let followed = follow_reflow_for_bench(&mut self.view, snap, &self.input_tx);
-        format!("{followed:?}")
+    /// Follow the reflows `snap` publishes. The outcome's type cannot be named
+    /// from here, so callers that check it compare its `Debug` form, outside
+    /// any timing.
+    fn follow(&mut self, snap: &TerminalSnapshot) -> impl std::fmt::Debug + use<> {
+        follow_reflow_for_bench(&mut self.view, snap, &self.input_tx)
     }
 
     /// The search calls of one frame.
@@ -365,7 +367,7 @@ fn bench_idle(c: &mut Criterion) {
     let applied = pane.view.applied_reflow;
     pane.wait(applied, |search| search.status == SearchStatus::Complete);
     let snap = pane.publish(&[]);
-    assert_eq!(pane.follow(&snap), "Current");
+    assert_eq!(format!("{:?}", pane.follow(&snap)), "Current");
     assert_eq!(pane.frame(&snap), CorpusRequest::NotNeeded);
     assert_eq!(pane.view.search_state.matches.len(), SHOWN[0]);
 
@@ -420,7 +422,7 @@ fn bench_follow(
         while pane.input_rx.try_recv().is_ok() {}
     };
     rewind(&mut pane);
-    assert_eq!(pane.follow(&snap), "Followed");
+    assert_eq!(format!("{:?}", pane.follow(&snap)), "Followed");
     let followed = &pane.view.search_state.matches;
     assert_eq!(followed.len(), expected.left);
     let moved = shown.iter().zip(followed).filter(|(a, b)| a.row != b.row);
@@ -572,13 +574,13 @@ fn bench_splice_and_accept(c: &mut Criterion) {
         // scroll with the answer's own matches shown.
         rewind(&mut pane);
         pane.view.search_state.matches.clone_from(&found);
-        assert_eq!(pane.follow(&snap), "Followed");
+        assert_eq!(format!("{:?}", pane.follow(&snap)), "Followed");
         let translated = pane.view.search_state.matches.clone();
         assert_eq!(translated.len(), matches);
 
         // The frame's three calls one at a time, to see what each did.
         rewind(&mut pane);
-        assert_eq!(pane.follow(&snap), "Followed");
+        assert_eq!(format!("{:?}", pane.follow(&snap)), "Followed");
         let moved = pane.view.search_state.matches.clone();
         assert_eq!(moved.len(), matches);
         assert_ne!(moved, older, "the follow moved the shown matches");
@@ -636,7 +638,7 @@ fn bench_accept(c: &mut Criterion) {
             search.waiting_answer.is_some()
         });
         let snap = pane.publish(&[b"\n"]);
-        assert_eq!(pane.follow(&snap), "Followed");
+        assert_eq!(format!("{:?}", pane.follow(&snap)), "Followed");
         let applied = pane.view.applied_reflow;
         let answer = pane.view.search_state.waiting_answer.clone();
         assert!(
