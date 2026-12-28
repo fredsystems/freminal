@@ -2128,14 +2128,43 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   bytes of output wrote out to 484 MB (measured by running it; the limit now holds it at 256 MiB). The user has
   to open search. Before this task one
   row at a time was written out. **Fixed (`R81.51`):** `SEARCH_TEXT_LIMIT`, 256 MiB of text, from the newest
-  rows, whole rows only. The start is found before anything is written, so no text past the limit is ever
-  written out; the buffer can still grow to at most twice the text while it fills. The bar adds "Older rows not
+  rows, whole rows only. No text past the limit is ever written out; the buffer can still grow to at most twice
+  the text while it fills. The bar adds "Older rows not
   searched" under the counter, whether that says "No matches", a count, or a capped count such as `1/100000+`. Only text counts. Where each cell starts is held as well, 16 bytes for each cell of a row that is
   not plain ASCII; the scrollback bounds that, and counting it would let ordinary text reach the limit.
   **How far ordinary text is from it:** 100,000 full rows of 200 columns, the largest scrollback allowed, are
   20 MB of ASCII, 60 MB of box drawing and 80 MB of four-byte characters. Combining marks take more: it is
-  reached there at over 13 bytes a column. **Cost**, in instructions of the extraction: +4.6% for ASCII, +3.4%
-  for box drawing, +14% if any cell is a cluster longer than 14 bytes. It is on the search thread.
+  reached there at over 13 bytes a column. The cost is in `81.C32`.
+- **`81.C31` — an answer could be shown for a query it did not answer.** Found by CodeRabbit; seen in a failing
+  test. An answer can wait for the pane to follow a renumbering. If the search thread dies meanwhile and the query is
+  edited, the answer was used for the new query and shown as complete. **Two causes.** The query was not checked where an
+  answer is used, only in a step that a dead thread skips. And a failed search kept its waiting answer: even for the
+  same query, using it took back "Search unavailable", and the next edit would have said "Searching…" for good.
+  Discarding answers for other queries, as suggested, fixes only the first. **Fixed:** the check is where the answer is
+  used, and a failed search drops its answer. A test runs all 161,051 sequences of five events (edits, toggles, answers,
+  refusals, deaths, follows, frames, closing) and checks after each event that matches and errors belong to the query
+  they are recorded for, and that a failed search says so and keeps no answer. It does not carry matches through a
+  renumbering; `reflow_anchors.rs` tests that.
+- **`81.C32` — the text limit cost more than this plan's +5% allows, and no decision was recorded.** Found by
+  CodeRabbit. `5e15e9c5` measured the text before writing it. The cost was given as +14% for text with a long
+  cluster; that was for one cluster in 10,000 rows. **For text made only of long clusters it was +82%**, which had not
+  been measured. **Fixed, so no ruling is needed:** the text is written at once and measured only if it does
+  not fit, plain ASCII is not decoded, and neither is cluster text, which is already text. Instructions of the
+  extraction against `67c697ff`, before the limit:
+
+  | Text                                      | `5e15e9c5` | Now    |
+  | ----------------------------------------- | ---------- | ------ |
+  | Plain ASCII                               | +4.6%      | -54.7% |
+  | ASCII with one long cluster in it         | +13.9%     | -54.7% |
+  | Only long clusters                        | +81.5%     | -65.7% |
+  | Only box drawing                          | +3.4%      | +4.9%  |
+  | A symbol, then ASCII, on every row        | not taken  | +1.1%  |
+
+  Of text that fits, box drawing is the worst case measured, just inside the 5%: its cells still have to be decoded, and each is checked
+  against the text limit. Text past the limit is written until it is full, thrown away, measured, and the
+  rows kept are written again: up to 256 MiB is written for nothing. With 279 MB of repeated blocks that is still
+  53% fewer instructions than writing all of it before the limit. Instructions do not show the cost of moving
+  that much memory, which was not timed.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
