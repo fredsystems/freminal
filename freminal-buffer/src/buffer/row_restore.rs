@@ -85,8 +85,8 @@ pub enum RestoreOutcome {
     WidthChanged,
 }
 
-/// Blank every cell of a text sizing block that `rows` does not hold the
-/// top-left cell and all the rows of, keeping each blanked cell's format tag.
+/// Blank every cell of a text sizing block that `rows` does not hold every row
+/// of, from the top to the last, keeping each blanked cell's format tag.
 ///
 /// A block is stored whole or not at all, and a cut at the top or bottom of a
 /// captured range would leave part of one. So would copying the part of a block
@@ -112,14 +112,13 @@ fn blank_cut_blocks(rows: &mut [Vec<Cell>]) {
 }
 
 /// Whether `rows` holds the whole height of the block the cell at `row`,
-/// `col` belongs to: its top-left cell is where `geometry` puts it, and its
-/// last row is among `rows`.
+/// `col` belongs to: each row of the block, from its top to its last, is among
+/// `rows` and holds at the block's left column the cell the block has there.
 ///
-/// The shape is enough to know the block, and its text need not match. History
-/// eviction and the alternate screen take a block's top rows, which the
-/// top-left test catches. DECALN can overwrite a block's lower rows and leave
-/// its top rows in the scrollback; this does not look for that, so such a
-/// remnant brought back onto the screen is copied as if it were whole.
+/// The shape is enough to know the block, and its text need not match. Every
+/// row is looked at because any of them can be gone: history eviction and the
+/// alternate screen take a block's top rows, and DECALN can overwrite its
+/// lower rows and leave the top ones in the scrollback.
 fn holds_whole_block(
     rows: &[Vec<Cell>],
     row: usize,
@@ -132,11 +131,18 @@ fn holds_whole_block(
     ) else {
         return false;
     };
-    top + geometry.rows() <= rows.len()
-        && rows[top]
-            .get(left)
+    (0..geometry.rows()).all(|offset| {
+        let Some(expected) = u8::try_from(offset)
+            .ok()
+            .and_then(|dy| geometry.with_offset(0, dy))
+        else {
+            return false;
+        };
+        rows.get(top + offset)
+            .and_then(|cells| cells.get(left))
             .and_then(Cell::multicell)
-            .is_some_and(|origin| geometry.with_offset(0, 0) == Some(origin))
+            == Some(expected)
+    })
 }
 
 /// The cell for `captured`, with its text interned in `table`.
@@ -190,10 +196,9 @@ impl Buffer {
     /// (`first > last`), or when a row of it is past the screen height or has
     /// not been created yet.
     ///
-    /// A text sizing block is copied only when the range holds its top-left
-    /// cell and has room for all its rows. The cells of any other, such as one
-    /// the range cuts or what is left of one whose top rows have gone, are
-    /// blanked in the copy.
+    /// A text sizing block is copied only when the range holds every one of
+    /// its rows. The cells of any other, such as one the range cuts or what is
+    /// left of one that has lost rows, are blanked in the copy.
     #[must_use]
     pub fn capture_visible_rows(&self, first: usize, last: usize) -> Option<CapturedRows> {
         if first > last || last >= self.height {

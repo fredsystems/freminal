@@ -82,10 +82,10 @@ pub(super) struct LowerRowSkip {
     pub(super) resume_col: usize,
 }
 
-/// Whether a block reaches across the boundary above a row
-/// (see `Buffer::boundary_above`).
+/// Whether a block reaches across the boundary above or below a row
+/// (see `Buffer::boundary_above` and `Buffer::boundary_below`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoundaryAbove {
+enum BlockBoundary {
     Crossed,
     Clear,
 }
@@ -956,7 +956,7 @@ impl Buffer {
             return;
         }
         for hit in self.tall_block_hits(seam, 0..self.width) {
-            if self.boundary_above(hit) == BoundaryAbove::Crossed {
+            if self.boundary_above(hit) == BlockBoundary::Crossed {
                 self.erase_tall_block_whole(hit);
             }
         }
@@ -973,30 +973,64 @@ impl Buffer {
     /// is only about this boundary, and the block crosses it exactly when the
     /// rows on both sides are its own, which the row found and the one above
     /// it settle. A packed row is read without being restored.
-    fn boundary_above(&self, hit: TallBlockHit) -> BoundaryAbove {
+    fn boundary_above(&self, hit: TallBlockHit) -> BlockBoundary {
         let Some((above, expected)) = hit
             .at_row
             .checked_sub(1)
             .zip(hit.geometry.dy().checked_sub(1))
             .and_then(|(above, dy)| Some((above, hit.geometry.with_offset(0, dy)?)))
         else {
-            return BoundaryAbove::Clear;
+            return BlockBoundary::Clear;
         };
         if self
             .rows
             .get(above)
             .is_none_or(|row| row.blocks() != RowBlocks::Tall)
         {
-            return BoundaryAbove::Clear;
+            return BlockBoundary::Clear;
         }
         let held = self
             .row_cells_for_read(above)
             .get(hit.start_col)
             .and_then(Cell::multicell);
         if held == Some(expected) {
-            BoundaryAbove::Crossed
+            BlockBoundary::Crossed
         } else {
-            BoundaryAbove::Clear
+            BlockBoundary::Clear
+        }
+    }
+
+    /// Whether the block `hit` met really reaches across the boundary below
+    /// the row it was found on: the row below holds the block's next row, in
+    /// the cell at the block's left edge. The mirror of
+    /// [`Buffer::boundary_above`], and for the same reason: DECALN can
+    /// overwrite a block's lower rows and leave its top rows, so the geometry
+    /// alone cannot say that the row below is still the block's.
+    fn boundary_below(&self, hit: TallBlockHit) -> BlockBoundary {
+        let below = hit.at_row + 1;
+        let Some(expected) = hit
+            .geometry
+            .dy()
+            .checked_add(1)
+            .and_then(|dy| hit.geometry.with_offset(0, dy))
+        else {
+            return BlockBoundary::Clear;
+        };
+        if self
+            .rows
+            .get(below)
+            .is_none_or(|row| row.blocks() != RowBlocks::Tall)
+        {
+            return BlockBoundary::Clear;
+        }
+        let held = self
+            .row_cells_for_read(below)
+            .get(hit.start_col)
+            .and_then(Cell::multicell);
+        if held == Some(expected) {
+            BlockBoundary::Crossed
+        } else {
+            BlockBoundary::Clear
         }
     }
 
@@ -1190,19 +1224,13 @@ impl Buffer {
         }
         // A block that reaches past the edge opposite the lines that leave.
         for hit in self.tall_block_hits(edge, cols) {
-            let crosses = match direction {
-                IndexDirection::Up => {
-                    // Counted down from the row it was found on: counting from
-                    // the top would be wrong for a block whose top is evicted.
-                    let below = hit
-                        .geometry
-                        .rows()
-                        .saturating_sub(usize::from(hit.geometry.dy()) + 1);
-                    hit.at_row + below > last
-                }
-                IndexDirection::Down => self.boundary_above(hit) == BoundaryAbove::Crossed,
+            // Going up, the edge is the region's last row, and every hit is on
+            // it.
+            let boundary = match direction {
+                IndexDirection::Up => self.boundary_below(hit),
+                IndexDirection::Down => self.boundary_above(hit),
             };
-            if crosses {
+            if boundary == BlockBoundary::Crossed {
                 self.erase_tall_block_whole(hit);
             }
         }
