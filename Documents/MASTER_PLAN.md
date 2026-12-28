@@ -201,10 +201,10 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 75  | Workspace-Scoped Environment                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 61               |
 | 76  | Notification System (OSC 9 / OSC 777)       | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 72               |
 | 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
-| 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Planned     | Task 260                      |
+| 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | In progress | Task 260                      |
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Planned     | Tasks 260, 261                |
 | 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Planned     | Task 78                       |
-| 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Planned     | None (re-scoped, R140.1)      |
+| 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | In progress | None (re-scoped, R140.1)      |
 | 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Planned     | Task 260                      |
 | 83a | Expanded Auto-Detection (TENTATIVE)         | `PLAN_VERSION_140.md` (Task 83a)              | Tentative   | Task 71.7b                    |
@@ -1099,6 +1099,8 @@ Update this section as tasks complete:
 | 261  | 2026-12-26 | 2026-12-27 | 261.1-261.10, C1-C14 (C5 to 262, C10 to 88), R261.1-R261.13, three gates; PR #748 (`d337e475`)            |
 | 263  | 2026-12-27 | 2026-12-28 | EL 0 ends a wrap only at column 0; 3M-sequence differential; C11, C17-C24 to Task 264; PR #752            |
 | 265  | 2026-12-27 |            | cleanup entries only: C1 via PR #751, C5-C7 via PR #754; subtasks 265.1-265.7 not started                 |
+| 81   | 2026-12-27 |            | search off the GUI thread, caps, benchmarks; C1-C26, R81.1-R81.47; PR #753 open                           |
+| 78   | 2026-12-28 |            | 78.1-78.3, 78.4+78.5, 78.4b, C1/C6 fixed; R78.1-R78.15 ruled; presets land per pane                       |
 
 ---
 
