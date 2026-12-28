@@ -1495,6 +1495,35 @@ an ordinary variable, so it would fire at every launch on the documented example
 
 ---
 
+### B.102 — Keyboard Focus Can Move to an Invisible Settings Control
+
+**Severity: Medium** | **Reference: `78.C7`**
+
+**In ordinary Settings, focus can move to a control that is off screen.** A tab taller than the window
+sits in a scroll area. When Tab reaches a control outside the visible part, the area does not scroll, so
+the user cannot see what they are about to change. egui scrolls to the cursor of a focused text box, and
+to nothing else: buttons, checkboxes, sliders and lists stay out of sight. This needs no special
+configuration, and every feature must work without a mouse.
+
+**Second, a read-only tab cannot be scrolled by keyboard at all.** With a managed or unwritable config,
+`show` and `show_standalone` (`settings.rs`) disable everything inside the scroll area. Nothing there can
+take the focus, and nothing handles Page Up or Page Down, so the lower part of a tall tab needs a mouse.
+
+**How far it reaches:** all 14 tabs other than Presets share that scroll area. How many are taller than
+the default 600 by 500 window is still to be measured. A larger window meets fewer, a smaller one more.
+Found by reading freminal and egui 0.38.1, not yet seen on screen. The Presets tab handles both itself.
+
+**Approach:** fix both once, around the shared scroll area, not control by control. When focus moves to a
+widget inside it, scroll that widget into view; let Page Up and Page Down scroll it when no control is
+using those keys. Then remove the Presets tab's own versions. The keybindings recorder and the scrolling
+list inside the Startup tab need a check of their own. Tests, by key events in a short window: Tab
+through each tab and the focused control is always visible; in a read-only config the last line of each
+tab can be reached.
+**Trigger:** the next change to the Settings window's frame, or a report of lost focus in Settings.
+**Scope:** Medium.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

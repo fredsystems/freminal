@@ -29,7 +29,7 @@ use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
 
 /// Shown when the config has no presets.
-const NO_PRESETS_HINT: &str = "No presets. Add one with a [presets.<name>] table in config.toml.";
+const NO_PRESETS_HINT: &str = "No presets. Add one in Settings, on the Presets tab.";
 
 /// The row that takes a pane's preset away.
 const NO_PRESET_LABEL: &str = "No preset";
@@ -611,8 +611,7 @@ mod tests {
         let ctx = egui::Context::default();
         let texts = settle(&ctx, &gui, &mut win);
         assert!(texts.iter().any(|t| t == NO_PRESETS_HINT), "{texts:?}");
-        assert!(NO_PRESETS_HINT.contains("[presets.<name>]"));
-        assert!(NO_PRESETS_HINT.contains("config.toml"));
+        assert!(NO_PRESETS_HINT.contains("in Settings, on the Presets tab"));
 
         let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
         assert_eq!(got.chosen, None);

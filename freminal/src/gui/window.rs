@@ -813,6 +813,9 @@ pub(super) struct PerWindowState {
 
 /// The event that gives `pane` the palette `push` means for it, or `None`
 /// when the pane keeps the one it has.
+///
+/// Every theme sent to a running pane is built by this one helper, so the
+/// preset rules are applied in one place. A new sender must call it too.
 fn theme_event(pane: &Pane, push: ThemePush) -> Option<InputEvent> {
     pane.preset
         .pushed_palette(push)
@@ -882,10 +885,8 @@ impl PerWindowState {
         });
     }
 
-    /// Give every pane the palette `push` means for it. This and
-    /// [`Self::set_pane_preset`], which share [`theme_event`], are the only
-    /// ways a running pane's theme is changed, so a pane's preset is
-    /// honoured wherever the change comes from.
+    /// Give every pane the palette `push` means for it, so a pane's preset is
+    /// honoured. See [`theme_event`] for the rule every sender follows.
     pub(super) fn send_theme(&self, push: ThemePush) {
         self.send_to_every_pane(|pane| theme_event(pane, push));
     }

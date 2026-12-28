@@ -1286,7 +1286,7 @@ An implementer that needs a file outside its list stops and reports.
   "No preset" row. Theme and bell change at once. The list says that the running shell keeps its
   environment. _Tests:_ no spawn and no typed input result; "No preset" restores the global values; a
   later split uses the new preset.
-- **78.8 — The Presets tab in Settings.** _Files:_ new `freminal/src/gui/settings_presets.rs`;
+- **78.8 — The Presets tab in Settings. Done 2026-12-28.** _Files:_ new `freminal/src/gui/settings_presets.rs`;
   `settings.rs` (the dispatch arm only); `config_reference.rs`. Add, rename, duplicate, delete and edit
   every key, all from the keyboard. Changes take effect on Apply. _Tests:_ each edit reaches the saved
   file; a duplicate or empty name is refused; a managed config stays read-only. **Second hands-on
@@ -1355,6 +1355,25 @@ An implementer that needs a file outside its list stops and reports.
   6220 and 9426. When `main` is next merged in, build the merged tree before changing anything.
 - **`R78.15` (orchestrator, 2026-12-28) — `MASTER_PLAN.md` is edited by the orchestrator only.** This
   branch carries no change to it.
+- **`R78.16` (lead, accepted by the orchestrator, 2026-12-28) — a Settings editor refuses to save text it
+  cannot accept, and never blocks on a value the user has not touched.** While an edited box holds
+  something invalid, Apply, OK and the close prompt's Save all refuse and point to it; saving would
+  silently keep the old value, and a user who typed something and pressed Save has every reason to
+  think it was saved. A value that came from the file and was not edited is saved back as it was, even
+  if the editor would refuse it: a config written by hand, by Nix or by an older version can hold one,
+  and the user must not have to repair a field they never opened to change another setting. Later
+  Settings tabs follow the same rule.
+- **`R78.17` (orchestrator, 2026-12-28) — every theme sent to a running pane is built by one helper, so
+  the preset rules are applied in one place.** `theme_event` in `window.rs` is that helper, and its doc
+  comment carries the rule. There may be several senders: `send_theme` (every pane) and
+  `set_pane_preset` (one). This replaces the narrower wording in `d389748b` (78.4 and 78.5), whose
+  message says `send_theme` is the only place that sends a running pane a theme.
+- **`R78.18` (orchestrator, 2026-12-28) — a read-only tab that only a mouse can scroll breaks the
+  keyboard-first rule.** The Presets tab is fixed in 78.8; the others are recorded, not fixed here.
+- **`R78.19` (orchestrator, 2026-12-28) — `78.C7` is `FUTURE_PLANS.md` B.102**, led by the half that needs
+  no managed config.
+- **The preset list holds its order while a name is edited (orchestrator, 2026-12-28).** It is sorted by
+  name at rest. A row that moves away while its name is typed is a defect, not a matter of taste.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1401,6 +1420,11 @@ All of them are older than this task.
   until the next reload. _Fix:_ on the way back, push each window its own effective theme. _Tests:_
   two windows with different preferences, preview then Cancel. _Found_ while reviewing 78.4; it is wrong on
   `main` too. _Scheduled:_ this task, with 78.4b, which is the same code path.
+- **`78.C7` — Keyboard focus can move to an invisible Settings control, and a read-only tab cannot be
+  scrolled without a mouse** (`settings.rs`, the scroll area all tabs share). Found while reviewing 78.8.
+  _Impact:_ the first half affects every user of a tall Settings tab. 78.8 handles both for the Presets
+  tab only. _Home:_ `FUTURE_PLANS.md` B.102 (`R78.18`, `R78.19`), which holds the detail: a change to the
+  whole Settings window needs its own review.
 
 ---
 

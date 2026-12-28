@@ -99,6 +99,7 @@ mod selection_unit;
 mod session;
 mod session_backup;
 mod settings_dispatch;
+mod settings_presets;
 mod spawn_error;
 #[doc(hidden)]
 pub mod tab_bar_bench;
