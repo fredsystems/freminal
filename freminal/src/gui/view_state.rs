@@ -1333,13 +1333,6 @@ impl SearchState {
         if !self.is_open || matches!(self.worker, WorkerSlot::Failed) {
             return;
         }
-        if self
-            .waiting_answer
-            .as_ref()
-            .is_some_and(|answer| !self.is_for_this_query(answer))
-        {
-            self.waiting_answer = None;
-        }
         let (syntax, case) = self.query_modes();
         if !self.query.is_empty() {
             self.start_worker();
@@ -1395,6 +1388,9 @@ impl SearchState {
 
     fn fail_search(&mut self) {
         self.worker = WorkerSlot::Failed;
+        // Even one for this query: using it would say that search works, and
+        // nothing would answer the next edit.
+        self.waiting_answer = None;
         self.set_matches(Vec::new());
         self.match_total = MatchTotal::Exact;
         self.searched_rows = SearchedRows::All;
@@ -1412,6 +1408,15 @@ impl SearchState {
     /// Use the waiting answer, once the pane has followed as far as it is
     /// numbered.
     fn use_waiting_answer(&mut self, applied: ReflowGeneration) {
+        // Checked here, where the answer becomes the matches of the query as it
+        // is now, and not left to whoever changed the query.
+        if self
+            .waiting_answer
+            .as_ref()
+            .is_some_and(|answer| !self.is_for_this_query(answer))
+        {
+            self.waiting_answer = None;
+        }
         let Some(answer) = self
             .waiting_answer
             .take_if(|answer| *answer.reflow <= applied)

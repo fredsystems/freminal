@@ -2267,6 +2267,263 @@ pub(super) mod tests {
         assert_eq!(search.matches[0].row, RowNumber::ZERO.saturating_add(13));
     }
 
+    // ── Every answer belongs to its query ───────────────────────────────────
+
+    /// One thing that can happen to an open search.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Event {
+        /// To the next of two queries and an empty one.
+        EditQuery,
+        /// To the next of the four ways the two toggles can stand.
+        ChangeModes,
+        /// The thread answers what it was last asked, in rows numbered at this
+        /// generation. The pane starts at zero.
+        Answer(ReflowGeneration),
+        /// The thread refuses what it was last asked.
+        Refuse,
+        ThreadDies,
+        /// A frame, with the pane where it was.
+        Frame,
+        /// A frame after the pane has followed one renumbering.
+        FollowAndFrame,
+        /// What the bar does after an edit, later in the same frame.
+        Submit,
+        DropMatches,
+        Reopen,
+    }
+
+    /// Where the pane is after [`Event::FollowAndFrame`].
+    const FOLLOWED: ReflowGeneration = ReflowGeneration::ZERO.next();
+
+    const EVENTS: [Event; 11] = [
+        Event::EditQuery,
+        Event::ChangeModes,
+        Event::Answer(ReflowGeneration::ZERO),
+        Event::Answer(FOLLOWED),
+        Event::Refuse,
+        Event::ThreadDies,
+        Event::Frame,
+        Event::FollowAndFrame,
+        Event::Submit,
+        Event::DropMatches,
+        Event::Reopen,
+    ];
+
+    /// A search whose worker has no thread behind it: the test answers.
+    struct Puppet {
+        search: SearchState,
+        shared: Arc<Shared>,
+        thread: Thread,
+        applied: ReflowGeneration,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Thread {
+        Alive,
+        Dead,
+    }
+
+    impl Puppet {
+        fn new() -> Self {
+            let mut puppet = Self {
+                search: SearchState::default(),
+                shared: Arc::default(),
+                thread: Thread::Alive,
+                applied: ReflowGeneration::ZERO,
+            };
+            puppet.open();
+            puppet
+        }
+
+        fn open(&mut self) {
+            self.shared = Arc::default();
+            self.thread = Thread::Alive;
+            self.search.is_open = true;
+            self.search.query = "a".to_owned();
+            self.search.worker = WorkerSlot::Running(SearchWorker {
+                shared: Arc::clone(&self.shared),
+                doorbell: crossbeam_channel::bounded(1).0,
+                query: None,
+                era: 0,
+                revision: 0,
+                chain: Arc::default(),
+                posted: 0,
+                abandoned: 0,
+                answered: crossbeam_channel::unbounded().1,
+            });
+            self.search.submit_query();
+        }
+
+        /// The column that stands for a query in the answers given here.
+        fn column_for(text: &str, syntax: QuerySyntax, case: CaseMatching) -> usize {
+            usize::from(text == "b")
+                + 2 * usize::from(syntax == QuerySyntax::Regex)
+                + 4 * usize::from(case == CaseMatching::Sensitive)
+        }
+
+        /// Answer the query last asked, if there is one: the thread has nothing
+        /// to say of an empty query.
+        fn answer(
+            &self,
+            reflow: ReflowGeneration,
+            outcome: impl FnOnce(usize) -> Result<SearchResults, QueryError>,
+        ) {
+            let order = self.shared.order.load_full();
+            let query = order.query.clone().expect("a query was submitted");
+            if query.text.is_empty() {
+                return;
+            }
+            let column = Self::column_for(&query.text, query.syntax, query.case);
+            self.post(WorkerMessage::Answered(SearchAnswer {
+                query,
+                extent: extent(1),
+                output_generation: OutputGeneration::ZERO,
+                reflow: Arc::new(reflow),
+                outcome: outcome(column),
+            }));
+        }
+
+        fn post(&self, message: WorkerMessage) {
+            if self.thread == Thread::Alive {
+                self.shared.message.store(Some(Arc::new(message)));
+            }
+        }
+
+        fn happen(&mut self, event: Event) {
+            match event {
+                Event::EditQuery => {
+                    let next = match self.search.query.as_str() {
+                        "a" => "b",
+                        "b" => "",
+                        _ => "a",
+                    };
+                    next.clone_into(&mut self.search.query);
+                }
+                Event::ChangeModes => {
+                    if self.search.regex_mode {
+                        self.search.case_sensitive = !self.search.case_sensitive;
+                    }
+                    self.search.regex_mode = !self.search.regex_mode;
+                }
+                Event::Answer(generation) => self.answer(generation, |column| {
+                    Ok(SearchResults {
+                        matches: vec![MatchSpan {
+                            row: RowNumber::ZERO,
+                            col_start: column,
+                            col_end: column,
+                        }],
+                        ..SearchResults::default()
+                    })
+                }),
+                Event::Refuse => self.answer(ReflowGeneration::ZERO, |column| {
+                    Err(QueryError::InvalidPattern {
+                        reason: column.to_string(),
+                    })
+                }),
+                Event::ThreadDies => {
+                    self.post(WorkerMessage::Died);
+                    self.thread = Thread::Dead;
+                }
+                Event::Frame => self.search.advance_search(self.applied),
+                Event::FollowAndFrame => {
+                    self.applied = FOLLOWED;
+                    self.search.advance_search(self.applied);
+                }
+                Event::Submit => self.search.submit_query(),
+                Event::DropMatches => self.search.drop_matches(),
+                Event::Reopen => {
+                    self.search.close();
+                    self.open();
+                }
+            }
+        }
+
+        /// What is wrong with the search as it stands, if anything.
+        fn fault(&self) -> Option<&'static str> {
+            let search = &self.search;
+            let syntax = if search.last_searched_regex {
+                QuerySyntax::Regex
+            } else {
+                QuerySyntax::Literal
+            };
+            let case = if search.last_searched_case_sensitive {
+                CaseMatching::Sensitive
+            } else {
+                CaseMatching::Insensitive
+            };
+            let column = Self::column_for(&search.last_searched_query, syntax, case);
+            if search.matches.iter().any(|m| m.col_start != column) {
+                return Some("the matches are another query's");
+            }
+            if let SearchStatus::Rejected(QueryError::InvalidPattern { reason }) = &search.status
+                && *reason != column.to_string()
+            {
+                return Some("the error is another query's");
+            }
+            if matches!(search.worker, WorkerSlot::Failed) {
+                if search.status != SearchStatus::Unavailable {
+                    return Some("search failed and the bar does not say so");
+                }
+                if !search.matches.is_empty() {
+                    return Some("search failed and still shows matches");
+                }
+                if search.waiting_answer.is_some() {
+                    return Some("search failed and an answer still waits");
+                }
+            }
+            None
+        }
+    }
+
+    fn check_events(events: &[Event]) {
+        let mut puppet = Puppet::new();
+        for (at, &event) in events.iter().enumerate() {
+            puppet.happen(event);
+            if let Some(fault) = puppet.fault() {
+                panic!("{fault}, after {:?}", &events[..=at]);
+            }
+        }
+    }
+
+    /// The answer waits for the pane to follow, and the thread dies meanwhile.
+    #[test]
+    fn a_waiting_answer_is_not_used_for_another_query_after_the_thread_dies() {
+        check_events(&[
+            Event::Answer(FOLLOWED),
+            Event::Frame,
+            Event::ThreadDies,
+            Event::EditQuery,
+            Event::FollowAndFrame,
+        ]);
+    }
+
+    /// Its matches would be right, but no later edit would ever be answered.
+    #[test]
+    fn a_waiting_answer_does_not_hide_that_the_thread_died() {
+        check_events(&[
+            Event::Answer(FOLLOWED),
+            Event::Frame,
+            Event::ThreadDies,
+            Event::FollowAndFrame,
+        ]);
+    }
+
+    /// Carrying matches through a renumbering is not covered here: the pane
+    /// records no splices, so an answer from before it is dropped.
+    #[test]
+    fn no_short_run_of_events_shows_matches_of_another_query() {
+        const LONGEST: u32 = 5;
+        for run in 0..EVENTS.len().pow(LONGEST) {
+            let mut left = run;
+            let events = [(); LONGEST as usize].map(|()| {
+                let event = EVENTS[left % EVENTS.len()];
+                left /= EVENTS.len();
+                event
+            });
+            check_events(&events);
+        }
+    }
+
     #[test]
     fn the_stage_limit_is_kept_up_to_and_dropped_past() {
         for (stages, kept) in [
