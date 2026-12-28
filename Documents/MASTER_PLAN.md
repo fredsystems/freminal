@@ -1100,7 +1100,7 @@ Update this section as tasks complete:
 | 263  | 2026-12-27 | 2026-12-28 | EL 0 ends a wrap only at column 0; 3M-sequence differential; C11, C17-C24 to Task 264; PR #752            |
 | 265  | 2026-12-27 |            | cleanup entries only: C1 via PR #751, C5-C7 via PR #754; subtasks 265.1-265.7 not started                 |
 | 81   | 2026-12-27 |            | search off the GUI thread, caps; C1-C32 (C30 part B.105), R81.1-R81.53; PR #753                           |
-| 78   | 2026-12-28 |            | 78.1-78.11, C1-C14 (C15/C16 to B.108/B.109), R78.1-R78.28, 20 review findings; not pushed                 |
+| 78   | 2026-12-28 |            | 78.1-78.11, C1-C13, C14 part (C15/C16 to B.108/B.109), R78.1-R78.28, 20 findings; not pushed                              |
 
 ---
 
