@@ -52,6 +52,7 @@ use super::{
     BackgroundImagePresence, BackgroundImageStyle, CursorFrameInputs, FrameDirtyContext,
     FrameDirtyGeometry, VertexRebuild, evaluate_frame_dirty_state,
 };
+use crate::gui::renderer::gpu::WindowFill;
 use crate::gui::renderer::vertex::ListedBackgrounds;
 use crate::gui::renderer::{
     CursorBlinkPhase, CursorImageColors, CursorVertRange, WindowPostRenderer,
@@ -174,7 +175,7 @@ impl DirtyFrame {
             1.0,
         ));
         cache.previous_screen_inversion = Some(snap.screen_inversion);
-        cache.previous_bg_opacity = Some(1.0);
+        cache.previous_window_fill = Some(window_fill(&snap));
         cache.previous_bg_image = Some(image(scenario.recorded_image_opacity));
         cache.previous_term_width = snap.term_width;
         cache.previous_term_height = snap.term_height;
@@ -232,7 +233,7 @@ impl DirtyFrame {
                 layout: &self.layout,
                 fold_epoch: 0,
                 command_blocks_config: &self.command_blocks_config,
-                bg_opacity: 1.0,
+                window_fill: window_fill(&self.snap),
                 bg_image: self.drawn_image,
             },
             &mut self.view_state,
@@ -264,6 +265,15 @@ impl DirtyFrame {
                 ContentVerdict::Unchanged
             },
         }
+    }
+}
+
+/// The fill of the benchmarked window, whose own theme is the pane's: opaque,
+/// in `snap`'s background colour.
+const fn window_fill(snap: &TerminalSnapshot) -> WindowFill {
+    WindowFill {
+        color: snap.theme.background,
+        opacity: 1.0,
     }
 }
 
@@ -300,7 +310,7 @@ mod tests {
                 layout: &frame.layout,
                 fold_epoch: 0,
                 command_blocks_config: &frame.command_blocks_config,
-                bg_opacity: 1.0,
+                window_fill: window_fill(&frame.snap),
                 bg_image: frame.drawn_image,
             },
             &mut frame.view_state,

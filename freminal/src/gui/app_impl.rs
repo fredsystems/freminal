@@ -49,6 +49,7 @@ use super::program_status_watch::{
     WindowSight, drain_program_status_attention, refresh_program_status,
 };
 use super::published_frame_state::PanePointerPublication;
+use super::renderer::gpu::WindowFill;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
 use super::restored_session::{ClosingSave, LayoutSource, RestoredSession};
@@ -1689,14 +1690,14 @@ impl freminal_windowing::App for FreminalGui {
             // Fully opaque: use the terminal background color from the theme.
             // Honor the live preview override so the window background tracks a
             // theme being previewed in Settings, not just the committed config.
-            let os_color_scheme = self
-                .windows
-                .get(&window_id)
-                .map_or(ColorScheme::Light, |w| w.os_color_scheme);
-            let theme = self.preview_theme.unwrap_or_else(|| {
-                freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
-                    .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA)
-            });
+            let theme = self.windows.get(&window_id).map_or_else(
+                || {
+                    self.preview_theme.unwrap_or_else(|| {
+                        EffectiveTheme::resolve(&self.config.theme, ColorScheme::Light).palette
+                    })
+                },
+                |win| self.chrome_palette(win),
+            );
             let (r, g, b) = theme.background;
             let color = egui::Color32::from_rgb(r, g, b);
             color.to_normalized_gamma_f32()
@@ -2440,20 +2441,28 @@ impl freminal_windowing::App for FreminalGui {
         // is non-trivial, so the cache short-circuits the rebuild on the
         // steady-state (unchanged) path.
         //
-        // Chrome styles from the live preview theme when one is active
-        // (Settings theme picker), falling back to the snapshot's theme at
-        // steady state.  The preview override makes chrome re-theme immediately
-        // and deterministically — it does not depend on the GUI happening to
-        // read the post-`ThemeChange` snapshot (a race that left the
-        // background/chrome stale until a mouseover repaint).
+        // Chrome styles from the window's own theme (`chrome_palette`): the
+        // live preview while the Settings theme picker is showing one, else
+        // the window's effective theme.  Never from a pane's snapshot: a pane
+        // may have a theme of its own, which must not recolour the window as
+        // focus moves.  Nor does it depend on the GUI happening to read the
+        // post-`ThemeChange` snapshot (a race that left the background/chrome
+        // stale until a mouseover repaint).
         let bg_opacity = self.config.ui.background_opacity;
         // Hoisted out of the block below (rather than a plain `let` inside
         // it) so the chrome-damage signal computed further down can
         // read this frame's style-change verdict too.
         let chrome_style_changed;
+        // What the panel fill paints beneath every pane this frame. Taken with
+        // the style, so a pane compares itself with the colour actually there.
+        let window_fill;
         {
             let gui_theme = self.gui_theme;
-            let chrome_theme = self.preview_theme.unwrap_or(snap.theme);
+            let chrome_theme = self.chrome_palette(&win);
+            window_fill = WindowFill {
+                color: chrome_theme.background,
+                opacity: bg_opacity,
+            };
             chrome_style_changed = match win.style_cache {
                 Some((prev_theme, prev_opacity, prev_gui_theme)) => {
                     !std::ptr::eq(prev_theme, chrome_theme)
@@ -3554,7 +3563,7 @@ impl freminal_windowing::App for FreminalGui {
                             &pane.search_buffer_rx,
                             ui_overlay_open,
                             border_drag_active,
-                            bg_opacity,
+                            window_fill,
                             self.config.ui.background_image_opacity,
                             self.config.ui.background_image_mode,
                             &self.config.command_blocks,
@@ -9618,6 +9627,65 @@ mod mouse_leave_tests {
             .expect("pane A closes");
         f.move_to(IN_B);
         assert_eq!(f.sent(), (vec![], vec![]));
+    }
+}
+
+/// The window's chrome, and so the fill beneath its panes, is the window's
+/// theme whatever theme the focused pane has.
+#[cfg(test)]
+mod window_theme_tests {
+    use std::sync::Arc;
+
+    use freminal_common::config::{Config, ThemeMode};
+    use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD, ThemePalette};
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{App, WindowId};
+
+    use crate::gui::FreminalGui;
+    use crate::gui::test_support::{gui_with_windows, pane_mut};
+
+    /// A dark, opaque window whose focused pane has the Dracula theme of its
+    /// own.
+    fn gui_with_a_themed_focused_pane() -> FreminalGui {
+        let mut config = Config::default();
+        config.theme.mode = ThemeMode::Dark;
+        config.ui.background_opacity = 1.0;
+        let (mut gui, windows) = gui_with_windows(&config, &[1]);
+        let pane = pane_mut(&mut gui, WindowId::for_test(1), windows[0][0].0);
+        let mut snap = TerminalSnapshot::empty();
+        snap.theme = &DRACULA;
+        pane.arc_swap.store(Arc::new(snap));
+        gui
+    }
+
+    fn chrome_theme(gui: &FreminalGui) -> &'static ThemePalette {
+        gui.chrome_palette(&gui.windows[&WindowId::for_test(1)])
+    }
+
+    fn cleared_to(gui: &FreminalGui, theme: &ThemePalette) -> bool {
+        let expected = <[u8; 3]>::from(theme.background).map(|c| f32::from(c) / 255.0);
+        let actual = gui.clear_color(WindowId::for_test(1));
+        actual[..3]
+            .iter()
+            .zip(expected)
+            .all(|(a, e)| (a - e).abs() < 1e-6)
+    }
+
+    #[test]
+    fn a_focused_pane_theme_does_not_recolour_the_window() {
+        let gui = gui_with_a_themed_focused_pane();
+
+        assert_eq!(chrome_theme(&gui).slug, CATPPUCCIN_MOCHA.slug);
+        assert!(cleared_to(&gui, &CATPPUCCIN_MOCHA));
+    }
+
+    #[test]
+    fn a_previewed_theme_recolours_the_window() {
+        let mut gui = gui_with_a_themed_focused_pane();
+        gui.preview_theme = Some(&NORD);
+
+        assert_eq!(chrome_theme(&gui).slug, NORD.slug);
+        assert!(cleared_to(&gui, &NORD));
     }
 }
 

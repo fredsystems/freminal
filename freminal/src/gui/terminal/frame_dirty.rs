@@ -24,6 +24,7 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use crate::gui::colors::{cursor_f, rgb_to_f32};
 use crate::gui::renderer::extra_cursor_look::ExtraCursorCover;
+use crate::gui::renderer::gpu::WindowFill;
 use crate::gui::renderer::vertex::{ListedBackgrounds, cell_effective_bg_undimmed};
 use crate::gui::renderer::{
     CursorBlinkPhase, CursorBlockExtent, CursorDrawParams, CursorImageColors, CursorVertRange,
@@ -658,10 +659,11 @@ pub(super) struct FrameDirtyContext<'a> {
     pub(super) fold_epoch: u64,
     /// Command-block config, for the gutter hover-row test.
     pub(super) command_blocks_config: &'a freminal_common::config::CommandBlocksConfig,
-    /// The pane's background opacity (`0.0..=1.0`). It selects the pane base
-    /// colour that decides which cell backgrounds are baked, so a change
-    /// stales every vertex of the pane.
-    pub(super) bg_opacity: f32,
+    /// What lies beneath the pane. Its opacity selects the pane base colour
+    /// that decides which cell backgrounds are baked, so a change stales
+    /// every vertex of the pane; its colour decides whether the pane paints a
+    /// base fill, which only a full rebuild refreshes.
+    pub(super) window_fill: WindowFill,
     /// The background image's opacity and fit mode this frame.
     pub(super) bg_image: BackgroundImageStyle,
 }
@@ -753,7 +755,7 @@ pub(super) fn evaluate_frame_dirty_state(
         layout,
         fold_epoch,
         command_blocks_config,
-        bg_opacity,
+        window_fill,
         bg_image,
     } = ctx;
     let FrameDirtyGeometry {
@@ -845,7 +847,7 @@ pub(super) fn evaluate_frame_dirty_state(
     // counts is the effective one: in an opaque window the colours are drawn
     // like every other background, so a change to the list alone is not a
     // change to the pane. The opacity crossing 1 is a rebuild of its own
-    // (`bg_opacity_changed`).
+    // (`window_fill_changed`).
     //
     // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
     // level, same shape as `resolved_colors_changed`: the pane's own rect is
@@ -855,7 +857,7 @@ pub(super) fn evaluate_frame_dirty_state(
     let transparent_colors_changed = cache.previous_transparent_background_colors
         != Some(ListedBackgrounds::effective_colors(
             &snap.transparent_background_colors,
-            bg_opacity,
+            window_fill.opacity,
         ));
     // DECSCNM (`CSI ? 5 h/l`) is composed into every baked vertex colour
     // (`effective_fg` / `effective_bg`), so toggling it stales every vertex of
@@ -872,20 +874,24 @@ pub(super) fn evaluate_frame_dirty_state(
     // `PaneFrameDamage::Full`; siblings and chrome are unaffected.
     let screen_inversion_changed = cache.previous_screen_inversion != Some(snap.screen_inversion);
     // The pane's stored `RenderState.bg_opacity` is the alpha of the base
-    // fill (`PaneBackground::opacity`), and the full-rebuild block is what
-    // refreshes it, so a change must take that path. Cell backgrounds depend
-    // on the opacity too when a program listed transparent background
-    // colours: the window opacity and the gate (translucent window, non-empty
-    // list) are baked into each listed instance's alpha, so this same trigger
-    // rebuilds those instances. Compared by bits: the value is copied from
-    // config, never computed, so equal means bit-identical.
+    // fill (`PaneBackground::opacity`) and `RenderState.base_fill` is its
+    // colour, or none when the pane's default background is the colour
+    // beneath it. The full-rebuild block is what refreshes both, so a change
+    // to the window fill must take that path, even when nothing about the
+    // pane itself changed. Cell backgrounds depend on the opacity too when a
+    // program listed transparent background colours: the window opacity and
+    // the gate (translucent window, non-empty list) are baked into each listed
+    // instance's alpha, so this same trigger rebuilds those instances. The
+    // opacity is compared by bits: it is copied from config, never computed,
+    // so equal means bit-identical.
     //
     // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
     // level, same shape as `screen_inversion_changed`: the pane full-rebuild
     // path reports `PaneFrameDamage::Region(pane rect)`, never `Full`.
-    let bg_opacity_changed = cache
-        .previous_bg_opacity
-        .is_none_or(|previous| previous.to_bits() != bg_opacity.to_bits());
+    let window_fill_changed = cache.previous_window_fill.is_none_or(|previous| {
+        previous.color != window_fill.color
+            || previous.opacity.to_bits() != window_fill.opacity.to_bits()
+    });
     // The background image: either its opacity/fit mode differs from what the
     // last full rebuild handed the renderer, or a new image (load or clear) is
     // queued and only the paint callback consumes it. Both reach the screen
@@ -896,7 +902,7 @@ pub(super) fn evaluate_frame_dirty_state(
     // level. The image is drawn inside this pane's terminal viewport and
     // nowhere else, so the complete extent -- old and new, which are the same
     // rect -- is the pane's own rect, already known at the decision point
-    // (same shape as `bg_opacity_changed`). It takes the pane full-rebuild
+    // (same shape as `window_fill_changed`). It takes the pane full-rebuild
     // path, which reports `PaneFrameDamage::Region(pane rect)`, never `Full`;
     // siblings and chrome are untouched. A window-level post-process shader
     // that recomposites every pane is its own global trigger and already
@@ -960,7 +966,7 @@ pub(super) fn evaluate_frame_dirty_state(
         || resolved_colors_changed
         || transparent_colors_changed
         || screen_inversion_changed
-        || bg_opacity_changed
+        || window_fill_changed
         || bg_image_changed
         || dims_changed
         || folds_changed
@@ -1471,7 +1477,7 @@ pub(super) fn evaluate_frame_dirty_state(
         && !resolved_colors_changed
         && !transparent_colors_changed
         && !screen_inversion_changed
-        && !bg_opacity_changed
+        && !window_fill_changed
         && !bg_image_changed
         && !dims_changed
         && !folds_changed
@@ -1796,7 +1802,7 @@ mod evaluate_frame_dirty_state_tests {
             1.0,
         ));
         cache.previous_screen_inversion = Some(snap.screen_inversion);
-        cache.previous_bg_opacity = Some(1.0);
+        cache.previous_window_fill = Some(settled_window_fill(1.0));
         cache.previous_bg_image = Some(settled_bg_image_style());
         cache.previous_term_width = snap.term_width;
         cache.previous_term_height = snap.term_height;
@@ -1928,6 +1934,15 @@ mod evaluate_frame_dirty_state_tests {
         )
     }
 
+    /// The fill of the window a settled cache was built in: the colour of
+    /// [`base_snapshot`]'s theme, at `opacity`.
+    fn settled_window_fill(opacity: f32) -> WindowFill {
+        WindowFill {
+            color: freminal_common::themes::CATPPUCCIN_MOCHA.background,
+            opacity,
+        }
+    }
+
     /// [`call`] in a window whose background opacity is `bg_opacity`.
     fn call_at_opacity(
         snap: &TerminalSnapshot,
@@ -1995,7 +2010,7 @@ mod evaluate_frame_dirty_state_tests {
                 layout: &layout,
                 fold_epoch: 0,
                 command_blocks_config: &command_blocks_config,
-                bg_opacity,
+                window_fill: settled_window_fill(bg_opacity),
                 bg_image: settled_bg_image_style(),
             },
             view_state,
@@ -4279,7 +4294,7 @@ mod evaluate_frame_dirty_state_tests {
     /// [`TRANSLUCENT`] opacity, which is when the list takes part.
     fn settled_translucent_cache(snap: &TerminalSnapshot) -> PaneRenderCache {
         let mut cache = settled_cache(snap, true, solid());
-        cache.previous_bg_opacity = Some(TRANSLUCENT);
+        cache.previous_window_fill = Some(settled_window_fill(TRANSLUCENT));
         cache.previous_transparent_background_colors = Some(ListedBackgrounds::effective_colors(
             &snap.transparent_background_colors,
             TRANSLUCENT,
@@ -4642,7 +4657,7 @@ mod evaluate_frame_dirty_state_tests {
         // baked cell backgrounds.
         let snap = base_snapshot();
         let mut cache = settled_cache(&snap, true, solid());
-        cache.previous_bg_opacity = Some(0.5);
+        cache.previous_window_fill = Some(settled_window_fill(0.5));
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
 
@@ -4656,7 +4671,7 @@ mod evaluate_frame_dirty_state_tests {
     fn a_background_opacity_change_vetoes_bounded_rebuild() {
         let snap = base_snapshot();
         let mut cache = settled_cache(&snap, true, solid());
-        cache.previous_bg_opacity = Some(0.5);
+        cache.previous_window_fill = Some(settled_window_fill(0.5));
         let mut view_state = ViewState::new();
         let render_state = render_state_built_with_empty_deco_verts();
         let mut changed = snap;
@@ -4678,7 +4693,7 @@ mod evaluate_frame_dirty_state_tests {
     fn missing_background_opacity_baseline_reports_changed() {
         let snap = base_snapshot();
         let mut cache = settled_cache(&snap, true, solid());
-        cache.previous_bg_opacity = None;
+        cache.previous_window_fill = None;
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
 
@@ -4687,12 +4702,57 @@ mod evaluate_frame_dirty_state_tests {
         assert!(outcome.observations.content_changed);
     }
 
+    /// A settled cache for `snap` that was drawn over a window of another
+    /// colour.
+    fn settled_cache_over_another_window_colour(snap: &TerminalSnapshot) -> PaneRenderCache {
+        let mut cache = settled_cache(snap, true, solid());
+        cache.previous_window_fill = Some(WindowFill {
+            color: freminal_common::themes::CATPPUCCIN_LATTE.background,
+            opacity: 1.0,
+        });
+        cache
+    }
+
+    #[test]
+    fn a_window_colour_change_alone_forces_full_rebuild() {
+        let snap = base_snapshot();
+        let cache = settled_cache_over_another_window_colour(&snap);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_window_colour_change_vetoes_bounded_rebuild() {
+        let snap = base_snapshot();
+        let cache = settled_cache_over_another_window_colour(&snap);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_built_with_empty_deco_verts();
+        let mut changed = snap;
+        bump_one_row_epoch(&mut changed);
+
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
     #[test]
     fn invalidate_theme_cache_clears_background_opacity_baseline() {
         let snap = base_snapshot();
         let mut cache = settled_cache(&snap, true, solid());
         cache.invalidate_theme_cache();
-        assert!(cache.previous_bg_opacity.is_none());
+        assert!(cache.previous_window_fill.is_none());
     }
 
     // ── Background image style and pending load ──────────────────────────

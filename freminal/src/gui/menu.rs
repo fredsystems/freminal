@@ -1966,8 +1966,9 @@ impl super::FreminalGui {
         output
     }
 
-    /// The theme `win`'s chrome is drawn in: the one the Settings window is
-    /// previewing, or else the configured one.
+    /// The theme `win`'s chrome is drawn in, and so the colour of the window
+    /// fill beneath its panes: the one the Settings window is previewing, or
+    /// else the configured one.
     pub(super) fn chrome_palette(&self, win: &PerWindowState) -> &'static ThemePalette {
         self.preview_theme
             .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)

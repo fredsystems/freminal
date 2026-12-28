@@ -73,17 +73,31 @@ type DrawUploadCounts = UploadByteCounts;
 #[cfg(not(feature = "frame-profiling"))]
 type DrawUploadCounts = ();
 
+/// The window's fill: what lies beneath every pane of a window, as its
+/// chrome painted it. It follows the window's theme, which a pane's own theme
+/// need not match.
+///
+/// It has no default: whoever shows a pane states what is behind it, because
+/// a pane that assumes the window matches it paints the wrong background.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowFill {
+    /// The fill's colour: the background of the theme the chrome is drawn in.
+    pub color: (u8, u8, u8),
+    /// The window's background opacity in `0.0..=1.0`.
+    pub opacity: f32,
+}
+
 /// What a pane draws *underneath* its cells, bundled so the two draw
 /// entry points take one value instead of growing a positional parameter
 /// per background concern.
 ///
 /// `DefaultBackground` cells emit no instance, so a pane's visible default
 /// colour is whatever lies beneath it: the window clear and the egui panel
-/// fill, both of which follow the *configured theme*. An OSC 11 override
-/// changes the pane's default background without changing either, so the
-/// override must be painted by the pane itself, as a base fill that every
-/// later layer (background image, cell backgrounds, decorations, glyphs)
-/// draws over.
+/// fill, both of which follow the *window's theme* ([`WindowFill`]). A pane
+/// may have another default background (its own theme, or an OSC 11
+/// override) without the window changing, so the pane must paint that
+/// colour itself, as a base fill that every later layer (background image,
+/// cell backgrounds, decorations, glyphs) draws over.
 ///
 /// DECSCNM is the same mechanism: the pane's effective default
 /// background becomes the resolved foreground, so the fill is that colour and
@@ -100,17 +114,17 @@ pub struct PaneBackground {
     /// twice.
     pub opacity: f32,
     /// The base fill (the pane's effective default background when it is
-    /// not the theme's: an OSC 11 override, or the foreground under DECSCNM)
-    /// as `[r, g, b]` channels normalised to `0.0..=1.0`, or `None` when it
-    /// is the theme's (the common case, in which **no GL call at all** is
-    /// made for it).
+    /// not the colour beneath the pane: the pane's own theme, an OSC 11
+    /// override, or the foreground under DECSCNM) as `[r, g, b]` channels
+    /// normalised to `0.0..=1.0`, or `None` when it is that colour (the
+    /// common case, in which **no GL call at all** is made for it).
     pub base_fill: Option<[f32; 3]>,
 }
 
 impl PaneBackground {
-    /// The base fill a pane needs, given the configured theme's background,
-    /// the pane's resolved colours (theme values or OSC 10/11 overrides) and
-    /// whether DECSCNM is reversing the screen.
+    /// The base fill a pane needs, given the colour beneath it (the window
+    /// fill's), the pane's resolved colours (theme values or OSC 10/11
+    /// overrides) and whether DECSCNM is reversing the screen.
     ///
     /// The fill is the pane's *effective default background*: the resolved
     /// background in normal video, the resolved foreground under DECSCNM. It
@@ -121,18 +135,18 @@ impl PaneBackground {
     /// skips exactly the cells whose effective background is this colour;
     /// both therefore read `pane_base_color`.
     ///
-    /// `Some` exactly when that colour differs from the theme background: an
+    /// `Some` exactly when that colour differs from the one beneath: an
     /// effective default that happens to equal it draws nothing, because the
     /// colour underneath is already right and the draw would only add a
     /// full-viewport quad's worth of fill rate.
     #[must_use]
     pub fn base_fill_for(
-        theme_background: (u8, u8, u8),
+        beneath: (u8, u8, u8),
         resolved: &ResolvedColors,
         screen_inversion: ScreenInversion,
     ) -> Option<[f32; 3]> {
         let effective_background = resolved.rgb(pane_base_color(screen_inversion));
-        if theme_background == effective_background {
+        if beneath == effective_background {
             return None;
         }
         Some(Self::fill_channels(effective_background.into()))
@@ -145,21 +159,21 @@ impl PaneBackground {
     /// listed-colour gate is on), the base fill carries the **listed**
     /// opacity, not the window's multiplied by it. The fill is then needed
     /// whenever its colour or its opacity differs from what the panel beneath
-    /// already shows (the theme background at the window opacity), so a listed
-    /// default background that equals the theme background still draws.
+    /// already shows (`beneath` at the window opacity), so a listed default
+    /// background of that colour still draws.
     ///
     /// With the gate off this is exactly [`Self::base_fill_for`] at the window
     /// opacity.
     #[must_use]
     pub fn resolve(
-        theme_background: (u8, u8, u8),
+        beneath: (u8, u8, u8),
         resolved: &ResolvedColors,
         screen_inversion: ScreenInversion,
         window_opacity: f32,
         listed: ListedBackgrounds<'_>,
     ) -> Self {
         Self::for_effective_background(
-            theme_background,
+            beneath,
             resolved.rgb(pane_base_color(screen_inversion)),
             window_opacity,
             listed,
@@ -170,7 +184,7 @@ impl PaneBackground {
     /// already known.
     #[must_use]
     pub fn for_effective_background(
-        theme_background: (u8, u8, u8),
+        beneath: (u8, u8, u8),
         effective_background: (u8, u8, u8),
         window_opacity: f32,
         listed: ListedBackgrounds<'_>,
@@ -178,8 +192,8 @@ impl PaneBackground {
         let opacity = listed
             .alpha_for(effective_background)
             .unwrap_or(window_opacity);
-        let differs_from_panel = theme_background != effective_background
-            || opacity.to_bits() != window_opacity.to_bits();
+        let differs_from_panel =
+            beneath != effective_background || opacity.to_bits() != window_opacity.to_bits();
         let base_fill =
             differs_from_panel.then(|| Self::fill_channels(effective_background.into()));
         Self { opacity, base_fill }
@@ -2250,9 +2264,9 @@ impl TerminalRenderer {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             setup_deco_attribs(gl);
             // Replace, never blend: the fill shows its own colour at its own
-            // opacity. Blended over the panel fill beneath it (the theme
-            // background at the window opacity) the theme would bleed through
-            // in proportion to the fill's transparency.
+            // opacity. Blended over the panel fill beneath it (the window
+            // theme's background at the window opacity) that colour would
+            // bleed through in proportion to the fill's transparency.
             gl.disable(glow::BLEND);
             gl.draw_arrays(glow::TRIANGLES, 0, gl_i32(VERTS_PER_QUAD));
             gl.enable(glow::BLEND);
@@ -3671,7 +3685,7 @@ mod tests {
         ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, ResolvedColors,
     };
     use freminal_common::config::BackgroundImageMode;
-    use freminal_common::themes::CATPPUCCIN_MOCHA;
+    use freminal_common::themes::{CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA};
 
     // Helper: assert two f32 values are approximately equal.
     fn approx_eq(a: f32, b: f32) -> bool {
@@ -3804,6 +3818,36 @@ mod tests {
                 PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal),
                 "{what}"
             );
+        }
+    }
+
+    #[test]
+    fn a_pane_whose_theme_differs_from_the_window_paints_its_own_background() {
+        // The pane is Mocha; the window behind it is Latte.
+        let colors = ResolvedColors::resolve(
+            &CATPPUCCIN_MOCHA,
+            &ColorPalette::default(),
+            &DynamicColorOverrides::default(),
+        );
+        let list = freminal_common::colors::TransparentBackgroundColors::empty();
+
+        for opacity in [1.0_f32, 0.5] {
+            let background = PaneBackground::resolve(
+                CATPPUCCIN_LATTE.background,
+                &colors,
+                ScreenInversion::Normal,
+                opacity,
+                ListedBackgrounds::gate(&list, opacity),
+            );
+
+            assert_eq!(
+                background.base_fill,
+                Some(PaneBackground::fill_channels(
+                    CATPPUCCIN_MOCHA.background.into()
+                )),
+                "at {opacity}"
+            );
+            assert_eq!(background.opacity.to_bits(), opacity.to_bits());
         }
     }
 

@@ -262,7 +262,8 @@ struct FreminalGui {
     /// -> `snap.theme`). The round-trip still happens (so the terminal *buffer*
     /// re-themes too), but chrome no longer depends on the GUI happening to
     /// read the post-`ThemeChange` snapshot — which was racy and intermittent.
-    /// `None` means "use the active snapshot's theme" (the steady state).
+    /// `None` means "use each window's own effective theme" (the steady
+    /// state).
     /// Set whenever an edit in Settings previews a changed theme, cleared on
     /// Apply and when Settings closes without applying.
     preview_theme: Option<&'static freminal_common::themes::ThemePalette>,

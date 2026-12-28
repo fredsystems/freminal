@@ -1247,7 +1247,7 @@ An implementer that needs a file outside its list stops and reports.
   says that a value set there is readable by every user of the machine, to keep a secret in a
   `FREMINAL_CONFIG` file outside the store instead, and that such a file's `[presets]` replaces the Nix
   one whole, so it must hold every preset. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
-- **78.4 — A pane's own theme and bell. Done 2026-12-28**, except 78.4b. _Files:_ new `freminal/src/gui/pane_preset.rs`;
+- **78.4 — A pane's own theme and bell. Done 2026-12-28.** _Files:_ new `freminal/src/gui/pane_preset.rs`;
   `panes/mod.rs`; `window.rs`; `settings_dispatch.rs`; `app_impl.rs` (the light/dark change);
   `frame_drain.rs`; one `mod` line; the `from_channels` callers. A pane holds a `PanePreset`: the
   preset's name, and the themes and bell resolved from it. `PerWindowState::send_effective_theme` sends
@@ -1258,7 +1258,7 @@ An implementer that needs a file outside its list stops and reports.
   leaves a preset's theme alone and still reaches the other panes; a reload that edits, removes or
   restores the preset; both bell paths. _Cost:_ callgrind on the window-command drain, before and
   after, with this plan's +2% and +5% limits.
-- **78.4b — A pane paints its own background.** Part of this feature, not a cleanup entry (`R78.14`);
+- **78.4b — A pane paints its own background. Done 2026-12-28.** Part of this feature, not a cleanup entry (`R78.14`);
   commit `d389748b` calls it `78.C5`. _Files:_ `app_impl.rs`, `terminal/widget.rs`,
   `terminal/frame_dirty.rs`, and `renderer/gpu.rs` for `PaneBackground`. A pane leaves its default
   background unpainted when it equals its own theme's, expecting the window's fill beneath to match.
