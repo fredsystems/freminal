@@ -2165,7 +2165,10 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   rows kept are written again: up to 256 MiB is written for nothing. With 279 MB of repeated blocks that is still
   53% fewer instructions than writing all of it before the limit. Instructions do not show the cost of moving
   that much memory, which was not timed.
-  The commit of `81.C31` (`81ef5727`) was not tested on its own before it was pushed; only the tip was.
+  The commit of `81.C31` (`81ef5727`) was not tested on its own before it was pushed; only the tip was. **Checked
+  afterwards, on 2026-12-28, in an exported copy: the full gate passes**, with 21,385 tests passed and 2 skipped, and
+  lint clean for Linux, Windows and macOS. Lint and the fuzz replay first failed because the copy was under `/tmp` and
+  not a git repository; both pass in one that is a repository outside `/tmp`.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
