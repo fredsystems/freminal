@@ -9,9 +9,11 @@
 //!
 //! The search runs against a full-buffer corpus (scrollback + visible)
 //! fetched on demand from the PTY thread via
-//! `InputEvent::RequestSearchBuffer`, and refreshed whenever the buffer's
-//! extent (`row_base` + `total_rows`) changes, which at scrollback capacity
-//! happens on every evicted row even though `total_rows` itself is frozen.
+//! `InputEvent::RequestSearchBuffer`, and refreshed once output has changed the
+//! buffer since it was cut: the snapshot's output generation is newer than the
+//! corpus's. At equal generations a differing extent (`row_base` +
+//! `total_rows`) refreshes it too, as a safety net. A corpus newer than the
+//! snapshot being drawn is left alone. See `SearchState::corpus_is_stale`.
 //!
 //! # Data flow
 //!
@@ -113,6 +115,9 @@ pub struct SearchBarFrame {
     pub paint_rect: Rect,
     /// Whether this frame's chrome is safely bounded to `paint_rect`.
     pub safety: SearchOverlaySafety,
+    /// How long until the bar says something else with no further input, for
+    /// the caller to ask for that frame.
+    pub changes_in: Option<std::time::Duration>,
 }
 
 /// Expand `area_rect` by a popup frame's drop-shadow margin.
@@ -437,12 +442,18 @@ fn match_counter(search: &SearchState) -> String {
 /// reusable or testable on its own (it needs a live `Ui`), so this is a
 /// pure decomposition, not a new concept.
 ///
-/// Returns the action triggered this frame (if any) and the paint-safety
-/// classification of the tooltip-bearing controls (Prev, Next, or Close).
+/// Returns the action triggered this frame (if any), the paint-safety
+/// classification of the tooltip-bearing controls (Prev, Next, or Close) and
+/// [`SearchBarFrame::changes_in`].
 fn show_search_bar_row_1(
     ui: &mut Ui,
     view_state: &mut ViewState,
-) -> (SearchBarAction, SearchOverlaySafety) {
+) -> (
+    SearchBarAction,
+    SearchOverlaySafety,
+    Option<std::time::Duration>,
+) {
+    let mut bar_changes_in = None;
     let mut action = SearchBarAction::None;
     let mut safety = SearchOverlaySafety::Bounded;
 
@@ -491,9 +502,7 @@ fn show_search_bar_row_1(
 
         // Match counter. Asked again, as the field may just have been edited.
         let (report, changes_in) = bar_report(&mut view_state.search_state, now);
-        if let Some(wait) = changes_in {
-            ui.ctx().request_repaint_after(wait);
-        }
+        bar_changes_in = changes_in;
         ui.label(report.counter);
 
         // ← Prev button.
@@ -516,7 +525,7 @@ fn show_search_bar_row_1(
         }
     });
 
-    (action, safety)
+    (action, safety, bar_changes_in)
 }
 
 /// Row 2 of the search bar: the Regex/match-case toggles and the error
@@ -580,6 +589,7 @@ pub fn show_search_bar(
     // Prev, Next, Close, and the "Aa" match-case checkbox. `Regex` has no
     // tooltip and deliberately does not contribute.
     let mut safety = SearchOverlaySafety::Bounded;
+    let mut changes_in = None;
 
     // Constructed once so the shadow margin used below to compute
     // `paint_rect` is the exact same `Shadow` value the frame paints with,
@@ -597,7 +607,9 @@ pub fn show_search_bar(
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_min_width(260.0);
-                    let (row_1_action, row_1_safety) = show_search_bar_row_1(ui, view_state);
+                    let (row_1_action, row_1_safety, row_1_changes_in) =
+                        show_search_bar_row_1(ui, view_state);
+                    changes_in = row_1_changes_in;
                     action = row_1_action;
                     safety = safety.combine(row_1_safety);
                     safety = safety.combine(show_search_bar_row_2(ui, view_state));
@@ -614,6 +626,7 @@ pub fn show_search_bar(
         action,
         paint_rect,
         safety,
+        changes_in,
     }
 }
 
@@ -1061,34 +1074,24 @@ mod tests {
     #[test]
     fn the_bar_asks_for_a_frame_when_the_hold_ends() {
         let ctx = egui::Context::default();
-        // Fades and the blinking text cursor ask for frames of their own.
-        ctx.all_styles_mut(|style| {
-            style.animation_time = 0.0;
-            style.visuals.text_cursor.blink = false;
-        });
         let mut view_state = ViewState::new();
         view_state.search_state = answered("a", 2);
         edit(&mut view_state.search_state, "ab");
-        let terminal_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let mut wait = std::time::Duration::MAX;
-        // Several passes at one time, past those egui asks for to lay out the
-        // new area and give the field the focus.
-        for _ in 0..5 {
-            let input = egui::RawInput {
-                time: Some(10.0),
-                screen_rect: Some(terminal_rect),
-                ..egui::RawInput::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                let _ = show_search_bar(ui, &mut view_state, terminal_rect, PaneId::first());
-            });
-            // Nothing paints it.
-            output.textures_delta.clear();
-            wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        }
-        assert!(
-            wait <= std::time::Duration::from_secs_f64(EDIT_HOLD_SECONDS) && !wait.is_zero(),
-            "{wait:?}"
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let input = egui::RawInput {
+            time: Some(10.0),
+            screen_rect: Some(rect),
+            ..egui::RawInput::default()
+        };
+        let mut changes_in = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            changes_in = show_search_bar(ui, &mut view_state, rect, PaneId::first()).changes_in;
+        });
+        // Nothing paints it.
+        output.textures_delta.clear();
+        assert_eq!(
+            changes_in,
+            Some(std::time::Duration::from_secs_f64(EDIT_HOLD_SECONDS))
         );
     }
 
@@ -1566,7 +1569,8 @@ mod tests {
         assert!(matches!(state.worker, WorkerSlot::NotStarted));
         assert_eq!(state.last_known_extent, None);
         assert_eq!(state.searched_extent, None);
-        assert_eq!(state.last_corpus_request_at, None);
+        // Kept: it is what spaces the next open's request from this one.
+        assert_eq!(state.last_corpus_request_at, Some(1.5));
         assert_eq!(
             state.buffer_request_state,
             crate::gui::view_state::BufferRequestState::Idle

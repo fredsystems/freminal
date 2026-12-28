@@ -10,8 +10,9 @@
 //! Two buffers holding the same state are cut: the run's own, and one that
 //! nothing has read. Reading a compacted row leaves a restored copy on it, so
 //! on the run's buffer, where the other oracles have read the rows, a cut
-//! that did the same would not be seen. The second is then flattened, which
-//! restores rows, so that the run's stay as they are.
+//! that did the same would not be seen. Both texts are compared with the full
+//! flatten of the second, which restores rows, so that the run's stay as they
+//! are.
 
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::tchar::TChar;
@@ -27,8 +28,8 @@ type RowStorage = (bool, bool, usize);
 
 /// Cut a corpus with `cut` from `buffer` and from `unread`, a buffer in the
 /// same state that nothing has read, check that no retained row of either is
-/// stored differently for it, and then that the corpus of `buffer` equals the
-/// full flatten of `unread`.
+/// stored differently for it, and then that both corpora equal the full
+/// flatten of `unread`.
 ///
 /// # Errors
 /// Returns the first rule the cut breaks.
@@ -37,14 +38,16 @@ pub(super) fn check_search_corpus(
     unread: &mut Buffer,
     mut cut: impl FnMut(&mut Buffer) -> Corpus,
 ) -> Result<(), OracleFailure> {
-    let (chars, widths) = cut_in_place(buffer, &mut cut)?;
-    let _ = cut_in_place(unread, &mut cut)?;
+    let run_corpus = cut_in_place(buffer, &mut cut)?;
+    let unread_corpus = cut_in_place(unread, &mut cut)?;
     let (flat_chars, flat_widths) = flattened(unread);
-    if let Some(first_difference) = first_difference(&chars, &flat_chars) {
-        return Err(OracleFailure::SearchCorpusCharsDiffer { first_difference });
-    }
-    if let Some(first_difference) = first_difference(&widths, &flat_widths) {
-        return Err(OracleFailure::SearchCorpusWidthsDiffer { first_difference });
+    for (chars, widths) in [run_corpus, unread_corpus] {
+        if let Some(first_difference) = first_difference(&chars, &flat_chars) {
+            return Err(OracleFailure::SearchCorpusCharsDiffer { first_difference });
+        }
+        if let Some(first_difference) = first_difference(&widths, &flat_widths) {
+            return Err(OracleFailure::SearchCorpusWidthsDiffer { first_difference });
+        }
     }
     Ok(())
 }
@@ -232,6 +235,25 @@ mod tests {
         assert_eq!(
             result,
             Err(OracleFailure::SearchCutChangedStorage { row: 0 })
+        );
+    }
+
+    #[test]
+    fn a_cut_that_is_wrong_only_on_the_buffer_nothing_has_read_is_reported() {
+        let mut cuts = 0;
+        let result = check(|buffer| {
+            let (chars, mut widths) = cut(buffer);
+            cuts += 1;
+            if cuts == 2 {
+                widths[1] += 1;
+            }
+            (chars, widths)
+        });
+        assert_eq!(
+            result,
+            Err(OracleFailure::SearchCorpusWidthsDiffer {
+                first_difference: 1
+            })
         );
     }
 }

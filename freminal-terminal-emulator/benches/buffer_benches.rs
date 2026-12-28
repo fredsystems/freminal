@@ -3063,6 +3063,28 @@ impl CorpusStorage {
             }
         }
     }
+
+    /// Fail unless the rows are stored as this state's name says, so that a
+    /// figure is never recorded under the wrong ID. Only reads the rows'
+    /// storage flags.
+    fn assert_stored_as_named(self, emulator: &TerminalEmulator, screen_rows: usize) {
+        let rows = emulator.internal.handler.buffer().rows();
+        let scrollback = rows.len() - screen_rows;
+        let compacted = rows.iter().filter(|row| row.is_compact()).count();
+        let compressed = rows.iter().filter(|row| row.is_evicted()).count();
+        let as_named = match self {
+            Self::Live => compacted == 0 && compressed == 0,
+            Self::Compacted => compacted == scrollback && compressed == 0,
+            Self::Compressed => compacted == 0 && compressed == scrollback,
+        };
+        assert!(
+            as_named,
+            "{}: of {} rows ({scrollback} scrollback), {compacted} compacted, \
+             {compressed} compressed",
+            self.label(),
+            rows.len()
+        );
+    }
 }
 
 fn run_search_corpus_group(c: &mut Criterion, name: &str, limit: usize) {
@@ -3090,6 +3112,16 @@ fn run_search_corpus_group(c: &mut Criterion, name: &str, limit: usize) {
     let mut group = c.benchmark_group(name);
     for storage in CorpusStorage::ALL {
         let mut emulator = build();
+        // The state the samples start from, both on a new emulator and after a
+        // cut. Checked here so that the sample loop does nothing but restore
+        // and cut.
+        storage.restore(&mut emulator, build);
+        storage.assert_stored_as_named(&emulator, SCREEN_ROWS);
+        drop(std::hint::black_box(
+            emulator.internal.handler.search_corpus(0),
+        ));
+        storage.restore(&mut emulator, build);
+        storage.assert_stored_as_named(&emulator, SCREEN_ROWS);
         group.bench_function(BenchmarkId::new(storage.label(), limit), |b| {
             b.iter_custom(|iters| {
                 (0..iters)

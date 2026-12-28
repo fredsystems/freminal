@@ -800,10 +800,22 @@ pub enum RequestThrottle {
     /// For [`SearchState::request_interval`].
     #[default]
     Full,
-    /// Only for [`SearchState::cost_spacing`]: the rows were renumbered, so
-    /// the matches are gone and worth asking for sooner. The cost still
-    /// counts, or re-wrapping on every frame would cut on every frame.
+    /// Only for [`SearchState::cost_spacing`]: the matches are gone, because
+    /// the rows were renumbered or search was closed with every request
+    /// answered, and are worth asking for sooner. The cost still counts, or
+    /// re-wrapping or reopening on every frame would cut on every frame.
     CostOnly,
+}
+
+/// Whether the last corpus request has had a reply.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum LastRequest {
+    /// It has, or none has been sent.
+    #[default]
+    Answered,
+    /// It has not. Unlike [`BufferRequestState`] this outlives closing search
+    /// and renumbering, which forget the request but do not stop the cut.
+    Unanswered,
 }
 
 /// What [`SearchState::step_corpus`] wants the caller to do this frame.
@@ -1019,9 +1031,12 @@ pub struct SearchState {
     /// The buffer extent the newest accepted corpus was cut from; `None` until
     /// one has been accepted.
     ///
-    /// When the snapshot's [`TerminalSnapshot::extent`] differs, that
-    /// corpus is stale and a new `RequestSearchBuffer` should be sent to the
-    /// PTY thread. The extent is the pair `(row_base, total_rows)` rather than
+    /// Whether that corpus is stale is decided by the output generation, with
+    /// this extent as a safety net at equal generations: see
+    /// [`Self::corpus_is_stale`]. A corpus newer than the snapshot being drawn
+    /// is not stale, though its extent differs.
+    ///
+    /// The extent is the pair `(row_base, total_rows)` rather than
     /// `total_rows` alone: at scrollback capacity `total_rows` freezes while
     /// `row_base` advances with every evicted row, so `total_rows` alone left
     /// the corpus (and every match) frozen on the rows that had been current
@@ -1048,6 +1063,8 @@ pub struct SearchState {
     /// until one has been sent. Rate-limits refreshes, see
     /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`].
     pub last_corpus_request_at: Option<f64>,
+    /// Whether that request has had a reply.
+    pub last_request: LastRequest,
     /// The reflow generation the pane had followed at that request. Its reply
     /// is cut at this one or a later one.
     pub requested_reflow: ReflowGeneration,
@@ -1164,7 +1181,7 @@ impl SearchState {
         now: f64,
     ) -> CorpusRequest {
         if let Some(reply) = reply {
-            self.last_cut_cost = reply.cut_cost;
+            self.note_reply(&reply);
             if reply.reflow >= applied || self.splices.since(reply.reflow, applied).is_some() {
                 self.last_known_extent = Some(reply.extent);
                 self.corpus_reflow = reply.reflow;
@@ -1208,6 +1225,7 @@ impl SearchState {
         }
         self.buffer_request_state = BufferRequestState::Pending;
         self.last_corpus_request_at = Some(now);
+        self.last_request = LastRequest::Unanswered;
         self.throttle = RequestThrottle::Full;
         self.requested_reflow = applied;
         CorpusRequest::Send
@@ -1217,6 +1235,22 @@ impl SearchState {
     /// [`Self::step_corpus`] is not in flight after all.
     pub const fn corpus_request_failed(&mut self) {
         self.buffer_request_state = BufferRequestState::Idle;
+        self.last_request = LastRequest::Answered;
+    }
+
+    /// Note what a reply says about the requests, whether or not its corpus
+    /// is used: what the cut cost, and that nothing is unanswered.
+    pub const fn note_reply(&mut self, reply: &SearchCorpus) {
+        self.last_cut_cost = reply.cut_cost;
+        self.last_request = LastRequest::Answered;
+    }
+
+    /// [`Self::note_reply`] for a reply that arrives while search is closed.
+    /// It also waives the minimum interval, as closing with nothing unanswered
+    /// does.
+    pub const fn note_reply_after_close(&mut self, reply: &SearchCorpus) {
+        self.note_reply(reply);
+        self.throttle = RequestThrottle::CostOnly;
     }
 
     /// Replace [`Self::matches`] with the result of a search and mark them
@@ -1579,6 +1613,9 @@ impl SearchState {
     }
 
     /// Show no matches until another search has finished.
+    ///
+    /// A query that had been answered is being searched for again from here
+    /// on, so that the bar says so instead of saying nothing.
     pub fn drop_matches(&mut self) {
         if !self.is_open {
             return;
@@ -1587,7 +1624,13 @@ impl SearchState {
         // Nothing has been found or missed in the buffer as it is now. A
         // rejected pattern is still rejected.
         if self.status == SearchStatus::Complete {
-            self.status = SearchStatus::Idle;
+            self.status = if self.query.is_empty() {
+                SearchStatus::Idle
+            } else {
+                SearchStatus::Searching {
+                    previous_error: None,
+                }
+            };
         }
         self.match_total = MatchTotal::Exact;
         self.current_match = 0;
@@ -1723,6 +1766,15 @@ impl SearchState {
     /// User-facing preferences (`query`, `regex_mode`, `case_sensitive`)
     /// are preserved across open/close so the user does not have to
     /// re-configure the search bar every time.
+    ///
+    /// The request in flight is forgotten, but what spaces requests is kept:
+    /// the time of the last one and the cost of the last cut. With every
+    /// request answered the minimum interval is waived, so an open after a
+    /// quiet moment asks at once. With one unanswered it is not, so closing
+    /// and opening asks at most four times a second.
+    ///
+    /// Until the first reply arrives the cost is unknown, so cuts that take
+    /// longer than that quarter second can still queue up on the PTY thread.
     pub fn close(&mut self) {
         self.is_open = false;
         self.set_matches(Vec::new());
@@ -1740,7 +1792,10 @@ impl SearchState {
         self.worker = WorkerSlot::NotStarted;
         self.last_known_extent = None;
         self.searched_extent = None;
-        self.last_corpus_request_at = None;
+        self.throttle = match self.last_request {
+            LastRequest::Answered => RequestThrottle::CostOnly,
+            LastRequest::Unanswered => RequestThrottle::Full,
+        };
         self.buffer_request_state = BufferRequestState::Idle;
     }
 }
@@ -5333,7 +5388,8 @@ mod tests {
             3.1,
         );
         st.close();
-        assert_eq!(st.last_corpus_request_at, None);
+        assert_eq!(st.last_corpus_request_at, Some(3.0));
+        assert_eq!(st.throttle, RequestThrottle::CostOnly);
         assert_eq!(st.searched_extent, None);
         assert_eq!(
             st.step_corpus(

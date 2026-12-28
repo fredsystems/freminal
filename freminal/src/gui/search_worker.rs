@@ -328,6 +328,15 @@ struct Shared {
     /// it, or a later one, has to wake the window.
     awaited: AtomicU64,
     message: ArcSwapOption<WorkerMessage>,
+    /// How many times the doorbell has been rung, for a test to compare
+    /// [`Self::settled`] with.
+    #[cfg(test)]
+    rung: AtomicU64,
+    /// The rings the worker had seen when it last found nothing to do;
+    /// `u64::MAX` once the thread has ended. Every wake for that work has been
+    /// sent by then.
+    #[cfg(test)]
+    settled: AtomicU64,
 }
 
 /// The GUI's handle on a pane's search thread. Dropping it ends the thread
@@ -489,7 +498,27 @@ impl SearchWorker {
     fn ring(&self) {
         // Full: a ring is already pending. Disconnected: the thread has ended,
         // which it reports in the message slot.
+        #[cfg(test)]
+        self.shared.rung.fetch_add(1, Ordering::SeqCst);
         let _ = self.doorbell.try_send(());
+    }
+
+    /// Block until the thread has done all it was rung for and sent the wakes
+    /// for it, or has ended.
+    ///
+    /// # Panics
+    ///
+    /// When it does not get there in time.
+    #[cfg(test)]
+    pub fn wait_until_idle(&self) {
+        let deadline = std::time::Instant::now() + tests::GUARD;
+        while self.shared.settled.load(Ordering::SeqCst) < self.shared.rung.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the search thread never went idle"
+            );
+            std::thread::yield_now();
+        }
     }
 
     /// Block until the worker has published another answer.
@@ -767,6 +796,9 @@ impl Drop for DeathNotice {
                 .store(Some(Arc::new(WorkerMessage::Died)));
             self.wake.wake();
         }
+        // After the last wake.
+        #[cfg(test)]
+        self.shared.settled.store(u64::MAX, Ordering::SeqCst);
     }
 }
 
@@ -777,6 +809,9 @@ impl Worker {
             wake: self.wake.clone(),
         };
         while self.shared.revision.load(Ordering::Acquire) != CLOSED {
+            // Read before the work is looked at.
+            #[cfg(test)]
+            let rung = self.shared.rung.load(Ordering::SeqCst);
             let step = self.searcher.step(
                 &self.shared,
                 &self.wake,
@@ -794,6 +829,8 @@ impl Worker {
                 }
                 Step::Worked(None) => {}
                 Step::Idle => {
+                    #[cfg(test)]
+                    self.shared.settled.store(rung, Ordering::SeqCst);
                     if self.doorbell.recv().is_err() {
                         break;
                     }
@@ -1486,9 +1523,21 @@ pub(super) mod tests {
         now: f64,
         /// Corpus requests sent and not answered.
         requests: usize,
+        /// What the bar's counter said after each frame drawn, and when.
+        said: Vec<(f64, String)>,
     }
 
     impl IdleWindow {
+        fn new(harness: ShowHarness, wakes: Receiver<()>) -> Self {
+            Self {
+                harness,
+                wakes,
+                now: 1.0,
+                requests: 0,
+                said: Vec::new(),
+            }
+        }
+
         /// An open search for `query` over what `setup` puts in the terminal,
         /// answered.
         fn searched(query: &str, setup: &[u8]) -> Self {
@@ -1499,12 +1548,7 @@ pub(super) mod tests {
                 ..open_search(query, WorkerProbe::default())
             };
             let _ = harness.feed(setup);
-            let mut window = Self {
-                harness,
-                wakes,
-                now: 1.0,
-                requests: 0,
-            };
+            let mut window = Self::new(harness, wakes);
             window.frame(&[]);
             let _ = window.idle();
             assert!(!window.matches().is_empty(), "fixture: searched");
@@ -1531,6 +1575,15 @@ pub(super) mod tests {
             while self.wakes.try_recv().is_ok() {}
             self.harness.frame_time = Some(self.now);
             self.harness.show_frame(snap, Vec::new());
+            let counter = self
+                .harness
+                .text_paints
+                .iter()
+                .map(|(_, text, _)| text.as_str())
+                .find(|text| is_counter(text))
+                .unwrap_or_default()
+                .to_owned();
+            self.said.push((self.now, counter));
             while let Ok(sent) = self.harness.input_rx.try_recv() {
                 match sent {
                     InputEvent::RequestSearchBuffer => self.requests += 1,
@@ -1552,38 +1605,34 @@ pub(super) mod tests {
         /// Draw, with no output and no input, every frame that is asked for,
         /// until nothing asks. Returns when each frame was drawn, in seconds
         /// from the start, what asked for it, and how many matches it left.
+        ///
+        /// A search takes no time on this clock: the thread finishes what it
+        /// has been given before the next frame is chosen.
         fn idle(&mut self) -> Vec<(f64, &'static str, usize)> {
             let started = self.now;
             let mut drawn = Vec::new();
             let mut delay = self.harness.cache.take_pending_repaint_delay();
             while drawn.len() < 200 {
-                // Long enough for any scan while one is owed. Otherwise only a
-                // wake already on its way is waited for.
-                let search = &self.harness.view_state.search_state;
-                let owed = search.status != SearchStatus::Unavailable
-                    && (matches!(search.status, SearchStatus::Searching { .. })
-                        || search.needs_refresh());
-                let patience = if owed {
-                    GUARD
-                } else {
-                    Duration::from_millis(200)
-                };
                 let asked_by = if self.requests > 0 {
                     // The PTY thread repaints the window when it answers.
                     self.serve();
                     self.now += FRAME;
                     "corpus"
-                } else if self.wakes.try_recv().is_ok() {
-                    self.now += FRAME;
-                    "search"
-                } else if let Some(wait) = delay {
-                    self.now += wait.as_secs_f64().max(FRAME);
-                    "timer"
-                } else if self.wakes.recv_timeout(patience).is_ok() {
-                    self.now += FRAME;
-                    "search"
                 } else {
-                    return drawn;
+                    if let WorkerSlot::Running(worker) =
+                        &self.harness.view_state.search_state.worker
+                    {
+                        worker.wait_until_idle();
+                    }
+                    if self.wakes.try_recv().is_ok() {
+                        self.now += FRAME;
+                        "search"
+                    } else if let Some(wait) = delay {
+                        self.now += wait.as_secs_f64().max(FRAME);
+                        "timer"
+                    } else {
+                        return drawn;
+                    }
                 };
                 self.frame(&[]);
                 delay = self.harness.cache.take_pending_repaint_delay();
@@ -1627,6 +1676,16 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    /// Whether `text` is something the bar's match counter says.
+    fn is_counter(text: &str) -> bool {
+        let count = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+        text == "Searching\u{2026}"
+            || text == "No matches"
+            || text
+                .split_once('/')
+                .is_some_and(|(at, of)| count(at) && count(of.trim_end_matches('+')))
     }
 
     /// A line feed above the pinned last line, and the unscroll that takes it
@@ -2588,12 +2647,7 @@ pub(super) mod tests {
             )
         };
         let _ = harness.feed(b"a needle\r\n");
-        let mut window = IdleWindow {
-            harness,
-            wakes,
-            now: 1.0,
-            requests: 0,
-        };
+        let mut window = IdleWindow::new(harness, wakes);
         window.frame(&[]);
         let _ = window.idle();
         assert_eq!(window.matches().len(), 1, "fixture: searched");
@@ -2753,8 +2807,327 @@ pub(super) mod tests {
 
         let drawn = window.idle();
         assert_eq!(window.matches().len(), 1, "{drawn:?}");
-        let (at, asked_by, _) = drawn[0];
+        let corpus = drawn
+            .iter()
+            .position(|(_, asked_by, _)| *asked_by == "corpus")
+            .expect("a request was made");
+        let (at, asked_by, _) = drawn[corpus - 1];
         assert_eq!(asked_by, "timer", "{drawn:?}");
         assert!(at > 8.0 && at < 10.5, "{drawn:?}");
+    }
+
+    /// A re-wrap drops the matches while the query stays the one searched for.
+    /// Until the new answer the bar holds what it said, then says it is
+    /// searching: never nothing, and never that there is no match.
+    #[test]
+    fn a_re_wrap_after_a_costly_cut_is_said_to_be_searching_until_answered() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        window.harness.view_state.search_state.last_cut_cost = Duration::from_secs(1);
+        window.said.clear();
+        let narrow = window.harness.resize_to_cols(20);
+        window.harness.follow_reflow(&narrow);
+        window.now += FRAME;
+        let dropped_at = window.now;
+        window.draw(&narrow);
+        assert_eq!(window.matches(), [], "fixture: dropped");
+
+        let drawn = window.idle();
+
+        let said = &window.said;
+        for (at, counter) in said {
+            assert!(
+                counter == "1/1" || counter == "Searching\u{2026}",
+                "at {at}: {counter:?} in {said:?}"
+            );
+            if *at - dropped_at > 0.2 + FRAME && *at - dropped_at < 8.0 {
+                assert_eq!(counter, "Searching\u{2026}", "at {at}: {said:?}");
+            }
+        }
+        // The frame that ends the hold is asked for, long before the corpus.
+        assert!(
+            said.iter()
+                .any(|(at, counter)| counter == "Searching\u{2026}"
+                    && *at - dropped_at < 3.0_f64.mul_add(FRAME, 0.2)),
+            "{said:?} {drawn:?}"
+        );
+        assert_eq!(said.last().map(|(_, c)| c.as_str()), Some("1/1"));
+    }
+
+    /// The same when the matches are dropped because carrying them is past the
+    /// budget, and the PTY thread is slow to answer.
+    #[test]
+    fn matches_dropped_past_the_budget_are_said_to_be_searching() {
+        let mut setup = format!("{}\r\n", "a".repeat(40)).repeat(2400);
+        let pinned = format!("{}\r\n", "a".repeat(40)).repeat(9);
+        setup.push_str("\x1b[3;1H");
+        setup.push_str(&pinned);
+        setup.push_str("a pinned\x1b[1;2r\x1b[2;1H");
+        let mut window = IdleWindow::searched("a", setup.as_bytes());
+        let before = window.said.last().expect("drawn").1.clone();
+        assert!(before.starts_with("1/"), "fixture: {before}");
+
+        let batch = [SCROLL, UNSCROLL].concat().repeat(50);
+        window.now += FRAME;
+        let _ = window.frame(&[batch.as_slice(); 8]);
+        assert_eq!(window.matches(), [], "fixture: dropped");
+        assert_eq!(window.said.last().map(|(_, c)| c), Some(&before), "held");
+
+        window.now += 0.3;
+        window.frame(&[]);
+        assert_eq!(
+            window.said.last().map(|(_, c)| c.as_str()),
+            Some("Searching\u{2026}")
+        );
+
+        let _ = window.idle();
+        assert_eq!(window.said.last().map(|(_, c)| c), Some(&before));
+    }
+
+    /// Answer every request sent with a corpus that took `cut_cost` to cut.
+    fn serve_costing(window: &mut IdleWindow, cut_cost: Duration) {
+        for _ in 0..std::mem::take(&mut window.requests) {
+            let mut reply = window.harness.emulator_search_corpus();
+            reply.cut_cost = cut_cost;
+            window.harness.send_corpus(reply);
+        }
+    }
+
+    /// Closing and opening search does not forget what the last cut cost: over
+    /// any stretch, cuts take at most about a tenth of the PTY thread.
+    #[test]
+    fn closing_and_opening_search_keeps_the_cuts_within_their_share() {
+        const COST: Duration = Duration::from_secs(1);
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        window.harness.view_state.search_state.last_cut_cost = COST;
+        let mut requests = 0;
+        // A minute, closed and opened again every half second.
+        for toggle in 0..120 {
+            let search = &mut window.harness.view_state.search_state;
+            if toggle % 2 == 0 {
+                search.close();
+            } else {
+                search.is_open = true;
+            }
+            window.now += 0.5;
+            window.frame(&[]);
+            requests += window.requests;
+            serve_costing(&mut window, COST);
+            window.frame(&[]);
+        }
+        assert!((4..=7).contains(&requests), "{requests} cuts of {COST:?}");
+    }
+
+    #[test]
+    fn opening_search_long_after_the_last_request_asks_at_once() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        window.harness.view_state.search_state.last_cut_cost = Duration::from_secs(1);
+        window.harness.view_state.search_state.close();
+        window.now += 60.0;
+        window.frame(&[]);
+        window.harness.view_state.search_state.is_open = true;
+        window.frame(&[]);
+        assert_eq!(window.requests, 1);
+    }
+
+    #[test]
+    fn an_open_held_back_by_the_last_cuts_cost_asks_from_a_scheduled_frame() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        window.harness.view_state.search_state.last_cut_cost = Duration::from_secs(1);
+        window.harness.view_state.search_state.close();
+        window.now += 1.0;
+        window.frame(&[]);
+        window.harness.view_state.search_state.is_open = true;
+        window.frame(&[]);
+        assert_eq!(window.requests, 0, "the cost is not yet paid off");
+
+        let drawn = window.idle();
+
+        assert_eq!(window.matches().len(), 1, "{drawn:?}");
+        let corpus = drawn
+            .iter()
+            .position(|(_, asked_by, _)| *asked_by == "corpus")
+            .expect("a request was made");
+        let (at, asked_by, _) = drawn[corpus - 1];
+        assert_eq!(asked_by, "timer", "{drawn:?}");
+        assert!(at > 7.0 && at < 9.5, "{drawn:?}");
+    }
+
+    /// The interval of a fresh pane's first open is waived too: with a cut that
+    /// cost nothing, opening again straight away asks at once.
+    #[test]
+    fn opening_again_after_a_free_cut_does_not_wait_the_minimum_interval() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        window.harness.view_state.search_state.last_cut_cost = Duration::ZERO;
+        window.harness.view_state.search_state.close();
+        window.frame(&[]);
+        window.harness.view_state.search_state.is_open = true;
+        window.frame(&[]);
+        assert_eq!(window.requests, 1);
+    }
+
+    /// What a drop leaves for the bar when nothing is owed or nothing can be.
+    #[test]
+    fn a_drop_owes_no_search_without_a_query_or_after_a_refusal() {
+        let dropped = |query: &str, status: SearchStatus| {
+            let mut search = SearchState {
+                status,
+                ..open_search(query, WorkerProbe::default())
+            };
+            search.drop_matches();
+            search.status
+        };
+        let refusal =
+            SearchStatus::Rejected(crate::gui::search_engine::QueryError::PatternTooLarge);
+        assert_eq!(dropped("", SearchStatus::Complete), SearchStatus::Idle);
+        assert_eq!(dropped("x", refusal.clone()), refusal);
+        assert_eq!(
+            dropped("x", SearchStatus::Unavailable),
+            SearchStatus::Unavailable
+        );
+        assert_eq!(
+            dropped("x", SearchStatus::Complete),
+            SearchStatus::Searching {
+                previous_error: None
+            }
+        );
+    }
+
+    /// A thread that dies while dropped matches are owed again ends the search.
+    #[test]
+    fn a_thread_that_dies_after_a_drop_leaves_search_unavailable() {
+        let armed = Arc::new(AtomicBool::new(false));
+        let (hook, held, release) =
+            hold_once(Arc::clone(&armed), || panic!("the search thread dies here"));
+        let (wake, wakes) = wake_channel();
+        let mut search = SearchState {
+            wake,
+            ..open_search(
+                "x",
+                WorkerProbe {
+                    before_row: Some(hook),
+                    ..WorkerProbe::default()
+                },
+            )
+        };
+        give(&mut search, &["x"]);
+        advance(&mut search);
+        next_answer(&mut search, &wakes);
+        assert_eq!(search.status, SearchStatus::Complete, "fixture");
+        search.drop_matches();
+        assert!(search.awaits_answer(), "fixture: owed");
+
+        armed.store(true, Ordering::SeqCst);
+        give(&mut search, &["x", "x"]);
+        advance(&mut search);
+        held.recv_timeout(GUARD).expect("the scan is held");
+        release.send(()).expect("the worker is held");
+        next_answer(&mut search, &wakes);
+
+        assert_eq!(search.status, SearchStatus::Unavailable);
+        assert!(!search.awaits_answer());
+    }
+
+    /// Output that makes the corpus stale, long enough after the last request.
+    fn ask_again(window: &mut IdleWindow) {
+        window.now += 1.0;
+        window.frame(&[b"\r\nmore"]);
+        assert_eq!(window.requests, 1, "fixture: a request in flight");
+    }
+
+    #[test]
+    fn a_reply_taken_while_closed_spaces_the_next_open_by_its_cost() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        ask_again(&mut window);
+        window.harness.view_state.search_state.close();
+        serve_costing(&mut window, Duration::from_secs(1));
+        window.frame(&[]);
+        assert_eq!(window.harness.unread_search_replies(), 0, "fixture: taken");
+        window.now += 1.0;
+        window.harness.view_state.search_state.is_open = true;
+        window.frame(&[]);
+        assert_eq!(window.requests, 0, "that cut is not yet paid off");
+
+        let drawn = window.idle();
+
+        let corpus = drawn
+            .iter()
+            .position(|(_, asked_by, _)| *asked_by == "corpus")
+            .expect("a request was made");
+        let at = drawn[corpus - 1].0;
+        assert!(at > 7.0 && at < 9.5, "{drawn:?}");
+    }
+
+    #[test]
+    fn a_reply_taken_while_closed_waives_the_minimum_interval_again() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        ask_again(&mut window);
+        window.harness.view_state.search_state.close();
+        serve_costing(&mut window, Duration::ZERO);
+        window.now += FRAME;
+        window.frame(&[]);
+        window.harness.view_state.search_state.is_open = true;
+        window.now += FRAME;
+        window.frame(&[]);
+        assert_eq!(window.requests, 1);
+    }
+
+    #[test]
+    fn toggling_every_frame_before_any_reply_asks_at_most_four_times_a_second() {
+        let mut harness = ShowHarness::new();
+        let (wake, wakes) = wake_channel();
+        harness.view_state.search_state = SearchState {
+            wake,
+            ..open_search("needle", WorkerProbe::default())
+        };
+        let _ = harness.feed(b"a needle\r\n");
+        let mut window = IdleWindow::new(harness, wakes);
+        // Two seconds, opened and closed on alternate frames.
+        for frame in 0..120 {
+            let search = &mut window.harness.view_state.search_state;
+            if frame % 2 == 0 {
+                search.is_open = true;
+            } else {
+                search.close();
+            }
+            window.now += FRAME;
+            window.frame(&[]);
+        }
+        let requests = window.requests;
+        assert!((4..=9).contains(&requests), "{requests} requests");
+    }
+
+    /// The pane's cache is what the window reads to replace the delay egui
+    /// asks for while only ignored pointer motion has arrived.
+    #[test]
+    fn the_end_of_the_bars_hold_reaches_the_panes_repaint_delay() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        let _ = window.harness.cache.take_pending_repaint_delay();
+        window.harness.view_state.search_state.query = "needl".to_owned();
+        window.now += 1.0;
+        window.frame(&[]);
+        let delay = window.harness.cache.take_pending_repaint_delay();
+        assert!(
+            delay
+                .is_some_and(|d| d > Duration::from_millis(190) && d <= Duration::from_millis(201)),
+            "{delay:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_with_a_request_unanswered_still_waits_out_the_known_cost() {
+        let mut window = IdleWindow::searched("needle", b"a needle\r\n");
+        window.harness.view_state.search_state.last_cut_cost = Duration::from_secs(1);
+        window.now += 11.0;
+        window.frame(&[b"\r\nmore"]);
+        assert_eq!(window.requests, 1, "fixture: a request in flight");
+        window.harness.view_state.search_state.close();
+        window.frame(&[]);
+        window.now += 1.0;
+        window.harness.view_state.search_state.is_open = true;
+        window.frame(&[]);
+        assert_eq!(window.requests, 1, "ten times the cost is not up");
+        window.now += 9.5;
+        window.frame(&[]);
+        assert_eq!(window.requests, 2);
     }
 }

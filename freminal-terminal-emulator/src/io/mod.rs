@@ -312,10 +312,12 @@ pub enum InputEvent {
     /// Erase the scrollback buffer, leaving the visible display intact.
     ///
     /// Triggered by the `ClearScrollback` `KeyAction`. The PTY thread calls
-    /// `buffer_mut().erase_scrollback()` and resets `requested_scroll_offset` to 0
-    /// (the GUI must also reset its local `ViewState::scroll_offset` so the
-    /// next frame renders from the live view). The scrollback the view was
-    /// scrolled into is gone, so the view returns to the bottom.
+    /// `TerminalEmulator::clear_scrollback`, which erases the scrollback,
+    /// resets the requested scroll offset to 0 and advances the output
+    /// generation, so that whoever holds a copy of the buffer's text knows it
+    /// is out of date. The GUI must also reset its local
+    /// `ViewState::scroll_offset` so the next frame renders from the live view:
+    /// the scrollback it was scrolled into is gone.
     ClearScrollback,
     /// Reset the terminal to its power-on state.
     ///

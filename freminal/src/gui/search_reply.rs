@@ -100,12 +100,17 @@ impl SearchReplySender {
 
 /// Take the newest reply for `search`, on a frame that draws its pane.
 ///
-/// A reply that arrives after search closed answers nothing. It is thrown away
-/// rather than left in the channel, where it would keep a copy of the whole
-/// scrollback alive until search was next opened.
+/// A reply that arrives after search closed answers nothing. Its cost is noted
+/// and it is thrown away rather than left in the channel, where it would keep a
+/// copy of the whole scrollback alive until search was next opened.
 #[must_use]
-pub fn take_reply(rx: &Receiver<SearchCorpus>, search: &SearchState) -> Option<SearchCorpus> {
-    rx.try_iter().last().filter(|_| search.is_open)
+pub fn take_reply(rx: &Receiver<SearchCorpus>, search: &mut SearchState) -> Option<SearchCorpus> {
+    let reply = rx.try_iter().last()?;
+    if search.is_open {
+        return Some(reply);
+    }
+    search.note_reply_after_close(&reply);
+    None
 }
 
 #[cfg(test)]
@@ -135,7 +140,7 @@ mod tests {
         tx.send(newer.clone());
 
         assert_eq!(rx.len(), 1);
-        let taken = take_reply(&rx, &open_search()).expect("a reply is waiting");
+        let taken = take_reply(&rx, &mut open_search()).expect("a reply is waiting");
         assert_eq!(taken.chars, newer.chars);
     }
 
@@ -144,8 +149,8 @@ mod tests {
         let (tx, rx) = search_reply_channel();
         tx.send(corpus("text"));
 
-        assert!(take_reply(&rx, &open_search()).is_some());
-        assert!(take_reply(&rx, &open_search()).is_none());
+        assert!(take_reply(&rx, &mut open_search()).is_some());
+        assert!(take_reply(&rx, &mut open_search()).is_none());
     }
 
     #[test]
@@ -153,7 +158,7 @@ mod tests {
         let (tx, rx) = search_reply_channel();
         tx.send(corpus("text"));
 
-        assert!(take_reply(&rx, &SearchState::default()).is_none());
+        assert!(take_reply(&rx, &mut SearchState::default()).is_none());
         assert_eq!(rx.len(), 0, "the channel must not keep the corpus");
     }
 

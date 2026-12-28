@@ -2034,6 +2034,23 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   with 81.8's first part (`R81.36`).
 - **`81.C21` — a corpus newer than the drawn snapshot could still be called stale** when its size differed,
   which cut one more corpus for nothing. **Fixed in 81.8.**
+- **`81.C23` — findings of the whole-branch review.** Nothing blocking; nine findings, all fixed in the commit
+  that adds this entry. Grouped by what shows each one:
+  - Wrong behaviour seen in a failing test. **R1:** the counter was empty while dropped matches were searched
+    for again; it says "Searching…" now. **R5:** closing forgot what the last cut cost, so a minute of
+    toggling made 60 one-second cuts; the test allows 4 to 7.
+  - No fault in the product or the figures; the check catches one put in on purpose. **R7:** the fuzz
+    check now compares the corpus cut from unread rows too. **R8:** the corpus benchmark stops if its rows
+    are not stored as its name says. All six IDs passed, at 10,000 and 100,000 rows, so 81.4's figures
+    stand.
+  - Found by reading, the fix argued from the mechanism and not shown by a failing test. **R9:** a test
+    helper took 200 ms without a wake as idle and could pass over a later one. It asks the thread now.
+  - Wrong text, checked against the code: **R2**, **R3**, **R4**, **R6**.
+
+  Two follow-ups are in the same commit. A cut that finishes after search is closed counts toward the next
+  open. The bar asks for the end of its hold through the pane's cache, so ignored pointer motion cannot
+  delay it (from 81.6b). **What is left of R5:** until a pane's first reply its cost is unknown, so toggling
+  can ask four times a second, and cuts slower than that can queue.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changes the same file. **Home: 81.10**, after 263 is merged in, once granted.
 
@@ -2209,6 +2226,15 @@ Taken by the orchestrator on 2026-12-27.
   false: `reflow_log.rs`, `interface.rs` and `data_and_format_data_for_gui`. No production code calls the full
   flattens now; they stay as the reference for the fast paths. The fourth, `81.C21`, came in with 81.8 and was
   wrong from the start, which is a review miss. For memory, give the lasting bound and the peak together.
+- **`R81.39`** — `fuzz/README.md` granted for `81.C22`, after `main` with Task 263 is merged.
+- **`R81.40`** — the check of R8 in `81.C23` stays in the benchmark: it protects whoever records a figure, and
+  that person is running the benchmark. CI records none. No entry to run these benchmarks there.
+- **For the pull request, on the review (`81.C23`):** keep its four groups apart. Say of R8 that nobody can
+  record a figure from the wrong row state, but CI, which only compiles benchmarks, would not notice if the
+  setup broke. Say of R9 that the test could pass over a real fault, not that it was flaky. Say of R1: for up
+  to 0.2 s after results are dropped the bar can still show its previous text, an old count or "No matches",
+  which may be wrong at that moment. This is a deliberate trade against flicker (`R81.19`). Give what is left
+  of R5.
 - **`81.C1` needs a test that fails before the fix and passes after it.**
 
 ### Task 81 questions

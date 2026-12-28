@@ -4240,9 +4240,9 @@ impl FreminalTerminalWidget {
 
         // Search: request the full buffer from the PTY thread when needed,
         // and let the search thread work on it. The reply is taken even while
-        // search is closed, so a late one is not kept. Nothing here waits for
-        // the search.
-        let reply = take_reply(search_buffer_rx, &view_state.search_state);
+        // search is closed, so a late one is not kept and its cost is known.
+        // Nothing here waits for the search.
+        let reply = take_reply(search_buffer_rx, &mut view_state.search_state);
         if view_state.search_state.is_open {
             // Corpus exchange. `step_corpus` accepts whatever the PTY thread
             // has sent (matches are stable row numbers, so a slightly old
@@ -6173,6 +6173,11 @@ impl FreminalTerminalWidget {
         let mut search_popup_safety = crate::gui::search::SearchOverlaySafety::Bounded;
         if view_state.search_state.is_open {
             let bar_frame = show_search_bar(ui, view_state, terminal_rect, pane_id);
+            // Through the cache, not the `Context`: ignored pointer motion
+            // would otherwise put the frame off.
+            if let Some(wait) = bar_frame.changes_in {
+                cache.request_repaint_after(wait);
+            }
             match bar_frame.action {
                 SearchBarAction::Next => {
                     view_state.search_state.next_match();
