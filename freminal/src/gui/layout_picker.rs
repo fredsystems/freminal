@@ -577,7 +577,7 @@ mod tests {
             .pending_load_layout
             .as_ref()
             .expect("the chosen layout is queued");
-        assert_eq!(queued.name, "Dev");
+        assert_eq!(queued.layout.name, "Dev");
     }
 
     #[test]

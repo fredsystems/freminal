@@ -13,6 +13,7 @@ use super::group_editor::GroupEditor;
 use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::reflow_anchors::follow_reflow;
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
+use super::session::{LayoutFileName, layout_file_name};
 use super::tab_groups::TabGroupId;
 use super::tab_spawning::TabPlacement;
 use super::tabs::{Tab, TabId, TabManager};
@@ -1453,6 +1454,16 @@ impl super::FreminalGui {
                         .collect();
                     format!("{safe}.toml")
                 };
+                if layout_file_name(&filename) == LayoutFileName::UsedByAutoSave {
+                    self.push_error_toast(
+                        "Layout not saved",
+                        Some(format!(
+                            "Freminal saves your last session as \"{name}\". \
+                             Choose another name."
+                        )),
+                    );
+                    return;
+                }
                 let path = layout_dir.join(filename);
                 // Ensure the directory exists.
                 if let Err(e) = std::fs::create_dir_all(&layout_dir) {
@@ -3842,6 +3853,7 @@ mod follow_up_tests {
             let outcome = process_dead_panes(
                 &mut win,
                 &freminal_terminal_emulator::recording::empty_recording_swap(),
+                &mut crate::gui::restored_session::RestoredSession::new(),
             );
 
             assert_eq!(outcome, DeadPaneOutcome::Continue, "visible {visible}");
@@ -3921,6 +3933,7 @@ mod follow_up_tests {
         let outcome = process_dead_panes(
             &mut win,
             &freminal_terminal_emulator::recording::empty_recording_swap(),
+            &mut crate::gui::restored_session::RestoredSession::new(),
         );
 
         assert_eq!(outcome, DeadPaneOutcome::Continue);
@@ -3967,6 +3980,7 @@ mod follow_up_tests {
         let outcome = process_dead_panes(
             &mut win,
             &freminal_terminal_emulator::recording::empty_recording_swap(),
+            &mut crate::gui::restored_session::RestoredSession::new(),
         );
 
         assert_eq!(outcome, DeadPaneOutcome::Continue);
@@ -4734,6 +4748,29 @@ mod save_layout_tests {
         assert!(saved.is_file(), "the layout is saved in the library");
         let paths: Vec<_> = gui.discovered_layouts.iter().map(|l| &l.path).collect();
         assert_eq!(paths, [&saved]);
+    }
+
+    /// Under the session file's name the layout would replace the last session,
+    /// and the next auto-save would replace the layout.
+    #[test]
+    fn save_layout_refuses_the_session_file_name() {
+        for name in ["last session", "last_session", "Last Session"] {
+            let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+            let session = dir.path().join("last_session.toml");
+            std::fs::write(&session, "the user's").expect("write the session");
+            let mut win = gui
+                .windows
+                .remove(&WindowId::for_test(1))
+                .expect("window 1 exists");
+            gui.pending_save_layout = Some(name.to_owned());
+
+            gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+
+            assert_eq!(std::fs::read_to_string(&session).unwrap(), "the user's");
+            let files = std::fs::read_dir(dir.path()).expect("list").count();
+            assert_eq!(files, 1, "nothing else is written");
+            assert_eq!(gui.toasts.borrow().len(), 1, "an error toast explains why");
+        }
     }
 
     #[test]

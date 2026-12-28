@@ -39,7 +39,7 @@ use freminal_common::geometry::{Point, Rect, point};
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use super::pane_exit::PaneDeath;
+use super::pane_exit::{ChildInput, PaneDeath};
 use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
@@ -181,6 +181,10 @@ pub struct Pane {
     /// Whether the pane's child is running, ended with the pane held open, or
     /// the user asked to close a held pane.  See [`PaneLife`].
     pub life: PaneLife,
+
+    /// `None` while the pane's program runs; once it has ended by itself,
+    /// whether it ever received input.  Set by [`Pane::poll_exit`].
+    pub ended: Option<ChildInput>,
 
     /// Pane title, set by OSC 0/2 escape sequences.
     ///
@@ -388,6 +392,7 @@ impl Pane {
             search_buffer_rx: channels.search_buffer_rx,
             pty_dead_rx: channels.pty_dead_rx,
             life: PaneLife::Running,
+            ended: None,
             title,
             bell_active: false,
             title_stack: TitleStack::new(),
