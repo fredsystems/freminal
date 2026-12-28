@@ -2097,7 +2097,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   by reading. (1) The resize readout (`app_impl.rs`, `start_resize_overlay`) keeps its own minimum of 1, so a
   window under two cells wide shows 1 column while the screen has 2. (2) A recording takes the width before
   `handle_resize_event` raises it (`pty.rs`); nothing sends less than 2 today. **Fix:** use `MIN_COLUMNS` in
-  both. **Home:** waiting for a ruling; Task 78 is changing both files.
+  both. **Home: `FUTURE_PLANS.md` B.101** (`R81.49`); Task 259 takes the recording half.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
@@ -2291,6 +2291,9 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.48`** — `wide_glyph_one_column.rs`, `cursor_tab_count_bounds.rs`, `fuzz/src/lib.rs` and
   `terminal_state.rs` granted. Each changed test names where the one-column case is covered, the saved inputs
   and the size table stay, and the enlarged-text loss goes into B.100.
+  **The test changes were not used:** a reviewer pointed out that a terminal can still be built at one column,
+  so the four tests kept their names and checks.
+- **`R81.49`** — `81.C27` is B.101, and not work for this pull request.
 - **Pull request #753** opened at `2b1a3928`. `81.C17b` and `81.C22` followed once 263 was
   merged in. So did a second five-minute fuzz run, the first with the stricter check of R7 (`81.C23`) and with
   263's buffer: 72,613 executions, no finding. Of its 1,408 new saved inputs, 213 cut the search text 245 times:
