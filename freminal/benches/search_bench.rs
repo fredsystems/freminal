@@ -682,10 +682,15 @@ const REFRESHED: [&str; 2] = ["literal_hit", "regex_heavy"];
 
 /// The GUI thread's work in the frame a corpus arrives.
 fn refresh_frame(search: &mut SearchState, reply: SearchCorpus, applied: ReflowGeneration) {
+    refresh_post(search, reply, applied);
+    search.advance_search(applied);
+}
+
+/// The first half of [`refresh_frame`]: hand the corpus to the search thread.
+fn refresh_post(search: &mut SearchState, reply: SearchCorpus, applied: ReflowGeneration) {
     let live = reply.extent;
     let output = reply.output_generation;
     let _ = black_box(search.step_corpus(Some(reply), live, output, applied, 1.0));
-    search.advance_search(applied);
 }
 
 /// Wait, outside any timing, until the search of the last corpus has been
@@ -697,12 +702,6 @@ fn refresh_finish(search: &mut SearchState, applied: ReflowGeneration) {
         search.advance_search(applied);
         std::thread::yield_now();
     }
-}
-
-/// Check what [`refresh_frame`] left behind: the corpus is on its way through
-/// the search thread.
-fn refresh_check(search: &SearchState) {
-    assert!(search.needs_refresh(), "posted, not yet answered");
 }
 
 /// `rows` names the size in the IDs, so that the filter `100k` selects them.
@@ -726,8 +725,13 @@ fn run_refresh(c: &mut Criterion, limit: usize, rows: &str) {
         refresh_frame(&mut search, first.clone(), applied);
         refresh_finish(&mut search, applied);
 
-        refresh_frame(&mut search, second.clone(), applied);
-        refresh_check(&search);
+        // One frame in its two halves. Only `advance_search` takes an answer,
+        // so between them the corpus has been handed over and not yet searched
+        // for, however fast the search thread is. After it, both are possible.
+        refresh_post(&mut search, second.clone(), applied);
+        assert_eq!(search.last_known_extent, Some(second.extent), "accepted");
+        assert!(search.needs_refresh(), "handed over, not searched here");
+        search.advance_search(applied);
         refresh_finish(&mut search, applied);
         assert_eq!(search.last_known_extent, Some(second.extent));
         assert_eq!(search.status, SearchStatus::Complete);
