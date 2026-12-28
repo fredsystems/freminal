@@ -1471,6 +1471,12 @@ as `PaneResize` is, with `FREC_FORMAT.md` and `sequence_decoder.py` updated. Tas
 the format to version 3 with compressed blocks, so the lead must confirm whether this needs
 another version bump or fits the current one.
 
+**Task 259 absorbs the recording half of `FUTURE_PLANS.md` B.101 (`R81.49`).** A recording stores a
+pane's width before the two-column minimum raises it. That is harmless only because every GUI resize
+comes from `pane_grid`, which never asks for fewer than two columns; nothing in the recording code
+enforces it, so a new sender could record a width the terminal never had. This task is in `pty.rs`
+anyway, so it fixes it there rather than leaving it to a cleanup sweep.
+
 **Task 259 owns every pane-topology event (`R265.11`).** A pane move is a GUI-originated change, so
 Task 265 adds no event of its own. Its recon found these gaps, by reading the code:
 
