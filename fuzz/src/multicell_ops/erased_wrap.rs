@@ -45,7 +45,8 @@
 //!   up. So the rule is held when the cursor was on neither row before the
 //!   write and is on neither after it, and no row was added or evicted.
 //!
-//! Not held, so a wrong wrap after these goes unseen: scrolls, line inserts
+//! Not held, so a wrong wrap after any other operation goes unseen. Among
+//! them are line feeds, screen switches and resets, and: scrolls, line inserts
 //! and deletes, unscrolls, resizes and restores of saved rows; block draws,
 //! which can scroll the screen to make room and leave the cursor above the
 //! bottom; a write that scrolls or adds a row; the rows a full clear does not
@@ -75,7 +76,7 @@ use super::{
 /// How many times each rule has had something to check.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WrapChecks {
-    /// Wrapping cursor rows ECH, DCH, EL 0, EL 2 or ED 0 ended.
+    /// Wrapping cursor rows ECH, DCH, EL 0, EL 2, ED 0 or ED 2 ended.
     pub cursor_rows: usize,
     /// Wrapping cursor rows an EL 0 from column 0 ended.
     pub el_0_from_column_0: usize,
@@ -91,8 +92,8 @@ pub struct WrapChecks {
     pub full_clears: usize,
     /// Continuations held across a text write.
     pub kept_by_write: usize,
-    /// Wraps held across an erase or a line size change that does not name
-    /// their rows.
+    /// Wraps held across an erase, an ICH or a line size change that must not
+    /// end them, the cursor row's among them.
     pub held: usize,
 }
 

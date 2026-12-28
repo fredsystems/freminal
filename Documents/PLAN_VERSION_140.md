@@ -91,7 +91,7 @@ Two scopes were corrected at activation against the code:
 
 As recorded in `MASTER_PLAN.md`, freminal has never operated the global contiguous-prefix
 invariant from `plan-sequencing-discipline`: task numbers here are allocation order and versions
-carry execution order. Tasks 258–262 are therefore numbered above Tasks 78–96 while merging
+carry execution order. Tasks 258–265 are therefore numbered above Tasks 78–96 while merging
 before several of them. The merge order that matters is the one in the execution model below.
 
 ---
@@ -1521,7 +1521,7 @@ line marked as a continuation of the first, so widening the window joins them: `
 `onetwo`. Line selection, copy and URL detection read the same mark and join them too.
 
 Goal: an erase that ends a wrap also ends the mark, for every reader of it. Rows that really wrapped
-still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`.
+still join, unless ECH or DCH acts on them. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`.
 
 ### Task 263 activation pass
 
@@ -1647,6 +1647,9 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
   `R263.34` and `R263.37`. `R263.3` holds for the other erases only. The fifth audit refuted `R263.36` with eight sequences (R78 to
   R85). `R263.38` would not have helped: tried in a scratch copy, dropping the exception fixed none of them and split one more line.
   Accepted with it: `one` / `two` with EL 0 after each word join, as on `main` (263.C23).
+- **`R263.41`** (orchestrator) — the wide gap benchmarks are not timed again; this replaces `R263.28`. They are at +0.52% and +0.27% in
+  instructions, and builds of the same code differ by about 2% in some benchmark families and 6% in the snapshot ones. The
+  pull request gives instruction counts alone. The +43% time below measured a rule that no longer exists.
 
 ### Task 263: which rows an erase affects
 
@@ -1696,8 +1699,8 @@ joins are the same in every one.
 | 15  | Alternate screen narrowed, DECDWL, EL 1 with text left                         | Second audit, R54 |
 
 - They are fifteen sequences and not fifteen faults: 2 to 4 share one, and so do 7, 8 and 15.
-- One EL 0 case of R51 still splits a line that `d337e475` keeps whole. It was found while checking the exception, and
-  is a known limit in `DESIGN_DECISIONS.md`.
+- One EL 0 case of R51 still split a line that `d337e475` keeps whole. It was found while checking the exception, and `R263.40`
+  ended it.
 - Of the three stale marks of `R263.24`, EL 1 over all the text of a widened alternate screen is still fixed. DECDWL over
   a block at the wrap column, and erasing a block from its lower row on a widened alternate screen, are stale again, as
   on `d337e475`.
@@ -1712,7 +1715,8 @@ joins are the same in every one.
   line selection after each. The erased-tail fixtures are reworked in the same commit, keeping the
   padding rule covered where a wrap can still have a gap (a wide glyph or block that wrapped whole and was
   then overwritten by something narrower). **Done.** Ending a wrap marks the row below dirty, because an EL 0
-  over a column nobody wrote changes no cell and the window would keep the old URL grouping.
+  over a column nobody wrote changes no cell and the window would keep the old URL grouping. Since `R263.40` a DCH is the test's
+  example, and the erased-tail fixtures are back to `main`'s form.
 - **263.2 — ED ends the wrap of every row it clears.** ED 0, ED 1 and ED 2, including the row below the
   last cleared one and, per `R263.2`, the first screen row. Tests on both screens, with scrollback above,
   and for ED 1 on the last column of the last row, which is ED 2. The
@@ -1818,7 +1822,7 @@ joins are the same in every one.
   left a stale mark, as `main` does: DECDWL over a block at the wrap column, and two on a widened alternate screen.
   **Fixed here** for all five, by using the recorded column. The fuzz check made the same assumption and could not see
   it; it now uses the record too. A row with no record is still judged at its current last column. **Superseded by
-  `R263.27`:** of the erases, only EL 0's exception still reads the record.
+  `R263.27` and `R263.40`:** no erase reads the record now.
 - **263.C14 — What DECALN leaves of a block can vanish.** Found by the second audit by reading; run by the lead on
   `d337e475` and on this branch, with the same result. DECALN overwrites a block's lower rows and leaves its top rows in
   the scrollback, which also makes "a block only loses whole rows from the top" false. Two code comments said that and
@@ -1849,6 +1853,10 @@ joins are the same in every one.
   EL 0 is the comparison of two builds, not the fuzz runs. **Scheduled:** Task 264.
 - **263.C23 — `one` and `two` still join when EL 0 follows each word.** Older than this task, the same on `d337e475`: EL 0 past
   column 0 ends no wrap (`R263.40`). **Scheduled:** Task 264, which holds the reproduction.
+- **263.C24 — fish leaves some wrapped commands of wide characters in two lines.** Found by recording shells for the ECH and DCH
+  question; the same on `d337e475`. fish sends `CR LF` itself at some row ends, and no wrap is marked there. On
+  `d337e475` such a row could still join by a mark left from an earlier, longer command, and now it does not (9 of
+  150 random sessions; 38 have such a row on `d337e475` too). **Scheduled:** Task 264.
 
 ### Task 263 measurements
 
@@ -2049,7 +2057,28 @@ same random bytes and resizes, and compared cells, wraps, wrap columns and the c
 | `el0_wide_gap_old_text_80x24` | 8,856   | 8,880   | +0.27% |
 
 That is one instruction per erase. The +50% and +63% above were the cost of deciding what an erase had erased. Both wide gap
-benchmarks now time a plain EL 0 past column 0, so `R263.35` applies to them again.
+benchmarks now time a plain EL 0 past column 0, so `R263.35` applies to them again. They were not timed (`R263.41`).
+
+The fuzz run on that code: `multicell_ops` for 301 seconds on a machine that was also building, 39,977 runs, no failure.
+
+**What still splits a line that `d337e475` keeps whole:** ECH and DCH, wherever they act on the row, by the rule matched to xterm. Run on
+both at 10 columns: `abcdefghijklm`, the cursor on `e`, DCH 1, widened. `d337e475` gives `abcdfghijklm`, the final code `abcdfghij` and
+`klm`. No other operation ended a wrap in the comparison above, apart from the erases ruled to.
+
+**What that does to a command being edited.** Shells were recorded at 20 columns with clean configurations: a wrapped command, the
+cursor moved into it, then 35 random edits (deleting characters and words, inserting, yanking, undoing). The bytes were replayed on
+both builds, and after every edit the rows holding the command were compared.
+
+| Shell | Sessions | Steps  | DCH that ended a wrap | Commands split that `d337e475` keeps whole |
+| ----- | -------- | ------ | --------------------- | ------------------------------------------ |
+| zsh   | 700      | 27,300 | 5,020                 | 0                                          |
+| bash  | 250      | 9,750  | 170                   | 0                                          |
+| fish  | 150      | 5,850  | 0                     | 9 (263.C24)                                |
+
+- **zsh** ends the wrap and restores it in the same redraw: after each DCH it writes the row's last character and the next row's first,
+  which autowraps. **bash** deletes only on the command's last row; the 170 are commands that got a row shorter. No shell sent ECH.
+- **Not covered:** Tab and Ctrl-D in the random edits, because they print lists under the command (Ctrl-D in 12 fixed edits split nothing),
+  vi mode, plugins that redraw the line, right prompts, other widths, and other programs' line editors.
 
 ### Task 263: the EL 0 rule and fish
 
@@ -2104,7 +2133,7 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
-- **Also here:** 263.C11, 263.C14, 263.C17, 263.C18, 263.C22 and 263.C23, below.
+- **Also here:** 263.C11, 263.C14, 263.C17, 263.C18, 263.C22 to 263.C24, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
 
@@ -2172,6 +2201,16 @@ with the slot.
 - **Approach:** none chosen. `FUTURE_PLANS.md` B.89 is the same fault with no erase at all, so look for one answer to both, on
   the write and not on the erase. If there is none without splitting real lines, close this as a limit.
 - **Verification:** the steps above, the fish session in `reflow_wrap_marks.rs`, and a comparison of two builds on random input.
+
+### Task 264: fish and rows of wide characters
+
+263.C24. When fish 4 reaches the end of a row in a command of wide characters, it can send `CR LF` where bash and zsh let the
+terminal wrap.
+
+- **Steps, the same on `d337e475`:** fish at 20 columns, a prompt, and a command of mixed `a` and U+4E2D over three rows or more. One
+  of the lower rows starts a new line, so widening and a line selection split the command.
+- **To find out first:** when exactly fish sends it, and whether kitty and Ghostty join those rows. A newline cannot be told from a real
+  one, so this may be fish's to fix. If so, close it as a limit.
 
 ### Task 264: reaching EL 0 on wrapped rows
 

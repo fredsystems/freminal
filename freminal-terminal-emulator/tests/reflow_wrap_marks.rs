@@ -385,10 +385,11 @@ fn a_reverse_wrap_after_el_0_on_the_row_above_loses_no_character() {
     assert_eq!(rows, expected(&[(NEW, "abcd     Xkl")]));
 }
 
-/// The wide character that did not fit starts the next row at the left margin,
-/// and EL 0 over the old text in the gap leaves the line whole.
+/// A wide character did not fit at the end of a row, with left and right margins
+/// set before or after it was written. EL 0 over the gap it left leaves the line
+/// whole, whether the gap is empty or holds old text.
 #[test]
-fn el_0_over_old_text_in_a_gap_at_a_left_margin_keeps_the_line_whole() {
+fn el_0_over_a_wide_glyphs_gap_with_margins_keeps_the_line_whole() {
     let cases = [
         (
             "under the margins",
@@ -433,7 +434,7 @@ fn el_0_over_old_text_in_a_gap_at_a_left_margin_keeps_the_line_whole() {
             "abcdefghi\u{4e2d} kl",
         ),
         (
-            "with text right of the margins",
+            "with an empty gap and text right of the margins",
             (14, 4),
             "\x1b[1;12HXYZ\x1b[?69h\x1b[3;10s\x1b[1;3Habcdefg\u{4e2d}kl\x1b[1;10H\x1b[K",
             "  abcdefg  \u{4e2d} kl",
@@ -522,13 +523,13 @@ fn el_0_past_column_0_over_stored_text_keeps_the_line_whole() {
             &["", "abcdefg\u{4e2d} k"][..],
         ),
         (
-            "a lower row left of the line's own wrapped text",
+            "a lower row at the end of a row that held older text",
             (10, 5),
             "\x1b[1;9H\x1b]66;s=2;X\x07\x1b[2;1Hzzzzzzzz\x1b[2;1Habcdefg\u{4e2d}kl\x1b[2;8H\x1b[K",
             &["", "abcdefg\u{4e2d} kl"][..],
         ),
         (
-            "over letters before a wide glyph",
+            "over the last letter, before a wide glyph since overwritten",
             (10, 5),
             "zzzzzzzzzz\x1b[Habcdefghi\u{4e2d}kl\x1b[2;1Hxy\x1b[1;10H\x1b[K",
             &["abcdefghixykl"][..],

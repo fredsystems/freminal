@@ -42,11 +42,11 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("decdwl_over_block", "LineWidth"),
     ("delete_chars", "DeleteChars"),
     ("delete_lines", "DeleteLines"),
+    ("erase_below_wrap_of_tall_block", "EraseLine"),
     ("erase_chars", "EraseChars"),
     ("erase_display", "EraseDisplay"),
     ("erase_display_scrollback", "EraseDisplay"),
     ("erase_display_to_scrollback", "EraseDisplay"),
-    ("erase_ends_wrap_of_tall_block", "EraseLine"),
     ("erase_keeps_wrap_over_wide_gap", "EraseLine"),
     ("erase_line", "EraseLine"),
     ("full_reset", "FullReset"),
@@ -784,7 +784,7 @@ fn the_save_seed_clips_a_placement_inside_the_region_at_the_top_and_then_deletes
 #[test]
 fn the_tall_block_wrap_seed_holds_the_wrap_above_the_erased_block() {
     let bytes =
-        crate::corpus_files::read(&corpus_dir("seeds").join("erase_ends_wrap_of_tall_block"));
+        crate::corpus_files::read(&corpus_dir("seeds").join("erase_below_wrap_of_tall_block"));
     let input = decode_input(&bytes);
     let mut session = Session::new(input.header);
     assert_eq!(

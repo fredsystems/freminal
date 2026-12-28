@@ -191,9 +191,9 @@ impl Buffer {
     /// not been created yet.
     ///
     /// A text sizing block is copied only when the range holds its top-left
-    /// cell and all its rows. The cells of any other, such as one the range
-    /// cuts or what is left of one whose top rows have gone, are blanked in
-    /// the copy.
+    /// cell and has room for all its rows. The cells of any other, such as one
+    /// the range cuts or what is left of one whose top rows have gone, are
+    /// blanked in the copy.
     #[must_use]
     pub fn capture_visible_rows(&self, first: usize, last: usize) -> Option<CapturedRows> {
         if first > last || last >= self.height {

@@ -3786,16 +3786,20 @@ line selection, copy and URL detection joined them too.
   cursor's column is meant literally: on the second half of a wide character that starts at column 0, the wrap stays.
   xterm clears its flag at every EL 0. This is the same principle as EL 2, applied the other way: fish redraws a
   wrapped line with an EL 0 in the gap before a wide character, and a reflowing terminal must not split that line.
-  - **Why not judge what was erased.** Four finer rules were built, and each was refuted by a review. They
-    asked in turn whether the blanked gap was too narrow for the character that starts the next row, whether any text was
-    erased, whether that text belonged to the wrapped line, and where the wrap had landed. Each needs to know where
+  - **Why not judge what was erased.** Three finer rules were built and patched in turn, and each was refuted. They
+    asked whether the blanked gap was too narrow for the character that starts the next row, whether any text was
+    erased, and whether that text belonged to the wrapped line. Each needs to know where
     the row wrapped and where its line went on. The buffer does not keep those facts reliably: they go stale on a double-width
     row, when margins are set, moved or reset, on the lower rows of a tall block and after a scroll inside margins. Every one of
-    the four split some line that had been whole before Task 263. The cursor's column is always known. **Do not refine
+    the three split some line that had been whole before Task 263. The cursor's column is always known. **Do not refine
     this rule again from what a row holds.**
   - **What it costs:** a program that prints first and clears the rest of the row afterwards leaves the old wrap,
     as before Task 263. `one`, EL 0, new line, `two`, EL 0 over an old wrapped line still widens to `onetwo`. Clearing
     before printing (EL 2, or EL 0 at the start of the row) keeps them apart.
+- **ECH and DCH split a line whose text is still there, and shells repair it.** Recorded from bash, zsh and fish with a wrapped command
+  edited in the middle: bash sends DCH only on the last row of the command, and fish sends none. zsh sends it on every row, then
+  writes the row's last character and the next row's first, which wraps the row again. No bash or zsh command was
+  left split. A program that deletes inside a wrapped row and writes nothing after it does split the line.
 - **The top row after a full clear.** xterm leaves the last scrollback row's flag set, so after `clear` the
   new prompt still continued old output, and widening joined them. tmux ends that wrap too when it clears
   the screen in place (with `scroll-on-clear` it moves the screen into its history instead). EL 2 and a
@@ -3857,7 +3861,8 @@ the `?1045` cycle through the scroll region is reduced modulo its height.
   one row up.
 - **Later deviation, also deliberate (Task 263): `?45` does not step back onto a row that EL 2 erased, or
   that EL 1 or ED 1 left without text.** xterm keeps its wrap flag there. freminal
-  ends the wrap because it reflows and xterm does not; see "An Erase Ends a Soft Wrap".
+  ends the wrap because it reflows and xterm does not. After an EL 0 that started past column 0 the cursor does step
+  back, and in xterm it does not; see "An Erase Ends a Soft Wrap".
 - **Entering VT52 mode saves and clears what xterm clears** (DECAWM, `?45`, `?1045`, DECLRMM and its
   left/right margins (the top/bottom region is kept), DECOM, IRM, LNM including the Enter key's copy, and the SGR rendition); `ESC <` restores
   them. The OSC 8 hyperlink is kept. DECSCNM is left alone: xterm clears the flag without repainting,
@@ -7965,13 +7970,9 @@ and rows below a scrolled-back viewport) and a double-click word continues over 
   and rows below; empty means the main set. Freminal differs from kitty in one place: a double-click
   on a non-word cell selects that cell. The keys change no pixel, so they apply on Apply and are
   not part of the visual preview. Sets are capped at 256 distinct characters.
-- **A word crosses a wrap only where copy would not pad.** _Superseded in part by Task 263: an erase of a
-  wrapped row's tail now ends the wrap (except an EL 0 over a gap this small),
-  so copy gives two lines instead of one padded line, and the
-  limitation below no longer arises. See "An Erase Ends a Soft Wrap". The rule itself stays, for a wide
-  glyph or block that wrapped whole and was then erased or overwritten by something narrower: erasing the
-  lower row ends that row's wrap, not the one above it. As decided in
-  Task 221:_ An erase leaves the upper row's tail
+- **A word crosses a wrap only where copy would not pad.** _Since Task 263 an ECH or DCH in the upper row ends the
+  wrap, so copy gives two lines there. An EL 0 past column 0 keeps it, so what follows still holds for
+  that, the limitation included. See "An Erase Ends a Soft Wrap"._ An erase leaves the upper row's tail
   unstored, and copy pads the gap with spaces; xterm clears the wrap flag when the right part is
   erased. One rule, `wrap_gap_joins` in `freminal-common`, serves copy and both walks: a short row
   joins unless the gap is smaller than the next row's first entry and that entry is a wide head or

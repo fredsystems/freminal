@@ -12,7 +12,7 @@
 //! are touched only by ED 2, ED 3 and ED 22 (which moves those on the screen
 //! into the scrollback rather than deleting them).
 //!
-//! ECH, the line erases and the display erases also end the soft wrap of the
+//! ECH, the line erases and ED 0, 1 and 2 also end the soft wrap of the
 //! rows they erase: the row below each starts a new logical line
 //! (`Buffer::end_wrap_of`). The cursor row of EL 1 and ED 1 is the exception:
 //! its wrap ends only when the erase leaves no text anywhere on the row. So is
@@ -69,7 +69,7 @@ impl Buffer {
     ///
     /// Wide-glyph cleanup is delegated to [`Row::erase_cells_at`](crate::row::Row::erase_cells_at).
     ///
-    /// Any ECH ends the row's soft wrap, even one that does not reach the
+    /// Any ECH of at least one cell ends the row's soft wrap, even one short of the
     /// last column, as xterm's `ClearRight` does.
     pub fn erase_chars(&mut self, n: usize) {
         let row = self.cursor.pos.y;
