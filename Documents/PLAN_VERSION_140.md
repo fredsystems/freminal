@@ -2345,7 +2345,18 @@ Taken by the orchestrator on 2026-12-27.
   `search_engine.rs`, `search_worker.rs`, `view_state.rs` and `search.rs` granted.
 - **`R81.52`** — writing out long rows only while they are scanned is `FUTURE_PLANS.md` B.105. The ruling was
   given on the lead's statement that a program has to send all of the text. That was wrong (see `81.C30`); a
-  review found it afterwards. The limit covers that case too.
+  review found it afterwards. **Confirmed on the right premise:** that the limit is cheap to reach makes it more
+  necessary. The margin is 20 MB of ASCII or 80 MB of four-byte characters against 256 MiB, for the largest
+  scrollback allowed at 200 columns. The ruling had said three orders of magnitude.
+- **`R81.53`** — a five-minute fuzz run after the two-column minimum, before the merge. **Done on `5e15e9c5`, no
+  finding.** `multicell_ops`: 69,073 executions, 1,029 new saved inputs. 172 of them cut the search text 213
+  times: 21 over compacted rows, 45 over compressed ones, 123 with scrollback, 45 on the alternate screen, 9 with
+  a first row whose block had lost its top, and 39 at one or two columns. 67 asked for one column in a resize, 94
+  times (41 with scrollback, 24 on the alternate screen), and got two each time; 31 started at one. That target
+  drives a buffer and not the emulator, so `terminal_state` ran for five minutes as well: 72,097 executions from
+  the committed seeds. Of 7,735 saved inputs, 175 asked for one column at the start and 183 in the resize. These
+  count saved inputs, not executions. **Not fuzzed:** the minimum in `TerminalEmulator::new`, which starts a
+  shell, and the one in `pane_grid`. Tests cover both.
 - **Pull request #753** opened at `2b1a3928`. `81.C17b` and `81.C22` followed once 263 was
   merged in. So did a second five-minute fuzz run, the first with the stricter check of R7 (`81.C23`) and with
   263's buffer: 72,613 executions, no finding. Of its 1,408 new saved inputs, 213 cut the search text 245 times:

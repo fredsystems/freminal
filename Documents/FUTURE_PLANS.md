@@ -1838,18 +1838,22 @@ Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 Search reads at most 256 MiB of text (`SEARCH_TEXT_LIMIT` in `freminal/src/gui/search_engine.rs`), from the
 newest rows. Past that the bar says "Older rows not searched". The buffer stores the text of a repeated text sizing
 block (OSC 66) or long combining sequence once, up to 4,096 bytes for one column, but a search needs it written
-out for each. A full default scrollback of such blocks at 200 columns would be about 8 GB (calculated). `CSI b`
-repeats the last character, so 3,441 bytes of output were enough for 484 MB (measured).
+out for each. A full default scrollback of such blocks at 200 columns would be about 8 GB (calculated).
+
+**The limit is cheap to reach.** `CSI b` repeats the last character, so 3,441 bytes of output wrote out to 484 MB
+(measured). It does not take a deliberate flood: a legitimate program that prints long grapheme clusters can cost
+the user the search of older rows.
 
 **The full fix:** keep such rows as stored, and write each out only while it is scanned. Everything is then
 searched and only one long row is held at a time.
 
-**Why it was not done:** the limit is in proportion. It holds whatever is sent, ordinary text does not reach it, and
-100,000 full rows of 200 four-byte characters are 80 MB. The full fix changes what the search thread keeps
+**Why it was not done:** the memory had to be bounded at once, because the fault is so cheap to trigger, and the
+limit does that whatever is sent. Ordinary text stays under it: 100,000 full rows of 200 columns are 20 MB of
+ASCII or 80 MB of four-byte characters, against 256 MiB. The full fix changes what the search thread keeps
 between queries, from finished text to the copy of the buffer, and with it the memory of every ordinary search.
 
-**Trigger:** a user who meets the limit with real text, or a second consumer of the search text that needs all
-of it. **Scope:** Medium.
+**Trigger:** a user who sees "Older rows not searched" with real text, which long grapheme clusters make
+plausible, or a second consumer of the search text that needs all of it. **Scope:** Medium.
 
 ---
 
