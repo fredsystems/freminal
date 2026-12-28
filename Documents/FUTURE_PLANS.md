@@ -1595,7 +1595,7 @@ from iTerm2, WezTerm, or Windows Terminal.
 
 ---
 
-### B.92 — Output Can Stall After a Dropped Consent Request
+### B.96 — Output Can Stall After a Dropped Consent Request
 
 **Severity: Medium if confirmed** | **Reference: Task 81 (cleanup entry 81.C18)**
 
@@ -1611,6 +1611,42 @@ Nothing was found that arms a timer afterwards, so the held output waits for the
 shows that the output does not arrive with no further event. If it does arrive, close this entry with what
 delivers it. If it does not, resume held output after a refusal. **Trigger:** the next change to consent or
 to the PTY thread's loop. **Scope:** Small.
+
+---
+
+### B.97 — Local Gates Miss What CI Builds
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C24)**
+
+Three gaps, found when every platform failed on a pull request whose branch had passed every local check:
+
+- **Nothing builds the merge result.** CI builds the branch merged with `main`. A method removed on one side
+  and called on the other merges without a conflict and does not compile.
+- **`cargo xtask check-msrv` does not check the minimum version locally.** It runs whichever compiler is on
+  the path: 1.101.0 in the dev shell, not 1.96.0. It passes there whatever the code needs.
+- **`cargo xtask check-macos` leaves out `freminal` and `freminal-notify`**, since one build script needs
+  Apple's headers. A stand-in C compiler that writes empty files is enough to lint both from Linux.
+
+**Approach:** an `xtask` command that writes out the merge of `HEAD` and `origin/main` (`git merge-tree
+--write-tree`, `git archive`) and runs `cargo check --workspace --all-targets --all-features` on it, added to
+the list of checks before a pull request in `agents.md`; a 1.96.0 toolchain in the dev shell that `check-msrv`
+selects, and a failure when the compiler is not the declared version; the stand-in compiler for
+`check-macos`. **Trigger:** the next change to `xtask` or the dev shell. **Scope:** Small.
+
+---
+
+### B.98 — Two Branches Can Give Different Entries the Same Number
+
+**Severity: Low** | **Reference: Task 81 (`R81.44`)**
+
+Entries here are numbered by hand on each branch. Two branches that take the same number merge without a
+conflict, and one identifier then names two entries. Tasks 81 and 265 both took B.92; it was found by reading
+all the branches.
+
+**Approach:** a check that no `### B.N` or `### C.N` heading in this file repeats. Run by CI, which builds the
+merge result, it catches a collision with anything already on `main`. Two open branches still collide unseen
+until the first one merges. **Trigger:** the next collision, or work on the documentation checks. **Scope:**
+Small.
 
 ---
 

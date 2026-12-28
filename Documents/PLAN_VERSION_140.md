@@ -2023,7 +2023,7 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   caller. **Blocked:** `freminal-buffer/src/buffer/resize_and_alt.rs` is being changed by Task 263. **Home:**
   this task's cleanup after 263 merges, with a new grant.
 - **`81.C18` — output can stall after a dropped consent request. Older than this task.** Read from the
-  code, not reproduced. **Home: `FUTURE_PLANS.md` B.92** (`R81.34`).
+  code, not reproduced. **Home: `FUTURE_PLANS.md` B.96** (`R81.34`, `R81.44`).
 - **`81.C19` — an allowed image can renumber rows without recording it.** Same enumeration. With a scroll
   region from the first row, an image command run by a consent answer or a policy change splices rows in,
   and with no output waiting the translation is recorded only at the next event. A corpus cut in between
@@ -2051,6 +2051,18 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   open. The bar asks for the end of its hold through the pane's cache, so ignored pointer motion cannot
   delay it (from 81.6b). **What is left of R5:** until a pane's first reply its cost is unknown, so toggling
   can ask four times a second, and cuts slower than that can queue.
+- **`81.C24` — the branch did not compile once merged with `main`.** The test of `81.C17` called
+  `PaneTree::set_split_ratio`, which Task 265 had removed on `main`. Text merges cleanly, so only CI, which
+  builds the merge, could fail, and it failed on every platform. The branch alone compiles with 1.96.0 and on
+  ARM Linux and macOS. **Fixed:** the test sets its ratios with `resize_split`, which both sides have. The
+  gaps in the local checks are B.97.
+- **`81.C25` — the check in the `refresh` benchmarks could fail on correct code** (CodeRabbit). It required
+  that the search was unanswered after a frame, but the thread may answer before the frame ends. Shown by
+  delaying that point: it panics. **Fixed** by checking between the frame's two halves, where no answer can
+  have been taken, so timing cannot matter. Deleting it, as suggested, or accepting either state would have
+  checked nothing. No longer checked there: that the second half does not search on the GUI thread, which
+  the frame tests prove by holding the thread. Same family as R9 in `81.C23`: there a check could pass over
+  a fault, here it could fail without one.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changes the same file. **Home: 81.10**, after 263 is merged in, once granted.
 
@@ -2216,7 +2228,7 @@ Taken by the orchestrator on 2026-12-27.
   being shown the known ones, every way displayed text can change without a new output batch.
 - **`R81.33`** — `pane_grid.rs` granted for `81.C17`, with a test over split ratios and window widths. An
   emulator test of the text loss goes in a new file. The buffer guard is `81.C17b`, after 263 merges.
-- **`R81.34`** — `81.C18` becomes B.92, reproduction first.
+- **`R81.34`** — `81.C18` becomes a `FUTURE_PLANS.md` entry (now B.96), reproduction first.
 - **`R81.36`** — `reflow_log.rs` granted for the comment of `81.C20`, in the commit for 81.8's first part.
 - **`R81.37`, withdrawn** — it asked for `f2ed2b57` to be split or retitled because a report called it a
   comments commit. Its title names the behaviour change, so the report was wrong and the commit stands.
@@ -2237,6 +2249,7 @@ Taken by the orchestrator on 2026-12-27.
   say how large the benefit is. All three changes touch code that runs in a frame, and their cost there was
   neither counted nor timed: 81.8's 5 instructions are on the PTY thread. Most exposed are the two scrolls that
   move every match (-23.9% and -25.8%), since the work limit is checked on that path.
+- **`R81.44`** — B.92 belongs to Task 265, which merges first; `81.C18`'s entry is B.96.
 - **Pull request #753** opened at `2b1a3928`. Still to come in it, after 263 is merged in: `81.C17b`, `81.C22`
   and a new five-minute fuzz run, the first with the stricter check of R7 (`81.C23`).
 - **For the pull request, on the review (`81.C23`):** keep its four groups apart. Say of R8 that nobody can

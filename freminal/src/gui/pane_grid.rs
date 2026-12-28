@@ -650,10 +650,12 @@ mod tests {
         };
         let mut under_one_cell = 0;
         for ratio in [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+            // A new split starts at one half.
+            let delta = ratio - 0.5;
             let mut ids = PaneIdGenerator::new(0);
             let (mut tab, first, second) = side_by_side_tab(&mut ids);
             tab.pane_tree
-                .set_split_ratio(first, SplitDirection::Horizontal, ratio)
+                .resize_split(first, SplitDirection::Horizontal, delta)
                 .unwrap();
             // Split both halves again, so that a narrow share of a narrow
             // share exists whichever side the ratio favours.
@@ -666,7 +668,7 @@ mod tests {
                     )
                     .unwrap();
                 tab.pane_tree
-                    .set_split_ratio(pane, SplitDirection::Horizontal, ratio)
+                    .resize_split(pane, SplitDirection::Horizontal, delta)
                     .unwrap();
             }
 
