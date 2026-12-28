@@ -1385,7 +1385,7 @@ All of them are older than this task.
   such as `split_vertical` and `new_window`, so they look unsupported there, though they work. _Scope and
   fix:_ replace the list, which nothing keeps current, with a pointer to the published keybindings
   reference. _Tests:_ the Nix linters and `cargo xtask site-data` pass. _Home:_ this task, with 78.11.
-- **`78.C6` — Cancelling a theme preview gives every window one theme** (`settings_dispatch.rs`,
+- **`78.C6` — Cancelling a theme preview gives every window one theme** — **fixed 2026-12-28** (`settings_dispatch.rs`,
   `apply_preview_theme`). Older than this task. In `auto` mode the committed theme is resolved once
   and sent to all windows, so a window whose light/dark preference differs keeps the wrong palette
   until the next reload. _Fix:_ on the way back, push each window its own effective theme. _Tests:_

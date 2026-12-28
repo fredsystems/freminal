@@ -45,6 +45,15 @@ pub(super) const fn option_as_alt_for(
     }
 }
 
+/// Whether a theme preview change sent the panes a theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThemePanes {
+    /// Panes were sent a theme, so the windows need a repaint.
+    Sent,
+    /// Nothing was sent.
+    Untouched,
+}
+
 /// Why Reload Config has nothing to do: no config file was given with
 /// `--config`, and none of the normal config layers exists.
 pub(super) const NO_CONFIG_FILE: &str = "No config file was found.";
@@ -557,13 +566,14 @@ impl FreminalGui {
     ///
     /// This is the single applier for `SettingsAction::Preview` — both
     /// "preview a change" and "revert by re-previewing the committed config"
-    /// go through here identically, since [`VisualPreview`] carries no
-    /// distinction between the two. See `visual_preview`'s module doc for why
-    /// that unification is the point. `trigger` is the
-    /// one place that distinction actually matters: the debounced font
-    /// fields must apply immediately and bypass the debounce entirely on a
-    /// revert, whereas every other field here already applies immediately
-    /// regardless of `trigger`.
+    /// go through here, since [`VisualPreview`] carries no distinction
+    /// between the two. See `visual_preview`'s module doc for why that
+    /// unification is the point. `trigger` is where the distinction matters:
+    /// the debounced fields must apply immediately and bypass the debounce
+    /// entirely on a revert, and the theme cannot be reverted by previewing
+    /// the committed one, because each window has its own (see
+    /// [`Self::change_preview_theme`]). Every other field here applies
+    /// immediately regardless of `trigger`.
     ///
     /// The per-field decision of *what* changed is the pure
     /// [`VisualPreview::diff_from`]; each `apply_preview_*` helper below only
@@ -576,7 +586,9 @@ impl FreminalGui {
     ) {
         let diff = next.diff_from(&self.applied_preview);
 
-        self.apply_preview_theme(&diff, handle);
+        if self.change_preview_theme(&diff, trigger) == ThemePanes::Sent {
+            self.schedule_pty_roundtrip_repaint(handle);
+        }
         self.apply_preview_background_opacity(&diff, handle);
         self.apply_preview_transparent_background_colors(&diff, handle);
         self.apply_preview_profile(&diff, handle);
@@ -665,27 +677,52 @@ impl FreminalGui {
         }
     }
 
-    /// Preview a theme change: drive chrome styling immediately via
-    /// `preview_theme` and broadcast `InputEvent::ThemeChange` so the
-    /// terminal buffer re-themes too.
-    fn apply_preview_theme(
+    /// Preview a theme change, or end the theme preview.
+    ///
+    /// An edit drives chrome styling immediately via `preview_theme` and
+    /// sends the theme to the panes, so the terminal buffer re-themes too.
+    ///
+    /// A revert gives each window back its own effective theme: in `auto`
+    /// mode windows with different OS preferences have different committed
+    /// palettes, so the one theme of the Settings window's preference is not
+    /// it. It goes by whether a preview is showing, not by `diff`, which is
+    /// empty when the committed theme was the last one previewed while the
+    /// windows with the other preference still show it.
+    fn change_preview_theme(
         &mut self,
         diff: &VisualPreviewDiff,
-        handle: &freminal_windowing::WindowHandle<'_>,
-    ) {
-        let Some(slug) = &diff.theme_slug else {
-            return;
-        };
-        let Some(theme) = freminal_common::themes::by_slug(slug) else {
-            error!("Settings preview: unknown theme slug '{slug}'; leaving chrome unchanged");
-            return;
-        };
-        // Drive chrome styling from this preview theme immediately and
-        // deterministically (the per-frame style hook reads
-        // `self.preview_theme`), independent of the PTY round-trip.
-        self.preview_theme = Some(theme);
-        self.push_theme_preview(theme);
-        self.schedule_pty_roundtrip_repaint(handle);
+        trigger: PreviewTrigger,
+    ) -> ThemePanes {
+        match trigger {
+            PreviewTrigger::Edit => {
+                let Some(slug) = &diff.theme_slug else {
+                    return ThemePanes::Untouched;
+                };
+                let Some(theme) = freminal_common::themes::by_slug(slug) else {
+                    error!(
+                        "Settings preview: unknown theme slug '{slug}'; leaving chrome unchanged"
+                    );
+                    return ThemePanes::Untouched;
+                };
+                // Drive chrome styling from this preview theme immediately
+                // and deterministically (the per-frame style hook reads
+                // `self.preview_theme`), independent of the PTY round-trip.
+                self.preview_theme = Some(theme);
+                self.push_theme_preview(theme);
+            }
+            PreviewTrigger::Revert => {
+                if self.preview_theme.take().is_none() {
+                    return ThemePanes::Untouched;
+                }
+                for win in self.windows.values_mut() {
+                    win.send_theme(ThemePush::Effective(
+                        win.effective_theme(&self.config.theme),
+                    ));
+                    win.invalidate_theme_caches();
+                }
+            }
+        }
+        ThemePanes::Sent
     }
 
     /// Send a previewed theme to the panes of every window, so the terminal
@@ -1459,8 +1496,8 @@ mod tests {
     use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 
     use super::{
-        Osc99FilterInstall, apply_pending_osc99_filter, install_osc99_filter, option_as_alt_for,
-        with_current,
+        Osc99FilterInstall, PreviewTrigger, ThemePanes, VisualPreview, apply_pending_osc99_filter,
+        install_osc99_filter, option_as_alt_for, with_current,
     };
     use crate::gui::osc99::{Osc99Filter, Osc99FilterVerdict, Osc99Registry};
 
@@ -1799,22 +1836,128 @@ mod tests {
         );
     }
 
+    /// Preview the theme `slug` the way an edit in Settings does.
+    fn preview(gui: &mut crate::gui::FreminalGui, slug: &str) -> ThemePanes {
+        let next = VisualPreview {
+            theme_slug: slug.to_owned(),
+            ..gui.applied_preview.clone()
+        };
+        change_theme(gui, next, PreviewTrigger::Edit)
+    }
+
+    /// End the Settings session without applying, as Cancel does.
+    fn cancel(gui: &mut crate::gui::FreminalGui, committed: &VisualPreview) -> ThemePanes {
+        change_theme(gui, committed.clone(), PreviewTrigger::Revert)
+    }
+
+    fn change_theme(
+        gui: &mut crate::gui::FreminalGui,
+        next: VisualPreview,
+        trigger: PreviewTrigger,
+    ) -> ThemePanes {
+        let diff = next.diff_from(&gui.applied_preview);
+        let outcome = gui.change_preview_theme(&diff, trigger);
+        gui.applied_preview = next;
+        outcome
+    }
+
+    /// Two windows in `auto` mode, the first preferring light and the second
+    /// dark, each with a pane without a preset and one whose preset sets both
+    /// themes. The committed preview is the light window's, as a Settings
+    /// window with that preference has it.
+    fn two_schemes() -> (
+        crate::gui::FreminalGui,
+        VisualPreview,
+        Vec<Vec<crossbeam_channel::Receiver<InputEvent>>>,
+    ) {
+        let config = preset_config(ThemeMode::Auto, &both_and_dark_only());
+        let (mut gui, windows) = gui_with_windows(&config, &[2, 2]);
+        for (n, panes) in (1_u64..).zip(&windows) {
+            give_preset(&mut gui, WindowId::for_test(n), panes[1].0, "both");
+        }
+        if let Some(win) = gui.windows.get_mut(&WindowId::for_test(2)) {
+            win.os_color_scheme = ColorScheme::Dark;
+        }
+        let committed = VisualPreview::from_config(&config, ColorScheme::Light);
+        gui.applied_preview = committed.clone();
+        let panes = windows
+            .into_iter()
+            .map(|w| w.into_iter().map(|(_, rx)| rx).collect())
+            .collect();
+        (gui, committed, panes)
+    }
+
+    /// What Cancel must send the panes of [`two_schemes`].
+    const OWN_THEMES: [[[&str; 1]; 2]; 2] = [
+        [["theme Catppuccin Latte"], ["theme Solarized Light"]],
+        [["theme Catppuccin Mocha"], ["theme Dracula"]],
+    ];
+
     #[test]
-    fn a_preview_skips_panes_whose_preset_sets_the_theme_and_cancel_restores_the_rest() {
-        let (gui, panes) = three_looks(ThemeMode::Dark);
+    fn cancel_gives_each_window_its_own_theme_back() {
+        let (mut gui, committed, panes) = two_schemes();
+        assert_eq!(preview(&mut gui, "nord"), ThemePanes::Sent);
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        assert_eq!(cancel(&mut gui, &committed), ThemePanes::Sent);
+
+        assert!(gui.preview_theme.is_none());
+        for (window, expected) in panes.iter().zip(OWN_THEMES) {
+            assert_eq!(seen(window), expected);
+        }
+    }
+
+    /// Previewing the committed theme again leaves Cancel nothing to diff,
+    /// while the window with the other preference still shows it.
+    #[test]
+    fn cancel_after_previewing_the_committed_theme_still_restores_each_window() {
+        let (mut gui, committed, panes) = two_schemes();
+        let _ = preview(&mut gui, "nord");
+        let _ = preview(&mut gui, &committed.theme_slug);
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        assert_eq!(cancel(&mut gui, &committed), ThemePanes::Sent);
+
+        for (window, expected) in panes.iter().zip(OWN_THEMES) {
+            assert_eq!(seen(window), expected);
+        }
+    }
+
+    #[test]
+    fn cancel_without_a_theme_preview_sends_no_theme() {
+        let (mut gui, committed, panes) = two_schemes();
+
+        assert_eq!(cancel(&mut gui, &committed), ThemePanes::Untouched);
+
+        for window in &panes {
+            assert_eq!(seen(window), [Vec::<String>::new(), Vec::new()]);
+        }
+    }
+
+    #[test]
+    fn a_preview_skips_panes_whose_preset_sets_the_theme_and_cancel_restores_every_pane() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
         let nord = themes::by_slug("nord").expect("a built-in theme");
 
-        gui.push_theme_preview(nord);
+        let committed = gui.applied_preview.clone();
+        let _ = preview(&mut gui, nord.slug);
         assert_eq!(
             seen(&panes),
             [vec![], vec!["theme Nord".to_owned()], vec![]]
         );
 
-        // Cancel previews the committed theme.
-        gui.push_theme_preview(&themes::CATPPUCCIN_MOCHA);
+        let _ = cancel(&mut gui, &committed);
         assert_eq!(
             seen(&panes),
-            [vec![], vec!["theme Catppuccin Mocha".to_owned()], vec![]]
+            [
+                ["theme Dracula"],
+                ["theme Catppuccin Mocha"],
+                ["theme Dracula"]
+            ]
         );
     }
 

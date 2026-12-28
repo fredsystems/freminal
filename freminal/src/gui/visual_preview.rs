@@ -23,6 +23,11 @@
 //! directly with nothing to put it back. That bug class cannot recur here,
 //! because there is no per-option revert to forget.
 //!
+//! The theme is where applying a revert differs: the snapshot's theme slug is
+//! resolved with the Settings window's OS preference, while each window's
+//! committed theme follows its own, so ending a theme preview gives every
+//! window its own theme back instead of that one.
+//!
 //! The font family/size/line-height triplet ([`FontPreview`]),
 //! and with it the one genuine exception to "every preview applies
 //! immediately": these three fields drive `FontManager::rebuild` (family,

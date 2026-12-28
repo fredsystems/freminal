@@ -263,9 +263,8 @@ struct FreminalGui {
     /// re-themes too), but chrome no longer depends on the GUI happening to
     /// read the post-`ThemeChange` snapshot — which was racy and intermittent.
     /// `None` means "use the active snapshot's theme" (the steady state).
-    /// Set whenever `SettingsAction::Preview` carries a changed theme
-    /// (including a revert-by-repreviewing-the-committed-config), cleared
-    /// on Apply.
+    /// Set whenever an edit in Settings previews a changed theme, cleared on
+    /// Apply and when Settings closes without applying.
     preview_theme: Option<&'static freminal_common::themes::ThemePalette>,
 
     /// The [`visual_preview::VisualPreview`] most recently applied to the
