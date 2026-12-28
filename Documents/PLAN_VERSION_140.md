@@ -2025,8 +2025,9 @@ from generated documentation. With the work staged, undoing a fault is `git rest
     through. Three older tests expected 0 columns; they date from when the function was moved and gave no
     reason. The emulator test of the text loss arrives with `81.C17b`, since until then it would fail.
 - **`81.C17b` — `Buffer::set_size` itself accepts a width of 0.** The guard behind `81.C17`, for any other
-  caller. **Blocked:** `freminal-buffer/src/buffer/resize_and_alt.rs` is being changed by Task 263. **Home:**
-  this task's cleanup after 263 merges, with a new grant.
+  caller. **Fixed (`R81.41`)** once Task 263 was merged: a width of 0 is taken as 1, so it goes through the same
+  reflow and clip as any other narrowing, and nothing 263 verified changes. All four new tests fail without it.
+  Nothing calls it with 0 since `81.C17`. A caller that did would still have the program told 0 columns.
 - **`81.C18` — output can stall after a dropped consent request. Older than this task.** Read from the
   code, not reproduced. **Home: `FUTURE_PLANS.md` B.96** (`R81.34`, `R81.44`).
 - **`81.C19` — an allowed image can renumber rows without recording it.** Same enumeration. With a scroll
@@ -2070,8 +2071,15 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   checked nothing. No longer checked there: that the second half does not search on the GUI thread, which
   the frame tests prove by holding the thread. Same family as R9 in `81.C23`: there a check could pass over
   a fault, here it could fail without one.
+- **`81.C26` — a pane one column wide loses the wide characters in its scrollback. Older than this task.**
+  Found by the tests of `81.C17b` and reproduced in the buffer: "ab 世界 cd" taken to 1 column and back to 80
+  comes back without the two characters; through 2 columns it is whole. The reflow keeps a wide character
+  whole on a row too short for it, and the clip after it blanks the character. Discarding one as it is
+  _written_ is decided (kitty does the same); losing stored ones is not. **Approach:** a floor of 2 columns
+  in place of 1, in `pane_grid` and `Buffer::set_size`. **Open:** needs a ruling, since `R81.33` set the
+  floor at 1.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
-  scope, and Task 263 changes the same file. **Home: 81.10**, after 263 is merged in, once granted.
+  scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
 `FUTURE_PLANS.md` goes from B.83 to B.85 on this branch because B.84 arrives with Task 261.
 
