@@ -2167,12 +2167,13 @@ All by the orchestrator, 2026-12-28.
 - **`R264.3`** — columns open only up to the right margin, and none with the cursor outside the margins. This is ICH's rule.
 - **`R264.4`** — insert-mode text on the lower row of a tall block moves past it, **unless Task 249 decided otherwise. It did:**
   `R249.1` (maintainer) lists IRM among the cell edits that erase a block whole (`DESIGN_DECISIONS.md`, "Erasing a
-  Text-Sizing Block Erases It Whole, History Included"). **Not done.** Today's erase stays, and so does its test.
+  Text-Sizing Block Erases It Whole, History Included"). **Not done.** Today's erase stays, and so does its test. The
+  inconsistency with replace mode, block drawing and kitty is on the maintainer's queue; `R249.1` stands until then.
 - **`R264.5`** — 263.C17 aims at what an ordinary screen does with the same text: the mark is dropped.
 - **`R264.6`** — 263.C18 closes as matching xterm.
 - **`R264.7`** — 263.C23 closes as a documented limit and `FUTURE_PLANS.md` B.89 stays open. Judging the write would split real
   lines: line editors move to a wrapped row and rewrite it from column 0.
-- **`R264.8`** — 263.C24 closes as fish's own choice, once one recorded session confirms what its source says.
+- **`R264.8`** — 263.C24 closes as fish's own choice, once one recorded session confirms what its source says. It does; see below.
 - **`R264.9`** — 264.C1 is fixed here, as 264.3.
 
 ### Task 264 subtasks
@@ -2187,7 +2188,7 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 - **264.3 — REP honours insert mode** (264.C1). **Waits** (`R264.1`).
 - **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Waits** (`R264.1`).
 - **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
-  at every row.
+  at every row. **Done.** The same fault was in the restore of saved rows; both have a test that failed before the fix.
 - **264.6 — 263.C17.** A margin scroll that moves a recorded column drops the record, and a wrap that causes such a scroll is
   recorded. `Row` and `Cell` do not grow. **Waits:** `advance_row_for_wrap` is in `buffer/mod.rs`, which #753 edits.
 - **264.7 — 263.C22.** A new fuzz operation for EL 0 on a wrapped row, seeds, and a count before and after. Committed inputs
@@ -2259,6 +2260,8 @@ with the slot.
 
 ### Task 264: words cleared after they are printed
 
+**Closed as a limit (`R264.7`).** `FUTURE_PLANS.md` B.89 stays open.
+
 263.C23. A program that goes back over a wrapped line, prints a word and then clears the rest of the row leaves the old wrap.
 
 - **Steps, the same on `d337e475`:** 10x4, `abcdefghijklm CSI H one CSI K CR LF two CSI K`, then widen to 30 columns.
@@ -2271,6 +2274,18 @@ with the slot.
 - **Verification:** the steps above, the fish session in `reflow_wrap_marks.rs`, and a comparison of two builds on random input.
 
 ### Task 264: fish and rows of wide characters
+
+**Closed as fish's own choice (`R264.8`).** fish 4.9.3 (`screen.rs`, `write_char`) leaves the wrap to the terminal only when its
+cursor lands exactly on the screen width. Recorded from that version at 20 columns, with a two-column prompt and 20 of U+4E2D
+pasted after each command and, for `echo`, a space:
+
+| Command  | First row ends at | fish sends at the row end |
+| -------- | ----------------- | ------------------------- |
+| `echo`   | Column 19 of 20   | `CR LF`                   |
+| `echo a` | Column 20 of 20   | Nothing: a real wrap      |
+
+40 narrow characters after `echo` and a space also wrap for real. The terminal cannot tell that `CR LF` from any other new
+line. kitty and Ghostty were not run.
 
 263.C24. When fish 4 reaches the end of a row in a command of wide characters, it can send `CR LF` where bash and zsh let the
 terminal wrap.
@@ -2286,6 +2301,8 @@ terminal wrap.
 reach them more often, and count them.
 
 ### Task 264: ED 1 on a double-width last row
+
+**Closed as matching xterm (`R264.6`).** xterm 415 compares the cursor with `max_col`, which is not halved.
 
 263.C18. `erase_to_beginning_of_display` compares the cursor with the screen's width and not with the halved width of the
 row. On 10x3: `L1`, `L2`, 32 characters, then `CSI 3;1H CSI 2K ESC # 6 abcde CSI 3;5H CSI 1J`. The first screen row stays a
