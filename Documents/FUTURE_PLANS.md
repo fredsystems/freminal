@@ -1413,6 +1413,27 @@ layouts spawn panes.
 
 ---
 
+### B.94 — Settings Apply Makes Command-Line Overrides Permanent
+
+**Severity: Low** | **Reference: `78.C2`**
+
+`--shell` and `--hide-menu-bar` are meant for one run. `main.rs` writes them into the loaded config
+(`Config::apply_cli_overrides`), the Settings draft is a copy of that config, and Apply saves the whole
+draft. So applying any unrelated change writes both flags to `config.toml`.
+
+**To reproduce (not yet run in the program):** start `freminal --shell /bin/sh --hide-menu-bar` with a
+config that sets neither, open Settings, change the font size and click Apply. `config.toml` should
+gain `path = "/bin/sh"` and `hide_menu_bar = true`. The save step alone is confirmed: a config given
+both overrides and then saved holds both values. That the draft copies them was found by reading.
+
+**Approach:** keep the overrides out of the config that is saved, and apply them where the values are
+used. Decide first how Settings shows a value that a flag overrides, and what editing it does. Tests:
+start with each flag, apply an unrelated change, and the file has neither.
+**Trigger:** a report of a flag that stuck, or the next new flag that overrides a config option.
+**Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

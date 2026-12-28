@@ -1094,7 +1094,7 @@ Update this section as tasks complete:
 | 260  | 2026-12-26 | 2026-12-27 | 260.1-260.6, C1-C8 (C1 B.83, C2/C6/C8 to 83, C3/C4 to 96, C7 fixed here); PR #741 (`d6223e22`)            |
 | 258  | 2026-12-26 | 2026-12-27 | 258.1-258.8, R258.1-R258.7, two reviews (R1 ruled text not code); PR #744 (`30bc5983`)                    |
 | 261  | 2026-12-26 | 2026-12-27 | 261.1-261.10, C1-C14 (C5 to 262, C10 to 88), R261.1-R261.13, three gates; PR #748 (`d337e475`)            |
-| 78   | 2026-12-28 |            | 78.1-78.11 decomposed; Q78.1-Q78.8 await rulings                                                          |
+| 78   | 2026-12-28 |            | 78.1-78.11 decomposed; Q78.1-Q78.6 and Q78.9 await rulings                                                |
 
 ---
 

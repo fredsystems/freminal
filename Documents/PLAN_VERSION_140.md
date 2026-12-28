@@ -1186,8 +1186,8 @@ findings come from reading the code, not from running it. The text below says "p
 
 - **Two theme keys**, as in `[theme]`. The light or dark choice stays global, so the colour scheme a
   program is told stays true.
-- **Layers.** A later config file adds presets and replaces one of the same name whole, as
-  `[keybindings]` does by action. There is no inheritance between presets.
+- **Layers.** There is no inheritance between presets. How two config files that both have presets
+  combine is `Q78.9`.
 - **Errors.** An unknown theme or an empty name fails the load and names the preset, as `[theme]`
   does. No message or log line holds an `env` value.
 - **What a pane keeps.** The preset's name, and the theme and bell values resolved from it. Reload
@@ -1199,21 +1199,37 @@ findings come from reading the code, not from running it. The text below says "p
 - **Migration.** None: without `[presets]` nothing changes.
 - **Trust.** Presets come from the config and are chosen by the user. No terminal output can name one.
 - **Fuzzing.** The `config_toml` target loads through `Config::from_toml_str`, so it reaches the new
-  section. `fuzz/` belongs to Task 263, so a seed is requested from it, not added here.
+  section. Its seed is added in 78.11.
 
 ### Task 78 subtasks
 
-Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
-commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
+**Order (`R78.1`): 78.2, 78.3, 78.1, then 78.4 onward.** Task 265 holds `app_impl.rs`, `actions.rs`,
+`panes/mod.rs`, `layout_ops.rs`, `freminal-common/src/layout.rs` and `docs/layouts.md` until it
+merges, so 78.1 and everything from 78.4 wait for it. Subtasks keep their numbers.
+
+Serial. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
 An implementer that needs a file outside its list stops and reports.
 
 - **78.1 — One seed for every pane.** _Files:_ `tab_spawning.rs`, `app_impl.rs` (the two spawns).
   `layout_pane_initial_state` becomes `pane_initial_state`, and the four copies call it. No behaviour
   change. _Tests:_ the existing spawn tests pass unchanged; the seed carries each configured value.
-- **78.2 — The `[presets]` section.** _Files:_ new `freminal-common/src/preset.rs`; `lib.rs`;
-  `config.rs`. `Preset`, and `PresetsConfig` as an ordered map by name; `ConfigPartial`, the merge arm
-  and `validate`. _Tests:_ the guard test extended; a save and reload round trip; merging by name; an
-  unknown theme and an empty name; `Debug` output holds no `env` value.
+- **78.2 — The `[presets]` section.** _Files:_ new `freminal-common/src/preset.rs`; `config.rs`;
+  `lib.rs` (one `mod` line); `config_write.rs`. _Waits for_ `Q78.1`, `Q78.2` and `Q78.9`.
+  - `Preset` has six optional keys. `PresetsConfig` is a `BTreeMap` by name, so lists are
+    alphabetical: the TOML parser does not keep file order. Both derive the schema, with a doc comment
+    on each key.
+  - The field, its default, `ConfigPartial`, the merge arm and `validate`.
+  - **`env` is its own type.** `Debug` shows the variable names and never a value. A value of the
+    wrong type fails with a message that does not quote it, as `FileTransferPassword` does; the
+    parser's own message would (`78.C3`).
+  - **A config whose presets set any `env` is saved readable by its owner alone**, as one holding the
+    file-transfer password is. `ConfigContents::HoldsPassword` and its warning are reworded to cover
+    both.
+  - An unknown key in a preset is ignored, as in every other section.
+  - _Tests:_ the guard test extended; a save and reload round trip, including deleting the last
+    preset; two layers; an unknown theme and an empty name; no `env` value in `Debug` or in a
+    wrong-type error, for `env` as a string and for a number inside it; the file mode with and without
+    `env`.
 - **78.3 — The rest of the config checklist.** _Files:_ `config_example.toml`,
   `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix option is passed through
   whole, as `keybindings` is. The published section points at the user documentation, since a map has
@@ -1252,8 +1268,9 @@ An implementer that needs a file outside its list stops and reports.
 - **78.10 — Menu entries.** _After Task 265 releases the file._ _Files:_ `menu.rs`. "New Tab with
   Preset…" and "Switch Preset…", through `pending_menu_actions`. _Tests:_ each queues its action.
 - **78.11 — Documentation and branch review.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
-  (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`. A
-  "Presets" section in the existing page, not a new page.
+  (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, and
+  a `[presets]` seed for the `config_toml` fuzz target (after Task 263 merges). A "Presets" section in
+  the existing page, not a new page.
 
 ### Task 78 questions
 
@@ -1274,30 +1291,45 @@ An implementer that needs a file outside its list stops and reports.
   `Ctrl+Shift+Alt+P` for Switch Preset. Neither is a default, reserved, or planned by Task 265.
 - **`Q78.6` (PRODUCT) — how does a new window get a preset?** `R140.3` names windows. **Recommend**
   layouts only for now (78.9), with no `--preset` flag and no window form of the list.
-- **`Q78.7` (ENGINEERING) — may this task edit contended files?** `panes/mod.rs` and `layout_ops.rs` in
-  78.4 and 78.5 (small edits), and `app_impl.rs`, `keybindings.rs`, `actions.rs`,
-  `action_applicability.rs` and `config_example.toml`, which Task 265 also plans to edit. **Recommend**
-  granting 78.4 and 78.5 now and holding 78.9 and 78.10 for Task 265.
-- **`Q78.8` (ENGINEERING) — where are the two cleanup entries fixed?** **Recommend** `78.C1` as a
-  subtask of this task after 78.5, which edits the same spawns, and `78.C2` in `FUTURE_PLANS.md`.
+- **`Q78.9` (ENGINEERING) — how do presets from two config files combine?** **Recommend** that the
+  later file's `[presets]` replaces the earlier one's whole, as every section but `[keybindings]` does.
+  The first draft of this plan merged them by name. That breaks deleting: Settings Apply writes the
+  user's file, so a deleted preset that came from the system file would be back at the next load. It
+  also means an empty `[presets]` must be written, not left out.
+
+`Q78.7` and `Q78.8` are answered by `R78.1` and `R78.2`.
+
+### Task 78 rulings
+
+- **`R78.1` (orchestrator, 2026-12-28).** Task 265 holds the six files named under "Order" above; they
+  come free when it merges. Granted now: `config.rs`, any new file, `keybindings.rs`,
+  `action_applicability.rs` and `config_example.toml`. Not granted: `freminal-buffer` (Task 263),
+  `gui/search*`, `terminal/widget.rs` and `flatten.rs` (Task 81), and `menu.rs` (Task 265, then a
+  later animation task), so 78.10 waits for a further grant.
+- **`R78.2` (orchestrator, 2026-12-28).** `78.C1` is fixed here after 78.5, `main.rs` included, and is
+  reproduced before it is fixed. `78.C2` goes to `FUTURE_PLANS.md` B.94.
+- **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
+  itself, in 78.11, once Task 263 has merged.
 
 ### Task 78 cleanup entries
 
-Both are older than this task and were found by reading. Neither has been reproduced.
+All three are older than this task.
 
 - **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** (`main.rs:378`,
-  `interface.rs:673`). _Impact:_ startup copies the configured shell into the command-line arguments,
+  `interface.rs:673`). _Found by reading; to be reproduced before it is fixed._ _Impact:_ startup copies the configured shell into the command-line arguments,
   and every later spawn reads it from there. After Settings Apply or Reload Config, new tabs still
   start the old shell. The Shell tab says "next session"; Reload Config says nothing. _Scope and fix:_
   `main.rs` and the spawn sites: keep `--shell` apart, and take the configured path from the live
   config at each spawn. _Tests:_ a tab opened after a reload starts the new shell; `--shell` still
-  wins. _Proposed home:_ this task, after 78.5 (`Q78.8`).
-- **`78.C2` — Settings Apply saves command-line overrides** (`main.rs:175`, `settings.rs:3395`).
-  _Impact:_ `--shell` and `--hide-menu-bar` are written into the live config, which the Settings draft
-  is copied from. Applying any change then makes that one run's flags permanent. _Scope and fix:_
-  `main.rs`, `config.rs` and `settings.rs`: keep the overrides out of the config that is saved.
-  _Tests:_ start with each flag, apply an unrelated change, and the file has neither. _Proposed home:_
-  `FUTURE_PLANS.md` (`Q78.8`), as it needs a rule for how Settings shows an overridden value.
+  wins. _Home:_ this task, after 78.5 (`R78.2`).
+- **`78.C2` — Settings Apply saves command-line overrides** (`main.rs:175`, `settings.rs:366`,
+  `:3395`). _Home:_ `FUTURE_PLANS.md` B.94, which holds the detail.
+- **`78.C3` — A layout's `env` value can be shown in an error** (`freminal-common/src/layout.rs:177`).
+  _Reproduced_ by loading two layouts: `env = { TOKEN = 90210 }` gives "invalid type: integer `90210`,
+  expected a string", and `env = "TOKEN=SECRET-ENV"` quotes the whole string. _Impact:_ low. A mistyped
+  secret reaches the log and, by reading, the error toast, though the error type's documentation says
+  it cannot. The existing test checks only a second, correctly typed value. _Scope and fix:_
+  `layout.rs` uses the `env` type from 78.2. _Tests:_ both cases above. _Home:_ this task, with 78.9.
 
 ---
 
