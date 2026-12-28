@@ -1434,6 +1434,25 @@ start with each flag, apply an unrelated change, and the file has neither.
 
 ---
 
+### B.95 — Font and Opacity in a Preset
+
+**Severity: Low** | **Reference: `R78.5`**
+
+A preset can set the theme, shell, startup command, environment and bell. Font family, font size and
+opacity were left out because they belong to the window, not the pane. A window has one `FontManager`,
+and its cell size sets the grid of every pane in it. The opacity of a pane's own background is already
+passed per pane, but the panel fill behind it and the window's clear colour use the global value, so a
+pane could not be more transparent than its window.
+
+**Approach:** decide first what a font means in a window with several panes: one font for each pane
+(several cell sizes in one window, so split sizing, atlases and reflow all change), or a preset's font
+applied to the whole window. For opacity, make the panel fill and clear colour follow the most
+transparent pane, and let each pane paint its own background.
+**Trigger:** a request for a per-preset font size or opacity, or work that gives panes their own cell
+size. **Scope:** Large for fonts, Medium for opacity.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

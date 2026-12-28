@@ -41,6 +41,8 @@ All six were taken by the maintainer on 2026-12-26.
   restyled twice.
 - **`R140.3` — a profile is a spawn-time bundle**, applied when a tab, pane or window is spawned.
   Switching it on a live pane restyles only what can hot-reload, and never re-shells. See Task 78.
+  **Narrowed by `R78.9` (2026-12-28):** a window gets one only through a layout for now; there is no
+  other way to open a window with one. The concept is called a "preset" (`R78.4`).
 - **`R140.4` — one foundation PR lands before the feature lanes**: Task 260, carrying the overlay
   foundation, the pre-allocated `KeyAction` variants and the unified invoke and applicability
   query, with no behaviour change.
@@ -1146,9 +1148,9 @@ single-config users; and how a profile interacts with a layout that also sets a 
 
 ### Task 78 activation pass: corrections to the recon
 
-**Status: decomposed 2026-12-28. The questions below await rulings.** Read against `89c98b3d`. The
+**Status: decomposed and ruled 2026-12-28.** Read against `89c98b3d`. The
 findings come from reading the code, not from running it. The text below says "preset", the name
-`Q78.1` recommends; `Preset*` type names follow that ruling.
+ruled in `R78.4`.
 
 - **Obstacles 2 and 4 go away if presets are data in `config.toml`.** A `[presets.<name>]` table is
   one more section of `Config`. Settings Apply writes it back as it was, because nothing is merged
@@ -1186,8 +1188,8 @@ findings come from reading the code, not from running it. The text below says "p
 
 - **Two theme keys**, as in `[theme]`. The light or dark choice stays global, so the colour scheme a
   program is told stays true.
-- **Layers.** There is no inheritance between presets. How two config files that both have presets
-  combine is `Q78.9`.
+- **Layers.** There is no inheritance between presets, and a later config file's `[presets]` replaces
+  the earlier one's whole (`R78.10`).
 - **Errors.** An unknown theme or an empty name fails the load and names the preset, as `[theme]`
   does. No message or log line holds an `env` value.
 - **What a pane keeps.** The preset's name, and the theme and bell values resolved from it. Reload
@@ -1216,7 +1218,7 @@ An implementer that needs a file outside its list stops and reports.
   `layout_pane_initial_state` becomes `pane_initial_state`, and the four copies call it. No behaviour
   change. _Tests:_ the existing spawn tests pass unchanged; the seed carries each configured value.
 - **78.2 — The `[presets]` section.** _Files:_ new `freminal-common/src/preset.rs`; `config.rs`;
-  `lib.rs` (one `mod` line); `config_write.rs`. _Waits for_ `Q78.1`, `Q78.2` and `Q78.9`.
+  `lib.rs` (one `mod` line); `config_write.rs`.
   - `Preset` has six optional keys. `PresetsConfig` is a `BTreeMap` by name, so lists are
     alphabetical: the TOML parser does not keep file order. Both derive the schema, with a doc comment
     on each key.
@@ -1235,7 +1237,8 @@ An implementer that needs a file outside its list stops and reports.
 - **78.3 — The rest of the config checklist.** _Files:_ `config_example.toml`,
   `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix option is passed through
   whole, as `keybindings` is. The published section points at the user documentation, since a map has
-  no option rows. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
+  no option rows. The example says that adding one preset hides any the system file provides
+  (`R78.10`). _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
 - **78.4 — A pane's own theme and bell.** _Files:_ new `freminal/src/gui/pane_preset.rs`;
   `panes/mod.rs` (one field and `from_channels`); `window.rs`; `settings_dispatch.rs`; `app_impl.rs`
   (the light/dark change); `layout_ops.rs` (the call at 744); `frame_drain.rs`; one `mod` line. One
@@ -1245,7 +1248,7 @@ An implementer that needs a file outside its list stops and reports.
   after, with this plan's +2% and +5% limits.
 - **78.5 — Spawning with a preset.** _Files:_ `tab_spawning.rs`; `layout_ops.rs` (visibility of
   `send_startup_command`). Shell, `env` (with `TERM` resolved from it) and command for a new tab, and
-  what a split inherits (`Q78.3`). _Tests:_ what each spawn was given, and that a split does not
+  what a split inherits (`R78.6`). _Tests:_ what each spawn was given, and that a split does not
   repeat the command. May share a commit with 78.4 if the dead-code lint needs it.
 - **78.6 — New Tab with Preset.** _Files:_ new `freminal/src/gui/preset_picker.rs`; `keybindings.rs`;
   `actions.rs`; `action_applicability.rs`; `window_overlay.rs`; `window.rs`; `app_impl.rs`;
@@ -1266,40 +1269,13 @@ An implementer that needs a file outside its list stops and reports.
 - **78.9 — Presets in layouts and saved sessions.** _After Task 265 releases the files._ _Files:_
   `freminal-common/src/layout.rs`, `tab_spawning.rs`, `layout_ops.rs`, `panes/mod.rs`. The leaf's
   `preset` key, and saving it. _Tests:_ precedence for each field; an old layout loads as before; a
-  missing preset opens the pane without it and says so; `Q78.4`'s rule for the command.
+  missing preset opens the pane without it and says so; `R78.7`'s rule for the command.
 - **78.10 — Menu entries.** _After Task 265 releases the file._ _Files:_ `menu.rs`. "New Tab with
   Preset…" and "Switch Preset…", through `pending_menu_actions`. _Tests:_ each queues its action.
 - **78.11 — Documentation and branch review.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
   (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, and
   a `[presets]` seed for the `config_toml` fuzz target (after Task 263 merges). A "Presets" section in
   the existing page, not a new page.
-
-### Task 78 questions
-
-- **`Q78.1` (PRODUCT) — what is it called?** **Recommend "preset"**: `[presets.work]`, "New Tab with
-  Preset". "Profile" already means the interface style in `[chrome] profile`, and "workspace" would
-  read as a layout.
-- **`Q78.2` (PRODUCT) — which settings are in the first version?** **Recommend** theme, shell, startup
-  command, environment and bell. Ligatures join in Task 80. Font family, font size and opacity go to
-  `FUTURE_PLANS.md`: a window has one font and one cell size, and its clear colour follows the global
-  opacity.
-- **`Q78.3` (PRODUCT) — what do a split and a plain new tab get?** **Recommend** that a split takes
-  the preset of the pane it splits, without running its command again, and that a plain new tab or
-  window uses the global settings.
-- **`Q78.4` (PRODUCT) — does restoring the last session run a preset's command again?** **Recommend
-  no**: the preset comes back without its command, since today's restore runs no commands. A layout
-  the user opens does run it.
-- **`Q78.5` (PRODUCT) — which keys?** **Recommend** `Ctrl+Shift+Alt+T` for New Tab with Preset and
-  `Ctrl+Shift+Alt+P` for Switch Preset. Neither is a default, reserved, or planned by Task 265.
-- **`Q78.6` (PRODUCT) — how does a new window get a preset?** `R140.3` names windows. **Recommend**
-  layouts only for now (78.9), with no `--preset` flag and no window form of the list.
-- **`Q78.9` (ENGINEERING) — how do presets from two config files combine?** **Recommend** that the
-  later file's `[presets]` replaces the earlier one's whole, as every section but `[keybindings]` does.
-  The first draft of this plan merged them by name. That breaks deleting: Settings Apply writes the
-  user's file, so a deleted preset that came from the system file would be back at the next load. It
-  also means an empty `[presets]` must be written, not left out.
-
-`Q78.7` and `Q78.8` are answered by `R78.1` and `R78.2`.
 
 ### Task 78 rulings
 
@@ -1314,6 +1290,28 @@ An implementer that needs a file outside its list stops and reports.
   `freminal-common/src/config_write.rs`, `nix/home-manager-module.nix` and
   `xtask/src/site_data/config.rs`. The minimum-Rust and macOS checks join this task's verification,
   because `cargo xtask test` covers neither and both failed in CI on Task 81's pull request.
+- `R78.4` to `R78.10` answer the lead's questions `Q78.1` to `Q78.6` and `Q78.9` in order, each as
+  recommended (maintainer, 2026-12-28, by not overruling).
+- **`R78.4` — it is called a "preset"**: `[presets.work]`, "New Tab with Preset". `[chrome] profile`
+  already uses "profile", and "workspace" would read as a layout.
+- **`R78.5` — the first version has theme, shell, startup command, environment and bell.** Ligatures
+  come with Task 80. **Font family, font size and opacity are deferred because they belong to the
+  window, not the pane.** A window has one `FontManager`, whose cell size sets the grid of every pane
+  in it. The pane's own background could take an opacity, but the panel fill behind it and the
+  window's clear colour both use the global one. `FUTURE_PLANS.md` B.95 holds them.
+- **`R78.6` — a split takes the preset of the pane it splits, without running its command again.** A
+  plain new tab or window uses the global settings.
+- **`R78.7` — restoring the last session does not run a preset's command.** A layout the user opens
+  does.
+- **`R78.8` — `Ctrl+Shift+Alt+T` opens a new tab with a preset, and `Ctrl+Shift+Alt+P` switches.**
+- **`R78.9` — a new window gets a preset only through a layout for now.** No `--preset` flag and no
+  window form of the list. This narrows `R140.3`, which names windows.
+- **`R78.10` — a later config file's `[presets]` replaces the earlier one's whole**, as every section
+  but `[keybindings]` does. The cost: a user who adds one preset no longer sees any from the system
+  file. **Merging by name was considered and rejected**, because it breaks deleting. Settings Apply
+  writes only the user's file, so a deleted preset that came from the system file would be back at the
+  next load. Merging would first need a way to record a deletion. It follows that an empty `[presets]`
+  is written, not left out.
 - **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
   itself, in 78.11, once Task 263 has merged.
 
