@@ -6675,6 +6675,21 @@ mod extract_wrapped_line_tests {
         assert_eq!(first_line(&buf), "abcdefgh  x");
     }
 
+    /// Put the cursor on the first column of the second row, where the head
+    /// that wrapped starts.
+    fn on_the_wrapped_head(buf: &mut Buffer) {
+        buf.set_cursor_pos(Some(0), Some(1));
+    }
+
+    #[test]
+    fn a_gap_of_one_before_a_narrow_head_copies_as_a_space() {
+        let mut buf = buffer_with("abcdefghi\u{4e2d}");
+        on_the_wrapped_head(&mut buf);
+        buf.insert_text(&text("kl"));
+
+        assert_eq!(first_line(&buf), "abcdefghi kl");
+    }
+
     /// The wrapped line with the tail of its first row erased from column 6.
     fn buffer_with_erased_first_row_tail() -> Buffer {
         let mut buf = buffer_with(LONG);

@@ -48,8 +48,9 @@ impl WrappedHead {
 /// current line, the cursor is moved to the start of the next line and the
 /// character is drawn there." A wide glyph is moved the same way.
 ///
-/// Any other gap is a tail whose trailing blanks were erased: a copy pads it
-/// with spaces and a word stops there.
+/// Any other gap is a tail whose trailing blanks were erased, or was left by a
+/// head that has since been erased or written over: a copy pads it with spaces
+/// and a word stops there.
 ///
 /// An erase just before a head that then wrapped cannot be told from the
 /// head's own gap, so that gap is treated as the head's, the same trade-off the

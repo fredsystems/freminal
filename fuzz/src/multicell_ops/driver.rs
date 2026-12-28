@@ -16,9 +16,10 @@ use freminal_buffer::{
     buffer::{AttachOutcome, Buffer, CapturedRows, MulticellBlock, PrevCellRef, RestoreOutcome},
     image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage},
     placement_store::PlacementSize,
-    row::LineWidth,
+    row::{LineWidth, Row},
 };
 use freminal_common::buffer_states::{
+    buffer_type::BufferType,
     cell_width::WidthSource,
     ftcs::MarkerKey,
     kitty_graphics::ImageUsageHint,
@@ -34,9 +35,10 @@ use freminal_common::buffer_states::{
 use super::{
     attribute_change::{AttributeSnapshot, apply_choice},
     cluster_identity::ClusterHistory,
+    erased_wrap::{WrapCapture, WrapChecks},
     ops::{AlternateEntry, BlockStep, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
     oracles::{OracleFailure, Oracles},
-    reclaim_text::{first_text_difference, read_both_screens},
+    reclaim_text::{first_text_difference, read_both_screens, unpack_active},
     refused_block::{BlockAttempt, Examined},
     row_holders::RowHolders,
     search_corpus::check_search_corpus,
@@ -64,6 +66,16 @@ pub struct RunFailure {
     pub failure: OracleFailure,
 }
 
+/// What [`Session::judge_history`] had to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryJudgement {
+    /// The primary screen is showing with no packed rows: every row was
+    /// judged as the input ran.
+    NothingPacked,
+    /// The primary screen was judged again, with any packed history unpacked.
+    Judged,
+}
+
 /// A buffer, its insert mode and its oracles.
 pub struct Session {
     header: Header,
@@ -78,6 +90,8 @@ pub struct Session {
     /// Blocks reaching into the scrollback that the operations able to erase
     /// one were checked against so far.
     straddling_blocks_followed: usize,
+    /// What the soft-wrap oracles have had to check so far.
+    wrap_checks: WrapChecks,
     /// The screen rows the last [`Op::SaveScreenRows`] copied.
     saved_rows: Option<CapturedRows>,
     /// Blocks seen reaching into the scrollback by the compaction and
@@ -145,6 +159,7 @@ impl Session {
             twin_comparisons: 0,
             refused_blocks_examined: 0,
             straddling_blocks_followed: 0,
+            wrap_checks: WrapChecks::default(),
             saved_rows: None,
             carried_straddlers: None,
             images_placed: 0,
@@ -183,6 +198,12 @@ impl Session {
     #[must_use]
     pub const fn straddling_blocks_followed(&self) -> usize {
         self.straddling_blocks_followed
+    }
+
+    /// What the soft-wrap oracles have had to check so far.
+    #[must_use]
+    pub const fn wrap_checks(&self) -> WrapChecks {
+        self.wrap_checks
     }
 
     /// Apply `ops`, running the structure oracles after each and the snapshot
@@ -243,11 +264,10 @@ impl Session {
                 Op::Block { sizing, .. } => BlockAttempt::capture(&self.buffer, *sizing),
                 _ => None,
             };
+            let wraps = WrapCapture::capture(&self.buffer, op);
             self.apply(op);
-            // Before any other oracle reads the rows.
-            if matches!(op, Op::SearchCorpus) {
-                self.check_search_cut(&ops[..index]).map_err(fail)?;
-            }
+            self.check_cut_and_wraps(op, &ops[..index], &wraps)
+                .map_err(fail)?;
             if let Some(attempt) = attempt
                 && attempt.check(&self.buffer).map_err(fail)? == Examined::NothingDrawn
             {
@@ -298,6 +318,21 @@ impl Session {
             })
     }
 
+    /// The checks that come straight after `op`, the operation following
+    /// `earlier`: the search cut, before any other oracle reads the rows, and
+    /// then the soft wraps captured before it.
+    fn check_cut_and_wraps(
+        &mut self,
+        op: &Op,
+        earlier: &[Op],
+        wraps: &WrapCapture,
+    ) -> Result<(), OracleFailure> {
+        if matches!(op, Op::SearchCorpus) {
+            self.check_search_cut(earlier)?;
+        }
+        wraps.check(&self.buffer, &mut self.wrap_checks)
+    }
+
     /// The search corpus of the screen showing, cut here, equals the full
     /// flatten and stores no row differently. The flatten reads a replay of
     /// `ops`, the operations before the cut, so that the run's compressed rows
@@ -310,6 +345,26 @@ impl Session {
         check_search_corpus(&mut self.buffer, &mut twin.buffer, |buffer| {
             buffer.search_text_corpus()
         })
+    }
+
+    /// Judge what no check during the run could: compressed history, and a
+    /// primary screen parked behind the alternate one, which a resize may
+    /// have changed since it was last looked at. Unpack it and run the
+    /// structure oracles once more, with the primary screen's memory. Call it
+    /// once, after the last [`Self::run`]: it unpacks rows and may switch
+    /// screens, so the session is good for nothing else afterwards.
+    ///
+    /// # Errors
+    /// Returns the first rule the primary screen's rows break.
+    pub fn judge_history(&mut self) -> Result<HistoryJudgement, OracleFailure> {
+        if self.buffer.is_alternate_screen() {
+            self.buffer.switch_to_primary();
+        } else if !self.buffer.rows().iter().any(Row::is_evicted) {
+            return Ok(HistoryJudgement::NothingPacked);
+        }
+        unpack_active(&mut self.buffer);
+        self.oracles.check_structure(&self.buffer)?;
+        Ok(HistoryJudgement::Judged)
     }
 
     /// What the straddling-tear oracle carries into the operation `op`.
@@ -465,19 +520,16 @@ impl Session {
             Op::InsertMode(mode) => self.insert_mode = *mode,
             Op::LineWidth(width) => self.set_line_width(*width),
             Op::Resize { columns, rows } => {
-                // Only a width change on the primary screen reflows, and the
-                // reflow erases every block that is not whole. A resize that
-                // keeps the width, or one on the alternate screen, leaves
-                // the blocks the history rule tore as torn as they were.
-                let reflows =
-                    *columns != self.buffer.terminal_width() && !self.buffer.is_alternate_screen();
+                let width = self.buffer.terminal_width();
                 // The PTY thread always sits at the live bottom (offset 0).
                 let _ = self.buffer.set_size(*columns, *rows, 0);
                 // The handler hands the remap on to the things that follow
                 // rows; nothing here does, so it is dropped.
                 let _ = self.buffer.take_reflow_remap();
-                if reflows {
-                    self.oracles.forget_rows();
+                // Any width change reflows the primary screen, showing or
+                // parked. The alternate screen is only clipped.
+                if self.buffer.terminal_width() != width {
+                    self.oracles.forget_screen(BufferType::Primary);
                 }
             }
             Op::EnterAlternate(entry) => self.enter_alternate(*entry),
@@ -500,7 +552,8 @@ impl Session {
                 self.insert_mode = Irm::Replace;
                 self.reverse_wrap = ReverseWrapAround::DontWrap;
                 self.xt_rev_wrap2 = XtRevWrap2::Disabled;
-                self.oracles.forget_rows();
+                self.oracles.forget_screen(BufferType::Primary);
+                self.oracles.forget_screen(BufferType::Alternate);
             }
             Op::TabForwardOne => self.buffer.advance_to_next_tab_stop(),
             Op::TabForward(n) => self.buffer.tab_forward(*n),
@@ -643,6 +696,7 @@ impl Session {
             AlternateEntry::SavingAndCleared => {
                 self.buffer.save_cursor();
                 self.buffer.switch_to_alternate_cleared();
+                self.oracles.forget_screen(BufferType::Alternate);
             }
         }
     }
@@ -755,6 +809,10 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use freminal_buffer::{
+        cell::Cell,
+        row::{Row, RowJoin, RowOrigin},
+    };
     use freminal_common::buffer_states::{
         tchar::TChar,
         text_sizing::{TextScale, TextSizing},
@@ -957,5 +1015,233 @@ mod tests {
         assert!(session.saved_rows.is_some());
         session.apply(&Op::SaveScreenRows { first: 2, last: 1 });
         assert!(session.saved_rows.is_none());
+    }
+
+    /// The row at `index` of the buffer, and nothing above it but a blank row:
+    /// what a torn block leaves.
+    ///
+    /// The torn block is made by hand, since a correct buffer cannot be made
+    /// to tear one on demand: a test using it proves that the oracle fires,
+    /// not that the buffer is correct.
+    fn torn_from(session: &Session, index: usize) -> Vec<Row> {
+        let width = session.buffer().terminal_width();
+        let row =
+            |cells| Row::from_cells(width, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells);
+        vec![
+            row(Vec::new()),
+            row(session.buffer().rows()[index].cells().to_vec()),
+        ]
+    }
+
+    /// The index of the newest row holding the second row of a block.
+    fn second_block_row(session: &Session) -> usize {
+        session
+            .buffer()
+            .rows()
+            .iter()
+            .rposition(|row| {
+                !row.is_evicted()
+                    && row
+                        .cells()
+                        .first()
+                        .and_then(Cell::multicell)
+                        .is_some_and(|cell| cell.dy() == 1)
+            })
+            .expect("a block's second row is retained")
+    }
+
+    fn small_block() -> Op {
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "a".to_owned(),
+        }
+    }
+
+    /// Hold the torn rows to the memory `session` has after `ops`.
+    fn tear_after(header: Header, ops: &[Op]) -> Result<(), OracleFailure> {
+        let mut session = Session::new(header);
+        assert_eq!(session.run(ops, header.snapshot_spacing), Ok(()));
+        let torn = torn_from(&session, second_block_row(&session));
+        session.oracles.check_rows(&torn, session.buffer.clusters())
+    }
+
+    #[test]
+    fn a_primary_block_torn_after_a_reflow_behind_the_alternate_screen_is_reported() {
+        let header = Header {
+            columns: 10,
+            rows: 4,
+            scrollback_limit: 1,
+            snapshot_spacing: 1,
+        };
+        let mut ops = vec![small_block()];
+        // The block's top row is evicted, and another block like it is drawn.
+        ops.extend([const { Op::LineFeed }; 5]);
+        ops.extend([
+            Op::CursorPosition { x: 0, y: 1 },
+            small_block(),
+            Op::EnterAlternate(AlternateEntry::Plain),
+            Op::Resize {
+                columns: 8,
+                rows: 4,
+            },
+            Op::LeaveAlternate,
+        ]);
+        assert_eq!(
+            tear_after(header, &ops),
+            Err(OracleFailure::OrphanCell { row: 1, col: 0 })
+        );
+    }
+
+    #[test]
+    fn a_block_erased_by_an_alternate_height_shrink_excuses_no_other() {
+        let header = Header {
+            columns: 10,
+            rows: 6,
+            scrollback_limit: 1,
+            snapshot_spacing: 1,
+        };
+        let ops = [
+            Op::EnterAlternate(AlternateEntry::Plain),
+            small_block(),
+            Op::CursorPosition { x: 0, y: 3 },
+            small_block(),
+            // Cuts through the first block, which goes whole.
+            Op::Resize {
+                columns: 10,
+                rows: 5,
+            },
+        ];
+        assert_eq!(
+            tear_after(header, &ops),
+            Err(OracleFailure::OrphanCell { row: 1, col: 0 })
+        );
+    }
+
+    /// Draw a block and compress the history holding the whole of it.
+    fn whole_block_in_packed_history() -> Session {
+        let mut session = Session::new(Header {
+            columns: 10,
+            rows: 3,
+            scrollback_limit: 8,
+            snapshot_spacing: 1,
+        });
+        let mut ops = vec![small_block()];
+        ops.extend([const { Op::LineFeed }; 4]);
+        ops.extend([Op::CompactIdle(300), Op::CompressIdle(300)]);
+        assert_eq!(session.run(&ops, 1), Ok(()));
+        let rows = session.buffer().rows();
+        assert!(rows[0].is_evicted() && rows[1].is_evicted(), "setup");
+        session
+    }
+
+    /// The second row of a block, below a blank row on the primary screen,
+    /// excused because the block's top row was evicted.
+    fn remnant_below_a_blank_row() -> Session {
+        let mut session = Session::new(Header {
+            columns: 10,
+            rows: 3,
+            scrollback_limit: 2,
+            snapshot_spacing: 1,
+        });
+        let mut ops = vec![small_block()];
+        // The block's top row is evicted.
+        ops.extend([const { Op::LineFeed }; 5]);
+        // The lower row comes back and moves down a row.
+        ops.extend([
+            Op::Unscroll(2),
+            Op::CursorPosition { x: 0, y: 0 },
+            Op::InsertLines(1),
+        ]);
+        assert_eq!(session.run(&ops, 1), Ok(()));
+        session
+    }
+
+    /// Return the remnant to history, compress it, and forget that the block's
+    /// top row was evicted, so what is left is a torn block.
+    ///
+    /// The torn block is made by hand, since a correct buffer cannot be made
+    /// to tear one on demand: a test using it proves that the oracle fires,
+    /// not that the buffer is correct.
+    fn torn_block_in_packed_history() -> Session {
+        let mut session = remnant_below_a_blank_row();
+        let ops = [
+            Op::CursorPosition { x: 0, y: 2 },
+            Op::LineFeed,
+            Op::LineFeed,
+            Op::CompactIdle(300),
+            Op::CompressIdle(300),
+        ];
+        assert_eq!(session.run(&ops, 1), Ok(()));
+        let rows = session.buffer().rows();
+        assert!(rows[0].is_evicted() && rows[1].is_evicted(), "setup");
+        session.oracles = Oracles::new();
+        assert_eq!(session.oracles.check_structure(&session.buffer), Ok(()));
+        session
+    }
+
+    #[test]
+    fn a_whole_block_in_packed_history_is_judged_and_passes() {
+        let mut session = whole_block_in_packed_history();
+        assert_eq!(session.judge_history(), Ok(HistoryJudgement::Judged));
+        assert!(!session.buffer().rows().iter().any(Row::is_evicted));
+    }
+
+    #[test]
+    fn a_torn_block_in_packed_history_is_reported_only_by_the_final_judge() {
+        let mut session = torn_block_in_packed_history();
+        assert_eq!(
+            session.judge_history(),
+            Err(OracleFailure::OrphanCell { row: 1, col: 0 })
+        );
+    }
+
+    #[test]
+    fn a_torn_block_behind_the_alternate_screen_is_reported_by_the_final_judge() {
+        let mut session = torn_block_in_packed_history();
+        assert_eq!(
+            session.run(&[Op::EnterAlternate(AlternateEntry::Plain)], 1),
+            Ok(())
+        );
+        assert_eq!(
+            session.judge_history(),
+            Err(OracleFailure::OrphanCell { row: 1, col: 0 })
+        );
+    }
+
+    #[test]
+    fn a_torn_block_on_a_parked_primary_with_nothing_packed_is_reported() {
+        let mut session = remnant_below_a_blank_row();
+        assert!(
+            !session.buffer().rows().iter().any(Row::is_evicted),
+            "setup"
+        );
+        // Forgotten only now, and no check of the primary screen follows.
+        session.oracles = Oracles::new();
+        assert_eq!(
+            session.run(&[Op::EnterAlternate(AlternateEntry::Plain)], 1),
+            Ok(())
+        );
+        assert_eq!(
+            session.judge_history(),
+            Err(OracleFailure::OrphanCell { row: 1, col: 0 })
+        );
+    }
+
+    #[test]
+    fn only_a_showing_primary_with_nothing_packed_is_not_judged_again() {
+        for (last, judgement) in [
+            (Op::LineFeed, HistoryJudgement::NothingPacked),
+            (
+                Op::EnterAlternate(AlternateEntry::Plain),
+                HistoryJudgement::Judged,
+            ),
+        ] {
+            let mut session = Session::new(header());
+            assert_eq!(session.run(&[small_block(), last], 1), Ok(()));
+            assert_eq!(session.judge_history(), Ok(judgement));
+        }
     }
 }

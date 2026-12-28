@@ -1201,6 +1201,12 @@ mod tests {
                 ((1, 0), (1, 2)),
             ),
             (
+                "a gap of three before a wide head",
+                "abcdefg\x1b]66;w=4;y\x07\x1b[2;1H\u{4e2d}xy".as_bytes(),
+                ((0, 0), (0, 6)),
+                ((1, 0), (1, 3)),
+            ),
+            (
                 "no gap",
                 b"abcdefghijklm",
                 ((0, 0), (1, 2)),
@@ -1224,6 +1230,18 @@ mod tests {
                 ((0, 0), (1, 2)),
                 ((0, 0), (1, 2)),
             ),
+            (
+                "a gap of one on a double-width row",
+                "\x1b#6abcd\u{4e2d}\x1b[2;1Hklm".as_bytes(),
+                ((0, 0), (0, 3)),
+                ((1, 0), (1, 2)),
+            ),
+            (
+                "a gap of two on a double-width row",
+                b"\x1b#6abc\x1b]66;w=4;y\x07\x1b[2;1Hklm",
+                ((0, 0), (0, 2)),
+                ((1, 0), (1, 2)),
+            ),
         ]
     }
 
@@ -1242,6 +1260,22 @@ mod tests {
             let (gui, buffer) = both_words(&emu, &snap, 0, 2);
             assert_eq!(gui, buffer, "{name}: upper half");
             assert_eq!(gui, upper, "{name}: upper half");
+        }
+    }
+
+    #[test]
+    fn a_word_stops_at_the_gap_an_erased_wide_head_left_in_the_gui_and_the_buffer() {
+        // ECH erases the glyph that wrapped from the start of the lower row,
+        // which keeps the wrap above it.
+        let (emu, snap) = emulator_with("abcdefghi\u{4e2d}xy\x1b[2;1H\x1b[2X".as_bytes(), None);
+        assert_eq!(snap.row_joins[1], CONT, "setup");
+        let (gui, buffer) = both_words(&emu, &snap, 0, 2);
+        assert_eq!(gui, buffer, "upper half");
+        assert_eq!(gui, ((0, 0), (0, 8)), "upper half");
+        for col in 2..4 {
+            let (gui, buffer) = both_words(&emu, &snap, 1, col);
+            assert_eq!(gui, buffer, "lower half, col {col}");
+            assert_eq!(gui, ((1, 2), (1, 3)), "lower half, col {col}");
         }
     }
 

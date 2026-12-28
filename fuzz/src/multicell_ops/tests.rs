@@ -8,9 +8,11 @@
 
 use std::path::{Path, PathBuf};
 
+use freminal_buffer::cell::Cell;
+
 use super::{
-    driver::Session,
-    ops::{Op, decode_input},
+    driver::{HistoryJudgement, Session},
+    ops::{AlternateEntry, Header, Op, decode_input},
     test_support::noise,
 };
 
@@ -40,15 +42,18 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("decdwl_over_block", "LineWidth"),
     ("delete_chars", "DeleteChars"),
     ("delete_lines", "DeleteLines"),
+    ("erase_below_wrap_of_tall_block", "EraseLine"),
     ("erase_chars", "EraseChars"),
     ("erase_display", "EraseDisplay"),
     ("erase_display_scrollback", "EraseDisplay"),
     ("erase_display_to_scrollback", "EraseDisplay"),
+    ("erase_keeps_wrap_over_wide_gap", "EraseLine"),
     ("erase_line", "EraseLine"),
     ("full_reset", "FullReset"),
     ("insert_chars", "InsertChars"),
     ("insert_lines", "InsertLines"),
     ("insert_mode", "InsertMode"),
+    ("insert_mode_text_over_tall_block", "Text"),
     ("left_right_margins", "LeftRightMargins"),
     ("line_feed", "LineFeed"),
     ("line_width", "LineWidth"),
@@ -114,10 +119,27 @@ fn corpus_dir(kind: &str) -> PathBuf {
 }
 
 fn run_bytes(bytes: &[u8]) -> Result<(), String> {
+    judge_bytes(bytes).map(drop)
+}
+
+/// Run an input as the fuzz target does.
+fn judge_bytes(bytes: &[u8]) -> Result<HistoryJudgement, String> {
     let input = decode_input(bytes);
-    Session::new(input.header)
+    let mut session = Session::new(input.header);
+    session
         .run(&input.ops, input.header.snapshot_spacing)
+        .map_err(|failure| format!("{failure:?}"))?;
+    session
+        .judge_history()
         .map_err(|failure| format!("{failure:?}"))
+}
+
+#[test]
+fn a_committed_input_ending_with_packed_history_is_judged_again() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("attribute_change_over_packed_scrollback"),
+    );
+    assert_eq!(judge_bytes(&bytes), Ok(HistoryJudgement::Judged));
 }
 
 #[test]
@@ -444,6 +466,159 @@ fn the_seeds_reach_every_operation_family() {
     assert_eq!(seen.len(), 50, "{seen:?}");
 }
 
+/// The scrollback limit drops the top row of a block whose lower rows are
+/// packed, and an unscroll then brings them back below a blank row. The block
+/// is partial by eviction, which the rows never showed while they could be
+/// read.
+#[test]
+fn a_block_whose_packed_top_row_is_evicted_stays_excused_when_unscrolled() {
+    use freminal_common::buffer_states::text_sizing::{
+        ExplicitWidth, TextScale, TextSizing, VerticalAlign,
+    };
+
+    let block = |scale, width, text: &str| Op::Block {
+        sizing: TextSizing {
+            scale: TextScale::clamped(scale),
+            width: ExplicitWidth::clamped(width),
+            vertical: VerticalAlign::Centre,
+            ..TextSizing::default()
+        },
+        text: text.to_owned(),
+    };
+    let header = Header {
+        columns: 10,
+        rows: 5,
+        scrollback_limit: 4,
+        snapshot_spacing: 2,
+    };
+    let ops = [
+        block(4, 0, "\u{e33}Z"),
+        Op::Text("mmmmmmmmmmmmmmmmmmmmmmmmmmmmmm ".to_owned()),
+        Op::LineFeed,
+        Op::LineFeed,
+        Op::CompactIdle(300),
+        Op::CompressIdle(300),
+        Op::CursorPosition { x: 0, y: 0 },
+        Op::LongClusters(
+            "a\u{308}\u{309}\u{30a}\u{30b}\u{30c}\u{30d}\u{30e}\
+             b\u{309}\u{30a}\u{30b}\u{30c}\u{30d}\u{30e}\u{30f}\u{300}"
+                .to_owned(),
+        ),
+        block(5, 2, " \u{6587}\u{4e2d}"),
+        Op::Unscroll(8),
+    ];
+    let mut session = Session::new(header);
+    assert_eq!(session.run(&ops, header.snapshot_spacing), Ok(()));
+    let buffer = session.buffer();
+    let top = buffer.rows()[1].cells().iter().find_map(Cell::multicell);
+    assert!(
+        top.is_some_and(|cell| cell.dy() > 0),
+        "a lower row of the evicted block came back below a blank row"
+    );
+}
+
+/// The primary screen reflows while a block on the parked alternate screen is
+/// partial. The alternate screen never reflows, so its block stays excused.
+#[test]
+fn a_primary_reflow_keeps_the_alternate_screens_partial_blocks() {
+    use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+    let header = Header {
+        columns: 4,
+        rows: 40,
+        scrollback_limit: 1,
+        snapshot_spacing: 1,
+    };
+    let enter = || Op::EnterAlternate(AlternateEntry::Plain);
+    let resize = |columns, rows| Op::Resize { columns, rows };
+    let ops = [
+        resize(10, 5),
+        enter(),
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(4),
+                ..TextSizing::default()
+            },
+            text: "\u{1f1f8}\u{200d}\u{1f600}".to_owned(),
+        },
+        Op::ScrollDown(4),
+        Op::LeaveAlternate,
+        resize(132, 4),
+        enter(),
+    ];
+    assert_eq!(Session::new(header).run(&ops, 1), Ok(()));
+}
+
+/// A scroll region starting at the top row saves lines to history and
+/// renumbers the rows below it, so one long write moves the oldest row number
+/// past a partial block that has stayed on the screen. It is still partial.
+#[test]
+fn a_partial_block_stays_excused_when_a_region_scroll_renumbers_past_it() {
+    use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+    let header = Header {
+        columns: 4,
+        rows: 6,
+        scrollback_limit: 1,
+        snapshot_spacing: 1,
+    };
+    let ops = [
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "a".to_owned(),
+        },
+        Op::CursorPosition { x: 0, y: 5 },
+        Op::LineFeed,
+        Op::LineFeed,
+        Op::Unscroll(1),
+        Op::CursorPosition { x: 0, y: 0 },
+        Op::InsertLines(3),
+        Op::ScrollRegion { top: 1, bottom: 2 },
+        Op::CursorPosition { x: 0, y: 1 },
+        Op::Text("m".repeat(30)),
+    ];
+    assert_eq!(Session::new(header).run(&ops, 1), Ok(()));
+}
+
+/// Saved rows that hold only the lower half of a block, below blank rows, do
+/// not put that half back: the screen it is restored to was cleared, so
+/// nothing is left of the block to excuse it.
+#[test]
+fn restoring_rows_does_not_bring_back_the_lower_half_of_a_block() {
+    use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+    use super::ops::EraseDisplay;
+
+    let header = Header {
+        columns: 4,
+        rows: 6,
+        scrollback_limit: 1,
+        snapshot_spacing: 1,
+    };
+    let ops = [
+        Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "a".to_owned(),
+        },
+        Op::CursorPosition { x: 0, y: 5 },
+        Op::LineFeed,
+        Op::LineFeed,
+        Op::Unscroll(1),
+        Op::CursorPosition { x: 0, y: 0 },
+        Op::InsertLines(3),
+        Op::SaveScreenRows { first: 0, last: 5 },
+        Op::EraseDisplay(EraseDisplay::All),
+        Op::RestoreScreenRows,
+    ];
+    assert_eq!(Session::new(header).run(&ops, 1), Ok(()));
+}
+
 /// What every committed input decodes to, one line each. A change to how
 /// bytes become operations that alters one of these moves the meaning of a
 /// saved input, and the corpus kept outside the repository with it: add
@@ -677,6 +852,53 @@ fn the_save_seed_clips_a_placement_inside_the_region_at_the_top_and_then_deletes
     );
 }
 
+/// The seed wraps a row ending in a tall block and erases the block from its
+/// lower row, which keeps that wrap.
+#[test]
+fn the_tall_block_wrap_seed_holds_the_wrap_above_the_erased_block() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("erase_below_wrap_of_tall_block"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(session.wrap_checks().held, 1);
+}
+
+/// The seed clears the one column a wide glyph did not fit in, after the glyph
+/// has wrapped past it. It was written to reach that case of the erased-wrap
+/// oracle and comes from no crash.
+#[test]
+fn the_wide_gap_wrap_seed_reaches_the_rule_for_an_el_0_past_column_0() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("erase_keeps_wrap_over_wide_gap"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(session.wrap_checks().el_0_past_column_0, 1);
+}
+
+/// The seed wraps a row ending in a tall block, then types on the block's
+/// lower row in insert mode.
+#[test]
+fn the_insert_mode_seed_tears_a_tall_block_and_keeps_the_wrap() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("insert_mode_text_over_tall_block"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(session.wrap_checks().kept_by_write, 1);
+    assert!(!holds_tall_block_cell(&session), "the block was torn");
+}
+
 /// Whether the buffer holds a block whose top row is in the scrollback and
 /// whose last row is on the screen.
 fn has_straddling_block(session: &Session) -> bool {
@@ -881,5 +1103,28 @@ fn a_whole_copy_of_an_erased_block_is_not_taken_for_its_stub() {
             holds_tall_block_cell(&session),
             "{name}: a whole block of the same shape is on the screen"
         );
+    }
+}
+
+/// Each input holds one EL 0 past column 0 on a wrapping row, over a gap, old
+/// text or a block's lower row, and the wrap stays.
+#[test]
+fn the_el_0_inputs_reach_the_rule_that_keeps_a_wrap() {
+    for name in [
+        "el_0_over_old_text_in_a_gap_at_a_left_margin",
+        "el_0_over_old_text_in_a_gap_with_text_left_of_the_margin",
+        "el_0_over_a_double_width_row_with_older_text_right_of_it",
+        "el_0_over_a_blocks_lower_row_at_the_end_of_a_row",
+        "el_0_over_a_gap_with_a_blocks_lower_row_before_the_wide_glyph",
+    ] {
+        let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
+        let input = decode_input(&bytes);
+        let mut session = Session::new(input.header);
+        assert_eq!(
+            session.run(&input.ops, input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        assert_eq!(session.wrap_checks().el_0_past_column_0, 1, "{name}");
     }
 }

@@ -45,7 +45,7 @@ use freminal_terminal_emulator::terminal_handler::{
 };
 use freminal_windowing::{RepaintProxy, WindowId};
 
-use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
+use super::pane_exit::{ChildInput, HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
 use super::pane_spawn_site::PaneSpawnChoice;
 use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
 use super::search_reply::{SearchReplySender, search_reply_channel};
@@ -2583,6 +2583,9 @@ fn spawn_pty_consumer_thread(
             let mut child_exit =
                 child_exit_rx.unwrap_or_else(crossbeam_channel::never::<ChildExitStatus>);
             let mut child_life = ChildLife::Running;
+            // Read when the child ends. A `Cell` because the input closure sets it
+            // and the hold closure reads it.
+            let child_input = std::cell::Cell::new(ChildInput::Never);
 
             // Window commands dropped at their class cap; only
             // used to rate-limit the warning, one total per class.
@@ -2651,7 +2654,7 @@ fn spawn_pty_consumer_thread(
                     &repaint_handle,
                     RepaintRequest::Requested,
                 );
-                let _ = pty_dead_tx.send(PaneDeath::Held);
+                let _ = pty_dead_tx.send(PaneDeath::Held(child_input.get()));
                 if let Some((proxy, wid)) = repaint_handle.get() {
                     proxy.request_repaint(*wid);
                 }
@@ -2705,6 +2708,7 @@ fn spawn_pty_consumer_thread(
                         InputEvent::Key(bytes)
                         | InputEvent::KeyReport(bytes)
                         | InputEvent::PointerInput(bytes) => {
+                            child_input.set(ChildInput::Received);
                             // Pure child-fd write: `write_raw_bytes` only enqueues
                             // a `PtyWrite::Write` to the writer thread and mutates
                             // no emulator state. The visible change (the echo)
@@ -2763,6 +2767,11 @@ fn spawn_pty_consumer_thread(
                             // application's S8C1T mode. Deliberately not recorded
                             // to FREC: the recording captures user input
                             // (`PtyInput`), not terminal-to-application replies.
+                            if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                                // The user's paste, in the form the program
+                                // asked for.
+                                child_input.set(ChildInput::Received);
+                            }
                             deliver_gui_reply(emulator, &window_cmd_budget, &reply);
                         }
                         InputEvent::AutoDetectUrls(enabled) => {
@@ -2957,7 +2966,7 @@ fn spawn_pty_consumer_thread(
                                         reader_shutdown.store(true, Ordering::Release);
                                         info!("PTY read channel closed; signaling tab death");
                                         post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
-                                        let _ = pty_dead_tx.send(PaneDeath::Closed);
+                                        let _ = pty_dead_tx.send(PaneDeath::Closed(child_input.get()));
                                         if let Some((proxy, wid)) = repaint_handle.get() {
                                             proxy.request_repaint(*wid);
                                         }
@@ -3015,7 +3024,7 @@ fn spawn_pty_consumer_thread(
                                     reader_shutdown.store(true, Ordering::Release);
                                     info!("PTY drain complete; signaling tab death");
                                     post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
-                                    let _ = pty_dead_tx.send(PaneDeath::Closed);
+                                    let _ = pty_dead_tx.send(PaneDeath::Closed(child_input.get()));
                                     if let Some((proxy, wid)) = repaint_handle.get() {
                                         proxy.request_repaint(*wid);
                                     }
@@ -4890,14 +4899,55 @@ mod tests {
     fn a_child_exit_with_close_flags_the_reader_shutdown() {
         let h = exit_harness(PaneExitPolicy::Close);
         h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
-        assert_death_flagged(&h, PaneDeath::Closed);
+        assert_death_flagged(&h, PaneDeath::Closed(ChildInput::Never));
     }
 
     #[test]
     fn a_child_exit_with_hold_flags_the_reader_shutdown() {
         let h = exit_harness(PaneExitPolicy::Hold);
         h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
-        assert_death_flagged(&h, PaneDeath::Held);
+        assert_death_flagged(&h, PaneDeath::Held(ChildInput::Never));
+    }
+
+    /// The end of the program is reported with whether it was ever sent input.
+    /// Focus, resizes, its own output and replies other than a paste are not.
+    #[test]
+    fn a_death_says_whether_the_program_received_input() {
+        let inputs = [
+            InputEvent::Key(b"x".to_vec()),
+            InputEvent::KeyReport(b"x".to_vec()),
+            InputEvent::PointerInput(b"x".to_vec()),
+            InputEvent::Reply(paste_event_reply()),
+        ];
+        let not_input = || {
+            [
+                InputEvent::FocusChange(true),
+                resize(100),
+                InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
+            ]
+        };
+        let cases = inputs
+            .into_iter()
+            .map(|event| (Some(event), ChildInput::Received))
+            .chain([(None, ChildInput::Never)]);
+        for (input, expected) in cases {
+            let h = exit_harness(PaneExitPolicy::Close);
+            h.pty_read_tx.send(pty_read("hello")).unwrap();
+            for event in input.into_iter().chain(not_input()) {
+                h.input_tx.send(event).unwrap();
+            }
+            // The child ends only after the thread has taken every event.
+            let deadline = std::time::Instant::now() + EXIT_WAIT;
+            while !h.input_tx.is_empty() {
+                assert!(std::time::Instant::now() < deadline, "input not taken");
+                std::thread::yield_now();
+            }
+            h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+            assert_eq!(
+                h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+                Ok(PaneDeath::Closed(expected))
+            );
+        }
     }
 
     #[test]
@@ -4910,7 +4960,10 @@ mod tests {
             ..
         } = h;
         drop(pty_read_tx);
-        assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        assert_eq!(
+            pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Closed(ChildInput::Never))
+        );
         assert!(reader_shutdown.load(Ordering::Acquire));
     }
 
@@ -4924,7 +4977,10 @@ mod tests {
             ..
         } = h;
         drop(pty_read_tx);
-        assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
         assert!(reader_shutdown.load(Ordering::Acquire));
     }
 
@@ -4957,7 +5013,11 @@ mod tests {
         let before = corpus_from(&h).output_generation;
 
         h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        // Asking for a search corpus is not input to the program.
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
 
         let after = corpus_from(&h);
         assert!(after.output_generation > before);
@@ -5069,12 +5129,18 @@ mod tests {
 
     #[test]
     fn a_child_exit_ends_a_reader_blocked_on_the_full_channel_with_close() {
-        assert_a_blocked_sender_is_ended_by_the_exit_path(PaneExitPolicy::Close, PaneDeath::Closed);
+        assert_a_blocked_sender_is_ended_by_the_exit_path(
+            PaneExitPolicy::Close,
+            PaneDeath::Closed(ChildInput::Never),
+        );
     }
 
     #[test]
     fn a_child_exit_ends_a_reader_blocked_on_the_full_channel_with_hold() {
-        assert_a_blocked_sender_is_ended_by_the_exit_path(PaneExitPolicy::Hold, PaneDeath::Held);
+        assert_a_blocked_sender_is_ended_by_the_exit_path(
+            PaneExitPolicy::Hold,
+            PaneDeath::Held(ChildInput::Never),
+        );
     }
 
     /// A background job that keeps writing to the terminal, more often than
@@ -5106,12 +5172,18 @@ mod tests {
 
     #[test]
     fn a_job_that_keeps_writing_cannot_hold_the_drain_open_with_close() {
-        assert_a_steady_writer_cannot_hold_the_drain(PaneExitPolicy::Close, PaneDeath::Closed);
+        assert_a_steady_writer_cannot_hold_the_drain(
+            PaneExitPolicy::Close,
+            PaneDeath::Closed(ChildInput::Never),
+        );
     }
 
     #[test]
     fn a_job_that_keeps_writing_cannot_hold_the_drain_open_with_hold() {
-        assert_a_steady_writer_cannot_hold_the_drain(PaneExitPolicy::Hold, PaneDeath::Held);
+        assert_a_steady_writer_cannot_hold_the_drain(
+            PaneExitPolicy::Hold,
+            PaneDeath::Held(ChildInput::Never),
+        );
     }
 
     /// Everything queued when the drain starts is applied, even when applying
@@ -5145,7 +5217,10 @@ mod tests {
         h.pty_read_tx.send(pty_read("ZZMARKER\r\n")).unwrap();
         h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
 
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
         let text = visible_text(&h.arc_swap.load());
         assert!(
             text.contains("ZZMARKER"),
@@ -5184,7 +5259,10 @@ mod tests {
     fn a_key_arriving_on_a_held_pane_is_dropped_and_the_pane_stays_open() {
         let h = exit_harness(PaneExitPolicy::Hold);
         h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
 
         h.input_tx
             .send(InputEvent::Key(b"broadcast".to_vec()))
@@ -5392,7 +5470,10 @@ mod tests {
         let latest = reflowed.reflow_latest;
 
         h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
 
         h.input_tx.send(InputEvent::ReflowApplied(latest)).unwrap();
         wait_for_snapshot(&h, |snap| snap.reflow_log.is_none());
@@ -5408,7 +5489,10 @@ mod tests {
         h.pty_read_tx.send(pty_read("hello")).unwrap();
         h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
 
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
         let text = visible_text(&h.arc_swap.load());
         assert!(text.contains("hello"), "the final output stays: {text}");
         assert!(
@@ -5465,7 +5549,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         h.child_exit_tx.send(ChildExitStatus::Exited(9)).unwrap();
 
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
         let text = visible_text(&h.arc_swap.load());
         assert!(text.contains("bye"), "{text}");
         assert!(text.contains("[processexitedwithstatus9]"), "{text}");
@@ -5478,7 +5565,10 @@ mod tests {
         let h = exit_harness(PaneExitPolicy::Hold);
         drop(h.pty_read_tx);
 
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
         let text = visible_text(&h.arc_swap.load());
         assert!(text.contains("[processexited]"), "{text}");
         // Keeps the sender alive until here so the wait really timed out.
@@ -5504,7 +5594,10 @@ mod tests {
             .send(pty_read("\x1b[7m\x1b[31m\x1b[8m\x1b(0\x1b)0\x0eqq\x1b[3"))
             .unwrap();
         h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
 
         let snap = h.arc_swap.load();
         let text = visible_text(&snap);
@@ -5553,7 +5646,10 @@ mod tests {
             .send(ChildExitStatus::Signalled(15))
             .unwrap();
 
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
         let text = visible_text(&h.arc_swap.load());
         assert!(text.contains("[processexitedwithsignalSIGTERM]"), "{text}");
     }
@@ -5566,7 +5662,10 @@ mod tests {
         h.pty_read_tx.send(pty_read("hello")).unwrap();
         h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
 
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Closed(ChildInput::Never))
+        );
         let text = visible_text(&h.arc_swap.load());
         assert!(text.contains("hello"), "{text}");
         assert!(!text.contains("processexited"), "{text}");
@@ -5589,7 +5688,10 @@ mod tests {
         let h = exit_harness(PaneExitPolicy::Close);
         drop(h.pty_read_tx);
 
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Closed(ChildInput::Never))
+        );
         drop(h.child_exit_tx);
         drop(h.input_tx);
     }
@@ -9349,7 +9451,10 @@ mod tests {
         assert_eq!(before.program_status.len(), 4);
 
         h.child_exit_tx.send(ChildExitStatus::Exited(1)).unwrap();
-        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
 
         let after = wait_for_snapshot(&h, |snap| snap.program_status.len() == 2);
         let states: Vec<_> = after.program_status.iter().map(|e| e.state).collect();
@@ -9450,7 +9555,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(300))
             .expect("the pane ends once its output is parsed");
         let elapsed = started.elapsed();
-        assert_eq!(death, PaneDeath::Closed);
+        assert_eq!(death, PaneDeath::Closed(ChildInput::Never));
         elapsed
     }
 

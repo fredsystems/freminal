@@ -34,6 +34,14 @@ pub struct ScreenRead {
     pub text: Vec<Vec<u8>>,
 }
 
+/// Decompress every packed row of the active screen, through the reads a
+/// search and a frame make. Both only unpack and fill caches: no cell, mark or
+/// join changes. The alternate screen has no packed rows.
+pub fn unpack_active(buffer: &mut Buffer) {
+    let _ = buffer.scrollback_as_tchars_tags_widths(0);
+    let _ = buffer.visible_as_tchars_and_tags_extended_arc(0, 0);
+}
+
 /// The text of the active screen: scrollback (decompressing it) and screen.
 fn read_active(buffer: &mut Buffer) -> ScreenRead {
     let (mut chars, _, _, _, _) = buffer.scrollback_as_tchars_tags_widths(0);

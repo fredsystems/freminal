@@ -14,6 +14,7 @@ use tracing::{debug, error};
 
 use super::effective_theme::EffectiveTheme;
 use super::pane_spawn_site::PaneSpawnSite;
+use super::restored_session::LayoutSource;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, renderer, rendering, tab_groups, tabs};
@@ -80,25 +81,55 @@ pub(super) const fn layout_dir_to_pane_dir(
     }
 }
 
-/// Extract the root leaf from a `ResolvedNode` tree.
-///
-/// If the root is a `Leaf`, returns `(Some(leaf), None)`.
-/// If the root is a `Split`, returns `(Some(first_leaf), Some(root_split))` — the
-/// `first_leaf` is the leftmost/topmost leaf, suitable for constructing the initial
-/// `Tab` pane, and the `root_split` is the full tree (used to build the rest).
-pub(super) fn extract_root_leaf(
+/// The leftmost/topmost leaf of a `ResolvedNode` tree: the pane a tree is grown
+/// from, and the first one a layout file's tab spawns.
+fn first_leaf(
     node: &freminal_common::layout::ResolvedNode,
-) -> (
-    Option<&freminal_common::layout::ResolvedLeaf>,
-    Option<&freminal_common::layout::ResolvedNode>,
-) {
+) -> &freminal_common::layout::ResolvedLeaf {
     use freminal_common::layout::ResolvedNode;
     match node {
-        ResolvedNode::Leaf(leaf) => (Some(leaf), None),
-        split @ ResolvedNode::Split { first, .. } => {
-            let (leaf, _) = extract_root_leaf(first);
-            (leaf, Some(split))
+        ResolvedNode::Leaf(leaf) => leaf,
+        ResolvedNode::Split { first, .. } => first_leaf(first),
+    }
+}
+
+/// A layout to open, and where it was read from.
+pub(super) struct SourcedLayout {
+    pub(super) layout: freminal_common::layout::ResolvedLayout,
+    pub(super) source: LayoutSource,
+}
+
+/// A layout window waiting for its OS window, and where its layout was read
+/// from.
+#[derive(Clone)]
+pub(super) struct PendingLayoutWindow {
+    window: freminal_common::layout::ResolvedWindow,
+    source: LayoutSource,
+    copy: WaitingWindowCopy,
+}
+
+/// Whether a copy of the session file was asked for because this window was
+/// still waiting when a save was about to leave it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitingWindowCopy {
+    NotAsked,
+    Asked,
+}
+
+impl PendingLayoutWindow {
+    pub(super) const fn new(
+        window: freminal_common::layout::ResolvedWindow,
+        source: LayoutSource,
+    ) -> Self {
+        Self {
+            window,
+            source,
+            copy: WaitingWindowCopy::NotAsked,
         }
+    }
+
+    pub(super) const fn window(&self) -> &freminal_common::layout::ResolvedWindow {
+        &self.window
     }
 }
 
@@ -202,79 +233,79 @@ impl FreminalGui {
         EffectiveTheme::resolve(&self.config.theme, os_preference)
     }
 
-    /// Insert all panes from `node` as the `second` child of a split on
-    /// `target_id`.  Returns the ID of the deepest leaf inserted.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn insert_subtree_as_split(
+    /// Spawn the pane of one layout leaf, noting its startup command and whether
+    /// the layout marks it active.
+    fn spawn_layout_leaf(
+        &self,
+        leaf: &freminal_common::layout::ResolvedLeaf,
+        spawn: LayoutPaneSpawn<'_>,
+        site: PaneSpawnSite,
+        commands: &mut Vec<(panes::PaneId, String)>,
+        active_pane: &mut Option<panes::PaneId>,
+    ) -> Option<panes::Pane> {
+        let pane = self.spawn_pane_from_leaf(leaf, spawn, site)?;
+        if leaf.active {
+            *active_pane = Some(pane.id);
+        }
+        if let Some(command) = &leaf.command {
+            commands.push((pane.id, command.clone()));
+        }
+        Some(pane)
+    }
+
+    /// Grow `tree`, which holds the pane of `node`'s first leaf, into the whole
+    /// of `node`.
+    ///
+    /// The second side of a split is built as a tree of its own and joined to
+    /// everything on the first side at once. Splitting a single pane of a
+    /// finished first side instead would put the second side inside it.
+    ///
+    /// Panes are spawned in tree order, whatever order the file lists them in:
+    /// all of a split's first side, then its second. If the first pane of a second side cannot
+    /// be spawned, that side is left out and its split is not made.
+    fn add_second_sides(
         &self,
         node: &freminal_common::layout::ResolvedNode,
-        tab: &mut tabs::Tab,
-        target_id: panes::PaneId,
-        direction: panes::SplitDirection,
-        ratio: f32,
+        tree: &mut panes::PaneTree,
         spawn: LayoutPaneSpawn<'_>,
         commands: &mut Vec<(panes::PaneId, String)>,
         active_pane: &mut Option<panes::PaneId>,
-    ) -> Option<panes::PaneId> {
+    ) {
         use freminal_common::layout::ResolvedNode;
-        match node {
-            ResolvedNode::Leaf(leaf) => {
-                let pane = self.spawn_pane_from_leaf(leaf, spawn, PaneSpawnSite::LayoutPane)?;
-                let id = pane.id;
-                if leaf.active {
-                    *active_pane = Some(id);
-                }
-                if let Some(ref cmd) = leaf.command {
-                    commands.push((id, cmd.clone()));
-                }
-                if let Err(e) = tab.pane_tree.split_with_id(target_id, direction, pane) {
-                    error!("layout: failed to split pane: {e}");
-                    return None;
-                }
-                // Adjust ratio away from the default 0.5.
-                if (ratio - 0.5_f32).abs() > f32::EPSILON
-                    && let Err(e) = tab.pane_tree.set_split_ratio(target_id, direction, ratio)
-                {
-                    debug!("layout: could not set split ratio: {e}");
-                }
-                Some(id)
-            }
-            ResolvedNode::Split {
-                direction: sub_dir,
-                ratio: sub_ratio,
-                first,
-                second,
-            } => {
-                // Insert first sub-node as the split, then split it further.
-                let first_id = self.insert_subtree_as_split(
-                    first,
-                    tab,
-                    target_id,
-                    direction,
-                    ratio,
-                    spawn,
-                    commands,
-                    active_pane,
-                )?;
-                let sub_dir_pane = layout_dir_to_pane_dir(*sub_dir);
-                self.insert_subtree_as_split(
-                    second,
-                    tab,
-                    first_id,
-                    sub_dir_pane,
-                    *sub_ratio,
-                    spawn,
-                    commands,
-                    active_pane,
-                )
-            }
+        let ResolvedNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } = node
+        else {
+            return;
+        };
+
+        self.add_second_sides(first, tree, spawn, commands, active_pane);
+
+        let Some(pane) = self.spawn_layout_leaf(
+            first_leaf(second),
+            spawn,
+            PaneSpawnSite::LayoutPane,
+            commands,
+            active_pane,
+        ) else {
+            return;
+        };
+        let mut second_tree = panes::PaneTree::new(pane);
+        self.add_second_sides(second, &mut second_tree, spawn, commands, active_pane);
+
+        if let Err(e) = tree.join_second(layout_dir_to_pane_dir(*direction), *ratio, second_tree) {
+            error!("layout: failed to join the two sides of a split: {e}");
         }
     }
 
-    /// Build a tab from a `ResolvedTab`, returning the tab and a list of
-    /// `(pane_id, command)` pairs for deferred command injection.
+    /// Build a tab from a `ResolvedTab`, returning the tab and the pane the
+    /// layout marks active, if any. The panes' startup commands are appended to
+    /// `commands`, to be injected once the tab is in a window.
     ///
-    /// Returns `None` if the tab has no panes or all pane spawns fail.
+    /// Returns `None` if the tab has no panes or its first pane fails to spawn.
     pub(super) fn build_tab_from_resolved(
         &self,
         resolved_tab: &freminal_common::layout::ResolvedTab,
@@ -284,20 +315,16 @@ impl FreminalGui {
     ) -> Option<(tabs::Tab, Option<panes::PaneId>)> {
         let root_node = resolved_tab.root.as_ref()?;
 
-        // Spawn root leaf or first leaf of the tree as the initial pane.
-        let (root_pane, root_node_rest) = extract_root_leaf(root_node);
-        let root_leaf = root_pane?;
-        let root_spawned = self.spawn_pane_from_leaf(root_leaf, spawn, spec.first_pane_site)?;
-
-        let root_id = root_spawned.id;
-        let mut active_pane: Option<panes::PaneId> = if root_leaf.active {
-            Some(root_id)
-        } else {
-            None
-        };
-        if let Some(ref cmd) = root_leaf.command {
-            commands.push((root_id, cmd.clone()));
-        }
+        // The first leaf of the tree is the tab's initial pane; the rest of the
+        // tree is grown around it below.
+        let mut active_pane: Option<panes::PaneId> = None;
+        let root_spawned = self.spawn_layout_leaf(
+            first_leaf(root_node),
+            spawn,
+            spec.first_pane_site,
+            commands,
+            &mut active_pane,
+        )?;
         // Build the tab with the root pane.
         let mut tab = tabs::Tab::new(spec.id, root_spawned);
         if let Some(title) = resolved_tab.title.as_deref() {
@@ -314,29 +341,13 @@ impl FreminalGui {
         // save/load.
         tab.custom_name.clone_from(&resolved_tab.custom_name);
 
-        // If there's a rest subtree (Split), insert it.
-        if let Some(rest) = root_node_rest {
-            use freminal_common::layout::ResolvedNode;
-            if let ResolvedNode::Split {
-                direction,
-                ratio,
-                second,
-                ..
-            } = rest
-            {
-                let dir = layout_dir_to_pane_dir(*direction);
-                self.insert_subtree_as_split(
-                    second,
-                    &mut tab,
-                    root_id,
-                    dir,
-                    *ratio,
-                    spawn,
-                    commands,
-                    &mut active_pane,
-                );
-            }
-        }
+        self.add_second_sides(
+            root_node,
+            &mut tab.pane_tree,
+            spawn,
+            commands,
+            &mut active_pane,
+        );
 
         Some((tab, active_pane))
     }
@@ -442,7 +453,10 @@ impl FreminalGui {
                 .resolve()
         }) {
             Ok(resolved) => {
-                self.pending_load_layout = Some(resolved);
+                self.pending_load_layout = Some(SourcedLayout {
+                    layout: resolved,
+                    source: self.layout_source(&summary.path),
+                });
                 self.route_freminal_toast(
                     freminal_common::config::FreminalToastCategory::Layout,
                     super::toast::ToastKind::Info,
@@ -453,6 +467,7 @@ impl FreminalGui {
             }
             Err(e) => {
                 error!("Failed to load layout '{}': {e}", summary.name);
+                self.note_unreadable_layout(&summary.path);
                 self.push_error_toast(
                     "Failed to load layout",
                     Some(format!("{}: {e}", summary.name)),
@@ -635,22 +650,30 @@ impl FreminalGui {
     /// after shell startup.
     pub fn apply_layout(
         &mut self,
-        resolved: &freminal_common::layout::ResolvedLayout,
+        resolved: &SourcedLayout,
         window_id: freminal_windowing::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
     ) -> Vec<(panes::PaneId, String)> {
         let mut all_commands: Vec<(panes::PaneId, String)> = Vec::new();
 
-        let mut windows = resolved.windows.iter();
+        let mut windows = resolved.layout.windows.iter();
 
         // Apply first window to current window.
         if let Some(first_window) = windows.next() {
-            all_commands.extend(self.apply_layout_to_window(first_window, window_id));
+            all_commands.extend(self.apply_layout_to_window(
+                first_window,
+                resolved.source,
+                window_id,
+            ));
         }
 
         // Queue remaining windows for creation.
         for extra_window in windows {
-            self.pending_layout_windows.push_back(extra_window.clone());
+            self.pending_layout_windows
+                .push_back(PendingLayoutWindow::new(
+                    extra_window.clone(),
+                    resolved.source,
+                ));
             handle.create_window(freminal_windowing::WindowConfig {
                 title: "Freminal".to_owned(),
                 inner_size: extra_window.size.map(<[u32; 2]>::into),
@@ -739,9 +762,10 @@ impl FreminalGui {
     /// panes ([`PaneSpawnSite::LayoutPane`]): a layout loaded at runtime is
     /// never the startup layout, so none of its panes is held. Returns the
     /// `(pane_id, command)` pairs to inject after shell startup.
-    fn apply_layout_to_window(
+    pub(super) fn apply_layout_to_window(
         &mut self,
         first_window: &freminal_common::layout::ResolvedWindow,
+        source: LayoutSource,
         window_id: freminal_windowing::WindowId,
     ) -> Vec<(panes::PaneId, String)> {
         let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
@@ -764,6 +788,7 @@ impl FreminalGui {
                 PaneSpawnSite::LayoutPane,
             );
             commands.extend(cmds);
+            self.note_restored_window(source, first_window, new_tabs_opt.as_ref());
 
             if let Some(new_tabs) = new_tabs_opt
                 && let Some(win) = self.windows.get_mut(&window_id)
@@ -817,8 +842,8 @@ impl FreminalGui {
                 tabs::TabId::offset(u64::try_from(i).unwrap_or(u64::MAX))
             };
             // Only the first pane of the first tab has the startup site. If
-            // that tab fails to build (every pane spawn failed), the later tabs
-            // are ordinary layout panes and nothing is held.
+            // that tab fails to build (its first pane did not spawn), the later
+            // tabs are ordinary layout panes and nothing is held.
             let spec = NewTabSpec {
                 id: tab_id,
                 first_pane_site: if i == 0 {
@@ -863,6 +888,72 @@ impl FreminalGui {
         (Some(tab_mgr), commands)
     }
 
+    /// How many windows of the session file are waiting to open and have not
+    /// been counted before. A window the system refused to open waits until
+    /// another window is opened, and a save made meanwhile leaves it out.
+    pub(super) fn take_waiting_session_windows(&mut self) -> usize {
+        let mut count = 0;
+        for pending in &mut self.pending_layout_windows {
+            if pending.source == LayoutSource::LastSession
+                && pending.copy == WaitingWindowCopy::NotAsked
+            {
+                pending.copy = WaitingWindowCopy::Asked;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Where the layout file at `path` stands: auto-save writes to one file only.
+    ///
+    /// A relative path or a link to that file is still that file.
+    pub(super) fn layout_source(&self, path: &std::path::Path) -> LayoutSource {
+        let Some(session) = self.last_session_path() else {
+            return LayoutSource::Library;
+        };
+        let same_file = path == session
+            || path
+                .canonicalize()
+                .is_ok_and(|path| session.canonicalize().is_ok_and(|session| path == session));
+        if same_file {
+            LayoutSource::LastSession
+        } else {
+            LayoutSource::Library
+        }
+    }
+
+    /// Record that the layout file at `path` could not be opened. If it is the
+    /// session file, it is copied before a save replaces it.
+    pub(super) fn note_unreadable_layout(&self, path: &std::path::Path) {
+        if self.layout_source(path) == LayoutSource::LastSession {
+            self.request_session_copy();
+        }
+    }
+
+    /// Record the panes `built` from a window of the session file, and that the
+    /// file must be copied if some of the window's panes are missing.
+    fn note_restored_window(
+        &mut self,
+        source: LayoutSource,
+        window: &freminal_common::layout::ResolvedWindow,
+        built: Option<&tabs::TabManager>,
+    ) {
+        if source != LayoutSource::LastSession {
+            return;
+        }
+        let ids: Vec<_> = built
+            .into_iter()
+            .flatten()
+            .filter_map(|tab| tab.pane_tree.iter_panes().ok())
+            .flatten()
+            .map(|pane| pane.id)
+            .collect();
+        if ids.len() < window.pane_count() {
+            self.request_session_copy();
+        }
+        self.restored_session.add_panes(ids);
+    }
+
     /// Consume the next pending layout window and build a `PerWindowState` for it.
     ///
     /// Called from `on_window_created` when `pending_layout_windows` is non-empty.
@@ -886,7 +977,11 @@ impl FreminalGui {
         os_color_scheme: ColorScheme,
         prealloc: Option<FirstWindowPrealloc>,
     ) -> Option<Vec<(panes::PaneId, String)>> {
-        let resolved_window = self.pending_layout_windows.pop_front()?;
+        let PendingLayoutWindow {
+            window: resolved_window,
+            source,
+            copy: _,
+        } = self.pending_layout_windows.pop_front()?;
 
         let effective = self.layout_theme(os_color_scheme);
         rendering::set_egui_options(
@@ -934,6 +1029,7 @@ impl FreminalGui {
             },
             first_pane_site,
         );
+        self.note_restored_window(source, &resolved_window, tab_mgr_opt.as_ref());
         let tab_mgr = tab_mgr_opt?;
 
         // When the first window is going through this code path, the OS
@@ -990,7 +1086,10 @@ impl FreminalGui {
 
 #[cfg(test)]
 mod tests {
-    use super::{FirstWindowPrealloc, FreminalGui, layout_first_pane_site, send_startup_command};
+    use super::{
+        FirstWindowPrealloc, FreminalGui, LayoutSource, layout_first_pane_site,
+        send_startup_command,
+    };
     use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::panes::PaneId;
     use crate::gui::test_support::gui_with_windows;
@@ -1103,8 +1202,9 @@ mod tests {
             .pending_load_layout
             .as_ref()
             .expect("a layout is queued");
-        assert_eq!(queued.name, "Dev");
-        assert_eq!(queued.windows.len(), 1);
+        assert_eq!(queued.layout.name, "Dev");
+        assert_eq!(queued.layout.windows.len(), 1);
+        assert_eq!(queued.source, LayoutSource::Library);
         let toasts = gui.toasts.borrow();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts.last_kind(), Some(crate::gui::toast::ToastKind::Info));
@@ -1244,7 +1344,7 @@ mod tests {
 #[cfg(test)]
 #[cfg(unix)]
 mod spawn_site_tests {
-    use super::{FreminalGui, LayoutPaneSpawn, NewTabSpec};
+    use super::{FreminalGui, LayoutPaneSpawn, LayoutSource, NewTabSpec, PendingLayoutWindow};
     use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pane_spawn_site::PaneSpawnSite;
@@ -1334,6 +1434,11 @@ mod spawn_site_tests {
             group: None,
             root: Some(ResolvedNode::Leaf(leaf(id))),
         }
+    }
+
+    /// `window` waiting for its OS window, from a layout that is not the session.
+    const fn from_library(window: ResolvedWindow) -> PendingLayoutWindow {
+        PendingLayoutWindow::new(window, LayoutSource::Library)
     }
 
     const fn window_of(tabs: Vec<ResolvedTab>) -> ResolvedWindow {
@@ -1577,6 +1682,293 @@ mod spawn_site_tests {
         assert_invariants(&tabs);
     }
 
+    /// A leaf titled `name`, so a built tree can be compared by pane name.
+    fn named(name: &str) -> ResolvedNode {
+        ResolvedNode::Leaf(ResolvedLeaf {
+            title: Some(name.to_owned()),
+            ..leaf(name)
+        })
+    }
+
+    /// [`named`], and the active pane of its tab.
+    fn named_active(name: &str) -> ResolvedNode {
+        ResolvedNode::Leaf(ResolvedLeaf {
+            title: Some(name.to_owned()),
+            active: true,
+            ..leaf(name)
+        })
+    }
+
+    /// `first` left of `second`.
+    fn beside(ratio: f32, first: ResolvedNode, second: ResolvedNode) -> ResolvedNode {
+        ResolvedNode::Split {
+            direction: LayoutSplitDirection::Vertical,
+            ratio,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
+    /// `first` above `second`.
+    fn above(ratio: f32, first: ResolvedNode, second: ResolvedNode) -> ResolvedNode {
+        ResolvedNode::Split {
+            direction: LayoutSplitDirection::Horizontal,
+            ratio,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
+    /// The tree written out: direction, ratio and pane titles, with `*` on the
+    /// active pane.
+    fn shape(node: &ResolvedNode) -> String {
+        match node {
+            ResolvedNode::Leaf(leaf) => format!(
+                "{}{}",
+                leaf.title.as_deref().unwrap_or("?"),
+                if leaf.active { "*" } else { "" }
+            ),
+            ResolvedNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let name = match direction {
+                    LayoutSplitDirection::Vertical => "beside",
+                    LayoutSplitDirection::Horizontal => "above",
+                };
+                format!("{name} {ratio} ({}, {})", shape(first), shape(second))
+            }
+        }
+    }
+
+    /// Load `root` as the only tab of a window, save that window to layout
+    /// text, and return the tree the text describes.
+    fn load_and_save(root: ResolvedNode) -> ResolvedNode {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let tabs = build_tabs(
+            &gui,
+            &window_of(vec![ResolvedTab {
+                root: Some(root),
+                ..single_tab("t")
+            }]),
+        );
+        gui.windows
+            .get_mut(&WindowId::for_test(1))
+            .expect("the window exists")
+            .tabs = tabs;
+
+        let text = gui
+            .build_layout("saved", None)
+            .to_toml_string()
+            .expect("the layout serializes");
+        let mut saved = freminal_common::layout::Layout::from_str_content(
+            std::path::Path::new("saved.toml"),
+            &text,
+        )
+        .expect("the layout parses")
+        .resolve()
+        .expect("the layout resolves");
+        saved
+            .windows
+            .remove(0)
+            .tabs
+            .remove(0)
+            .root
+            .expect("the tab has panes")
+    }
+
+    /// A split whose first side is itself split keeps every pane of that side.
+    /// The loader used to keep only the side's first pane, so `B` was lost.
+    #[test]
+    fn a_layout_split_on_its_first_side_keeps_every_pane() {
+        let root = || beside(0.5, above(0.5, named_active("A"), named("B")), named("C"));
+
+        assert_eq!(shape(&load_and_save(root())), shape(&root()));
+    }
+
+    /// A second side whose own first side is split keeps its nesting: `D` is
+    /// beside both `B` and `C`. The loader used to put it inside `C`.
+    #[test]
+    fn a_nested_layout_split_on_its_first_side_keeps_its_nesting() {
+        let root = || {
+            beside(
+                0.3,
+                named("A"),
+                beside(0.6, above(0.7, named("B"), named("C")), named_active("D")),
+            )
+        };
+
+        assert_eq!(shape(&load_and_save(root())), shape(&root()));
+    }
+
+    /// Loading a layout and saving it again gives the same tree: every pane,
+    /// where it was, with every ratio and the active pane.
+    #[test]
+    fn loaded_layouts_save_back_as_the_same_tree() {
+        let trees: [fn() -> ResolvedNode; 4] = [
+            // Two columns of two.
+            || {
+                beside(
+                    0.3,
+                    above(0.6, named("A"), named("B")),
+                    above(0.7, named_active("C"), named("D")),
+                )
+            },
+            // Two rows of two.
+            || {
+                above(
+                    0.3,
+                    beside(0.6, named("A"), named_active("B")),
+                    beside(0.7, named("C"), named("D")),
+                )
+            },
+            // Every split on the first side, all in one direction.
+            || {
+                beside(
+                    0.7,
+                    beside(0.6, beside(0.4, named("A"), named("B")), named_active("C")),
+                    named("D"),
+                )
+            },
+            // Every split on the second side.
+            || {
+                beside(
+                    0.3,
+                    named("A"),
+                    above(0.4, named("B"), beside(0.6, named("C"), named_active("D"))),
+                )
+            },
+        ];
+
+        for tree in trees {
+            assert_eq!(shape(&load_and_save(tree())), shape(&tree()));
+        }
+    }
+
+    /// A leaf whose startup command is its own name.
+    fn running(name: &str) -> ResolvedNode {
+        ResolvedNode::Leaf(ResolvedLeaf {
+            command: Some(name.to_owned()),
+            ..leaf(name)
+        })
+    }
+
+    /// Load `root`, made of [`running`] leaves, and return the startup commands
+    /// in the order they were queued, having checked that the panes were
+    /// spawned in that order too.
+    fn start_order(root: ResolvedNode) -> Vec<String> {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+
+        let (_tabs, commands) = gui.build_tabs_for_window(
+            &window_of(vec![ResolvedTab {
+                root: Some(root),
+                ..single_tab("t")
+            }]),
+            test_spawn(
+                &repaint_handle,
+                &window_post,
+                &spawn_size_for_grid(80, 24, 8, 16),
+            ),
+            PaneSpawnSite::LayoutPane,
+        );
+
+        assert!(
+            commands.is_sorted_by_key(|(id, _)| id.raw()),
+            "pane ids are handed out in start order: {commands:?}"
+        );
+        commands.into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Panes start, and their commands are queued, first side before second,
+    /// when only second sides are split.
+    #[test]
+    fn layout_panes_split_on_second_sides_start_first_side_first() {
+        let root = beside(
+            0.5,
+            running("A"),
+            above(0.5, running("B"), beside(0.5, running("C"), running("D"))),
+        );
+
+        assert_eq!(start_order(root), ["A", "B", "C", "D"]);
+    }
+
+    /// The same order holds when a first side is split.
+    #[test]
+    fn layout_panes_split_on_first_sides_start_first_side_first() {
+        let root = beside(
+            0.5,
+            above(0.5, running("A"), running("B")),
+            above(0.5, running("C"), running("D")),
+        );
+
+        assert_eq!(start_order(root), ["A", "B", "C", "D"]);
+    }
+
+    /// A leaf with a startup command that cannot start: its shell does not
+    /// exist.
+    fn broken() -> ResolvedNode {
+        ResolvedNode::Leaf(ResolvedLeaf {
+            shell: Some("/nonexistent/freminal-test-shell".to_owned()),
+            command: Some("broken".to_owned()),
+            ..leaf("broken")
+        })
+    }
+
+    /// A pane that cannot start leaves out its own split only: `D`, further out
+    /// in the tree, still loads where it belongs. The loader used to leave it
+    /// out too.
+    #[test]
+    fn a_layout_pane_that_cannot_start_does_not_stop_panes_further_out() {
+        let root = beside(
+            0.3,
+            named_active("A"),
+            beside(0.6, above(0.7, named("B"), broken()), named("D")),
+        );
+        let expected = beside(0.3, named_active("A"), beside(0.6, named("B"), named("D")));
+
+        assert_eq!(shape(&load_and_save(root)), shape(&expected));
+    }
+
+    /// When the first pane of a second side cannot start, that whole side is
+    /// left out, and none of its startup commands is queued.
+    #[test]
+    fn a_layout_second_side_whose_first_pane_cannot_start_is_left_out() {
+        let root = beside(0.5, running("A"), above(0.5, broken(), running("C")));
+
+        assert_eq!(start_order(root), ["A"]);
+    }
+
+    /// A tab whose first pane cannot start is not built; the other tabs are.
+    #[test]
+    fn a_layout_tab_whose_first_pane_cannot_start_is_not_built() {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let tab = |root| ResolvedTab {
+            root: Some(root),
+            ..single_tab("t")
+        };
+
+        let tabs = build_tabs(
+            &gui,
+            &window_of(vec![
+                tab(beside(0.5, broken(), named("B"))),
+                tab(named("C")),
+            ]),
+        );
+
+        assert_eq!(tabs.tab_count(), 1);
+        let panes = tabs
+            .active_tab()
+            .pane_tree
+            .iter_panes()
+            .expect("the tab has panes");
+        let titles: Vec<&str> = panes.iter().map(|pane| pane.title.as_str()).collect();
+        assert_eq!(titles, ["C"]);
+    }
+
     /// The spawn of a shell pane that is held when its child exits.
     const fn shell_and_hold() -> RecordedSpawn {
         RecordedSpawn {
@@ -1624,6 +2016,50 @@ mod spawn_site_tests {
         );
     }
 
+    /// When the first side of the startup tab's root split is itself split,
+    /// `--hold` still holds the tab's first pane, the first one spawned, and no
+    /// other.
+    #[test]
+    fn a_startup_layout_tab_split_on_its_first_side_holds_only_its_first_pane() {
+        let gui = gui_started_with_hold_and_a_command();
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        drop(spawn_recorder::take());
+
+        let built = gui.build_tab_from_resolved(
+            &ResolvedTab {
+                root: Some(beside(0.5, above(0.5, named("A"), named("B")), named("C"))),
+                ..single_tab("t")
+            },
+            &NewTabSpec {
+                id: TabId::first(),
+                first_pane_site: PaneSpawnSite::StartupLayoutFirstPane,
+            },
+            test_spawn(
+                &repaint_handle,
+                &window_post,
+                &spawn_size_for_grid(80, 24, 8, 16),
+            ),
+            &mut Vec::new(),
+        );
+
+        assert_eq!(
+            spawn_recorder::take(),
+            vec![shell_and_hold(), shell_and_close(), shell_and_close()]
+        );
+        let (tab, _) = built.expect("the tab was built");
+        let panes = tab.pane_tree.iter_panes().expect("the tab has panes");
+        let titles: Vec<&str> = panes.iter().map(|pane| pane.title.as_str()).collect();
+        assert_eq!(titles, ["A", "B", "C"]);
+        assert!(
+            panes
+                .iter()
+                .skip(1)
+                .all(|pane| panes[0].id.raw() < pane.id.raw()),
+            "the held spawn, the first one made, is the tab's first pane"
+        );
+    }
+
     /// Of a window's tabs only the first can hold its first pane: a later tab's
     /// first pane is an ordinary layout pane.
     #[test]
@@ -1660,6 +2096,7 @@ mod spawn_site_tests {
 
         let _commands = gui.apply_layout_to_window(
             &window_of(vec![split_tab(), single_tab("other")]),
+            LayoutSource::Library,
             WindowId::for_test(1),
         );
 
@@ -1720,8 +2157,11 @@ mod spawn_site_tests {
             assert!(win.hidden_sizing.has_laid_out(), "the frame was recorded");
         }
 
-        let _commands =
-            gui.apply_layout_to_window(&window_of(vec![single_tab("only")]), WindowId::for_test(1));
+        let _commands = gui.apply_layout_to_window(
+            &window_of(vec![single_tab("only")]),
+            LayoutSource::Library,
+            WindowId::for_test(1),
+        );
 
         let win = gui
             .windows
@@ -1757,7 +2197,11 @@ mod spawn_site_tests {
     fn a_runtime_layout_load_carries_the_windows_monitor() {
         let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
 
-        let _commands = gui.apply_layout_to_window(&window_on_monitor(1), WindowId::for_test(1));
+        let _commands = gui.apply_layout_to_window(
+            &window_on_monitor(1),
+            LayoutSource::Library,
+            WindowId::for_test(1),
+        );
 
         let pending = gui
             .windows
@@ -1771,7 +2215,8 @@ mod spawn_site_tests {
     #[test]
     fn the_startup_layout_window_carries_its_monitor() {
         let mut gui = gui_started_with_hold_and_a_command();
-        gui.pending_layout_windows.push_back(window_on_monitor(2));
+        gui.pending_layout_windows
+            .push_back(from_library(window_on_monitor(2)));
         let ctx = egui::Context::default();
 
         let built = gui.build_window_from_pending_layout(
@@ -1832,9 +2277,12 @@ mod spawn_site_tests {
     fn the_startup_layout_window_alone_holds_its_first_pane() {
         let mut gui = gui_started_with_hold_and_a_command();
         gui.pending_layout_windows
-            .push_back(window_of(vec![split_tab(), single_tab("other")]));
+            .push_back(from_library(window_of(vec![
+                split_tab(),
+                single_tab("other"),
+            ])));
         gui.pending_layout_windows
-            .push_back(window_of(vec![split_tab()]));
+            .push_back(from_library(window_of(vec![split_tab()])));
         let ctx = egui::Context::default();
         drop(spawn_recorder::take());
 
@@ -1905,6 +2353,7 @@ mod spawn_site_tests {
     fn grids_of_a_runtime_layout_load(gui: &mut FreminalGui) -> Vec<(usize, usize)> {
         let _commands = gui.apply_layout_to_window(
             &window_of(vec![split_tab(), single_tab("other")]),
+            LayoutSource::Library,
             WindowId::for_test(1),
         );
         let Some(win) = gui.windows.get(&WindowId::for_test(1)) else {
@@ -2100,6 +2549,7 @@ mod spawn_site_tests {
         let (mut gui, _) = gui_with_windows(&config_with_mode(ThemeMode::Auto), &[1]);
         let _commands = gui.apply_layout_to_window(
             &window_of(vec![split_tab(), single_tab("other")]),
+            LayoutSource::Library,
             WindowId::for_test(1),
         );
         let win = gui

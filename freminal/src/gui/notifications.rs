@@ -978,6 +978,48 @@ mod tests {
         }
     }
 
+    /// The program chooses this text, and marking it critical makes it wrap. A
+    /// body that fills six lines is drawn whole; one more char is cut with an
+    /// ellipsis at the sixth line, however long the rest is.
+    #[test]
+    fn a_critical_notification_draws_at_most_six_lines() {
+        let config = enabled_config(0.0);
+        let mut fonts = crate::gui::font_manager::FontManager::new_for_tests(
+            &freminal_common::config::Config::default(),
+            1.0,
+        )
+        .unwrap();
+        let mut drawn = |urgency, length: usize| {
+            let mut toasts = ToastStack::default();
+            let data = Notification99Data {
+                urgency,
+                body: Some("x".repeat(length)),
+                ..default_n99()
+            };
+            route_osc99_into(
+                &osc99_request(&data),
+                &config,
+                focused_ctx(),
+                &mut toasts,
+                &mut Osc99IconCache::default(),
+                &mut Osc99Registry::default(),
+            );
+            toasts.last_drawn_lines(&mut fonts).1
+        };
+        let critical = NotificationUrgency::Critical;
+        let per_line = drawn(critical, 1000)[0].chars().count();
+
+        let full = drawn(critical, 6 * per_line);
+        assert_eq!(full.len(), 6);
+        assert_eq!(full.concat(), "x".repeat(6 * per_line), "drawn whole");
+        for longer in [6 * per_line + 1, 7 * per_line, 100_000] {
+            let cut = drawn(critical, longer);
+            assert_eq!(cut.len(), 6, "{longer}");
+            assert!(cut[5].ends_with('…'), "{longer}");
+        }
+        assert_eq!(drawn(NotificationUrgency::Normal, 1000).len(), 1);
+    }
+
     #[test]
     fn route_osc99_toast_shows_the_title_and_the_body_without_duplication() {
         // `ToastStack` exposes no title accessor, so the toast's content is

@@ -6404,6 +6404,45 @@ mod tests {
     }
 
     #[test]
+    fn irm_insert_text_tearing_a_tall_block_keeps_the_wrap_above_it() {
+        use freminal_buffer::{buffer::MulticellBlock, row::RowJoin};
+        use freminal_common::buffer_states::{
+            cell_width::WidthSource,
+            text_sizing::{TextScale, TextSizing},
+        };
+
+        // A scale-2 block ends row 0 and reaches down into row 1, which the
+        // text after it wraps onto.
+        let mut handler = TerminalHandler::new(10, 4);
+        handler.handle_data(b"abcdefgh");
+        handler.buffer.insert_multicells(
+            TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            &[MulticellBlock {
+                text: TChar::Ascii(b'x'),
+                width: 1,
+                source: WidthSource::Natural,
+            }],
+            Irm::Replace,
+        );
+        handler.handle_data(b"klm");
+        assert_eq!(
+            handler.buffer().rows()[1].join,
+            RowJoin::ContinueLogicalLine
+        );
+        handler.handle_cursor_pos(Some(4), Some(2));
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
+
+        handler.handle_data(b"z");
+
+        let rows = handler.buffer().rows();
+        assert_eq!(rows[0].resolve_cell(9).multicell(), None, "torn");
+        assert_eq!(rows[1].join, RowJoin::ContinueLogicalLine);
+    }
+
+    #[test]
     fn irm_insert_khmer_sign_beyyal_opens_one_column() {
         // KHMER SIGN BEYYAL is three columns to `unicode-width` but one in the
         // Unicode 17 width tables the segmenter uses, so insert mode opens a

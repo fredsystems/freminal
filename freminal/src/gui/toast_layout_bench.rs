@@ -100,14 +100,13 @@ fn measured_input(id: u64, kind: ToastKind, title: &str, detail: Option<&str>) -
             height: 20.0,
             ascent: 15.0,
         },
-        detail_text: detail.unwrap_or_default().to_owned(),
+        detail_lines: detail.map(str::to_owned).into_iter().collect(),
         detail_size_px: 13.0,
         detail: ToastTextMetrics {
             width: if detail.is_some() { 240.0 } else { 0.0 },
             height: if detail.is_some() { 16.0 } else { 0.0 },
             ascent: 12.0,
         },
-        has_detail: detail.is_some(),
         icon_size_px: 16.0,
         icon: ToastTextMetrics {
             width: 16.0,

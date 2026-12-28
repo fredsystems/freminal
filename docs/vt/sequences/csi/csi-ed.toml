@@ -19,6 +19,12 @@ multiple-cursors protocol.
 with no wrap first. `CSI 1 J` and `CSI 3 J` leave it in place, so the next printed character still
 wraps first, except that `CSI 1 J` with the cursor on the last column of the last row clears it,
 as in xterm.
+
+An erased row that had wrapped onto the next one no longer does, so the rows are separate lines when
+the window is resized and when text is selected or copied. With `CSI 1 J` that holds for the rows above
+the cursor; the cursor's own row keeps its wrap unless the erase leaves no text on it. Clearing the
+whole screen also separates its first row from the last line of the scrollback, which xterm leaves
+joined.
 '''
 example = 'printf "\e[2J"'
 internal_notes = '''
@@ -37,6 +43,12 @@ xterm `ClearBelow` (`util.c`, ED 0) and `ClearScreen` (ED 2) call `ResetWrap`; `
 does not, but `do_erase_display` turns ED 1 at the last row and last column into ED 2. ED 3 only
 empties the saved lines and never calls `ResetWrap`. ED 22 is not in xterm; freminal clears the
 wrap there, as for ED 2. DECSED and DECSEL are not implemented (no protected-area model).
+
+The stored soft wrap: xterm clears `LINEWRAPPED` on every row `ClearBufRows` clears and, through
+`ClearRight`, on the cursor row of ED 0; `ClearLeft` leaves the cursor row of ED 1 alone. freminal treats
+that row as EL 1 does. It differs from xterm on purpose for a full clear (ED 2, ED 0 from the home
+position, ED 1 on the last cell of the screen): the first screen row starts a new line, as in tmux
+when it clears in place (`grid_view_clear`), where xterm leaves the last saved line's flag set. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
 '''
 
 [[reference]]

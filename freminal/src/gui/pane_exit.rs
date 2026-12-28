@@ -23,16 +23,29 @@ pub enum PaneExitPolicy {
     Hold,
 }
 
+/// Whether a pane's program was ever sent input.
+///
+/// Input is what the user gives the program: bytes from a key, a paste, a
+/// recalled or startup command, or the mouse. Its own output, window focus,
+/// resizes and the terminal's replies to its queries are not input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildInput {
+    /// The program ended without having been sent any.
+    Never,
+    /// The program was sent some.
+    Received,
+}
+
 /// How the pane's child ended, as the PTY consumer thread reports it to the
 /// GUI on the `pty_dead` channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneDeath {
     /// The pane had [`PaneExitPolicy::Close`]: the GUI closes it.
-    Closed,
+    Closed(ChildInput),
     /// The pane had [`PaneExitPolicy::Hold`]: the GUI keeps it open.  The PTY
     /// thread keeps serving the pane's other input (resize, scroll, search,
     /// selection) after sending this.
-    Held,
+    Held(ChildInput),
 }
 
 /// How long a held pane whose read channel closed first waits for the

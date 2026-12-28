@@ -1678,12 +1678,12 @@ impl Buffer {
     /// reflow, which loses them.
     ///
     /// On a width change the resize runs first and the clear after it. xterm
-    /// does not reflow, so clearing first is harmless there; here a cleared
-    /// row that continues a scrollback line would keep its join and the
-    /// reflow would regroup it into that line, showing its tail on the
-    /// screen. The home is computed before the resize, with the old margins
-    /// and origin mode in force, and applied after it, clamped to the new
-    /// width, because the resize does not move xterm's cursor.
+    /// does not reflow, so clearing first is harmless there; here the reflow
+    /// can bring scrollback rows into the window, and only a clear that runs
+    /// after it is sure to leave the screen blank. The home is computed before
+    /// the resize, with the old margins and origin mode in force, and applied
+    /// after it, clamped to the new width, because the resize does not move
+    /// xterm's cursor.
     pub fn restore_column_mode(&mut self, columns: usize) -> ColumnRestore {
         if columns == self.width {
             self.erase_display();

@@ -12,7 +12,8 @@ screen edge. An erase that starts or ends inside a wide character clears the
 whole character, with the erase background colour.
 
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
-first.
+first. It also ends a line that had wrapped onto the next row, even if the erase stops short of the last
+column: the next row then starts a line of its own.
 '''
 example = 'printf "\e[2X"'
 internal_notes = '''
@@ -27,7 +28,8 @@ on a continuation blanks its head too. This is xterm's `ClearRight`, which
 widens the erase to whole glyphs at both ends (`DamagedCells`); kitty's
 `screen_erase_characters` agrees.
 
-xterm `do_erase_char` calls `ClearRight` (`util.c`), which calls `ResetWrap`.
+xterm `do_erase_char` calls `ClearRight` (`util.c`), which calls `ResetWrap`. `ClearRight` also
+clears the row's `LINEWRAPPED` flag whatever the count, and freminal ends the soft wrap to match.
 '''
 
 [[reference]]

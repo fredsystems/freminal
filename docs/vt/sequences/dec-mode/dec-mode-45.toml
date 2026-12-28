@@ -9,6 +9,13 @@ Only takes effect while DECAWM (`?7`) is also set. Default off, matching xterm's
 resource.
 
 From a pending wrap the cursor is on the last column and the first move only clears the wrap.
+
+The cursor steps back only onto a row that wrapped onto the current one. Erasing that row can end the wrap,
+and then it is not stepped back onto; xterm still does after `CSI 2 K`, and after a `CSI 1 K` or `CSI 1 J` that
+leaves no text on the cursor's row.
+
+`CSI 1 K` and `CSI 1 J` that leave text on the cursor's row keep the wrap, as in xterm. So does `CSI 0 K`
+past the first column. The cursor then does step back; xterm does not after any `CSI 0 K`.
 """
 internal_notes = """
 Mode stored in the handler (`reverse_wrap`). Reset to the default by RIS and DECSTR. Applies to
@@ -22,6 +29,8 @@ narrower margins (freminal has no row to mark soft-wrapped there; Task 177.4). E
 saves and clears this mode; `ESC <` restores it (Task 175.C2).
 
 xterm `CursorBack` (`cursor.c`); the pending wrap consumes one of the moves, as `CUB` describes.
+
+The difference after EL 0, EL 1, EL 2 and ED 1 is deliberate: see `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
 """
 
 [[reference]]

@@ -58,21 +58,24 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 
 ## Task Summary
 
-| #   | Feature                              | Scope  | Status    | Depends On            |
-| --- | ------------------------------------ | ------ | --------- | --------------------- |
-| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete  | None                  |
-| 261 | Chrome Painter Idiom and Chrome Font | Medium | Planned   | None                  |
-| 78  | Profiles + Quick Profile Switching   | Large  | Planned   | Task 260              |
-| 79  | Theme Preview + Colour Picker        | Medium | Planned   | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned   | Task 78               |
-| 81  | Search Cost, Caps and Benchmark      | Medium | Planned   | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | Planned   | Tasks 260, 261        |
-| 83  | Command Palette                      | Medium | Planned   | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Planned   | Tasks 58, 261         |
-| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
-| 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
-| 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
-| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
+| #   | Feature                              | Scope  | Status        | Depends On            |
+| --- | ------------------------------------ | ------ | ------------- | --------------------- |
+| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete      | None                  |
+| 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
+| 78  | Profiles + Quick Profile Switching   | Large  | Planned       | Task 260              |
+| 79  | Theme Preview + Colour Picker        | Medium | Planned       | Tasks 260, 261        |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
+| 81  | Search Cost, Caps and Benchmark      | Medium | Planned       | None                  |
+| 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
+| 83  | Command Palette                      | Medium | Planned       | Task 260              |
+| 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
+| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
+| 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
+| 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
+| 263 | Stale Soft-Wrap Marks After an Erase | Small  | Pending merge | None                  |
+| 264 | Insert-Mode Text Never Wraps         | Small  | Stub          | Task 263              |
+| 265 | Keyboard Pane Moves                  | Medium | Planned       | None; before Task 96  |
+| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79 and Task 259 absorbs B.36.
@@ -88,7 +91,7 @@ Two scopes were corrected at activation against the code:
 
 As recorded in `MASTER_PLAN.md`, freminal has never operated the global contiguous-prefix
 invariant from `plan-sequencing-discipline`: task numbers here are allocation order and versions
-carry execution order. Tasks 258–262 are therefore numbered above Tasks 78–96 while merging
+carry execution order. Tasks 258–265 are therefore numbered above Tasks 78–96 while merging
 before several of them. The merge order that matters is the one in the execution model below.
 
 ---
@@ -112,7 +115,8 @@ main
  ├── task-83/command-palette            (forks from 260)
  ├── task-82/hints-mode                 (forks from 260 + 261)
  ├── task-79/theme-picker               (forks from 260 + 261)
- ├── task-96/pane-title-bar             (forks from 261)
+ ├── task-265/pane-moves                (independent; merges before 96)
+ ├── task-96/pane-title-bar             (forks from 261, after 265)
  └── task-262/modern-retrofit           (last: owns the surfaces 79 and 83 add)
 ```
 
@@ -134,6 +138,7 @@ files. Ownership is assigned once, here, rather than negotiated per merge.
 | `freminal-common/src/config.rs` overlay types                                             | **Task 78**; other lanes add plain fields only                     |
 | Pane geometry (`pane_grid.rs`, `hidden_sizing.rs`)                                        | **Task 96**                                                        |
 | `search.rs`                                                                               | **Task 81**                                                        |
+| Pane tree operations (`panes/`); the five pane-move variants, their arms and defaults     | **Task 265**, merged before Task 96                                |
 
 ### Verification
 
@@ -2055,7 +2060,9 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   `PaneTree::set_split_ratio`, which Task 265 had removed on `main`. Text merges cleanly, so only CI, which
   builds the merge, could fail, and it failed on every platform. The branch alone compiles with 1.96.0 and on
   ARM Linux and macOS. **Fixed:** the test sets its ratios with `resize_split`, which both sides have. The
-  gaps in the local checks are B.98.
+  gaps in the local checks are B.98. **Merging Tasks 263 and 265 broke it twice more:** `PaneDeath::Held` had
+  gained a value (`ChildInput::Never` here, since a search request is not input), and the fuzz driver's `run`,
+  which both sides had lengthened, passed the line limit and got a helper. Both are fixed in the merge commit.
 - **`81.C25` — the check in the `refresh` benchmarks could fail on correct code** (CodeRabbit). It required
   that the search was unanswered after a frame, but the thread may answer before the frame ends. Shown by
   delaying that point: it panics. **Fixed** by checking between the frame's two halves, where no answer can
@@ -2542,6 +2549,24 @@ as `PaneResize` is, with `FREC_FORMAT.md` and `sequence_decoder.py` updated. Tas
 the format to version 3 with compressed blocks, so the lead must confirm whether this needs
 another version bump or fits the current one.
 
+**Task 259 owns every pane-topology event (`R265.11`).** A pane move is a GUI-originated change, so
+Task 265 adds no event of its own. Its recon found these gaps, by reading the code:
+
+- `PaneSplit`, `FocusChange` and `ZoomToggle`, and the tab events, are defined in `recording.rs` but
+  never written. For panes only `PaneClose` and `PaneResize` are.
+- `PaneClose` is written only when a pane's child has ended and the pane was not the last in its tab
+  (`frame_drain.rs`). Closing a pane with
+  the key or the menu (`close_focused_pane`) writes nothing.
+- Whether the starting tree is known depends on how the recording was started. One started from the
+  GUI stores the whole window, tab and pane tree, with split directions and ratios
+  (`build_topology_snapshot`). One started with `--recording-path` begins before any window exists,
+  so its topology is empty.
+- So with a GUI-started recording a reader knows the tree only until the first change that is not
+  recorded: a split, a pane closed by key or menu, or a tab opened or closed. With `--recording-path`
+  it never does. A move event is only useful once those are recorded too.
+
+Task 265 adds a second kind of change to cover besides the four moves: "stack with neighbor".
+
 ---
 
 ## Task 262 — Modern-Look Retrofit
@@ -2563,6 +2588,1031 @@ the wrong face for the same reason.
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
 Open for the lead (`Q262.x`): how far to go on the menu bar.
+
+---
+
+## Task 263 — Stale Soft-Wrap Marks After an Erase
+
+A row that continues the row above it is marked `RowJoin::ContinueLogicalLine`. No erase changes that
+mark. A program that wraps a line, erases it and prints separate lines in its place leaves the second
+line marked as a continuation of the first, so widening the window joins them: `one` and `two` become
+`onetwo`. Line selection, copy and URL detection read the same mark and join them too.
+
+Goal: an erase that ends a wrap also ends the mark, for every reader of it. Rows that really wrapped
+still join, unless ECH or DCH acts on them. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`.
+
+### Task 263 activation pass
+
+- **The mark sits one row lower than in other terminals.** xterm, kitty, Ghostty and tmux flag the row
+  that wraps; freminal marks the row it wraps onto. Ending the wrap of row R means giving row R+1
+  `NewLogicalLine`. `Buffer::set_slot_join` already does that, with the origin, the wrap column and
+  the row cache.
+- **No specification covers this.** ECMA-48 and the DEC manuals define what an erase does to cells and
+  do not mention a stored wrap, so xterm's source (patch 415) is matched instead:
+
+  | Operation            | xterm's wrap flag on the erased row                          |
+  | -------------------- | ------------------------------------------------------------ |
+  | EL 0, ECH, DCH       | Cleared, whatever the count                                  |
+  | EL 1, EL 2, ICH      | Kept                                                         |
+  | ED 0                 | Cleared on the cursor row and every row below                |
+  | ED 1                 | Cleared on the rows above; kept on the cursor row            |
+  | ED 2                 | Cleared on every screen row; kept on the last scrollback row |
+  | DECALN, overwriting  | Kept                                                         |
+  | Blank from scrolling | Clear, as freminal already does (`set_slot_join`)            |
+
+- **EL 2 is where matching xterm does not fix the bug.** The reproduction uses EL 2. xterm keeps the
+  flag, but it does not reflow. Ghostty clears it and gives that as the reason. kitty keeps the flag in
+  the last cell, so erasing that cell clears it. tmux clears it, and the flag of the row above. The
+  orchestrator replayed the reproduction through kitty 0.51.1: `one` and `two` stay apart. Replaying the
+  original recording at 250 columns, kitty breaks it at the same places as freminal.
+- **RIS is already correct.** It drops the rows.
+- **Narrowing garbles padded, autowrapped rows too.** At 20 columns, `alpha`, `bravo` and `charlie`
+  narrowed to 15 come out shifted and split (`charl` / `ie`). Those wraps are real, so that is reflow
+  working as designed and not part of this task. Returning to 20 columns restores them. Rows ended by
+  `\r\n` stay separate at every width tried.
+- **Existing tests hold the mark across EL 0.** The erased-tail fixtures in `flatten.rs`,
+  `selection_unit.rs` and the GUI's `selection_unit.rs` erase with EL 0 and expect the wrap to remain.
+  `DESIGN_DECISIONS.md` ("A word crosses a wrap only where copy would not pad") describes the same
+  state.
+
+### Task 263 rulings
+
+- **`R263.1`** (maintainer) — EL 2, and EL 1 covering the last column, end the wrap. xterm's rule was
+  written for a terminal that never reflows. The `?45` difference is recorded in `DESIGN_DECISIONS.md`,
+  beside Task 175's section too.
+- **`R263.2`** (orchestrator) — the first screen row starts a new line after ED 2, and after ED 0 from home.
+- **`R263.3`** (maintainer) — copying a wrapped line whose tail EL 0 erased may now give two lines. The
+  earlier decision is marked superseded where it is recorded, and its tests change with it.
+- **`R263.4`** (orchestrator) — full rows overwritten without an erase stay joined; logged as
+  `FUTURE_PLANS.md` B.89.
+- **`R263.5`** and **`R263.6`** (orchestrator) — on the measurements; see below.
+- **`R263.7`** (orchestrator) — EL 0 keeps the wrap when the gap it erases is too small for the wide glyph or
+  block that starts the next row. This narrows `R263.3`: copying after such an EL 0 still gives one line.
+  Challenged by the lead as a heuristic with a high cost, and confirmed; the reasons are in
+  `DESIGN_DECISIONS.md`.
+- **`R263.8`** (orchestrator) — Task 265 is withdrawn. It was a defect in the fuzz driver, not in the
+  buffer, and is fixed here as 263.C4. The number was later given to unrelated work.
+- **`R263.9`** (orchestrator) — the corrected fuzz driver lands before the gate run, and no run on the old one
+  counts. A longer campaign, if one is warranted, is not part of this task.
+- **`R263.10`** (orchestrator) — at the end of each input the fuzz target decompresses the remaining history and
+  judges it. When an input ends on the alternate screen, the primary behind it is always judged, compressed or
+  not. Executions per second are measured before and after; a drop of more than 20% goes back to the
+  orchestrator with both figures, with and without the check of the hidden primary.
+- **`R263.11`** (orchestrator) — the longer fuzz run goes through the nightly plan, not a task of its own.
+  `multicell_ops` goes from 4 to 8 minutes for 14 nightly runs, at 8 workers. That is about 15 worker-hours.
+  The run is for compressed history (263.C5), which the corpus was collected without checking.
+- **`R263.12`** (orchestrator) — 263.C7 is fixed in the buffer and in this task, because the fuzz gate depends on
+  it. The check is not taught to accept the fault. It is reproduced before it is fixed.
+- **`R263.13`** (orchestrator) — Criterion only rules out a large slowdown; Callgrind decides. No second "before"
+  build is timed. Task 81 found that builds with identical product code can differ by about 2%, and that figure
+  is cited, not measured again. A movement above 5% gets the build control for that one benchmark. **Retired in
+  part:** the 2% holds for Task 81's benchmark, not for the repository. It is about 6% in the snapshot benchmarks here.
+- **`R263.14`** (orchestrator) — the cost of an EL 0 that keeps a wide character's wrap is accepted. It is a small
+  constant on a rare path, and a percentage of so small a base misleads.
+- **`R263.15`** (orchestrator) — the dearer snapshot after EL 2 on a wrapped row is accepted. It is the new
+  behaviour and not a regression.
+- **`R263.16`** (orchestrator) — fuzz throughput is not measured again. It is reported as attempted and unusable.
+- **`R263.17`** (orchestrator) — the fuzz gate runs in the same exclusive window as Criterion. A loaded machine
+  executes fewer inputs in 300 seconds, so the run would cover less.
+- **`R263.18`** (orchestrator) — a check of a benchmark's fixture may inspect it but not call the measured function,
+  because Callgrind counts calls made during setup.
+- **`R263.19`** (orchestrator) — the unstable ED 0 benchmarks are recorded (263.C8), neither fixed nor deleted here.
+- **`R263.20`** (orchestrator) — the wrap fix of 263.C10 goes by the cells the blanking step really cleared, not by a
+  second check made beforehand. Two passes that must agree could come to disagree; one cannot.
+- **`R263.21`** (orchestrator) — 263.C11 and 263.C12 go to Task 264. Both are older than this branch and neither
+  touches a wrap mark. **Revised by `R263.23`:** the second reason was false for 263.C12.
+- **`R263.22`** (orchestrator) — the two snapshot counts that moved after 263.C10 are accepted; `R263.15` stands.
+- **`R263.23`** (orchestrator) — 263.C12 and the seam fault are fixed here, because with this branch they split lines
+  that `main` keeps whole. 263.C11 stays in Task 264.
+- **`R263.24`** (orchestrator) — the three cases of 263.C13 that `main` also gets wrong are fixed only if using the
+  recorded column fixes them with no code of their own. It does. **Undone in part by `R263.27`:** two of the three
+  are stale again.
+- **`R263.25`** (orchestrator) — the EL 0 counts that moved with 263.C13 are accepted; `R263.14` and `R263.22` stand.
+- **`R263.26`** (orchestrator) — the narrowing case, if it is a regression, is fixed in `clip_rows_to_width` provided the
+  combining-character tests pass. It is one and they did not, so the fix was backed out. `R263.27` removes the need.
+- **`R263.27`** (maintainer) — an erase ends wraps only on the rows its sequence clears. EL 1 and ED 1 end the cursor
+  row's wrap only when no text is left on it. EL 0's exception keeps the recorded column, which a restore now also
+  brings back. This replaces `R263.20` for other rows and refines `R263.1`.
+- **`R263.28`** (orchestrator) — a quiet window is available to time the kept wrap again on the final code.
+- **`R263.29`** (orchestrator) — 263.C12's fix stays although its wrap reason is gone: it is written, tested and
+  reviewed, and it stops text vanishing. 263.C11 and 263.C14 are not written yet, so they go to Task 264.
+- **`R263.30`** (maintainer) — EL 0 ends the wrap only if it erased text or started at column 0. The wide character
+  exception stays for gaps that hold old text. Refines `R263.7` and `R263.27`.
+- **`R263.31`** (maintainer) and **`R263.33`** (orchestrator) — dropping a combining mark at the start of a row whose wrap
+  has ended is intended, with a changelog entry. The reason is that the row starts a line, not that text was erased: ECH and
+  DCH end a wrap wherever they act.
+- **`R263.32`** (orchestrator) — the exception looks for the wide character where the next row's text starts, not at
+  column 0. No second rule by the width of the erased text: it would be one more guess on top of a wrong record.
+- **`R263.34`** (maintainer) — two regressions ship as documented limits: 263.C17 and 263.C19, each only where old text is
+  still in a wide character's gap. Both are run on `d337e475` and on the final code first; one that does not reproduce is
+  not listed. The pull request calls them regressions and gives the steps. Both reproduced. With margins still on, the
+  263.C19 case stays whole.
+- **`R263.35`** (orchestrator) — `el0_wide_gap_80x24` used to time EL 0's wide character exception. Its gap is empty, so since
+  `R263.30` it times an erase of blanks, and its figures, counts and times, cannot be compared across that commit.
+  `el0_wide_gap_old_text_80x24` times the exception now. Both are published with that said.
+- **`R263.36`** (maintainer) — EL 0 counts only the wrapped line's own text: nothing right of the column the row wrapped at,
+  and no lower row of a tall block, in the erased text or when looking for the wide character on the next row. Refines
+  `R263.30`, and withdraws the lead's advice to leave the case of old text right of a margin.
+- **`R263.37`** (maintainer) — the waiver of `R263.34` covers 263.C19 alone, in its wider form: margins turned off, reset or
+  changed after the wrap. 263.C17 no longer splits a line.
+- **`R263.38`** (maintainer) — if the fifth audit refutes the claim, EL 0's wide character exception is dropped and the rest
+  ships. No new ruling and no further patch.
+- **`R263.39`** (orchestrator) — Task 264 also tightens the fuzz check. It accepts either outcome only because the landing
+  column is not recorded; once it is, the check demands the right one. **Void since `R263.40`:** the check no longer accepts
+  either outcome.
+- **`R263.40`** (maintainer) — EL 0 ends the wrap only from column 0. From any other column it leaves every wrap exactly as
+  `main` does, whatever it blanks. This replaces `R263.7`, `R263.30`, `R263.32`, `R263.36` and `R263.38`, and voids the waivers of
+  `R263.34` and `R263.37`. `R263.3` holds for the other erases only. The fifth audit refuted `R263.36` with eight sequences (R78 to
+  R85). `R263.38` would not have helped: tried in a scratch copy, dropping the exception fixed none of them and split one more line.
+  Accepted with it: `one` / `two` with EL 0 after each word join, as on `main` (263.C23).
+- **`R263.41`** (orchestrator) — the wide gap benchmarks are not timed again; this replaces `R263.28`. They are at +0.52% and +0.27% in
+  instructions, and builds of the same code differ by about 2% in some benchmark families and 6% in the snapshot ones. The
+  pull request gives instruction counts alone. The +43% time below measured a rule that no longer exists.
+
+### Task 263: which rows an erase affects
+
+**Withdrawn by `R263.27`; kept because it says why the rule was tried.** See "why the wider rule was withdrawn" below.
+
+Raised by the orchestrator during 263.1, after the lead had limited the rule to the row the sequence
+names.
+
+- **Erasing one row of a tall text sizing block changes the others.** The block is blanked on every row it
+  covers, scrollback included. A covered row whose last column the block held is left with a blank tail
+  and, under the first rule, a live wrap mark: the defect this task fixes, reached from another row.
+- **The rule is about what the erase blanked, not which row it named.** An erase that blanks a row's last
+  column ends that row's wrap. This includes a block torn by ICH, a scroll, IL or DL, since those erase it
+  whole. xterm has no such blocks, so its table does not answer this.
+- **It is not "any change ends the wrap".** EL 1 short of the last column, ICH and ordinary writing all
+  change a wrapped row and keep its wrap, as in xterm. A text write that tears a block keeps it too: a line
+  still being printed can overwrite a block's lower rows while it wraps, and ending the wrap would split it.
+- **A one-row block moved by ICH, or by a scroll inside left and right margins, keeps its row's wrap.** Those
+  move cells, they do not erase the row, and xterm keeps the wrap when ICH pushes a wide glyph off the edge.
+  A one-row block is the same case: nothing outside the row being edited is blanked.
+- **The fuzz oracle asserts the same thing:** after an erase, no row whose last column it blanked still
+  wraps. "No wrap outlives a change to its row" would reject the correct cases above, and "every erase ends
+  the cursor row's wrap" would miss the other rows of a block.
+
+### Task 263: why the wider rule was withdrawn
+
+The rule above needs to know which rows really hold a block and where each row wrapped. Four passes each found lines it
+split that `d337e475` keeps whole. All fifteen sequences were run on `d337e475` and on the code of `R263.27`, and the
+joins are the same in every one.
+
+| #   | Sequence, in short                                                             | Found by          |
+| --- | ------------------------------------------------------------------------------ | ----------------- |
+| 1   | ECH on a block's lower half under an unrelated line                            | CodeRabbit        |
+| 2   | IL on that lower half                                                          | First audit       |
+| 3   | RI on that lower half                                                          | First audit       |
+| 4   | A scroll of the region above that lower half                                   | First audit       |
+| 5   | ECH under a block right of the margin a row wrapped at                         | First audit       |
+| 6   | DECDWL over a block short of the column a row wrapped at                       | First audit       |
+| 7   | Alternate screen narrowed and widened, block at the new edge, ECH below it     | Lead, by running  |
+| 8   | Alternate screen narrowed, then DECDWL over a block                            | Lead, by running  |
+| 9   | A margin scroll moves the text and not its record; ECH under a block           | Second audit, R51 |
+| 10  | The same without a block, EL 1                                                 | Second audit, R51 |
+| 11  | Restored rows lose the record; ECH under a block                               | Second audit, R52 |
+| 12  | The same with a wide character, EL 0                                           | Second audit, R52 |
+| 13  | Text written under margins scrolls a block away                                | Second audit, R53 |
+| 14  | SU under margins tears a block                                                 | Second audit, R53 |
+| 15  | Alternate screen narrowed, DECDWL, EL 1 with text left                         | Second audit, R54 |
+
+- They are fifteen sequences and not fifteen faults: 2 to 4 share one, and so do 7, 8 and 15.
+- One EL 0 case of R51 still split a line that `d337e475` keeps whole. It was found while checking the exception, and `R263.40`
+  ended it.
+- Of the three stale marks of `R263.24`, EL 1 over all the text of a widened alternate screen is still fixed. DECDWL over
+  a block at the wrap column, and erasing a block from its lower row on a widened alternate screen, are stale again, as
+  on `d337e475`.
+
+### Task 263 subtasks
+
+- **263.1 — ECH, EL and DCH end the wrap of the cursor row**, and of every row a tall block they erase
+  covered. One helper beside `set_slot_join`, called by
+  `erase_chars`, `erase_line_to_end`, `erase_line`, `erase_line_to_beginning` (last column only) and
+  `delete_chars`. An operation that returns early changes nothing. Tests: each operation clears the
+  mark; EL 1 elsewhere and ICH keep it; the row's own mark about the row above is untouched; `?45` and
+  line selection after each. The erased-tail fixtures are reworked in the same commit, keeping the
+  padding rule covered where a wrap can still have a gap (a wide glyph or block that wrapped whole and was
+  then overwritten by something narrower). **Done.** Ending a wrap marks the row below dirty, because an EL 0
+  over a column nobody wrote changes no cell and the window would keep the old URL grouping. Since `R263.40` a DCH is the test's
+  example, and the erased-tail fixtures are back to `main`'s form.
+- **263.2 — ED ends the wrap of every row it clears.** ED 0, ED 1 and ED 2, including the row below the
+  last cleared one and, per `R263.2`, the first screen row. Tests on both screens, with scrollback above,
+  and for ED 1 on the last column of the last row, which is ED 2. The
+  `multicell_ops` fuzz target asserts that no row whose last column an erase blanked still wraps. **Done.** No
+  committed seed reached the oracle, so one was added. A five-minute run found nothing (125,409 runs, 416
+  exec/s, cov 15224, ft 78878); the local corpus reaches the oracle in 318 of 5,856 inputs.
+- **263.3 — End-to-end reflow tests.** The file becomes `freminal-terminal-emulator/tests/reflow_wrap_marks.rs`:
+  wrapped rows join on widening, `\r\n` rows do not, erased and rewritten rows do not, and narrowing then
+  widening restores both kinds. The test that reads a recording is dropped, and the printing tests become
+  assertions. Lands with 263.1, whose fix the third needs. **Done** with 263.1.
+- **263.4 — Documents.** `docs/vt/` entries for EL, ED, ECH, DCH and ICH, each saying where xterm is matched and
+  where it is not; a `fixed` changelog fragment. The
+  `DESIGN_DECISIONS.md` record and B.89 were written before the code, as the orchestrator asked. The
+  `?45` entry changes too, since it says which rows a backspace steps back onto. **Done.**
+- **263.5 — Branch review and fixes.** The review found one place where the new rule broke a wrap it must
+  keep: text typed in insert mode opened its columns through ICH, which ended the wrap of a tall block it
+  tore. Both insert paths now share one primitive that tears blocks without ending a wrap, and the fuzz
+  target checks that writing never ends one. EL 1 and ED 1 judge how far they reach only when there is a wrap
+  to end. The re-review led to `R263.7` and to the corrected fuzz driver (263.C4, 263.C5). Criterion and the
+  five-minute fuzz run passed on the final code; see the measurements.
+
+### Task 263 cleanup entries
+
+- **263.C1 — Moving lines leaves the same stale mark.** Found by the branch review. IL, DL and a scroll
+  inside a region keep the top row's join (`restore_slot_join`), so the row above is still marked as wrapped
+  onto whatever line lands there. `abcdefghijklm`, `two`, then `CSI 2;1 H CSI M` at 10 columns widens to
+  `abcdefghijtwo`. It predates this task and matches xterm; Ghostty resets the flag and says VTE and iTerm2 do
+  too. **Scheduled:** `FUTURE_PLANS.md` B.90, because departing from xterm there needs a maintainer ruling
+  of its own, as `R263.1` was for EL 2.
+- **263.C2 — The fuzz target called an evicted block torn.** Found by this task's fuzz run; it fails on `main`
+  too. The trace shows a false alarm. A four-row block was packed whole, the scrollback limit dropped its top
+  row while the others could not be read, and an unscroll brought those back under a blank row. The buffer
+  never tore it. **Fixed here:** the oracle remembers each tall block's top row number and excuses the block
+  only once that row has left the buffer. The input is kept as a regression, `block_top_evicted_while_packed`.
+  The crash file the run left behind differs from it in one byte that decoding ignores: same 44 operations, and
+  the same failure on `main`'s code. It passes on the final code.
+- **263.C3 — Text typed in insert mode never wraps.** Found by the re-review; older than this task.
+  **Scheduled:** Task 264.
+- **263.C4 — The fuzz target fails after a resize with a partial block on the alternate screen.** Found by the
+  re-review; older than this task. First reported as a buffer bug, which the trace refuted. A width change on
+  the primary screen made the driver forget the known partial blocks of both screens, though only the primary
+  reflows. A fuzzer reached it in under four minutes. **Fixed here** (`R263.8`).
+- **263.C5 — The fuzz target could excuse a torn block.** Found by checking every event that moves, tears or
+  packs rows against what the driver remembers, after 263.C2 and 263.C4. It had blind spots, all needing a whole
+  block with the same size, text and column as a partial one: a reflow of the primary screen behind the
+  alternate one; an alternate-screen height shrink; and a block erased in the same operation that evicts its top
+  row. Only the first is on `main`; the fix for 263.C2 introduced the other two. The old driver accepts a torn
+  block in the first two and the corrected one reports it. **Fixed here:** a screen's memory is dropped when
+  that screen's rows are replaced, whichever screen shows. Compressed history is judged at the end of each input
+  (`R263.10`). What is still not judged:
+  - damage in rows dropped before the input ends;
+  - a torn block that matches a partial one remembered on that screen. While any row is compressed, that lasts
+    even after the partial one is gone;
+  - a block whose top row left the buffer while a row it should still cover was compressed.
+
+  Notes:
+
+  - The first version followed row numbers. The review showed that a scroll region starting at the top row can
+    raise them past a partial block that has not moved, which made a new false alarm (R17). Fixed before the
+    gate run.
+  - Forgetting after a full reset and after a cleared alternate screen has no test of its own. The memory empties
+    at the next check anyway, so a test could not tell the difference. Only the width change alters a result.
+  - The check also no longer reads a compressed row below a readable top-left cell. That is a guard: the layout
+    has not been observed, and its test is made by hand. The local corpus also passes with the guard removed.
+  - Replaying the 8,424 local and committed inputs through the corrected check finds nothing. 865 of them
+    compress. 309 change the width behind the alternate screen, 11 of those with a partial primary block
+    remembered, and none with a matching whole block too.
+- **263.C6 — Return `multicell_ops` to 4 nightly minutes.** The nightly plan cannot expire an entry, so the
+  increase of `R263.11` stays until someone removes it. **Scheduled:** Task 264, once 14 nightly runs have
+  finished; if it closes earlier, the entry moves on with its date.
+- **263.C7 — Restoring saved screen rows can bring back half a text sizing block.** Found by the third review, by
+  reading; `main` has the same code. `blank_cut_blocks` checks that a block's rows would fit in the copied range
+  and not that its top row is there, so a leftover lower half is copied as if whole. Reset Terminal uses it.
+  Three readers agreed before anyone ran it. It then reproduced on this branch and on `d337e475`: the lower half
+  comes back on row 3. **Fixed here** (`R263.12`): a block cell is copied only when the range also holds the
+  block's top-left cell. The fault was found on a 4x6 screen. The
+  regression input shows it on 4x5, because the target has no 6-row screen; the unit tests use 4x6.
+- **263.C8 — Two ED 0 benchmarks give no usable time.** `erase_to_end_of_display_80x24` and
+  `erase_to_end_of_display_from_home_80x24` ranged from -33% to +61% between Criterion rounds on a quiet machine. No
+  time from either is evidence until that is diagnosed. **Scheduled:** `FUTURE_PLANS.md` B.93 (`R263.19`), because
+  diagnosing a benchmark is its own investigation. The second was corrected afterwards (263.C9). It is much steadier
+  and still not fit to judge a small change.
+- **263.C9 — Three new benchmarks timed teardown.** Found by the pull request's review. The ED 0 case from home and the
+  two snapshots after EL 2 dropped the buffer, the snapshot or the emulator inside the timed part. **Fixed here:** they
+  use `iter_batched` or `iter_batched_ref` and return the value, which Criterion 0.8.2 drops after stopping the clock.
+  Plain `iter` would still time it. Timed again; no instruction count changed.
+- **263.C10 — An erase ended the wrap of a row the block had left.** Found by the pull request's review; **introduced by
+  this branch**. `erase_tall_block_from` worked out a tall block's rows from its shape. When the top rows had been
+  evicted and an unrelated line stood there, that line lost its wrap, which splits it in a copy, a selection and a
+  resize. **Fixed here** (`R263.20`), with the reproducer as a unit test and a fuzz regression input. The fuzz check had
+  listed this kind of fault under "not held"; it now holds it. **Audit:** the lead reported this
+  function as the only site of the branch with the fault. The reviewer **refuted** that; see 263.C12 and 263.C13.
+- **263.C11 — Copying a block's lower half can copy another block's text.** Found by that audit; reproduced on
+  `d337e475`. **Scheduled:** Task 264 (`R263.21`), which holds the steps.
+- **263.C12 — A line move erases a block's lower half instead of moving it.** Found by that audit; older than this task,
+  but **this branch made it worse**: the erase now also ends the wrap of the half's row, which splits its line. IL, RI
+  and SD (`erase_blocks_met_by_lines`) and a scroll of a region above the half (`erase_blocks_crossing_seam`) took the
+  block's top from its shape. DL had the opposite error with fewer rows above the half than it had lost. **Fixed here**
+  (`R263.23`): a block counts as cut from above only if the row above holds its previous row.
+- **263.C13 — A row's wrap was judged at the wrong column.** Found by the reviewer refuting the audit of 263.C10;
+  **introduced by this branch**. The code took the row's current last column instead of the one it wrapped at, which
+  the buffer records. Two cases split a line that `main` keeps whole: a row wrapped at a right margin, and DECDWL. Three
+  left a stale mark, as `main` does: DECDWL over a block at the wrap column, and two on a widened alternate screen.
+  **Fixed here** for all five, by using the recorded column. The fuzz check made the same assumption and could not see
+  it; it now uses the record too. A row with no record is still judged at its current last column. **Superseded by
+  `R263.27` and `R263.40`:** no erase reads the record now.
+- **263.C14 — What DECALN leaves of a block can vanish.** Found by the second audit by reading; run by the lead on
+  `d337e475` and on this branch, with the same result. DECALN overwrites a block's lower rows and leaves its top rows in
+  the scrollback, which also makes "a block only loses whole rows from the top" false. Two code comments said that and
+  are corrected. **Scheduled:** Task 264, which holds the steps.
+
+- **263.C15 — EL 0 split lines it had erased nothing from.** Found by the third audit (R57) and by running R51;
+  **introduced by this branch**. With a left margin, a stale record, or the cursor right of the column a row wrapped at,
+  EL 0 over blank columns ended a real wrap. **Fixed here** (`R263.30`).
+- **263.C16 — EL 0 looked for the wide character at column 0.** Found by the lead building the case the text rule leaves;
+  **introduced by this branch**. With a left margin and old text in the gap, a real wrap was ended. **Fixed here**
+  (`R263.32`).
+- **263.C17 — A scroll inside left and right margins leaves the wrap column behind.** Found by the second audit (R51); the
+  record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. Since `R263.40` no erase reads the
+  record, so that is all it does. **Scheduled:** Task 264, which holds the sizing.
+- **263.C18 — ED 1 on the last cell of a double-width last row is not a full clear.** Found by the third audit (R62), run by
+  the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Scheduled:** Task 264.
+- **263.C19 — The column a wrap landed on is not recorded.** Found by the lead building the case option A leaves;
+  **introduced by this branch**. With margins turned off, reset or changed after the wrap, EL 0 over old text in a wide
+  character's gap ended a real wrap. **Fixed here** (`R263.40`). Nothing needs that column any more, so it is not scheduled.
+- **263.C20 — EL 0 counted text that was not the wrapped line's.** Found by the fourth audit (R68 to R70), run by the lead;
+  **introduced by this branch**. Old text right of the wrap column, or a tall block's lower half, made EL 0 split a line it
+  had not touched, without any margins on a double-width row. **Fixed here** (`R263.36`), which also ends the split of
+  263.C17. **Not enough:** the fifth audit found eight more (R78 to R85). `R263.40` ends the whole group.
+- **263.C21 — The fuzz check would have reported a correct buffer.** Found by the fourth audit (R73). It asked the same wrong
+  question as 263.C20, so it demanded those splits. **Fixed here.**
+- **263.C22 — The fuzz target rarely reaches EL 0 on a wrapped row.** Found by the lead while counting for `R263.39`; the EL 0
+  rules are this branch's. The 13,289 saved inputs hold 430 such erases, and the 129 committed ones hold 8. The evidence for
+  EL 0 is the comparison of two builds, not the fuzz runs. **Scheduled:** Task 264.
+- **263.C23 — `one` and `two` still join when EL 0 follows each word.** Older than this task, the same on `d337e475`: EL 0 past
+  column 0 ends no wrap (`R263.40`). **Scheduled:** Task 264, which holds the reproduction.
+- **263.C24 — fish leaves some wrapped commands of wide characters in two lines.** Found by recording shells for the ECH and DCH
+  question; the same on `d337e475`. fish sends `CR LF` itself at some row ends, and no wrap is marked there. On
+  `d337e475` such a row could still join by a mark left from an earlier, longer command, and now it does not (10 of
+  150 random sessions, and 4 of 100 in the run with Tab and Ctrl-D; 38 of the 150 have such a row on `d337e475` too). **Scheduled:** Task 264.
+
+### Task 263 measurements
+
+`R263.5` (orchestrator): Callgrind instruction counts run now; the Criterion passes wait for a scheduled
+window. "Before" is a plain export of `d337e475`.
+
+**Prediction, written before any measurement:** ED moves most, because clearing rows that are already blank
+was very cheap and each cleared row now also has its mark checked. The wide-line edits and
+`build_snapshot()` should not move beyond noise.
+
+**The prediction was wrong on both counts that mattered.** EL 1 moved most, not ED, and the wide-line edits
+did move. Only `build_snapshot()` held. First pass, instructions, `d337e475` against `1732cc78`:
+
+| Benchmark                              | Before  | After   | Change |
+| -------------------------------------- | ------- | ------- | ------ |
+| `el1_to_head`                          | 37,440  | 40,840  | +9.08% |
+| `erase_to_end_of_display_80x24`        | 395     | 425     | +7.59% |
+| `ech_from_continuation`                | 21,280  | 22,073  | +3.73% |
+| `erase_display_200x50`                 | 94,294  | 97,776  | +3.69% |
+| `erase_display_80x24_bce`              | 68,722  | 70,409  | +2.45% |
+| `dch_on_continuation`                  | 47,000  | 47,793  | +1.69% |
+| `el0_from_continuation`                | 460,240 | 460,873 | +0.14% |
+| `ich_on_continuation`                  | 243,264 | 243,191 | -0.03% |
+| `su_margins_straddle`, `sd_..`         |         |         | 0      |
+| `build_snapshot()`, six measured cases |         |         | 0      |
+
+- **EL 1 is fixed, not accepted.** It worked out how far the erase reached on every call, even with no wrap to
+  end. EL 1 and ED 1 now look for a wrap first.
+- **`R263.6`** (orchestrator): ED 0's +7.59% is accepted. That benchmark leaves the cursor on the last cell, so
+  it erases almost nothing and 30 fixed instructions look large. A case that starts from home is added, and
+  both numbers are reported.
+- The full clears are the worst case: every row in them really is wrapped, at about 70 instructions a row.
+
+Final figures, on the committed code.
+The case that starts from home showed that ED 0 did cost something
+(+6.01%), so `R263.6` was not stretched to cover it. A single row lookup in the shared helper barely helped
+and took ECH to +7.50%, so it was dropped. Starting the new line in the loop that already clears each row
+fixed it:
+
+| Benchmark                                 | Before  | After   | Change |
+| ----------------------------------------- | ------- | ------- | ------ |
+| `erase_to_end_of_display_from_home_80x24` | 30,313  | 30,565  | +0.83% |
+| `erase_to_end_of_display_80x24`           | 395     | 421     | +6.58% |
+| `erase_display_200x50`                    | 94,120  | 94,385  | +0.28% |
+| `erase_display_80x24_bce`                 | 68,706  | 68,841  | +0.20% |
+| `el1_to_head`                             | 37,440  | 39,229  | +4.78% |
+| `ech_from_continuation`                   | 21,280  | 22,073  | +3.73% |
+| `dch_on_continuation`                     | 47,000  | 47,793  | +1.69% |
+| `el0_from_continuation`                   | 460,240 | 460,909 | +0.15% |
+| `el0_unwrapped_80x24`                     | 60,000  | 60,397  | +0.66% |
+| `el0_wide_gap_80x24`                      | 4,584   | 7,872   | +72%   |
+| snapshot, `after_el2_wrapped`             | 75,081  | 86,709  | +15.5% |
+| snapshot, `after_el2_unwrapped`           | 58,003  | 58,003  | 0      |
+
+ICH is +0.05%, SU and SD are unchanged, and so are the ten existing `build_snapshot()`
+cases that were counted. What is left buys the wrap check on each erased row. Two of the new cases are over the 5% limit:
+
+- **EL 0 that keeps a wide character's wrap** goes from 191 to 328 instructions an erase (346 before
+  it stopped looking up the start of the character twice). It erases one column, so
+  the base is tiny. The cost is deciding whether to keep the wrap, and only a wrapped row pays it.
+- **The snapshot after EL 2 on a wrapped row** costs 11,628 instructions more. The row below now starts a new
+  line, so it is flattened again. The snapshot stores that line break, so the work is needed. A row that does not
+  wrap costs nothing extra.
+
+A first count gave +6.41% for `el0_unwrapped_80x24`. It was wrong: the benchmark checked its fixture with 24
+erases, and Callgrind counted those in every EL 0 benchmark in the file. The check is gone. A check of a
+benchmark's fixture must not call the function being counted, even outside the timed part. The snapshot benchmarks
+do call `build_snapshot()` at setup. They were counted call by call, and need to be again.
+
+A count repeats exactly for one build. Between two builds of the same product code it moved by up to 0.2%.
+
+The check at the end of each fuzz input, replaying the same 8,398 inputs (Callgrind, two runs each, on a replay
+program built without the sanitizer):
+
+| Variant                                  | Instructions (billions) | Change | Inputs judged again |
+| ---------------------------------------- | ----------------------- | ------ | ------------------- |
+| No final check                           | 24.326 / 24.337         |        | 0                   |
+| Hidden primary judged only if compressed | 24.474 / 24.476         | +0.59% | 418                 |
+| Hidden primary always judged (kept)      | 24.443 / 24.439         | +0.45% | 1,495               |
+
+The middle variant scans the rows after every checked operation to know whether they are compressed. The others
+do not, so the inversion belongs to how it was written and not to the rule.
+
+Repeated on the final code for the two variants that matter, on the 8,398 inputs: 20.461 / 20.455 without the
+final check and 20.547 / 20.545 with it, +0.43%. Executions per second were tried on the final code and are
+unusable: five of ten samples began with the machine at most 6% idle. The one pair that began quiet gave 282
+without the check and 275 with it, which is a single pair and weak evidence.
+
+**Fuzz gate**, on `10c83ead` in the exclusive window: `multicell_ops` for 301 seconds, 103,237 runs from 8,398 saved
+inputs, no failure.
+
+**Criterion**, in the same window: six before-and-after rounds of 31 benchmarks, every sample at least 97% idle at
+its start. Round 1 followed a period of heavy load and was out of line (+28% on cases whose instruction counts are
+equal), so the spare replaces it.
+The figures are medians of the five round medians. Keeping round 1 instead of the spare changes no conclusion.
+`el0_wide_gap_80x24` rose 43% (251 to 359 ns for 24 erases). It returns its buffer, so no teardown is in it.
+
+The corrected benchmarks (263.C9) were timed again in a second window, five rounds after a discarded first one:
+
+| Benchmark                                 | Before  | After   | Change | Rounds          |
+| ----------------------------------------- | ------- | ------- | ------ | --------------- |
+| snapshot, `after_el2_wrapped`             | 4.58 us | 4.76 us | +3.8%  | -3.6% to +7.3%  |
+| snapshot, `after_el2_unwrapped`           | 2.77 us | 2.61 us | -5.7%  | -11.4% to -4.8% |
+| `erase_to_end_of_display_from_home_80x24` | 6.24 us | 6.24 us | 0.0%   | -8.0% to +12.4% |
+
+- **The band is about 6% here.** The unwrapped snapshot was faster in every round with identical instruction counts, so
+  that much comes from the build. Times can therefore speak only to the kept wrap; the counts are the evidence for
+  everything else.
+- The wrapped snapshot had read +8% with teardown timed. The lead predicted it would rise once the base shrank. It fell.
+
+**After 263.C10** (`b73c44e1`), two Callgrind runs each. Two published counts moved, both snapshots, and both repeat:
+
+| Benchmark                       | Before | Published | Now    | Change |
+| ------------------------------- | ------ | --------- | ------ | ------ |
+| snapshot, `after_el2_wrapped`   | 75,081 | 86,709    | 86,661 | +15.4% |
+| snapshot, `after_el2_unwrapped` | 58,003 | 58,003    | 57,977 | -0.04% |
+
+263.C10 changed no snapshot code, so the likely cause is how the build is laid out; that was not checked. Every other
+count is the same. The times above were taken before 263.C10 and not repeated.
+
+The fuzz gate was run again on that code: `multicell_ops` for 301 seconds on a shared machine, 81,096 runs, no failure.
+
+**After `R263.30` and `R263.32`** (`50688efd`), two identical Callgrind runs each, the same benchmark files on both sides:
+
+| Benchmark                                 | Before  | After   | Change |
+| ----------------------------------------- | ------- | ------- | ------ |
+| `erase_to_end_of_display_from_home_80x24` | 30,313  | 30,565  | +0.83% |
+| `erase_to_end_of_display_80x24`           | 395     | 421     | +6.58% |
+| `erase_display_200x50`                    | 94,164  | 94,429  | +0.28% |
+| `erase_display_80x24_bce`                 | 68,695  | 68,830  | +0.20% |
+| `el1_to_head`                             | 37,440  | 38,389  | +2.53% |
+| `ech_from_continuation`                   | 21,280  | 22,073  | +3.73% |
+| `dch_on_continuation`                     | 47,000  | 47,793  | +1.69% |
+| `ich_on_continuation`                     | 243,264 | 243,264 | 0      |
+| `el0_from_continuation`                   | 460,240 | 461,108 | +0.19% |
+| `el0_unwrapped_80x24`                     | 60,000  | 60,516  | +0.86% |
+| `el0_wide_gap_80x24` (changed meaning)    | 4,584   | 6,408   | +40%   |
+| `el0_wide_gap_old_text_80x24` (new)       | 8,856   | 14,208  | +60%   |
+| snapshot, `after_el2_wrapped`             | 75,081  | 86,709  | +15.5% |
+| snapshot, `after_el2_unwrapped`           | 58,003  | 58,003  | 0      |
+
+SU and SD, the scrollback erases and the other six `build_snapshot()` cases are equal on both sides. `el0_wide_gap_80x24` used
+to time the wide character exception and now times an erase of blanks, so neither its earlier +61% (4,584 to 7,368, at
+`d1aa6e32`) nor its +43% in time can be compared across this commit.
+
+The fuzz gate on that code: `multicell_ops` for 301 seconds on a shared machine, 82,970 runs, no failure.
+
+**After `R263.36`** (`8e219a88`) four counts moved, all EL 0's: `el0_from_continuation` 461,309 (+0.23%), `el0_unwrapped_80x24`
+60,637 (+1.06%), `el0_wide_gap_80x24` 6,864 (+50%) and `el0_wide_gap_old_text_80x24` 14,448 (+63%). The rest of the table above
+repeats exactly. The fuzz gate: 80,606 runs in 301 seconds on a shared machine, no failure.
+
+**EL 0 never ends a wrap that `50688efd` keeps** (`R263.36`). A program linked both builds, fed them the same random bytes and
+resizes, and compared cells, wraps, wrap columns and the cursor after every step. The one difference allowed was at an EL 0:
+the old build ends the cursor row's wrap and the new one keeps it.
+
+| Sequences | Steps       | EL 0 on a wrapped row | Both end  | Both keep | Only the new one keeps | Anything else |
+| --------- | ----------- | --------------------- | --------- | --------- | ---------------------- | ------------- |
+| 3,000,000 | 234,683,177 | 6,670,593             | 5,395,498 | 1,101,838 | 173,257                | 0             |
+
+With the two builds swapped it reports violations within 116 sequences, so it can fail. Each sequence stops at its first
+difference, so nothing is known about what follows one.
+
+**How often the fuzz check accepts either outcome**, as a share of EL 0 on a wrapped row, counted in a scratch copy:
+
+| Inputs                                       | EL 0 on a wrapped row | Either accepted | Share | Of those, margins off |
+| -------------------------------------------- | --------------------- | --------------- | ----- | --------------------- |
+| The random inputs of the comparison above    | 6,670,593             | 89,065          | 1.3%  | 34,634                |
+| `multicell_ops`, 13,289 locally saved inputs | 430                   | 2               | 0.5%  | 2                     |
+| `multicell_ops`, 129 committed inputs        | 8                     | 0               | 0     | 0                     |
+
+Applied to the first row, the check's rules expect 1,275,095 wraps kept, exactly as many as the new build kept.
+
+**EL 0 past column 0 leaves every wrap as `main` does** (`R263.40`). A program linked `d337e475` and the final code, fed both the
+same random bytes and resizes, and compared cells, wraps, wrap columns and the cursor after every step. Two runs of
+3,000,000 sequences each:
+
+| Run                                    | Steps       | EL 0 past column 0 | On a wrapped row | Of those, builds still equal | Violations |
+| -------------------------------------- | ----------- | ------------------ | ---------------- | ---------------------------- | ---------- |
+| Every operation                        | 240,000,000 | 25,804,107         | 6,564,882        | 3,209,449                    | 0          |
+| Without the erases that may end a wrap | 232,748,359 | 27,241,786         | 9,638,314        | 9,638,308                    | 0          |
+
+- **Two checks.** While the builds are equal, they must stay equal across such an EL 0. At every one, equal or not, neither build may
+  change a wrap or a recorded wrap column.
+- **The limit.** An erase that is meant to differ makes the builds diverge, in 84% of the sequences of the first run. From there
+  only the second check holds. The second run leaves those erases out, so nearly all of it is compared in full.
+- **The control.** With one EL 0 past column 0 (from column 7) made to end the wrap, both checks fail, each within 200 sequences.
+- **Ten sequences of the second run differ for another reason,** and all ten were read: `main` erases what is left of a block whose
+  top has gone, and this branch moves it (`R263.29`). No wrap differs.
+- The byte tests for EL 0 past column 0 were also run on `d337e475`, and all pass there.
+
+**After `R263.40`**, two identical Callgrind runs each. The four EL 0 counts are the only ones that moved:
+
+| Benchmark                     | Before  | After   | Change |
+| ----------------------------- | ------- | ------- | ------ |
+| `el0_from_continuation`       | 460,240 | 460,280 | +0.01% |
+| `el0_unwrapped_80x24`         | 60,000  | 60,024  | +0.04% |
+| `el0_wide_gap_80x24`          | 4,584   | 4,608   | +0.52% |
+| `el0_wide_gap_old_text_80x24` | 8,856   | 8,880   | +0.27% |
+
+That is one instruction per erase. The +50% and +63% above were the cost of deciding what an erase had erased. Both wide gap
+benchmarks now time a plain EL 0 past column 0, so `R263.35` applies to them again. They were not timed (`R263.41`).
+
+The fuzz run on that code: `multicell_ops` for 301 seconds on a machine that was also building, 39,977 runs, no failure.
+
+**What still splits a line that `d337e475` keeps whole:** ECH and DCH, wherever they act on the row, by the rule matched to xterm. Run on
+both at 10 columns: `abcdefghijklm`, the cursor on `e`, DCH 1, widened. `d337e475` gives `abcdfghijklm`, the final code `abcdfghij` and
+`klm`. No other operation ended a wrap in the comparison above, apart from the erases ruled to.
+
+**What that does to a command being edited.** Shells were recorded at 20 columns with clean configurations: a wrapped command, the
+cursor moved into it, then 35 random edits (deleting characters and words, inserting, yanking, undoing). The bytes were replayed on
+both builds, and after every edit the wraps between the command's rows were compared. Line selection and widening were looked at only in
+a separate set of 96 fixed edits.
+
+| Shell | Sessions | Steps  | DCH that ended a wrap | Sessions with a command split that `d337e475` keeps whole |
+| ----- | -------- | ------ | --------------------- | --------------------------------------------------------- |
+| zsh   | 700      | 27,300 | 5,020                 | 0                                                         |
+| bash  | 250      | 9,750  | 170                   | 0                                                         |
+| fish  | 150      | 5,850  | 0                     | 10 (263.C24)                                              |
+
+Those runs left out Tab and Ctrl-D, which print lists under the command. A second run included both: 700 sessions, 27,300 steps, the same
+number of rows on both builds at every step. Every row joined on `d337e475` and not here was classified, 260 in 107 sessions:
+
+| Shell | Sessions | With a difference | Completion list rows | Shell had exited | Raw key echo or other output | Command split |
+| ----- | -------- | ----------------- | -------------------- | ---------------- | ---------------------------- | ------------- |
+| zsh   | 400      | 74                | 74                   | 0                | 0                            | 0             |
+| bash  | 200      | 16                | 0                    | 16 (Ctrl-D)      | 0                            | 0             |
+| fish  | 100      | 17                | 7                    | 0                | 6                            | 4 (263.C24)   |
+
+- **zsh** ends the wrap and restores it in the same redraw: after each DCH it writes the row's last character and the next row's first,
+  which autowraps. **bash** deletes only on the command's last row; the 170 are commands that got a row shorter. No shell sent ECH.
+- **Not covered:** vi mode, plugins that redraw the line, right prompts, other widths, and other programs' line editors.
+
+### Task 263: the EL 0 rule and fish
+
+The re-review found that fish loses a real wrap when a character is inserted into the first row of a wrapped
+line of wide characters. The last one no longer fits, so fish sends EL 0 for the one column left over, then
+`CR LF`. The orchestrator asked whether the EL 0 rule could go. Measured on a copy of the code:
+
+| Case, at 20 columns                               | EL 0 ends the wrap | Never  | Only from column 0 | Kept for a wide character's gap |
+| ------------------------------------------------- | ------------------ | ------ | ------------------ | ------------------------------- |
+| `one` / `two` after EL 2                          | Apart              | Apart  | Apart              | Apart                           |
+| `one` / `two`, EL 0 before the text               | Apart              | Joined | Apart              | Apart                           |
+| `one` / `two`, EL 0 after the text                | Apart              | Joined | Joined             | Apart                           |
+| fish, wide characters                             | Lost               | Kept   | Kept               | Kept                            |
+| 19 columns of text over a line of wide characters | Apart              | Joined | Joined             | Joined                          |
+| Tests that fail                                   | 0                  | 6      | 6                  | 1                               |
+
+The last column keeps the wrap only when EL 0 starts past column 0 and the columns it blanks are fewer than
+the wide glyph or block starting the next row needs, which is the test `wrap_gap_joins` already makes for copy
+and word selection. **Adopted (`R263.7`).** The one test it fails erased exactly such a gap, so it pinned the old
+rule. The last row but one is what the rule still gets wrong, and is recorded as a known limit.
+
+**Replaced by `R263.40`,** which takes the "Only from column 0" column. Its cost was measured here from the start: the third row
+joins, as on `main`.
+
+### Task 263 verification
+
+The version's three commands, `cargo xtask vt check`, `cargo xtask changelog check`,
+`cargo xtask lint-markdown` and `cargo xtask check-windows`. Every new test is run against the unfixed code
+first and must fail there, except those for behaviour that stays. The buffer and `terminal_state` fuzz
+targets replay clean. Erase and `build_snapshot()` benchmarks run before and after, once the maintainer
+agrees to share the machine.
+
+---
+
+## Task 264 — Insert-Mode Text Never Wraps
+
+**Stub.** Allocated by the maintainer from 263.C3. Decomposed when activated.
+
+Text typed in insert mode (IRM) past the last column is lost instead of wrapping.
+
+- **Reproduction:** on a 10x5 screen, `ESC [ 4 h` then `abcdefghijklmn`
+  (`1b 5b 34 68 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e`). freminal shows one row, `abcdefghin`: each
+  character after the tenth overwrites the last column, so `jklm` is lost. Expected: `abcdefghij`, wrapped onto
+  `klmn`. The same at `d337e475`, before Task 263.
+- **Cause:** the columns for each character are opened before it is written, and `Buffer::insert_spaces` calls
+  `settle_wrap`, which drops the pending wrap. That is right for ICH (`CSI @`) and wrong for a write. Both use
+  `insert_spaces`, so the fix has to tell them apart.
+- **Reference terminals, from source:** xterm (`dotext`) resolves the pending wrap with `WrapLine` before the
+  write that calls `InsertChar`. Ghostty (`print`) also wraps first, and then inserts only when not at the end of
+  the line. tmux (`screen_write_cell`) opens the columns first, but that leaves its cursor past the last
+  column, so it still wraps. kitty's draw loop inserts after its own wrap check; confirm that at activation.
+- **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
+  deferred `R263.4`, and it needs its own insert benchmarks.
+- **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
+- **Also here:** 263.C11, 263.C14, 263.C17, 263.C18, 263.C22 to 263.C24, below.
+- **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
+  right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
+
+### Task 264: copying what is left of a tall block
+
+A tall block whose top rows were evicted leaves its lower rows on the screen, and any row can come to stand above
+them. `write_block_once` still takes the missing rows' place from the block's shape. Reproduced on `d337e475`,
+before Task 263.
+
+**Common setup**, rows and columns counted from 0:
+
+1. `Buffer::new(10, 3).with_scrollback_limit(2)`.
+2. `set_cursor_pos(Some(8), Some(0))`, then `insert_multicells` with one block: scale 2, text `x`, width 1,
+   `WidthSource::Explicit`, `Irm::Replace`. It covers columns 8 and 9 of rows 0 and 1.
+3. `handle_lf()` five times, then `unscroll_n(2)`.
+4. `set_cursor_pos(Some(0), Some(0))`, then `insert_lines(1)`.
+5. `set_cursor_pos(Some(0), Some(0))`, then `insert_text` of `abcdefghijk`.
+
+The buffer then holds 3 rows and no scrollback. Row 0 is `abcdefghij` with no block cell and wraps onto row 1. Row 1 is
+`k`, with the block's lower half (`dy` 1) on columns 8 and 9. `wrapped_onto_a_blocks_lower_half` in
+`freminal-buffer/src/buffer/erase_wrap_tests.rs` builds exactly this.
+
+- **263.C11 — another block's text is copied** (`write_block_once`, `flatten.rs`).
+  - **Steps:** after the setup, `set_cursor_pos(Some(8), Some(0))` and insert a second block: scale 1, text `x`, width 2.
+    It covers columns 8 and 9 of row 0 only. Then copy row 1 alone:
+    `extract_text(row_number_at(1), 0, row_number_at(1), 9)`.
+  - **Expected:** `k`. **Actual:** `k`, seven spaces, `x`. The `x` is the second block's.
+  - **Cause:** the function goes up `dy` rows and accepts any block's top-left cell there. It does not ask whether that
+    cell has this block's shape. `holds_whole_block` (`row_restore.rs`) makes that comparison.
+- **263.C14 — what DECALN leaves of a block vanishes in a scroll** (`erase_blocks_torn_by_lines`, `multicell/mod.rs`).
+  - **Steps:** `Buffer::new(10, 5).with_scrollback_limit(10)`; the cursor at column 0, row 3 and a block of scale 2, text
+    `x`, width 1; the cursor at column 0, row 4 and `handle_lf()` four times; `screen_alignment_test()`;
+    `unscroll_n(1)`; the cursor at column 0, row 0 and `insert_lines(2)`; `set_scroll_region(2, 3)`;
+    `scroll_region_up_n(1)`.
+  - **Expected:** the block's top row moves up one row. **Actual:** it is erased.
+  - **Cause:** direction Up counts the rows a block should still have below the one it was found on, and DECALN has
+    overwritten them. `holds_whole_block` (`row_restore.rs`) does not notice such a remnant either, by reading, so a
+    restore copies it as if whole.
+- **Verification:** a unit test for each that fails before the fix.
+
+### Task 264: the recorded wrap column after a margin scroll
+
+263.C17. A scroll inside left and right margins moves the text of some columns. The wrap mark and `Row::wrap_column` stay
+with the slot.
+
+- **On `d337e475`:** 10x2, `CSI ?69h CSI 1;4s CSI 1;1H abcdef CSI 1;6s CSI 2;1H ABCDE中G CSI 2;1H U+0301`. The mark goes to the
+  `D` in column 3, because the record still says 3.
+- **Only combining marks are affected.** No erase reads the record.
+- **Sizing, by reading:** about 30 to 50 lines in three places. `scroll_slice_up_columns` and `scroll_slice_down_columns`
+  carry every margin scroll. `advance_row_for_wrap` must also record the wrap that causes such a scroll; it records
+  none today, so moving records alone does not fix the case. Nothing in reflow changes.
+- **To decide:** when a record moves, stays or is dropped, since only some of the columns move and the marks do not.
+- **Constraint: `Row` and `Cell` must not grow.** Growth of either is a stop condition.
+- **Verification:** the case above, the combining character tests, `su_margins_straddle` and `sd_margins_straddle`.
+
+### Task 264: words cleared after they are printed
+
+263.C23. A program that goes back over a wrapped line, prints a word and then clears the rest of the row leaves the old wrap.
+
+- **Steps, the same on `d337e475`:** 10x4, `abcdefghijklm CSI H one CSI K CR LF two CSI K`, then widen to 30 columns.
+- **Expected:** `one` and `two`. **Actual:** `onetwo`.
+- **What does not work:** judging EL 0 by what it blanked, by whose text that was, or by where the row wrapped or landed. Task 263
+  built each of these and each split real lines (`DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap"). From column 1 on, EL 0 must
+  keep every wrap that `main` keeps.
+- **Approach:** none chosen. `FUTURE_PLANS.md` B.89 is the same fault with no erase at all, so look for one answer to both, on
+  the write and not on the erase. If there is none without splitting real lines, close this as a limit.
+- **Verification:** the steps above, the fish session in `reflow_wrap_marks.rs`, and a comparison of two builds on random input.
+
+### Task 264: fish and rows of wide characters
+
+263.C24. When fish 4 reaches the end of a row in a command of wide characters, it can send `CR LF` where bash and zsh let the
+terminal wrap.
+
+- **Steps, the same on `d337e475`:** fish at 20 columns, a prompt, and a command of mixed `a` and U+4E2D over three rows or more. One
+  of the lower rows starts a new line, so widening and a line selection split the command.
+- **To find out first:** when exactly fish sends it, and whether kitty and Ghostty join those rows. A newline cannot be told from a real
+  one, so this may be fish's to fix. If so, close it as a limit.
+
+### Task 264: reaching EL 0 on wrapped rows
+
+263.C22. The `multicell_ops` inputs hold very few EL 0s on a wrapped row (430 in 13,289 saved, 8 in 129 committed). Make the target
+reach them more often, and count them.
+
+### Task 264: ED 1 on a double-width last row
+
+263.C18. `erase_to_beginning_of_display` compares the cursor with the screen's width and not with the halved width of the
+row. On 10x3: `L1`, `L2`, 32 characters, then `CSI 3;1H CSI 2K ESC # 6 abcde CSI 3;5H CSI 1J`. The first screen row stays a
+continuation. Check first what xterm does on a double-width row.
+
+---
+
+## Task 265 — Keyboard Pane Moves
+
+From issue #750. A pane can be split, resized, zoomed and closed, but not rearranged: getting from
+one arrangement to another means closing panes and losing what runs in them. This task moves the
+focused pane through the split tree from the keyboard.
+
+The recon was read-only, against `main` at `1ffb3f1b`. Its findings about freminal come from reading
+the code, not from running it. The issue text was not available to it; the case the issue asks for
+was taken from the orchestrator's description.
+
+### Task 265 recon: what four moves can reach
+
+`R265.1` chose directional moves because they would reach any arrangement from any start. That is
+false. A model of the tree was searched over every arrangement of two, three and four named panes,
+with nested splits in the same direction counted as one run and ratios ignored:
+
+| Panes | Arrangements | Moves only | Moves and "stack with neighbor" |
+| ----- | ------------ | ---------- | ------------------------------- |
+| 2     | 4            | 4          | 4                               |
+| 3     | 36           | 36         | 36                              |
+| 4     | 528          | 480        | 528                             |
+
+All 48 that moves miss are 2x2 grids: two columns of two, or two rows of two. A move never splits a
+lone pane to make a new pair. i3 and sway share the limit and cover it with a separate `split`
+command. Two and three panes were searched from every start; four panes from a row and from 14
+sampled starts, all with the same counts.
+
+### Task 265 rulings
+
+- **`R265.1`** (maintainer) — the operations move the focused pane up, down, left or right, making and
+  collapsing splits as needed. Its stated reason was refuted, see above; `R265.3` closes the gap.
+- **`R265.2`** (maintainer) — keyboard only. Dragging a pane with the mouse is a separate entry,
+  triggered by Task 96.
+- **`R265.3`** (maintainer) — a fifth action, "stack with neighbor", on `Ctrl+Shift+Alt+S`.
+- **`R265.4`** (maintainer) — the hover-focus bug is fixed in this task. It also changes `FocusPane*`,
+  and a default-on setting, so the changelog says so in users' terms.
+- **`R265.5`** (maintainer) — the layout loader fix lands first, in its own pull request
+  (`265.C1`). It loses users' panes today, and would read as scaffolding inside a feature diff.
+- **`R265.6`** (orchestrator) — a move enters a split by geometry, one level deep. freminal keeps no
+  pane focus history, and geometry can be predicted from the screen.
+- **`R265.7`** (orchestrator) — on a swap, sizes stay with the slot, so moving back is an exact undo.
+- **`R265.8`** (orchestrator) — a new split made by a move is even (0.5), as `split` makes it, and no
+  other stored ratio changes.
+- **`R265.9`** (orchestrator) — with a zoomed pane every one of these actions does nothing, as
+  `FocusPane*` does, and is greyed out where applicability is shown.
+- **`R265.10`** (orchestrator) — the divider fix (`265.C2`) stays in this task.
+- **`R265.11`** (orchestrator) — Task 259 owns every pane-topology FREC event; this task adds none.
+- **`R265.12`** (orchestrator) — approved: `Ctrl+Shift+Alt+H/J/K/L` for left, down, up and right, the
+  ownership line, and this task before Task 96.
+- **`R265.13`** (maintainer) — `265.C5` gets its own small pull request, straight after the loader fix
+  and before the rest of this task: keep a copy of the session file before a save replaces it, and name
+  the copy in the toast.
+- **`R265.14`** (orchestrator, on `Q265.C5`) — copies carry the time in their name and the newest five
+  are kept. The name explains itself to someone who finds it in the folder, and the toast names the
+  exact file just written, not the folder.
+- **`R265.15`** — recorded separately by the orchestrator (a `PaneTree` that cannot be empty).
+- **`R265.16`** (orchestrator) — a session with no windows is never saved. It can restore nothing, so
+  writing it only destroys what was there.
+- **`R265.17`** (orchestrator) — `R265.14` stands for unreadable files and partial restores, with two
+  rules: an empty session is never copied, and neither is a file identical to the newest copy.
+- **`R265.18`** (maintainer) — the closing save is skipped when every restored pane ended by itself
+  without receiving any input.
+- **`R265.19`** (orchestrator) — the copy also covers restored panes that ended by themselves without
+  input while others live on, and restored windows that never opened. This closes `265.C6` in this
+  pull request, and subtask 265.6b is dropped. The limit of five copies is stated plainly to users.
+- **`R265.20`** (orchestrator) — the text a toast measures is limited per line, not cached: a cache
+  misses on the first frame and whenever a program changes the text. `265.C7` records the fault.
+
+### Task 265 semantics
+
+`H(A,B)` is A left of B; `V(A,B)` is A above B. A **run** is a maximal chain of splits in one
+direction, so `H(H(A,B),C)` is one run of three. Every rule is stated on runs: the way a run happens
+to be nested is invisible on screen and must not change what a key does.
+
+| Case                                        | Result                                                                           |
+| ------------------------------------------- | -------------------------------------------------------------------------------- |
+| The neighbor in the run is a pane           | The two panes swap; the slots keep their sizes                                   |
+| The neighbor is a split                     | Enter it, one level deep, at the item level with the moving pane's center        |
+| Which side of that item                     | Before it if the center is in its first half, after it otherwise                 |
+| The parent split is in the other direction  | Climb to the nearest split on the move's axis; enter the next item or land by it |
+| The end of an inner run                     | Keep climbing                                                                    |
+| The outer edge, root run on the move's axis | Nothing                                                                          |
+| The outer edge, no split on that axis       | A new root split: `V(A,B)`, B left gives `H(B,A)`                                |
+| A split left with one child                 | The child takes its slot; that ratio is dropped and the others stay              |
+| Focus                                       | Stays on the moved pane                                                          |
+| A zoomed pane, or a tab with one pane       | Nothing                                                                          |
+
+From A above `H(B,C)`, moving C right gives `H(V(A,B),C)` in one press.
+
+**Stack with neighbor** takes the focused pane out of its run and splits the next item of that run in
+the other direction with it, the previous item if there is no next. The two keep their order. In
+`H(A,B,C,D)`, stacking C gives `H(A,B,V(C,D))`, and stacking A then gives `H(V(A,B),V(C,D))`. In a
+split of two panes it turns the split the other way.
+
+i3 and sway climb, wrap the root and flatten the same way. They differ on entering a split: both go
+to its most recently focused child, down to a single window, and they disagree with each other about
+which side of it a move right or down lands on.
+
+### Task 265 interactions
+
+- **Damage.** A move changes the pane order or geometry, which `pane_layout_changed` already reports,
+  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the affected
+  split's rectangle), not GLOBAL; for one key press `Full` is kept.
+- **State keyed on panes.** Broadcast targets, the active pane and the zoomed pane are held by
+  `PaneId` and survive a move. Tree order still decides broadcast send order and which pane is focused
+  after a close.
+- **Task 96.** This task stays out of `pane_grid.rs` and `hidden_sizing.rs`. Both tasks edit
+  `panes/mod.rs` and `app_impl.rs`, so they run one after the other.
+
+### Task 265 subtasks
+
+Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
+commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
+Only `265.C1` and `265.C5` to `265.C7` are authorized so far.
+
+- **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
+  position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
+  _Tests:_ each direction's axis and side.
+- **265.2 — Divider identity (`265.C2`).** _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`.
+  A divider identifies its own split. _Tests:_ dragging the outer divider of `H(H(A,B),C)` changes the
+  outer ratio only.
+- **265.3 — The tree operations.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
+  stack, as pure changes to the tree. _Tests:_ one for each row of the table; over every tree of four
+  panes, no pane is lost or duplicated; a swap and the move back restore every ratio; a 2x2 grid is
+  reached from a row.
+- **265.4 — Actions and bindings.** _Files:_ `keybindings.rs`, `actions.rs`,
+  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults (the
+  default count goes from 50 to 55) and dispatch. _Tests:_ parsing, defaults, dispatch, and
+  no effect when zoomed or with one pane.
+- **265.5 — Hover focus (`265.C3`).** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
+  change or move, hovering takes focus again only once the pointer moves. _Tests:_ a still pointer
+  does not take focus; a moved one does; a click always does.
+- **265.6 — Drawing and sizes.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
+  present, and each pane whose grid changed is sent its new size.
+- **265.7 — User documentation and branch review.** _Files:_ `docs/`, `changelog.d/`. The changelog
+  covers the actions, the divider and the hover change.
+
+### Task 265 cleanup entries
+
+All are older than this task. The first three were found by its recon, by reading; the others while
+fixing the first, also by reading.
+
+- **`265.C1` — The layout loader loses and misplaces panes** (`layout_ops.rs`). _Impact:_ if the
+  first side of a tab's root split is itself split, only that side's first pane is loaded:
+  `H(V(A,B),C)` loads as `H(A,C)`. Deeper, a second side is attached to one pane of the first side
+  instead of to all of it. Session restore uses the same code. _Fix:_ build each second side as its
+  own tree and join it to the whole first side (`PaneTree::join_second`). Panes still start in tree
+  order, a split's first side before its second. A pane that cannot start no longer stops panes
+  further out. _Tests:_ `H(V(A,B),C)` keeps B; left-nested and 2x2 trees load and save back
+  unchanged, ratios and active pane included; start order; `--hold` holds the first pane when the
+  first side is split. Six of the new tests fail on the old loader, each for a dropped or misplaced
+  pane; the start-order test on a layout the old loader built correctly passes on both. **Done**, in
+  its own pull request (`R265.5`), branch `task-265/layout-loader`.
+- **`265.C2` — Dragging a divider can resize the wrong split** (`panes/mod.rs`, `SplitBorder`).
+  _Impact:_ a divider is identified by the first pane of its first side, and the resize picks the
+  nearest split in that direction above that pane, so the outer divider of `H(H(A,B),C)` moves the
+  inner one. _Home:_ 265.2.
+- **`265.C3` — Hover focus undoes keyboard focus** (`app_impl.rs`, `should_focus_inactive_pane`).
+  _Impact:_ with `focus_follows_mouse`, on by default, the pane under the pointer takes focus on every
+  drawn frame, even if the pointer has not moved. After a keyboard focus change or move, the next key
+  goes to the wrong pane. _Home:_ 265.5.
+- **`265.C4` — A pane that cannot start takes its layout neighbors with it** (`layout_ops.rs`).
+  _Impact:_ if the first pane of a split's second side fails to spawn, that whole side is left out; if
+  a tab's first pane fails, the tab is. `265.C1` narrows this, since panes further out now load, but
+  does not end it. _Fix and tests:_ in the entry. _Home:_ `FUTURE_PLANS.md` B.91, not this task: it is
+  about loading, not moving, and needs a decision on `--hold`.
+- **`265.C5` — An incomplete session restore is saved over the complete session** (`session.rs`,
+  `maybe_auto_save_session`). _Impact:_ permanent loss of the saved arrangement. The session is
+  restored from `last_session.toml` and saved back to the same file, about a minute later or on
+  closing, with no backup. Restore is on by default, and saving has no setting: only a launch with a
+  command skips it. Nothing records that a restore was incomplete, so a side or tab left out by a
+  failed spawn (`265.C4`) is gone from the file. A file that cannot be read is replaced the same
+  way, by the default shell opened instead. A layout the user saved under another name is never
+  written by auto-save. The loader bug (`265.C1`) causes the same loss with no failure at all, on
+  every restore of an affected tab, and its fix ends that. What is left needs an unreadable file or
+  a failed spawn. A saved session's panes all run the default shell and fall back from an unusable
+  directory, so a spawn fails when a system resource runs out, or when the shell set in the
+  configuration or with `--shell` no longer exists. The second fails every pane at once. _Fix:_ see
+  the design below. _Home:_ its own pull request straight after `265.C1` (`R265.13`), with `R265.16`
+  to `R265.20`, branch `task-265/session-backup`.
+- **`265.C6` — Part of a restored session can still be dropped without a copy** (`session.rs`,
+  `restored_session.rs`). _Impact:_ rare. Two cases, both found by reading. A restored shell that
+  exits by itself while others keep running leaves its pane out of the next save. A restored window
+  the system refuses to open is logged and never built, so its panes are left out too. _Proposed
+  fix:_ mark a copy as needed in both cases, as for a pane that cannot start. _Tests:_ one per case.
+  _Fixed_ with `265.C5` (`R265.19`).
+- **`265.C7` — A program could set the cost of every frame with a long notification**
+  (`toast/layout.rs`, `fit_text`). Found while costing wrapped error messages; it predates this
+  branch. A toast's whole text was measured again on every frame, about twice over, to show one line
+  of it. _Impact:_ untrusted output, including a remote host's, set unbounded work on the GUI
+  thread. What a program could reach, and _Measured_ costs, are below. _Fix:_ at most 128 chars are
+  measured for each line a text may take, for titles, details and button labels. _Tests:_ a counter
+  of chars measured has a fixed maximum at 1 MB and does not change at 2 MB; both sides of the
+  limit; the narrowest letters overflow a line before it. _Fixed_ here (`R265.20`). Caching the
+  measurement is `FUTURE_PLANS.md` B.92.
+
+  **Only with notifications turned on.** `[notifications] enabled` is off by default, and every
+  route below shows nothing without it. Messages freminal shows regardless carry fixed text or a
+  byte count, never text a program chose.
+
+  | Sent by a program               | Most text                      | Shown for               |
+  | ------------------------------- | ------------------------------ | ----------------------- |
+  | OSC 9 or 777 notification       | About 1 MB (`MAX_OSC_BYTES`)   | 6 s, longer if hovered  |
+  | Critical OSC 99 notification    | 1,024 chars per title and body | Until dismissed         |
+  | Failed command, faked (OSC 133) | The visible cells, 256 B each  | 15 s, longer if hovered |
+
+  The largest text and the message that stays until dismissed are different routes. A faked command
+  is in between: combining marks can fill every cell, which by estimate reaches about a million
+  chars on a large screen, for 15 s. Any of them could be kept up by sending more, and up to five
+  messages show at once.
+
+  Chars measured per frame for one error toast, which do not depend on the machine's load. The times
+  are approximate: release build, shared machine. "Before" is `89c98b3d`. The toast measured is an
+  error. Before the fix every kind was fitted by the same code, so the 64 KB and 1 MB rows also
+  stand for the OSC 9 and 777 toasts that could reach them.
+
+  | Detail       | Chars before | Chars now | Time before | Time now |
+  | ------------ | ------------ | --------- | ----------- | -------- |
+  | 40 chars     | 50           | 50        | 2 µs        | 2 µs     |
+  | 200 chars    | 554          | 1,602     | 11 µs       | 31 µs    |
+  | 1,024 chars  | 2,237        | 2,211     | 27 µs       | 44 µs    |
+  | 65,536 chars | 131,265      | 2,211     | 1.6 ms      | 44 µs    |
+  | 1 MB         | 2,097,345    | 2,211     | 32 ms       | 44 µs    |
+
+  A message that fits one line costs the same. A medium-length error costs more than before, about
+  three times the chars at 200, because it is drawn on several lines instead of being cut. The cost
+  no longer grows past about 2,200 chars for such text, and a test holds it under a fixed maximum.
+
+### `265.C5` design: the ways a session file is destroyed
+
+Traced by reading, before any code. Where a test pins a claim, the test list says so.
+
+| What happens                                    | What was saved                         | Fix                      |
+| ----------------------------------------------- | -------------------------------------- | ------------------------ |
+| Every pane fails to start                       | No windows, about a minute after start | Not saved (`R265.16`)    |
+| Every shell starts, then exits by itself        | One pane, as the last window closes    | Not saved (`R265.18`)    |
+| File unreadable, or some panes don't start      | A default shell, or what did start     | Copied first (`R265.17`) |
+| Some shells exit unused, or a window won't open | What is left                           | Copied first (`R265.19`) |
+| A layout is saved as "last session"             | That layout, then the next auto-save   | Name refused             |
+
+**No windows (`R265.16`).** A shell set in the configuration or with `--shell` that no longer exists
+fails every pane. The auto-save timer still runs the failed window's `update`, which saves before it
+draws the error panel. No normal situation was found that saves a session without windows: the closing
+save runs only while one window is left, and Quit All passes its own window in.
+
+**Copies (`R265.14`, `R265.17`, `R265.19`).**
+
+- _When._ The file loaded is `last_session.toml` itself, at launch or from the Layouts menu, and it
+  could not be read or resolved, or fewer panes were built than it lists. Opening another layout
+  replaces the session on purpose and makes no copy. A relative path or a link to the file is still
+  the file.
+- _When, later on._ A restored pane ended by itself without input, or a restored window is still
+  waiting to open. The save itself checks for these: when every pane goes, nothing is saved and
+  nothing needs copying. The file still lists the pane at that point, because no save has dropped it
+  yet. A pane counts only until a copy holds it: panes that go one by one would otherwise each add a
+  copy with fewer panes, and push the complete one out. A save first polls the panes of every
+  window, because one that has just ended in a hidden window would be saved without its folder. The
+  window that Quit All is chosen from was polled earlier in the same frame.
+- _Order._ The problem only marks a copy as needed. The next frame with a live window makes it, and
+  every save makes it first if it is still needed. With no live window nothing is saved, so nothing
+  is copied. If the copy fails, no save replaces the file until a copy succeeds.
+- _Name._ `last_session-backup-2026-12-27_14-03-22-UTC.toml.bak`, beside the original. UTC keeps the
+  names in order through clock changes. It does not end in `.toml`, so the Layouts menu does not list
+  it. The newest five are kept, never deleting the one just written, and only files with exactly this
+  name pattern are counted or deleted.
+- _Toast._ An error toast with the copy's name and folder, name first, or those of the identical
+  newest copy. Error details now wrap to at most six lines, because the name alone is wider than one.
+  Other toasts keep one line.
+
+**The skipped closing save (`R265.18`).** The save made as the last window closes is skipped when all
+of these hold for this run:
+
+1. At least one pane was restored from `last_session.toml`.
+2. Every restored pane, and every pane still open as the window closes, **ended by itself**: its
+   program exited or closed its terminal. A pane, tab or window the user closed did not.
+3. No pane that ended, restored or opened later, **received input**: bytes from a key, a paste, a
+   recalled or startup command, or the mouse, written to its program, or a paste event. Program
+   output, window focus, resizing and freminal's own replies to the program are not input.
+
+- _Which traced case it catches._ Only the shell that starts and exits at once. A pane that never
+  started is not a restored pane, so the all-fail case is `R265.16`'s.
+- _Scope._ The whole run, decided once, as the last window closes. A window that dies while another is
+  open saves nothing. If the healthy window was used, or the user closes it, condition 2 or 3 fails and
+  it is saved. So the skip never costs a healthy window.
+- _Mixed case._ When the healthy window is saved, the dead one is left out, and a copy made first
+  keeps it (`R265.19`).
+- _If it fires wrongly._ The file keeps its last contents: the previous session or, after the first
+  minute, the last timed save. Only changes made since then without typing into any pane are lost,
+  such as a split or a renamed tab. If it does not fire, the session is lost.
+- _Layouts whose commands all exit._ Not affected. A layout opened by name or path has no restored
+  panes. A startup command is input, so a session file edited by hand to hold one is saved too. The
+  timed save is never skipped.
+- _How input is known._ The PTY thread writes every such byte and also reports the end of the program,
+  so the report carries whether there was any input.
+
+**Tests.** Each condition above on its own; a used pane that then exits is saved; a healthy window
+beside a dead one is saved; a copy per cause, made before the save that replaces the file; no copy for
+a complete restore, an empty file or another layout; the two copy rules; a failed copy blocks the save;
+a sixth copy removes only the oldest; the toast as drawn holds the whole file name; a session without
+windows is never written; panes that ended unused, held or closed, and a window that never opened are
+kept in a copy, made by the save and only once; the session's name is refused for a layout.
 
 ---
 

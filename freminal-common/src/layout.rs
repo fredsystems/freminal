@@ -892,6 +892,14 @@ pub struct ResolvedLayout {
 }
 
 impl ResolvedNode {
+    /// The number of panes under this node.
+    fn pane_count(&self) -> usize {
+        match self {
+            Self::Leaf(_) => 1,
+            Self::Split { first, second, .. } => first.pane_count() + second.pane_count(),
+        }
+    }
+
     /// Set `dir` as the directory of every leaf under this node that has
     /// none. Leaves with their own directory keep it.
     fn fill_default_directory(&mut self, dir: &str) {
@@ -906,6 +914,18 @@ impl ResolvedNode {
                 second.fill_default_directory(dir);
             }
         }
+    }
+}
+
+impl ResolvedWindow {
+    /// The number of panes in all of the window's tabs.
+    #[must_use]
+    pub fn pane_count(&self) -> usize {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.root.as_ref())
+            .map(ResolvedNode::pane_count)
+            .sum()
     }
 }
 
@@ -1386,6 +1406,20 @@ name = "Mixed"
         assert_eq!(layout.windows.len(), 1);
         let tab = &layout.windows[0].tabs[0];
         assert_eq!(tab.panes.len(), 3);
+    }
+
+    #[test]
+    fn a_window_counts_the_panes_of_every_tab() {
+        let resolved = Layout::from_str_content(Path::new("test.toml"), SPLIT_LAYOUT)
+            .expect("parse failed")
+            .resolve()
+            .expect("resolve failed");
+        let mut window = resolved.windows[0].clone();
+        assert_eq!(window.pane_count(), 2, "splits are not panes");
+        window.tabs.extend(resolved.windows[0].tabs.clone());
+        assert_eq!(window.pane_count(), 4);
+        window.tabs[0].root = None;
+        assert_eq!(window.pane_count(), 2, "an empty tab has none");
     }
 
     /// A blank `last_session.toml` (e.g. a zero-byte file left by a write that

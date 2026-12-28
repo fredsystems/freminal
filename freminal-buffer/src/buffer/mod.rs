@@ -78,6 +78,8 @@ mod cursor;
 mod erase;
 #[cfg(test)]
 mod erase_to_scrollback_tests;
+#[cfg(test)]
+mod erase_wrap_tests;
 mod eviction;
 mod flatten;
 mod history_epoch;
