@@ -1205,16 +1205,17 @@ ruled in `R78.4`.
 
 ### Task 78 subtasks
 
-**Order (`R78.1`): 78.2, 78.3, 78.1, then 78.4 onward.** Task 265 holds `app_impl.rs`, `actions.rs`,
-`panes/mod.rs`, `layout_ops.rs`, `freminal-common/src/layout.rs` and `docs/layouts.md` until it
-merges, so 78.1 and everything from 78.4 wait for it. Subtasks keep their numbers.
+**Order: 78.2, 78.3, 78.1, then 78.4 onward** (`R78.1`; Task 265 merged on 2026-12-28 and released its
+files). Subtasks keep their numbers. **Changed after that merge:** 78.4 and 78.5 share a commit, and
+opening a layout with presets moved from 78.9 to 78.5. The lints refuse code nothing calls, and a
+layout is then the first caller. The new-tab spawn moved to 78.6, beside the list that calls it.
 
 Serial. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three commands under
 "Verification" above. **Every commit that changes code also passes `cargo xtask check-msrv`,
 `cargo xtask check-macos` and `cargo xtask check-windows` first** (`R78.3`).
 An implementer that needs a file outside its list stops and reports.
 
-- **78.1 — One seed for every pane.** _Files:_ `tab_spawning.rs`, `app_impl.rs` (the two spawns).
+- **78.1 — One seed for every pane. Done 2026-12-28.** _Files:_ `tab_spawning.rs`, `app_impl.rs` (the two spawns).
   `layout_pane_initial_state` becomes `pane_initial_state`, and the four copies call it. No behaviour
   change. _Tests:_ the existing spawn tests pass unchanged; the seed carries each configured value.
 - **78.2 — The `[presets]` section. Done 2026-12-28.** A value that is not a table where a preset
@@ -1247,17 +1248,25 @@ An implementer that needs a file outside its list stops and reports.
   `FREMINAL_CONFIG` file outside the store instead, and that such a file's `[presets]` replaces the Nix
   one whole, so it must hold every preset. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
 - **78.4 — A pane's own theme and bell.** _Files:_ new `freminal/src/gui/pane_preset.rs`;
-  `panes/mod.rs` (one field and `from_channels`); `window.rs`; `settings_dispatch.rs`; `app_impl.rs`
-  (the light/dark change); `layout_ops.rs` (the call at 744); `frame_drain.rs`; one `mod` line. One
-  function answers which theme a pane shows, and every push goes through it. _Tests:_ each of the four
-  pushes leaves a preset's theme alone and still reaches the other panes; a reload that edits, removes
-  or restores the preset; both bell paths. _Cost:_ callgrind on the window-command drain, before and
+  `panes/mod.rs`; `window.rs`; `settings_dispatch.rs`; `app_impl.rs` (the light/dark change);
+  `frame_drain.rs`; one `mod` line; the `from_channels` callers. A pane holds a `PanePreset`: the
+  preset's name, and the themes and bell resolved from it. `PerWindowState::send_effective_theme` sends
+  each pane its own palette, and the reload, light/dark and layout pushes all go through it. A Settings
+  preview skips a pane whose preset sets the theme for the current colour scheme; if the preview also
+  changes the mode, that pane is corrected on Apply. A reload resolves every pane's preset again, then
+  pushes when the global theme or the presets changed, or a preview was showing. _Tests:_ each push
+  leaves a preset's theme alone and still reaches the other panes; a reload that edits, removes or
+  restores the preset; both bell paths. _Cost:_ callgrind on the window-command drain, before and
   after, with this plan's +2% and +5% limits.
-- **78.5 — Spawning with a preset.** _Files:_ `tab_spawning.rs`; `layout_ops.rs` (visibility of
-  `send_startup_command`). Shell, `env` (with `TERM` resolved from it) and command for a new tab, and
-  what a split inherits (`R78.6`). _Tests:_ what each spawn was given, and that a split does not
-  repeat the command. May share a commit with 78.4 if the dead-code lint needs it.
-- **78.6 — New Tab with Preset.** _Files:_ new `freminal/src/gui/preset_picker.rs`; `keybindings.rs`;
+- **78.5 — Spawning with a preset: splits and layouts.** _Files:_ `tab_spawning.rs`, `layout_ops.rs`,
+  `freminal-common/src/layout.rs`. One function turns a preset into the shell, `env` (with `TERM`
+  resolved from it) and seed theme for a spawn. A split takes the focused pane's preset without its
+  command (`R78.6`). A layout leaf gains `preset`: its own `shell` and `command` win, and `env` is merged
+  by key with the leaf winning. A layout the user opens runs the preset's command; restoring the last
+  session does not (`R78.7`). A missing preset opens the pane without it and says so. _Tests:_ what
+  each spawn was given; precedence for each field; a split sends no command; an old layout loads as
+  before.
+- **78.6 — New Tab with Preset.** _Files:_ new `freminal/src/gui/preset_picker.rs`; `tab_spawning.rs`; `keybindings.rs`;
   `actions.rs`; `action_applicability.rs`; `window_overlay.rs`; `window.rs`; `app_impl.rs`;
   `config_example.toml`; one `mod` line. A filterable list on `select_list`, registered as a
   `WindowOverlay` before the layout picker. With no presets it says how to add one. _Tests:_ typing
@@ -1273,11 +1282,12 @@ An implementer that needs a file outside its list stops and reports.
   every key, all from the keyboard. Changes take effect on Apply. _Tests:_ each edit reaches the saved
   file; a duplicate or empty name is refused; a managed config stays read-only. **Second hands-on
   build.**
-- **78.9 — Presets in layouts and saved sessions.** _After Task 265 releases the files._ _Files:_
-  `freminal-common/src/layout.rs`, `tab_spawning.rs`, `layout_ops.rs`, `panes/mod.rs`. The leaf's
-  `preset` key, and saving it. _Tests:_ precedence for each field; an old layout loads as before; a
-  missing preset opens the pane without it and says so; `R78.7`'s rule for the command.
-- **78.10 — Menu entries.** _After Task 265 releases the file._ _Files:_ `menu.rs`. "New Tab with
+- **78.9 — Presets in saved layouts and sessions.** _Files:_ `panes/mod.rs`, `layout_ops.rs`,
+  `freminal-common/src/layout.rs`. Saving a layout or the session writes each pane's preset name, and
+  `78.C3` is fixed here. _Tests:_ a save and restore keeps the preset and sends no command; a saved
+  layout opened later does send it. The save-or-skip rule from Task 265 is unchanged: a restored pane
+  gets no command, so it still counts as having had no input.
+- **78.10 — Menu entries.** _Files:_ `menu.rs` (free since Task 265 merged). "New Tab with
   Preset…" and "Switch Preset…", through `pending_menu_actions`. _Tests:_ each queues its action.
 - **78.11 — Documentation and branch review.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
   (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, and
