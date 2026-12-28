@@ -1417,6 +1417,8 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.27` (orchestrator, 2026-12-28) — the close prompt is fixed here** (`78.C14`), and not deferred like
   B.106 and B.107: it is the only one of the class that is silent and cannot be undone, and the right form
   already exists beside it.
+- **`R78.28` (orchestrator, 2026-12-28) — `78.C15` is `FUTURE_PLANS.md` B.108 and `78.C16` is B.109.** Neither
+  is fixed here.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1572,12 +1574,12 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   tab still believes it has the focus. Found while checking whether `close_pane` may tell the new active pane
   of a background tab that it has the focus: with things as they are it must, since nothing tells it later.
   Fixing this changes that line in `close_pane` and in `process_dead_panes` (`frame_drain.rs`). _Impact:_ low
-  to medium. _Verification:_ a tab switch sends one loss and one gain. Older than this task. _Home:_ proposed
-  for `FUTURE_PLANS.md`, awaiting a number.
+  to medium. _Verification:_ a tab switch sends one loss and one gain. Older than this task. _Home:_
+  `FUTURE_PLANS.md` B.108 (`R78.28`).
 - **`78.C16` — The close prompt stays open after its tab or pane has gone.** Confirming then does nothing
   (`78.C14`), so this only confuses. _Fix:_ withdraw it as `drop_closed_pane_prompts` does for protocol
-  prompts; for a group, only when all its tabs have gone. _Impact:_ low. _Home:_ proposed for
-  `FUTURE_PLANS.md`, awaiting a number.
+  prompts; for a group, only when all its tabs have gone. _Impact:_ low. _Home:_
+  `FUTURE_PLANS.md` B.109 (`R78.28`).
 
 ---
 

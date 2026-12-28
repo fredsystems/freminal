@@ -1739,6 +1739,49 @@ leave every tab as it was.
 
 ---
 
+### B.108 — Focus Reports Are Wrong for Programs in Another Tab
+
+**Severity: Medium** (wrong information to programs) | **Reference: `78.C15`, `R78.28`**
+
+**This is a defect in the focus-reporting mode (`?1004`).** A program turns it on to be told when it stops
+being the one the user is working in, so that it can draw, poll or save differently. freminal reports the
+window gaining or losing focus, and focus moving between the panes of a tab, but not a tab switch:
+`switch_to_tab_n` and `settle_arrival` in `actions.rs` send nothing. A program in a hidden tab therefore still
+believes it has the focus, and the one the user arrives at is not told it gained it. It affects **every**
+program that uses focus reporting, in any window with more than one tab. Older than Task 78. Found by reading;
+not tried in the application.
+
+**Approach:** on a real change of the active tab, send a loss to the active pane of the tab left and a gain to
+that of the tab arrived at, whichever way the switch was made: key, click, menu, new tab, closed tab, moved
+tab or group, a notification click (`focus_pane_in_tabs`). The close path already sends the gain
+(`notify_active_pane_focused`) and must not send it twice. Then stop telling the new active pane of a
+**background** tab that it has the focus, in `close_pane` (`actions.rs`) and `process_dead_panes`
+(`frame_drain.rs`): today they must, because nothing tells it later. Decide what a switch made while the
+window itself is unfocused sends. Update the `?1004` entry under `docs/vt/`. Tests: each way of switching
+sends one loss and one gain, to the right panes, and asking for the tab already in view sends neither.
+**Trigger:** the next work on tab switching or focus. It changes what every such program receives, so it is
+not a side fix. **Scope:** Small to Medium.
+
+---
+
+### B.109 — The Close Prompt Outlives What It Asks About
+
+**Severity: Low** | **Reference: `78.C16`, `R78.27`, `R78.28`**
+
+**This is what is left over from making "yes" safe.** The prompt that asks before closing a tab or pane with a
+running command has always stayed open when that tab or pane closed by itself. Confirming then used to close a
+different one; since `R78.27` it does nothing. So the user is asked about something that no longer exists, and
+answering has no effect.
+
+**Approach:** the prompt closes itself when its target goes, as `ConsentQueue::drop_closed_pane_prompts` does
+for protocol prompts, which leaves close prompts alone today: a pane by its id, a tab by its id, a group when
+the last of the tabs it named has gone. The list of running commands it shows can be out of date for the same
+reason; decide whether it follows. Tests: each kind of target goes while the prompt is open; another tab or
+pane going leaves it open.
+**Trigger:** the next work on the consent prompts; B.107 uses the same prompt. **Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
