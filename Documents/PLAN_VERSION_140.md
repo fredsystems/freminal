@@ -58,22 +58,22 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 
 ## Task Summary
 
-| #   | Feature                              | Scope  | Status    | Depends On            |
-| --- | ------------------------------------ | ------ | --------- | --------------------- |
-| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete  | None                  |
-| 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete  | None                  |
-| 78  | Profiles + Quick Profile Switching   | Large  | Planned   | Task 260              |
-| 79  | Theme Preview + Colour Picker        | Medium | Planned   | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned   | Task 78               |
-| 81  | Search Cost, Caps and Benchmark      | Medium | Planned   | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | Planned   | Tasks 260, 261        |
-| 83  | Command Palette                      | Medium | Planned   | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Planned   | Tasks 58, 261, 265    |
-| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete  | None (was B.79)       |
-| 259 | GUI-Originated Changes in Recordings | Small  | Planned   | Task 210 (was B.36)   |
-| 262 | Modern-Look Retrofit                 | Medium | Planned   | Tasks 261, 79, 83     |
-| 265 | Keyboard Pane Moves                  | Medium | Planned   | None; before Task 96  |
-| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative | Task 71.7b; see above |
+| #   | Feature                              | Scope  | Status      | Depends On            |
+| --- | ------------------------------------ | ------ | ----------- | --------------------- |
+| 260 | v0.14.0 UI and Action Foundation     | Medium | Complete    | None                  |
+| 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete    | None                  |
+| 78  | Profiles + Quick Profile Switching   | Large  | In progress | Task 260              |
+| 79  | Theme Preview + Colour Picker        | Medium | Planned     | Tasks 260, 261        |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned     | Task 78               |
+| 81  | Search Cost, Caps and Benchmark      | Medium | Planned     | None                  |
+| 82  | Quick-Select / Hints Mode            | Medium | Planned     | Tasks 260, 261        |
+| 83  | Command Palette                      | Medium | Planned     | Task 260              |
+| 96  | Per-Pane Title Bar                   | Medium | Planned     | Tasks 58, 261, 265    |
+| 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete    | None (was B.79)       |
+| 259 | GUI-Originated Changes in Recordings | Small  | Planned     | Task 210 (was B.36)   |
+| 262 | Modern-Look Retrofit                 | Medium | Planned     | Tasks 261, 79, 83     |
+| 265 | Keyboard Pane Moves                  | Medium | Planned     | None; before Task 96  |
+| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative   | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79 and Task 259 absorbs B.36.
@@ -1143,6 +1143,161 @@ viewport transparency flag is set at window creation, `app_impl.rs:1686`).
 Open for the lead (`Q78.x`): the concept's name; which of the eight fields ship in v1 given the
 cost table above; profile inheritance and composition semantics; the migration story for
 single-config users; and how a profile interacts with a layout that also sets a leaf field.
+
+### Task 78 activation pass: corrections to the recon
+
+**Status: decomposed 2026-12-28. The questions below await rulings.** Read against `89c98b3d`. The
+findings come from reading the code, not from running it. The text below says "preset", the name
+`Q78.1` recommends; `Preset*` type names follow that ruling.
+
+- **Obstacles 2 and 4 go away if presets are data in `config.toml`.** A `[presets.<name>]` table is
+  one more section of `Config`. Settings Apply writes it back as it was, because nothing is merged
+  into the global values, and Reload Config already reads that file. No `presets/` directory is
+  needed.
+- **The theme is pushed to panes from more places than the reload broadcast.** The others are the
+  Settings preview (`settings_dispatch.rs:713`), an operating-system light/dark change
+  (`app_impl.rs:2281`) and a layout loaded into a window (`layout_ops.rs:744`). Each sends the
+  global palette to every pane.
+- **The interface takes its colours from the active pane** (`snap.theme`, `app_impl.rs:2486`). With
+  two themes in one window, moving focus recolours the tab bar and menus.
+- **The bell mode is read in two places**, the window-command drain (`frame_drain.rs:649`) and the
+  command-finished bell (`frame_drain.rs:300`).
+- **Ligatures are one toggle per window widget** (`widget.rs:4712`, `:4771`), in a file Task 81 holds.
+  Task 80 owns that key.
+- **Startup logs the whole `Config` with `{:#?}`** (`main.rs:311`). A preset's `env` can hold a
+  secret, so its `Debug` must not print values.
+- **The pane seed is written out four times** (`tab_spawning.rs:127`, `:261`, `app_impl.rs:1331`,
+  `:5662`) beside a shared function that builds the same value, `layout_pane_initial_state`
+  (`tab_spawning.rs:377`).
+
+### Task 78 design
+
+- **Form.** Each key is optional, and one left out means the global setting:
+
+  ```toml
+  [presets.work]
+  shell = "/bin/zsh"
+  command = "ssh build-host"
+  env = { AWS_PROFILE = "work" }
+  bell = "none"
+  dark_theme = "dracula"
+  light_theme = "catppuccin-latte"
+  ```
+
+- **Two theme keys**, as in `[theme]`. The light or dark choice stays global, so the colour scheme a
+  program is told stays true.
+- **Layers.** A later config file adds presets and replaces one of the same name whole, as
+  `[keybindings]` does by action. There is no inheritance between presets.
+- **Errors.** An unknown theme or an empty name fails the load and names the preset, as `[theme]`
+  does. No message or log line holds an `env` value.
+- **What a pane keeps.** The preset's name, and the theme and bell values resolved from it. Reload
+  resolves the name again; if the preset is gone the pane follows the global settings.
+- **`command`** is typed into the shell once it starts, as a layout's `command` is.
+- **Layout leaf.** A leaf may name a preset. The leaf's own `shell` and `command` win, and `env` is
+  merged by key with the leaf winning.
+- **Settings preview.** Previewing the global theme leaves a pane alone if its preset sets that theme.
+- **Migration.** None: without `[presets]` nothing changes.
+- **Trust.** Presets come from the config and are chosen by the user. No terminal output can name one.
+- **Fuzzing.** The `config_toml` target loads through `Config::from_toml_str`, so it reaches the new
+  section. `fuzz/` belongs to Task 263, so a seed is requested from it, not added here.
+
+### Task 78 subtasks
+
+Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
+commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
+An implementer that needs a file outside its list stops and reports.
+
+- **78.1 — One seed for every pane.** _Files:_ `tab_spawning.rs`, `app_impl.rs` (the two spawns).
+  `layout_pane_initial_state` becomes `pane_initial_state`, and the four copies call it. No behaviour
+  change. _Tests:_ the existing spawn tests pass unchanged; the seed carries each configured value.
+- **78.2 — The `[presets]` section.** _Files:_ new `freminal-common/src/preset.rs`; `lib.rs`;
+  `config.rs`. `Preset`, and `PresetsConfig` as an ordered map by name; `ConfigPartial`, the merge arm
+  and `validate`. _Tests:_ the guard test extended; a save and reload round trip; merging by name; an
+  unknown theme and an empty name; `Debug` output holds no `env` value.
+- **78.3 — The rest of the config checklist.** _Files:_ `config_example.toml`,
+  `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix option is passed through
+  whole, as `keybindings` is. The published section points at the user documentation, since a map has
+  no option rows. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
+- **78.4 — A pane's own theme and bell.** _Files:_ new `freminal/src/gui/pane_preset.rs`;
+  `panes/mod.rs` (one field and `from_channels`); `window.rs`; `settings_dispatch.rs`; `app_impl.rs`
+  (the light/dark change); `layout_ops.rs` (the call at 744); `frame_drain.rs`; one `mod` line. One
+  function answers which theme a pane shows, and every push goes through it. _Tests:_ each of the four
+  pushes leaves a preset's theme alone and still reaches the other panes; a reload that edits, removes
+  or restores the preset; both bell paths. _Cost:_ callgrind on the window-command drain, before and
+  after, with this plan's +2% and +5% limits.
+- **78.5 — Spawning with a preset.** _Files:_ `tab_spawning.rs`; `layout_ops.rs` (visibility of
+  `send_startup_command`). Shell, `env` (with `TERM` resolved from it) and command for a new tab, and
+  what a split inherits (`Q78.3`). _Tests:_ what each spawn was given, and that a split does not
+  repeat the command. May share a commit with 78.4 if the dead-code lint needs it.
+- **78.6 — New Tab with Preset.** _Files:_ new `freminal/src/gui/preset_picker.rs`; `keybindings.rs`;
+  `actions.rs`; `action_applicability.rs`; `window_overlay.rs`; `window.rs`; `app_impl.rs`;
+  `config_example.toml`; one `mod` line. A filterable list on `select_list`, registered as a
+  `WindowOverlay` before the layout picker. With no presets it says how to add one. _Tests:_ typing
+  and Enter in one frame, Escape, yielding to other dialogs, parsing and the default key.
+  **First hands-on build.**
+- **78.7 — Switch Preset.** _Files:_ `preset_picker.rs`, `keybindings.rs`, `actions.rs`,
+  `action_applicability.rs`, `config_example.toml`. The same list applied to the focused pane, plus a
+  "No preset" row. Theme and bell change at once. The list says that the running shell keeps its
+  environment. _Tests:_ no spawn and no typed input result; "No preset" restores the global values; a
+  later split uses the new preset.
+- **78.8 — The Presets tab in Settings.** _Files:_ new `freminal/src/gui/settings_presets.rs`;
+  `settings.rs` (the dispatch arm only); `config_reference.rs`. Add, rename, duplicate, delete and edit
+  every key, all from the keyboard. Changes take effect on Apply. _Tests:_ each edit reaches the saved
+  file; a duplicate or empty name is refused; a managed config stays read-only. **Second hands-on
+  build.**
+- **78.9 — Presets in layouts and saved sessions.** _After Task 265 releases the files._ _Files:_
+  `freminal-common/src/layout.rs`, `tab_spawning.rs`, `layout_ops.rs`, `panes/mod.rs`. The leaf's
+  `preset` key, and saving it. _Tests:_ precedence for each field; an old layout loads as before; a
+  missing preset opens the pane without it and says so; `Q78.4`'s rule for the command.
+- **78.10 — Menu entries.** _After Task 265 releases the file._ _Files:_ `menu.rs`. "New Tab with
+  Preset…" and "Switch Preset…", through `pending_menu_actions`. _Tests:_ each queues its action.
+- **78.11 — Documentation and branch review.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
+  (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`. A
+  "Presets" section in the existing page, not a new page.
+
+### Task 78 questions
+
+- **`Q78.1` (PRODUCT) — what is it called?** **Recommend "preset"**: `[presets.work]`, "New Tab with
+  Preset". "Profile" already means the interface style in `[chrome] profile`, and "workspace" would
+  read as a layout.
+- **`Q78.2` (PRODUCT) — which settings are in the first version?** **Recommend** theme, shell, startup
+  command, environment and bell. Ligatures join in Task 80. Font family, font size and opacity go to
+  `FUTURE_PLANS.md`: a window has one font and one cell size, and its clear colour follows the global
+  opacity.
+- **`Q78.3` (PRODUCT) — what do a split and a plain new tab get?** **Recommend** that a split takes
+  the preset of the pane it splits, without running its command again, and that a plain new tab or
+  window uses the global settings.
+- **`Q78.4` (PRODUCT) — does restoring the last session run a preset's command again?** **Recommend
+  no**: the preset comes back without its command, since today's restore runs no commands. A layout
+  the user opens does run it.
+- **`Q78.5` (PRODUCT) — which keys?** **Recommend** `Ctrl+Shift+Alt+T` for New Tab with Preset and
+  `Ctrl+Shift+Alt+P` for Switch Preset. Neither is a default, reserved, or planned by Task 265.
+- **`Q78.6` (PRODUCT) — how does a new window get a preset?** `R140.3` names windows. **Recommend**
+  layouts only for now (78.9), with no `--preset` flag and no window form of the list.
+- **`Q78.7` (ENGINEERING) — may this task edit contended files?** `panes/mod.rs` and `layout_ops.rs` in
+  78.4 and 78.5 (small edits), and `app_impl.rs`, `keybindings.rs`, `actions.rs`,
+  `action_applicability.rs` and `config_example.toml`, which Task 265 also plans to edit. **Recommend**
+  granting 78.4 and 78.5 now and holding 78.9 and 78.10 for Task 265.
+- **`Q78.8` (ENGINEERING) — where are the two cleanup entries fixed?** **Recommend** `78.C1` as a
+  subtask of this task after 78.5, which edits the same spawns, and `78.C2` in `FUTURE_PLANS.md`.
+
+### Task 78 cleanup entries
+
+Both are older than this task and were found by reading. Neither has been reproduced.
+
+- **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** (`main.rs:378`,
+  `interface.rs:673`). _Impact:_ startup copies the configured shell into the command-line arguments,
+  and every later spawn reads it from there. After Settings Apply or Reload Config, new tabs still
+  start the old shell. The Shell tab says "next session"; Reload Config says nothing. _Scope and fix:_
+  `main.rs` and the spawn sites: keep `--shell` apart, and take the configured path from the live
+  config at each spawn. _Tests:_ a tab opened after a reload starts the new shell; `--shell` still
+  wins. _Proposed home:_ this task, after 78.5 (`Q78.8`).
+- **`78.C2` — Settings Apply saves command-line overrides** (`main.rs:175`, `settings.rs:3395`).
+  _Impact:_ `--shell` and `--hide-menu-bar` are written into the live config, which the Settings draft
+  is copied from. Applying any change then makes that one run's flags permanent. _Scope and fix:_
+  `main.rs`, `config.rs` and `settings.rs`: keep the overrides out of the config that is saved.
+  _Tests:_ start with each flag, apply an unrelated change, and the file has neither. _Proposed home:_
+  `FUTURE_PLANS.md` (`Q78.8`), as it needs a rule for how Settings shows an overridden value.
 
 ---
 
