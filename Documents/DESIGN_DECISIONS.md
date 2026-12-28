@@ -8245,8 +8245,10 @@ and cutting the text to search paused the terminal thread (0.21 s there).
   change made without one (clear, reset, resize, an allowed image). A corpus is stale when it is
   older than the snapshot; a newer one is not, whatever its size.
 - **A tenth of the terminal thread at most.** The next corpus waits the larger of 0.25 s and ten times what the
-  last one took to cut. After a re-wrap, or when search is closed and opened again, only the ten times
-  applies. None is asked for while one waits to be searched.
+  last one took to cut. After a re-wrap, or when search is closed with every request answered and opened
+  again, only the ten times applies. None is asked for while one waits to be searched. The exception is a
+  pane's first cut: its cost is unknown until it arrives, so closing and opening search before then can
+  queue cuts, at most four requests a second.
 - **Memory.** A hidden pane keeps at most one unread corpus: 21 MB at 10,000 full rows of 124 columns, 211 MB at
   100,000. Before the search thread finishes there can be two, or three after a renumbering (63 MB and
   633 MB). The limit is per pane, not for the application.
