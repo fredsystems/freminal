@@ -2289,6 +2289,18 @@ sampled starts, all with the same counts.
 - **`R265.14`** (orchestrator, on `Q265.C5`) — copies carry the time in their name and the newest five
   are kept. The name explains itself to someone who finds it in the folder, and the toast names the
   exact file just written, not the folder.
+- **`R265.15`** — recorded separately by the orchestrator (a `PaneTree` that cannot be empty).
+- **`R265.16`** (orchestrator) — a session with no windows is never saved. It can restore nothing, so
+  writing it only destroys what was there.
+- **`R265.17`** (orchestrator) — `R265.14` stands for unreadable files and partial restores, with two
+  rules: an empty session is never copied, and neither is a file identical to the newest copy.
+- **`R265.18`** (maintainer) — the closing save is skipped when every restored pane ended by itself
+  without receiving any input.
+- **`R265.19`** (orchestrator) — the copy also covers restored panes that ended by themselves without
+  input while others live on, and restored windows that never opened. This closes `265.C6` in this
+  pull request, and subtask 265.6b is dropped. The limit of five copies is stated plainly to users.
+- **`R265.20`** (orchestrator) — the text a toast measures is limited per line, not cached: a cache
+  misses on the first frame and whenever a program changes the text. `265.C7` records the fault.
 
 ### Task 265 semantics
 
@@ -2335,7 +2347,7 @@ which side of it a move right or down lands on.
 
 Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
 commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
-Only `265.C1` is authorized so far.
+Only `265.C1` and `265.C5` to `265.C7` are authorized so far.
 
 - **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
   position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
@@ -2399,38 +2411,130 @@ fixing the first, also by reading.
   every restore of an affected tab, and its fix ends that. What is left needs an unreadable file or
   a failed spawn. A saved session's panes all run the default shell and fall back from an unusable
   directory, so a spawn fails when a system resource runs out, or when the shell set in the
-  configuration or with `--shell` no longer exists. The second fails every pane at once. _Proposed
-  fix:_ when a restore was incomplete or failed, keep a copy of the file before the first save
-  replaces it, and name the copy in the toast. _Tests:_ each case keeps the original; a complete
-  restore makes no copy. An unreadable file gets the same copy as an incomplete restore. _Home:_ its
-  own pull request straight after `265.C1` (`R265.13`); not started.
+  configuration or with `--shell` no longer exists. The second fails every pane at once. _Fix:_ see
+  the design below. _Home:_ its own pull request straight after `265.C1` (`R265.13`), with `R265.16`
+  to `R265.20`, branch `task-265/session-backup`.
+- **`265.C6` — Part of a restored session can still be dropped without a copy** (`session.rs`,
+  `restored_session.rs`). _Impact:_ rare. Two cases, both found by reading. A restored shell that
+  exits by itself while others keep running leaves its pane out of the next save. A restored window
+  the system refuses to open is logged and never built, so its panes are left out too. _Proposed
+  fix:_ mark a copy as needed in both cases, as for a pane that cannot start. _Tests:_ one per case.
+  _Fixed_ with `265.C5` (`R265.19`).
+- **`265.C7` — A program could set the cost of every frame with a long notification**
+  (`toast/layout.rs`, `fit_text`). Found while costing wrapped error messages; it predates this
+  branch. A toast's whole text was measured again on every frame, about twice over, to show one line
+  of it. _Impact:_ untrusted output, including a remote host's, set unbounded work on the GUI
+  thread. What a program could reach, and _Measured_ costs, are below. _Fix:_ at most 128 chars are
+  measured for each line a text may take, for titles, details and button labels. _Tests:_ a counter
+  of chars measured has a fixed maximum at 1 MB and does not change at 2 MB; both sides of the
+  limit; the narrowest letters overflow a line before it. _Fixed_ here (`R265.20`). Caching the
+  measurement is `FUTURE_PLANS.md` B.92.
 
-### `265.C5` design: keep the session file a bad restore would replace
+  **Only with notifications turned on.** `[notifications] enabled` is off by default, and every
+  route below shows nothing without it. Messages freminal shows regardless carry fixed text or a
+  byte count, never text a program chose.
 
-Written from reading the code; not started (`R265.13`).
+  | Sent by a program               | Most text                      | Shown for               |
+  | ------------------------------- | ------------------------------ | ----------------------- |
+  | OSC 9 or 777 notification       | About 1 MB (`MAX_OSC_BYTES`)   | 6 s, longer if hovered  |
+  | Critical OSC 99 notification    | 1,024 chars per title and body | Until dismissed         |
+  | Failed command, faked (OSC 133) | The visible cells, 256 B each  | 15 s, longer if hovered |
 
-- **When.** The file loaded is `last_session.toml` itself, at launch or from the Layouts menu, and
-  either it could not be read or resolved, or fewer panes were built than it lists. An empty file has
-  nothing to keep. Opening another layout replaces the session on purpose and makes no copy.
-- **How it is known.** The unreadable case is the error arm of `resolve_saved_session`. For the other,
-  each window's build compares the panes built with the leaves of its `ResolvedWindow`. Windows after
-  the first are built later, so any window can report it. The result is an enum, not a flag.
-- **What.** The file is copied byte for byte beside the original as soon as the problem is seen, once
-  per run. It is named like `last_session-backup-2026-12-27_14-03-22.toml.bak`: what it is, and when
-  it was made. It does not end in `.toml`, so the Layouts menu does not list it. After a copy is
-  written, all but the newest five are deleted; only files with exactly that name pattern are counted
-  or deleted.
-- **If the copy fails.** Auto-save tries it again first, and does not replace the file until a copy
-  exists.
-- **What the user sees.** An error toast with the full path of the copy just written. `docs/layouts.md`
-  will say how to load it.
-- **Tests.** With an injected layout library: an unreadable file, a pane that cannot start and a tab
-  that cannot start each leave a copy equal to the original after a save; a complete restore, an empty
-  file and another layout leave none; a failed copy leaves the original in place; a sixth copy
-  removes the oldest and nothing else; the toast holds the path of the new file.
-- **First step, before any code.** Trace what is saved when every pane of the session fails to start,
-  as when the configured shell has been removed. It is the likeliest spawn failure and has not been
-  traced; the design above must cover it.
+  The largest text and the message that stays until dismissed are different routes. A faked command
+  is in between: combining marks can fill every cell, which by estimate reaches about a million
+  chars on a large screen, for 15 s. Any of them could be kept up by sending more, and up to five
+  messages show at once.
+
+  Chars measured per frame for one error toast, which do not depend on the machine's load. The times
+  are approximate: release build, shared machine. "Before" is `89c98b3d`. The toast measured is an
+  error. Before the fix every kind was fitted by the same code, so the 64 KB and 1 MB rows also
+  stand for the OSC 9 and 777 toasts that could reach them.
+
+  | Detail       | Chars before | Chars now | Time before | Time now |
+  | ------------ | ------------ | --------- | ----------- | -------- |
+  | 40 chars     | 50           | 50        | 2 µs        | 2 µs     |
+  | 200 chars    | 554          | 1,602     | 11 µs       | 31 µs    |
+  | 1,024 chars  | 2,237        | 2,211     | 27 µs       | 44 µs    |
+  | 65,536 chars | 131,265      | 2,211     | 1.6 ms      | 44 µs    |
+  | 1 MB         | 2,097,345    | 2,211     | 32 ms       | 44 µs    |
+
+  A message that fits one line costs the same. A medium-length error costs more than before, about
+  three times the chars at 200, because it is drawn on several lines instead of being cut. The cost
+  no longer grows past about 2,200 chars for such text, and a test holds it under a fixed maximum.
+
+### `265.C5` design: the ways a session file is destroyed
+
+Traced by reading, before any code. Where a test pins a claim, the test list says so.
+
+| What happens                                    | What was saved                         | Fix                      |
+| ----------------------------------------------- | -------------------------------------- | ------------------------ |
+| Every pane fails to start                       | No windows, about a minute after start | Not saved (`R265.16`)    |
+| Every shell starts, then exits by itself        | One pane, as the last window closes    | Not saved (`R265.18`)    |
+| File unreadable, or some panes don't start      | A default shell, or what did start     | Copied first (`R265.17`) |
+| Some shells exit unused, or a window won't open | What is left                           | Copied first (`R265.19`) |
+| A layout is saved as "last session"             | That layout, then the next auto-save   | Name refused             |
+
+**No windows (`R265.16`).** A shell set in the configuration or with `--shell` that no longer exists
+fails every pane. The auto-save timer still runs the failed window's `update`, which saves before it
+draws the error panel. No normal situation was found that saves a session without windows: the closing
+save runs only while one window is left, and Quit All passes its own window in.
+
+**Copies (`R265.14`, `R265.17`, `R265.19`).**
+
+- _When._ The file loaded is `last_session.toml` itself, at launch or from the Layouts menu, and it
+  could not be read or resolved, or fewer panes were built than it lists. Opening another layout
+  replaces the session on purpose and makes no copy. A relative path or a link to the file is still
+  the file.
+- _When, later on._ A restored pane ended by itself without input, or a restored window is still
+  waiting to open. The save itself checks for these: when every pane goes, nothing is saved and
+  nothing needs copying. The file still lists the pane at that point, because no save has dropped it
+  yet. A pane counts only until a copy holds it: panes that go one by one would otherwise each add a
+  copy with fewer panes, and push the complete one out. A save first polls the panes of every
+  window, because one that has just ended in a hidden window would be saved without its folder. The
+  window that Quit All is chosen from was polled earlier in the same frame.
+- _Order._ The problem only marks a copy as needed. The next frame with a live window makes it, and
+  every save makes it first if it is still needed. With no live window nothing is saved, so nothing
+  is copied. If the copy fails, no save replaces the file until a copy succeeds.
+- _Name._ `last_session-backup-2026-12-27_14-03-22-UTC.toml.bak`, beside the original. UTC keeps the
+  names in order through clock changes. It does not end in `.toml`, so the Layouts menu does not list
+  it. The newest five are kept, never deleting the one just written, and only files with exactly this
+  name pattern are counted or deleted.
+- _Toast._ An error toast with the copy's name and folder, name first, or those of the identical
+  newest copy. Error details now wrap to at most six lines, because the name alone is wider than one.
+  Other toasts keep one line.
+
+**The skipped closing save (`R265.18`).** The save made as the last window closes is skipped when all
+of these hold for this run:
+
+1. At least one pane was restored from `last_session.toml`.
+2. Every restored pane, and every pane still open as the window closes, **ended by itself**: its
+   program exited or closed its terminal. A pane, tab or window the user closed did not.
+3. No pane that ended, restored or opened later, **received input**: bytes from a key, a paste, a
+   recalled or startup command, or the mouse, written to its program, or a paste event. Program
+   output, window focus, resizing and freminal's own replies to the program are not input.
+
+- _Which traced case it catches._ Only the shell that starts and exits at once. A pane that never
+  started is not a restored pane, so the all-fail case is `R265.16`'s.
+- _Scope._ The whole run, decided once, as the last window closes. A window that dies while another is
+  open saves nothing. If the healthy window was used, or the user closes it, condition 2 or 3 fails and
+  it is saved. So the skip never costs a healthy window.
+- _Mixed case._ When the healthy window is saved, the dead one is left out, and a copy made first
+  keeps it (`R265.19`).
+- _If it fires wrongly._ The file keeps its last contents: the previous session or, after the first
+  minute, the last timed save. Only changes made since then without typing into any pane are lost,
+  such as a split or a renamed tab. If it does not fire, the session is lost.
+- _Layouts whose commands all exit._ Not affected. A layout opened by name or path has no restored
+  panes. A startup command is input, so a session file edited by hand to hold one is saved too. The
+  timed save is never skipped.
+- _How input is known._ The PTY thread writes every such byte and also reports the end of the program,
+  so the report carries whether there was any input.
+
+**Tests.** Each condition above on its own; a used pane that then exits is saved; a healthy window
+beside a dead one is saved; a copy per cause, made before the save that replaces the file; no copy for
+a complete restore, an empty file or another layout; the two copy rules; a failed copy blocks the save;
+a sixth copy removes only the oldest; the toast as drawn holds the whole file name; a session without
+windows is never written; panes that ended unused, held or closed, and a window that never opened are
+kept in a copy, made by the save and only once; the session's name is refused for a layout.
 
 ---
 

@@ -198,6 +198,9 @@ pub struct ToastTextRenderer {
     u_viewport: Option<glow::UniformLocation>,
     /// `u_atlas` uniform location.
     u_atlas: Option<glow::UniformLocation>,
+    /// Chars passed to [`Self::measure`] so far, for tests that bound the work.
+    #[cfg(test)]
+    measured_chars: std::cell::Cell<usize>,
 }
 
 impl Default for ToastTextRenderer {
@@ -223,7 +226,15 @@ impl ToastTextRenderer {
             atlas: GlyphAtlas::new(ATLAS_INITIAL_SIZE_PX, ATLAS_MAX_SIZE_PX),
             u_viewport: None,
             u_atlas: None,
+            #[cfg(test)]
+            measured_chars: std::cell::Cell::new(0),
         }
+    }
+
+    /// Chars passed to [`Self::measure`] so far.
+    #[cfg(test)]
+    pub(crate) const fn measured_chars(&self) -> usize {
+        self.measured_chars.get()
     }
 
     /// Return whether `init` succeeded and the pass can draw.
@@ -390,6 +401,10 @@ impl ToastTextRenderer {
         size_px: f32,
         font_manager: &mut FontManager,
     ) -> ToastTextMetrics {
+        #[cfg(test)]
+        self.measured_chars
+            .set(self.measured_chars.get() + text.chars().count());
+
         let Some(first_char) = text.chars().next() else {
             return ToastTextMetrics::ZERO;
         };

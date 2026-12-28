@@ -64,6 +64,26 @@ const TOAST_STACK_GAP_PTS: f32 = 8.0;
 const DETAIL_GAP_PTS: f32 = 4.0;
 /// Maximum pill width, logical points. Content wider than this clamps.
 const MAX_PILL_WIDTH_PTS: f32 = 360.0;
+/// The most lines an error toast's detail takes; the last ends in an ellipsis
+/// if there is more. An error usually ends in what the user needs to act on (a
+/// path, a reason), so it wraps rather than being cut to one line.
+///
+/// A program in the terminal chooses some of this text: a notification it marks
+/// critical is drawn as an error. The limit is what stops such a program, or a
+/// long log, from covering the window.
+const MAX_ERROR_DETAIL_LINES: usize = 6;
+/// The most chars of toast text measured for each line it may take.
+///
+/// Text is measured every frame, and a program in the terminal can send a
+/// megabyte of it, so the work must not follow its length. A line is under
+/// [`MAX_PILL_WIDTH_PTS`] wide, which 128 of even the narrowest letters overflow,
+/// so ordinary text is never cut short of the line. Text with several combining
+/// marks on every letter can be.
+const MAX_MEASURED_CHARS_PER_LINE: usize = 128;
+/// The most chars of the source text read for each char measured. Whitespace
+/// runs collapse to one space, so an indented log needs more than one; text
+/// that is nearly all whitespace is cut early.
+const MAX_SCANNED_PER_MEASURED_CHAR: usize = 8;
 /// Minimum pill height, logical points, regardless of content.
 const MIN_PILL_HEIGHT_PTS: f32 = 40.0;
 /// Floor applied to the theme's `menu_corner_radius`, logical points.
@@ -182,22 +202,49 @@ fn text_width_budget(icon_width: f32, ppp: f32) -> f32 {
     max_pill_width - non_text_width
 }
 
-/// Collapse embedded newlines and other whitespace runs (`\n`, `\r`, `\t`,
-/// runs of plain spaces, ...) to a single space, and trim the result.
+/// Make `raw` ready to be measured for at most `max_lines` lines: every run of
+/// whitespace becomes one space, the ends are trimmed, and the text is cut,
+/// with an ellipsis, after [`MAX_MEASURED_CHARS_PER_LINE`] chars per line.
 ///
-/// Toast text runs are shaped as a single line (see the module's
-/// single-face-per-run docs in `renderer::toast_text_pass`), so raw
-/// multi-line input — a shader compile log, a layout/session error
-/// carrying a multi-line path — must never reach a [`ToastTextRun`] with
-/// its newlines intact: they would shape as tofu/invisible glyphs rather
-/// than an actual line break.
-fn normalize_ws(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+/// Toast text runs are shaped as a single line, so a newline must never reach a
+/// [`ToastTextRun`]: it would draw as a missing glyph, not a line break.
+///
+/// The work is bounded whatever the length of `raw`, which a program in the
+/// terminal can choose and which is measured again every frame.
+fn measurable_text(raw: &str, max_lines: usize) -> String {
+    let limit = max_lines.saturating_mul(MAX_MEASURED_CHARS_PER_LINE);
+    let mut rest = raw.chars();
+    let mut text = String::new();
+    let mut length = 0_usize;
+    let mut after_space = false;
+    for c in rest
+        .by_ref()
+        .take(limit.saturating_mul(MAX_SCANNED_PER_MEASURED_CHAR))
+    {
+        if c.is_whitespace() {
+            after_space = length > 0;
+            continue;
+        }
+        if after_space {
+            text.push(' ');
+            length += 1;
+            after_space = false;
+        }
+        text.push(c);
+        length += 1;
+        if length >= limit {
+            break;
+        }
+    }
+    if rest.next().is_some() {
+        text.push('…');
+    }
+    text
 }
 
 /// Fit `raw` for display as a single-line toast text run within
-/// `max_width` physical pixels: normalize embedded whitespace (see
-/// [`normalize_ws`]), then, if the normalized text still measures wider
+/// `max_width` physical pixels: normalize embedded whitespace and bound the
+/// length (see [`measurable_text`]), then, if the normalized text still measures wider
 /// than `max_width`, truncate it on a char boundary and append a trailing
 /// ellipsis ("…") — binary-searching the longest char-prefix that still
 /// fits alongside the ellipsis, since width is monotonically
@@ -218,7 +265,7 @@ pub(super) fn fit_text(
     max_width: f32,
     font_manager: &mut FontManager,
 ) -> (String, ToastTextMetrics) {
-    let normalized = normalize_ws(raw);
+    let normalized = measurable_text(raw, 1);
     let metrics = renderer.measure(&normalized, size_px, font_manager);
     if metrics.width <= max_width {
         return (normalized, metrics);
@@ -235,26 +282,89 @@ pub(super) fn fit_text(
     }
 
     let chars: Vec<char> = normalized.chars().collect();
-    // Binary search the longest char-prefix length `p` in `0..=chars.len()`
-    // such that `chars[..p]` plus a trailing ellipsis still fits
-    // `max_width`. `lo` always holds a known-fitting length — `0` fits,
-    // since the bare ellipsis was just confirmed to fit above — and `best`
-    // is kept in lock-step with `lo` so the loop can return it directly.
+    let (_, text, metrics) =
+        longest_fitting_prefix(renderer, &chars, "…", size_px, max_width, font_manager);
+    (text, metrics)
+}
+
+/// The longest prefix of `chars` that, followed by `suffix`, measures at most
+/// `max_width`: its length in chars, the text with the suffix, and that text's
+/// metrics. The length is 0 if not even one char fits.
+fn longest_fitting_prefix(
+    renderer: &ToastTextRenderer,
+    chars: &[char],
+    suffix: &str,
+    size_px: f32,
+    max_width: f32,
+    font_manager: &mut FontManager,
+) -> (usize, String, ToastTextMetrics) {
     let mut lo = 0_usize;
     let mut hi = chars.len();
-    let mut best = ("…".to_owned(), ellipsis_metrics);
+    let mut best = (
+        suffix.to_owned(),
+        renderer.measure(suffix, size_px, font_manager),
+    );
+    // `lo` always holds a length that fits, or 0, and `best` is its text.
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        let candidate: String = chars[..mid].iter().collect::<String>() + "…";
-        let candidate_metrics = renderer.measure(&candidate, size_px, font_manager);
-        if candidate_metrics.width <= max_width {
-            best = (candidate, candidate_metrics);
+        let candidate: String = chars[..mid].iter().collect::<String>() + suffix;
+        let metrics = renderer.measure(&candidate, size_px, font_manager);
+        if metrics.width <= max_width {
+            best = (candidate, metrics);
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    best
+    (lo, best.0, best.1)
+}
+
+/// Fit `raw` into at most `max_lines` lines of `max_width` physical pixels.
+///
+/// Whitespace is normalized as in [`fit_text`]. A line ends after the last
+/// space or path or name separator that fits, or mid-word if there is none.
+/// Whatever does not fit on the last line is cut with an ellipsis.
+///
+/// Returns the lines, never empty, and the metrics of one line, with the width
+/// of the widest.
+pub(super) fn wrap_text(
+    renderer: &ToastTextRenderer,
+    raw: &str,
+    size_px: f32,
+    max_width: f32,
+    max_lines: usize,
+    font_manager: &mut FontManager,
+) -> (Vec<String>, ToastTextMetrics) {
+    let mut rest = measurable_text(raw, max_lines);
+    let mut lines = Vec::new();
+    let mut widest = 0.0_f32;
+    while lines.len() + 1 < max_lines {
+        let chars: Vec<char> = rest.chars().collect();
+        if chars.len() <= MAX_MEASURED_CHARS_PER_LINE {
+            let mut metrics = renderer.measure(&rest, size_px, font_manager);
+            if metrics.width <= max_width {
+                metrics.width = metrics.width.max(widest);
+                lines.push(rest);
+                return (lines, metrics);
+            }
+        }
+        let line = &chars[..chars.len().min(MAX_MEASURED_CHARS_PER_LINE)];
+        let (fitting, _, _) =
+            longest_fitting_prefix(renderer, line, "", size_px, max_width, font_manager);
+        let end = chars[..fitting]
+            .iter()
+            .rposition(|c| matches!(c, ' ' | '/' | '\\' | '-' | '_'))
+            .map_or_else(|| fitting.max(1), |at| at + 1);
+        let line: String = chars[..end].iter().collect();
+        let line = line.trim_end().to_owned();
+        widest = widest.max(renderer.measure(&line, size_px, font_manager).width);
+        lines.push(line);
+        rest = chars[end..].iter().skip_while(|c| **c == ' ').collect();
+    }
+    let (last, mut metrics) = fit_text(renderer, &rest, size_px, max_width, font_manager);
+    lines.push(last);
+    metrics.width = metrics.width.max(widest);
+    (lines, metrics)
 }
 
 /// Measure and fit each of `labels` as a button label at `size_px`, so a
@@ -566,17 +676,17 @@ fn build_text_runs(
         color: colors.text_color,
     });
 
-    if input.has_detail {
-        let detail_origin_x = x + metrics.pad_x;
-        let detail_baseline_y =
-            y + metrics.pad_y + input.label.height + metrics.detail_gap + input.detail.ascent;
+    let mut detail_baseline_y =
+        y + metrics.pad_y + input.label.height + metrics.detail_gap + input.detail.ascent;
+    for line in &input.detail_lines {
         runs.push(ToastTextRun {
-            text: input.detail_text.clone(),
-            origin_x: detail_origin_x,
+            text: line.clone(),
+            origin_x: x + metrics.pad_x,
             baseline_y: detail_baseline_y,
             size_px: input.detail_size_px,
             color: colors.text_color,
         });
+        detail_baseline_y += input.detail.height;
     }
 
     // Dismiss ("x") glyph, drawn within the reserved close-button region at
@@ -1037,9 +1147,11 @@ impl ToastStack {
         let mut inputs = Vec::with_capacity(self.entries.len());
         let mut any_animating = false;
         for toast in &self.entries {
-            let label_text = format!("{}: {}", toast.kind.label(), toast.title);
-            let has_detail = toast.detail.is_some();
-            let detail_text = toast.detail.clone().unwrap_or_default();
+            let label_text = format!(
+                "{}: {}",
+                toast.kind.label(),
+                measurable_text(&toast.title, 1)
+            );
             let icon_glyph = toast.icon();
             let icon_text = icon_glyph.glyph();
             let close_text = ChromeIcon::Close.glyph();
@@ -1072,24 +1184,30 @@ impl ToastStack {
                 text_budget,
                 font_manager,
             );
-            let (detail_text, detail) = if has_detail {
-                fit_text(
-                    &rs.text,
-                    &detail_text,
-                    detail_size_px,
-                    text_budget,
-                    font_manager,
-                )
+            let max_lines = if toast.kind == ToastKind::Error {
+                MAX_ERROR_DETAIL_LINES
             } else {
-                (
-                    detail_text,
-                    ToastTextMetrics {
-                        width: 0.0,
-                        height: 0.0,
-                        ascent: 0.0,
-                    },
-                )
+                1
             };
+            let no_detail = ToastTextMetrics {
+                width: 0.0,
+                height: 0.0,
+                ascent: 0.0,
+            };
+            let (detail_lines, detail) =
+                toast
+                    .detail
+                    .as_deref()
+                    .map_or((Vec::new(), no_detail), |raw| {
+                        wrap_text(
+                            &rs.text,
+                            raw,
+                            detail_size_px,
+                            text_budget,
+                            max_lines,
+                            font_manager,
+                        )
+                    });
 
             let buttons =
                 measure_buttons(&toast.buttons, &rs.text, detail_size_px, ppp, font_manager);
@@ -1106,10 +1224,9 @@ impl ToastStack {
                 label_text,
                 label_size_px,
                 label,
-                detail_text,
+                detail_lines,
                 detail_size_px,
                 detail,
-                has_detail,
                 icon_size_px,
                 icon,
                 close_size_px,
@@ -1166,7 +1283,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    //  normalize_ws / fit_text — single-line truncation (regression: the
+    //  measurable_text / fit_text — single-line truncation (regression: the
     //  pill's width was clamped but the label/detail text was not, so long
     //  text rendered straight past the pill's right edge; see the `fit_text`
     //  doc comment).
@@ -1180,17 +1297,17 @@ mod tests {
     }
 
     #[test]
-    fn normalize_ws_collapses_embedded_newlines_and_trims() {
+    fn measurable_text_collapses_embedded_newlines_and_trims() {
         // A raw multi-line shader-compile-log-shaped string, the real
         // trigger for this regression (`push_error_toast("Shader error",
         // Some(multi_line_glsl_log))`).
         let raw = "  line one\nline two\r\n\tline three  ";
-        assert_eq!(normalize_ws(raw), "line one line two line three");
+        assert_eq!(measurable_text(raw, 1), "line one line two line three");
     }
 
     #[test]
-    fn normalize_ws_leaves_single_line_text_unchanged() {
-        assert_eq!(normalize_ws("Shader error"), "Shader error");
+    fn measurable_text_leaves_single_line_text_unchanged() {
+        assert_eq!(measurable_text("Shader error", 1), "Shader error");
     }
 
     #[test]
@@ -1265,6 +1382,186 @@ mod tests {
         assert!((metrics.width - ellipsis_width).abs() < f32::EPSILON);
     }
 
+    #[test]
+    fn measurable_text_is_cut_at_its_limit_and_not_before() {
+        for lines in [1, 6] {
+            let limit = lines * MAX_MEASURED_CHARS_PER_LINE;
+            let whole = "é".repeat(limit);
+            assert_eq!(measurable_text(&whole, lines), whole);
+            let longer = format!("{whole}é");
+            assert_eq!(measurable_text(&longer, lines), format!("{whole}…"));
+        }
+        // Mostly whitespace is read only so far, and says that it was cut.
+        let blank = format!("a{}b", " ".repeat(1_000_000));
+        assert_eq!(measurable_text(&blank, 1), "a…");
+    }
+
+    /// The narrowest text there is still fills a line before the limit.
+    #[test]
+    fn a_line_is_full_before_the_measuring_limit() {
+        let renderer = ToastTextRenderer::new();
+        let mut fm = test_font_manager();
+        let budget = text_width_budget(0.0, 1.0);
+        for c in ["i", "l", ".", "|"] {
+            let text = c.repeat(MAX_MEASURED_CHARS_PER_LINE);
+            let width = renderer
+                .measure(&text, ToastStack::DETAIL_SIZE_PTS, &mut fm)
+                .width;
+            assert!(width > budget, "{c:?}: {width} fits {budget}");
+        }
+    }
+
+    /// The chars measured in one frame of `stack`.
+    fn chars_measured(stack: &ToastStack, fm: &mut FontManager) -> usize {
+        let rs = ToastRenderState::default();
+        let sizes = ToastMeasureSizes {
+            label_size_px: ToastStack::LABEL_SIZE_PTS,
+            detail_size_px: ToastStack::DETAIL_SIZE_PTS,
+            icon_size_px: ToastStack::LABEL_SIZE_PTS,
+            ppp: 1.0,
+        };
+        let _ = stack.measure_inputs(&rs, fm, sizes, Instant::now());
+        rs.text.measured_chars()
+    }
+
+    /// A program chooses this text and it is measured every frame, so the work
+    /// has a fixed maximum and does not grow with the text at all.
+    #[test]
+    fn the_text_measured_in_a_frame_does_not_grow_with_the_message() {
+        const MAX_CHARS_PER_FRAME: usize = 10_000;
+        const MEGABYTE: usize = 1 << 20;
+        let mut fm = test_font_manager();
+        for unit in ["i", "word ", "/", "\u{301}", "\n\t x", " "] {
+            let mut measured = |size: usize| {
+                let text = unit.repeat(size / unit.len());
+                let mut stack = ToastStack::default();
+                stack.error(text.clone(), Some(text.clone()));
+                stack.info(text.clone(), Some(text));
+                chars_measured(&stack, &mut fm)
+            };
+            let one = measured(MEGABYTE);
+            assert!(one <= MAX_CHARS_PER_FRAME, "{unit:?}: {one}");
+            assert_eq!(measured(2 * MEGABYTE), one, "{unit:?}");
+        }
+        let labels = |size: usize| vec!["x".repeat(size)];
+        let mut buttons = |size: usize| {
+            let renderer = ToastTextRenderer::new();
+            let _ = measure_buttons(&labels(size), &renderer, 12.0, 1.0, &mut fm);
+            renderer.measured_chars()
+        };
+        assert_eq!(buttons(2 * MEGABYTE), buttons(MEGABYTE));
+    }
+
+    /// An error whose detail fits one line is laid out as it is when details do
+    /// not wrap: the same text, metrics, box height and positions.
+    #[test]
+    fn an_error_detail_that_fits_is_unchanged_by_wrapping() {
+        let mut fm = test_font_manager();
+        let rs = ToastRenderState::default();
+        let sizes = ToastMeasureSizes {
+            label_size_px: ToastStack::LABEL_SIZE_PTS,
+            detail_size_px: ToastStack::DETAIL_SIZE_PTS,
+            icon_size_px: ToastStack::LABEL_SIZE_PTS,
+            ppp: 1.0,
+        };
+        let detail = "no such file";
+        let mut stack = ToastStack::default();
+        stack.error("t", Some(detail.to_owned()));
+        let (mut inputs, _) = stack.measure_inputs(&rs, &mut fm, sizes, Instant::now());
+        let input = inputs.remove(0);
+        let (text, metrics) = fit_text(&rs.text, detail, sizes.detail_size_px, 1000.0, &mut fm);
+        assert_eq!(text, detail);
+        assert_eq!(input.detail_lines, [text]);
+        assert_eq!(input.detail, metrics);
+        // Measured once, as before: an info toast, which never wraps, with a
+        // label of the same length costs the same.
+        let mut info = ToastStack::default();
+        info.info("t!", Some(detail.to_owned()));
+        assert_eq!(
+            chars_measured(&stack, &mut fm),
+            chars_measured(&info, &mut fm)
+        );
+        let (_, height) = settled_pill_size(&input, 1.0);
+        let one_line =
+            PILL_PAD_Y_PTS.mul_add(2.0, input.label.height) + DETAIL_GAP_PTS + metrics.height;
+        assert!((height - one_line.max(MIN_PILL_HEIGHT_PTS)).abs() < 0.01);
+    }
+
+    #[test]
+    fn wrap_text_keeps_every_character_within_the_width() {
+        let renderer = ToastTextRenderer::new();
+        let mut fm = test_font_manager();
+        for (raw, joiner) in [
+            (
+                "/home/someone/.config/freminal/layouts/a-long_name.toml.bak",
+                "",
+            ),
+            ("cannot open the file because it is a directory", " "),
+            ("mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", ""),
+        ] {
+            let (lines, metrics) = wrap_text(&renderer, raw, 12.0, 120.0, 20, &mut fm);
+            assert!(lines.len() > 1, "{lines:?}");
+            assert_eq!(lines.join(joiner), raw, "nothing is lost");
+            assert!(metrics.width <= 120.0);
+            for line in &lines {
+                assert!(renderer.measure(line, 12.0, &mut fm).width <= metrics.width);
+            }
+        }
+    }
+
+    /// A width no character fits still ends, one character to a line.
+    #[test]
+    fn wrap_text_ends_even_when_nothing_fits() {
+        let renderer = ToastTextRenderer::new();
+        let mut fm = test_font_manager();
+        let (lines, _) = wrap_text(&renderer, "abc", 12.0, 0.5, 6, &mut fm);
+        assert!(lines.len() <= 6, "{lines:?}");
+    }
+
+    #[test]
+    fn only_an_error_detail_wraps() {
+        let mut fm = test_font_manager();
+        let rs = ToastRenderState::default();
+        let sizes = ToastMeasureSizes {
+            label_size_px: ToastStack::LABEL_SIZE_PTS,
+            detail_size_px: ToastStack::DETAIL_SIZE_PTS,
+            icon_size_px: ToastStack::LABEL_SIZE_PTS,
+            ppp: 1.0,
+        };
+        let long = "several words ".repeat(12);
+        let mut stack = ToastStack::default();
+        stack.info("info", Some(long.clone()));
+        stack.error("error", Some(long));
+        let (inputs, _) = stack.measure_inputs(&rs, &mut fm, sizes, Instant::now());
+        assert_eq!(inputs[0].detail_lines.len(), 1);
+        assert!(inputs[1].detail_lines.len() > 1);
+        assert!(settled_pill_size(&inputs[1], 1.0).1 > settled_pill_size(&inputs[0], 1.0).1);
+    }
+
+    #[test]
+    fn wrapped_lines_are_drawn_below_each_other_inside_the_pill() {
+        let mut input = test_input(0, 100.0, DetailLine::Present, SETTLED_ANIM);
+        input.detail_lines = vec!["one".to_owned(), "two".to_owned(), "three".to_owned()];
+        let geom = ToastGeometry {
+            content_rect: test_window_rect(),
+            active_pane_rect: None,
+        };
+        let out = layout_toasts(
+            &[input],
+            ToastPosition::TopRightStack,
+            geom,
+            &egui::Visuals::dark(),
+            1.0,
+        )
+        .remove(0);
+        let lines = &out.runs[2..5];
+        assert_eq!(lines[2].text, "three");
+        for pair in lines.windows(2) {
+            assert!((pair[1].baseline_y - pair[0].baseline_y - 16.0).abs() < 0.01);
+        }
+        assert!(lines[2].baseline_y + 4.0 <= out.pill.y + out.pill.height - PILL_PAD_Y_PTS + 0.01);
+    }
+
     // -----------------------------------------------------------------
     //  measure_inputs — end-to-end: truncation keeps the pill within the
     //  clamp, short toasts are unaffected.
@@ -1326,11 +1623,12 @@ mod tests {
         assert_eq!(inputs.len(), 1);
         let input = &inputs[0];
         assert!(
-            !input.detail_text.contains('\n'),
-            "no newline should survive into the emitted run: {:?}",
-            input.detail_text
+            input.detail_lines.iter().all(|line| !line.contains('\n')),
+            "no newline should survive into the emitted runs: {:?}",
+            input.detail_lines
         );
-        assert!(input.detail_text.ends_with('…'));
+        assert_eq!(input.detail_lines.len(), MAX_ERROR_DETAIL_LINES);
+        assert!(input.detail_lines.last().unwrap().ends_with('…'));
         // Same reasoning as the short-toast test above.
         assert!(
             any_animating,
