@@ -1501,17 +1501,30 @@ an ordinary variable, so it would fire at every launch on the documented example
 
 **In ordinary Settings, focus can move to a control that is off screen.** A tab taller than the window
 sits in a scroll area. When Tab reaches a control outside the visible part, the area does not scroll, so
-the user cannot see what they are about to change. egui scrolls to the cursor of a focused text box, and
-to nothing else: buttons, checkboxes, sliders and lists stay out of sight. This needs no special
-configuration, and every feature must work without a mouse.
+the user cannot see what they are about to change. egui does not scroll a control into view when it takes
+the focus, text boxes included: buttons, checkboxes, lists and boxes all stay out of sight. This needs no
+special configuration, and every feature must work without a mouse.
 
 **Second, a read-only tab cannot be scrolled by keyboard at all.** With a managed or unwritable config,
 `show` and `show_standalone` (`settings.rs`) disable everything inside the scroll area. Nothing there can
 take the focus, and nothing handles Page Up or Page Down, so the lower part of a tall tab needs a mouse.
 
-**How far it reaches:** all 14 tabs other than Presets share that scroll area. How many are taller than
-the default 600 by 500 window is still to be measured. A larger window meets fewer, a smaller one more.
-Found by reading freminal and egui 0.38.1, not yet seen on screen. The Presets tab handles both itself.
+**How far it reaches:** all 14 tabs other than Presets share that scroll area, and 6 of them are taller
+than the default 600 by 500 window. The other 8 fit. A larger window meets fewer, a smaller one more.
+Measured on 2026-12-28 by drawing the real Settings window with a default config and pressing Tab
+through every control (egui 0.38.1), not yet seen on screen:
+
+| Tab               | Controls that take focus out of sight |
+| ----------------- | ------------------------------------- |
+| Keybindings       | 130                                   |
+| Security          | 27                                    |
+| Notifications     | 19                                    |
+| UI                | 11                                    |
+| Shell Integration | 6                                     |
+| Tabs              | 2                                     |
+
+The same 6 tabs overflow with a managed config, where no control in them takes the focus. The Startup tab
+fits only while there are few saved layouts. The Presets tab handles both faults itself.
 
 **Approach:** fix both once, around the shared scroll area, not control by control. When focus moves to a
 widget inside it, scroll that widget into view; let Page Up and Page Down scroll it when no control is
