@@ -75,6 +75,32 @@ pub(super) enum TabPlacement {
 }
 
 impl FreminalGui {
+    /// The state every new pane is seeded with before its PTY thread starts:
+    /// the configured URL detection, cursor style, host capabilities,
+    /// file-transfer password, background transparency and word characters,
+    /// and `theme`, its window's effective palette and colour scheme.
+    pub(super) fn pane_initial_state(&self, theme: EffectiveTheme) -> pty::PtyTabInitialState {
+        pty::PtyTabInitialState {
+            theme: theme.palette,
+            auto_detect_urls: self.config.ui.auto_detect_urls,
+            cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
+                &self.config.cursor.shape,
+                self.config.cursor.blink,
+            ),
+            host_capabilities: super::host_capabilities::host_capabilities(
+                &self.config,
+                self.osc99_daemon.get(),
+                self.clipboard_backend.get(),
+            ),
+            file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
+            background_transparency: super::host_capabilities::background_transparency(
+                &self.config,
+            ),
+            color_scheme: theme.color_scheme,
+            word_characters: Arc::new(self.config.selection.word_rule()),
+        }
+    }
+
     /// Spawn a new PTY-backed tab and add it to the tab manager.
     ///
     /// Uses the stored `Args` and `Config` to configure the new terminal.
@@ -89,9 +115,7 @@ impl FreminalGui {
     /// A tab placed in a group that no longer exists is kept as a plain new
     /// tab at the end: the shell is already running.
     pub(super) fn spawn_tab_placed(&self, win: &mut PerWindowState, placement: TabPlacement) {
-        let theme =
-            freminal_common::themes::by_slug(self.config.theme.active_slug(win.os_color_scheme))
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        let theme = win.effective_theme(&self.config.theme);
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
         let (last_cols, last_rows) = win
@@ -124,25 +148,7 @@ impl FreminalGui {
         match pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            pty::PtyTabInitialState {
-                theme,
-                auto_detect_urls: self.config.ui.auto_detect_urls,
-                cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                    &self.config.cursor.shape,
-                    self.config.cursor.blink,
-                ),
-                host_capabilities: super::host_capabilities::host_capabilities(
-                    &self.config,
-                    self.osc99_daemon.get(),
-                    self.clipboard_backend.get(),
-                ),
-                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
-                background_transparency: super::host_capabilities::background_transparency(
-                    &self.config,
-                ),
-                color_scheme: win.color_scheme(self.config.theme.mode),
-                word_characters: Arc::new(self.config.selection.word_rule()),
-            },
+            self.pane_initial_state(theme),
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
@@ -235,9 +241,7 @@ impl FreminalGui {
         win: &mut PerWindowState,
         direction: panes::SplitDirection,
     ) {
-        let theme =
-            freminal_common::themes::by_slug(self.config.theme.active_slug(win.os_color_scheme))
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        let theme = win.effective_theme(&self.config.theme);
 
         let initial_size = Self::initial_size_for_split(win, direction);
 
@@ -258,25 +262,7 @@ impl FreminalGui {
         let channels = match pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            pty::PtyTabInitialState {
-                theme,
-                auto_detect_urls: self.config.ui.auto_detect_urls,
-                cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                    &self.config.cursor.shape,
-                    self.config.cursor.blink,
-                ),
-                host_capabilities: super::host_capabilities::host_capabilities(
-                    &self.config,
-                    self.osc99_daemon.get(),
-                    self.clipboard_backend.get(),
-                ),
-                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
-                background_transparency: super::host_capabilities::background_transparency(
-                    &self.config,
-                ),
-                color_scheme: win.color_scheme(self.config.theme.mode),
-                word_characters: Arc::new(self.config.selection.word_rule()),
-            },
+            self.pane_initial_state(theme),
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
@@ -371,34 +357,6 @@ impl FreminalGui {
 
     // ── Layout application ───────────────────────────────────────
 
-    /// The state a layout pane is seeded with before its PTY thread starts:
-    /// the configured URL detection, cursor style and host capabilities, and
-    /// `theme`, its window's effective palette and colour scheme.
-    pub(super) fn layout_pane_initial_state(
-        &self,
-        theme: EffectiveTheme,
-    ) -> pty::PtyTabInitialState {
-        pty::PtyTabInitialState {
-            theme: theme.palette,
-            auto_detect_urls: self.config.ui.auto_detect_urls,
-            cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                &self.config.cursor.shape,
-                self.config.cursor.blink,
-            ),
-            host_capabilities: super::host_capabilities::host_capabilities(
-                &self.config,
-                self.osc99_daemon.get(),
-                self.clipboard_backend.get(),
-            ),
-            file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
-            background_transparency: super::host_capabilities::background_transparency(
-                &self.config,
-            ),
-            color_scheme: theme.color_scheme,
-            word_characters: Arc::new(self.config.selection.word_rule()),
-        }
-    }
-
     /// Spawn a PTY-backed `Pane` for a resolved layout leaf.
     ///
     /// Returns `None` and logs an error if the PTY cannot be spawned.
@@ -447,7 +405,7 @@ impl FreminalGui {
         let channels = match pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            self.layout_pane_initial_state(spawn.theme),
+            self.pane_initial_state(spawn.theme),
             spawn.repaint_handle,
             spawn.initial_size.clone(),
             pty::PtyTabConfig {
@@ -489,6 +447,67 @@ impl FreminalGui {
 #[cfg(test)]
 mod tests {
     use super::terminal_size_for_grid;
+    use crate::gui::effective_theme::EffectiveTheme;
+    use crate::gui::host_capabilities::host_capabilities;
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
+    use freminal_common::buffer_states::word_characters::WordCharacterSet;
+    use freminal_common::config::{
+        Config, CursorShapeConfig, FileTransferPassword, KittyFileTransferPolicy, ThemeMode,
+    };
+    use freminal_common::cursor::CursorVisualStyle;
+
+    /// Every configured value a pane is seeded with is taken from the config
+    /// and the given theme: each one here differs from its default.
+    #[test]
+    fn the_pane_seed_carries_every_configured_value() {
+        let mut config = Config::default();
+        config.theme.mode = ThemeMode::Light;
+        config.theme.light_name = "solarized-light".to_owned();
+        config.ui.auto_detect_urls = !config.ui.auto_detect_urls;
+        config.ui.background_opacity = 0.4;
+        config.ui.transparent_background_colors = vec!["#00ff00".to_owned()];
+        config.cursor.shape = CursorShapeConfig::Bar;
+        config.cursor.blink = false;
+        config.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+        config.security.kitty_file_transfer_password =
+            FileTransferPassword::new("seed-pw".to_owned());
+        config.selection.word_characters = WordCharacterSet::new(":,");
+        let (gui, _) = gui_with_windows(&config, &[1]);
+
+        let theme = EffectiveTheme::resolve(&config.theme, ColorScheme::Dark);
+        let seed = gui.pane_initial_state(theme);
+
+        assert_eq!(seed.theme.name, "Solarized Light");
+        assert_eq!(seed.color_scheme, ColorScheme::Light);
+        assert_eq!(seed.auto_detect_urls, config.ui.auto_detect_urls);
+        assert_eq!(
+            seed.cursor_style,
+            CursorVisualStyle::VerticalLineCursorSteady
+        );
+        let capabilities = |config: &Config| {
+            host_capabilities(config, gui.osc99_daemon.get(), gui.clipboard_backend.get())
+        };
+        assert_ne!(
+            capabilities(&config),
+            capabilities(&Config::default()),
+            "setup: the capabilities differ from the default ones"
+        );
+        assert_eq!(seed.host_capabilities, capabilities(&config));
+        assert_eq!(
+            seed.file_transfer_password
+                .as_ref()
+                .map(FileTransferPassword::expose),
+            Some("seed-pw")
+        );
+        assert!((seed.background_transparency.window_opacity - 0.4).abs() < f32::EPSILON);
+        assert!(!seed.background_transparency.configured.is_empty());
+        assert_eq!(*seed.word_characters, config.selection.word_rule());
+        assert_ne!(
+            *seed.word_characters,
+            Config::default().selection.word_rule()
+        );
+    }
 
     #[test]
     fn grid_size_is_cells_times_cell_size() {

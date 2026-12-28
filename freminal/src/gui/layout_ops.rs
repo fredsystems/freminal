@@ -2526,7 +2526,7 @@ mod spawn_site_tests {
                 ("pending layout window", os_scheme),
                 ("layout loaded at runtime", running_window),
             ] {
-                let seed = gui.layout_pane_initial_state(gui.layout_theme(os_preference));
+                let seed = gui.pane_initial_state(gui.layout_theme(os_preference));
                 assert_eq!(
                     seed.theme.name, palette.name,
                     "{path}, {mode:?}, OS {os_scheme:?}: palette"

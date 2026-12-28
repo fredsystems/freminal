@@ -22,6 +22,7 @@ use tracing::{debug, error, trace, warn};
 use super::actions::PendingClosePane;
 use super::chrome_damage;
 use super::chrome_paint::pane_border::{KeyboardAudience, PaneBorderInk, broadcast_label};
+use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
 use super::frame_drain::{
@@ -1292,11 +1293,10 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Subsequent window — spawn a new PTY tab.
-            let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_scheme))
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+            let theme = EffectiveTheme::resolve(&self.config.theme, os_scheme);
             rendering::set_egui_options(
                 ctx,
-                theme,
+                theme.palette,
                 self.config.ui.background_opacity,
                 &self.gui_theme,
             );
@@ -1331,29 +1331,7 @@ impl freminal_windowing::App for FreminalGui {
             match super::pty::spawn_pty_tab(
                 &self.args,
                 self.config.scrollback.limit,
-                super::pty::PtyTabInitialState {
-                    theme,
-                    auto_detect_urls: self.config.ui.auto_detect_urls,
-                    cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                        &self.config.cursor.shape,
-                        self.config.cursor.blink,
-                    ),
-                    host_capabilities: super::host_capabilities::host_capabilities(
-                        &self.config,
-                        self.osc99_daemon.get(),
-                        self.clipboard_backend.get(),
-                    ),
-                    file_transfer_password: self
-                        .config
-                        .security
-                        .kitty_file_transfer_password
-                        .clone(),
-                    background_transparency: super::host_capabilities::background_transparency(
-                        &self.config,
-                    ),
-                    color_scheme: self.config.theme.mode.color_scheme(os_scheme),
-                    word_characters: Arc::new(self.config.selection.word_rule()),
-                },
+                self.pane_initial_state(theme),
                 &repaint_handle,
                 initial_size,
                 super::pty::PtyTabConfig {
@@ -5648,12 +5626,10 @@ impl FreminalGui {
         let proxy = handle.event_loop_proxy();
         let _ = repaint_handle.set((proxy, window_id));
 
-        let theme =
-            freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        let theme = EffectiveTheme::resolve(&self.config.theme, os_color_scheme);
         rendering::set_egui_options(
             ctx,
-            theme,
+            theme.palette,
             self.config.ui.background_opacity,
             &self.gui_theme,
         );
@@ -5677,25 +5653,7 @@ impl FreminalGui {
         let channels = match super::pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            super::pty::PtyTabInitialState {
-                theme,
-                auto_detect_urls: self.config.ui.auto_detect_urls,
-                cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                    &self.config.cursor.shape,
-                    self.config.cursor.blink,
-                ),
-                host_capabilities: super::host_capabilities::host_capabilities(
-                    &self.config,
-                    self.osc99_daemon.get(),
-                    self.clipboard_backend.get(),
-                ),
-                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
-                background_transparency: super::host_capabilities::background_transparency(
-                    &self.config,
-                ),
-                color_scheme: self.config.theme.mode.color_scheme(os_color_scheme),
-                word_characters: Arc::new(self.config.selection.word_rule()),
-            },
+            self.pane_initial_state(theme),
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
