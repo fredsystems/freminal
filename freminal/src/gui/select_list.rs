@@ -171,6 +171,28 @@ pub(super) fn take_list_keys(input: &mut egui::InputState) -> Vec<ListKey> {
     taken
 }
 
+/// Whether the highlighted row is still to be scrolled into view without a key
+/// having moved it, as when a list opens on a row other than its first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Reveal {
+    /// Scroll to the highlighted row once the window has its size.
+    Pending,
+    /// Leave the scroll position to the keys and the user.
+    #[default]
+    NotNeeded,
+}
+
+/// What a change of the filter text does to the highlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum FilterHighlight {
+    /// It stays at the same position in the list.
+    #[default]
+    Keeps,
+    /// It goes to the first row that matches, for a list whose highlight does
+    /// not start there.
+    ReturnsToFirst,
+}
+
 /// The editable state of an open list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ListState {
@@ -178,6 +200,10 @@ pub(super) struct ListState {
     pub(super) query: String,
     /// Index into the filtered list of the highlighted row.
     pub(super) selected: usize,
+    /// Whether the highlighted row is still to be scrolled into view.
+    pub(super) reveal: Reveal,
+    /// What typing in the filter does to the highlight.
+    pub(super) on_filter: FilterHighlight,
 }
 
 /// What tells one list window from another.
@@ -189,6 +215,8 @@ pub(super) struct ListWindow {
     pub(super) list_id: &'static str,
     /// The line of key hints under the list.
     pub(super) footer: &'static str,
+    /// Lines saying what the list is for, shown above the rows.
+    pub(super) notes: &'static [&'static str],
 }
 
 /// What the user decided in a list window this frame.
@@ -253,17 +281,26 @@ pub(super) fn show_list_window<T>(
             if !response.has_focus() {
                 response.request_focus();
             }
+            if response.changed() && state.on_filter == FilterHighlight::ReturnsToFirst {
+                state.selected = 0;
+                state.reveal = Reveal::Pending;
+            }
             // Derive the rows from the text as it stands now, so the keys and
             // the list drawn below agree with the field above.
             let filtered = filter_by_label(items, &state.query, label);
             let before = clamp_selection(state.selected, filtered.len());
             let (selected, decision) = resolve_keys(&keys, before, filtered.len());
             state.selected = selected;
-            let selection_move = if selected == before {
+            let selection_move = if selected == before && state.reveal == Reveal::NotNeeded {
                 SelectionMove::Unchanged
             } else {
                 SelectionMove::Moved
             };
+            // A window is measured before it is first shown, when there is
+            // nothing to scroll yet.
+            if !ui.is_sizing_pass() {
+                state.reveal = Reveal::NotNeeded;
+            }
             match decision {
                 ListEffect::Choose(position) => {
                     if let Some(&index) = filtered.get(position) {
@@ -275,6 +312,10 @@ pub(super) fn show_list_window<T>(
             }
 
             ui.separator();
+
+            for &note in window.notes {
+                ui.add(egui::Label::new(note).wrap());
+            }
 
             if items.is_empty() {
                 ui.label(empty_hint());

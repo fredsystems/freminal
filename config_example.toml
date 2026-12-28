@@ -835,6 +835,12 @@ limit = 10000
 #                                            type to filter, Up/Down and Enter
 #                                            to open a new tab with the one
 #                                            chosen, Escape to close)
+#     switch_preset   = "Ctrl+Shift+Alt+P"
+#                                           (the same list, to give the focused
+#                                            pane a preset or "No preset": its
+#                                            theme and bell change at once; the
+#                                            running program keeps its shell,
+#                                            environment and command)
 #     close_tab       = (unbound)           (reassigned to close_pane; configure manually)
 #     next_tab        = "Ctrl+Tab"
 #     prev_tab        = "Ctrl+Shift+Tab"

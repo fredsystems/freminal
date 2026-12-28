@@ -30,6 +30,7 @@ use super::window_overlay::{OverlayCover, WindowOverlay};
 
 /// The picker's window.
 const WINDOW: ListWindow = ListWindow {
+    notes: &[],
     title: "Load Layout",
     list_id: "layout_picker_list",
     footer: "Enter: load   Esc: close   ↑/↓: navigate",

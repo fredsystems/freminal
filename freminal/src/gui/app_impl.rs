@@ -2927,9 +2927,9 @@ impl freminal_windowing::App for FreminalGui {
 
             // Preset list.  A floating overlay that yields as the layout
             // picker does, and that the layout picker yields to, so it is
-            // drawn first. The tab it asks for is opened with the deferred
+            // drawn first. What it asks for is done with the deferred
             // actions, after the panes of the current tab have been drawn.
-            let chosen_preset = self.show_preset_picker(
+            let preset_choice = self.show_preset_picker(
                 ctx,
                 &mut win,
                 preset_picker_cover,
@@ -4407,9 +4407,7 @@ impl freminal_windowing::App for FreminalGui {
             for action in all_deferred_actions {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
             }
-            if let Some(name) = chosen_preset {
-                self.open_preset_tab(&mut win, &name);
-            }
+            self.apply_preset_choice(&mut win, preset_choice);
 
             // Say so, in the pane where each Reset Terminal was refused,
             // after every deferred action ran so a pane they closed gets

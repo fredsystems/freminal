@@ -16,7 +16,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::effective_theme::EffectiveTheme;
-use super::pane_preset::ThemePush;
+use super::pane_preset::{PanePreset, ThemePush};
 use super::panes::Pane;
 use super::{
     PaneBorderDrag,
@@ -565,8 +565,10 @@ pub(super) struct PerWindowState {
 
     /// The preset list of this window.
     ///
-    /// Opened by `KeyAction::NewTabWithPreset` and rendered every frame while
-    /// open as a floating overlay. A chosen preset opens a tab in this window.
+    /// Opened by `KeyAction::NewTabWithPreset` or `KeyAction::SwitchPreset`
+    /// and rendered every frame while open as a floating overlay. A chosen
+    /// preset opens a tab in this window, or goes to the pane that had focus
+    /// when the list opened.
     pub(super) preset_picker: super::preset_picker::PresetPicker,
 
     /// The clipboard reads this window asked the windowing layer for and has
@@ -809,6 +811,14 @@ pub(super) struct PerWindowState {
     pub(super) pending_viewport_effects: PendingViewportEffects,
 }
 
+/// The event that gives `pane` the palette `push` means for it, or `None`
+/// when the pane keeps the one it has.
+fn theme_event(pane: &Pane, push: ThemePush) -> Option<InputEvent> {
+    pane.preset
+        .pushed_palette(push)
+        .map(InputEvent::ThemeChange)
+}
+
 impl PerWindowState {
     /// The effective colour scheme of this window under `mode`: the mode's
     /// own scheme, or this window's last-seen OS preference for `auto`.
@@ -872,15 +882,46 @@ impl PerWindowState {
         });
     }
 
-    /// Give every pane the palette `push` means for it. This is the only way
-    /// a running pane's theme is changed, so a pane's preset is honoured
-    /// wherever the change comes from.
+    /// Give every pane the palette `push` means for it. This and
+    /// [`Self::set_pane_preset`], which share [`theme_event`], are the only
+    /// ways a running pane's theme is changed, so a pane's preset is
+    /// honoured wherever the change comes from.
     pub(super) fn send_theme(&self, push: ThemePush) {
-        self.send_to_every_pane(|pane| {
-            pane.preset
-                .pushed_palette(push)
-                .map(InputEvent::ThemeChange)
-        });
+        self.send_to_every_pane(|pane| theme_event(pane, push));
+    }
+
+    /// Give the pane `pane_id` the preset `preset` and send it the palette it
+    /// now shows, where the window's committed theme is `theme` and `preview`
+    /// is the palette being previewed, if one is. Nothing else is sent, and a
+    /// pane that no longer exists is left alone.
+    pub(super) fn set_pane_preset(
+        &mut self,
+        pane_id: super::panes::PaneId,
+        preset: PanePreset,
+        theme: EffectiveTheme,
+        preview: Option<&'static ThemePalette>,
+    ) {
+        let Some(pane) = self
+            .tabs
+            .iter_mut()
+            .find_map(|tab| tab.pane_tree.find_mut(pane_id))
+        else {
+            return;
+        };
+        pane.preset = preset;
+        // A preview gives a pane nothing when its preset sets the theme; the
+        // pane then shows what the committed theme gives it, the preset's.
+        let push = preview
+            .map(|palette| ThemePush::Preview {
+                palette,
+                scheme: theme.color_scheme,
+            })
+            .filter(|push| pane.preset.pushed_palette(*push).is_some())
+            .unwrap_or(ThemePush::Effective(theme));
+        if let Some(event) = theme_event(pane, push) {
+            send_or_log!(pane.input_tx, event, "Failed to send to pane");
+        }
+        pane.render_cache.invalidate_theme_cache();
     }
 
     /// Push this window's effective theme under `theme` to every pane: the

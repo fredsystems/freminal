@@ -676,6 +676,15 @@ pub enum KeyAction {
     ///
     /// Default binding: `Ctrl+Shift+Alt+T`.
     NewTabWithPreset,
+    /// Open a list of the presets and give the focused pane the one chosen.
+    ///
+    /// The list works as that of [`Self::NewTabWithPreset`] does, with a "No
+    /// preset" row first. The pane's theme and bell change at once. The
+    /// program running in it is left alone: nothing is started or typed, and
+    /// its shell, environment and command stay as they were.
+    ///
+    /// Default binding: `Ctrl+Shift+Alt+P`.
+    SwitchPreset,
     /// Close the active tab.
     CloseTab,
     /// Switch to the next tab.
@@ -964,6 +973,7 @@ impl KeyAction {
         match self {
             Self::NewTab => "new_tab",
             Self::NewTabWithPreset => "new_tab_with_preset",
+            Self::SwitchPreset => "switch_preset",
             Self::CloseTab => "close_tab",
             Self::NextTab => "next_tab",
             Self::PrevTab => "prev_tab",
@@ -1046,6 +1056,7 @@ impl KeyAction {
         match self {
             Self::NewTab => "New Tab",
             Self::NewTabWithPreset => "New Tab with Preset",
+            Self::SwitchPreset => "Switch Preset",
             Self::CloseTab => "Close Tab",
             Self::NextTab => "Next Tab",
             Self::PrevTab => "Previous Tab",
@@ -1125,6 +1136,7 @@ impl KeyAction {
     pub const ALL: &[Self] = &[
         Self::NewTab,
         Self::NewTabWithPreset,
+        Self::SwitchPreset,
         Self::CloseTab,
         Self::NextTab,
         Self::PrevTab,
@@ -1216,6 +1228,7 @@ impl FromStr for KeyAction {
         match s.to_ascii_lowercase().as_str() {
             "new_tab" => Ok(Self::NewTab),
             "new_tab_with_preset" => Ok(Self::NewTabWithPreset),
+            "switch_preset" => Ok(Self::SwitchPreset),
             "close_tab" => Ok(Self::CloseTab),
             "next_tab" => Ok(Self::NextTab),
             "prev_tab" => Ok(Self::PrevTab),
@@ -1439,6 +1452,11 @@ fn register_tab_bindings(map: &mut BindingMap) {
     map.bind(
         KeyCombo::new(BindingKey::T, BindingModifiers::CTRL_SHIFT_ALT),
         KeyAction::NewTabWithPreset,
+    );
+    // The same modifiers, `P` for preset: the focused pane takes one instead.
+    map.bind(
+        KeyCombo::new(BindingKey::P, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::SwitchPreset,
     );
     // Note: Ctrl+Shift+W is now ClosePane (registered in register_pane_bindings).
     // CloseTab has no default binding but can be configured by the user.
@@ -2027,7 +2045,7 @@ mod tests {
         // roundtrip test above covers ALL, and name() is exhaustive.
         assert_eq!(
             KeyAction::ALL.len(),
-            71,
+            72,
             "KeyAction::ALL should contain all variants"
         );
     }
@@ -2093,6 +2111,20 @@ mod tests {
         assert_eq!(map.lookup(&combo), Some(KeyAction::NewTabWithPreset));
         assert_eq!(map.combo_for(KeyAction::NewTabWithPreset), Some(combo));
         assert_eq!(map.lookup(&new_tab), Some(KeyAction::NewTab));
+    }
+
+    #[test]
+    fn switch_preset_parses_and_has_its_own_default_combo() {
+        let action = KeyAction::SwitchPreset;
+        let map = BindingMap::default();
+        let combo = KeyCombo::new(BindingKey::P, BindingModifiers::CTRL_SHIFT_ALT);
+
+        assert_eq!(action.name(), "switch_preset");
+        assert_eq!(action.display_label(), "Switch Preset");
+        assert_eq!(KeyAction::from_str("switch_preset"), Ok(action));
+        assert!(KeyAction::ALL.contains(&action));
+        assert_eq!(map.lookup(&combo), Some(action));
+        assert_eq!(map.combo_for(action), Some(combo));
     }
 
     #[test]
@@ -2460,11 +2492,11 @@ mod tests {
         //        + ToggleRecording(1) + UnfoldAll(1)
         //        + CopyLastCommandOutput(1) + ShowCommandHistory(1)
         //        + ToggleBroadcastInput(1) + ResetTerminal(1)
-        //        + NewTabWithPreset(1) = 51
+        //        + NewTabWithPreset(1) + SwitchPreset(1) = 52
         assert_eq!(
             map.len(),
-            51,
-            "default binding map should have exactly 51 bindings"
+            52,
+            "default binding map should have exactly 52 bindings"
         );
     }
 

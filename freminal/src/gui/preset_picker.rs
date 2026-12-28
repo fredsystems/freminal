@@ -3,12 +3,14 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! The preset list: a filterable, centred list of the configured presets, one
-//! of which a new tab is opened with.
+//! The preset list: a filterable, centred list of the configured presets. A
+//! new tab is opened with the one chosen, or the focused pane takes it.
 //!
-//! It is opened by `KeyAction::NewTabWithPreset` and works as the layout
-//! picker does (see [`super::select_list`]). The rows are read from the live
-//! config every frame, so a reload while the list is open is shown.
+//! It is opened by `KeyAction::NewTabWithPreset` or
+//! `KeyAction::SwitchPreset` and works as the layout picker does (see
+//! [`super::select_list`]). One list serves both purposes, so opening it for
+//! one replaces it if it is open for the other. The rows are read from the
+//! live config every frame, so a reload while the list is open is shown.
 //!
 //! A preset's environment values may be secrets: only the number of variables
 //! is ever shown.
@@ -18,42 +20,201 @@ use freminal_common::preset::{Preset, PresetsConfig};
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
-use super::select_list::{ListOutcome, ListState, ListWindow, show_list_window};
+use super::pane_preset::PanePreset;
+use super::panes::PaneId;
+use super::select_list::{
+    FilterHighlight, ListOutcome, ListState, ListWindow, Reveal, show_list_window,
+};
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
 
-/// The list's window.
-const WINDOW: ListWindow = ListWindow {
+/// Shown when the config has no presets.
+const NO_PRESETS_HINT: &str = "No presets. Add one with a [presets.<name>] table in config.toml.";
+
+/// The row that takes a pane's preset away.
+const NO_PRESET_LABEL: &str = "No preset";
+
+/// What switching a pane's preset does and leaves alone.
+const SWITCH_NOTE: &str =
+    "Theme and bell change now; the running program keeps its shell, environment and command.";
+
+/// The list's window when it opens a tab.
+const NEW_TAB_WINDOW: ListWindow = ListWindow {
     title: "New Tab with Preset",
     list_id: "preset_picker_list",
     footer: "Enter: open   Esc: close   ↑/↓: navigate",
+    notes: &[],
 };
 
-/// Shown when the config has no presets.
-const NO_PRESETS_HINT: &str = "No presets. Add one with a [presets.<name>] table in config.toml.";
+/// The list's window when it changes a pane's preset.
+const SWITCH_WINDOW: ListWindow = ListWindow {
+    title: "Switch Preset",
+    list_id: "preset_switch_list",
+    footer: "Enter: switch   Esc: close   ↑/↓: navigate",
+    notes: &[SWITCH_NOTE],
+};
+
+/// [`SWITCH_WINDOW`] with no presets configured, for a pane that still has a
+/// preset's name: the rows are not empty, so the hint is one of the notes.
+const SWITCH_WITHOUT_PRESETS_WINDOW: ListWindow = ListWindow {
+    notes: &[SWITCH_NOTE, NO_PRESETS_HINT],
+    ..SWITCH_WINDOW
+};
+
+/// What the list was opened to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerPurpose {
+    /// Open a new tab with the preset chosen.
+    NewTab,
+    /// Give the choice to this pane, the one that had focus when the list
+    /// opened, wherever focus has gone since.
+    Switch(PaneId),
+}
+
+/// What a pane is to be switched to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PresetSelection {
+    /// The global theme and bell.
+    NoPreset,
+    /// The preset of this name.
+    Named(String),
+}
 
 /// What the list asks of its owner after a frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PresetPickerOutcome {
     /// Nothing was decided this frame (the list is closed, or still open).
     Idle,
-    /// The user chose the preset of this name. The list has closed itself.
+    /// Open a tab with the preset of this name. The list has closed itself.
     Open(String),
+    /// Give `pane` this preset. The list has closed itself.
+    Switch { pane: PaneId, to: PresetSelection },
     /// The user dismissed the list without choosing. It has closed itself.
     Closed,
 }
 
-/// The preset list of one window. Closed until [`Self::open`] is called.
+/// What a row stands for. The type, not the text, tells the row that takes a
+/// preset away from a preset of the same name.
+#[derive(Debug, Clone, Copy)]
+enum RowChoice<'a> {
+    NoPreset,
+    Configured(&'a str, &'a Preset),
+    /// The pane's preset, which the config no longer has.
+    Unconfigured(&'a str),
+}
+
+/// Whether a row is what the pane being switched has now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowMark {
+    Current,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Row<'a> {
+    choice: RowChoice<'a>,
+    mark: RowMark,
+}
+
+impl<'a> Row<'a> {
+    /// The row's first line, which the filter matches.
+    const fn label(&self) -> &'a str {
+        match self.choice {
+            RowChoice::NoPreset => NO_PRESET_LABEL,
+            RowChoice::Configured(name, _) | RowChoice::Unconfigured(name) => name,
+        }
+    }
+}
+
+/// The rows that open a tab: the configured presets, none of them marked.
+fn new_tab_rows(presets: &PresetsConfig) -> Vec<Row<'_>> {
+    presets
+        .iter()
+        .map(|(name, preset)| Row {
+            choice: RowChoice::Configured(name, preset),
+            mark: RowMark::Other,
+        })
+        .collect()
+}
+
+/// The rows that switch a pane whose preset is `current`: "No preset" first,
+/// then `current` if the config no longer has it, then the configured
+/// presets. There are none for a pane without a preset when none is
+/// configured.
+fn switch_rows<'a>(presets: &'a PresetsConfig, current: Option<&'a str>) -> Vec<Row<'a>> {
+    let configured = new_tab_rows(presets);
+    if configured.is_empty() && current.is_none() {
+        return configured;
+    }
+    let mark = |is_current| {
+        if is_current {
+            RowMark::Current
+        } else {
+            RowMark::Other
+        }
+    };
+    let mut rows = vec![Row {
+        choice: RowChoice::NoPreset,
+        mark: mark(current.is_none()),
+    }];
+    if let Some(name) = current.filter(|name| presets.get(name).is_none()) {
+        rows.push(Row {
+            choice: RowChoice::Unconfigured(name),
+            mark: RowMark::Current,
+        });
+    }
+    rows.extend(configured.into_iter().map(|row| Row {
+        mark: mark(current == Some(row.label())),
+        ..row
+    }));
+    rows
+}
+
+/// An open list.
+#[derive(Debug)]
+struct OpenList {
+    purpose: PickerPurpose,
+    list: ListState,
+}
+
+/// The preset list of one window. Closed until [`Self::open`] or
+/// [`Self::open_switch`] is called.
 #[derive(Debug, Default)]
 pub(super) struct PresetPicker {
-    state: Option<ListState>,
+    state: Option<OpenList>,
 }
 
 impl PresetPicker {
-    /// Open the list with an empty filter and the first row highlighted.
-    /// Opening an open list resets it the same way.
+    /// Open the list to open a tab, with an empty filter and the first row
+    /// highlighted. Opening an open list resets it the same way.
     pub(super) fn open(&mut self) {
-        self.state = Some(ListState::default());
+        self.state = Some(OpenList {
+            purpose: PickerPurpose::NewTab,
+            list: ListState::default(),
+        });
+    }
+
+    /// Open the list to switch the preset of `pane`, which is `current`, with
+    /// the row of what the pane has highlighted.
+    pub(super) fn open_switch(
+        &mut self,
+        pane: PaneId,
+        presets: &PresetsConfig,
+        current: Option<&str>,
+    ) {
+        let selected = switch_rows(presets, current)
+            .iter()
+            .position(|row| row.mark == RowMark::Current)
+            .unwrap_or_default();
+        self.state = Some(OpenList {
+            purpose: PickerPurpose::Switch(pane),
+            list: ListState {
+                selected,
+                reveal: Reveal::Pending,
+                on_filter: FilterHighlight::ReturnsToFirst,
+                ..ListState::default()
+            },
+        });
     }
 
     /// Close the list.
@@ -66,23 +227,45 @@ impl PresetPicker {
         self.state.is_some()
     }
 
+    /// The pane the open list is to switch, if that is what it is open for.
+    fn switch_target(&self) -> Option<PaneId> {
+        match self.state.as_ref()?.purpose {
+            PickerPurpose::Switch(pane) => Some(pane),
+            PickerPurpose::NewTab => None,
+        }
+    }
+
     /// Draw the list for one frame over `presets` and return what the user
-    /// decided. On `Open` and `Closed` it has already closed itself.
-    pub(super) fn show(
+    /// decided. `current` is the preset of the pane being switched, if the
+    /// list is open for that and the pane has one. On any outcome but
+    /// [`PresetPickerOutcome::Idle`] it has already closed itself.
+    fn show(
         &mut self,
         ctx: &egui::Context,
         presets: &PresetsConfig,
+        current: Option<&str>,
     ) -> PresetPickerOutcome {
-        let Some(state) = self.state.as_mut() else {
+        let Some(open) = self.state.as_mut() else {
             return PresetPickerOutcome::Idle;
         };
-        let rows: Vec<(&str, &Preset)> = presets.iter().collect();
+        let (window, rows) = match open.purpose {
+            PickerPurpose::NewTab => (NEW_TAB_WINDOW, new_tab_rows(presets)),
+            PickerPurpose::Switch(_) => {
+                let rows = switch_rows(presets, current);
+                let window = if presets.iter().next().is_none() && !rows.is_empty() {
+                    SWITCH_WITHOUT_PRESETS_WINDOW
+                } else {
+                    SWITCH_WINDOW
+                };
+                (window, rows)
+            }
+        };
         let decision = show_list_window(
             ctx,
-            WINDOW,
-            state,
+            window,
+            &mut open.list,
             &rows,
-            |row| row.0,
+            |row| row.label(),
             || NO_PRESETS_HINT.to_owned(),
             preset_row,
         );
@@ -90,9 +273,7 @@ impl PresetPicker {
             ListOutcome::Idle => PresetPickerOutcome::Idle,
             ListOutcome::Chosen(index) => rows
                 .get(index)
-                .map_or(PresetPickerOutcome::Idle, |(name, _)| {
-                    PresetPickerOutcome::Open((*name).to_owned())
-                }),
+                .map_or(PresetPickerOutcome::Idle, |row| chosen(open.purpose, *row)),
             ListOutcome::Closed => PresetPickerOutcome::Closed,
         };
 
@@ -103,6 +284,22 @@ impl PresetPicker {
     }
 }
 
+/// What choosing `row` in a list open for `purpose` asks for.
+fn chosen(purpose: PickerPurpose, row: Row<'_>) -> PresetPickerOutcome {
+    let to = match row.choice {
+        RowChoice::NoPreset => PresetSelection::NoPreset,
+        RowChoice::Configured(name, _) | RowChoice::Unconfigured(name) => {
+            PresetSelection::Named(name.to_owned())
+        }
+    };
+    match (purpose, to) {
+        (PickerPurpose::Switch(pane), to) => PresetPickerOutcome::Switch { pane, to },
+        (PickerPurpose::NewTab, PresetSelection::Named(name)) => PresetPickerOutcome::Open(name),
+        // A list that opens tabs has no "No preset" row.
+        (PickerPurpose::NewTab, PresetSelection::NoPreset) => PresetPickerOutcome::Idle,
+    }
+}
+
 impl FreminalGui {
     /// [`Self::overlay_cover`] for the preset list. Pass the result to
     /// [`Self::show_preset_picker`].
@@ -110,12 +307,12 @@ impl FreminalGui {
         self.overlay_cover(win, WindowOverlay::PresetPicker)
     }
 
-    /// Draw `win`'s preset list for this frame and return the name of the
-    /// preset chosen, for [`Self::open_preset_tab`].
+    /// Draw `win`'s preset list for this frame and return what was chosen, for
+    /// [`Self::apply_preset_choice`].
     ///
     /// The list yields as the layout picker does (see
     /// [`Self::yielding_overlay_cover`]); the layout picker in turn yields to
-    /// it.
+    /// it. A list open to switch a pane that has since closed closes too.
     pub(super) fn show_preset_picker(
         &self,
         ctx: &egui::Context,
@@ -123,25 +320,68 @@ impl FreminalGui {
         cover: OverlayCover,
         menu: MenuDropdown,
         tab_popup: TabBarPopup,
-    ) -> Option<String> {
+    ) -> PresetPickerOutcome {
+        let current = match win.preset_picker.switch_target() {
+            Some(target) => {
+                let Some(pane) = win.tabs.iter().find_map(|tab| tab.pane_tree.find(target)) else {
+                    win.preset_picker.close();
+                    return PresetPickerOutcome::Closed;
+                };
+                pane.preset.name().map(str::to_owned)
+            }
+            None => None,
+        };
         let cover =
             self.yielding_overlay_cover(win, WindowOverlay::PresetPicker, cover, menu, tab_popup);
         if cover == OverlayCover::Covered {
-            return None;
+            return PresetPickerOutcome::Idle;
         }
-        match win.preset_picker.show(ctx, &self.config.presets) {
-            PresetPickerOutcome::Open(name) => Some(name),
-            PresetPickerOutcome::Idle | PresetPickerOutcome::Closed => None,
+        win.preset_picker
+            .show(ctx, &self.config.presets, current.as_deref())
+    }
+
+    /// Do what the preset list asked for: open a tab, or switch a pane.
+    pub(super) fn apply_preset_choice(
+        &self,
+        win: &mut PerWindowState,
+        choice: PresetPickerOutcome,
+    ) {
+        match choice {
+            PresetPickerOutcome::Open(name) => self.open_preset_tab(win, &name),
+            PresetPickerOutcome::Switch { pane, to } => self.switch_pane_preset(win, pane, &to),
+            PresetPickerOutcome::Idle | PresetPickerOutcome::Closed => {}
         }
+    }
+
+    /// Give the pane `pane_id` of `win` the preset `to`: its theme and bell,
+    /// and what a split of it starts with. The program in it is left alone. A
+    /// pane that has closed is ignored.
+    fn switch_pane_preset(&self, win: &mut PerWindowState, pane_id: PaneId, to: &PresetSelection) {
+        let preset = match to {
+            PresetSelection::NoPreset => PanePreset::default(),
+            PresetSelection::Named(name) => PanePreset::named(name, &self.config.presets),
+        };
+        let theme = win.effective_theme(&self.config.theme);
+        win.set_pane_preset(pane_id, preset, theme, self.preview_theme);
+        // The pane was drawn before its cached colours were dropped.
+        win.follow_up.request();
     }
 }
 
-/// Draw what one row holds: the preset's name, and under it what it sets.
-fn preset_row(ui: &mut egui::Ui, row: &(&str, &Preset)) {
-    let (name, preset) = *row;
-    ui.add(egui::Label::new(name).truncate());
-    if let Some(summary) = preset_summary(preset) {
-        ui.add(egui::Label::new(egui::RichText::new(summary).weak().small()).truncate());
+/// Draw what one row holds: its name, and under it what it sets, after the
+/// word "current" when it is what the pane has.
+fn preset_row(ui: &mut egui::Ui, row: &Row<'_>) {
+    ui.add(egui::Label::new(row.label()).truncate());
+    let current = (row.mark == RowMark::Current).then(|| "current".to_owned());
+    let sets = match row.choice {
+        RowChoice::NoPreset => Some("the global theme and bell".to_owned()),
+        RowChoice::Configured(_, preset) => preset_summary(preset),
+        RowChoice::Unconfigured(_) => Some("no longer configured".to_owned()),
+    };
+    let parts: Vec<String> = [current, sets].into_iter().flatten().collect();
+    if !parts.is_empty() {
+        let line = parts.join(" · ");
+        ui.add(egui::Label::new(egui::RichText::new(line).weak().small()).truncate());
     }
 }
 
@@ -247,6 +487,8 @@ mod tests {
 
     /// What one frame decided, what it painted, and the keys it left.
     struct Frame {
+        outcome: PresetPickerOutcome,
+        /// The name of the preset a tab was asked to be opened with.
         chosen: Option<String>,
         texts: Vec<String>,
         enter_left: bool,
@@ -278,12 +520,12 @@ mod tests {
         menu: MenuDropdown,
         tab_popup: TabBarPopup,
     ) -> Frame {
-        let mut chosen = None;
+        let mut outcome = PresetPickerOutcome::Idle;
         let mut enter_left = false;
         let mut escape_left = false;
         let output = ctx.run_ui(raw(events), |ui| {
             let cover = gui.preset_picker_cover(win);
-            chosen = gui.show_preset_picker(ui.ctx(), win, cover, menu, tab_popup);
+            outcome = gui.show_preset_picker(ui.ctx(), win, cover, menu, tab_popup);
             enter_left = ui.ctx().input(|i| i.key_pressed(Key::Enter));
             escape_left = ui.ctx().input(|i| i.key_pressed(Key::Escape));
         });
@@ -296,7 +538,12 @@ mod tests {
             })
             .collect();
         output.drop_without_applying_deltas();
+        let chosen = match &outcome {
+            PresetPickerOutcome::Open(name) => Some(name.clone()),
+            _ => None,
+        };
         Frame {
+            outcome,
             chosen,
             texts,
             enter_left,
@@ -424,7 +671,7 @@ mod tests {
         // `egui::Window::new` keys its area on `Id::unique(title.text())`, and
         // `text()` is an `Option`, hence the `Some`.
         let rect = ctx
-            .memory(|m| m.area_rect(egui::Id::unique(Some(WINDOW.title))))
+            .memory(|m| m.area_rect(egui::Id::unique(Some(NEW_TAB_WINDOW.title))))
             .expect("the window was drawn");
 
         // The rows' rectangles are not exposed, so sweep up from the bottom.
@@ -600,7 +847,7 @@ mod tests {
         gui.about_window_open = true;
 
         let ctx = egui::Context::default();
-        let mut chosen = None;
+        let mut chosen = PresetPickerOutcome::Closed;
         let output = ctx.run_ui(raw(vec![key(Key::Enter)]), |ui| {
             chosen = gui.show_preset_picker(
                 ui.ctx(),
@@ -612,7 +859,7 @@ mod tests {
         });
         output.drop_without_applying_deltas();
 
-        assert_eq!(chosen, None);
+        assert_eq!(chosen, PresetPickerOutcome::Idle);
         assert!(win.preset_picker.is_open());
     }
 
@@ -661,6 +908,540 @@ mod tests {
 
         gui.apply_deferred_action(KeyAction::NewTabWithPreset, &mut win, window_id());
         assert!(gui.modal_open(&win));
+    }
+
+    mod switching {
+        use crossbeam_channel::Receiver;
+        use freminal_common::themes::{DRACULA, NORD};
+        use freminal_terminal_emulator::io::InputEvent;
+        use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+
+        use super::*;
+        use crate::gui::follow_up_frame::FollowUpFrame;
+        use crate::gui::pane_preset::test_support::{give_preset, theme_events};
+        use crate::gui::panes::{Pane, PaneIdGenerator, PaneLife, SplitDirection};
+        use crate::gui::test_support::pane_with_input_rx;
+
+        /// "amber" and "plain" set no theme; "dim" sets both and the bell.
+        fn config() -> Config {
+            with_presets(
+                Config::default(),
+                &[
+                    ("amber", looks(None, None, None)),
+                    (
+                        "dim",
+                        looks(Some("dracula"), Some("dracula"), Some(BellMode::None)),
+                    ),
+                    ("plain", looks(None, None, None)),
+                ],
+            )
+        }
+
+        /// One window with a tab split in two and a second tab. The first
+        /// pane has focus.
+        struct Fixture {
+            gui: FreminalGui,
+            win: PerWindowState,
+            focused: PaneId,
+            beside: PaneId,
+            focused_rx: Receiver<InputEvent>,
+            beside_rx: Receiver<InputEvent>,
+            other_tab_rx: Receiver<InputEvent>,
+        }
+
+        fn fixture(config: &Config) -> Fixture {
+            let (mut gui, panes) = gui_with_windows(config, &[2]);
+            let _ = gui.welcome.dismiss();
+            let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+            let mut panes = panes.into_iter().next().expect("one window").into_iter();
+            let (focused, focused_rx) = panes.next().expect("the first tab's pane");
+            let (_, other_tab_rx) = panes.next().expect("the second tab's pane");
+            let beside = PaneIdGenerator::new(100).next_id();
+            let (pane, beside_rx) = pane_with_input_rx(beside, TerminalSnapshot::empty());
+            win.tabs.switch_to(0).expect("the first tab exists");
+            let tab = win.tabs.active_tab_mut();
+            tab.pane_tree
+                .split_with_id(focused, SplitDirection::Horizontal, pane)
+                .expect("the split succeeds");
+            tab.active_pane = focused;
+            Fixture {
+                gui,
+                win,
+                focused,
+                beside,
+                focused_rx,
+                beside_rx,
+                other_tab_rx,
+            }
+        }
+
+        fn pane(win: &PerWindowState, id: PaneId) -> &Pane {
+            win.tabs
+                .iter()
+                .find_map(|tab| tab.pane_tree.find(id))
+                .expect("the pane exists")
+        }
+
+        /// Give the focused pane the preset `name` without sending anything.
+        fn have(fx: &mut Fixture, name: &str) {
+            let preset = PanePreset::named(name, &fx.gui.config.presets);
+            fx.win
+                .tabs
+                .active_tab_mut()
+                .pane_tree
+                .find_mut(fx.focused)
+                .expect("the focused pane")
+                .preset = preset;
+        }
+
+        fn open_switch(fx: &mut Fixture) {
+            fx.gui
+                .apply_deferred_action(KeyAction::SwitchPreset, &mut fx.win, window_id());
+        }
+
+        /// Type `filter` into the open list, press Enter and do what was
+        /// chosen, as `update()` does.
+        fn choose(fx: &mut Fixture, filter: &str) {
+            let ctx = egui::Context::default();
+            settle(&ctx, &fx.gui, &mut fx.win);
+            let mut events = Vec::new();
+            if !filter.is_empty() {
+                events.push(egui::Event::Text(filter.to_owned()));
+            }
+            events.push(key(Key::Enter));
+            let got = frame(&ctx, &fx.gui, &mut fx.win, events);
+            assert!(!fx.win.preset_picker.is_open(), "Enter chose a row");
+            fx.gui.apply_preset_choice(&mut fx.win, got.outcome);
+        }
+
+        fn global(fx: &Fixture) -> &'static str {
+            fx.win.effective_theme(&fx.gui.config.theme).palette.name
+        }
+
+        fn open_texts(fx: &mut Fixture) -> Vec<String> {
+            settle(&egui::Context::default(), &fx.gui, &mut fx.win)
+        }
+
+        fn has(texts: &[String], wanted: &str) -> bool {
+            texts.iter().any(|text| text == wanted)
+        }
+
+        #[test]
+        fn the_list_opens_in_the_dispatching_window_with_the_panes_row_highlighted() {
+            let config = config();
+            let (mut gui, panes) = gui_with_windows(&config, &[1, 1]);
+            let _ = gui.welcome.dismiss();
+            give_preset(&mut gui, window_id(), panes[0][0].0, "dim");
+            let mut win = gui.windows.remove(&window_id()).expect("window 1");
+
+            gui.apply_deferred_action(KeyAction::SwitchPreset, &mut win, window_id());
+
+            assert_eq!(win.follow_up.take(), FollowUpFrame::Needed);
+            assert!(!gui.windows[&WindowId::for_test(2)].preset_picker.is_open());
+            let ctx = egui::Context::default();
+            settle(&ctx, &gui, &mut win);
+            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            assert_eq!(
+                got.outcome,
+                PresetPickerOutcome::Switch {
+                    pane: panes[0][0].0,
+                    to: PresetSelection::Named("dim".to_owned()),
+                }
+            );
+        }
+
+        #[test]
+        fn a_pane_without_a_preset_has_the_first_row_marked_and_highlighted() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+
+            let texts = open_texts(&mut fx);
+            assert!(
+                has(&texts, "current · the global theme and bell"),
+                "{texts:?}"
+            );
+            let got = frame(
+                &egui::Context::default(),
+                &fx.gui,
+                &mut fx.win,
+                vec![key(Key::Enter)],
+            );
+            assert_eq!(
+                got.outcome,
+                PresetPickerOutcome::Switch {
+                    pane: fx.focused,
+                    to: PresetSelection::NoPreset,
+                }
+            );
+        }
+
+        #[test]
+        fn the_panes_preset_is_marked_in_words_and_scrolled_into_view() {
+            let presets: Vec<(String, Preset)> = (0..40)
+                .map(|i| (format!("p{i:02}"), looks(None, None, None)))
+                .collect();
+            let presets: Vec<(&str, Preset)> = presets
+                .iter()
+                .map(|(name, preset)| (name.as_str(), preset.clone()))
+                .collect();
+            let mut fx = fixture(&with_presets(Config::default(), &presets));
+            have(&mut fx, "p35");
+            open_switch(&mut fx);
+
+            // The scroll is animated, so it takes a number of frames.
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for _ in 0..40 {
+                texts = frame(&ctx, &fx.gui, &mut fx.win, Vec::new()).texts;
+            }
+
+            assert!(has(&texts, "p35"), "{texts:?}");
+            assert!(has(&texts, "current"), "{texts:?}");
+        }
+
+        #[test]
+        fn typing_a_filter_highlights_its_first_match() {
+            let config = with_presets(
+                Config::default(),
+                &[
+                    ("a1", looks(None, None, None)),
+                    ("a2", looks(None, None, None)),
+                    ("a3", looks(None, None, None)),
+                ],
+            );
+            let mut fx = fixture(&config);
+            have(&mut fx, "a3");
+            open_switch(&mut fx);
+
+            choose(&mut fx, "a");
+
+            assert_eq!(pane(&fx.win, fx.focused).preset.name(), Some("a1"));
+        }
+
+        #[test]
+        fn switching_changes_the_focused_panes_theme_and_bell_and_nothing_else() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            // Opening asked for a frame of its own.
+            let _ = fx.win.follow_up.take();
+
+            choose(&mut fx, "dim");
+
+            let chosen = pane(&fx.win, fx.focused);
+            assert_eq!(chosen.preset.name(), Some("dim"));
+            assert_eq!(chosen.preset.bell_mode(BellMode::Both), BellMode::None);
+            let neighbour = pane(&fx.win, fx.beside);
+            assert_eq!(neighbour.preset.name(), None);
+            assert_eq!(neighbour.preset.bell_mode(BellMode::Both), BellMode::Both);
+            // No key, no resize, no colour-scheme report: only the theme.
+            let sent: Vec<InputEvent> = fx.focused_rx.try_iter().collect();
+            assert!(
+                matches!(sent.as_slice(), [InputEvent::ThemeChange(p)] if p.name == DRACULA.name),
+                "{} events",
+                sent.len()
+            );
+            assert_eq!(fx.beside_rx.try_iter().count(), 0);
+            assert_eq!(fx.other_tab_rx.try_iter().count(), 0);
+            assert_eq!(fx.win.tabs.tab_count(), 2);
+            assert_eq!(
+                fx.win.tabs.active_tab().pane_tree.pane_count().ok(),
+                Some(2)
+            );
+            assert_eq!(fx.win.follow_up.take(), FollowUpFrame::Needed);
+        }
+
+        #[test]
+        fn the_no_preset_row_gives_back_the_global_theme_and_bell() {
+            let mut fx = fixture(&config());
+            have(&mut fx, "dim");
+            open_switch(&mut fx);
+
+            choose(&mut fx, "no preset");
+
+            let pane = pane(&fx.win, fx.focused);
+            assert_eq!(pane.preset.name(), None);
+            assert_eq!(pane.preset.bell_mode(BellMode::Both), BellMode::Both);
+            assert_eq!(
+                theme_events(&fx.focused_rx),
+                [format!("theme {}", global(&fx))]
+            );
+        }
+
+        #[test]
+        fn a_preset_called_no_preset_is_not_the_row_that_takes_one_away() {
+            let config = with_presets(
+                Config::default(),
+                &[(
+                    NO_PRESET_LABEL,
+                    looks(Some("dracula"), Some("dracula"), None),
+                )],
+            );
+            for (downs, name, theme) in [(0, None, None), (1, Some(NO_PRESET_LABEL), Some(()))] {
+                let mut fx = fixture(&config);
+                open_switch(&mut fx);
+                let ctx = egui::Context::default();
+                settle(&ctx, &fx.gui, &mut fx.win);
+                let mut events = vec![key(Key::ArrowDown); downs];
+                events.push(key(Key::Enter));
+
+                let got = frame(&ctx, &fx.gui, &mut fx.win, events);
+                fx.gui.apply_preset_choice(&mut fx.win, got.outcome);
+
+                assert_eq!(pane(&fx.win, fx.focused).preset.name(), name);
+                let expected = theme.map_or_else(|| global(&fx), |()| DRACULA.name);
+                assert_eq!(theme_events(&fx.focused_rx), [format!("theme {expected}")]);
+            }
+        }
+
+        #[test]
+        fn a_preset_with_only_the_other_schemes_theme_shows_the_global_one() {
+            let mut fx = fixture(&config());
+            let scheme = fx.win.effective_theme(&fx.gui.config.theme).color_scheme;
+            let other = match scheme {
+                freminal_common::buffer_states::modes::theme::ColorScheme::Dark => {
+                    looks(None, Some("dracula"), None)
+                }
+                freminal_common::buffer_states::modes::theme::ColorScheme::Light => {
+                    looks(Some("dracula"), None, None)
+                }
+            };
+            fx.gui.config = with_presets(fx.gui.config.clone(), &[("other", other)]);
+            open_switch(&mut fx);
+
+            choose(&mut fx, "other");
+
+            assert_eq!(
+                theme_events(&fx.focused_rx),
+                [format!("theme {}", global(&fx))]
+            );
+        }
+
+        #[test]
+        fn a_preset_that_is_no_longer_configured_is_shown_and_kept() {
+            let mut fx = fixture(&config());
+            have(&mut fx, "gone");
+            open_switch(&mut fx);
+
+            let texts = open_texts(&mut fx);
+            assert!(has(&texts, "gone"), "{texts:?}");
+            assert!(has(&texts, "current · no longer configured"), "{texts:?}");
+            assert!(
+                has(&texts, "the global theme and bell"),
+                "not marked: {texts:?}"
+            );
+
+            // It is the row highlighted, so Enter keeps the name.
+            choose(&mut fx, "");
+            assert_eq!(pane(&fx.win, fx.focused).preset.name(), Some("gone"));
+        }
+
+        #[test]
+        fn a_previewed_theme_stays_on_a_pane_whose_preset_sets_none() {
+            for (filter, from, expected) in [
+                ("plain", "dim", NORD.name),
+                ("no preset", "dim", NORD.name),
+                ("dim", "plain", DRACULA.name),
+            ] {
+                let mut fx = fixture(&config());
+                have(&mut fx, from);
+                fx.gui.preview_theme = Some(&NORD);
+                open_switch(&mut fx);
+
+                choose(&mut fx, filter);
+
+                assert_eq!(
+                    theme_events(&fx.focused_rx),
+                    [format!("theme {expected}")],
+                    "{filter}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_list_closes_when_its_pane_does_and_a_late_choice_does_nothing() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            let ctx = egui::Context::default();
+            settle(&ctx, &fx.gui, &mut fx.win);
+            let tab = fx.win.tabs.active_tab_mut();
+            tab.pane_tree.close(fx.focused).expect("the pane closes");
+            tab.active_pane = fx.beside;
+
+            let got = frame(&ctx, &fx.gui, &mut fx.win, vec![key(Key::Enter)]);
+
+            assert_eq!(got.outcome, PresetPickerOutcome::Closed);
+            assert!(!fx.win.preset_picker.is_open());
+            fx.gui.apply_preset_choice(
+                &mut fx.win,
+                PresetPickerOutcome::Switch {
+                    pane: fx.focused,
+                    to: PresetSelection::Named("dim".to_owned()),
+                },
+            );
+            assert_eq!(pane(&fx.win, fx.beside).preset.name(), None);
+            assert_eq!(fx.beside_rx.try_iter().count(), 0);
+        }
+
+        #[test]
+        fn the_pane_that_had_focus_when_the_list_opened_is_the_one_switched() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            fx.win.tabs.active_tab_mut().active_pane = fx.beside;
+
+            choose(&mut fx, "dim");
+
+            assert_eq!(pane(&fx.win, fx.focused).preset.name(), Some("dim"));
+            assert_eq!(pane(&fx.win, fx.beside).preset.name(), None);
+            assert_eq!(fx.beside_rx.try_iter().count(), 0);
+        }
+
+        #[test]
+        fn a_reload_after_the_switch_keeps_the_preset() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            choose(&mut fx, "dim");
+            let edited = with_presets(
+                Config::default(),
+                &[("dim", looks(None, None, Some(BellMode::Audio)))],
+            );
+
+            // What a reload does for the panes of a window.
+            fx.win.refresh_pane_presets(&edited.presets);
+
+            let pane = pane(&fx.win, fx.focused);
+            assert_eq!(pane.preset.name(), Some("dim"));
+            assert_eq!(pane.preset.bell_mode(BellMode::Both), BellMode::Audio);
+        }
+
+        #[test]
+        fn a_held_pane_is_switched_and_stays_open() {
+            let mut fx = fixture(&config());
+            pane_mut_of(&mut fx.win, fx.focused).life = PaneLife::Held;
+            open_switch(&mut fx);
+
+            choose(&mut fx, "dim");
+
+            let held = pane(&fx.win, fx.focused);
+            assert_eq!(held.life, PaneLife::Held);
+            assert_eq!(held.preset.name(), Some("dim"));
+            assert_eq!(
+                theme_events(&fx.focused_rx),
+                [format!("theme {}", DRACULA.name)]
+            );
+            assert_eq!(fx.focused_rx.try_iter().count(), 0, "no input");
+        }
+
+        fn pane_mut_of(win: &mut PerWindowState, id: PaneId) -> &mut Pane {
+            win.tabs
+                .iter_mut()
+                .find_map(|tab| tab.pane_tree.find_mut(id))
+                .expect("the pane exists")
+        }
+
+        #[test]
+        fn opening_one_purpose_replaces_the_other() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            fx.gui
+                .apply_deferred_action(KeyAction::NewTabWithPreset, &mut fx.win, window_id());
+            let texts = open_texts(&mut fx);
+            assert!(has(&texts, "New Tab with Preset"), "{texts:?}");
+            assert!(!has(&texts, "Switch Preset"), "{texts:?}");
+            assert!(!has(&texts, NO_PRESET_LABEL), "{texts:?}");
+
+            open_switch(&mut fx);
+            let texts = open_texts(&mut fx);
+            assert!(has(&texts, "Switch Preset"), "{texts:?}");
+            assert!(!has(&texts, "New Tab with Preset"), "{texts:?}");
+        }
+
+        #[test]
+        fn escape_changes_nothing() {
+            let mut fx = fixture(&config());
+            have(&mut fx, "dim");
+            open_switch(&mut fx);
+
+            let got = frame(
+                &egui::Context::default(),
+                &fx.gui,
+                &mut fx.win,
+                vec![key(Key::Escape)],
+            );
+            fx.gui.apply_preset_choice(&mut fx.win, got.outcome);
+
+            assert!(!fx.win.preset_picker.is_open());
+            assert_eq!(pane(&fx.win, fx.focused).preset.name(), Some("dim"));
+            assert_eq!(fx.focused_rx.try_iter().count(), 0);
+        }
+
+        #[test]
+        fn only_the_switch_list_says_what_changes() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            let texts = open_texts(&mut fx);
+            assert!(has(&texts, SWITCH_NOTE), "{texts:?}");
+            assert!(!has(&texts, NO_PRESETS_HINT), "{texts:?}");
+
+            fx.gui
+                .apply_deferred_action(KeyAction::NewTabWithPreset, &mut fx.win, window_id());
+            let texts = open_texts(&mut fx);
+            assert!(!has(&texts, SWITCH_NOTE), "{texts:?}");
+        }
+
+        #[test]
+        fn without_presets_a_pane_that_has_a_name_can_still_drop_it() {
+            let mut fx = fixture(&Config::default());
+            open_switch(&mut fx);
+            let texts = open_texts(&mut fx);
+            assert!(has(&texts, NO_PRESETS_HINT), "{texts:?}");
+            assert!(!has(&texts, NO_PRESET_LABEL), "{texts:?}");
+
+            have(&mut fx, "gone");
+            open_switch(&mut fx);
+            let texts = open_texts(&mut fx);
+            assert!(has(&texts, NO_PRESETS_HINT), "{texts:?}");
+            assert!(has(&texts, NO_PRESET_LABEL), "{texts:?}");
+
+            choose(&mut fx, "no preset");
+            assert_eq!(pane(&fx.win, fx.focused).preset.name(), None);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_split_made_afterwards_takes_the_new_preset() {
+            use clap::Parser as _;
+            use freminal_common::args::Args;
+
+            let (_shell_dir, shell) = crate::gui::pane_preset::test_support::private_shell();
+            let config = with_presets(
+                Config::default(),
+                &[(
+                    "work",
+                    Preset {
+                        shell: Some(shell.clone()),
+                        dark_theme: Some("dracula".to_owned()),
+                        light_theme: Some("dracula".to_owned()),
+                        ..Preset::default()
+                    },
+                )],
+            );
+            let mut fx = fixture(&config);
+            fx.gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
+            open_switch(&mut fx);
+            choose(&mut fx, "work");
+
+            fx.gui
+                .spawn_split_pane(&mut fx.win, SplitDirection::Vertical);
+
+            let new = fx.win.tabs.active_tab().active_pane;
+            assert_ne!(new, fx.focused);
+            let new = pane(&fx.win, new);
+            assert_eq!(new.preset.name(), Some("work"));
+            assert_eq!(
+                new.shell_program.as_deref(),
+                Some(std::path::Path::new(&shell))
+            );
+        }
     }
 
     #[cfg(unix)]

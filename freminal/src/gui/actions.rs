@@ -810,6 +810,7 @@ impl super::FreminalGui {
             // existing deferred-action pipeline.
             KeyAction::NewTab
             | KeyAction::NewTabWithPreset
+            | KeyAction::SwitchPreset
             | KeyAction::CloseTab
             | KeyAction::NextTab
             | KeyAction::PrevTab
@@ -1098,6 +1099,13 @@ impl super::FreminalGui {
             KeyAction::NewTab => self.spawn_new_tab(win),
             // Opening an open list resets its filter and selection.
             KeyAction::NewTabWithPreset => win.preset_picker.open(),
+            KeyAction::SwitchPreset => {
+                let Some(pane) = win.tabs.active_tab().active_pane() else {
+                    return;
+                };
+                win.preset_picker
+                    .open_switch(pane.id, &self.config.presets, pane.preset.name());
+            }
             KeyAction::ForceClose => {
                 // Resolve the close prompt as Force Close when it is the one
                 // on screen. No-op otherwise (handled where the flag is

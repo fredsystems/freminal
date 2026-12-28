@@ -72,7 +72,8 @@ window_overlays! {
         About,
         /// The first-run welcome overlay.
         Welcome,
-        /// The filterable list of presets to open a tab with.
+        /// The filterable list of presets, to open a tab with or to give the
+        /// focused pane.
         PresetPicker,
         /// The filterable list of layouts.
         LayoutPicker,

@@ -1281,7 +1281,7 @@ An implementer that needs a file outside its list stops and reports.
   `WindowOverlay` before the layout picker. With no presets it says how to add one. _Tests:_ typing
   and Enter in one frame, Escape, yielding to other dialogs, parsing and the default key.
   **First hands-on build.**
-- **78.7 — Switch Preset.** _Files:_ `preset_picker.rs`, `keybindings.rs`, `actions.rs`,
+- **78.7 — Switch Preset. Done 2026-12-28.** _Files:_ `preset_picker.rs`, `keybindings.rs`, `actions.rs`,
   `action_applicability.rs`, `config_example.toml`. The same list applied to the focused pane, plus a
   "No preset" row. Theme and bell change at once. The list says that the running shell keeps its
   environment. _Tests:_ no spawn and no typed input result; "No preset" restores the global values; a
