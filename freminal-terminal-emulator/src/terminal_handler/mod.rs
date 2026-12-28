@@ -1590,8 +1590,8 @@ impl TerminalHandler {
     ///
     /// In replace mode (the default) the cells are written in bulk via
     /// `self.buffer.insert_clusters(clusters)`.  In insert mode each cell is
-    /// preceded by a `self.buffer.open_columns_for_write(..)` call, as wide as
-    /// the cell, that shifts existing content right.
+    /// preceded by a `self.buffer.insert_spaces(..)` call, as wide as the
+    /// cell, that shifts existing content right.
     fn insert_clusters_irm_aware(&mut self, clusters: &[Cluster]) {
         if self.insert_mode.is_insert() {
             for cluster in clusters {
@@ -1599,7 +1599,7 @@ impl TerminalHandler {
                 // glyph (emoji, CJK) needs two columns shifted open; opening
                 // only one leaves a stray blank cell in front of the glyph and
                 // drifts the cursor by one per wide character.
-                self.buffer.open_columns_for_write(cluster.width.columns());
+                self.buffer.insert_spaces(cluster.width.columns());
                 self.buffer.insert_clusters(std::slice::from_ref(cluster));
             }
         } else {

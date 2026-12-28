@@ -763,7 +763,7 @@ impl Session {
     fn insert_clusters(&mut self, clusters: &[Cluster]) {
         if self.insert_mode == Irm::Insert {
             for cluster in clusters {
-                self.buffer.open_columns_for_write(cluster.width.columns());
+                self.buffer.insert_spaces(cluster.width.columns());
                 self.buffer.insert_clusters(std::slice::from_ref(cluster));
             }
         } else {

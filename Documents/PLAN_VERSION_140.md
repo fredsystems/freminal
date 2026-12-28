@@ -1607,9 +1607,21 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.23`** (orchestrator) — 263.C12 and the seam fault are fixed here, because with this branch they split lines
   that `main` keeps whole. 263.C11 stays in Task 264.
 - **`R263.24`** (orchestrator) — the three cases of 263.C13 that `main` also gets wrong are fixed only if using the
-  recorded column fixes them with no code of their own. It does.
+  recorded column fixes them with no code of their own. It does. **Undone in part by `R263.27`:** two of the three
+  are stale again.
+- **`R263.25`** (orchestrator) — the EL 0 counts that moved with 263.C13 are accepted; `R263.14` and `R263.22` stand.
+- **`R263.26`** (orchestrator) — the narrowing case, if it is a regression, is fixed in `clip_rows_to_width` provided the
+  combining-character tests pass. It is one and they did not, so the fix was backed out. `R263.27` removes the need.
+- **`R263.27`** (maintainer) — an erase ends wraps only on the rows its sequence clears. EL 1 and ED 1 end the cursor
+  row's wrap only when no text is left on it. EL 0's exception keeps the recorded column, which a restore now also
+  brings back. This replaces `R263.20` for other rows and refines `R263.1`.
+- **`R263.28`** (orchestrator) — a quiet window is available to time the kept wrap again on the final code.
+- **`R263.29`** (orchestrator) — 263.C12's fix stays although its wrap reason is gone: it is written, tested and
+  reviewed, and it stops text vanishing. 263.C11 and 263.C14 are not written yet, so they go to Task 264.
 
 ### Task 263: which rows an erase affects
+
+**Withdrawn by `R263.27`; kept because it says why the rule was tried.** See "why the wider rule was withdrawn" below.
 
 Raised by the orchestrator during 263.1, after the lead had limited the rule to the row the sequence
 names.
@@ -1629,6 +1641,37 @@ names.
 - **The fuzz oracle asserts the same thing:** after an erase, no row whose last column it blanked still
   wraps. "No wrap outlives a change to its row" would reject the correct cases above, and "every erase ends
   the cursor row's wrap" would miss the other rows of a block.
+
+### Task 263: why the wider rule was withdrawn
+
+The rule above needs to know which rows really hold a block and where each row wrapped. Four passes each found lines it
+split that `d337e475` keeps whole. All fifteen sequences were run on `d337e475` and on the code of `R263.27`, and the
+joins are the same in every one.
+
+| #   | Sequence, in short                                                             | Found by          |
+| --- | ------------------------------------------------------------------------------ | ----------------- |
+| 1   | ECH on a block's lower half under an unrelated line                            | CodeRabbit        |
+| 2   | IL on that lower half                                                          | First audit       |
+| 3   | RI on that lower half                                                          | First audit       |
+| 4   | A scroll of the region above that lower half                                   | First audit       |
+| 5   | ECH under a block right of the margin a row wrapped at                         | First audit       |
+| 6   | DECDWL over a block short of the column a row wrapped at                       | First audit       |
+| 7   | Alternate screen narrowed and widened, block at the new edge, ECH below it     | Lead, by running  |
+| 8   | Alternate screen narrowed, then DECDWL over a block                            | Lead, by running  |
+| 9   | A margin scroll moves the text and not its record; ECH under a block           | Second audit, R51 |
+| 10  | The same without a block, EL 1                                                 | Second audit, R51 |
+| 11  | Restored rows lose the record; ECH under a block                               | Second audit, R52 |
+| 12  | The same with a wide character, EL 0                                           | Second audit, R52 |
+| 13  | Text written under margins scrolls a block away                                | Second audit, R53 |
+| 14  | SU under margins tears a block                                                 | Second audit, R53 |
+| 15  | Alternate screen narrowed, DECDWL, EL 1 with text left                         | Second audit, R54 |
+
+- They are fifteen sequences and not fifteen faults: 2 to 4 share one, and so do 7, 8 and 15.
+- One EL 0 case of R51 still splits a line that `d337e475` keeps whole. It was found while checking the exception, and
+  is a known limit in `DESIGN_DECISIONS.md`.
+- Of the three stale marks of `R263.24`, EL 1 over all the text of a widened alternate screen is still fixed. DECDWL over
+  a block at the wrap column, and erasing a block from its lower row on a widened alternate screen, are stale again, as
+  on `d337e475`.
 
 ### Task 263 subtasks
 
@@ -1745,7 +1788,12 @@ names.
   the buffer records. Two cases split a line that `main` keeps whole: a row wrapped at a right margin, and DECDWL. Three
   left a stale mark, as `main` does: DECDWL over a block at the wrap column, and two on a widened alternate screen.
   **Fixed here** for all five, by using the recorded column. The fuzz check made the same assumption and could not see
-  it; it now uses the record too. A row with no record is still judged at its current last column.
+  it; it now uses the record too. A row with no record is still judged at its current last column. **Superseded by
+  `R263.27`:** only EL 0's exception still reads the record.
+- **263.C14 — What DECALN leaves of a block can vanish.** Found by the second audit by reading; run by the lead on
+  `d337e475` and on this branch, with the same result. DECALN overwrites a block's lower rows and leaves its top rows in
+  the scrollback, which also makes "a block only loses whole rows from the top" false. Two code comments said that and
+  are corrected. **Scheduled:** Task 264, which holds the steps.
 
 ### Task 263 measurements
 
@@ -1908,9 +1956,9 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
   (`1b 5b 34 68 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e`). freminal shows one row, `abcdefghin`: each
   character after the tenth overwrites the last column, so `jklm` is lost. Expected: `abcdefghij`, wrapped onto
   `klmn`. The same at `d337e475`, before Task 263.
-- **Cause:** the columns for each character are opened before it is written, and `Buffer::open_columns` calls
-  `settle_wrap`, which drops the pending wrap. That is right for ICH (`CSI @`) and wrong for a write.
-  `ColumnOpening::Write` already tells the two apart.
+- **Cause:** the columns for each character are opened before it is written, and `Buffer::insert_spaces` calls
+  `settle_wrap`, which drops the pending wrap. That is right for ICH (`CSI @`) and wrong for a write. Both use
+  `insert_spaces`, so the fix has to tell them apart.
 - **Reference terminals, from source:** xterm (`dotext`) resolves the pending wrap with `WrapLine` before the
   write that calls `InsertChar`. Ghostty (`print`) also wraps first, and then inserts only when not at the end of
   the line. tmux (`screen_write_cell`) opens the columns first, but that leaves its cursor past the last
@@ -1918,7 +1966,7 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
-- **Also here:** 263.C11, below.
+- **Also here:** 263.C11 and 263.C14, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
 
@@ -1948,7 +1996,16 @@ The buffer then holds 3 rows and no scrollback. Row 0 is `abcdefghij` with no bl
   - **Expected:** `k`. **Actual:** `k`, seven spaces, `x`. The `x` is the second block's.
   - **Cause:** the function goes up `dy` rows and accepts any block's top-left cell there. It does not ask whether that
     cell has this block's shape. `holds_whole_block` (`row_restore.rs`) makes that comparison.
-- **Verification:** a unit test that fails before the fix.
+- **263.C14 — what DECALN leaves of a block vanishes in a scroll** (`erase_blocks_torn_by_lines`, `multicell/mod.rs`).
+  - **Steps:** `Buffer::new(10, 5).with_scrollback_limit(10)`; the cursor at column 0, row 3 and a block of scale 2, text
+    `x`, width 1; the cursor at column 0, row 4 and `handle_lf()` four times; `screen_alignment_test()`;
+    `unscroll_n(1)`; the cursor at column 0, row 0 and `insert_lines(2)`; `set_scroll_region(2, 3)`;
+    `scroll_region_up_n(1)`.
+  - **Expected:** the block's top row moves up one row. **Actual:** it is erased.
+  - **Cause:** direction Up counts the rows a block should still have below the one it was found on, and DECALN has
+    overwritten them. `holds_whole_block` (`row_restore.rs`) does not notice such a remnant either, by reading, so a
+    restore copies it as if whole.
+- **Verification:** a unit test for each that fails before the fix.
 
 ---
 

@@ -780,9 +780,9 @@ fn the_save_seed_clips_a_placement_inside_the_region_at_the_top_and_then_deletes
 }
 
 /// The seed wraps a row ending in a tall block and erases the block from its
-/// lower row.
+/// lower row, which keeps that wrap.
 #[test]
-fn the_tall_block_wrap_seed_reaches_the_erased_wrap_oracle() {
+fn the_tall_block_wrap_seed_holds_the_wrap_above_the_erased_block() {
     let bytes =
         crate::corpus_files::read(&corpus_dir("seeds").join("erase_ends_wrap_of_tall_block"));
     let input = decode_input(&bytes);
@@ -791,7 +791,7 @@ fn the_tall_block_wrap_seed_reaches_the_erased_wrap_oracle() {
         session.run(&input.ops, input.header.snapshot_spacing),
         Ok(())
     );
-    assert_eq!(session.wrap_checks().blanked_rows, 1);
+    assert_eq!(session.wrap_checks().held, 1);
 }
 
 /// The seed clears the one column a wide glyph did not fit in, after the glyph

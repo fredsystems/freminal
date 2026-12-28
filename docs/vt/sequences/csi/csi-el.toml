@@ -13,7 +13,7 @@ first. `CSI 1 K` and `CSI 2 K` leave it in place, so the next printed character 
 
 `CSI 0 K` and `CSI 2 K` also end a line that had wrapped onto the next row: the next row then starts a
 line of its own when the window is resized, and when text is selected or copied. `CSI 1 K` does so
-only when it reaches the column it wrapped at. xterm keeps the two rows joined after `CSI 1 K` and `CSI 2 K`.
+only when it leaves no text on the row. xterm keeps the two rows joined after `CSI 1 K` and `CSI 2 K`.
 
 `CSI 0 K` leaves the rows joined in one case: when it erases at least one column, and fewer than the wide
 character starting the next row needs. That is the gap left when such a character does not fit and moves to
@@ -37,7 +37,7 @@ The stored soft wrap: `ClearRight` clears xterm's `LINEWRAPPED` flag; `ClearLeft
 freminal keeps the wrap at an EL 0 that starts past column 0 and blanks at least one column and fewer than
 the wide glyph or text sizing block starting the next row needs (`wrap_gap_joins`): fish sends this when it
 redraws a wrapped line of wide characters. The rule counts columns and cannot tell a gap from text there.
-freminal ends the wrap at EL 2, and at an EL 1 that blanks the column the row wrapped at, on purpose: xterm never rewraps
+freminal ends the wrap at EL 2, and at an EL 1 that leaves only blanks on the row, on purpose: xterm never rewraps
 lines on a resize. Ghostty (`eraseLine`) and tmux (`grid_clear_lines`) do the same at EL 2, and kitty keeps
 its flag in the last cell, so erasing that cell clears it. See `DESIGN_DECISIONS.md`, "An Erase Ends a Soft
 Wrap". No specification covers this.

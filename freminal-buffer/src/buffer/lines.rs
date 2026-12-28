@@ -38,16 +38,6 @@ enum MarginColumn {
     Outside,
 }
 
-/// What is opening blank columns, which decides whether a tall block the
-/// opening tears apart ends the wraps of its rows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ColumnOpening {
-    /// ICH: an erase of the torn block, so its rows' wraps end.
-    InsertCharacters,
-    /// Room for text written in insert mode: a write does not end a wrap.
-    Write,
-}
-
 /// Where [`Buffer::cursor_back`]'s walk up the screen ended, as a screen row.
 enum RowWalk {
     /// Every wrap found a row to go to, and this is the last one.
@@ -808,25 +798,7 @@ impl Buffer {
     }
 
     /// Implements ICH – Insert Characters (spaces).
-    ///
-    /// A tall block the shift tears is erased, which ends the soft wrap of each
-    /// row whose last column it held.
     pub fn insert_spaces(&mut self, n: usize) {
-        self.open_columns(n, ColumnOpening::InsertCharacters);
-    }
-
-    /// Open `columns` blank cells at the cursor for text about to be written in
-    /// insert mode (IRM).
-    ///
-    /// Cells, image placements and margins are treated as ICH
-    /// ([`Self::insert_spaces`]) treats them, including a torn tall block being
-    /// erased. No soft wrap ends: a line still being written may overwrite a
-    /// block's lower rows as it wraps.
-    pub fn open_columns_for_write(&mut self, columns: usize) {
-        self.open_columns(columns, ColumnOpening::Write);
-    }
-
-    fn open_columns(&mut self, n: usize, opening: ColumnOpening) {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
@@ -851,11 +823,7 @@ impl Buffer {
 
         let tag = self.erase_tag();
         // Blocks the shift would tear are erased whole first, on every row
-        // they cover. For a write the tall ones go here, without ending a
-        // wrap, so the step after finds none of them.
-        if opening == ColumnOpening::Write {
-            self.blank_tall_blocks_in_range(row, col..right);
-        }
+        // they cover.
         self.erase_blocks_for_shift(row, col, n, right, CellShift::Right, &tag);
         if self.declrmm_enabled == Declrmm::Enabled {
             // ICH: shift only within [col, scroll_region_right]; cells that

@@ -140,27 +140,6 @@ impl RowBlocks {
     }
 }
 
-/// The columns [`Row::blank_block_row`] blanked.
-///
-/// One row of a block is at most 49 columns wide, the largest scale times the
-/// largest width, so a bit for each column from the left edge holds them all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlankedColumns {
-    start: usize,
-    offsets: u64,
-}
-
-impl BlankedColumns {
-    /// Whether the cell at column `col` was blanked.
-    #[must_use]
-    pub fn holds(self, col: usize) -> bool {
-        col.checked_sub(self.start)
-            .and_then(|offset| u32::value_from(offset).ok())
-            .and_then(|offset| self.offsets.checked_shr(offset))
-            .is_some_and(|bits| bits & 1 == 1)
-    }
-}
-
 /// Whether a cut or a range of cells meets a text sizing block.
 ///
 /// The editing controls ask this of the row they act on before doing anything
@@ -1221,16 +1200,15 @@ impl Row {
     /// overwritten, or that belongs to another block, is left alone. A blank
     /// takes `erase_tag` when given, otherwise the tag its cell had. Used to
     /// take a block that reaches into other rows apart, one row at a time.
-    /// Returns the columns it blanked.
     pub fn blank_block_row(
         &mut self,
         start: usize,
         row_geometry: MulticellGeometry,
         erase_tag: Option<&FormatTag>,
-    ) -> BlankedColumns {
+    ) {
         self.ensure_live();
         let dy = row_geometry.dy();
-        let mut blanked = BlankedColumns { start, offsets: 0 };
+        let mut changed = false;
         let cells = self.cells_vec_mut();
         for offset in 0..row_geometry.columns() {
             let Ok(dx) = u8::try_from(offset) else { break };
@@ -1245,12 +1223,11 @@ impl Row {
             }
             let tag = erase_tag.map_or_else(|| cell.tag().clone(), Clone::clone);
             *cell = Cell::blank_with_tag(tag);
-            blanked.offsets |= 1_u64.checked_shl(u32::from(dx)).unwrap_or(0);
+            changed = true;
         }
-        if blanked.offsets != 0 {
+        if changed {
             self.dirty = true;
         }
-        blanked
     }
 
     /// Blank the cells in `range` (cut at the end of the row) with `tag`.
@@ -1849,6 +1826,19 @@ impl Row {
             self.cells_vec_mut()
                 .resize(width, Cell::blank_with_tag(tag.clone()));
         }
+    }
+
+    /// Whether no text is left on the row: every stored cell is an ordinary
+    /// blank, a narrow space that is no part of a wide glyph or a text sizing
+    /// block. The colour or attributes of a blank do not count. A packed row
+    /// stores no cells to look at, so ask only of a live one.
+    pub(crate) fn holds_no_text(&self) -> bool {
+        self.cells().iter().all(|cell| {
+            matches!(cell.tchar(), TChar::Space | TChar::Ascii(b' '))
+                && !cell.is_head()
+                && !cell.is_continuation()
+                && cell.multicell().is_none()
+        })
     }
 
     /// Give the row `join`, and the origin that goes with it.

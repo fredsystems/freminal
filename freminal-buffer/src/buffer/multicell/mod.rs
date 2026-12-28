@@ -651,13 +651,13 @@ impl Buffer {
     }
 
     /// Open `columns` blank cells at the cursor column on each of the `rows`
-    /// rows from `top`, as for any write in insert mode
-    /// ([`Buffer::open_columns_for_write`]). The cursor is left where it was.
+    /// rows from `top`, as ICH opens them (ICH erases the blocks the opening
+    /// tears first). The cursor is left where it was.
     fn open_columns_for_block(&mut self, top: usize, rows: usize, columns: usize) {
         let cursor = self.cursor.pos;
         for row_idx in top..top + rows {
             self.cursor.pos.y = row_idx;
-            self.open_columns_for_write(columns);
+            self.insert_spaces(columns);
         }
         self.cursor.pos = cursor;
     }
@@ -826,19 +826,6 @@ impl Buffer {
         }
     }
 
-    /// Blank whole, on every row they cover, the blocks more than one row tall
-    /// that have a cell in `cols` of `row_idx`, leaving every wrap as it is:
-    /// for a write that takes them apart.
-    pub(in crate::buffer) fn blank_tall_blocks_in_range(
-        &mut self,
-        row_idx: usize,
-        cols: Range<usize>,
-    ) {
-        for hit in self.tall_block_hits(row_idx, cols) {
-            self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
-        }
-    }
-
     /// The blocks more than one row tall that have a cell in `cols` of
     /// `row_idx`, each once. Empty, without looking at the cells, for a row that
     /// never held one.
@@ -880,22 +867,10 @@ impl Buffer {
     /// Erase the whole of the block `hit` met, on every row it covers, rows in
     /// the scrollback included (decompressed first). A row above the first one
     /// the buffer holds (the block's top was evicted) is skipped. Rows of the
-    /// scrollback the block does not cover are untouched. Each row on which the
-    /// erase blanked the last column the row wrapped at loses its soft wrap.
+    /// scrollback the block does not cover are untouched. No soft wrap changes:
+    /// an erase ends wraps only on the rows its sequence clears itself.
     fn erase_tall_block_whole(&mut self, hit: TallBlockHit) {
-        self.erase_tall_block_from(hit, 0);
-    }
-
-    /// Erase the block `hit` met on every row it covers from `first_row` down,
-    /// and end the soft wrap of each row on which the erase blanked the last
-    /// column the row wrapped at, whichever row the sequence named. A row the
-    /// block's geometry covers but that no longer holds it keeps its wrap. A
-    /// text write that tears a block does not come through here, since writing
-    /// does not end a wrap.
-    fn erase_tall_block_from(&mut self, hit: TallBlockHit, first_row: usize) {
-        for row_idx in self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row) {
-            self.end_wrap_of(row_idx);
-        }
+        self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
     }
 
     /// Blank the whole of the block `hit` met, on every row it covers from
@@ -904,16 +879,12 @@ impl Buffer {
     /// of them, so a block reaching into those rows is erased there too
     /// instead of leaving a stub of itself on the screen. Every other caller
     /// passes 0, so every row the block covers goes, scrollback included.
-    ///
-    /// Returns the rows on which the cell in the last column the row wrapped
-    /// at ([`Buffer::wrapped_column`]) was blanked. No wrap is ended here.
     fn blank_tall_block_from(
         &mut self,
         hit: TallBlockHit,
         blanking: BlockBlanking,
         first_row: usize,
-    ) -> Vec<usize> {
-        let mut edge_rows = Vec::new();
+    ) {
         let erase_tag = self.erase_tag();
         let tag = match blanking {
             BlockBlanking::Erase => Some(&erase_tag),
@@ -937,12 +908,8 @@ impl Buffer {
                 continue;
             };
             self.ensure_decompressed(row_idx..row_idx + 1);
-            let blanked = self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
-            if blanked.holds(self.wrapped_column(row_idx)) {
-                edge_rows.push(row_idx);
-            }
+            self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
         }
-        edge_rows
     }
 
     /// Erase, whole, every block more than one row tall that has a cell in
@@ -971,7 +938,7 @@ impl Buffer {
         self.ensure_decompressed(first_row..rows.start);
         for row_idx in rows {
             for hit in self.tall_block_hits(row_idx, 0..self.width) {
-                self.erase_tall_block_from(hit, first_row);
+                self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row);
             }
         }
     }
@@ -1001,9 +968,11 @@ impl Buffer {
     ///
     /// The block's geometry alone cannot say. When the upper rows of a block
     /// are evicted the lower ones stay, still numbered from the lost top, and
-    /// nothing above them is theirs. A block only ever loses whole rows, from
-    /// the top, so the one row above decides it. A packed row is read without
-    /// being restored.
+    /// nothing above them is theirs. DECALN can also overwrite a block's lower
+    /// rows and leave its top rows in the scrollback. Either way the question
+    /// is only about this boundary, and the block crosses it exactly when the
+    /// rows on both sides are its own, which the row found and the one above
+    /// it settle. A packed row is read without being restored.
     fn boundary_above(&self, hit: TallBlockHit) -> BoundaryAbove {
         let Some((above, expected)) = hit
             .at_row

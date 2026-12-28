@@ -15,9 +15,11 @@
 //! ECH, the line erases and the display erases also end the soft wrap of the
 //! rows they erase: the row below each starts a new logical line
 //! (`Buffer::end_wrap_of`). The cursor row of EL 1 and ED 1 is the exception:
-//! its wrap ends only when the erase reaches the column the row wrapped at. So is an EL 0
-//! starting past column 0 that blanks at least one column and fewer than the
-//! wide glyph or text sizing block starting the next row needs. An erase of the
+//! its wrap ends only when the erase leaves no text anywhere on the row. So is
+//! an EL 0 starting past column 0 that blanks at least one column and fewer
+//! than the wide glyph or text sizing block starting the next row needs. Only
+//! the rows a sequence clears itself lose their wraps: a tall block is erased
+//! on every row it covers, and the wraps of the other rows stay. An erase of the
 //! whole screen (ED 2, ED 0 from the top left, ED 1 from the bottom right) also
 //! starts a new line on the first screen row. See `DESIGN_DECISIONS.md`, "An
 //! Erase Ends a Soft Wrap".
@@ -28,7 +30,7 @@ use freminal_common::buffer_states::{
 };
 
 use crate::buffer::{Buffer, images::TouchedCells, selection_unit::wrapped_head_of};
-use crate::row::{RowBlocks, RowJoin, RowOrigin};
+use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
 
 impl Buffer {
     /// The format tag given to cells blanked by an erase (back-colour erase).
@@ -261,9 +263,6 @@ impl Buffer {
         // placement is deleted whole, so every row up to it counts entirely.
         self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..cursor_y + 1));
 
-        // Asked before anything is erased.
-        let ends_cursor_wrap = self.erase_to_beginning_ends_wrap(cursor_y, cursor_x);
-
         let tag = self.erase_tag();
 
         // A block that meets the erased cells is erased whole, on every row it
@@ -295,9 +294,7 @@ impl Buffer {
         if visible_start < cursor_y {
             self.start_new_line_at(cursor_y);
         }
-        if ends_cursor_wrap {
-            self.end_wrap_of(cursor_y);
-        }
+        self.end_wrap_if_left_blank(cursor_y);
 
         self.debug_assert_invariants();
     }
@@ -428,8 +425,9 @@ impl Buffer {
     /// glyph or text sizing block starting the next row needs
     /// ([`wrap_gap_joins`]). A shell clears the column such a character did
     /// not fit in before printing it on the next row. The rule goes by the
-    /// number of columns alone, and cannot tell a gap from text there. An
-    /// erase from column 0 leaves nothing of the line, so it never does.
+    /// number of columns alone, up to the column the row wrapped at, and
+    /// cannot tell a gap from text there. An erase from column 0 leaves
+    /// nothing of the line, so it never does.
     fn erase_to_end_keeps_wrap(&self, row: usize, first: usize) -> bool {
         first > 0
             && self.rows.get(row.saturating_add(1)).is_some_and(|below| {
@@ -445,7 +443,8 @@ impl Buffer {
 
     /// Erase from cursor to end of line (EL 0). Settles a pending wrap (xterm
     /// `ClearRight` ends in `ResetWrap`) and ends the row's soft wrap, unless
-    /// it blanks fewer columns than the next row's first character needs
+    /// it starts past column 0 and blanks at least one column and fewer than
+    /// the next row's first character needs
     /// (`Buffer::erase_to_end_keeps_wrap`).
     pub fn erase_line_to_end(&mut self) {
         self.settle_wrap();
@@ -480,47 +479,25 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Whether EL 1 with the cursor on column `col` of row `row` has a wrap to
-    /// end: the row wraps, and the erase reaches the last column it wrapped at
-    /// ([`Buffer::wrapped_column`]). Judged before erasing, while the cells
-    /// still say how far the glyph or block under the cursor extends.
+    /// End the soft wrap of row `row`, after EL 1 or ED 1 has erased its
+    /// start, when the erase has left no text anywhere on it. With any left,
+    /// the line that wrapped is still there.
     ///
     /// Most rows do not wrap, so that is asked first and their cells are not
     /// read.
-    fn erase_to_beginning_ends_wrap(&self, row: usize, col: usize) -> bool {
-        self.rows
-            .get(row.saturating_add(1))
-            .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
-            && self.end_of_erase_to_beginning(row, col) > self.wrapped_column(row)
-    }
-
-    /// The column just past the last one that EL 1 blanks on row `row` with
-    /// the cursor on column `col`.
-    ///
-    /// The erase runs to the cursor, but a wide glyph or a text sizing block it
-    /// meets is blanked whole, so it can reach further right. This answers for
-    /// the cursor row only; erasing a tall block ends the wraps of the other
-    /// rows it covers itself.
-    fn end_of_erase_to_beginning(&self, row: usize, col: usize) -> usize {
-        let glyph_end = self.glyph_aligned_span(row, 0..col + 1).end;
-        // The block under the cursor is the one that can reach furthest; every
-        // other block met ends before it starts.
-        let block_end = self
+    fn end_wrap_if_left_blank(&mut self, row: usize) {
+        let wraps = self
             .rows
-            .get(row)
-            .filter(|cells| cells.blocks() != RowBlocks::Absent)
-            .and_then(|cells| cells.resolve_cell(col).multicell())
-            .map_or(0, |block| {
-                col.saturating_sub(usize::from(block.dx())) + block.columns()
-            });
-        glyph_end.max(block_end)
+            .get(row.saturating_add(1))
+            .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine);
+        if wraps && self.rows.get(row).is_some_and(Row::holds_no_text) {
+            self.end_wrap_of(row);
+        }
     }
 
     /// Erase from beginning of line to cursor (EL 1). Keeps a pending wrap
     /// (xterm `ClearLeft` does not call `ResetWrap`). Ends the row's soft wrap
-    /// only when the erase covers the last column the row wrapped at, counting
-    /// the whole of a wide glyph or text sizing block it blanks; short of it
-    /// the row's end, which wrapped, is still there.
+    /// only when the erase leaves no text anywhere on the row.
     pub fn erase_line_to_beginning(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
@@ -528,15 +505,10 @@ impl Buffer {
         if cursor_y < self.rows.len() {
             self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
-            // Asked before anything is erased.
-            let ends_wrap = self.erase_to_beginning_ends_wrap(cursor_y, cursor_x);
-
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
-            if ends_wrap {
-                self.end_wrap_of(cursor_y);
-            }
+            self.end_wrap_if_left_blank(cursor_y);
         }
 
         self.debug_assert_invariants();

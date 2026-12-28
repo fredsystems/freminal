@@ -3765,12 +3765,13 @@ line selection, copy and URL detection joined them too.
   | -------------------- | ------------------------------------- | ------------------------------------------- |
   | ECH, DCH             | Cleared, whatever the count           | Same                                        |
   | EL 0                 | Cleared                               | Same, but **a wide head's gap keeps it**    |
-  | EL 1                 | Kept                                  | **Ended if it covers the wrap column**      |
+  | EL 1                 | Kept                                  | **Ended if no text is left on the row**     |
   | EL 2                 | Kept                                  | **Ended**                                   |
   | ED 0                 | Cleared from the cursor row down      | Same                                        |
   | ED 1                 | Cleared above, kept on the cursor row | Same, and the cursor row as EL 1            |
   | ED 2, ED 0 from home | Cleared on every screen row           | Same, and **the top row starts a new line** |
   | ICH, DECALN, writing | Kept                                  | Same                                        |
+  | DECDWL, DECDHL       | Not compared                          | Kept                                        |
 
 - **The differences are deliberate, and they are one principle. Do not "fix" them back to xterm.** xterm's
   rule predates reflow: xterm never rewraps a line on a resize, so its flag only feeds `?45`, selection, printing and
@@ -3808,19 +3809,30 @@ line selection, copy and URL detection joined them too.
   new prompt still continued old output, and widening joined them. tmux ends that wrap too when it clears
   the screen in place (with `scroll-on-clear` it moves the screen into its history instead). EL 2 and a
   partial ED leave a row's own mark about the row above alone, as xterm, kitty and Ghostty do.
-- **The rule follows what an erase blanked, not which row it named.** Erasing any row of a tall text sizing
-  block blanks the block on every row it covers, so each of those rows whose wrap column it held loses its
-  wrap too. Only cells the erase really blanks count: a block whose top rows were evicted still has its old
-  shape, and the rows above it now can hold anything. For the same reason a line move treats such a block as
-  cut only if the row above really holds its previous row. This includes a block torn by ICH, a scroll, IL or DL. A text write that tears a block does
-  not end a wrap, because a line still being printed can overwrite a block's lower rows as it wraps. If
-  the write also scrolls a region, the scroll ends the wraps of the blocks it tears, like any other scroll.
-- **A row is judged at the column it wrapped at,** which the buffer records when the write wraps
-  (`Row::wrap_column`), not at its current last column. A right margin, DECDWL and a widened alternate screen
-  put the two apart. A row with no record is judged at its current last column, which is a guess. An alternate
-  screen narrowed past the recorded column forgets it.
-- **The cost is in `?45`.** Backspace at column 0 no longer steps back onto a row above that EL 2, or an
-  EL 1 or ED 1 covering the last column of the cursor row, erased; in xterm it does. Over a wide
+- **An erase ends wraps only on the rows its sequence clears.** A tall text sizing block is erased whole, on every
+  row it covers, whichever row the sequence named and whatever tore it (an erase, ICH, a scroll, IL, DL or a line
+  size change). The wraps of its other rows stay.
+  - **The wider rule was built first and withdrawn (`R263.27`).** It ended the wrap of every row whose last wrapping
+    column an erase blanked. That needs to know which rows really hold a block and where each row wrapped. The buffer
+    keeps neither reliably: a block whose top rows were evicted still has its old shape; the record of the column
+    (`Row::wrap_column`) is missing after an alternate screen is narrowed past it, and stays behind when a scroll
+    inside left and right margins moves the text. Each version of that rule split lines that no erase had
+    touched. **Do not widen the rule again without first making those two facts reliable.**
+  - **What the narrow rule costs:** a covered row that the sequence did not name keeps a stale mark when the block held
+    its end. Separate text printed there later still joins the next row, as before Task 263.
+- **EL 1 and ED 1 look at what is left on the cursor row.** Its wrap ends only when no text is left anywhere on the
+  row. This needs no column, so nothing can make it wrong about where the row wrapped. A row of nothing but spaces
+  counts as no text, even if the spaces were printed.
+- **EL 0's wide character exception is the one reader of the recorded column.** Without a record it uses the row's
+  current last column, which is a guess. With a stale record it can decide wrongly either way.
+  - **Known limit:** after a line is written under narrow left and right margins and a scroll inside wider ones moves
+    other text onto its row, EL 0 over a real wide character's gap ends the wrap, and EL 0 over text can keep it. The
+    first splits a line that was whole before Task 263.
+- **A line move treats a leftover block half as whole on its own.** A block counts as cut from above only if the row above
+  holds its previous row, so IL, RI, SD and a scroll of the region above no longer erase what is left of a block whose
+  top was evicted. This was first done for the wider rule. It does not depend on it: the half used to vanish.
+- **The cost is in `?45`.** Backspace at column 0 no longer steps back onto a row above that EL 2 erased, or that
+  EL 1 or ED 1 left without text; in xterm it does. Over a wide
   head's gap that EL 0 erased, it does step back, and in xterm it does not. For any other EL 0, ECH, DCH,
   ED 0, ED 2 and the rows above the cursor in ED 1 the change moves `?45` to what xterm does.
 - **One mark for every reader.** Reflow, `?45`, line selection, copy and URL grouping read the same `join`.
@@ -3851,8 +3863,8 @@ the `?1045` cycle through the scroll region is reduced modulo its height.
   `n - 1` columns, not xterm's `n - 2` (an apparent xterm off-by-one; BS is the same either way).
   After a failed `?45` wrap below a region the cursor stays on the last row reached; xterm leaves it
   one row up.
-- **Later deviation, also deliberate (Task 263): `?45` does not step back onto a row that EL 2, or an EL 1
-  or ED 1 covering the last column of the cursor row, erased.** xterm keeps its wrap flag there. freminal
+- **Later deviation, also deliberate (Task 263): `?45` does not step back onto a row that EL 2 erased, or
+  that EL 1 or ED 1 left without text.** xterm keeps its wrap flag there. freminal
   ends the wrap because it reflows and xterm does not; see "An Erase Ends a Soft Wrap".
 - **Entering VT52 mode saves and clears what xterm clears** (DECAWM, `?45`, `?1045`, DECLRMM and its
   left/right margins (the top/bottom region is kept), DECOM, IRM, LNM including the Enter key's copy, and the SGR rendition); `ESC <` restores
