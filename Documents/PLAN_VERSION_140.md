@@ -2229,6 +2229,16 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.39`** — `fuzz/README.md` granted for `81.C22`, after `main` with Task 263 is merged.
 - **`R81.40`** — the check of R8 in `81.C23` stays in the benchmark: it protects whoever records a figure, and
   that person is running the benchmark. CI records none. No entry to run these benchmarks there.
+- **`R81.41`** — `81.C17b` granted, only after `main` with Task 263 is merged: 263 changes
+  `resize_and_alt.rs` and `row.rs`. The new test file is not contended.
+- **`R81.42`** — Task 81 started on 2026-12-27, the date of its first commit.
+- **`R81.43`** — no new measurement for the frame figures, which were taken at `d326cfb9` or earlier, before
+  81.7b, 81.8 and `81.C23`. That no frame waits for a search is proved by the frame tests, and the figures only
+  say how large the benefit is. All three changes touch code that runs in a frame, and their cost there was
+  neither counted nor timed: 81.8's 5 instructions are on the PTY thread. Most exposed are the two scrolls that
+  move every match (-23.9% and -25.8%), since the work limit is checked on that path.
+- **Pull request #753** opened at `2b1a3928`. Still to come in it, after 263 is merged in: `81.C17b`, `81.C22`
+  and a new five-minute fuzz run, the first with the stricter check of R7 (`81.C23`).
 - **For the pull request, on the review (`81.C23`):** keep its four groups apart. Say of R8 that nobody can
   record a figure from the wrong row state, but CI, which only compiles benchmarks, would not notice if the
   setup broke. Say of R9 that the test could pass over a real fault, not that it was flaky. Say of R1: for up

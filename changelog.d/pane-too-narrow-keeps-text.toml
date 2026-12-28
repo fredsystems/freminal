@@ -1,3 +1,4 @@
 kind = "fixed"
 area = "tabs-and-panes"
+prs = [753]
 summary = "A pane squeezed too narrow for a single column keeps its text and scrollback."

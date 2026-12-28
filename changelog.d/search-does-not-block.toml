@@ -1,5 +1,6 @@
 kind = "performance"
 area = "search"
+prs = [753]
 summary = "Searching a large scrollback no longer freezes the window."
 details = """
 Searches run in the background, and the search bar says "Searching…" when one takes more than a moment.

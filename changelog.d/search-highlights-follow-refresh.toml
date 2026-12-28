@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "search"
+prs = [753]
 summary = "Search highlights move to the new matches when output arrives while search is open."
 details = """
 When a refreshed search found the same number of matches in different places, the old positions

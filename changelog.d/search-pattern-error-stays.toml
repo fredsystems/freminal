@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "search"
+prs = [753]
 summary = "The search bar keeps showing why a regular expression is invalid."
 details = """
 The reason used to appear for a single frame and was then replaced by "No matches". It is now one
