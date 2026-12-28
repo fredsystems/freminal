@@ -74,7 +74,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Stub          | Task 263              |
-| 265 | Keyboard Pane Moves                  | Medium | Planned       | None; before Task 96  |
+| 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
