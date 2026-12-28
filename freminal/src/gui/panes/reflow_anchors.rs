@@ -345,6 +345,7 @@ mod tests {
     use crate::gui::panes::copy_request::{CopyDestination, CopyPoll, SelectionAfterCopy};
     use crate::gui::search_engine::MATCH_CAP;
     use crate::gui::tabs::{Tab, TabId};
+    use crate::gui::test_support::cut_search_corpus;
     use crate::gui::test_support::pane_with_input_rx;
     use crate::gui::view_state::RowResidency;
 
@@ -1170,7 +1171,7 @@ mod tests {
         search: &mut crate::gui::view_state::SearchState,
         snap: &TerminalSnapshot,
     ) -> Vec<crate::gui::search_engine::MatchSpan> {
-        let corpus = emu.internal.handler.search_corpus(0);
+        let corpus = cut_search_corpus(emu);
         // The pane has followed as far as the buffer the corpus is cut from.
         let applied = snap.reflow_latest;
         let _ = search.step_corpus(
@@ -1206,8 +1207,6 @@ mod tests {
         let found = matches_for(&mut world.emu, &mut world.view.search_state, &snap);
         assert_eq!(found.len(), 1, "fixture");
         world.view.search_state.last_corpus_request_at = Some(10.0);
-        // The real cut's time would decide what a re-wrap has to wait.
-        world.view.search_state.last_cut_cost = Duration::ZERO;
         world
     }
 
@@ -1281,7 +1280,7 @@ mod tests {
             CorpusRequest::Send,
             "fixture: a request is in flight"
         );
-        let stale = world.emu.internal.handler.search_corpus(0);
+        let stale = cut_search_corpus(&mut world.emu);
         let stale_extent = stale.extent;
 
         renumber(&mut world);
@@ -1336,7 +1335,7 @@ mod tests {
         };
         assert_eq!(request, CorpusRequest::Send, "a fresh request goes out");
 
-        let fresh = world.emu.internal.handler.search_corpus(0);
+        let fresh = cut_search_corpus(&mut world.emu);
         let extent = fresh.extent;
         let _ = world.view.search_state.step_corpus(
             Some(fresh),
@@ -1914,7 +1913,7 @@ mod tests {
         world.follow_and_acknowledge();
 
         let snap = world.snapshot();
-        let corpus = world.emu.internal.handler.search_corpus(0);
+        let corpus = cut_search_corpus(&mut world.emu);
         let applied = world.view.applied_reflow;
         let search = &mut world.view.search_state;
         let _ = search.step_corpus(
@@ -2055,7 +2054,7 @@ mod tests {
             world.emu.handle_incoming_data(b"\n");
             let _ = world.snapshot();
         }
-        let corpus = world.emu.internal.handler.search_corpus(0);
+        let corpus = cut_search_corpus(&mut world.emu);
         assert!(corpus.reflow >= applied);
         for _ in 0..MAX_REFLOW_LOG_ENTRIES + 2 {
             world.emu.handle_incoming_data(b"\n");

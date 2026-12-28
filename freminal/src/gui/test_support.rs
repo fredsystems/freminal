@@ -13,6 +13,7 @@
 //! None of it spawns a PTY or a notification service.
 
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use clap::Parser;
 use conv2::ConvUtil;
@@ -23,6 +24,7 @@ use freminal_common::buffer_states::fonts::{
 };
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
+use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, SelectionShape, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
@@ -358,6 +360,17 @@ fn pixels_f32(pixels: u32) -> f32 {
 /// pixel, so the pane's physical-pixel rects and its logical ones coincide.
 pub(super) const HARNESS_PIXELS_PER_POINT: f32 = 1.0;
 
+/// Cut a search corpus from `emulator` that says it took no time to cut.
+///
+/// The next request waits ten times as long as the last cut took. Left as
+/// measured, how busy the machine is would decide whether a test's request goes
+/// out. A test about that wait sets the cost itself.
+pub(super) fn cut_search_corpus(emulator: &mut TerminalEmulator) -> SearchCorpus {
+    let mut corpus = emulator.internal.handler.search_corpus(0);
+    corpus.cut_cost = Duration::ZERO;
+    corpus
+}
+
 /// A terminal widget that [`FreminalTerminalWidget::show`] can be driven
 /// through, frame by frame, without a window or a GL context.
 ///
@@ -511,7 +524,7 @@ impl ShowHarness {
 
     /// Cut a corpus from the harness's buffer without delivering it yet.
     pub(super) fn emulator_search_corpus(&mut self) -> SearchCorpus {
-        self.emulator.internal.handler.search_corpus(0)
+        cut_search_corpus(&mut self.emulator)
     }
 
     /// Deliver a corpus to the pane.
