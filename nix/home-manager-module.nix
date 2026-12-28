@@ -38,6 +38,31 @@ let
   # Use pkgs.formats.toml to convert a Nix attrset into a TOML derivation.
   tomlFormat = pkgs.formats.toml { };
 
+  # The characters Rust's `str::trim` removes. freminal refuses to start on a
+  # preset name made only of these, so the build refuses it first.
+  whitespace = builtins.fromJSON ''
+    ["\t", "\n", "\u000b", "\u000c", "\r", " ", "\u0085", "\u00a0", "\u1680",
+     "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006",
+     "\u2007", "\u2008", "\u2009", "\u200a", "\u2028", "\u2029", "\u202f",
+     "\u205f", "\u3000"]
+  '';
+  isBlank = name: builtins.replaceStrings whitespace (map (_: "") whitespace) name == "";
+
+  # The presets as they are written to the file. TOML has no null, so keys that
+  # are not set are left out.
+  writtenPresets =
+    presets:
+    let
+      blank = builtins.filter isBlank (builtins.attrNames presets);
+    in
+    assert lib.assertMsg (blank == [ ]) (
+      "programs.freminal.settings.presets: a preset's name must not be empty or only spaces, but got "
+      + lib.concatMapStringsSep ", " builtins.toJSON blank
+    );
+    lib.mapAttrs (
+      _: lib.filterAttrs (name: value: value != null && !(name == "env" && value == { }))
+    ) presets;
+
   # Build the full config attrset from the user's settings.
   # We always inject `version = 1` and only include sections that the user
   # has explicitly configured (omitting empty/default subsections keeps the
@@ -265,7 +290,7 @@ let
       // lib.optionalAttrs (keyboardSection != { }) { keyboard = keyboardSection; }
       // lib.optionalAttrs (selectionSection != { }) { selection = selectionSection; }
       // lib.optionalAttrs (keybindingsSection != { }) { keybindings = keybindingsSection; }
-      // lib.optionalAttrs (presetsSection != { }) { presets = presetsSection; };
+      // lib.optionalAttrs (presetsSection != null) { presets = presetsSection; };
     in
     result;
 in
@@ -1646,87 +1671,86 @@ in
       };
 
       presets = mkOption {
-        type = types.attrsOf (
-          types.submodule {
-            options = {
-              dark_theme = mkOption {
-                type = types.nullOr types.str;
-                default = null;
-                description = ''
-                  The colour theme used when the dark theme applies: the name of
-                  a built-in theme, as for theme.dark_name. Null keeps the
-                  global setting.
-                '';
-              };
+        type = types.nullOr (
+          types.attrsOf (
+            types.submodule {
+              options = {
+                dark_theme = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  description = ''
+                    The colour theme used when the dark theme applies: the name of
+                    a built-in theme, as for theme.dark_name. Null keeps the
+                    global setting.
+                  '';
+                };
 
-              light_theme = mkOption {
-                type = types.nullOr types.str;
-                default = null;
-                description = ''
-                  The colour theme used when the light theme applies: the name of
-                  a built-in theme, as for theme.light_name. Null keeps the
-                  global setting.
-                '';
-              };
+                light_theme = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  description = ''
+                    The colour theme used when the light theme applies: the name of
+                    a built-in theme, as for theme.light_name. Null keeps the
+                    global setting.
+                  '';
+                };
 
-              bell = mkOption {
-                type = types.nullOr (
-                  types.enum [
-                    "visual"
-                    "none"
-                    "audio"
-                    "both"
-                  ]
-                );
-                default = null;
-                description = ''
-                  What happens when a program rings the terminal bell, with the
-                  same values as bell.mode. Null keeps the global setting.
-                '';
-              };
+                bell = mkOption {
+                  type = types.nullOr (
+                    types.enum [
+                      "visual"
+                      "none"
+                      "audio"
+                      "both"
+                    ]
+                  );
+                  default = null;
+                  description = ''
+                    What happens when a program rings the terminal bell, with the
+                    same values as bell.mode. Null keeps the global setting.
+                  '';
+                };
 
-              shell = mkOption {
-                type = types.nullOr types.str;
-                default = null;
-                description = ''
-                  The path of the shell program to start. Null keeps the global
-                  setting.
-                '';
-              };
+                shell = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  description = ''
+                    The path of the shell program to start. Null keeps the global
+                    setting.
+                  '';
+                };
 
-              command = mkOption {
-                type = types.nullOr types.str;
-                default = null;
-                description = ''
-                  A command that is typed into the shell once it has started.
-                  Null types nothing.
-                '';
-              };
+                command = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  description = ''
+                    A command that is typed into the shell once it has started.
+                    Null types nothing.
+                  '';
+                };
 
-              env = mkOption {
-                type = types.attrsOf types.str;
-                default = { };
-                description = ''
-                  Extra environment variables for the pane, as names to strings.
+                env = mkOption {
+                  type = types.attrsOf types.str;
+                  default = { };
+                  description = ''
+                    Extra environment variables for the pane, as names to strings.
 
-                  WARNING: a value set here is written into the generated
-                  config.toml, a read-only link into the world-readable Nix
-                  store, so every user of the machine can read it. Do not put a
-                  secret here. Instead, keep it in a file outside the store (for
-                  example one managed by sops-nix or agenix) and point the
-                  FREMINAL_CONFIG environment variable at that file. That file's
-                  [presets] replaces the one from Nix whole, so it must hold
-                  EVERY preset you want, not only the ones with secrets.
-                '';
+                    WARNING: a value set here is written into the generated
+                    config.toml, a read-only link into the world-readable Nix
+                    store, so every user of the machine can read it. Do not put a
+                    secret here. Instead, keep it in a file outside the store (for
+                    example one managed by sops-nix or agenix) and point the
+                    FREMINAL_CONFIG environment variable at that file. That file's
+                    [presets] replaces the one from Nix whole, so it must hold
+                    EVERY preset you want, not only the ones with secrets.
+                  '';
+                };
               };
-            };
-          }
+            }
+          )
         );
-        default = { };
-        # TOML has no null, so keys that are not set are left out of the file.
-        apply = lib.mapAttrs (
-          _: lib.filterAttrs (name: value: value != null && !(name == "env" && value == { }))
-        );
+        default = null;
+        apply = presets: if presets == null then null else writtenPresets presets;
         example = lib.literalExpression ''
           {
             work = {
@@ -1743,6 +1767,11 @@ in
           Named bundles of settings that a pane can be opened with. Each
           attribute name is a preset's name, which must not be blank. Every key
           of a preset is optional.
+
+          Null, the default, writes no [presets] section, so presets from a
+          configuration file freminal reads before this one stay in force. An
+          empty set writes an empty section, which replaces theirs: there are
+          then no presets.
 
           WARNING: everything set here is written to the world-readable Nix
           store, so do not put a secret here (see env). If you keep presets in a

@@ -15,7 +15,7 @@ use tracing::{error, warn};
 
 use super::effective_theme::EffectiveTheme;
 use super::layout_ops::{LayoutPaneSpawn, send_startup_command};
-use super::pane_preset::{PaneLaunch, PanePreset, previewing};
+use super::pane_preset::{PresetForPane, previewing};
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::restored_session::LayoutSource;
 use super::settings_dispatch::option_as_alt_for;
@@ -141,6 +141,12 @@ impl FreminalGui {
             .or_else(|| self.config.shell_path().filter(|path| !path.is_empty()))
     }
 
+    /// Say that the preset `name`, which the config does not have, was left
+    /// out of what `title` says happened.
+    pub(super) fn push_missing_preset_toast(&self, title: impl Into<String>, name: &str) {
+        self.push_error_toast(title, Some(format!("Preset '{name}' is not configured.")));
+    }
+
     /// Spawn a new PTY-backed tab and add it to the tab manager.
     ///
     /// Uses the stored `Args` and `Config` to configure the new terminal.
@@ -178,13 +184,11 @@ impl FreminalGui {
             NewTabContent::Plain => None,
             NewTabContent::Preset(name) => Some(name),
         };
-        let preset = preset_name.map_or_else(PanePreset::default, |name| {
-            PanePreset::named(name, &self.config.presets)
-        });
-        let launch = PaneLaunch::new(
-            preset_name.and_then(|name| self.config.presets.get(name)),
-            None,
-        );
+        let PresetForPane {
+            preset,
+            launch,
+            unconfigured,
+        } = PresetForPane::look_up(preset_name, &self.config.presets, None);
         let theme = preset.theme(self.shown_theme(win.os_color_scheme));
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
@@ -259,6 +263,12 @@ impl FreminalGui {
                         }
                     }
                 }
+                if let Some(name) = unconfigured {
+                    warn!(
+                        "A new tab names a preset that is not configured; opening it without one"
+                    );
+                    self.push_missing_preset_toast("New tab opened without its preset", name);
+                }
             }
             Err(e) => {
                 error!("Failed to spawn new tab: {e:#}");
@@ -327,13 +337,10 @@ impl FreminalGui {
             .active_tab()
             .active_pane()
             .and_then(|pane| pane.preset.name());
-        let preset = preset_name.map_or_else(PanePreset::default, |name| {
-            PanePreset::named(name, &self.config.presets)
-        });
-        let launch = PaneLaunch::new(
-            preset_name.and_then(|name| self.config.presets.get(name)),
-            None,
-        );
+        // A preset removed since the focused pane took it is not reported: the
+        // pane being split already shows the global settings.
+        let PresetForPane { preset, launch, .. } =
+            PresetForPane::look_up(preset_name, &self.config.presets, None);
         let theme = preset.theme(self.shown_theme(win.os_color_scheme));
 
         let initial_size = Self::initial_size_for_split(win, direction);
@@ -494,17 +501,11 @@ impl FreminalGui {
                 }
             })
             .map(std::path::Path::new);
-        let configured = leaf
-            .preset
-            .as_deref()
-            .and_then(|name| self.config.presets.get(name));
-        let preset = leaf
-            .preset
-            .as_deref()
-            .map_or_else(PanePreset::default, |name| {
-                PanePreset::named(name, &self.config.presets)
-            });
-        let launch = PaneLaunch::new(configured, Some(leaf));
+        let PresetForPane {
+            preset,
+            launch,
+            unconfigured,
+        } = PresetForPane::look_up(leaf.preset.as_deref(), &self.config.presets, Some(leaf));
 
         let channels = match pty::spawn_pty_tab(
             &self.args,
@@ -543,17 +544,15 @@ impl FreminalGui {
             }
         };
 
-        if let Some(name) = preset.name()
-            && configured.is_none()
-        {
+        if let Some(name) = unconfigured {
             warn!(
                 "layout: pane '{}' names preset '{name}', which is not configured; \
                  opening it without one",
                 leaf.id
             );
-            self.push_error_toast(
+            self.push_missing_preset_toast(
                 format!("Layout pane '{}' opened without its preset", leaf.id),
-                Some(format!("Preset '{name}' is not configured.")),
+                name,
             );
         }
 

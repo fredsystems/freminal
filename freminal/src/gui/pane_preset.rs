@@ -212,6 +212,34 @@ impl fmt::Debug for PaneLaunch {
     }
 }
 
+/// A preset looked up once, for everything a new pane takes from it.
+#[derive(Debug)]
+pub(super) struct PresetForPane<'a> {
+    /// What the pane keeps.
+    pub(super) preset: PanePreset,
+    /// What the pane is spawned with.
+    pub(super) launch: PaneLaunch,
+    /// The name asked for, when the config has no preset of that name.
+    pub(super) unconfigured: Option<&'a str>,
+}
+
+impl<'a> PresetForPane<'a> {
+    /// The preset called `name`, if a pane is to have one, under `leaf`'s own
+    /// values (see [`PaneLaunch::new`]).
+    pub(super) fn look_up(
+        name: Option<&'a str>,
+        presets: &PresetsConfig,
+        leaf: Option<&ResolvedLeaf>,
+    ) -> Self {
+        let configured = name.and_then(|name| presets.get(name));
+        Self {
+            preset: name.map_or_else(PanePreset::default, |name| PanePreset::named(name, presets)),
+            launch: PaneLaunch::new(configured, leaf),
+            unconfigured: name.filter(|_| configured.is_none()),
+        }
+    }
+}
+
 /// Fixtures for the tests of everything a preset changes about a pane.
 #[cfg(test)]
 pub(super) mod test_support {

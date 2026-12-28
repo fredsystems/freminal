@@ -2355,6 +2355,7 @@ pub struct KeybindingsConfig {
     /// Stored as flat key-value pairs so that the TOML representation is a
     /// simple table of `action = "combo"` entries. The struct is transparent
     /// and not flattened so that an error keeps the position of its entry.
+    #[serde(deserialize_with = "crate::preset::string_table")]
     pub overrides: HashMap<String, String>,
 }
 

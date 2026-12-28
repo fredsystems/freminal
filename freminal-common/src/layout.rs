@@ -352,7 +352,9 @@ pub struct LayoutMeta {
 /// needs no handling here: no parse error quotes a value.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct LayoutVariables(BTreeMap<String, String>);
+pub struct LayoutVariables(
+    #[serde(deserialize_with = "crate::preset::string_table")] BTreeMap<String, String>,
+);
 
 impl LayoutVariables {
     /// Returns `true` if no variables are set.
@@ -1453,6 +1455,32 @@ project_dir = "~/default"
                 errors[0].1.clone(),
             ] {
                 assert!(!shown.contains(secret), "{text}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_date_or_time_is_not_a_table_of_variables() {
+        for date in [
+            "1979-05-27T07:32:00Z",
+            "1979-05-27T07:32:00",
+            "1979-05-27",
+            "07:32:00",
+        ] {
+            for (text, key) in [
+                (format!("[layout]\nvariables = {date}"), "layout.variables"),
+                (
+                    format!("[[tabs]]\n[[tabs.panes]]\nid = \"p\"\nenv = {date}"),
+                    "tabs[0].panes[0].env",
+                ),
+            ] {
+                let error = Layout::from_str_content(Path::new("l.toml"), &text)
+                    .expect_err(&text)
+                    .to_string();
+
+                let expected = format!(": {key}: invalid type: datetime, expected a map");
+                assert!(error.contains(&expected), "{text:?}: {error}");
+                assert!(!error.contains("toml_private"), "{text:?}: {error}");
             }
         }
     }

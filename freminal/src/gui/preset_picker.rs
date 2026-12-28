@@ -20,10 +20,11 @@ use freminal_common::preset::{Preset, PresetsConfig};
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
-use super::pane_preset::PanePreset;
+use super::pane_preset::PresetForPane;
 use super::panes::PaneId;
 use super::select_list::{
-    FilterHighlight, ListOutcome, ListState, ListWindow, Reveal, show_list_window,
+    Anchor, FilterHighlight, ListItem, ListOutcome, ListState, ListWindow, Reveal, RowKey,
+    show_list_window,
 };
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
@@ -118,10 +119,26 @@ struct Row<'a> {
 
 impl<'a> Row<'a> {
     /// The row's first line, which the filter matches.
-    const fn label(&self) -> &'a str {
+    const fn name(&self) -> &'a str {
         match self.choice {
             RowChoice::NoPreset => NO_PRESET_LABEL,
             RowChoice::Configured(name, _) | RowChoice::Unconfigured(name) => name,
+        }
+    }
+}
+
+impl ListItem for Row<'_> {
+    fn label(&self) -> &str {
+        self.name()
+    }
+
+    /// A preset is the same row whether or not the config still has it.
+    fn key(&self) -> RowKey {
+        match self.choice {
+            RowChoice::NoPreset => RowKey::Fixed,
+            RowChoice::Configured(name, _) | RowChoice::Unconfigured(name) => {
+                RowKey::Named(name.into())
+            }
         }
     }
 }
@@ -164,7 +181,7 @@ fn switch_rows<'a>(presets: &'a PresetsConfig, current: Option<&'a str>) -> Vec<
         });
     }
     rows.extend(configured.into_iter().map(|row| Row {
-        mark: mark(current == Some(row.label())),
+        mark: mark(current == Some(row.name())),
         ..row
     }));
     rows
@@ -202,14 +219,20 @@ impl PresetPicker {
         presets: &PresetsConfig,
         current: Option<&str>,
     ) {
-        let selected = switch_rows(presets, current)
+        let rows = switch_rows(presets, current);
+        let marked = rows
             .iter()
-            .position(|row| row.mark == RowMark::Current)
-            .unwrap_or_default();
+            .enumerate()
+            .find(|(_, row)| row.mark == RowMark::Current);
+        // The presets may change before the list is first drawn.
+        let (selected, anchor) = marked.map_or((0, Anchor::Position), |(position, row)| {
+            (position, Anchor::Row(row.key()))
+        });
         self.state = Some(OpenList {
             purpose: PickerPurpose::Switch(pane),
             list: ListState {
                 selected,
+                anchor,
                 reveal: Reveal::Pending,
                 on_filter: FilterHighlight::ReturnsToFirst,
                 ..ListState::default()
@@ -265,7 +288,6 @@ impl PresetPicker {
             window,
             &mut open.list,
             &rows,
-            |row| row.label(),
             || NO_PRESETS_HINT.to_owned(),
             preset_row,
         );
@@ -357,12 +379,26 @@ impl FreminalGui {
     /// and what a split of it starts with. The program in it is left alone. A
     /// pane that has closed is ignored.
     fn switch_pane_preset(&self, win: &mut PerWindowState, pane_id: PaneId, to: &PresetSelection) {
-        let preset = match to {
-            PresetSelection::NoPreset => PanePreset::default(),
-            PresetSelection::Named(name) => PanePreset::named(name, &self.config.presets),
+        let Some(pane) = win.tabs.iter().find_map(|tab| tab.pane_tree.find(pane_id)) else {
+            return;
         };
+        let name = match to {
+            PresetSelection::NoPreset => None,
+            PresetSelection::Named(name) => Some(name.as_str()),
+        };
+        // Choosing the name the pane already has is not news, configured or
+        // not: the list says which it is.
+        let renamed = pane.preset.name() != name;
+        let PresetForPane {
+            preset,
+            unconfigured,
+            ..
+        } = PresetForPane::look_up(name, &self.config.presets, None);
         let theme = win.effective_theme(&self.config.theme);
         win.set_pane_preset(pane_id, preset, theme, self.preview_theme);
+        if let Some(name) = unconfigured.filter(|_| renamed) {
+            self.push_missing_preset_toast("Pane switched without its preset", name);
+        }
         // The pane was drawn before its cached colours were dropped.
         win.follow_up.request();
     }
@@ -436,6 +472,7 @@ mod tests {
     use freminal_windowing::WindowId;
 
     use super::*;
+    use crate::gui::pane_preset::PanePreset;
     use crate::gui::pane_preset::test_support::{looks, with_presets};
     use crate::gui::test_support::gui_with_windows;
 
@@ -491,6 +528,8 @@ mod tests {
         /// The name of the preset a tab was asked to be opened with.
         chosen: Option<String>,
         texts: Vec<String>,
+        /// Where each text was drawn.
+        places: Vec<(String, egui::Rect)>,
         enter_left: bool,
         escape_left: bool,
     }
@@ -529,14 +568,17 @@ mod tests {
             enter_left = ui.ctx().input(|i| i.key_pressed(Key::Enter));
             escape_left = ui.ctx().input(|i| i.key_pressed(Key::Escape));
         });
-        let texts = output
+        let places: Vec<(String, egui::Rect)> = output
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                egui::Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                }
                 _ => None,
             })
             .collect();
+        let texts = places.iter().map(|(text, _)| text.clone()).collect();
         output.drop_without_applying_deltas();
         let chosen = match &outcome {
             PresetPickerOutcome::Open(name) => Some(name.clone()),
@@ -546,6 +588,7 @@ mod tests {
             outcome,
             chosen,
             texts,
+            places,
             enter_left,
             escape_left,
         }
@@ -745,8 +788,166 @@ mod tests {
 
         assert!(!texts.iter().any(|t| t == "Dev"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "Ops"), "{texts:?}");
-        let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+        // "Dev" was highlighted and is gone, so the user picks again.
+        let got = frame(
+            &ctx,
+            &gui,
+            &mut win,
+            vec![key(Key::ArrowDown), key(Key::Enter)],
+        );
         assert_eq!(got.chosen.as_deref(), Some("Ops"));
+    }
+
+    /// Exactly the presets `names`, none of which sets anything.
+    fn only(config: &Config, names: &[&str]) -> Config {
+        let presets: Vec<(&str, Preset)> = names
+            .iter()
+            .map(|name| (*name, looks(None, None, None)))
+            .collect();
+        with_presets(config.clone(), &presets)
+    }
+
+    #[test]
+    fn a_preset_added_above_the_highlight_does_not_move_it_to_another() {
+        let (mut gui, mut win) = open_list(&three());
+        let ctx = egui::Context::default();
+        settle(&ctx, &gui, &mut win);
+        frame(&ctx, &gui, &mut win, vec![key(Key::ArrowDown)]);
+
+        // "Ops" is highlighted; "Aaa" sorts above it.
+        gui.config = only(&gui.config, &["Aaa", "Dev", "Ops", "devops"]);
+        let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+
+        assert_eq!(got.chosen.as_deref(), Some("Ops"));
+    }
+
+    #[test]
+    fn the_first_highlighted_preset_stays_highlighted_when_one_sorts_before_it() {
+        let (mut gui, mut win) = open_list(&three());
+        let ctx = egui::Context::default();
+        settle(&ctx, &gui, &mut win);
+
+        gui.config = only(&gui.config, &["Aaa", "Dev", "Ops", "devops"]);
+        settle(&ctx, &gui, &mut win);
+        let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+
+        assert_eq!(got.chosen.as_deref(), Some("Dev"));
+    }
+
+    #[test]
+    fn removing_the_highlighted_preset_leaves_nothing_highlighted() {
+        for (moves, expected) in [(Key::ArrowDown, "Dev"), (Key::ArrowUp, "devops")] {
+            let (mut gui, mut win) = open_list(&three());
+            let ctx = egui::Context::default();
+            settle(&ctx, &gui, &mut win);
+            frame(&ctx, &gui, &mut win, vec![key(Key::ArrowDown)]);
+
+            gui.config = only(&gui.config, &["Dev", "devops"]);
+            for _ in 0..2 {
+                let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+                assert_eq!(got.outcome, PresetPickerOutcome::Idle);
+                assert!(win.preset_picker.is_open());
+            }
+
+            // It stays so when the preset comes back.
+            gui.config = three();
+            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            assert_eq!(got.outcome, PresetPickerOutcome::Idle);
+
+            gui.config = only(&gui.config, &["Dev", "devops"]);
+            let got = frame(&ctx, &gui, &mut win, vec![key(moves), key(Key::Enter)]);
+            assert_eq!(got.chosen.as_deref(), Some(expected), "{moves:?}");
+        }
+    }
+
+    #[test]
+    fn typing_after_the_highlighted_preset_is_removed_highlights_a_match() {
+        let (mut gui, mut win) = open_list(&three());
+        let ctx = egui::Context::default();
+        settle(&ctx, &gui, &mut win);
+        gui.config = only(&gui.config, &["Ops", "devops"]);
+        frame(&ctx, &gui, &mut win, Vec::new());
+
+        let got = frame(
+            &ctx,
+            &gui,
+            &mut win,
+            vec![egui::Event::Text("dev".to_owned()), key(Key::Enter)],
+        );
+
+        assert_eq!(got.chosen.as_deref(), Some("devops"));
+    }
+
+    #[test]
+    fn emptying_the_filter_keeps_the_highlight_position() {
+        let (gui, mut win) = open_list(&three());
+        let ctx = egui::Context::default();
+        settle(&ctx, &gui, &mut win);
+        frame(
+            &ctx,
+            &gui,
+            &mut win,
+            vec![egui::Event::Text("zzz".to_owned())],
+        );
+
+        let backspaces = vec![key(Key::Backspace); 3];
+        frame(&ctx, &gui, &mut win, backspaces);
+        let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+
+        assert_eq!(got.chosen.as_deref(), Some("Dev"));
+    }
+
+    /// The middle of the row showing `name` in a list over `config`.
+    fn row_position(config: &Config, name: &str) -> egui::Pos2 {
+        let (gui, mut win) = open_list(config);
+        let ctx = egui::Context::default();
+        settle(&ctx, &gui, &mut win);
+        frame(&ctx, &gui, &mut win, Vec::new())
+            .places
+            .into_iter()
+            .find_map(|(text, place)| (text == name).then(|| place.center()))
+            .expect("the row was drawn")
+    }
+
+    /// Both configs have three rows, so the window does not move.
+    #[test]
+    fn a_click_acts_on_the_row_that_was_on_screen() {
+        let before = only(&Config::default(), &["Dev", "Ops", "devops"]);
+        let after = only(&Config::default(), &["Aaa", "Dev", "Ops"]);
+        let pos = row_position(&before, "Ops");
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+
+        // The rows change between the press and the release.
+        let (mut gui, mut win) = open_list(&before);
+        let ctx = egui::Context::default();
+        settle(&ctx, &gui, &mut win);
+        frame(&ctx, &gui, &mut win, vec![egui::Event::PointerMoved(pos)]);
+        frame(&ctx, &gui, &mut win, vec![button(true)]);
+        gui.config = after.clone();
+        let got = frame(&ctx, &gui, &mut win, vec![button(false)]);
+        assert!(
+            matches!(got.chosen.as_deref(), None | Some("Ops")),
+            "between: {:?}",
+            got.chosen
+        );
+
+        // The rows change before the click reaches the list.
+        let (mut gui, mut win) = open_list(&before);
+        let ctx = egui::Context::default();
+        settle(&ctx, &gui, &mut win);
+        frame(&ctx, &gui, &mut win, vec![egui::Event::PointerMoved(pos)]);
+        gui.config = after;
+        let got = frame(&ctx, &gui, &mut win, vec![button(true), button(false)]);
+        assert!(
+            matches!(got.chosen.as_deref(), None | Some("Ops")),
+            "same frame: {:?}",
+            got.chosen
+        );
     }
 
     #[test]
@@ -1235,6 +1436,71 @@ mod tests {
         }
 
         #[test]
+        fn a_preset_added_while_switching_does_not_move_the_highlight() {
+            let mut fx = fixture(&config());
+            have(&mut fx, "dim");
+            open_switch(&mut fx);
+            // Added before the list was ever drawn.
+            fx.gui.config = only(&fx.gui.config, &["aaa", "amber", "dim", "plain"]);
+            let ctx = egui::Context::default();
+            settle(&ctx, &fx.gui, &mut fx.win);
+
+            let got = frame(&ctx, &fx.gui, &mut fx.win, vec![key(Key::Enter)]);
+
+            assert_eq!(
+                got.outcome,
+                PresetPickerOutcome::Switch {
+                    pane: fx.focused,
+                    to: PresetSelection::Named("dim".to_owned()),
+                }
+            );
+        }
+
+        #[test]
+        fn removing_the_highlighted_preset_does_not_switch_to_a_neighbour() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            let ctx = egui::Context::default();
+            settle(&ctx, &fx.gui, &mut fx.win);
+            frame(&ctx, &fx.gui, &mut fx.win, vec![key(Key::ArrowDown)]);
+
+            fx.gui.config = only(&fx.gui.config, &["dim", "plain"]);
+            let got = frame(&ctx, &fx.gui, &mut fx.win, vec![key(Key::Enter)]);
+
+            assert_eq!(got.outcome, PresetPickerOutcome::Idle);
+            assert!(fx.win.preset_picker.is_open());
+        }
+
+        /// A preset removed between the list reporting it and the report being
+        /// acted on.
+        #[test]
+        fn switching_to_a_preset_that_is_gone_says_so() {
+            let mut fx = fixture(&config());
+            let choice = PresetPickerOutcome::Switch {
+                pane: fx.focused,
+                to: PresetSelection::Named("gone".to_owned()),
+            };
+
+            fx.gui.apply_preset_choice(&mut fx.win, choice.clone());
+
+            assert_eq!(pane(&fx.win, fx.focused).preset.name(), Some("gone"));
+            {
+                let toasts = fx.gui.toasts.borrow();
+                assert_eq!(
+                    toasts.last_text(),
+                    Some((
+                        "Pane switched without its preset",
+                        Some("Preset 'gone' is not configured.")
+                    ))
+                );
+            }
+
+            // Choosing the name the pane already has changes nothing.
+            fx.gui.apply_preset_choice(&mut fx.win, choice);
+            assert_eq!(fx.gui.toasts.borrow().len(), 1);
+        }
+
+        #[test]
         fn a_previewed_theme_stays_on_a_pane_whose_preset_sets_none() {
             for (filter, from, expected) in [
                 ("plain", "dim", NORD.name),
@@ -1567,6 +1833,24 @@ mod tests {
                 Some("PRESET_VAR=")
             );
             assert!(!marker.exists(), "no preset command");
+        }
+
+        #[test]
+        fn a_preset_that_is_gone_when_its_tab_opens_is_reported() {
+            let (_shell_dir, shell) = private_shell();
+            let (gui, mut win) = app(&shell, "true", "/");
+
+            gui.open_preset_tab(&mut win, "gone");
+
+            assert_eq!(win.tabs.tab_count(), 2, "the tab opens, without it");
+            assert_eq!(focused(&win).preset.name(), Some("gone"));
+            assert_eq!(
+                gui.toasts.borrow().last_text(),
+                Some((
+                    "New tab opened without its preset",
+                    Some("Preset 'gone' is not configured.")
+                ))
+            );
         }
 
         #[test]

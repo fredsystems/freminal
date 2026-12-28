@@ -1648,28 +1648,38 @@ A new field failing until someone lists it is the useful part, and also the upke
 
 ---
 
-### B.104 — Refuse a List Where a Table Belongs, in Every Config and Layout Section
+### B.104 — Refuse a Value That Is Not a Table Where a Table Belongs
 
 **Severity: Low** | **Reference: `R78.23`**
 
-serde reads a derived struct from a list as well as from a table, field by field. So `theme = ["SECRET"]`
-loads, `SECRET` becomes the dark theme's name, and `Config::validate` then refuses it and quotes it. That
-is no parse error, so `ParseDetail`, which keeps values out of those, never sees it. Quoting an unknown
-theme name is right in itself; the fault is that something else could get there.
+The fault is one of shape, in every config and layout section. Two cases are known, a list and a date.
+
+**A list:** serde reads a derived struct from a list as well as from a table, field by field. So `theme =
+["SECRET"]` loads, `SECRET` becomes the dark theme's name, and `Config::validate` then refuses it and
+quotes it. That is no parse error, so `ParseDetail`, which keeps values out of those, never sees it.
+Quoting an unknown theme name is right in itself; the fault is that something else could get there.
+
+**A date:** `toml` hands serde a date as a map with one entry, under an internal key. A section accepts
+it and ignores the key, or reports it by that internal name.
 
 **Presets are guarded today**, because an ordinary slip leaked there: `env` holds secrets and sits one
 level below the preset's table, and `[presets]` with `env = ["SECRET"]` loaded as a preset named `env`.
-`TableOnly` in `preset.rs` refuses it. **The other sections are judged unlikely to leak, not safe:**
-nothing next to a quoted value there holds secrets, so someone would have to write a password as a list
-under `theme`. Until this is done, a new section that holds secrets beside a value `validate` quotes needs
-its own check. A comment in `config.rs` says so.
+`TableOnly` in `preset.rs` refuses it, and the preset, `env` and `[layout.variables]` tables refuse a
+date. **The other sections are judged unlikely to leak, not safe:** nothing next to a quoted value there
+holds secrets, so someone would have to write a password as a list under `theme`. Until this is done, a
+new section that holds secrets beside a value `validate` quotes needs its own check. A comment in
+`config.rs` says so.
 
 **Approach:** make every section, and every table inside a layout, refuse anything but a table, in one
-place and not type by type. `TableOnly` is the starting point. Keep the message ("must be a table") and
-the key path. The cost: a config that writes a section as a list loads today and would stop loading, so it
-needs a changelog entry. Tests: every section given a list, found by walking the config's fields so that a
-new section is covered without a new test.
-**Trigger:** a config section that holds a token or password (Tasks 86 and 87a are likely). **Scope:** Small.
+place and not type by type. State what is accepted, a TOML table, and not what is refused, so that the
+next odd TOML type needs no change. **A check made in serde cannot do that:** `TableOnly` accepts only
+what serde calls a map, and a date arrives as one, so spreading it to every section would look finished
+and still let dates through. The check has to look at the TOML type of the parsed value before serde
+reads it. Keep the message ("must be a table") and the key path. The cost: a config that writes a section
+as a list loads today and would stop loading, so it needs a changelog entry. Tests: every section given a
+list and a date, found by walking the config's fields so that a new section is covered without a new
+test. **Trigger:** a config section that holds a token or password (Tasks 86 and 87a are likely).
+**Scope:** Small.
 
 ---
 

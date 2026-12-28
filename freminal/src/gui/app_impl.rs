@@ -7296,7 +7296,7 @@ mod tab_label_damage_tests {
     use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
-    use crate::gui::window_overlay::OverlayPresence;
+    use crate::gui::window_overlay::{OverlayCover, OverlayPresence};
     use freminal_common::config::{Config, TabTitlePolicy};
     use freminal_windowing::{ChromeDamage, FrameDamage, WindowId};
 
@@ -7378,7 +7378,7 @@ mod tab_label_damage_tests {
     }
 
     #[test]
-    fn the_layout_picker_raises_modal_open_but_not_the_other_modal_predicate() {
+    fn the_layout_picker_raises_modal_open_but_does_not_cover_itself() {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
         // A first run opens the welcome overlay; it is a modal of its own.
         let _ = gui.welcome.dismiss();
@@ -7387,25 +7387,26 @@ mod tab_label_damage_tests {
 
         win.layout_picker.open();
         assert!(gui.modal_open(&win));
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
     }
 
-    /// Assert that a dialog other than the picker, named `what`, raises both
-    /// modal predicates.
+    /// Assert that a dialog other than the picker, named `what`, is a modal
+    /// that also covers the layout picker.
     fn assert_modal(gui: &crate::gui::FreminalGui, win: &PerWindowState, what: &str) {
-        assert!(
-            gui.modal_other_than_layout_picker_open(win),
-            "{what} raises the other-modal predicate"
+        assert_eq!(
+            gui.picker_cover(win),
+            OverlayCover::Covered,
+            "{what} covers the layout picker"
         );
         assert!(gui.modal_open(win), "{what} raises modal_open");
     }
 
     #[test]
-    fn each_other_modal_raises_both_modal_predicates() {
+    fn each_other_modal_is_a_modal_and_covers_the_layout_picker() {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
         let _ = gui.welcome.dismiss();
         let mut win = window(1);
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
 
         gui.pending_save_layout = Some(String::new());
         assert_modal(&gui, &win, "the save-layout prompt");
@@ -7430,7 +7431,7 @@ mod tab_label_damage_tests {
         assert_modal(&gui, &win, "a consent prompt");
         win.consent = crate::gui::consent::ConsentQueue::default();
 
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
     }
 
     #[test]

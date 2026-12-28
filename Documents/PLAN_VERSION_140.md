@@ -1401,6 +1401,9 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.23` (orchestrator, 2026-12-28) — refusing anything but a table in every section is `FUTURE_PLANS.md` B.104**, not
   this task. Until then the rule for a new section is a comment in `config.rs`, where its author will
   meet it.
+- **`R78.24` (orchestrator, 2026-12-28) — `78.C14` is fixed here, command history included.** It is one wrong
+  idiom repeated, and leaving one list would leave the idiom. `view_state.rs` is not edited until Task 81,
+  which rewrites much of it, is merged into this branch and the merged tree is built.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1414,7 +1417,7 @@ An implementer that needs a file outside its list stops and reports.
 
 ### Task 78 cleanup entries
 
-All of them are older than this task, except parts of `78.C10` and `78.C11`.
+All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 in `78.C11` is a regression this branch caused).
 
 - **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** — **fixed 2026-12-28** (`main.rs:378`,
   `interface.rs:673`). _Found by reading, then reproduced by a test._ _Impact:_ startup copies the configured shell into the command-line arguments,
@@ -1497,6 +1500,44 @@ All of them are older than this task, except parts of `78.C10` and `78.C11`.
   place styles an open window, and panes keep the preview. **G5:** a tab, split, layout pane or window opened
   during a preview starts in the previewed theme. _Untested:_ the calls from `App::update`, and the seed of
   a new window, which need a real window. _Status:_ fixed 2026-12-28.
+- **`78.C12` — The whole-branch review: lists, presets and errors** (G3, G4, G6 to G8, R3 to R6). _Status:_ fixed
+  2026-12-28. **G4 could run a command the user did not choose:** the highlight in an open list was a row
+  number, so a preset added above it by a reload put it on another preset, and Enter ran that one. It now
+  follows the entry. If the entry is removed, nothing is highlighted and Enter does nothing, so a lost
+  selection is seen and never silently moved. **The layout picker had the same fault before this task** (the
+  picker of `49d228c4` keeps a row number too); it was found by asking where else G4 applies, and is worse
+  there, since a layout opens panes with commands. **Identity against position came up twice in this task's
+  own code,** here and where the Presets tab re-sorted under an edit in 78.8; expect it wherever a list can
+  change while it is open. `78.C14` holds the rest of that search. **G3:** a NUL typed
+  into a preset's shell or command is refused. **G6:** a preset removed in the frame it is chosen is
+  reported. **G7:** one lookup in place of three. **G8:** a helper only its tests used is gone. **R3:** a date
+  where a presets, `env` or variables table belongs is refused, as a list is (the rest is B.104).
+  **R4:** an error about a key, or inside nested arrays, names the key. **R5, R6:** Home Manager can write an
+  empty `[presets]`, and a blank preset name fails the build.
+- **`78.C13` — The whole-branch review: wording** (R1, R2, R7 to R12). _Status:_ fixed 2026-12-28. The one that
+  matters is **R7**: the page told Home Manager users to set the mode of a file they cannot change. The remedy
+  is `FREMINAL_CONFIG`, as `R78.11` intended. R2 narrows the changelog to values of the wrong type.
+- **`78.C14` — The command history list can insert another command than the one highlighted**
+  (`command_history.rs`, `show_command_history_palette`; `view_state.rs`, `CommandHistoryState`). Older than
+  this task. **How it was found:** G4, one review finding about presets, turned out to hold for the layout
+  picker too, so every list that Enter acts on was then checked. The highlight is a row number. A command that
+  finishes while the list is open is added at the top, and the history file loads in the background, so the
+  highlight comes to rest on another command and Enter inserts that one. _Impact:_ medium: the text is typed
+  without Enter, so the user can still see it before it runs. Also there: the rows are filtered before the
+  frame's typing is applied, so text and Enter in one frame act on the old list. _Fix:_ hold on to the
+  entry's text, which is unique in the list, with the same behaviour as `select_list.rs` when it goes. _All
+  verdicts:_
+  - Preset list and layout picker: had the fault, fixed in `78.C12`.
+  - Command history: has it, as above.
+  - Menu of all tabs (`menu.rs`): has it, lower impact. egui knows its entries by position, so when a tab
+    closes by itself while the menu is open, focus can come to rest on another tab. Easily undone.
+  - Layouts menu (`menu.rs`): has it in the same way, when another window saves a layout. _Fix for both:_
+    name each entry's widget after the tab or the file.
+  - Consent prompts: **sound, and need no new check.** A prompt cannot be answered until it has been drawn
+    (`ConsentQueue::drawn_head`), which is what the lists above lacked.
+
+  _Tests:_ rows change, then Enter, for each. _Home:_ this task; the highlight of the command history waits
+  for Task 81 to merge (`R78.24`).
 
 ---
 

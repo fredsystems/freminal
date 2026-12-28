@@ -135,6 +135,42 @@ fn row_problem(rows: &[EnvRow], index: usize) -> Option<RowProblem> {
     (!row.value_is_loaded() && row.value.contains('\0')).then_some(RowProblem::NulInValue)
 }
 
+/// The text box of a key that is left out of the preset when the box is
+/// emptied.
+struct OptionalText {
+    text: String,
+    /// What the config held when the box was filled.
+    loaded: Option<String>,
+}
+
+impl OptionalText {
+    fn new(loaded: Option<&String>) -> Self {
+        Self {
+            text: loaded.cloned().unwrap_or_default(),
+            loaded: loaded.cloned(),
+        }
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.text == self.loaded.as_deref().unwrap_or_default()
+    }
+
+    /// Why the box cannot be written to the config. As with a variable, text
+    /// that came from the config is accepted whatever it holds.
+    fn problem(&self) -> Option<RowProblem> {
+        (!self.is_loaded() && self.text.contains('\0')).then_some(RowProblem::NulInValue)
+    }
+
+    /// Write the box to `value`, unless what it holds is refused.
+    fn settle(&self, value: &mut Option<String>) {
+        if self.is_loaded() {
+            value.clone_from(&self.loaded);
+        } else if self.problem().is_none() {
+            *value = (!self.text.is_empty()).then(|| self.text.clone());
+        }
+    }
+}
+
 /// Why a preset cannot be given the name typed for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameProblem {
@@ -167,6 +203,8 @@ struct Boxes {
     /// Keeps these boxes apart from every other preset's, across renames.
     id: u64,
     name: String,
+    shell: OptionalText,
+    command: OptionalText,
     env: Vec<EnvRow>,
 }
 
@@ -280,13 +318,21 @@ impl PresetsEditor {
                 let problem = NameProblem::of(&boxes.name, presets).unwrap_or(NameProblem::Taken);
                 return Some((key.clone(), problem.message().to_owned()));
             }
-            (0..boxes.env.len()).find_map(|index| {
-                row_problem(&boxes.env, index).map(|problem| {
-                    let row = index + 1;
-                    (
-                        key.clone(),
-                        format!("environment row {row}: {}", problem.message()),
-                    )
+            let text = [("shell", &boxes.shell), ("command", &boxes.command)]
+                .into_iter()
+                .find_map(|(field, text)| {
+                    let problem = text.problem()?;
+                    Some((key.clone(), format!("{field}: {}", problem.message())))
+                });
+            text.or_else(|| {
+                (0..boxes.env.len()).find_map(|index| {
+                    row_problem(&boxes.env, index).map(|problem| {
+                        let row = index + 1;
+                        (
+                            key.clone(),
+                            format!("environment row {row}: {}", problem.message()),
+                        )
+                    })
                 })
             })
         })
@@ -299,11 +345,14 @@ impl PresetsEditor {
     fn settle(&mut self, presets: &mut PresetsConfig) {
         while self.rename_one(presets) {}
         for (key, boxes) in &self.boxes {
+            let Some(preset) = presets.by_name.get_mut(key) else {
+                continue;
+            };
+            boxes.shell.settle(&mut preset.shell);
+            boxes.command.settle(&mut preset.command);
             // A preset's variables are written only when every row is
             // acceptable, so two rows can never collapse into one.
-            if boxes.env_is_acceptable()
-                && let Some(preset) = presets.by_name.get_mut(key)
-            {
+            if boxes.env_is_acceptable() {
                 preset.env = boxes.env_vars();
             }
         }
@@ -474,6 +523,8 @@ impl PresetsEditor {
         let boxes = Boxes {
             id: self.new_id(),
             name: name.to_owned(),
+            shell: OptionalText::new(preset.shell.as_ref()),
+            command: OptionalText::new(preset.command.as_ref()),
             env,
         };
         self.boxes.insert(name.to_owned(), boxes);
@@ -490,12 +541,13 @@ impl PresetsEditor {
         let Some(preset) = presets.by_name.get_mut(&name) else {
             return;
         };
-        let Some(id) = self.boxes.get(&name).map(|boxes| boxes.id) else {
+        let Some(boxes) = self.boxes.get_mut(&name) else {
             return;
         };
+        let id = boxes.id;
         show_themes_and_bell(ui, preset, id);
-        show_optional_text(ui, "Shell:", ("preset_shell", id), &mut preset.shell);
-        show_optional_text(ui, "Command:", ("preset_command", id), &mut preset.command);
+        show_optional_text(ui, "Shell:", ("preset_shell", id), &mut boxes.shell);
+        show_optional_text(ui, "Command:", ("preset_command", id), &mut boxes.command);
         ui.add_space(8.0);
         self.show_env(ui, &name);
     }
@@ -774,15 +826,12 @@ fn show_choice<T: PartialEq>(
     }
 }
 
-/// A box for a key that is left out of the preset when the box is emptied.
-fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut Option<String>) {
+/// The box of an [`OptionalText`], and under it why it is refused.
+fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut OptionalText) {
     let label = ui.label(label);
-    let mut text = value.clone().unwrap_or_default();
-    let response =
-        keep_in_view(ui.add(TextEdit::singleline(&mut text).id_salt(salt))).labelled_by(label.id);
-    // Written only on an edit: an untouched value is saved as it was loaded.
-    if response.changed() {
-        *value = (!text.is_empty()).then_some(text);
+    keep_in_view(ui.add(TextEdit::singleline(&mut value.text).id_salt(salt))).labelled_by(label.id);
+    if let Some(problem) = value.problem() {
+        ui.colored_label(ui.visuals().warn_fg_color, problem.message());
     }
 }
 
@@ -1644,6 +1693,52 @@ mod tests {
                 "{name:?} {value:?} reached the draft"
             );
         }
+    }
+
+    #[test]
+    fn a_nul_typed_into_the_shell_or_command_box_is_not_saved() {
+        for (field, label) in [("shell", "Shell:"), ("command", "Command:")] {
+            let mut window = Window::open(WORK);
+            let loaded = window.presets();
+            let problem = RowProblem::NulInValue.message();
+
+            window.set(label, "x\0y");
+
+            assert!(window.shows(problem), "{field}: {:?}", window.painted);
+            assert_eq!(
+                window.modal.applied_config().presets,
+                loaded,
+                "{field} reached the draft"
+            );
+            assert!(window.modal.has_unsaved_changes(), "{field}");
+            assert_nothing_saves(&mut window, "work", &format!("{field}: {problem}"));
+
+            window.set(label, "fixed");
+            window.apply();
+            assert!(window.shows("Settings applied."), "{field}");
+            let work = window.presets().by_name.remove("work").expect("work");
+            let saved = if field == "shell" {
+                work.shell
+            } else {
+                work.command
+            };
+            assert_eq!(saved.as_deref(), Some("fixed"), "{field}");
+        }
+    }
+
+    #[test]
+    fn an_untouched_nul_in_the_shell_or_command_does_not_block_saving() {
+        let mut window =
+            Window::open("[presets.odd]\nshell = \"a\\u0000b\"\ncommand = \"c\\u0000d\"\n");
+
+        window.choose("Bell:", "Audio");
+        window.apply();
+
+        assert!(window.shows("Settings applied."));
+        let odd = window.presets().by_name.remove("odd").expect("odd");
+        assert_eq!(odd.shell.as_deref(), Some("a\0b"));
+        assert_eq!(odd.command.as_deref(), Some("c\0d"));
+        assert_eq!(odd.bell, Some(BellMode::Audio));
     }
 
     #[test]

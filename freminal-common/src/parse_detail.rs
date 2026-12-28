@@ -127,6 +127,7 @@ fn split_found(found: &str) -> Option<(&str, &str)> {
     let (kind, expected) = found.split_once(EXPECTED)?;
     [
         "byte array",
+        "datetime",
         "unit value",
         "Option value",
         "newtype struct",
@@ -159,14 +160,17 @@ fn is_name_list(text: &str) -> bool {
 /// file and may be of any length.
 const MAX_KEY_PATH_CHARS: usize = 120;
 
-/// The path to the entry of `source` that `span` covers, such as
-/// `tabs[0].panes[1].env`.
+/// The path to the entry of `source` whose value or key `span` covers, such
+/// as `tabs[0].panes[1].env`.
 ///
 /// The keys come from a parse of the whole document, so a file that is not
 /// valid TOML gives no path: text cut out of its offending line could be part
 /// of a value.
 fn key_path(source: &str, span: &std::ops::Range<usize>) -> Option<String> {
-    use toml::de::{DeTable, DeValue};
+    use toml::{
+        Spanned,
+        de::{DeTable, DeValue},
+    };
 
     fn key_name(key: &str) -> String {
         let bare = !key.is_empty()
@@ -180,26 +184,25 @@ fn key_path(source: &str, span: &std::ops::Range<usize>) -> Option<String> {
         }
     }
 
+    fn in_value(value: &Spanned<DeValue<'_>>, at: &std::ops::Range<usize>) -> Option<String> {
+        // The deepest match wins, since a table defined by a dotted header
+        // has the same span as the table holding it.
+        let below = match value.get_ref() {
+            DeValue::Table(table) => in_table(table, at).map(|rest| format!(".{rest}")),
+            DeValue::Array(array) => array.iter().enumerate().find_map(|(index, item)| {
+                in_value(item, at).map(|rest| format!("[{index}]{rest}"))
+            }),
+            _ => None,
+        };
+        below.or_else(|| (value.span() == *at).then(String::new))
+    }
+
     fn in_table(table: &DeTable<'_>, at: &std::ops::Range<usize>) -> Option<String> {
         table.iter().find_map(|(key, value)| {
-            let name = key_name(key.get_ref());
-            // The deepest match wins, since a table defined by a dotted header
-            // has the same span as the table holding it.
-            let below = match value.get_ref() {
-                DeValue::Table(table) => in_table(table, at).map(|rest| format!(".{rest}")),
-                DeValue::Array(array) => array.iter().enumerate().find_map(|(index, item)| {
-                    let rest = match item.get_ref() {
-                        DeValue::Table(table) => in_table(table, at).map(|rest| format!(".{rest}")),
-                        _ => None,
-                    };
-                    rest.or_else(|| (item.span() == *at).then(String::new))
-                        .map(|rest| format!("[{index}]{rest}"))
-                }),
-                _ => None,
-            };
-            below
-                .or_else(|| (value.span() == *at).then(String::new))
-                .map(|rest| format!("{name}{rest}"))
+            // Some errors, such as one naming a variant, are about the key.
+            in_value(value, at)
+                .or_else(|| (key.span() == *at).then(String::new))
+                .map(|rest| format!("{}{rest}", key_name(key.get_ref())))
         })
     }
 
@@ -348,5 +351,63 @@ mod tests {
             shown,
             format!("line 2, column 5: {path}...: invalid type: string, expected u32")
         );
+    }
+
+    fn config_error(toml: &str) -> String {
+        crate::config::Config::from_toml_str(toml)
+            .expect_err(toml)
+            .to_string()
+    }
+
+    /// The span of an error may be that of a key, not of its value.
+    #[test]
+    fn an_error_about_a_key_names_it() {
+        for (toml, path) in [
+            (
+                "[presets.work]\nbell = { loud = \"MARKER\" }\n",
+                "presets.work.bell.loud: ",
+            ),
+            (
+                "[presets.work.bell.x]\ny = \"MARKER\"\n",
+                "presets.work.bell",
+            ),
+            (
+                "[presets.work]\nbell.loud = \"MARKER\"\n",
+                "presets.work.bell",
+            ),
+        ] {
+            let shown = config_error(toml);
+
+            assert!(shown.contains(path), "{toml:?}: {shown}");
+            assert!(!shown.contains("MARKER"), "{toml:?}: {shown}");
+        }
+    }
+
+    #[test]
+    fn an_error_inside_nested_arrays_names_the_entry() {
+        type Nested = One<Vec<Vec<Vec<u32>>>>;
+        for (toml, path) in [
+            ("v = [[[\"MARKER\"]]]", "v[0][0][0]: "),
+            ("v = [[], [[1], [2, \"MARKER\"]]]", "v[1][1][1]: "),
+            ("v = [[\"MARKER\"]]", "v[0][0]: "),
+        ] {
+            let error = toml::from_str::<Nested>(toml).expect_err(toml);
+
+            let shown = ParseDetail::new(&error, toml).to_string();
+            assert!(shown.contains(path), "{toml:?}: {shown}");
+            assert!(!shown.contains("MARKER"), "{toml:?}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_table_inside_nested_arrays_is_searched() {
+        type Nested = One<Vec<Vec<One<u32>>>>;
+        let toml = "v = [[{ v = \"MARKER\" }]]";
+        let error = toml::from_str::<Nested>(toml).expect_err(toml);
+
+        let shown = ParseDetail::new(&error, toml).to_string();
+
+        assert!(shown.contains("v[0][0].v: "), "{shown}");
+        assert!(!shown.contains("MARKER"), "{shown}");
     }
 }

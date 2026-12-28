@@ -205,12 +205,6 @@ impl FreminalGui {
             .any(|above| self.overlay_state(win, above) == OverlayState::Open)
     }
 
-    /// Whether any overlay the layout picker yields to is open.
-    #[cfg(test)]
-    pub(super) fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
-        self.higher_priority_overlay_open(win, WindowOverlay::LayoutPicker)
-    }
-
     /// Sample whether anything `overlay` yields to is open: an overlay of
     /// higher priority, or a pane's search bar or command-history palette.
     /// Call it before any of them draws this frame (see [`OverlayCover`]).

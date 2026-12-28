@@ -10083,9 +10083,15 @@ mod tests {
     fn the_editor_is_a_modal_for_the_layout_picker_and_keys() {
         let (mut gui, mut win, _id, _ctx) = window_with_open_editor();
         let _ = gui.welcome.dismiss();
-        assert!(gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(
+            gui.picker_cover(&win),
+            crate::gui::window_overlay::OverlayCover::Covered
+        );
         win.group_editor = None;
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(
+            gui.picker_cover(&win),
+            crate::gui::window_overlay::OverlayCover::Clear
+        );
     }
 
     #[test]

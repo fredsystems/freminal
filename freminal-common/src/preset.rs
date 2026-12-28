@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::de::value::{MapAccessDeserializer, StringDeserializer};
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -99,7 +99,7 @@ pub enum PresetError {
 #[cfg_attr(feature = "schema", schemars(transparent))]
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PresetEnv(BTreeMap<String, String>);
+pub struct PresetEnv(#[serde(deserialize_with = "string_table")] BTreeMap<String, String>);
 
 impl PresetEnv {
     /// Wrap a map of variable names to values.
@@ -128,6 +128,104 @@ impl fmt::Debug for PresetEnv {
         f.debug_set().entries(self.0.keys()).finish()?;
         f.write_str(")")
     }
+}
+
+/// `toml` hands `serde` a date or time as a table holding this one key, so a
+/// reader of tables takes `env = 1979-05-27` for a table unless it looks for
+/// it. The crate has no public constant for the name.
+const TOML_DATETIME_KEY: &str = "$__toml_private_datetime";
+
+/// How a date or time written where a table belongs is refused.
+#[derive(Debug, Clone, Copy)]
+enum NotATable {
+    /// With this message.
+    Message(&'static str),
+    /// As any other value of the wrong type is.
+    WrongType,
+}
+
+impl NotATable {
+    fn error<E: serde::de::Error>(self) -> E {
+        match self {
+            Self::Message(message) => E::custom(message),
+            Self::WrongType => E::invalid_type(Unexpected::Other("datetime"), &"a map"),
+        }
+    }
+}
+
+/// Wraps the reading of a table, or of one of its keys, to refuse a date or
+/// time that `toml` presents as one.
+struct RefuseDatetime<T> {
+    inner: T,
+    refusal: NotATable,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for RefuseDatetime<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, A::Error>
+    where
+        K: DeserializeSeed<'de>,
+    {
+        self.inner.next_key_seed(RefuseDatetime {
+            inner: seed,
+            refusal: self.refusal,
+        })
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, A::Error>
+    where
+        V: DeserializeSeed<'de>,
+    {
+        self.inner.next_value_seed(seed)
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        self.inner.size_hint()
+    }
+}
+
+impl<'de, K: DeserializeSeed<'de>> DeserializeSeed<'de> for RefuseDatetime<K> {
+    type Value = K::Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<K::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let key = String::deserialize(deserializer)?;
+        if key == TOML_DATETIME_KEY {
+            return Err(self.refusal.error());
+        }
+        self.inner
+            .deserialize(StringDeserializer::<D::Error>::new(key))
+    }
+}
+
+/// Reads a table of names to strings, `M`.
+struct StringTable<M>(PhantomData<M>);
+
+impl<'de, M: Deserialize<'de>> Visitor<'de> for StringTable<M> {
+    type Value = M;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a map")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<M, A::Error> {
+        M::deserialize(MapAccessDeserializer::new(RefuseDatetime {
+            inner: map,
+            refusal: NotATable::WrongType,
+        }))
+    }
+}
+
+/// Deserialize a table of names to strings, refusing a date or time.
+pub(crate) fn string_table<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    M: Deserialize<'de>,
+{
+    deserializer.deserialize_map(StringTable(PhantomData))
 }
 
 /// Reads `T` from a table, and fails with `message` for any other value.
@@ -165,7 +263,10 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for TableOnly<T> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
-        T::deserialize(MapAccessDeserializer::new(map))
+        T::deserialize(MapAccessDeserializer::new(RefuseDatetime {
+            inner: map,
+            refusal: NotATable::Message(self.message),
+        }))
     }
 
     fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<T, E> {
@@ -560,5 +661,78 @@ mod tests {
             let debugged = format!("{error:?}");
             assert!(!debugged.contains(secret), "{debugged}");
         }
+    }
+
+    /// Each form of date and time TOML has.
+    const DATES: [&str; 4] = [
+        "1979-05-27T07:32:00Z",
+        "1979-05-27T07:32:00",
+        "1979-05-27",
+        "07:32:00",
+    ];
+
+    /// `toml` hands `serde` a date as a table with a private key, which must
+    /// not be read as a table the user wrote, nor be shown.
+    #[test]
+    fn a_date_or_time_where_a_table_belongs_is_rejected() {
+        for date in DATES {
+            for (toml, message) in [
+                (
+                    format!("presets = {date}\n"),
+                    "line 1, column 11: presets: presets must be a table of presets",
+                ),
+                (
+                    format!("[presets]\nenv = {date}\n"),
+                    "line 2, column 7: presets.env: a preset must be a table of settings",
+                ),
+                (
+                    format!("[presets.x]\nenv = {date}\n"),
+                    "line 2, column 7: presets.x.env: invalid type: datetime, expected a map",
+                ),
+                (
+                    format!("keybindings = {date}\n"),
+                    "line 1, column 15: keybindings: invalid type: datetime, expected a map",
+                ),
+            ] {
+                let error = Config::from_toml_str(&toml).expect_err(&toml);
+                assert_eq!(
+                    error.to_string(),
+                    format!("TOML parse error: {message}"),
+                    "{toml:?}"
+                );
+            }
+        }
+    }
+
+    /// The key `toml` uses for a date is not part of its public API, so a new
+    /// version may rename it without notice. This test is here so that such an
+    /// upgrade fails loudly: with the old name kept, a date would load as a
+    /// table again.
+    #[test]
+    fn toml_hands_over_a_date_under_the_key_that_is_refused() {
+        #[derive(Deserialize)]
+        struct One {
+            v: BTreeMap<String, String>,
+        }
+
+        for date in DATES {
+            let one: One = toml::from_str(&format!("v = {date}")).expect(date);
+
+            let keys: Vec<&str> = one.v.keys().map(String::as_str).collect();
+            assert_eq!(keys, [TOML_DATETIME_KEY], "{date}");
+        }
+    }
+
+    #[test]
+    fn names_that_look_like_dates_are_kept() {
+        let cfg = load(concat!(
+            "[presets.1979-05-27]\n",
+            "env = { datetime = \"a\", \"$__toml\" = \"1979-05-27\" }\n",
+            "[presets.datetime]\n",
+        ));
+
+        let env = cfg.presets.get("1979-05-27").expect("kept").env.vars();
+        assert_eq!(env.len(), 2);
+        assert!(cfg.presets.get("datetime").is_some());
     }
 }

@@ -24,7 +24,7 @@ use freminal_common::layout::LayoutSummary;
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
-use super::select_list::{ListOutcome, ListState, ListWindow, show_list_window};
+use super::select_list::{ListItem, ListOutcome, ListState, ListWindow, RowKey, show_list_window};
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
 
@@ -35,6 +35,17 @@ const WINDOW: ListWindow = ListWindow {
     list_id: "layout_picker_list",
     footer: "Enter: load   Esc: close   ↑/↓: navigate",
 };
+
+impl ListItem for LayoutSummary {
+    fn label(&self) -> &str {
+        &self.name
+    }
+
+    /// The file, since two layouts may give themselves the same name.
+    fn key(&self) -> RowKey {
+        RowKey::Named(self.path.as_os_str().to_owned())
+    }
+}
 
 /// What the picker asks of its owner after a frame.
 #[derive(Debug, Clone)]
@@ -90,7 +101,6 @@ impl LayoutPicker {
             WINDOW,
             state,
             layouts,
-            |layout| &layout.name,
             || empty_library_hint(layouts_dir),
             layout_row,
         );
@@ -601,7 +611,7 @@ mod tests {
                 WINDOW.list_id,
                 layouts,
                 &filtered,
-                selected,
+                Some(selected),
                 selection_move,
                 &layout_row,
             );
@@ -916,6 +926,38 @@ mod tests {
         assert!(picker.is_open());
         let outcome = frame_with_key(&mut picker, &layouts, Some(Key::Enter));
         assert!(matches!(outcome, LayoutPickerOutcome::Load(l) if l.name == "Ops"));
+    }
+
+    #[test]
+    fn a_layout_added_above_the_highlight_does_not_move_it_to_another() {
+        let mut picker = LayoutPicker::default();
+        picker.open();
+        let ctx = egui::Context::default();
+        let down = vec![key_event(Key::ArrowDown, Modifiers::NONE)];
+        frame_with_events(&ctx, &mut picker, &library(), down);
+
+        let mut grown = vec![layout("Aaa")];
+        grown.extend(library());
+        let enter = vec![key_event(Key::Enter, Modifiers::NONE)];
+        let outcome = frame_with_events(&ctx, &mut picker, &grown, enter);
+
+        assert!(matches!(outcome, LayoutPickerOutcome::Load(l) if l.name == "Ops"));
+    }
+
+    #[test]
+    fn removing_the_highlighted_layout_does_not_load_a_neighbour() {
+        let mut picker = LayoutPicker::default();
+        picker.open();
+        let ctx = egui::Context::default();
+        let enter = || vec![key_event(Key::Enter, Modifiers::NONE)];
+        let down = vec![key_event(Key::ArrowDown, Modifiers::NONE)];
+        frame_with_events(&ctx, &mut picker, &library(), down);
+
+        let shrunk = vec![layout("Dev"), layout("devops")];
+        let outcome = frame_with_events(&ctx, &mut picker, &shrunk, enter());
+
+        assert!(matches!(outcome, LayoutPickerOutcome::Idle), "{outcome:?}");
+        assert!(picker.is_open());
     }
 
     #[test]
