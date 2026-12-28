@@ -1414,6 +1414,9 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.26` (orchestrator, 2026-12-28) — a keyboard way into the menus is `FUTURE_PLANS.md` B.106, and asking
   before a layout load that would end running commands is B.107.** Neither is fixed here. The maintainer may
   schedule B.107 sooner.
+- **`R78.27` (orchestrator, 2026-12-28) — the close prompt is fixed here** (`78.C14`), and not deferred like
+  B.106 and B.107: it is the only one of the class that is silent and cannot be undone, and the right form
+  already exists beside it.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1541,25 +1544,40 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   list onto `select_list` (`R78.25`), keyed by the entry's text, which is unique in it. The late filter was
   already recorded as B.83, with a highlight that does not scroll into view. **How the fault spread:** the
   command history had it first; the layout picker was modelled on that list; Task 260 moved the layout
-  picker's logic into `select_list`; the preset list uses that. It was shared, not copied. _All
-  verdicts:_
-  - Preset list and layout picker: had the fault, fixed in `78.C12`.
-  - Command history: has it, as above.
-  - Menu of all tabs (`menu.rs`): has it, lower impact. egui knows its entries by position, so when a tab
-    closes by itself while the menu is open, focus can come to rest on another tab. Easily undone.
-  - Layouts menu (`menu.rs`): has it in the same way, when another window saves a layout. **The most severe
-    of these:** Enter loads another layout, which replaces every tab of the window without asking (B.107).
-    _Fixed for both menus 2026-12-28:_ name each entry's widget after the tab or the file. These two are ordinary egui menus and not part of
-    that chain: they stay menus, and are not to be moved onto `select_list`.
-  - Consent prompts: a prompt cannot be answered until it has been drawn (`ConsentQueue::drawn_head`), which
-    is what the lists above lacked, so an answer goes to the prompt the user saw. **They were first recorded
-    here as sound; what the close prompt acts on is not.** `CloseScope::Tab` holds a tab's position, and
-    `CloseScope::Pane` means whichever pane has the focus when the user answers. By reading: if another tab or
-    the pane itself closes while the prompt is open, confirming closes a different one. `CloseScope::Group`
-    holds tab ids and is right. _Status:_ reported, awaiting a ruling on where it is fixed.
+  picker's logic into `select_list`; the preset list uses that. It was shared, not copied. **What was
+  checked, worst first. All six had the fault:**
+  1. **The close prompt** ends a running command in something the user never named, silently and for good.
+     `CloseScope::Tab` held a tab's position and `CloseScope::Pane` meant whichever pane had the focus when
+     the user answered, so if a tab or the pane closed while the prompt was open, confirming closed another.
+     `CloseScope::Group` holds tab ids and was right; the other two now follow it, and do nothing when the
+     target is gone (`R78.27`). **This list first recorded the prompts as sound,** because a prompt cannot be
+     answered until it has been drawn (`ConsentQueue::drawn_head`). Drawing order was never the question;
+     identity was. For any new list or prompt, ask what "yes" acts on.
+  2. **The Layouts menu** (`menu.rs`), when another window saves a layout: Enter loads another layout, which
+     replaces every tab of the window without asking (B.107).
+  3. **The preset list and the layout picker** act on an entry the user did not choose. Fixed in `78.C12`.
+  4. **The command history** types a command the user did not choose, which can be seen before it runs.
+  5. **The menu of all tabs** (`menu.rs`), when a tab closes by itself: focus moves to another tab. Undone
+     with one key press.
+
+  egui knew the entries of both menus by position; each is now named after its tab or its file. They are
+  ordinary egui menus and not part of the chain above: they stay menus, and are not to be moved onto
+  `select_list`.
 
   _Tests:_ rows change, then Enter, for each. _Home:_ this task; the highlight of the command history waits
   for Task 81 to merge (`R78.24`).
+- **`78.C15` — Programs are not told that their tab was switched away from or to.** By reading: a program that
+  asks for focus reports (`?1004`) gets one when the window gains or loses focus and when focus moves between
+  panes of a tab. `switch_to_tab_n` and `settle_arrival` (`actions.rs`) send none, so the program in a hidden
+  tab still believes it has the focus. Found while checking whether `close_pane` may tell the new active pane
+  of a background tab that it has the focus: with things as they are it must, since nothing tells it later.
+  Fixing this changes that line in `close_pane` and in `process_dead_panes` (`frame_drain.rs`). _Impact:_ low
+  to medium. _Verification:_ a tab switch sends one loss and one gain. Older than this task. _Home:_ proposed
+  for `FUTURE_PLANS.md`, awaiting a number.
+- **`78.C16` — The close prompt stays open after its tab or pane has gone.** Confirming then does nothing
+  (`78.C14`), so this only confuses. _Fix:_ withdraw it as `drop_closed_pane_prompts` does for protocol
+  prompts; for a group, only when all its tabs have gone. _Impact:_ low. _Home:_ proposed for
+  `FUTURE_PLANS.md`, awaiting a number.
 
 ---
 

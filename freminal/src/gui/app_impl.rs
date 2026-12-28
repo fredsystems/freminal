@@ -7425,7 +7425,7 @@ mod tab_label_damage_tests {
         win.renaming_tab = None;
 
         win.consent.open_close(crate::gui::consent::ClosePrompt {
-            scope: crate::gui::close_guard::CloseScope::Pane,
+            scope: crate::gui::close_guard::CloseScope::Pane(crate::gui::panes::PaneId::first()),
             running: Vec::new(),
         });
         assert_modal(&gui, &win, "a consent prompt");

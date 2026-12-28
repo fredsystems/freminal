@@ -292,7 +292,9 @@ mod tests {
         match overlay {
             WindowOverlay::ConsentPrompt => {
                 win.consent.open_close(crate::gui::consent::ClosePrompt {
-                    scope: crate::gui::close_guard::CloseScope::Pane,
+                    scope: crate::gui::close_guard::CloseScope::Pane(
+                        crate::gui::panes::PaneId::first(),
+                    ),
                     running: Vec::new(),
                 });
             }

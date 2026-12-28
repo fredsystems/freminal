@@ -131,14 +131,14 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
     ) -> SettingsTeardown {
         match scope {
-            CloseScope::Pane => {
-                Self::close_focused_pane(ui, win);
+            CloseScope::Pane(target) => {
+                Self::close_pane(ui, win, *target);
                 // The pane layout above was computed before the
                 // pane closed; the next frame lays out the rest.
                 win.follow_up.request();
             }
-            CloseScope::Tab(index) => {
-                win.close_tab(*index);
+            CloseScope::Tab(id) => {
+                win.close_tabs_by_id(&[*id]);
                 win.follow_up.request();
             }
             CloseScope::Group { tabs, .. } => {
@@ -350,8 +350,8 @@ mod tests {
     fn a_cancelled_close_changes_nothing() {
         let (mut gui, mut win) = app_with_two_tabs();
         for scope in [
-            CloseScope::Pane,
-            CloseScope::Tab(1),
+            CloseScope::Pane(PaneId::first()),
+            CloseScope::Tab(TabId::offset(1)),
             CloseScope::Window,
             CloseScope::WindowUnsavedSettings,
         ] {
@@ -372,7 +372,13 @@ mod tests {
     fn a_confirmed_pane_close_closes_the_focused_pane_and_owes_a_frame() {
         let (mut gui, mut win) = app_with_two_tabs();
 
-        let (teardown, _) = apply(&mut gui, &mut win, &confirmed_close(CloseScope::Pane));
+        let focused = win.tabs.active_tab().active_pane;
+
+        let (teardown, _) = apply(
+            &mut gui,
+            &mut win,
+            &confirmed_close(CloseScope::Pane(focused)),
+        );
 
         assert_eq!(teardown, SettingsTeardown::NotNeeded);
         assert_eq!(
@@ -385,10 +391,11 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_tab_close_closes_the_tab_at_its_index() {
+    fn a_confirmed_tab_close_closes_the_tab_it_names() {
         let (mut gui, mut win) = app_with_tabs(3);
 
-        let (teardown, _) = apply(&mut gui, &mut win, &confirmed_close(CloseScope::Tab(1)));
+        let scope = CloseScope::Tab(TabId::offset(1));
+        let (teardown, _) = apply(&mut gui, &mut win, &confirmed_close(scope));
 
         assert_eq!(teardown, SettingsTeardown::NotNeeded);
         assert_eq!(
@@ -453,6 +460,49 @@ mod tests {
             None,
             "the close prompt is gone"
         );
+    }
+
+    #[test]
+    fn force_close_key_closes_the_pane_the_prompt_named() {
+        use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+
+        let (mut gui, mut win) = app_with_tabs(1);
+        let named = win.tabs.active_tab().active_pane;
+        let other = win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .split(
+                named,
+                SplitDirection::Vertical,
+                &mut PaneIdGenerator::new(500),
+                |id| crate::gui::app_impl::window_bench::detached_pane(id).0,
+            )
+            .unwrap_or_else(|e| panic!("the pane splits: {e}"));
+        // A pane that has seen no shell marker counts as running.
+        gui.config.close_guard.unknown_blocks = true;
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            gui.guarded_close_pane(ui, &mut win);
+        })
+        .drop_without_applying_deltas();
+        super::super::headless_frame(&mut win.consent, &ctx, Vec::new());
+        win.focus_pane_in_active_tab(other);
+
+        win.pending_force_close = true;
+        let outcome = forced_close_outcome(&mut win);
+        apply(&mut gui, &mut win, &outcome);
+
+        let left: Vec<PaneId> = win
+            .tabs
+            .active_tab()
+            .pane_tree
+            .iter_panes()
+            .unwrap_or_else(|e| panic!("a tree: {e}"))
+            .iter()
+            .map(|pane| pane.id)
+            .collect();
+        assert_eq!(left, vec![other]);
     }
 
     #[test]

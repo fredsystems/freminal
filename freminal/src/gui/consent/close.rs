@@ -59,9 +59,10 @@ impl ClosePrompt {
 const fn title(scope: &CloseScope) -> &'static str {
     match scope {
         CloseScope::WindowUnsavedSettings => "Close — Unsaved Settings",
-        CloseScope::Pane | CloseScope::Tab(_) | CloseScope::Group { .. } | CloseScope::Window => {
-            "Close — Running Commands"
-        }
+        CloseScope::Pane(_)
+        | CloseScope::Tab(_)
+        | CloseScope::Group { .. }
+        | CloseScope::Window => "Close — Running Commands",
     }
 }
 
@@ -165,7 +166,7 @@ mod tests {
             "1 pane has a running command. Close anyway?"
         );
         assert_eq!(
-            banner(&CloseScope::Tab(0), 3),
+            banner(&CloseScope::Tab(TabId::first()), 3),
             "3 panes have a running command. Close anyway?"
         );
     }
@@ -204,7 +205,13 @@ mod tests {
             "Close — Unsaved Settings"
         );
         assert_eq!(title(&CloseScope::Window), "Close — Running Commands");
-        assert_eq!(title(&CloseScope::Pane), "Close — Running Commands");
-        assert_eq!(title(&CloseScope::Tab(1)), "Close — Running Commands");
+        assert_eq!(
+            title(&CloseScope::Pane(PaneId::first())),
+            "Close — Running Commands"
+        );
+        assert_eq!(
+            title(&CloseScope::Tab(TabId::first())),
+            "Close — Running Commands"
+        );
     }
 }

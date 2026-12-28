@@ -390,7 +390,7 @@ mod tests {
         assert_all(&gui, &win, &actions, DoesNothing);
         gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
         win.consent.open_close(crate::gui::consent::ClosePrompt {
-            scope: crate::gui::close_guard::CloseScope::Pane,
+            scope: crate::gui::close_guard::CloseScope::Pane(crate::gui::panes::PaneId::first()),
             running: Vec::new(),
         });
         assert_all(&gui, &win, &actions, Applies);

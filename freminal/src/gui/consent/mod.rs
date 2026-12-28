@@ -989,14 +989,16 @@ mod tests {
     #[test]
     fn escape_cancels_a_close_prompt() {
         let mut queue = ConsentQueue::default();
-        queue.open_close(close_prompt(CloseScope::Tab(2)));
+        queue.open_close(close_prompt(CloseScope::Tab(TabId::offset(2))));
 
         let ctx = egui::Context::default();
         let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]);
 
         assert_eq!(
             outcome,
-            ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Tab(2))))
+            ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Tab(
+                TabId::offset(2)
+            ))))
         );
         assert!(!queue.is_open());
     }
@@ -1004,9 +1006,9 @@ mod tests {
     #[test]
     fn reopening_close_leaves_one_close_prompt_at_the_head_under_a_new_id() {
         let mut queue = ConsentQueue::default();
-        queue.open_close(close_prompt(CloseScope::Pane));
+        queue.open_close(close_prompt(CloseScope::Pane(PaneId::first())));
         queue.open_broadcast(prompt(1));
-        queue.open_close(close_prompt(CloseScope::Tab(1)));
+        queue.open_close(close_prompt(CloseScope::Tab(TabId::offset(1))));
         let before = queue.shown_id();
 
         queue.open_close(close_prompt(CloseScope::Window));
@@ -1066,14 +1068,16 @@ mod tests {
     fn a_shown_close_prompt_is_taken() {
         let mut queue = ConsentQueue::default();
         queue.open_broadcast(prompt(1));
-        queue.open_close(close_prompt(CloseScope::Pane));
+        queue.open_close(close_prompt(CloseScope::Pane(PaneId::first())));
         // Taken only once drawn: a prompt not yet on screen is not answered.
         assert_eq!(queue.take_shown_close(), None);
         headless_frame(&mut queue, &egui::Context::default(), Vec::new());
 
         assert_eq!(
             queue.take_shown_close(),
-            Some(ConsentRequest::Close(close_prompt(CloseScope::Pane)))
+            Some(ConsentRequest::Close(close_prompt(CloseScope::Pane(
+                PaneId::first()
+            ))))
         );
         assert_eq!(queue.entries.len(), 1);
         assert_eq!(queue.take_shown_close(), None);
@@ -1086,7 +1090,7 @@ mod tests {
         let id = queue.allocate_id();
         queue.entries.push_back(ConsentEntry {
             id,
-            request: ConsentRequest::Close(close_prompt(CloseScope::Pane)),
+            request: ConsentRequest::Close(close_prompt(CloseScope::Pane(PaneId::first()))),
         });
         let before: Vec<_> = queue.entries.iter().cloned().collect();
 
@@ -1269,7 +1273,7 @@ mod tests {
     fn only_a_paste_prompt_counts_as_a_queued_paste() {
         let mut queue = ConsentQueue::default();
         queue.open_broadcast(prompt(1));
-        queue.open_close(close_prompt(CloseScope::Pane));
+        queue.open_close(close_prompt(CloseScope::Pane(PaneId::first())));
         assert!(!queue.has_paste());
 
         queue.open_paste(Some(paste_prompt("x")));
