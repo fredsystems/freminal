@@ -11,13 +11,26 @@
 //! takes (see [`Buffer::delete_overwritten_placements`]); kitty placements
 //! are touched only by ED 2, ED 3 and ED 22 (which moves those on the screen
 //! into the scrollback rather than deleting them).
+//!
+//! ECH, the line erases and ED 0, 1 and 2 also end the soft wrap of the
+//! rows they erase: the row below each starts a new logical line
+//! (`Buffer::end_wrap_of`). The cursor row of EL 1 and ED 1 is the exception:
+//! its wrap ends only when the erase leaves no text anywhere on the row. So is
+//! the cursor row of EL 0: its wrap ends only when the cursor is in column 0.
+//! From any other column EL 0 changes no wrap, whatever it blanks, since a
+//! line editor clears the end of a row it is redrawing while the line goes on
+//! below. Only the rows a sequence clears itself lose their wraps: a tall
+//! block is erased on every row it covers, and the wraps of the other rows
+//! stay. An erase of the whole screen (ED 2, ED 0 from the top left, ED 1 from
+//! the bottom right) also starts a new line on the first screen row. See
+//! `DESIGN_DECISIONS.md`, "An Erase Ends a Soft Wrap".
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType, cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
 };
 
 use crate::buffer::{Buffer, images::TouchedCells};
-use crate::row::{RowJoin, RowOrigin};
+use crate::row::{Row, RowJoin, RowOrigin};
 
 impl Buffer {
     /// The format tag given to cells blanked by an erase (back-colour erase).
@@ -55,6 +68,9 @@ impl Buffer {
     /// check.
     ///
     /// Wide-glyph cleanup is delegated to [`Row::erase_cells_at`](crate::row::Row::erase_cells_at).
+    ///
+    /// Any ECH of at least one cell ends the row's soft wrap, even one short of the
+    /// last column, as xterm's `ClearRight` does.
     pub fn erase_chars(&mut self, n: usize) {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
@@ -79,6 +95,7 @@ impl Buffer {
         // covers.
         self.erase_blocks_in_range(row, col..col.saturating_add(n), &tag);
         self.rows[row].erase_cells_at(col, n, &tag);
+        self.end_wrap_of(row);
 
         self.debug_assert_invariants();
     }
@@ -168,6 +185,11 @@ impl Buffer {
 
     /// Erase from cursor to end of display (ED 0). Settles a pending wrap (xterm
     /// `ClearBelow` starts with `ClearRight`).
+    ///
+    /// Ends the soft wrap of the cursor row and of every screen row below. With
+    /// the cursor at the top left of the screen this clears the whole screen
+    /// (xterm's `do_erase_display` turns it into ED 2), so the first screen row
+    /// also starts a new line, as [`Self::erase_display`] explains.
     pub fn erase_to_end_of_display(&mut self) {
         self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
@@ -196,10 +218,18 @@ impl Buffer {
         if cursor_y < self.rows.len() {
             self.rows[cursor_y].clear_from(cursor_x, &tag);
         }
+        // Before the rows below are cleared: while the next one still says it
+        // was wrapped onto, ending the wrap also drops the wrap column.
+        self.end_wrap_of(cursor_y);
 
-        // Clear all rows below cursor in the visible window
+        // Clear all rows below cursor in the visible window, each of which
+        // continues an erased row.
         for i in (cursor_y + 1)..visible_end.min(self.rows.len()) {
-            self.rows[i].clear_with_tag(&tag);
+            self.rows[i].clear_with_tag_as_new_line(&tag);
+        }
+
+        if cursor_y == visible_start && cursor_x == 0 {
+            self.start_new_line_at(visible_start);
         }
 
         self.debug_assert_invariants();
@@ -211,10 +241,17 @@ impl Buffer {
     /// with the cursor on the screen's last column of its last row, where
     /// xterm's `do_erase_display` turns ED 1 into ED 2 (`ClearScreen`), which
     /// settles it.
+    ///
+    /// Ends the soft wrap of every screen row above the cursor, so the cursor
+    /// row starts a new line when a cleared row is above it. The cursor row's
+    /// own wrap follows EL 1 ([`Self::erase_line_to_beginning`]). In the ED 2
+    /// case the first screen row also starts a new line, as
+    /// [`Self::erase_display`] explains.
     pub fn erase_to_beginning_of_display(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
-        if self.is_cursor_on_last_screen_row() && cursor_x + 1 >= self.width {
+        let clears_screen = self.is_cursor_on_last_screen_row() && cursor_x + 1 >= self.width;
+        if clears_screen {
             self.settle_wrap();
         }
 
@@ -233,9 +270,15 @@ impl Buffer {
         self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
         self.erase_blocks_in_screen_rows(visible_start..cursor_y);
 
-        // Clear all rows above cursor in the visible window
-        for i in visible_start..cursor_y.min(self.rows.len()) {
-            self.rows[i].clear_with_tag(&tag);
+        // Clear all rows above cursor in the visible window. The first keeps
+        // its own mark, since the row above it is not erased; each of the
+        // others continues an erased row.
+        let above_end = cursor_y.min(self.rows.len());
+        if visible_start < above_end {
+            self.rows[visible_start].clear_with_tag(&tag);
+        }
+        for i in (visible_start + 1)..above_end {
+            self.rows[i].clear_with_tag_as_new_line(&tag);
         }
 
         // Clear from beginning of current row to cursor
@@ -243,11 +286,28 @@ impl Buffer {
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
         }
 
+        if clears_screen {
+            self.start_new_line_at(visible_start);
+        }
+        // The cursor row no longer continues anything when a row above it was
+        // cleared.
+        if visible_start < cursor_y {
+            self.start_new_line_at(cursor_y);
+        }
+        self.end_wrap_if_left_blank(cursor_y);
+
         self.debug_assert_invariants();
     }
 
     /// Erase entire display (ED 2). Settles a pending wrap (xterm
     /// `ClearScreen` calls `ResetWrap`).
+    ///
+    /// Ends the soft wrap of every screen row, and the first screen row starts
+    /// a new line. On the primary screen that ends the wrap of the last
+    /// scrollback row, which xterm does not do: a prompt printed after a clear
+    /// would otherwise continue old output, and widening would join them. tmux
+    /// ends that wrap too when it clears in place. See `DESIGN_DECISIONS.md`,
+    /// "An Erase Ends a Soft Wrap".
     pub fn erase_display(&mut self) {
         self.settle_wrap();
         // PTY always operates at live bottom (scroll_offset = 0)
@@ -270,8 +330,11 @@ impl Buffer {
         self.erase_blocks_in_screen_rows(visible_start..visible_end);
 
         let tag = self.erase_tag();
+        // The first screen row has a predecessor in the scrollback, whose wrap
+        // column goes with the wrap.
+        self.start_new_line_at(visible_start);
         for i in visible_start..visible_end.min(self.rows.len()) {
-            self.rows[i].clear_with_tag(&tag);
+            self.rows[i].clear_with_tag_as_new_line(&tag);
         }
         // Drop OSC 133 command blocks anchored on the rows we just blanked
         // so the duration overlay and gutters don't point at empty rows
@@ -343,6 +406,11 @@ impl Buffer {
 
     /// Erase from cursor to end of line (EL 0). Settles a pending wrap (xterm
     /// `ClearRight` ends in `ResetWrap`).
+    ///
+    /// Ends the row's soft wrap only when the cursor is in column 0. It is the
+    /// cursor's own column that counts: on the second half of a wide glyph or
+    /// block that starts at column 0, the whole of it is blanked and the wrap
+    /// stays.
     pub fn erase_line_to_end(&mut self) {
         self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
@@ -358,13 +426,33 @@ impl Buffer {
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
             self.rows[cursor_y].clear_from(cursor_x, &tag);
+            if cursor_x == 0 {
+                self.end_wrap_of(cursor_y);
+            }
         }
 
         self.debug_assert_invariants();
     }
 
+    /// End the soft wrap of row `row`, after EL 1 or ED 1 has erased its
+    /// start, when the erase has left no text anywhere on it. With any left,
+    /// the line that wrapped is still there.
+    ///
+    /// Most rows do not wrap, so that is asked first and their cells are not
+    /// read.
+    fn end_wrap_if_left_blank(&mut self, row: usize) {
+        let wraps = self
+            .rows
+            .get(row.saturating_add(1))
+            .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine);
+        if wraps && self.rows.get(row).is_some_and(Row::holds_no_text) {
+            self.end_wrap_of(row);
+        }
+    }
+
     /// Erase from beginning of line to cursor (EL 1). Keeps a pending wrap
-    /// (xterm `ClearLeft` does not call `ResetWrap`).
+    /// (xterm `ClearLeft` does not call `ResetWrap`). Ends the row's soft wrap
+    /// only when the erase leaves no text anywhere on the row.
     pub fn erase_line_to_beginning(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
@@ -375,6 +463,7 @@ impl Buffer {
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
+            self.end_wrap_if_left_blank(cursor_y);
         }
 
         self.debug_assert_invariants();
@@ -382,6 +471,11 @@ impl Buffer {
 
     /// Erase entire line (EL 2). Keeps a pending wrap (xterm `ClearLine` does not
     /// call `ResetWrap`).
+    ///
+    /// Ends the row's soft wrap, which xterm does not: xterm keeps its wrap
+    /// flag here, but never rewraps a line on a resize, so the flag cannot
+    /// paste unrelated lines together there. See `DESIGN_DECISIONS.md`, "An
+    /// Erase Ends a Soft Wrap".
     pub fn erase_line(&mut self) {
         let cursor_y = self.cursor.pos.y;
 
@@ -391,6 +485,7 @@ impl Buffer {
             let tag = self.erase_tag();
             self.erase_blocks_in_range(cursor_y, 0..self.width, &tag);
             self.rows[cursor_y].clear_with_tag(&tag);
+            self.end_wrap_of(cursor_y);
         }
 
         self.debug_assert_invariants();

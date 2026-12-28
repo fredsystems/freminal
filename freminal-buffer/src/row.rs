@@ -359,6 +359,16 @@ fn erase_blank_tag(tag: &FormatTag) -> FormatTag {
     }
 }
 
+/// Whether `cell` is anything but an ordinary blank, a narrow space that is no
+/// part of a wide glyph or a text sizing block. The colour or attributes of a
+/// blank do not count.
+const fn is_text(cell: &Cell) -> bool {
+    !matches!(cell.tchar(), TChar::Space | TChar::Ascii(b' '))
+        || cell.is_head()
+        || cell.is_continuation()
+        || cell.multicell().is_some()
+}
+
 impl Row {
     /// Create a new empty row with the given logical width, marked as a `ScrollFill` placeholder.
     #[must_use]
@@ -1825,6 +1835,35 @@ impl Row {
         if !tag.is_visually_default() {
             self.cells_vec_mut()
                 .resize(width, Cell::blank_with_tag(tag.clone()));
+        }
+    }
+
+    /// Whether no text is left on the row: every stored cell is an ordinary
+    /// blank (see [`is_text`]). A packed row stores no cells to look at, so
+    /// ask only of a live one.
+    pub(crate) fn holds_no_text(&self) -> bool {
+        !self.cells().iter().any(is_text)
+    }
+
+    /// Give the row `join`, and the origin that goes with it.
+    pub(crate) const fn set_join(&mut self, join: RowJoin) {
+        self.join = join;
+        self.origin = match join {
+            RowJoin::ContinueLogicalLine => RowOrigin::SoftWrap,
+            RowJoin::NewLogicalLine => RowOrigin::HardBreak,
+        };
+    }
+
+    /// [`Self::clear_with_tag`], and make the row start a new logical line, for
+    /// a row whose predecessor is erased too. A row that already starts one
+    /// keeps its origin.
+    ///
+    /// The wrap column of the row above is not this row's to clear: the caller
+    /// is clearing that row, or clears the column itself.
+    pub(crate) fn clear_with_tag_as_new_line(&mut self, tag: &FormatTag) {
+        self.clear_with_tag(tag);
+        if self.join == RowJoin::ContinueLogicalLine {
+            self.set_join(RowJoin::NewLogicalLine);
         }
     }
 

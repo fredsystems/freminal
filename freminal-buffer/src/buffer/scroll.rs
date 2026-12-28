@@ -672,6 +672,39 @@ impl Buffer {
         self.apply_slot_join(slot, join);
     }
 
+    /// End the soft wrap of the row in slot `row`, as an erase of that row
+    /// does: the row below, if there is one, starts a new logical line.
+    ///
+    /// The text the row wrapped onto no longer follows from what is left of
+    /// it. Keeping the mark would join unrelated lines on a resize, in a line
+    /// selection, in a copy and in URL detection; see `DESIGN_DECISIONS.md`,
+    /// "An Erase Ends a Soft Wrap". The row's own mark, its statement about
+    /// the row above it, is not touched.
+    pub(in crate::buffer) fn end_wrap_of(&mut self, row: usize) {
+        self.start_new_line_at(row.saturating_add(1));
+    }
+
+    /// Make the row in slot `slot`, if there is one, start a new logical line,
+    /// ending the wrap of the row above it.
+    ///
+    /// Unlike [`Self::end_wrap_of`] this also reaches slot 0, which has no row
+    /// above it but can still be marked as a continuation once eviction or ED 3
+    /// has taken the row that wrapped onto it.
+    pub(in crate::buffer) fn start_new_line_at(&mut self, slot: usize) {
+        if self
+            .rows
+            .get(slot)
+            .is_none_or(|row| row.join == RowJoin::NewLogicalLine)
+        {
+            return;
+        }
+        self.set_slot_join(slot, RowJoin::NewLogicalLine);
+        // The erase may have changed no cell (it can fall wholly in columns
+        // nobody wrote), and the snapshot only flattens again when a row is
+        // dirty, so wrapped-URL grouping would keep the old line.
+        self.rows[slot].mark_dirty();
+    }
+
     /// Give the top slot of a scrolled slice back the join it had before the
     /// scroll. The row above the slice did not change, so the statement about
     /// it is the same and its record of where it wrapped stays (xterm's line
@@ -684,12 +717,7 @@ impl Buffer {
 
     /// Store `join` on the row in `slot`, with the origin it implies.
     fn apply_slot_join(&mut self, slot: usize, join: RowJoin) {
-        let row = &mut self.rows[slot];
-        row.join = join;
-        row.origin = match join {
-            RowJoin::ContinueLogicalLine => RowOrigin::SoftWrap,
-            RowJoin::NewLogicalLine => RowOrigin::HardBreak,
-        };
+        self.rows[slot].set_join(join);
         // `join` and `origin` feed wrapped-URL grouping, so the cached flat
         // representation of the row is stale.
         self.rows.cache_mut()[slot] = None;

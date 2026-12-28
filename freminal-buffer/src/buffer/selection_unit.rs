@@ -1255,6 +1255,29 @@ mod tests {
     }
 
     #[test]
+    fn an_erased_wrapped_head_is_copied_as_blanks_and_ends_a_word() {
+        let mut buf = erased_tail("abcdefghi", "\u{4e2d}xy", 10);
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.erase_chars(2);
+        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+
+        // The column the glyph did not fit in is now a blank of the line, like
+        // the two erased ones.
+        assert_eq!(
+            buf.extract_text(buf.row_number_at(0), 0, buf.row_number_at(1), 9),
+            "abcdefghi   xy"
+        );
+        assert_eq!(
+            word(&buf, 0, 5).map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 8)))
+        );
+        assert_eq!(
+            word(&buf, 1, 2).map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 2), cell(&buf, 1, 3)))
+        );
+    }
+
+    #[test]
     fn a_word_stops_at_an_erased_tail_of_the_upper_row() {
         let buf = erased_tail("abcdefghij", "klm", 6);
         let (upper, lower) = both_halves(&buf, 5);
@@ -1316,6 +1339,27 @@ mod tests {
         let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, 2)));
         assert_eq!(upper.map(|u| (u.start, u.end)), whole);
         assert_eq!(lower.map(|u| (u.start, u.end)), whole);
+    }
+
+    #[test]
+    fn a_word_stops_at_a_gap_of_one_on_a_double_width_row() {
+        use crate::row::LineWidth;
+
+        let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        write(&mut buf, "abcd\u{4e2d}");
+        assert_eq!(buf.rows()[0].cells().len(), 4, "setup: one column short");
+        buf.set_cursor_pos(Some(0), Some(1));
+        write(&mut buf, "klm");
+        let (upper, lower) = both_halves(&buf, 2);
+        assert_eq!(
+            upper.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 3)))
+        );
+        assert_eq!(
+            lower.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 0), cell(&buf, 1, 2)))
+        );
     }
 
     #[test]

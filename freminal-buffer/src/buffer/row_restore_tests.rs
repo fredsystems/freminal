@@ -7,9 +7,11 @@
 
 use freminal_common::{
     buffer_states::{
+        cell_width::WidthSource,
         cluster_table::{ClusterTable, MAX_CLUSTER_BYTES, MAX_MULTICELL_TEXT_BYTES},
         cursor::CursorPos,
         format_tag::FormatTag,
+        modes::irm::Irm,
         tchar::TChar,
         text_sizing::{MulticellGeometry, TextScale, TextSizing},
     },
@@ -17,7 +19,7 @@ use freminal_common::{
 };
 
 use crate::{
-    buffer::{Buffer, RestoreOutcome},
+    buffer::{Buffer, MulticellBlock, RestoreOutcome},
     cell::Cell,
     row::{Row, RowBlocks, RowJoin, RowOrigin},
 };
@@ -313,7 +315,7 @@ fn two_by_two_block() -> [[Cell; 2]; 2] {
             TChar::Space,
             FormatTag::default(),
             origin.with_offset(dx, dy).unwrap(),
-            freminal_common::buffer_states::cell_width::WidthSource::Explicit,
+            WidthSource::Explicit,
         )
     };
     [[cell(0, 0), cell(1, 0)], [cell(0, 1), cell(1, 1)]]
@@ -448,7 +450,7 @@ fn a_text_sizing_block_the_full_table_refuses_keeps_its_shape_as_spaces() {
                 TChar::Cluster(id),
                 FormatTag::default(),
                 geometry,
-                freminal_common::buffer_states::cell_width::WidthSource::Explicit,
+                WidthSource::Explicit,
             ));
         }
     }
@@ -600,6 +602,132 @@ fn a_block_wholly_below_the_restored_rows_is_untouched() {
 
     assert_eq!(block_cells_in(&buf, 2), 2);
     assert_eq!(block_cells_in(&buf, 3), 2);
+}
+
+/// Draw a block two columns wide and two rows tall with its top left cell at
+/// column `x` of screen row `y`.
+fn draw_block_at(buf: &mut Buffer, x: usize, y: usize) {
+    let sizing = TextSizing {
+        scale: TextScale::new(2).unwrap(),
+        ..TextSizing::default()
+    };
+    let block = MulticellBlock {
+        text: TChar::Ascii(b'a'),
+        width: 1,
+        source: WidthSource::Explicit,
+    };
+    buf.set_cursor_pos(Some(x), Some(y));
+    buf.insert_multicells(sizing, &[block], Irm::Replace);
+}
+
+/// The block cells on screen, as `(screen row, column, row within the block)`.
+fn screen_block_cells(buf: &Buffer) -> Vec<(usize, usize, u8)> {
+    let mut found = Vec::new();
+    for screen_row in 0..6 {
+        let Some(index) = buf.screen_row_index(screen_row) else {
+            continue;
+        };
+        for (col, cell) in buf.rows()[index].cells().iter().enumerate() {
+            if let Some(geometry) = cell.multicell() {
+                found.push((screen_row, col, geometry.dy()));
+            }
+        }
+    }
+    found
+}
+
+/// A range that starts above the lower half of a block has room for the whole
+/// block, but the rows above that half do not hold its top.
+#[test]
+fn a_block_whose_top_row_is_gone_is_not_copied() {
+    let mut buf = Buffer::new(4, 6).with_scrollback_limit(1);
+    draw_block_at(&mut buf, 0, 0);
+    // Scroll both of its rows into history, which keeps only the lower one,
+    // bring that one back and push it down the screen.
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.handle_lf();
+    buf.handle_lf();
+    buf.unscroll_n(1);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_lines(3);
+    draw_block_at(&mut buf, 2, 0);
+    let whole = [(0, 2, 0), (0, 3, 0), (1, 2, 1), (1, 3, 1)];
+    let mut before = whole.to_vec();
+    before.extend([(3, 0, 1), (3, 1, 1)]);
+    assert_eq!(
+        screen_block_cells(&buf),
+        before,
+        "setup: a whole block, and the lower half of another below a blank row"
+    );
+
+    let captured = buf.capture_visible_rows(0, 5).unwrap();
+    buf.erase_display();
+    assert_eq!(screen_block_cells(&buf), [], "setup: the screen is clear");
+    assert_eq!(buf.restore_rows_at_top(&captured), RestoreOutcome::Restored);
+
+    assert_eq!(screen_block_cells(&buf), whole);
+}
+
+/// A block two columns wide and one row tall, as its two cells.
+fn one_row_block() -> [Cell; 2] {
+    let sizing = TextSizing::default();
+    let origin = MulticellGeometry::origin(sizing, 2).unwrap();
+    assert_eq!((origin.columns(), origin.rows()), (2, 1));
+    [0, 1].map(|dx| {
+        Cell::new_multicell(
+            TChar::Space,
+            FormatTag::default(),
+            origin.with_offset(dx, 0).unwrap(),
+            WidthSource::Explicit,
+        )
+    })
+}
+
+/// A 10x4 buffer whose screen rows hold exactly `rows` of block cells.
+fn buffer_of_block_rows(rows: &[[Cell; 2]]) -> Buffer {
+    let mut buf = Buffer::new(10, 4);
+    for _ in 1..rows.len() {
+        next_line(&mut buf);
+    }
+    for (row, cells) in rows.iter().enumerate() {
+        buf.rows[row].clear();
+        for cell in cells {
+            buf.rows[row].cells_mut_push(cell.clone());
+        }
+    }
+    buf
+}
+
+/// The block cells on screen after copying all of `rows` to a clear screen.
+fn block_cells_copied_from(rows: &[[Cell; 2]]) -> Vec<(usize, usize, u8)> {
+    let buf = buffer_of_block_rows(rows);
+    let captured = buf.capture_visible_rows(0, rows.len() - 1).unwrap();
+    let mut target = Buffer::new(10, 4);
+    assert_eq!(
+        target.restore_rows_at_top(&captured),
+        RestoreOutcome::Restored
+    );
+    screen_block_cells(&target)
+}
+
+#[test]
+fn a_half_below_the_top_left_cell_of_a_different_block_is_not_copied() {
+    let [_, lower] = two_by_two_block();
+
+    assert_eq!(
+        block_cells_copied_from(&[one_row_block(), lower]),
+        [(0, 0, 0), (0, 1, 0)]
+    );
+}
+
+#[test]
+fn a_leftover_half_right_below_an_identical_whole_block_is_not_copied() {
+    let [upper, lower] = two_by_two_block();
+
+    assert_eq!(
+        block_cells_copied_from(&[upper, lower.clone(), lower]),
+        [(0, 0, 0), (0, 1, 0), (1, 0, 1), (1, 1, 1)]
+    );
 }
 
 #[test]

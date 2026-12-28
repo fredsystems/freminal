@@ -1,0 +1,18 @@
+kind = "fixed"
+area = "terminal"
+summary = "Widening the window no longer joins separate lines that were printed over an erased, wrapped line."
+prs = [752]
+details = """
+Clearing a wrapped line now ends the wrap, so text printed in its place is a line of its own: when the window is
+resized, when a line is selected or copied, and when a link is detected. Clearing the screen also stops the new prompt
+from joining the last line of the scrollback.
+
+Clearing from the middle of a row to its end (`CSI 0 K`) leaves the line whole, as before. So a program
+that prints its new text first and clears the rest of the row afterwards can still have two lines joined.
+
+Erasing or deleting characters inside a row (`CSI X`, `CSI P`) also ends its wrap, as in xterm. bash and zsh wrap the row again as
+they redraw a command.
+
+With reverse wraparound (`?45`) on, a backspace at the start of a row does not step back onto a row above
+whose wrap was ended.
+"""

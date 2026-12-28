@@ -8,9 +8,39 @@
 //! Two kinds run. The **structure** oracles read the rows after every
 //! operation: the cursor, the row block marks, that every text sizing block
 //! is whole, and that every wide glyph is whole (a filler directly after every
-//! head and a head directly before every filler, with no exemption). The
-//! **snapshot** oracles run the flatten the way a frame does and read what it
-//! produced: the extracted spans, the row epochs, and that the incremental
+//! head and a head directly before every filler, with no exemption).
+//!
+//! A block whose top row the scrollback limit has dropped is partial and stays
+//! so, however its rows move afterwards. That is seen directly while the rows
+//! left of it can be read. When they are packed at the time, it is known from
+//! the number of the block's top row, remembered from when the row could be
+//! read.
+//!
+//! Each screen keeps its own memory of partial blocks, forgotten when the
+//! driver says an operation replaced that screen's rows
+//! ([`Oracles::forget_screen`]): a reflow, which the parked primary also gets,
+//! a full reset, a cleared alternate screen. Row numbers cannot tell this: a
+//! scroll region starting at the top row saves lines to history and renumbers
+//! the rows below it, so the numbers move past a block that has not.
+//!
+//! What the block rules cannot judge:
+//!
+//! - a block cell in a packed row, and a cell whose top-left cell is in one,
+//!   until the history is unpacked and judged at the end of the input;
+//! - a block with the size, sizing, text and column of a partial one that is
+//!   still remembered on that screen;
+//! - while any row of a screen is packed, such a block even after the partial
+//!   one is gone;
+//! - a block whose top row left the buffer while a row it should still cover
+//!   was packed: it is taken to be partial without being looked at.
+//!
+//! The check at the end of an input keeps what it remembers. A remembered
+//! block excuses only a cell of a block that is not whole, and such a cell
+//! cannot be told from what is left of the remembered one, so neither running
+//! the check twice nor dropping blocks with nothing left would judge more.
+//!
+//! The **snapshot** oracles run the flatten the way a frame does and read what
+//! it produced: the extracted spans, the row epochs, and that the incremental
 //! flatten agrees with a full merge.
 
 use std::collections::{HashMap, HashSet};
@@ -121,6 +151,15 @@ pub enum OracleFailure {
     /// or a non-deterministic buffer operation, not a finding about the
     /// cluster table.
     ReplayDiverged,
+    /// A row an erase clears was left wrapping: the cursor row of ECH, DCH,
+    /// EL 2 or an EL 0 from column 0, a row ED clears, or the cursor row EL 1
+    /// or ED 1 left blank.
+    ErasedRowStillWraps { row_number: u64 },
+    /// A full clear left the first screen row continuing the scrollback.
+    FullClearLeftContinuation { row_number: u64 },
+    /// A text write that caused no scroll ended a wrap, or an erase or a line
+    /// size change ended the wrap of a row it does not clear.
+    WrapEndedWrongly { row_number: u64 },
     /// The visible window is not the last `height` retained rows (all of them
     /// while the store holds fewer than that).
     VisibleWindowWrongSize { visible: usize, expected: usize },
@@ -354,6 +393,10 @@ pub(super) fn check_block_rows(
 ) -> Result<(), OracleFailure> {
     for block_row in 0..geometry.rows() {
         let at = row + block_row;
+        // A packed row cannot be read without decompressing it.
+        if rows[at].is_evicted() {
+            continue;
+        }
         let cells = rows[at].cells();
         for block_col in 0..geometry.columns() {
             let (Ok(offset_x), Ok(offset_y)) = (u8::try_from(block_col), u8::try_from(block_row))
@@ -380,6 +423,36 @@ pub(super) fn check_block_rows(
     Ok(())
 }
 
+/// A block more than one row tall whose top row has been read, by where that
+/// row is.
+#[derive(Debug, Clone, Copy)]
+struct TopRow {
+    number: RowNumber,
+    block_rows: usize,
+    signature: BlockSignature,
+}
+
+/// Whether a row of the block of `top`, whose top row is below `first`, is
+/// still where its number puts it, or is packed and cannot be looked at.
+fn remnant_remains(rows: &[Row], first: RowNumber, top: &TopRow) -> bool {
+    let Some(gone) = first.rows_after(top.number) else {
+        return false;
+    };
+    (gone..top.block_rows).any(|dy| {
+        rows.get(dy - gone).is_some_and(|row| {
+            row.is_evicted() || {
+                let column = top.signature.column;
+                BlockSignature::of_cell(row.cells(), column) == Some(top.signature)
+                    && row
+                        .cells()
+                        .get(column)
+                        .and_then(Cell::multicell)
+                        .is_some_and(|cell| usize::from(cell.dy()) == dy)
+            }
+        })
+    })
+}
+
 /// The oracles' memory between operations.
 #[derive(Default)]
 pub struct Oracles {
@@ -394,6 +467,12 @@ pub struct Oracles {
     /// `partial` when it ends, so an exemption lasts only as long as a
     /// remnant it excuses is still there.
     observed: HashSet<BlockSignature>,
+    /// The top rows of each screen's tall blocks, as last read. One whose row
+    /// has been packed since is kept, so that the scrollback limit dropping it
+    /// is noticed while the rows below it cannot be read either.
+    tops: HashMap<BufferType, Vec<TopRow>>,
+    /// The top-left cells the check in progress has read, by row index.
+    seen_tops: Vec<(usize, usize, BlockSignature)>,
     /// The window at the last snapshot, for the epoch rule.
     previous: Option<WindowRender>,
 }
@@ -452,11 +531,13 @@ impl Oracles {
         Self::default()
     }
 
-    /// Forget the blocks that were partial: after a reflow or a reset they
-    /// are erased or gone, and one that is left must be whole.
-    pub fn forget_rows(&mut self) {
-        self.partial.clear();
-        self.observed.clear();
+    /// Forget the partial blocks of `screen`, whose rows have all been
+    /// replaced: a reflow erases every block it cannot keep whole, and a fresh
+    /// store holds none, so whatever is found partial afterwards must be so on
+    /// its own.
+    pub(super) fn forget_screen(&mut self, screen: BufferType) {
+        self.partial.remove(&screen);
+        self.tops.remove(&screen);
     }
 
     /// The structure oracles, after one operation.
@@ -478,7 +559,66 @@ impl Oracles {
         }
         check_row_numbering(buffer)?;
         self.screen = buffer.kind();
-        self.check_rows(rows, buffer.clusters())
+        self.check_numbered_rows(rows, buffer.clusters(), buffer.row_number_at(0))
+    }
+
+    /// [`Self::check_rows`] over rows numbered from `first`, following the top
+    /// rows of the blocks from one check to the next.
+    fn check_numbered_rows(
+        &mut self,
+        rows: &[Row],
+        clusters: &ClusterTable,
+        first: RowNumber,
+    ) -> Result<(), OracleFailure> {
+        self.excuse_evicted_tops(rows, first);
+        self.check_rows(rows, clusters)?;
+        self.remember_tops(rows, first);
+        Ok(())
+    }
+
+    /// Record as partial every block whose top row was numbered below `first`,
+    /// the oldest row now retained, while rows of the block still are there.
+    /// An operation can erase a block and drop its top row at once, so the
+    /// rows are looked at: one must still hold its part of the block, or be
+    /// packed.
+    ///
+    /// Only a top row that has left the buffer is excused. A block torn while
+    /// its top row is retained, packed or not, is still reported.
+    fn excuse_evicted_tops(&mut self, rows: &[Row], first: RowNumber) {
+        let Some(tops) = self.tops.get_mut(&self.screen) else {
+            return;
+        };
+        let partial = self.partial.entry(self.screen).or_default();
+        tops.retain(|top| {
+            if top.number >= first {
+                return true;
+            }
+            if remnant_remains(rows, first, top) {
+                partial.insert(top.signature);
+            }
+            false
+        });
+    }
+
+    /// Replace the remembered top rows with the ones this check read, keeping
+    /// those whose row is packed and so could not be read.
+    fn remember_tops(&mut self, rows: &[Row], first: RowNumber) {
+        let tops = self.tops.entry(self.screen).or_default();
+        tops.retain(|top| {
+            top.number
+                .rows_after(first)
+                .and_then(|index| rows.get(index))
+                .is_some_and(Row::is_evicted)
+        });
+        tops.extend(
+            self.seen_tops
+                .drain(..)
+                .map(|(index, block_rows, signature)| TopRow {
+                    number: first.saturating_add(index),
+                    block_rows,
+                    signature,
+                }),
+        );
     }
 
     /// The block and row mark rules over `rows`.
@@ -491,6 +631,7 @@ impl Oracles {
         clusters: &ClusterTable,
     ) -> Result<(), OracleFailure> {
         self.observed.clear();
+        self.seen_tops.clear();
         for (index, row) in rows.iter().enumerate() {
             if row.is_evicted() {
                 continue;
@@ -526,13 +667,12 @@ impl Oracles {
     /// a signature not met has no remnant left, and a fresh block like it is
     /// held to being whole again.
     ///
-    /// A packed row cannot be read without decompressing it, so a block whose
-    /// top row is packed is invisible to the scan. An edit can tear such a
-    /// block (its lower rows, on the screen, are erased while the top row sits
-    /// in history), and an unscroll can later restore the top row on its own.
+    /// A packed row cannot be read without decompressing it, so what is left
+    /// of a partial block there is invisible to the scan, and comes back when
+    /// the row is unpacked (an unscroll, a read of the history).
     /// While any row is packed, the signatures remembered from earlier checks
-    /// are therefore kept alongside the ones just met: no new signature is
-    /// excused, and the memory is dropped again as soon as no row is packed,
+    /// are therefore kept alongside the ones just met: this adds no signature
+    /// to them, and the memory is dropped again as soon as no row is packed,
     /// when the scan is authoritative once more.
     fn remember_partials(&mut self, packed: PackedRows) {
         let mut kept = std::mem::take(&mut self.observed);
@@ -608,6 +748,9 @@ impl Oracles {
             text,
             column: origin_col,
         };
+        if dx == 0 && dy == 0 && geometry.rows() > 1 {
+            self.seen_tops.push((row, geometry.rows(), signature));
+        }
         if let Standing::Exempt(_) = self.standing(row, dy, geometry.rows(), signature) {
             return Ok(());
         }
@@ -1053,6 +1196,10 @@ mod tests {
         text_sizing::{TextScale, TextSizing},
     };
 
+    use super::super::{
+        driver::Session,
+        ops::{Header, Op},
+    };
     use super::*;
 
     static ONE: [TChar; 1] = [TChar::Ascii(b'a')];
@@ -1634,5 +1781,101 @@ mod tests {
         let mut oracles = Oracles::new();
         oracles.remember_partials(PackedRows::Present);
         assert!(!remembers(&oracles));
+    }
+
+    /// A buffer whose 2-row block has been scrolled into the history, with the
+    /// oracles having read it there and then seen its rows packed.
+    fn packed_block() -> (Session, Oracles) {
+        let mut session = Session::new(Header {
+            columns: 10,
+            rows: 3,
+            scrollback_limit: 8,
+            snapshot_spacing: 1,
+        });
+        let mut oracles = Oracles::new();
+        session.apply(&Op::Block {
+            sizing: sizing(2, 0),
+            text: "a".to_owned(),
+        });
+        for _ in 0..4 {
+            session.apply(&Op::LineFeed);
+        }
+        assert_eq!(oracles.check_structure(session.buffer()), Ok(()));
+        session.apply(&Op::CompactIdle(300));
+        session.apply(&Op::CompressIdle(300));
+        let rows = session.buffer().rows();
+        assert!(rows[0].is_evicted() && rows[1].is_evicted());
+        assert_eq!(oracles.check_structure(session.buffer()), Ok(()));
+        (session, oracles)
+    }
+
+    /// The lower row of the block of [`packed_block`] below a blank row.
+    fn lower_row_alone() -> Vec<Row> {
+        let lower = block_row(sizing(2, 0), 1, 1, TChar::Ascii(b'a'), 0);
+        vec![row_of(Vec::new()), row_of(lower)]
+    }
+
+    #[test]
+    fn a_block_whose_packed_top_row_is_retained_is_still_held_to_being_whole() {
+        let (session, mut oracles) = packed_block();
+        let first = session.buffer().row_number_at(0);
+        assert_eq!(
+            oracles.check_numbered_rows(&lower_row_alone(), session.buffer().clusters(), first),
+            Err(OracleFailure::OrphanCell { row: 1, col: 0 })
+        );
+    }
+
+    /// A readable top row of a block above its packed second row.
+    ///
+    /// A guard against a layout not yet observed from real operations. It is
+    /// made by hand, from the block's two rows copied before and after the
+    /// history is compressed, and is not taken from a failure: it tests that
+    /// the oracle does not read a packed row, not anything the buffer does.
+    #[test]
+    fn a_block_reaching_into_a_packed_row_is_checked_without_reading_it() {
+        let mut session = Session::new(Header {
+            columns: 10,
+            rows: 3,
+            scrollback_limit: 8,
+            snapshot_spacing: 1,
+        });
+        session.apply(&Op::Block {
+            sizing: sizing(2, 0),
+            text: "a".to_owned(),
+        });
+        for _ in 0..4 {
+            session.apply(&Op::LineFeed);
+        }
+        session.apply(&Op::CompactIdle(300));
+        let top = session.buffer().rows()[0].clone();
+        session.apply(&Op::CompressIdle(300));
+        let lower = session.buffer().rows()[1].clone();
+        assert!(!top.is_evicted() && lower.is_evicted(), "setup");
+        assert!(top.cells()[0].multicell().is_some(), "setup");
+
+        assert_eq!(
+            Oracles::new().check_rows(&[top, lower], session.buffer().clusters()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_block_whose_packed_top_row_was_evicted_is_known_to_be_partial() {
+        let (session, mut oracles) = packed_block();
+        // The oldest retained row is now the block's lower one, still packed;
+        // then a row is put in above it.
+        let first = session.buffer().row_number_at(1);
+        assert_eq!(
+            oracles.check_numbered_rows(
+                &session.buffer().rows()[1..],
+                session.buffer().clusters(),
+                first
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            oracles.check_numbered_rows(&lower_row_alone(), session.buffer().clusters(), first),
+            Ok(())
+        );
     }
 }
