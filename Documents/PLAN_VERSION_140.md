@@ -73,7 +73,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Pending merge | None                  |
-| 264 | Insert-Mode Text Never Wraps         | Small  | Stub          | Task 263              |
+| 264 | Insert-Mode Text Never Wraps         | Small  | In progress   | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Planned       | None; before Task 96  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
@@ -2124,7 +2124,7 @@ agrees to share the machine.
 
 ## Task 264 — Insert-Mode Text Never Wraps
 
-**Stub.** Allocated by the maintainer from 263.C3. Decomposed when activated.
+**Activated 2026-12-28.** Allocated by the maintainer from 263.C3.
 
 Text typed in insert mode (IRM) past the last column is lost instead of wrapping.
 
@@ -2138,13 +2138,72 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Reference terminals, from source:** xterm (`dotext`) resolves the pending wrap with `WrapLine` before the
   write that calls `InsertChar`. Ghostty (`print`) also wraps first, and then inserts only when not at the end of
   the line. tmux (`screen_write_cell`) opens the columns first, but that leaves its cursor past the last
-  column, so it still wraps. kitty's draw loop inserts after its own wrap check; confirm that at activation.
+  column, so it still wraps. kitty (0.51.1, `draw_text_loop`) wraps, then opens the columns, then writes.
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
 - **Also here:** 263.C11, 263.C14, 263.C17, 263.C18, 263.C22 to 263.C24, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
+
+### Task 264 activation pass
+
+Run on `4ff2b0d0` in a scratch copy, and read from xterm 415, kitty 0.51.1, Ghostty `main` and fish 4.9.3.
+
+- **Wide characters are lost too.** At 10 columns in insert mode, `中文中文中文中` loses the fifth character. A wide
+  character that does not fit also pushes out the character in the last column before it wraps.
+- **Text sizing blocks already wrap.** `draw_block` finds its place before it opens columns.
+- **DECAWM off already matches replace mode,** for a narrow and for a wide character.
+- **`holds_whole_block` does miss a remnant.** A restore copies the top row that DECALN left as if it were whole.
+- **263.C18 matches xterm.** `do_erase_display` compares the cursor with `max_col`, which is not halved.
+
+### Task 264 rulings
+
+All by the orchestrator, 2026-12-28.
+
+- **`R264.1`** — 264.1 to 264.4 and 264.7 wait for Task 81's pull request (#753), which edits their files.
+- **`R264.2`** — a wide character that does not fit wraps, leaves the last column alone, and opens its columns on the new row,
+  as in xterm and kitty. Ghostty does not open them there.
+- **`R264.3`** — columns open only up to the right margin, and none with the cursor outside the margins. This is ICH's rule.
+- **`R264.4`** — insert-mode text on the lower row of a tall block moves past it, **unless Task 249 decided otherwise. It did:**
+  `R249.1` (maintainer) lists IRM among the cell edits that erase a block whole (`DESIGN_DECISIONS.md`, "Erasing a
+  Text-Sizing Block Erases It Whole, History Included"). **Not done.** Today's erase stays, and so does its test.
+- **`R264.5`** — 263.C17 aims at what an ordinary screen does with the same text: the mark is dropped.
+- **`R264.6`** — 263.C18 closes as matching xterm.
+- **`R264.7`** — 263.C23 closes as a documented limit and `FUTURE_PLANS.md` B.89 stays open. Judging the write would split real
+  lines: line editors move to a wrapped row and rewrite it from column 0.
+- **`R264.8`** — 263.C24 closes as fish's own choice, once one recorded session confirms what its source says.
+- **`R264.9`** — 264.C1 is fixed here, as 264.3.
+
+### Task 264 subtasks
+
+One worktree, so they run in sequence. A failing test comes first and is committed with its fix.
+
+- **264.1 — Insert-mode benchmarks.** Narrow, wide, mid-row and wrapping text through `handle_incoming_data`, which reads the same
+  before and after the fix. Lands before 264.2, which needs the baseline. **Waits** (`R264.1`).
+- **264.2 — The fix.** Insert mode moves into the buffer's write loop: take the wrap, open the columns, write. ICH keeps
+  `settle_wrap`. The fuzz driver's copy of the old loop goes. Tests: the reproduction, wide characters, DECAWM off,
+  margins, double-width rows. Callgrind on insert and replace. **Waits** (`R264.1`).
+- **264.3 — REP honours insert mode** (264.C1). **Waits** (`R264.1`).
+- **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Waits** (`R264.1`).
+- **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
+  at every row.
+- **264.6 — 263.C17.** A margin scroll that moves a recorded column drops the record, and a wrap that causes such a scroll is
+  recorded. `Row` and `Cell` do not grow. **Waits:** `advance_row_for_wrap` is in `buffer/mod.rs`, which #753 edits.
+- **264.7 — 263.C22.** A new fuzz operation for EL 0 on a wrapped row, seeds, and a count before and after. Committed inputs
+  decode as before. **Waits** (`R264.1`).
+- **264.8 — Documents.** This plan, `DESIGN_DECISIONS.md`, the IRM entry under `docs/vt/`, and the changelog, which says that wide
+  characters were lost as well.
+- **264.9 — Branch review and fixes.**
+
+**Stays open after this task:** 263.C6 and the increase of `R263.11`. Both wait for 14 nightly runs, which began on
+2026-12-28.
+
+### Task 264 cleanup entries
+
+- **264.C1 — REP ignores insert mode.** Found during activation; not part of the original task. `handle_repeat_character` calls
+  `insert_clusters` directly, so `CSI b` overwrites where the same typed text would shift. xterm (`CASE_REP` calls
+  `dotext`) and kitty (`screen_repeat_character` calls `screen_draw_text`) both shift. **Scheduled:** 264.3.
 
 ### Task 264: copying what is left of a tall block
 
