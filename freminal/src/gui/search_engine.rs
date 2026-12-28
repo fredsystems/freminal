@@ -455,7 +455,10 @@ impl SearchText {
         if query.query.text.is_empty() {
             return ScanOutcome::Finished(results);
         }
-        // The columns of one row's matches, left to right.
+        // The columns of one row's matches, left to right: the last ones, no
+        // more than there is room for. A row can hold far more matches than it
+        // has columns, because a single text sizing block can carry thousands
+        // of characters in one column.
         let mut found = Vec::new();
         for index in (0..self.rows.len()).rev() {
             if control.before_row() == ScanStep::Abandon {
@@ -477,31 +480,50 @@ impl SearchText {
                 }
                 continue;
             }
-            found.clear();
-            found.extend(spans);
+            results.total = keep_last(&mut found, spans, room);
             let number = self.first_row.saturating_add(index);
             // Newest first, so reversed here and put back in order at the end.
             results
                 .matches
-                .extend(
-                    found
-                        .iter()
-                        .rev()
-                        .take(room)
-                        .map(|&(col_start, col_end)| MatchSpan {
-                            row: number,
-                            col_start,
-                            col_end,
-                        }),
-                );
-            if found.len() > room {
-                results.total = MatchTotal::Capped;
+                .extend(found.iter().rev().map(|&(col_start, col_end)| MatchSpan {
+                    row: number,
+                    col_start,
+                    col_end,
+                }));
+            if results.total == MatchTotal::Capped {
                 break;
             }
         }
         results.matches.reverse();
         ScanOutcome::Finished(results)
     }
+}
+
+/// Put the last `room` of `spans` in `kept`, in order, holding no more than
+/// that at any time. `Capped` when there were more.
+fn keep_last<T>(kept: &mut Vec<T>, mut spans: impl Iterator<Item = T>, room: usize) -> MatchTotal {
+    kept.clear();
+    kept.extend(spans.by_ref().take(room));
+    if kept.len() < room {
+        // All of them. Asking for another would search the row's end again.
+        return MatchTotal::Exact;
+    }
+    let mut total = MatchTotal::Exact;
+    // Past the room, each one more takes the place of the oldest kept.
+    let mut oldest = 0;
+    for span in spans {
+        total = MatchTotal::Capped;
+        if let Some(slot) = kept.get_mut(oldest) {
+            *slot = span;
+        }
+        oldest = if oldest + 1 < kept.len() {
+            oldest + 1
+        } else {
+            0
+        };
+    }
+    kept.rotate_left(oldest);
+    total
 }
 
 impl fmt::Debug for SearchText {
@@ -759,6 +781,33 @@ mod tests {
         assert_eq!(results.matches.len(), MATCH_CAP);
         assert_eq!(results.total, MatchTotal::Capped);
         assert_eq!(positions(&results).first(), Some(&(2, 0)));
+    }
+
+    /// One row alone can pass the cap: a program can put thousands of
+    /// characters in each column of it.
+    #[test]
+    fn one_row_past_the_cap_keeps_its_rightmost_matches() {
+        let results = scan(&rows_of_a(&[MATCH_CAP + 5]), literal("a"));
+        assert_eq!(results.total, MatchTotal::Capped);
+        assert_eq!(results.matches.len(), MATCH_CAP);
+        assert_eq!(results.matches[0].col_start, 5);
+        assert_eq!(results.matches[MATCH_CAP - 1].col_start, MATCH_CAP + 4);
+    }
+
+    #[test]
+    fn keeping_the_last_matches_never_holds_more_than_there_is_room_for() {
+        for (there, total) in [
+            (9, MatchTotal::Exact),
+            (10, MatchTotal::Exact),
+            (11, MatchTotal::Capped),
+            (100_000, MatchTotal::Capped),
+        ] {
+            let mut kept = Vec::new();
+            assert_eq!(keep_last(&mut kept, 0..there, 10), total, "{there}");
+            let expected: Vec<i32> = ((there - 10).max(0)..there).collect();
+            assert_eq!(kept, expected);
+            assert!(kept.capacity() <= 40, "held {} at once", kept.capacity());
+        }
     }
 
     /// The cap falls inside the oldest row, which gives up its leftmost
