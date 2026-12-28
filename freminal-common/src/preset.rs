@@ -93,11 +93,11 @@ pub enum PresetError {
 /// Environment variables, names to values.
 ///
 /// A value may be a token or a password, so the `Debug` output shows the names
-/// only, a value of the wrong type fails to load without being quoted, and
-/// there is no `Display` implementation.
+/// only and there is no `Display` implementation. A value of the wrong type
+/// needs no handling here: no parse error quotes a value.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(transparent))]
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PresetEnv(BTreeMap<String, String>);
 
@@ -130,25 +130,15 @@ impl fmt::Debug for PresetEnv {
     }
 }
 
-impl<'de> Deserialize<'de> for PresetEnv {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        // The serde message for a value of the wrong type quotes the value,
-        // and this one may be a secret, so the failure says only what was
-        // expected.
-        BTreeMap::deserialize(deserializer).map(Self).map_err(|_| {
-            <D::Error as serde::de::Error>::custom("env must be a table of names to strings")
-        })
-    }
-}
-
 /// Reads `T` from a table, and fails with `message` for any other value.
 ///
-/// The serde message for a value of the wrong type quotes the value, and here
-/// that can be a secret: `env` written one level too high is read as a preset
-/// called `env`. Errors from inside the table are `T`'s own.
+/// This check is needed for safety: `ParseDetail` does not make it redundant.
+/// A derived struct is also read from an array, field by field, so under
+/// `[presets]`, `env = ["SECRET"]` (an `env` written one level too high, as a
+/// list) would load as a preset named `env` whose first field, a theme name, is
+/// `SECRET`. That is no parse error, so `ParseDetail` never sees it, and
+/// [`Preset::validate`] then quotes the name it refuses, as it should for a
+/// theme name. Errors from inside the table are `T`'s own.
 struct TableOnly<T> {
     message: &'static str,
     target: PhantomData<T>,
@@ -211,7 +201,8 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for TableOnly<T> {
     }
 }
 
-/// A [`Preset`] that must be written as a table.
+/// A [`Preset`] that must be written as a table, for the safety reason given
+/// on [`TableOnly`].
 struct PresetTable(Preset);
 
 impl<'de> Deserialize<'de> for PresetTable {
@@ -496,6 +487,22 @@ mod tests {
         }
     }
 
+    /// Read as a preset, this would be no parse error: `env` would be a preset
+    /// named `env` whose theme is `SECRET`, and validation would quote it.
+    #[test]
+    fn a_list_written_as_a_preset_is_not_loaded_and_quoted_as_a_theme_name() {
+        let error = Config::from_toml_str("[presets]\nenv = [\"SECRET\"]\n")
+            .expect_err("a list is not a preset");
+
+        let shown = error.to_string();
+        assert!(
+            shown.contains("a preset must be a table of settings"),
+            "{shown}"
+        );
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(!format!("{error:?}").contains("SECRET"));
+    }
+
     #[test]
     fn a_value_where_the_presets_section_belongs_is_rejected_without_quoting_it() {
         for toml in [
@@ -514,7 +521,7 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "TOML parse error: line 3, column 8: unknown variant `loud`, \
+            "TOML parse error: line 3, column 8: presets.work.bell: unknown variant, \
              expected one of `visual`, `none`, `audio`, `both`"
         );
     }
@@ -522,20 +529,33 @@ mod tests {
     #[test]
     fn an_env_of_the_wrong_type_is_rejected_without_quoting_it() {
         let cases = [
-            ("[presets.x]\nenv = \"TOKEN=SECRET-ENV\"\n", "SECRET-ENV"),
-            ("[presets.x]\nenv = { TOKEN = 90210 }\n", "90210"),
-            ("[presets.x.env]\nTOKEN = 90210\n", "90210"),
-            ("[presets.x.env]\nTOKEN = [\"SECRET-ENV\"]\n", "SECRET-ENV"),
+            (
+                "[presets.x]\nenv = \"TOKEN=SECRET-ENV\"\n",
+                "SECRET-ENV",
+                "presets.x.env: invalid type: string, expected a map",
+            ),
+            (
+                "[presets.x]\nenv = { TOKEN = 90210 }\n",
+                "90210",
+                "presets.x.env.TOKEN: invalid type: integer, expected a string",
+            ),
+            (
+                "[presets.x.env]\nTOKEN = 90210\n",
+                "90210",
+                "presets.x.env.TOKEN: invalid type: integer, expected a string",
+            ),
+            (
+                "[presets.x.env]\nTOKEN = [\"SECRET-ENV\"]\n",
+                "SECRET-ENV",
+                "presets.x.env.TOKEN: invalid type: sequence, expected a string",
+            ),
         ];
 
-        for (toml, secret) in cases {
+        for (toml, secret, message) in cases {
             let error = Config::from_toml_str(toml).expect_err("the env has the wrong type");
 
             let shown = error.to_string();
-            assert!(
-                shown.contains("env must be a table of names to strings"),
-                "{shown}"
-            );
+            assert!(shown.contains(message), "{shown}");
             assert!(!shown.contains(secret), "{shown}");
             let debugged = format!("{error:?}");
             assert!(!debugged.contains(secret), "{debugged}");

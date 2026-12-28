@@ -1296,7 +1296,7 @@ An implementer that needs a file outside its list stops and reports.
   `78.C3` is fixed here. _Tests:_ a save and restore keeps the preset and sends no command; a saved
   layout opened later does send it. The save-or-skip rule from Task 265 is unchanged: a restored pane
   gets no command, so it still counts as having had no input.
-- **78.10 — Menu entries.** _Files:_ `menu.rs` (free since Task 265 merged). "New Tab with
+- **78.10 — Menu entries. Done 2026-12-28.** _Files:_ `menu.rs` (free since Task 265 merged). "New Tab with
   Preset…" and "Switch Preset…", through `pending_menu_actions`. _Tests:_ each queues its action.
 - **78.11 — Documentation and branch review.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
   (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, and
@@ -1374,6 +1374,31 @@ An implementer that needs a file outside its list stops and reports.
   no managed config.
 - **The preset list holds its order while a name is edited (orchestrator, 2026-12-28).** It is sorted by
   name at rest. A row that moves away while its name is typed is a defect, not a matter of taste.
+- **`R78.20` (orchestrator, 2026-12-28) — the fuzz seeds are unblocked: Task 263 has merged.** 78.11 seeds
+  both `config_toml` and `layout_toml`, including `env` and `[layout.variables]` with wrong types, the
+  shape that leaked. Task 81 holds `fuzz/src/lib.rs`, `fuzz/README.md`, `terminal_state.rs` and
+  `multicell_ops`; they stay untouched here.
+- **To confirm by hand, not to revisit (orchestrator, 2026-12-28):** a pane that was switched to another
+  preset comes back from a saved session with that preset's shell and environment, not those of the
+  program that was running. It follows from saving only the name. It goes on a hands-on checklist as well
+  as in the documentation, because someone who meets it by accident will take it for a fault.
+- **`R78.21` (orchestrator, 2026-12-28) — `ParseDetail` drops the value a wrong-type error quotes
+  (`78.C9`).** The user has the file, and the error keeps the line and column, so the quoted value tells
+  them nothing new. It is only a way for the value to reach a log or a toast. Whatever the general fix
+  makes unnecessary in the earlier, per-field fixes is removed, and the commit says which special cases
+  stay and why.
+  An unknown word in a setting with fixed choices is dropped too, by the same reasoning; the list of
+  accepted values stays. **Values are dropped, keys never are:** a key is not a secret, and an error with
+  neither would be worse than before.
+  **The file-transfer password keeps its own handling even if a test shows it redundant:** that field is
+  always a secret, and today's tests say nothing about a later `ParseDetail`. A comment there says the
+  overlap is deliberate. A special case that is redundant for safety but gives the clearer message also
+  stays, and the commit says it stays for clarity.
+- **`R78.22` (orchestrator, 2026-12-28) — the fuzz check for quoted values is `FUTURE_PLANS.md` B.103**, not
+  this task.
+- **`R78.23` (orchestrator, 2026-12-28) — refusing a list in every section is `FUTURE_PLANS.md` B.104**, not
+  this task. Until then the rule for a new section is a comment in `config.rs`, where its author will
+  meet it.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1425,13 +1450,30 @@ All of them are older than this task.
   _Impact:_ the first half affects every user of a tall Settings tab. 78.8 handles both for the Presets
   tab only. _Home:_ `FUTURE_PLANS.md` B.102 (`R78.18`, `R78.19`), which holds the detail: a change to the
   whole Settings window needs its own review.
-- **`78.C8` — A layout variable's value can be shown in an error** (`freminal-common/src/layout.rs`,
+- **`78.C8` — A layout variable's value can be shown in an error** — **fixed 2026-12-28** (`freminal-common/src/layout.rs`,
   `LayoutMeta::variables`). The fault of `78.C3` one table higher, found while fixing it. _Reproduced:_
   `token = 90210` under `[layout.variables]` is quoted in the load error, `variables = "token=SECRET"` is
   quoted whole, and `Debug` of a layout shows every value. _Impact:_ low: a secret kept in a variable and
   used as `${token}` in `env` reaches the log and the toast when it is mistyped. _Fix:_ a type for the
   table that fails with a fixed message and shows names only. _Tests:_ each case above. _Home:_ this
   task, next.
+- **`78.C9` — A wrong-type error quotes the value, whatever the field** — **fixed 2026-12-28** (`ParseDetail`,
+  `freminal-common/src/config.rs`). The cause behind `78.C3` and `78.C8`: every config and layout parse
+  error goes through `ParseDetail::new`, which drops the quoted source line but keeps serde's message,
+  and that quotes the value. _Reproduced:_ `security = "..."` quoted the whole
+  string, because only the password field is protected, not its section. _Impact:_ low, as above. _Fix:_
+  drop the quoted value there, keep the kind, what was expected, and the position; then remove the
+  per-field handling this makes unnecessary (`R78.21`). `Debug` output is not covered: a secret still
+  needs its own type. _Home:_ this task, after `78.C8`. _Also:_ no
+  parse error named its key before, so each now gives the path, such as `presets.work.bell`. _Left as they
+  are:_ messages about a value that loaded and was then refused still quote it on purpose (an unknown
+  theme name, an invalid `[shell] term`, a bad key combination). **Quoting
+  there depends on the parse layer:** serde reads a list where a table belongs, field by field, so a
+  misplaced value can load as a theme name and then be quoted. `[presets]` with `env = ["SECRET"]` did
+  exactly that, which is why "a preset must be a table of settings" stays and is not made redundant by
+  this fix. Only presets have that check (the rest is B.104). `theme = ["SECRET"]` still loads and is quoted; that is
+  accepted, because nothing next to it holds secrets, so no ordinary mistake puts one there. A new
+  section that holds secrets beside a value `validate` quotes needs the same check.
 
 ---
 

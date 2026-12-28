@@ -634,7 +634,7 @@ impl FreminalGui {
             layout: LayoutMeta {
                 name: layout_name,
                 description: None,
-                variables: std::collections::BTreeMap::new(),
+                variables: freminal_common::layout::LayoutVariables::default(),
             },
             windows,
             tab_groups: Vec::new(),

@@ -61,7 +61,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::ParseDetail;
+use crate::parse_detail::ParseDetail;
 use crate::preset::PresetEnv;
 use crate::tab_group::{GroupCollapse, TabGroupColor};
 
@@ -341,8 +341,40 @@ pub struct LayoutMeta {
     pub description: Option<String>,
 
     /// Named variable defaults.  Can be overridden on the CLI via `--var`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub variables: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "LayoutVariables::is_empty")]
+    pub variables: LayoutVariables,
+}
+
+/// The `[layout.variables]` table: variable names to default values.
+///
+/// A value may be a token or a password, so the `Debug` output shows the names
+/// only and there is no `Display` implementation. A value of the wrong type
+/// needs no handling here: no parse error quotes a value.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LayoutVariables(BTreeMap<String, String>);
+
+impl LayoutVariables {
+    /// Returns `true` if no variables are set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The names and values. For substitution only: never log a value, print
+    /// it or put it in an error.
+    #[must_use]
+    pub const fn vars(&self) -> &BTreeMap<String, String> {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for LayoutVariables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LayoutVariables(names: ")?;
+        f.debug_set().entries(self.0.keys()).finish()?;
+        f.write_str(")")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -505,7 +537,8 @@ impl Layout {
         positional: &[String],
         overrides: &HashMap<String, String>,
     ) -> Self {
-        let mut vars: HashMap<String, String> = self.layout.variables.clone().into_iter().collect();
+        let mut vars: HashMap<String, String> =
+            self.layout.variables.vars().clone().into_iter().collect();
         for (k, v) in overrides {
             vars.insert(k.clone(), v.clone());
         }
@@ -1370,6 +1403,107 @@ project_dir = "~/default"
                 errors[0].1.clone(),
             ] {
                 assert!(!shown.contains(secret), "{line}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn debug_output_of_a_layout_shows_variable_names_and_no_values() {
+        let layout = Layout::from_str_content(
+            Path::new("l.toml"),
+            "[layout.variables]\ntoken = \"SECRET-VAR\"\n\n[[tabs]]\n\n[[tabs.panes]]\nid = \"p\"\n",
+        )
+        .expect("parse");
+        let applied = layout.apply_variables(&[], &HashMap::new());
+        let resolved = applied.resolve().expect("resolve");
+
+        for shown in [
+            format!("{layout:?}"),
+            format!("{layout:#?}"),
+            format!("{applied:?}"),
+        ] {
+            assert!(shown.contains("token"), "{shown}");
+            assert!(!shown.contains("SECRET-VAR"), "{shown}");
+        }
+        for shown in [format!("{resolved:?}"), format!("{resolved:#?}")] {
+            assert!(!shown.contains("SECRET-VAR"), "{shown}");
+        }
+    }
+
+    /// The table has no error handling of its own.
+    #[test]
+    fn a_wrongly_typed_variable_is_never_quoted() {
+        for (text, secret) in [
+            ("[layout.variables]\ntoken = 90210", "90210"),
+            ("[layout.variables]\ntoken = [\"SECRET-VAR\"]", "SECRET-VAR"),
+            ("[layout]\nvariables = \"token=SECRET-VAR\"", "SECRET-VAR"),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("l.toml");
+            std::fs::write(&path, text).expect("write the layout");
+
+            let err = Layout::from_file(&path).expect_err(text);
+            let (_, errors) = discover_layouts_with_errors(dir.path());
+
+            assert!(err.to_string().contains(": layout.variables"), "{err}");
+            for shown in [
+                err.to_string(),
+                format!("{err:?}"),
+                format!("{err:#?}"),
+                errors[0].1.clone(),
+            ] {
+                assert!(!shown.contains(secret), "{text}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn variables_are_written_as_a_plain_table() {
+        let text = "[layout.variables]\nbeta = \"2\"\nalpha = \"1\"\n";
+        let layout = Layout::from_str_content(Path::new("l.toml"), text).expect("parse");
+
+        let written = layout.to_toml_string().expect("serialize");
+
+        assert!(
+            written.contains("[layout.variables]\nalpha = \"1\"\nbeta = \"2\"\n"),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn a_layout_parse_error_names_the_key_in_its_arrays() {
+        for (text, value, shown) in [
+            (
+                "[[tabs]]\n[[tabs.panes]]\nid = \"a\"\n[[tabs.panes]]\nid = \"b\"\n\
+                 env = { T = 90210 }",
+                "90210",
+                ": tabs[0].panes[1].env",
+            ),
+            (
+                "[[windows]]\n[[windows.tabs]]\n[[windows.tabs.panes]]\nid = 90210",
+                "90210",
+                ": windows[0].tabs[0].panes[0].id: invalid type: integer, expected a string",
+            ),
+            (
+                "tabs = [{ panes = [\"SECRET\"] }]",
+                "SECRET",
+                ": tabs[0].panes[0]: invalid type: string, expected struct LayoutPane",
+            ),
+            (
+                "[layout.variables]\ntoken = 90210",
+                "90210",
+                ": layout.variables.token: invalid type: integer, expected a string",
+            ),
+            (
+                "layout = \"SECRET\"",
+                "SECRET",
+                ": layout: invalid type: string, expected struct LayoutMeta",
+            ),
+        ] {
+            let err = Layout::from_str_content(Path::new("l.toml"), text).expect_err(text);
+            assert!(err.to_string().contains(shown), "{text}: {err}");
+            for shown in [err.to_string(), format!("{err:?}")] {
+                assert!(!shown.contains(value), "{text}: {shown}");
             }
         }
     }
@@ -2407,6 +2541,7 @@ id = \"r\"\n";
             layout
                 .layout
                 .variables
+                .vars()
                 .get("description")
                 .map(String::as_str),
             Some("first\n[not a table]\n[[nor this]]\nlast"),

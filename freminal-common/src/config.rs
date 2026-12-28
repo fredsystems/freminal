@@ -18,6 +18,7 @@ use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
+pub use crate::parse_detail::ParseDetail;
 use crate::preset::PresetsConfig;
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
@@ -81,7 +82,10 @@ pub struct Config {
     /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
-
+    // New sections go above this comment.
+    // A new section that holds secrets next to a value `validate` quotes needs
+    // its own table check; see the presets check (`TableOnly` in preset.rs)
+    // for why.
     /// Indicates which external tool manages this config file.
     ///
     /// When set (e.g. `"home-manager"`), the settings modal opens in read-only
@@ -815,8 +819,9 @@ fn deserialize_file_transfer_password<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    // The serde message for a value of the wrong type quotes the value, and
-    // this one may be a password, so the failure says only what was expected.
+    // `ParseDetail` already drops the value from a wrong-type message. The
+    // overlap is deliberate: this field is always a secret, so its own error
+    // holds none either.
     let raw = Option::<String>::deserialize(deserializer).map_err(|_| {
         <D::Error as serde::de::Error>::custom("the file-transfer password must be a string")
     })?;
@@ -2343,13 +2348,13 @@ impl SelectionConfig {
 /// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(transparent)]
 pub struct KeybindingsConfig {
     /// Override map: action name → key combo string.
     ///
     /// Stored as flat key-value pairs so that the TOML representation is a
-    /// simple table of `action = "combo"` entries.
-    #[serde(flatten)]
+    /// simple table of `action = "combo"` entries. The struct is transparent
+    /// and not flattened so that an error keeps the position of its entry.
     pub overrides: HashMap<String, String>,
 }
 
@@ -2560,6 +2565,8 @@ impl Config {
         self.managed_by.is_some()
     }
 
+    /// Before quoting a value of a new section here, read the comment after the
+    /// section fields of [`Config`].
     fn validate(&self) -> Result<(), ConfigError> {
         if !(4.0..=96.0).contains(&self.font.size) {
             return Err(ConfigError::Validation(format!(
@@ -2660,48 +2667,6 @@ impl Config {
 // ---------------------------------------------------------------------------------------------
 //  Errors
 // ---------------------------------------------------------------------------------------------
-/// Where in a config text a parse failed, and why, without any of its text.
-///
-/// `toml::de::Error` displays a snippet of the offending line, and a line of a
-/// config can hold the file-transfer password. This keeps the parser's message
-/// and the position and drops the snippet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseDetail {
-    message: String,
-    /// 1-based line and column of the start of the error, when it has a span.
-    position: Option<(usize, usize)>,
-}
-
-impl ParseDetail {
-    pub(crate) fn new(error: &toml::de::Error, source: &str) -> Self {
-        let position = error.span().map(|span| {
-            let mut start = span.start.min(source.len());
-            while !source.is_char_boundary(start) {
-                start -= 1;
-            }
-            let before = &source[..start];
-            let line = before.matches('\n').count() + 1;
-            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-            (line, before[line_start..].chars().count() + 1)
-        });
-        Self {
-            message: error.message().to_owned(),
-            position,
-        }
-    }
-}
-
-impl std::fmt::Display for ParseDetail {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.position {
-            Some((line, column)) => {
-                write!(f, "line {line}, column {column}: {}", self.message)
-            }
-            None => f.write_str(&self.message),
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("I/O error reading {path}: {source}")]
@@ -5512,6 +5477,88 @@ mode = "both"
                 toml_str.contains(&format!("macos_option_as_alt = \"{text}\"")),
                 "expected macos_option_as_alt = {text:?} in:\n{toml_str}"
             );
+        }
+    }
+
+    /// The error for `text`, which must not show `value`.
+    fn parse_error_without(text: &str, value: &str) -> String {
+        let err = Config::from_toml_str(text).expect_err(text);
+        for shown in [err.to_string(), format!("{err:?}"), format!("{err:#?}")] {
+            assert!(!shown.contains(value), "{text}: {shown}");
+        }
+        err.to_string()
+    }
+
+    #[test]
+    fn a_parse_error_names_the_key_and_never_the_value() {
+        for (text, value, shown) in [
+            (
+                "[presets.work]\nbell = \"loud\"",
+                "loud",
+                "line 2, column 8: presets.work.bell: unknown variant, expected one of \
+                 `visual`, `none`, `audio`, `both`",
+            ),
+            (
+                "presets = { work = { bell = \"loud\" } }",
+                "loud",
+                "line 1, column 29: presets.work.bell: unknown variant, expected one of \
+                 `visual`, `none`, `audio`, `both`",
+            ),
+            (
+                "[security]\nallow_clipboard_read = \"SECRET\"",
+                "SECRET",
+                "line 2, column 24: security.allow_clipboard_read: invalid type: string, \
+                 expected a boolean",
+            ),
+            (
+                "security = \"kitty_file_transfer_password=SECRET\"",
+                "SECRET",
+                "line 1, column 12: security: invalid type: string, expected struct \
+                 SecurityConfig",
+            ),
+            (
+                "[keybindings]\ncopy = 90210",
+                "90210",
+                "line 2, column 8: keybindings.copy: invalid type: integer, expected a string",
+            ),
+            (
+                "[presets.\"a.b \\\"q\\\"\\n\"]\nbell = \"SECRET\"",
+                "SECRET",
+                "line 2, column 8: presets.\"a.b \\\"q\\\"\\n\".bell: unknown variant, \
+                 expected one of `visual`, `none`, `audio`, `both`",
+            ),
+        ] {
+            let err = parse_error_without(text, value);
+            assert!(err.ends_with(shown), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_names_no_key_and_quotes_nothing() {
+        for (text, shown) in [
+            (
+                "[security]\nkitty_file_transfer_password = \"SECRET",
+                "line 2, column 39: invalid basic string, expected `\"`",
+            ),
+            (
+                "[font]\nsize = 1\nsize = 90210",
+                "line 3, column 1: duplicate key",
+            ),
+            (
+                "font = SECRET",
+                "line 1, column 8: string values must be quoted, expected literal string",
+            ),
+        ] {
+            let value = if text.contains("SECRET") {
+                "SECRET"
+            } else {
+                "90210"
+            };
+            let err = parse_error_without(text, value);
+            assert!(err.ends_with(shown), "{err}");
+            for key in ["security", "kitty", "font:", "size"] {
+                assert!(!err.contains(key), "{err}");
+            }
         }
     }
 

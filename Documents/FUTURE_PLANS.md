@@ -1537,6 +1537,64 @@ tab can be reached.
 
 ---
 
+### B.103 — A Fuzz Check That No Config Value Is Quoted
+
+**Severity: Low** | **Reference: `R78.22`**
+
+A layout's `env` and `[layout.variables]` both once quoted a mistyped value in a load error or in `Debug`
+output, and a value there can be a secret. The `config_toml` and `layout_toml` fuzz targets cannot notice
+that: they discard the error unread, so their seeds find panics and hangs only.
+
+**Most of the need is already met.** `ParseDetail`, which every config and layout parse error goes
+through, drops the quoted value whatever the field (`78.C9`), and unit tests guard it. What a fuzz check
+would add is mainly `Debug` output, where each secret needs its own type and nothing notices a new field
+without one.
+
+**Two ways were considered:**
+
+- **Build the TOML from structured input**, so the target knows which strings are values. Both targets
+  take raw bytes, so this rewrites them and their seeds.
+- **Markers on raw bytes.** If the input is valid TOML, parse it again as a plain tree, replace each value
+  with a unique marker, load the result, and check that no marker is shown. Roughly 100 to 150 lines and
+  a `toml` dependency in `fuzz/Cargo.toml`.
+  `ParseDetail` already walks a parsed file to name the key that is wrong, but that saves little here: it
+  is private, borrows the source, and looks for the one entry at an error's position. The check has to
+  visit every value, replace it and write the file out again.
+
+**Why it is deferred: the list it needs.** "No value may appear" is false today. Validation errors quote
+values on purpose (`"draculaa" is not a recognized theme slug`), and a layout's `Debug` output shows its
+commands and folders. So the check needs a list of the fields that may be shown, kept up to date by hand.
+A new field failing until someone lists it is the useful part, and also the upkeep.
+**Trigger:** another secret found in `Debug` output, or a config section that holds several secrets.
+**Scope:** Small to build, with lasting upkeep.
+
+---
+
+### B.104 — Refuse a List Where a Table Belongs, in Every Config and Layout Section
+
+**Severity: Low** | **Reference: `R78.23`**
+
+serde reads a derived struct from a list as well as from a table, field by field. So `theme = ["SECRET"]`
+loads, `SECRET` becomes the dark theme's name, and `Config::validate` then refuses it and quotes it. That
+is no parse error, so `ParseDetail`, which keeps values out of those, never sees it. Quoting an unknown
+theme name is right in itself; the fault is that something else could get there.
+
+**Presets are guarded today**, because an ordinary slip leaked there: `env` holds secrets and sits one
+level below the preset's table, and `[presets]` with `env = ["SECRET"]` loaded as a preset named `env`.
+`TableOnly` in `preset.rs` refuses it. **The other sections are judged unlikely to leak, not safe:**
+nothing next to a quoted value there holds secrets, so someone would have to write a password as a list
+under `theme`. Until this is done, a new section that holds secrets beside a value `validate` quotes needs
+its own check. A comment in `config.rs` says so.
+
+**Approach:** make every section, and every table inside a layout, refuse anything but a table, in one
+place and not type by type. `TableOnly` is the starting point. Keep the message ("must be a table") and
+the key path. The cost: a config that writes a section as a list loads today and would stop loading, so it
+needs a changelog entry. Tests: every section given a list, found by walking the config's fields so that a
+new section is covered without a new test.
+**Trigger:** a config section that holds a token or password (Tasks 86 and 87a are likely). **Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
