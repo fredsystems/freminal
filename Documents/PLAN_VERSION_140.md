@@ -1247,7 +1247,7 @@ An implementer that needs a file outside its list stops and reports.
   says that a value set there is readable by every user of the machine, to keep a secret in a
   `FREMINAL_CONFIG` file outside the store instead, and that such a file's `[presets]` replaces the Nix
   one whole, so it must hold every preset. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
-- **78.4 — A pane's own theme and bell.** _Files:_ new `freminal/src/gui/pane_preset.rs`;
+- **78.4 — A pane's own theme and bell. Done 2026-12-28**, except `78.C5`. _Files:_ new `freminal/src/gui/pane_preset.rs`;
   `panes/mod.rs`; `window.rs`; `settings_dispatch.rs`; `app_impl.rs` (the light/dark change);
   `frame_drain.rs`; one `mod` line; the `from_channels` callers. A pane holds a `PanePreset`: the
   preset's name, and the themes and bell resolved from it. `PerWindowState::send_effective_theme` sends
@@ -1258,7 +1258,7 @@ An implementer that needs a file outside its list stops and reports.
   leaves a preset's theme alone and still reaches the other panes; a reload that edits, removes or
   restores the preset; both bell paths. _Cost:_ callgrind on the window-command drain, before and
   after, with this plan's +2% and +5% limits.
-- **78.5 — Spawning with a preset: splits and layouts.** _Files:_ `tab_spawning.rs`, `layout_ops.rs`,
+- **78.5 — Spawning with a preset: splits and layouts. Done 2026-12-28.** _Files:_ `tab_spawning.rs`, `layout_ops.rs`,
   `freminal-common/src/layout.rs`. One function turns a preset into the shell, `env` (with `TERM`
   resolved from it) and seed theme for a spawn. A split takes the focused pane's preset without its
   command (`R78.6`). A layout leaf gains `preset`: its own `shell` and `command` win, and `env` is merged
@@ -1338,6 +1338,9 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.12` (orchestrator, 2026-12-28) — `--shell` stays in force for the whole run.** A reloaded
   `[shell] path` applies unless `--shell` was given. `docs/configuration.md` is corrected to say so,
   with `78.C1`; any other stale statement on that page is a cleanup entry.
+- **`R78.13` (orchestrator, 2026-12-28) — the cost of the per-pane bell is judged by Callgrind
+  instruction counts, never by time.** Two builds of the same code differ by 2% to 6% in timed runs
+  here. The theme pushes share one guard, not a check at each call site.
 - **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
   itself, in 78.11, once Task 263 has merged.
 
@@ -1368,6 +1371,20 @@ All four are older than this task.
   such as `split_vertical` and `new_window`, so they look unsupported there, though they work. _Scope and
   fix:_ replace the list, which nothing keeps current, with a pointer to the published keybindings
   reference. _Tests:_ the Nix linters and `cargo xtask site-data` pass. _Home:_ this task, with 78.11.
+- **`78.C5` — A preset's background colour is missing in an unfocused pane.** Found reviewing 78.4, by
+  reading. A pane leaves its default background unpainted when it equals its own theme's
+  (`terminal/widget.rs:5058`, `PaneBackground`), expecting the window's fill beneath to match. That
+  fill follows the focused pane's theme (`app_impl.rs:2456`), so two panes with different themes show
+  one background, and the menu and tab bars change colour with focus. _Fix:_ draw the chrome in the
+  window's own theme (`chrome_palette`), give the pane the colour of the fill beneath it, and repaint
+  the pane when that colour changes. _Tests:_ a pixel or draw-list test of two themes side by side,
+  at full and partial opacity, and the bars after a focus change. _Scheduled:_ this task, before 78.6;
+  needs leave to edit `terminal/widget.rs`, and `terminal/frame_dirty.rs` for the repaint.
+- **`78.C6` — Cancelling a theme preview gives every window one theme** (`settings_dispatch.rs`,
+  `apply_preview_theme`). Older than this task. In `auto` mode the committed theme is resolved once
+  and sent to all windows, so a window whose light/dark preference differs keeps the wrong palette
+  until the next reload. _Fix:_ on the way back, push each window its own effective theme. _Tests:_
+  two windows with different preferences, preview then Cancel. _Scheduled:_ this task, with `78.C5`.
 
 ---
 

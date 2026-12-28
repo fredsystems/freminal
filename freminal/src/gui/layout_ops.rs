@@ -16,6 +16,7 @@ use super::effective_theme::EffectiveTheme;
 use super::pane_spawn_site::PaneSpawnSite;
 use super::restored_session::LayoutSource;
 use super::settings_dispatch::option_as_alt_for;
+use super::tab_spawning::LeafPane;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, renderer, rendering, tab_groups, tabs};
 
@@ -38,6 +39,9 @@ pub(super) struct LayoutPaneSpawn<'a> {
     pub(super) window_post: &'a Arc<Mutex<renderer::WindowPostRenderer>>,
     pub(super) initial_size: &'a super::pty::SpawnSize,
     pub(super) theme: EffectiveTheme,
+    /// Where the layout was read from, which decides whether a preset's
+    /// command is typed.
+    pub(super) source: LayoutSource,
 }
 
 /// Which tab a layout builds and the spawn site of its first pane.  Only the
@@ -243,12 +247,12 @@ impl FreminalGui {
         commands: &mut Vec<(panes::PaneId, String)>,
         active_pane: &mut Option<panes::PaneId>,
     ) -> Option<panes::Pane> {
-        let pane = self.spawn_pane_from_leaf(leaf, spawn, site)?;
+        let LeafPane { pane, command } = self.spawn_pane_from_leaf(leaf, spawn, site)?;
         if leaf.active {
             *active_pane = Some(pane.id);
         }
-        if let Some(command) = &leaf.command {
-            commands.push((pane.id, command.clone()));
+        if let Some(command) = command {
+            commands.push((pane.id, command));
         }
         Some(pane)
     }
@@ -784,6 +788,7 @@ impl FreminalGui {
                     window_post: &window_post,
                     initial_size: &initial_size,
                     theme,
+                    source,
                 },
                 PaneSpawnSite::LayoutPane,
             );
@@ -1026,6 +1031,7 @@ impl FreminalGui {
                 window_post: &window_post,
                 initial_size: &initial_size,
                 theme: effective,
+                source,
             },
             first_pane_site,
         );
@@ -1347,6 +1353,7 @@ mod spawn_site_tests {
     use super::{FreminalGui, LayoutPaneSpawn, LayoutSource, NewTabSpec, PendingLayoutWindow};
     use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pane_preset::test_support::{ask_shell, private_shell, with_presets};
     use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
     use crate::gui::published_frame_state::PanePointerReportInputs;
@@ -1362,6 +1369,7 @@ mod spawn_site_tests {
         LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedTabGroup,
         ResolvedWindow,
     };
+    use freminal_common::preset::{Preset, PresetEnv};
     use freminal_common::tab_group::GroupCollapse;
     use freminal_common::tab_group::TabGroupColor;
     use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
@@ -1390,6 +1398,7 @@ mod spawn_site_tests {
             command: None,
             shell: Some("/bin/sh".to_owned()),
             env: std::collections::HashMap::new(),
+            preset: None,
             title: None,
             active: false,
         }
@@ -1422,6 +1431,7 @@ mod spawn_site_tests {
             window_post,
             initial_size,
             theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+            source: LayoutSource::Library,
         }
     }
 
@@ -2586,5 +2596,189 @@ mod spawn_site_tests {
             }
         }
         assert!(count > 1, "the layout built several panes");
+    }
+
+    /// A leaf opened with `preset` that has no shell of its own.
+    fn preset_leaf(preset: &str) -> ResolvedLeaf {
+        ResolvedLeaf {
+            preset: Some(preset.to_owned()),
+            shell: None,
+            ..leaf("main")
+        }
+    }
+
+    fn tab_of(leaf: ResolvedLeaf) -> ResolvedTab {
+        ResolvedTab {
+            root: Some(ResolvedNode::Leaf(leaf)),
+            ..single_tab("main")
+        }
+    }
+
+    /// A GUI whose config has the preset `work`: `shell`, a command, two
+    /// variables and its own themes.
+    fn gui_with_work_preset(shell: &str) -> FreminalGui {
+        let preset = Preset {
+            dark_theme: Some("dracula".to_owned()),
+            light_theme: Some("solarized-light".to_owned()),
+            shell: Some(shell.to_owned()),
+            command: Some(": preset".to_owned()),
+            env: PresetEnv::new(std::collections::BTreeMap::from([
+                ("PRESET_VAR".to_owned(), "preset".to_owned()),
+                ("SHARED_VAR".to_owned(), "preset".to_owned()),
+            ])),
+            ..Preset::default()
+        };
+        let config = with_presets(Config::default(), &[("work", preset)]);
+        gui_with_windows(&config, &[1]).0
+    }
+
+    /// Load `leaf` into the fixture window and return its pane's commands.
+    fn load(gui: &mut FreminalGui, leaf: ResolvedLeaf, source: LayoutSource) -> Vec<String> {
+        gui.apply_layout_to_window(
+            &window_of(vec![tab_of(leaf)]),
+            source,
+            WindowId::for_test(1),
+        )
+        .into_iter()
+        .map(|(_, command)| command)
+        .collect()
+    }
+
+    fn loaded_pane(gui: &FreminalGui) -> &crate::gui::panes::Pane {
+        gui.windows
+            .get(&WindowId::for_test(1))
+            .and_then(|win| win.tabs.active_tab().active_pane())
+            .expect("the loaded pane")
+    }
+
+    #[test]
+    fn a_leaf_with_a_preset_opens_with_it() {
+        let (_dir, shell) = private_shell();
+        let mut gui = gui_with_work_preset(&shell);
+
+        let commands = load(&mut gui, preset_leaf("work"), LayoutSource::Library);
+
+        assert_eq!(commands, [": preset"]);
+        let pane = loaded_pane(&gui);
+        assert_eq!(pane.preset.name(), Some("work"));
+        assert_eq!(
+            pane.shell_program.as_deref(),
+            Some(std::path::Path::new(&shell))
+        );
+        let answer = ask_shell(&pane.input_tx, &["PRESET_VAR", "SHARED_VAR"]);
+        assert!(
+            answer.ends_with("|PRESET_VAR=preset|SHARED_VAR=preset"),
+            "{answer}"
+        );
+        assert_eq!(gui.toasts.borrow().len(), 0);
+    }
+
+    #[test]
+    fn a_leafs_own_values_win_over_its_preset() {
+        let (_preset_dir, preset_shell) = private_shell();
+        let (_leaf_dir, leaf_shell) = private_shell();
+        let mut gui = gui_with_work_preset(&preset_shell);
+        let leaf = ResolvedLeaf {
+            shell: Some(leaf_shell.clone()),
+            command: Some(": leaf".to_owned()),
+            env: std::collections::HashMap::from([("SHARED_VAR".to_owned(), "leaf".to_owned())]),
+            ..preset_leaf("work")
+        };
+
+        let commands = load(&mut gui, leaf, LayoutSource::Library);
+
+        assert_eq!(commands, [": leaf"]);
+        let pane = loaded_pane(&gui);
+        assert_eq!(
+            pane.shell_program.as_deref(),
+            Some(std::path::Path::new(&leaf_shell))
+        );
+        let answer = ask_shell(&pane.input_tx, &["PRESET_VAR", "SHARED_VAR"]);
+        assert!(
+            answer.ends_with("|PRESET_VAR=preset|SHARED_VAR=leaf"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn a_leaf_naming_an_unconfigured_preset_opens_without_it_and_says_so() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let leaf = ResolvedLeaf {
+            preset: Some("nowhere".to_owned()),
+            ..leaf("main")
+        };
+
+        let commands = load(&mut gui, leaf, LayoutSource::Library);
+
+        assert_eq!(commands, Vec::<String>::new());
+        assert_eq!(loaded_pane(&gui).preset.name(), Some("nowhere"));
+        let toasts = gui.toasts.borrow();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(
+            toasts.last_text(),
+            Some((
+                "Layout pane 'main' opened without its preset",
+                Some("Preset 'nowhere' is not configured.")
+            ))
+        );
+    }
+
+    #[test]
+    fn a_restored_session_types_the_leafs_command_but_no_presets() {
+        let (_dir, shell) = private_shell();
+        let mut gui = gui_with_work_preset(&shell);
+
+        let commands = load(&mut gui, preset_leaf("work"), LayoutSource::LastSession);
+        assert_eq!(commands, Vec::<String>::new());
+
+        let own = ResolvedLeaf {
+            command: Some(": leaf".to_owned()),
+            ..preset_leaf("work")
+        };
+        let commands = load(&mut gui, own, LayoutSource::LastSession);
+        assert_eq!(commands, [": leaf"]);
+    }
+
+    /// The startup layout and its extra windows are built from pending
+    /// windows rather than loaded into a running one, and follow the same
+    /// rules.
+    #[test]
+    fn a_pending_layout_window_applies_the_preset_by_its_source() {
+        let (_dir, shell) = private_shell();
+        for (source, expected) in [
+            (LayoutSource::Library, vec![": preset"]),
+            (LayoutSource::LastSession, vec![]),
+        ] {
+            let mut gui = gui_with_work_preset(&shell);
+            gui.pending_layout_windows
+                .push_back(PendingLayoutWindow::new(
+                    window_of(vec![tab_of(preset_leaf("work"))]),
+                    source,
+                ));
+
+            let commands = gui
+                .build_window_from_pending_layout(
+                    WindowId::for_test(2),
+                    &egui::Context::default(),
+                    None,
+                    (640, 480),
+                    ColorScheme::Dark,
+                    None,
+                )
+                .expect("the window was built");
+
+            let commands: Vec<&str> = commands.iter().map(|(_, c)| c.as_str()).collect();
+            assert_eq!(commands, expected, "{source:?}");
+            let pane = gui
+                .windows
+                .get(&WindowId::for_test(2))
+                .and_then(|win| win.tabs.active_tab().active_pane())
+                .expect("the built pane");
+            assert_eq!(pane.preset.name(), Some("work"));
+            assert_eq!(
+                pane.shell_program.as_deref(),
+                Some(std::path::Path::new(&shell))
+            );
+        }
     }
 }

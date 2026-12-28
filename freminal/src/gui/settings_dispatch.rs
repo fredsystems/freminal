@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
+use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::WindowId;
 use tracing::{error, warn};
@@ -16,6 +17,7 @@ use super::FreminalGui;
 use super::host_capabilities::background_transparency;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
+use super::pane_preset::ThemePush;
 use super::settings::SettingsAction;
 use super::visual_preview::{
     self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger, VisualPreview,
@@ -216,49 +218,24 @@ impl FreminalGui {
         // committed theme via the broadcast below). Keeping the override pinned
         // would break per-window Auto-mode (OS dark/light) theming, which the
         // global override cannot represent.
-        self.preview_theme = None;
+        //
+        // A preview may have changed a pane whose committed palette is the one
+        // it had before, so its end is a reason to push on its own.
+        let preview_showing = self.preview_theme.take();
+        let presets_changed = new_cfg.presets != self.config.presets;
 
-        // Apply theme change to all windows.
+        // Apply theme and preset changes to all windows.
         for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
-            if new_cfg.theme.active_slug(win.os_color_scheme)
-                != self.config.theme.active_slug(win.os_color_scheme)
-                && let Some(theme) =
-                    freminal_common::themes::by_slug(new_cfg.theme.active_slug(win.os_color_scheme))
-            {
-                for tab in &win.tabs {
-                    match tab.pane_tree.iter_panes() {
-                        Ok(panes) => {
-                            for pane in panes {
-                                send_or_log!(
-                                    pane.input_tx,
-                                    InputEvent::ThemeChange(theme),
-                                    "Failed to send ThemeChange to PTY thread"
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            error!(
-                                "iter_panes() failed on tab during theme apply: {e}; \
-                                 skipping theme broadcast for this tab"
-                            );
-                        }
-                    }
-                }
-                for tab in win.tabs.iter_mut() {
-                    match tab.pane_tree.iter_panes_mut() {
-                        Ok(panes) => {
-                            for pane in panes {
-                                pane.render_cache.invalidate_theme_cache();
-                            }
-                        }
-                        Err(e) => {
-                            error!(
-                                "iter_panes_mut() failed on tab during theme \
-                                 cache invalidation: {e}; skipping this tab"
-                            );
-                        }
-                    }
-                }
+            win.refresh_pane_presets(&new_cfg.presets);
+
+            let os_scheme = win.os_color_scheme;
+            let global_changed = new_cfg.theme.active_slug(os_scheme)
+                != self.config.theme.active_slug(os_scheme)
+                || win.color_scheme(new_cfg.theme.mode) != win.color_scheme(self.config.theme.mode);
+            if global_changed || presets_changed || preview_showing.is_some() {
+                let effective = win.effective_theme(&new_cfg.theme);
+                win.send_theme(ThemePush::Effective(effective));
+                win.invalidate_theme_caches();
             }
         }
 
@@ -707,31 +684,21 @@ impl FreminalGui {
         // deterministically (the per-frame style hook reads
         // `self.preview_theme`), independent of the PTY round-trip.
         self.preview_theme = Some(theme);
-        // Send the theme to all panes in all windows so the terminal
-        // *buffer* re-themes too (its renderer reads the snapshot's theme,
-        // set on the PTY side).
-        for win in self.windows.values() {
-            for tab in &win.tabs {
-                match tab.pane_tree.iter_panes() {
-                    Ok(panes) => {
-                        for pane in panes {
-                            send_or_log!(
-                                pane.input_tx,
-                                InputEvent::ThemeChange(theme),
-                                "Failed to send theme preview to PTY thread"
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        error!(
-                            "iter_panes() failed on tab during theme \
-                             preview: {e}; skipping this tab"
-                        );
-                    }
-                }
-            }
-        }
+        self.push_theme_preview(theme);
         self.schedule_pty_roundtrip_repaint(handle);
+    }
+
+    /// Send a previewed theme to the panes of every window, so the terminal
+    /// *buffer* re-themes too (its renderer reads the snapshot's theme, set on
+    /// the PTY side). A pane whose preset sets the theme for its window's
+    /// committed colour scheme keeps it.
+    fn push_theme_preview(&self, palette: &'static ThemePalette) {
+        for win in self.windows.values() {
+            win.send_theme(ThemePush::Preview {
+                palette,
+                scheme: win.color_scheme(self.config.theme.mode),
+            });
+        }
     }
 
     /// Preview a window background opacity change: the GUI redraws with it
@@ -1710,6 +1677,210 @@ mod tests {
             .collect();
 
         assert_eq!(visited, [7], "the only window is the in-flight one");
+    }
+
+    // ── Preset themes under reload, apply and preview ──────
+
+    use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
+    use freminal_common::config::ThemeMode;
+    use freminal_common::preset::Preset;
+    use freminal_common::themes;
+
+    fn preset_config(mode: ThemeMode, presets: &[(&str, Preset)]) -> Config {
+        let mut config = Config::default();
+        config.theme.mode = mode;
+        with_presets(config, presets)
+    }
+
+    fn both_and_dark_only() -> [(&'static str, Preset); 2] {
+        [
+            (
+                "both",
+                looks(Some("dracula"), Some("solarized-light"), None),
+            ),
+            ("dark-only", looks(Some("dracula"), None, None)),
+        ]
+    }
+
+    /// One window of three tabs: a pane with both preset themes, one without
+    /// a preset, and one whose preset sets only the dark theme. The window's
+    /// OS preference is light.
+    fn three_looks(
+        mode: ThemeMode,
+    ) -> (
+        crate::gui::FreminalGui,
+        Vec<crossbeam_channel::Receiver<InputEvent>>,
+    ) {
+        let config = preset_config(mode, &both_and_dark_only());
+        let (mut gui, mut windows) = gui_with_windows(&config, &[3]);
+        let panes = windows.remove(0);
+        give_preset(&mut gui, WindowId::for_test(1), panes[0].0, "both");
+        give_preset(&mut gui, WindowId::for_test(1), panes[2].0, "dark-only");
+        (gui, panes.into_iter().map(|(_, rx)| rx).collect())
+    }
+
+    fn seen(panes: &[crossbeam_channel::Receiver<InputEvent>]) -> Vec<Vec<String>> {
+        panes.iter().map(theme_events).collect()
+    }
+
+    #[test]
+    fn a_dark_to_light_apply_gives_each_pane_its_light_palette_then_the_scheme() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+
+        gui.apply_config_state(preset_config(ThemeMode::Light, &both_and_dark_only()), None);
+
+        assert_eq!(
+            seen(&panes),
+            [
+                ["theme Solarized Light", "scheme Light"],
+                ["theme Catppuccin Latte", "scheme Light"],
+                ["theme Catppuccin Latte", "scheme Light"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_scheme_change_between_equal_global_slugs_still_moves_preset_panes() {
+        let same_slugs = |mode| {
+            let mut config = preset_config(mode, &both_and_dark_only());
+            config.theme.light_name.clone_from(&config.theme.dark_name);
+            config
+        };
+        let config = same_slugs(ThemeMode::Dark);
+        let (mut gui, mut windows) = gui_with_windows(&config, &[1]);
+        let (pane, rx) = windows.remove(0).remove(0);
+        give_preset(&mut gui, WindowId::for_test(1), pane, "both");
+
+        gui.apply_config_state(same_slugs(ThemeMode::Light), None);
+
+        assert_eq!(theme_events(&rx), ["theme Solarized Light", "scheme Light"]);
+    }
+
+    #[test]
+    fn a_reload_that_edits_removes_and_restores_a_preset_reaches_its_panes() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+        let themes_of = |panes: &[crossbeam_channel::Receiver<InputEvent>]| -> Vec<Vec<String>> {
+            seen(panes)
+                .into_iter()
+                .map(|events| {
+                    events
+                        .into_iter()
+                        .filter(|event| event.starts_with("theme"))
+                        .collect()
+                })
+                .collect()
+        };
+
+        let edited = [
+            ("both", looks(Some("nord"), None, None)),
+            ("dark-only", looks(Some("dracula"), None, None)),
+        ];
+        gui.apply_config_state(preset_config(ThemeMode::Dark, &edited), None);
+        assert_eq!(
+            themes_of(&panes),
+            [
+                ["theme Nord"],
+                ["theme Catppuccin Mocha"],
+                ["theme Dracula"]
+            ]
+        );
+
+        gui.apply_config_state(preset_config(ThemeMode::Dark, &[]), None);
+        assert_eq!(themes_of(&panes), [["theme Catppuccin Mocha"]; 3]);
+
+        gui.apply_config_state(preset_config(ThemeMode::Dark, &edited), None);
+        assert_eq!(
+            themes_of(&panes),
+            [
+                ["theme Nord"],
+                ["theme Catppuccin Mocha"],
+                ["theme Dracula"]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_preview_skips_panes_whose_preset_sets_the_theme_and_cancel_restores_the_rest() {
+        let (gui, panes) = three_looks(ThemeMode::Dark);
+        let nord = themes::by_slug("nord").expect("a built-in theme");
+
+        gui.push_theme_preview(nord);
+        assert_eq!(
+            seen(&panes),
+            [vec![], vec!["theme Nord".to_owned()], vec![]]
+        );
+
+        // Cancel previews the committed theme.
+        gui.push_theme_preview(&themes::CATPPUCCIN_MOCHA);
+        assert_eq!(
+            seen(&panes),
+            [vec![], vec!["theme Catppuccin Mocha".to_owned()], vec![]]
+        );
+    }
+
+    #[test]
+    fn a_preview_reaches_a_pane_whose_preset_sets_only_the_other_scheme() {
+        let (gui, panes) = three_looks(ThemeMode::Light);
+        let nord = themes::by_slug("nord").expect("a built-in theme");
+
+        gui.push_theme_preview(nord);
+
+        assert_eq!(
+            seen(&panes),
+            [
+                vec![],
+                vec!["theme Nord".to_owned()],
+                vec!["theme Nord".to_owned()]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_preview_in_auto_mode_goes_by_each_windows_own_scheme() {
+        let (mut gui, panes) = three_looks(ThemeMode::Auto);
+        let nord = themes::by_slug("nord").expect("a built-in theme");
+        if let Some(win) = gui.windows.get_mut(&WindowId::for_test(1)) {
+            win.os_color_scheme = ColorScheme::Dark;
+        }
+
+        gui.push_theme_preview(nord);
+
+        assert_eq!(
+            seen(&panes),
+            [vec![], vec!["theme Nord".to_owned()], vec![]]
+        );
+    }
+
+    #[test]
+    fn applying_after_a_preview_corrects_every_pane_even_one_whose_palette_is_unchanged() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+        let nord = themes::by_slug("nord").expect("a built-in theme");
+        gui.preview_theme = Some(nord);
+        gui.push_theme_preview(nord);
+        drop(seen(&panes));
+
+        // The applied theme is the one that was committed all along.
+        let unchanged = gui.config.clone();
+        gui.apply_config_state(unchanged, None);
+
+        assert_eq!(
+            seen(&panes),
+            [
+                ["theme Dracula", "scheme Dark"],
+                ["theme Catppuccin Mocha", "scheme Dark"],
+                ["theme Dracula", "scheme Dark"],
+            ]
+        );
+    }
+
+    #[test]
+    fn applying_an_unchanged_config_without_a_preview_sends_no_theme() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+
+        let unchanged = gui.config.clone();
+        gui.apply_config_state(unchanged, None);
+
+        assert_eq!(seen(&panes), [["scheme Dark"]; 3]);
     }
 
     // ── Host-capability glue of `apply_config_state` ──────

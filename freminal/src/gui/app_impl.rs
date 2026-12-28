@@ -10,7 +10,7 @@ use egui::{self, CentralPanel, Panel, ViewportCommand};
 use egui_glow::CallbackFn;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
-use freminal_common::config::{CommandBlocksConfig, ThemeMode};
+use freminal_common::config::CommandBlocksConfig;
 use freminal_common::geometry::Rect;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
@@ -1356,6 +1356,7 @@ impl freminal_windowing::App for FreminalGui {
                         channels,
                         Arc::clone(&window_post),
                         "Terminal".to_owned(),
+                        super::pane_preset::PanePreset::default(),
                     );
                     let tab_id = super::tabs::TabId::first();
                     let tab = Tab::new(tab_id, pane);
@@ -2262,37 +2263,15 @@ impl freminal_windowing::App for FreminalGui {
 
         // ── Detect OS dark/light preference changes ───────────────────────────
         let current_os_scheme = os_color_scheme(ctx);
-        if current_os_scheme != win.os_color_scheme {
-            win.os_color_scheme = current_os_scheme;
-
-            if self.config.theme.mode == ThemeMode::Auto {
-                let slug = self.config.theme.active_slug(win.os_color_scheme);
-                if let Some(theme) = freminal_common::themes::by_slug(slug) {
-                    // Notify every pane in every tab so all PTY threads get the new palette.
-                    win.send_palette(theme);
-                    rendering::update_egui_theme(
-                        ctx,
-                        theme,
-                        self.config.ui.background_opacity,
-                        &self.gui_theme,
-                    );
-                    // Invalidate theme cache on all panes in all tabs so the
-                    // next frame forces a full vertex rebuild with the new palette.
-                    for tab in win.tabs.iter_mut() {
-                        if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
-                            for pane in panes {
-                                pane.render_cache.invalidate_theme_cache();
-                            }
-                        }
-                    }
-                }
-            }
-
-            // In `auto` mode this changes the effective colour scheme; each
-            // pane reports the change if its application asked (`?2031`).
-            // Sent after the palette so an application that re-reads the
-            // colours on the report sees the new ones.
-            win.send_color_scheme(self.config.theme.mode);
+        if current_os_scheme != win.os_color_scheme
+            && let Some(palette) = win.follow_os_color_scheme(current_os_scheme, &self.config.theme)
+        {
+            rendering::update_egui_theme(
+                ctx,
+                palette,
+                self.config.ui.background_opacity,
+                &self.gui_theme,
+            );
         }
 
         // ── Shader hot-reload ─────────────────────────────────────────────────
@@ -5690,6 +5669,7 @@ impl FreminalGui {
             channels,
             Arc::clone(&window_post),
             "Terminal".to_owned(),
+            super::pane_preset::PanePreset::default(),
         );
 
         let tab = Tab::new(super::tabs::TabId::first(), pane);

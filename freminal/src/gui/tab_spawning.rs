@@ -14,6 +14,7 @@ use tracing::{error, warn};
 
 use super::effective_theme::EffectiveTheme;
 use super::layout_ops::LayoutPaneSpawn;
+use super::pane_preset::{PaneLaunch, PanePreset};
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
 use super::spawn_error::describe_spawn_error;
@@ -72,6 +73,12 @@ pub(super) enum TabPlacement {
     End,
     /// After the last tab of the group.
     EndOfGroup(TabGroupId),
+}
+
+/// The pane spawned for a layout leaf, and what is to be typed into it.
+pub(super) struct LeafPane {
+    pub(super) pane: panes::Pane,
+    pub(super) command: Option<String>,
 }
 
 impl FreminalGui {
@@ -170,6 +177,7 @@ impl FreminalGui {
                     channels,
                     Arc::clone(&win.window_post),
                     "Terminal".to_owned(),
+                    PanePreset::default(),
                 );
                 let tab = tabs::Tab::new(id, pane);
                 match placement {
@@ -241,7 +249,22 @@ impl FreminalGui {
         win: &mut PerWindowState,
         direction: panes::SplitDirection,
     ) {
-        let theme = win.effective_theme(&self.config.theme);
+        // The new pane takes the focused pane's preset, read from the config
+        // as it is now. No command is typed: a split is a second shell, not a
+        // second run of what the preset starts.
+        let preset_name = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .and_then(|pane| pane.preset.name());
+        let preset = preset_name.map_or_else(PanePreset::default, |name| {
+            PanePreset::named(name, &self.config.presets)
+        });
+        let launch = PaneLaunch::new(
+            preset_name.and_then(|name| self.config.presets.get(name)),
+            None,
+        );
+        let theme = preset.theme(win.effective_theme(&self.config.theme));
 
         let initial_size = Self::initial_size_for_split(win, direction);
 
@@ -268,9 +291,13 @@ impl FreminalGui {
             pty::PtyTabConfig {
                 spawn: pane_spawn_choice(PaneSpawnSite::Split, &self.args),
                 cwd: cwd_path,
-                shell_override: None,
-                extra_env: None,
-                term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
+                shell_override: launch.shell(),
+                extra_env: launch.extra_env(),
+                term: TermName::resolve(
+                    &self.config.shell,
+                    TermPlatform::current(),
+                    launch.extra_env(),
+                ),
                 recording_swap: self.recording_swap.clone(),
                 recording_pane_id: new_pane_id.raw().try_into().unwrap_or(u32::MAX),
                 term_program: pty::term_program_from_config(&self.config.shell_integration),
@@ -299,6 +326,7 @@ impl FreminalGui {
                 channels,
                 Arc::clone(&win.window_post),
                 "Terminal".to_owned(),
+                preset,
             );
             match tab.pane_tree.split_with_id(target_id, direction, new_pane) {
                 Ok(id) => id,
@@ -357,7 +385,8 @@ impl FreminalGui {
 
     // ── Layout application ───────────────────────────────────────
 
-    /// Spawn a PTY-backed `Pane` for a resolved layout leaf.
+    /// Spawn a PTY-backed `Pane` for a resolved layout leaf, with the leaf's
+    /// preset.
     ///
     /// Returns `None` and logs an error if the PTY cannot be spawned.
     #[allow(clippy::significant_drop_tightening)]
@@ -366,7 +395,7 @@ impl FreminalGui {
         leaf: &freminal_common::layout::ResolvedLeaf,
         spawn: LayoutPaneSpawn<'_>,
         site: PaneSpawnSite,
-    ) -> Option<panes::Pane> {
+    ) -> Option<LeafPane> {
         let pane_id = self
             .pane_id_gen
             .lock()
@@ -395,25 +424,34 @@ impl FreminalGui {
                 }
             })
             .map(std::path::Path::new);
-        let shell_override = leaf.shell.as_deref();
-        let extra_env = if leaf.env.is_empty() {
-            None
-        } else {
-            Some(&leaf.env)
-        };
+        let configured = leaf
+            .preset
+            .as_deref()
+            .and_then(|name| self.config.presets.get(name));
+        let preset = leaf
+            .preset
+            .as_deref()
+            .map_or_else(PanePreset::default, |name| {
+                PanePreset::named(name, &self.config.presets)
+            });
+        let launch = PaneLaunch::new(configured, Some(leaf));
 
         let channels = match pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            self.pane_initial_state(spawn.theme),
+            self.pane_initial_state(preset.theme(spawn.theme)),
             spawn.repaint_handle,
             spawn.initial_size.clone(),
             pty::PtyTabConfig {
                 spawn: pane_spawn_choice(site, &self.args),
                 cwd,
-                shell_override,
-                extra_env,
-                term: TermName::resolve(&self.config.shell, TermPlatform::current(), extra_env),
+                shell_override: launch.shell(),
+                extra_env: launch.extra_env(),
+                term: TermName::resolve(
+                    &self.config.shell,
+                    TermPlatform::current(),
+                    launch.extra_env(),
+                ),
                 recording_swap: self.recording_swap.clone(),
                 recording_pane_id: pane_id.raw().try_into().unwrap_or(u32::MAX),
                 term_program: pty::term_program_from_config(&self.config.shell_integration),
@@ -435,12 +473,29 @@ impl FreminalGui {
             }
         };
 
-        Some(panes::Pane::from_channels(
+        if let Some(name) = preset.name()
+            && configured.is_none()
+        {
+            warn!(
+                "layout: pane '{}' names preset '{name}', which is not configured; \
+                 opening it without one",
+                leaf.id
+            );
+            self.push_error_toast(
+                format!("Layout pane '{}' opened without its preset", leaf.id),
+                Some(format!("Preset '{name}' is not configured.")),
+            );
+        }
+
+        let command = launch.startup_command(spawn.source).map(ToOwned::to_owned);
+        let pane = panes::Pane::from_channels(
             pane_id,
             channels,
             Arc::clone(spawn.window_post),
             leaf.title.clone().unwrap_or_else(|| "Terminal".to_owned()),
-        ))
+            preset,
+        );
+        Some(LeafPane { pane, command })
     }
 }
 
@@ -550,14 +605,18 @@ mod spawn_site_tests {
     use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::layout_ops::LayoutPaneSpawn;
     use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pane_preset::PanePreset;
+    use crate::gui::pane_preset::test_support::{ask_shell, private_shell, with_presets};
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
     use crate::gui::renderer::WindowPostRenderer;
+    use crate::gui::restored_session::LayoutSource;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
     use freminal_common::args::Args;
     use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{Config, ThemeConfig};
     use freminal_common::layout::ResolvedLeaf;
+    use freminal_common::preset::{Preset, PresetEnv};
     use freminal_windowing::WindowId;
     use std::sync::{Arc, Mutex, OnceLock};
 
@@ -686,6 +745,7 @@ mod spawn_site_tests {
             command: None,
             shell: Some("/bin/sh".to_owned()),
             env: std::collections::HashMap::new(),
+            preset: None,
             title: None,
             active: true,
         };
@@ -706,6 +766,7 @@ mod spawn_site_tests {
                     window_post: &window_post,
                     initial_size: &size,
                     theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                    source: LayoutSource::Library,
                 },
                 site,
             );
@@ -734,6 +795,7 @@ mod spawn_site_tests {
             command: None,
             shell: Some(missing.to_owned()),
             env: std::collections::HashMap::new(),
+            preset: None,
             title: None,
             active: true,
         };
@@ -748,6 +810,7 @@ mod spawn_site_tests {
                 window_post: &window_post,
                 initial_size: &size,
                 theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                source: LayoutSource::Library,
             },
             PaneSpawnSite::LayoutPane,
         );
@@ -776,6 +839,7 @@ mod spawn_site_tests {
             command: None,
             shell: Some(missing.to_owned()),
             env: std::collections::HashMap::new(),
+            preset: None,
             title: None,
             active: true,
         };
@@ -789,6 +853,7 @@ mod spawn_site_tests {
                 window_post: &window_post,
                 initial_size: &size,
                 theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                source: LayoutSource::Library,
             },
             PaneSpawnSite::StartupLayoutFirstPane,
         );
@@ -801,5 +866,97 @@ mod spawn_site_tests {
         assert!(detail.contains(missing), "{detail}");
         assert!(detail.contains("does not exist"), "{detail}");
         assert!(gui.last_layout_spawn_error.borrow().is_none(), "consumed");
+    }
+
+    /// A preset that starts `shell`, types a command that would leave
+    /// `marker` behind, sets a variable and `TERM`, and has its own theme.
+    fn split_preset(shell: &str, marker: &std::path::Path) -> Preset {
+        Preset {
+            dark_theme: Some("dracula".to_owned()),
+            light_theme: Some("solarized-light".to_owned()),
+            shell: Some(shell.to_owned()),
+            command: Some(format!("touch '{}'", marker.display())),
+            env: PresetEnv::new(std::collections::BTreeMap::from([
+                ("PRESET_VAR".to_owned(), "from-the-preset".to_owned()),
+                ("TERM".to_owned(), "xterm-preset".to_owned()),
+            ])),
+            ..Preset::default()
+        }
+    }
+
+    fn split_of(win: &PerWindowState) -> &panes::Pane {
+        win.tabs
+            .active_tab()
+            .active_pane()
+            .expect("the new pane has focus")
+    }
+
+    #[test]
+    fn a_split_inherits_the_focused_panes_preset_and_types_no_command() {
+        let (mut gui, mut win) = gui_with_one_window();
+        let (_shell_dir, shell) = private_shell();
+        let marker_dir = tempfile::tempdir().expect("tempdir");
+        let marker = marker_dir.path().join("ran");
+        gui.config = with_presets(
+            gui.config.clone(),
+            &[("work", split_preset(&shell, &marker))],
+        );
+        let preset = PanePreset::named("work", &gui.config.presets);
+        let focused = win.tabs.active_tab().active_pane;
+        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(focused) {
+            pane.preset = preset;
+        }
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+
+        let pane = split_of(&win);
+        assert_ne!(pane.id, focused);
+        assert_eq!(pane.preset.name(), Some("work"));
+        assert_eq!(
+            pane.shell_program.as_deref(),
+            Some(std::path::Path::new(&shell)),
+            "the preset's shell beats --shell"
+        );
+        assert_eq!(
+            ask_shell(&pane.input_tx, &["PRESET_VAR"]),
+            "TERM=xterm-preset|PRESET_VAR=from-the-preset"
+        );
+        assert!(!marker.exists(), "a split types no preset command");
+
+        // The window's OS preference is light, and so is the seed palette.
+        let expected = EffectiveTheme::resolve(&gui.config.theme, win.os_color_scheme);
+        let expected = pane.preset.palette(expected).name;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let snap = pane.arc_swap.load();
+            if snap.term_width > 0 {
+                assert_eq!(snap.theme.name, expected);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no snapshot");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_split_of_a_pane_whose_preset_is_gone_uses_the_global_shell() {
+        let (gui, mut win) = gui_with_one_window();
+        let preset = PanePreset::named("gone", &gui.config.presets);
+        let focused = win.tabs.active_tab().active_pane;
+        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(focused) {
+            pane.preset = preset;
+        }
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+
+        let pane = split_of(&win);
+        assert_ne!(pane.id, focused);
+        assert_eq!(pane.preset.name(), Some("gone"), "the name is kept");
+        assert_eq!(
+            pane.shell_program.as_deref(),
+            Some(std::path::Path::new("/bin/sh")),
+            "the --shell of the fixture"
+        );
+        assert_eq!(gui.toasts.borrow().len(), 0, "no toast for a split");
     }
 }

@@ -176,6 +176,12 @@ pub struct LayoutPane {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
 
+    /// The name of the `[presets.<name>]` table this leaf pane is opened
+    /// with. The leaf's own `shell`, `command` and `env` win over the
+    /// preset's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+
     /// Initial pane title (overridden later by OSC sequences).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -458,7 +464,7 @@ impl Layout {
     ///
     /// It does not check that each split node has both a `first` and a
     /// `second` child; [`Layout::resolve`] reports that. Leaf-only fields
-    /// (`directory`, `command`, `shell`, `env`, `title`) on a split node are
+    /// (`directory`, `command`, `shell`, `env`, `preset`, `title`) on a split node are
     /// not rejected: a split node spawns nothing, so [`Layout::resolve`]
     /// ignores them.
     ///
@@ -515,6 +521,8 @@ impl Layout {
                     .map(|(k, v)| (k.clone(), substitute(v)))
                     .collect(),
                 title: p.title.as_deref().map(substitute),
+                // A preset is named literally: no variable substitution.
+                preset: p.preset.clone(),
                 id: p.id.clone(),
                 parent: p.parent.clone(),
                 position: p.position,
@@ -813,6 +821,8 @@ pub struct ResolvedLeaf {
     pub shell: Option<String>,
     /// Extra environment variables.
     pub env: HashMap<String, String>,
+    /// The preset the pane is opened with, by name.
+    pub preset: Option<String>,
     /// Initial title.
     pub title: Option<String>,
     /// Whether this pane should receive focus.
@@ -1075,6 +1085,7 @@ fn build_node(
             command: pane.command.clone(),
             shell: pane.shell.clone(),
             env: pane.env.clone().into_iter().collect(),
+            preset: pane.preset.clone(),
             title: pane.title.clone(),
             active: pane.active,
         }))
@@ -1754,6 +1765,7 @@ name = "Resolve"
                         command: None,
                         shell: None,
                         env: BTreeMap::new(),
+                        preset: None,
                         title: None,
                         active: true,
                     }],
@@ -2140,6 +2152,7 @@ title = "Work"
                         command: None,
                         shell: None,
                         env: BTreeMap::new(),
+                        preset: None,
                         title: None,
                         active: false,
                     },
@@ -2153,6 +2166,7 @@ title = "Work"
                         command: None,
                         shell: None,
                         env: BTreeMap::from([("ALPHA".to_owned(), "one".to_owned())]),
+                        preset: None,
                         title: None,
                         active: true,
                     },
@@ -2166,6 +2180,7 @@ title = "Work"
                         command: None,
                         shell: None,
                         env: BTreeMap::from([("BETA".to_owned(), "two".to_owned())]),
+                        preset: None,
                         title: None,
                         active: false,
                     },
@@ -2673,6 +2688,7 @@ color = \"grey\"\n";
                 command: None,
                 shell: None,
                 env: BTreeMap::new(),
+                preset: None,
                 title: None,
                 active: false,
             });
@@ -2701,5 +2717,60 @@ color = \"grey\"\n";
         let applied = layout.apply_variables(&[], &HashMap::new());
         assert_eq!(applied.tab_groups[0].name.as_deref(), Some("${x}"));
         assert_eq!(applied.tabs[0].group.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_leafs_preset_is_read_literally_and_resolved() {
+        let layout = parse(
+            "[layout.variables]\nx = \"v\"\n[[tabs]]\n[[tabs.panes]]\nid = \"main\"\n\
+             preset = \"${x}-$1\"\ncommand = \"${x}\"\n",
+        );
+
+        let resolved = layout
+            .apply_variables(&["one".to_owned()], &HashMap::new())
+            .resolve()
+            .expect("resolves");
+
+        let Some(ResolvedNode::Leaf(leaf)) = &resolved.windows[0].tabs[0].root else {
+            panic!("a single leaf");
+        };
+        assert_eq!(leaf.preset.as_deref(), Some("${x}-$1"), "not substituted");
+        assert_eq!(leaf.command.as_deref(), Some("v"), "setup: the rest is");
+    }
+
+    #[test]
+    fn a_preset_key_is_written_only_when_set() {
+        let text = "[[tabs]]\n[[tabs.panes]]\nid = \"main\"\npreset = \"work\"\n";
+
+        let written = parse(text).to_toml_string().expect("serialize");
+        assert!(written.contains("preset = \"work\""), "{written}");
+
+        let written = parse("[[tabs]]\n[[tabs.panes]]\nid = \"main\"\n")
+            .to_toml_string()
+            .expect("serialize");
+        assert!(!written.contains("preset"), "{written}");
+    }
+
+    #[test]
+    fn a_preset_on_a_split_node_is_ignored() {
+        let layout = parse(
+            "[[tabs]]\n\
+             [[tabs.panes]]\nid = \"root\"\nsplit = \"vertical\"\npreset = \"work\"\n\
+             [[tabs.panes]]\nid = \"a\"\nparent = \"root\"\nposition = \"first\"\n\
+             [[tabs.panes]]\nid = \"b\"\nparent = \"root\"\nposition = \"second\"\n",
+        );
+
+        let resolved = layout.resolve().expect("resolves");
+
+        let Some(ResolvedNode::Split { first, second, .. }) = &resolved.windows[0].tabs[0].root
+        else {
+            panic!("a split");
+        };
+        for node in [first, second] {
+            let ResolvedNode::Leaf(leaf) = node.as_ref() else {
+                panic!("a leaf");
+            };
+            assert_eq!(leaf.preset, None, "a split's preset is not handed down");
+        }
     }
 }

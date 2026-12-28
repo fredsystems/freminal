@@ -40,6 +40,7 @@ use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::pane_exit::{ChildInput, PaneDeath};
+use super::pane_preset::PanePreset;
 use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
@@ -206,6 +207,10 @@ pub struct Pane {
     /// window's initial title, as xterm's icon name starts as its title.
     pub icon_name: String,
 
+    /// The preset the pane was opened with: what it shows and does instead
+    /// of the global theme and bell.
+    pub preset: PanePreset,
+
     /// Per-pane GUI view state (scroll offset, selection, blink, mouse).
     pub view_state: ViewState,
 
@@ -368,7 +373,7 @@ impl Pane {
     /// empty `command_texts` cache, and `None` for
     /// [`Self::shell_histfile_last_seen`].  The caller supplies the
     /// initial `title` (typically `"Terminal"` or a layout-restored
-    /// title).
+    /// title), and the `preset` the pane was spawned with.
     ///
     /// Centralising this construction keeps the seven callsites in
     /// `tab_spawning`, `app_impl`, and the layout-restore path in step
@@ -378,6 +383,7 @@ impl Pane {
         channels: super::pty::TabChannels,
         window_post: Arc<Mutex<crate::gui::renderer::WindowPostRenderer>>,
         title: String,
+        preset: PanePreset,
     ) -> Self {
         let mut view_state = super::view_state::ViewState::new();
         view_state.last_sent_size = channels.spawn_grid;
@@ -397,6 +403,7 @@ impl Pane {
             bell_active: false,
             title_stack: TitleStack::new(),
             icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
+            preset,
             view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
@@ -1556,6 +1563,7 @@ fn collect_layout_panes<F>(
                 command: None,
                 shell: None,
                 env: std::collections::BTreeMap::new(),
+                preset: None,
                 title: if pane.title.is_empty() || pane.title == "Terminal" {
                     None
                 } else {
@@ -1602,6 +1610,7 @@ fn collect_layout_panes<F>(
                 command: None,
                 shell: None,
                 env: std::collections::BTreeMap::new(),
+                preset: None,
                 title: None,
                 active: false,
             });
@@ -2204,7 +2213,13 @@ mod tests {
             spawn_cell_px,
         };
         let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
-        let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());
+        let pane = Pane::from_channels(
+            PaneId(0),
+            channels,
+            window_post,
+            "p".to_owned(),
+            PanePreset::default(),
+        );
         (pane, input_rx)
     }
 
@@ -2293,7 +2308,13 @@ mod tests {
             spawn_cell_px: (0, 0),
         };
         let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
-        let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());
+        let pane = Pane::from_channels(
+            PaneId(0),
+            channels,
+            window_post,
+            "p".to_owned(),
+            PanePreset::default(),
+        );
 
         let weak = Arc::downgrade(&pane.reply_tx);
         assert!(weak.upgrade().is_some(), "handle is live while the pane is");
