@@ -22,7 +22,7 @@ as in xterm.
 
 An erased row that had wrapped onto the next one no longer does, so the rows are separate lines when
 the window is resized and when text is selected or copied. With `CSI 1 J` that holds for the rows above
-the cursor; the cursor's own row keeps its wrap unless the erase reaches the last column. Clearing the
+the cursor; the cursor's own row keeps its wrap unless the erase reaches the column it wrapped at. Clearing the
 whole screen also separates its first row from the last line of the scrollback, which xterm leaves
 joined.
 '''

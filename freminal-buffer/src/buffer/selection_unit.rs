@@ -434,7 +434,8 @@ impl Buffer {
     ///
     /// The same width the text extraction pads a wrapping row to
     /// (`wrapped_row_padding`), so a word stops where a copy would insert
-    /// blanks. An EL 1 that reaches it ends the row's wrap.
+    /// blanks. A row that has already wrapped may have done so elsewhere
+    /// ([`Buffer::wrapped_column`]).
     pub(super) fn wrap_width(&self, idx: usize) -> usize {
         self.rows.get(idx).map_or(0, |row| {
             if row.line_width.is_double_width() {
@@ -443,6 +444,22 @@ impl Buffer {
                 row.width()
             }
         })
+    }
+
+    /// The last column the row at retained index `idx` wrapped at, for an
+    /// erase that has to know whether it reaches the row's wrap.
+    ///
+    /// A write records the column on the row it wraps off, and the row may be
+    /// wider or narrower to a write since: it wrapped at a right margin, or
+    /// was made double-width, or the alternate screen was widened. With no
+    /// record this answers with the last column a write would wrap at now.
+    /// Ending the row's wrap, or clearing the row, forgets the record, so ask
+    /// before doing either.
+    pub(super) fn wrapped_column(&self, idx: usize) -> usize {
+        self.rows
+            .get(idx)
+            .and_then(Row::wrap_column)
+            .unwrap_or_else(|| self.wrap_width(idx).saturating_sub(1))
     }
 
     /// Whether the row at retained index `idx` exists and continues the row

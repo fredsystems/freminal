@@ -3765,7 +3765,7 @@ line selection, copy and URL detection joined them too.
   | -------------------- | ------------------------------------- | ------------------------------------------- |
   | ECH, DCH             | Cleared, whatever the count           | Same                                        |
   | EL 0                 | Cleared                               | Same, but **a wide head's gap keeps it**    |
-  | EL 1                 | Kept                                  | **Ended if it covers the last column**      |
+  | EL 1                 | Kept                                  | **Ended if it covers the wrap column**      |
   | EL 2                 | Kept                                  | **Ended**                                   |
   | ED 0                 | Cleared from the cursor row down      | Same                                        |
   | ED 1                 | Cleared above, kept on the cursor row | Same, and the cursor row as EL 1            |
@@ -3800,9 +3800,8 @@ line selection, copy and URL detection joined them too.
   - **Known limit:** text that ends less than one such character or block short of the edge (one column for a
     wide glyph, more for a block), printed with EL 0 over an old wrapped line of them, still joins the row
     below. Its bytes are the same as fish's.
-  - **Known limit:** left and right margins are not considered. The gap runs to the edge of the row and the next
-    row's first character is read at column 0. A real gap at a right margin loses its wrap, and with a left
-    margin an unrelated wide character at column 0 of the next row can keep one.
+  - **Known limit:** a left margin is not considered. The next row's first character is read at column 0, so
+    with a left margin an unrelated wide character there can keep a wrap.
   - **Known limit:** when that EL 0 has a coloured background, the gap is stored as a blank, and copying and
     widening keep it (`abcdefghi 中`). With the default background nothing is stored and the copy has no blank.
 - **The top row after a full clear.** xterm leaves the last scrollback row's flag set, so after `clear` the
@@ -3810,10 +3809,16 @@ line selection, copy and URL detection joined them too.
   the screen in place (with `scroll-on-clear` it moves the screen into its history instead). EL 2 and a
   partial ED leave a row's own mark about the row above alone, as xterm, kitty and Ghostty do.
 - **The rule follows what an erase blanked, not which row it named.** Erasing any row of a tall text sizing
-  block blanks the block on every row it covers, so each of those rows whose last column it held loses its
-  wrap too. This includes a block torn by ICH, a scroll, IL or DL. A text write that tears a block does
+  block blanks the block on every row it covers, so each of those rows whose wrap column it held loses its
+  wrap too. Only cells the erase really blanks count: a block whose top rows were evicted still has its old
+  shape, and the rows above it now can hold anything. For the same reason a line move treats such a block as
+  cut only if the row above really holds its previous row. This includes a block torn by ICH, a scroll, IL or DL. A text write that tears a block does
   not end a wrap, because a line still being printed can overwrite a block's lower rows as it wraps. If
   the write also scrolls a region, the scroll ends the wraps of the blocks it tears, like any other scroll.
+- **A row is judged at the column it wrapped at,** which the buffer records when the write wraps
+  (`Row::wrap_column`), not at its current last column. A right margin, DECDWL and a widened alternate screen
+  put the two apart. A row with no record is judged at its current last column, which is a guess. An alternate
+  screen narrowed past the recorded column forgets it.
 - **The cost is in `?45`.** Backspace at column 0 no longer steps back onto a row above that EL 2, or an
   EL 1 or ED 1 covering the last column of the cursor row, erased; in xterm it does. Over a wide
   head's gap that EL 0 erased, it does step back, and in xterm it does not. For any other EL 0, ECH, DCH,

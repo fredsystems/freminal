@@ -151,16 +151,16 @@ pub enum OracleFailure {
     /// or a non-deterministic buffer operation, not a finding about the
     /// cluster table.
     ReplayDiverged,
-    /// An erase blanked the last column of a wrapping row and the row below
+    /// An erase blanked the column a wrapping row wrapped at and the row below
     /// still continues it.
     WrapOutlivedBlankedColumn { row_number: u64, column: usize },
     /// ECH, DCH, EL 0 or EL 2 left the cursor row wrapping.
     CursorRowStillWraps { row_number: u64 },
     /// A full clear left the first screen row continuing the scrollback.
     FullClearLeftContinuation { row_number: u64 },
-    /// A text write that caused no scroll, or an EL 1 short of the last
-    /// column, ended a wrap; or an erase ended the wrap of a row beside the
-    /// ones it blanks whose last wrapping column it left unchanged.
+    /// A text write that caused no scroll, or an EL 1 short of the column its
+    /// row wrapped at, ended a wrap; or an erase or a line size change ended
+    /// the wrap of a row whose wrap column it left unchanged.
     WrapEndedWrongly { row_number: u64 },
     /// The visible window is not the last `height` retained rows (all of them
     /// while the store holds fewer than that).

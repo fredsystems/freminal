@@ -15,7 +15,7 @@
 //! ECH, the line erases and the display erases also end the soft wrap of the
 //! rows they erase: the row below each starts a new logical line
 //! (`Buffer::end_wrap_of`). The cursor row of EL 1 and ED 1 is the exception:
-//! its wrap ends only when the erase reaches the last column. So is an EL 0
+//! its wrap ends only when the erase reaches the column the row wrapped at. So is an EL 0
 //! starting past column 0 that blanks at least one column and fewer than the
 //! wide glyph or text sizing block starting the next row needs. An erase of the
 //! whole screen (ED 2, ED 0 from the top left, ED 1 from the bottom right) also
@@ -433,8 +433,11 @@ impl Buffer {
     fn erase_to_end_keeps_wrap(&self, row: usize, first: usize) -> bool {
         first > 0
             && self.rows.get(row.saturating_add(1)).is_some_and(|below| {
-                let blanked = self.wrap_width(row).saturating_sub(first);
-                // None at all past the last column of a double-width row.
+                let blanked = self
+                    .wrapped_column(row)
+                    .saturating_add(1)
+                    .saturating_sub(first);
+                // None at all right of the column the row wrapped at.
                 blanked > 0
                     && wrap_gap_joins(blanked, wrapped_head_of(below.resolve_cell(0).role()))
             })
@@ -478,9 +481,9 @@ impl Buffer {
     }
 
     /// Whether EL 1 with the cursor on column `col` of row `row` has a wrap to
-    /// end: the row wraps, and the erase reaches its last column. Judged before
-    /// erasing, while the cells still say how far the glyph or block under the
-    /// cursor extends.
+    /// end: the row wraps, and the erase reaches the last column it wrapped at
+    /// ([`Buffer::wrapped_column`]). Judged before erasing, while the cells
+    /// still say how far the glyph or block under the cursor extends.
     ///
     /// Most rows do not wrap, so that is asked first and their cells are not
     /// read.
@@ -488,7 +491,7 @@ impl Buffer {
         self.rows
             .get(row.saturating_add(1))
             .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
-            && self.end_of_erase_to_beginning(row, col) >= self.wrap_width(row)
+            && self.end_of_erase_to_beginning(row, col) > self.wrapped_column(row)
     }
 
     /// The column just past the last one that EL 1 blanks on row `row` with
@@ -515,10 +518,9 @@ impl Buffer {
 
     /// Erase from beginning of line to cursor (EL 1). Keeps a pending wrap
     /// (xterm `ClearLeft` does not call `ResetWrap`). Ends the row's soft wrap
-    /// only when the erase covers the row's last column (halved on a
-    /// double-width row), counting the whole of a wide glyph or text sizing
-    /// block it blanks; short of it the row's end, which wrapped, is still
-    /// there.
+    /// only when the erase covers the last column the row wrapped at, counting
+    /// the whole of a wide glyph or text sizing block it blanks; short of it
+    /// the row's end, which wrapped, is still there.
     pub fn erase_line_to_beginning(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;

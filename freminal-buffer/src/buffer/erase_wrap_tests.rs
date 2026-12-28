@@ -1066,3 +1066,283 @@ fn erasing_a_blocks_lower_half_ends_the_wrap_of_its_own_row() {
     assert_wrap_ended(&buf, 1, "the row the lower half is on");
     assert_wrap_kept(&buf, 0, "the unrelated row above");
 }
+
+/// Turn the left and right margins on at columns 0 to 5.
+fn set_narrow_margins(buf: &mut Buffer) {
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 6);
+    cursor(buf, 0, 0);
+}
+
+#[test]
+fn an_erase_below_a_row_wrapped_at_the_right_margin_keeps_its_wrap() {
+    let mut buf = Buffer::new(WIDTH, 4).with_scrollback_limit(10);
+    cursor(&mut buf, WIDTH - 2, 0);
+    insert_block(&mut buf, 2, 1);
+    set_narrow_margins(&mut buf);
+    buf.insert_text(&text("abcdefghi"));
+    buf.set_declrmm(Declrmm::Disabled);
+    assert_eq!(buf.rows()[0].wrap_column(), Some(5), "setup");
+    assert_wrap_kept(&buf, 0, "setup");
+
+    cursor(&mut buf, WIDTH - 2, 1);
+    buf.erase_chars(1);
+
+    assert_eq!(buf.rows()[0].resolve_cell(WIDTH - 1).multicell(), None);
+    assert_wrap_kept(&buf, 0, "the column it wrapped at is untouched");
+}
+
+/// `before`, a two-row block and `after` written from home, wrapping row 0.
+fn wrapped_around_a_block(before: &str, after: &str) -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 4).with_scrollback_limit(10);
+    buf.insert_text(&text(before));
+    insert_block(&mut buf, 2, 1);
+    buf.insert_text(&text(after));
+    assert_eq!(buf.rows()[0].wrap_column(), Some(WIDTH - 1), "setup");
+    assert_wrap_kept(&buf, 0, "setup");
+    buf
+}
+
+fn make_row_0_double_width(buf: &mut Buffer) {
+    cursor(buf, 0, 0);
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+}
+
+#[test]
+fn double_width_erasing_a_block_short_of_the_wrap_keeps_it() {
+    let mut buf = wrapped_around_a_block("abcd", "ghijk");
+    make_row_0_double_width(&mut buf);
+    assert_eq!(buf.rows()[0].resolve_cell(4).multicell(), None, "setup");
+    assert_wrap_kept(&buf, 0, "the column it wrapped at is untouched");
+}
+
+#[test]
+fn double_width_erasing_a_block_at_the_wrap_ends_it() {
+    let mut buf = wrapped_around_a_block("abcdefgh", "k");
+    make_row_0_double_width(&mut buf);
+    assert_eq!(buf.rows()[0].resolve_cell(9).multicell(), None, "setup");
+    assert_wrap_ended(&buf, 0, "the column it wrapped at is blanked");
+}
+
+/// An alternate screen holding `write`, then widened to twice the columns.
+fn widened_alternate(write: impl FnOnce(&mut Buffer)) -> Buffer {
+    let mut buf = Buffer::new(WIDTH, 4).with_scrollback_limit(10);
+    buf.switch_to_alternate();
+    write(&mut buf);
+    let _ = buf.set_size(WIDTH * 2, 4, 0);
+    assert_eq!(buf.rows()[0].wrap_column(), Some(WIDTH - 1), "setup");
+    assert_wrap_kept(&buf, 0, "setup");
+    buf
+}
+
+#[test]
+fn erasing_a_block_at_the_wrap_of_a_widened_row_ends_it() {
+    let mut buf = widened_alternate(|buf| {
+        buf.insert_text(&text("abcdefgh"));
+        insert_block(buf, 2, 1);
+        buf.insert_text(&text("k"));
+    });
+    cursor(&mut buf, WIDTH - 2, 1);
+    buf.erase_chars(1);
+    assert_eq!(buf.rows()[0].resolve_cell(WIDTH - 1).multicell(), None);
+    assert_wrap_ended(&buf, 0, "the column it wrapped at is blanked");
+}
+
+#[test]
+fn el_1_reaching_the_wrap_of_a_widened_row_ends_it() {
+    let mut buf = widened_alternate(|buf| buf.insert_text(&text("abcdefghijk")));
+    cursor(&mut buf, WIDTH - 1, 0);
+    buf.erase_line_to_beginning();
+    assert_wrap_ended(&buf, 0, "EL 1 at the column it wrapped at");
+}
+
+#[test]
+fn el_0_keeps_the_wrap_over_a_wide_glyph_gap_at_the_right_margin() {
+    let mut buf = Buffer::new(WIDTH, 4);
+    set_narrow_margins(&mut buf);
+    buf.insert_text(&text("abcde\u{4e2d}"));
+    buf.set_declrmm(Declrmm::Disabled);
+    assert_eq!(buf.rows()[0].wrap_column(), Some(5), "setup");
+    assert!(buf.rows()[1].resolve_cell(0).is_head(), "setup");
+
+    assert!(el_0_keeps(buf, 5));
+}
+
+/// The bottom row of a block of `scale` on the last columns of screen row 0,
+/// its other rows evicted, on a screen of `height` rows.
+fn leftover_bottom_row(scale: u8, height: usize) -> Buffer {
+    let mut buf = Buffer::new(WIDTH, height).with_scrollback_limit(1);
+    cursor(&mut buf, WIDTH - usize::from(scale), 0);
+    insert_block(&mut buf, scale, 1);
+    for _ in 1..height + usize::from(scale) {
+        buf.handle_lf();
+    }
+    buf.unscroll_n(1);
+    cursor(&mut buf, 0, 0);
+    buf
+}
+
+/// The `dy` of the block cell on the last column of screen row `row`.
+fn block_row_on(buf: &Buffer, row: usize) -> Option<u8> {
+    let index = buf.screen_row_index(row)?;
+    let cell = buf.rows().get(index)?.resolve_cell(WIDTH - 1);
+    cell.multicell().map(MulticellGeometry::dy)
+}
+
+/// The leftover half on screen row 1, its line wrapping onto row 2.
+fn wrapping_leftover_half() -> Buffer {
+    let mut buf = leftover_bottom_row(2, 5);
+    buf.insert_lines(1);
+    cursor(&mut buf, 0, 0);
+    buf.insert_text(&text("abcdefghijk"));
+    cursor(&mut buf, 1, 1);
+    buf.insert_text(&text("lmnopqrsXY"));
+    assert_eq!(block_row_on(&buf, 1), Some(1), "setup");
+    assert_wrap_kept(&buf, 1, "setup");
+    buf
+}
+
+/// The half is on screen row `row` after `operation` moved it, still wrapping.
+fn assert_half_moves_with_its_wrap(mut buf: Buffer, row: usize, operation: Erase) {
+    cursor(&mut buf, 0, 1);
+    operation(&mut buf);
+    assert_eq!(block_row_on(&buf, row), Some(1), "the half is kept");
+    assert_wrap_kept(&buf, buf.screen_row_index(row).unwrap(), "its line");
+}
+
+#[test]
+fn inserting_a_line_at_a_leftover_half_moves_it_whole() {
+    assert_half_moves_with_its_wrap(wrapping_leftover_half(), 2, |buf| buf.insert_lines(1));
+}
+
+#[test]
+fn a_reverse_index_at_a_leftover_half_moves_it_whole() {
+    assert_half_moves_with_its_wrap(wrapping_leftover_half(), 2, |buf| {
+        buf.set_scroll_region(2, 5);
+        cursor(buf, 0, 1);
+        buf.handle_ri();
+    });
+}
+
+#[test]
+fn a_scroll_down_at_a_leftover_half_moves_it_whole() {
+    assert_half_moves_with_its_wrap(wrapping_leftover_half(), 2, |buf| {
+        buf.set_scroll_region(2, 5);
+        buf.scroll_region_down_n(1);
+    });
+}
+
+#[test]
+fn a_region_scroll_seam_at_a_leftover_half_leaves_it() {
+    let mut buf = leftover_bottom_row(2, 5);
+    buf.insert_lines(2);
+    cursor(&mut buf, 0, 0);
+    insert_block(&mut buf, 2, 1);
+    cursor(&mut buf, 0, 2);
+    buf.insert_text(&text("abcdefghXY"));
+    assert_eq!(block_row_on(&buf, 2), Some(1), "setup");
+    assert_wrap_kept(&buf, buf.screen_row_index(2).unwrap(), "setup");
+
+    buf.set_scroll_region(1, 2);
+    buf.scroll_region_up_n(1);
+
+    assert_eq!(block_row_on(&buf, 2), Some(1), "the half is kept");
+    assert_wrap_kept(&buf, buf.screen_row_index(2).unwrap(), "its line");
+}
+
+#[test]
+fn deleting_a_line_above_a_leftover_bottom_row_moves_it() {
+    // Two rows of a three-row block are gone, so what is left is nearer the
+    // top of the buffer than the block is tall.
+    let mut buf = leftover_bottom_row(3, 5);
+    buf.insert_lines(1);
+    assert_eq!(block_row_on(&buf, 1), Some(2), "setup");
+
+    buf.set_scroll_region(1, 2);
+    cursor(&mut buf, 0, 0);
+    buf.delete_lines(1);
+
+    assert_eq!(block_row_on(&buf, 0), Some(2));
+}
+
+#[test]
+fn a_leftover_half_below_a_compressed_row_moves_and_leaves_it_packed() {
+    let mut buf = leftover_bottom_row(2, 4);
+    buf.insert_lines(1);
+    cursor(&mut buf, 0, 3);
+    buf.handle_lf();
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let _ = buf.compress_idle_scrollback(usize::MAX);
+    assert_eq!(buf.visible_window_start(0), 1, "setup");
+    assert!(buf.rows()[0].is_evicted(), "setup: packed");
+    assert_eq!(block_row_on(&buf, 0), Some(1), "setup");
+
+    buf.scroll_region_down_n(1);
+
+    assert_eq!(block_row_on(&buf, 1), Some(1));
+    assert!(buf.rows()[0].is_evicted(), "still packed");
+}
+
+#[test]
+fn a_whole_block_cut_by_a_line_insert_or_a_seam_is_erased() {
+    let cases: [(&str, Erase); 2] = [
+        ("IL through the block", |buf| {
+            cursor(buf, 0, 2);
+            buf.insert_lines(1);
+        }),
+        ("a region scroll through the block", |buf| {
+            buf.set_scroll_region(1, 2);
+            buf.scroll_region_up_n(1);
+        }),
+    ];
+    for (case, operation) in cases {
+        // Rows 1 and 2.
+        let mut buf = Buffer::new(WIDTH, 5).with_scrollback_limit(10);
+        cursor(&mut buf, 0, 4);
+        cursor(&mut buf, WIDTH - 2, 1);
+        insert_block(&mut buf, 2, 1);
+        assert_eq!(block_row_on(&buf, 2), Some(1), "{case}: setup");
+
+        operation(&mut buf);
+
+        let cells = buf.rows().iter().flat_map(|row| row.cells().to_vec());
+        assert_eq!(
+            cells.filter_map(|cell| cell.multicell()).count(),
+            0,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_block_reaching_into_compressed_scrollback_is_still_erased_whole() {
+    let cases: [(&str, u8, Erase); 2] = [
+        ("IL below its top", 2, |buf| {
+            cursor(buf, 0, 0);
+            buf.insert_lines(1);
+        }),
+        ("a region scroll through it", 4, |buf| {
+            buf.set_scroll_region(1, 2);
+            buf.scroll_region_up_n(1);
+        }),
+    ];
+    for (case, scale, operation) in cases {
+        let height = usize::from(scale) + 1;
+        let mut buf = Buffer::new(WIDTH, height).with_scrollback_limit(10);
+        insert_block(&mut buf, scale, 1);
+        cursor(&mut buf, 0, height - 1);
+        buf.handle_lf();
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let _ = buf.compress_idle_scrollback(usize::MAX);
+        assert!(buf.rows()[0].is_evicted(), "{case}: setup");
+
+        operation(&mut buf);
+
+        let cells = (0..buf.rows().len()).flat_map(|row| buf.row_cells_for_read(row).into_owned());
+        assert_eq!(
+            cells.filter_map(|cell| cell.multicell()).count(),
+            0,
+            "{case}"
+        );
+    }
+}

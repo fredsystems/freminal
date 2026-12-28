@@ -143,16 +143,18 @@
 //!   translation sends its top row, or gone: no lower-row cell of it is left in
 //!   any retained row. A block that cannot be told from another (same size,
 //!   text and left column), or that has a packed row, is not followed.
-//! - **Soft wraps end when they must, and only then** (`erased_wrap`): no row
-//!   whose last column an erase blanked, no cursor row after ECH, DCH, EL 0 or
-//!   EL 2 (except after an EL 0 starting past column 0 that blanked at least
-//!   one column and fewer than the next row's first wide glyph or block needs),
-//!   and no first screen row after a full clear is left wrapped; a text write
-//!   that caused no scroll (either insert mode) and an EL 1 short of the last
-//!   column that met no tall block end no wrap; and after ECH, DCH, EL 0, EL 2,
-//!   ED short of a full clear or an EL 1 not covered before, a row beside the
-//!   cursor row and beside the rows ED blanks itself keeps its wrap while the
-//!   cell on its last wrapping column is unchanged. What is not held is listed
+//! - **Soft wraps end when they must, and only then** (`erased_wrap`), judged
+//!   at the column a row wrapped at: no row whose wrap column an erase blanked,
+//!   no cursor row after ECH, DCH, EL 0 or EL 2 (except after an EL 0 starting
+//!   past column 0 that blanked at least one column and fewer than the next
+//!   row's first wide glyph or block needs), and no first screen row after a
+//!   full clear is left wrapped; a text write that caused no scroll (either
+//!   insert mode) and an EL 1 short of the wrap column that met no tall block
+//!   end no wrap; after ECH, DCH, EL 0, EL 2, ED short of a full clear or an EL
+//!   1 not covered before, a row beside the cursor row and beside the rows ED
+//!   blanks itself keeps its wrap while the cell on its wrap column is
+//!   unchanged, as does the cursor row after an EL 1 or ED 1 short of that
+//!   column; and line size changes are held to both. What is not held is listed
 //!   there.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.

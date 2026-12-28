@@ -1602,7 +1602,12 @@ still join. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`
 - **`R263.20`** (orchestrator) — the wrap fix of 263.C10 goes by the cells the blanking step really cleared, not by a
   second check made beforehand. Two passes that must agree could come to disagree; one cannot.
 - **`R263.21`** (orchestrator) — 263.C11 and 263.C12 go to Task 264. Both are older than this branch and neither
-  touches a wrap mark.
+  touches a wrap mark. **Revised by `R263.23`:** the second reason was false for 263.C12.
+- **`R263.22`** (orchestrator) — the two snapshot counts that moved after 263.C10 are accepted; `R263.15` stands.
+- **`R263.23`** (orchestrator) — 263.C12 and the seam fault are fixed here, because with this branch they split lines
+  that `main` keeps whole. 263.C11 stays in Task 264.
+- **`R263.24`** (orchestrator) — the three cases of 263.C13 that `main` also gets wrong are fixed only if using the
+  recorded column fixes them with no code of their own. It does.
 
 ### Task 263: which rows an erase affects
 
@@ -1726,14 +1731,21 @@ names.
   this branch**. `erase_tall_block_from` worked out a tall block's rows from its shape. When the top rows had been
   evicted and an unrelated line stood there, that line lost its wrap, which splits it in a copy, a selection and a
   resize. **Fixed here** (`R263.20`), with the reproducer as a unit test and a fuzz regression input. The fuzz check had
-  listed this kind of fault under "not held"; it now holds it. **Audit:** every erase that ends wraps on a tall block's
-  other rows goes through this one function, and no other code of this branch has the fault.
-  `blank_tall_blocks_in_range` compares each cell first and ends no wrap, `holds_whole_block` checks that the block's
-  top-left cell is there, and the EL 0 and EL 1 helpers look only along the cursor's own row, where a block is whole
-  because it loses only whole rows.
+  listed this kind of fault under "not held"; it now holds it. **Audit:** the lead reported this
+  function as the only site of the branch with the fault. The reviewer **refuted** that; see 263.C12 and 263.C13.
 - **263.C11 — Copying a block's lower half can copy another block's text.** Found by that audit; reproduced on
   `d337e475`. **Scheduled:** Task 264 (`R263.21`), which holds the steps.
-- **263.C12 — Inserting a line erases a block's lower half instead of moving it.** As 263.C11.
+- **263.C12 — A line move erases a block's lower half instead of moving it.** Found by that audit; older than this task,
+  but **this branch made it worse**: the erase now also ends the wrap of the half's row, which splits its line. IL, RI
+  and SD (`erase_blocks_met_by_lines`) and a scroll of a region above the half (`erase_blocks_crossing_seam`) took the
+  block's top from its shape. DL had the opposite error with fewer rows above the half than it had lost. **Fixed here**
+  (`R263.23`): a block counts as cut from above only if the row above holds its previous row.
+- **263.C13 — A row's wrap was judged at the wrong column.** Found by the reviewer refuting the audit of 263.C10;
+  **introduced by this branch**. The code took the row's current last column instead of the one it wrapped at, which
+  the buffer records. Two cases split a line that `main` keeps whole: a row wrapped at a right margin, and DECDWL. Three
+  left a stale mark, as `main` does: DECDWL over a block at the wrap column, and two on a widened alternate screen.
+  **Fixed here** for all five, by using the recorded column. The fuzz check made the same assumption and could not see
+  it; it now uses the record too. A row with no record is still judged at its current last column.
 
 ### Task 263 measurements
 
@@ -1906,15 +1918,15 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
-- **Also here:** 263.C11 and 263.C12, below.
+- **Also here:** 263.C11, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
 
-### Task 264: two faults in what is left of a tall block
+### Task 264: copying what is left of a tall block
 
 A tall block whose top rows were evicted leaves its lower rows on the screen, and any row can come to stand above
-them. Two functions still take the missing rows' place from the block's shape. Both faults were reproduced on
-`d337e475`, before Task 263.
+them. `write_block_once` still takes the missing rows' place from the block's shape. Reproduced on `d337e475`,
+before Task 263.
 
 **Common setup**, rows and columns counted from 0:
 
@@ -1936,14 +1948,7 @@ The buffer then holds 3 rows and no scrollback. Row 0 is `abcdefghij` with no bl
   - **Expected:** `k`. **Actual:** `k`, seven spaces, `x`. The `x` is the second block's.
   - **Cause:** the function goes up `dy` rows and accepts any block's top-left cell there. It does not ask whether that
     cell has this block's shape. `holds_whole_block` (`row_restore.rs`) makes that comparison.
-- **263.C12 — the lower half is erased, not moved** (`erase_blocks_met_by_lines`, `multicell/mod.rs`).
-  - **Steps:** after the setup, `set_cursor_pos(Some(0), Some(1))`, then `insert_lines(1)`.
-  - **Expected:** the lower half on columns 8 and 9 of row 2, with `dy` 1. **Actual:** no block cell there.
-  - **Cause:** the block's top is taken as `at_row - dy`, which is above the inserted line, so the block counts as
-    crossing it. No cell of it is above.
-- **Suspected, not reproduced:** `erase_blocks_crossing_seam` (`multicell/mod.rs`) uses the same test on a block's top.
-  Nobody has tried to reproduce a fault there. Try it, and record whether it fails or why it is safe.
-- **Verification:** each case as a unit test that fails before its fix.
+- **Verification:** a unit test that fails before the fix.
 
 ---
 

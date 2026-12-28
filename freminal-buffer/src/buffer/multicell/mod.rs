@@ -82,6 +82,14 @@ pub(super) struct LowerRowSkip {
     pub(super) resume_col: usize,
 }
 
+/// Whether a block reaches across the boundary above a row
+/// (see `Buffer::boundary_above`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundaryAbove {
+    Crossed,
+    Clear,
+}
+
 /// What blanking a block does to the cells it takes apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockBlanking {
@@ -872,18 +880,18 @@ impl Buffer {
     /// Erase the whole of the block `hit` met, on every row it covers, rows in
     /// the scrollback included (decompressed first). A row above the first one
     /// the buffer holds (the block's top was evicted) is skipped. Rows of the
-    /// scrollback the block does not cover are untouched. Each row whose last
-    /// wrapping column the erase blanked loses its soft wrap.
+    /// scrollback the block does not cover are untouched. Each row on which the
+    /// erase blanked the last column the row wrapped at loses its soft wrap.
     fn erase_tall_block_whole(&mut self, hit: TallBlockHit) {
         self.erase_tall_block_from(hit, 0);
     }
 
     /// Erase the block `hit` met on every row it covers from `first_row` down,
-    /// and end the soft wrap of each row whose last wrapping column the erase
-    /// blanked: that ends the row's wrap, whichever row the sequence named. A
-    /// row the block's geometry covers but that no longer holds it keeps its
-    /// wrap. A text write that tears a block does not come through here, since
-    /// writing does not end a wrap.
+    /// and end the soft wrap of each row on which the erase blanked the last
+    /// column the row wrapped at, whichever row the sequence named. A row the
+    /// block's geometry covers but that no longer holds it keeps its wrap. A
+    /// text write that tears a block does not come through here, since writing
+    /// does not end a wrap.
     fn erase_tall_block_from(&mut self, hit: TallBlockHit, first_row: usize) {
         for row_idx in self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row) {
             self.end_wrap_of(row_idx);
@@ -897,8 +905,8 @@ impl Buffer {
     /// instead of leaving a stub of itself on the screen. Every other caller
     /// passes 0, so every row the block covers goes, scrollback included.
     ///
-    /// Returns the rows on which a cell in the last wrapping column was
-    /// blanked. No wrap is ended here.
+    /// Returns the rows on which the cell in the last column the row wrapped
+    /// at ([`Buffer::wrapped_column`]) was blanked. No wrap is ended here.
     fn blank_tall_block_from(
         &mut self,
         hit: TallBlockHit,
@@ -930,7 +938,7 @@ impl Buffer {
             };
             self.ensure_decompressed(row_idx..row_idx + 1);
             let blanked = self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
-            if blanked.holds(self.wrap_width(row_idx).saturating_sub(1)) {
+            if blanked.holds(self.wrapped_column(row_idx)) {
                 edge_rows.push(row_idx);
             }
         }
@@ -981,10 +989,45 @@ impl Buffer {
             return;
         }
         for hit in self.tall_block_hits(seam, 0..self.width) {
-            let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
-            if top < seam {
+            if self.boundary_above(hit) == BoundaryAbove::Crossed {
                 self.erase_tall_block_whole(hit);
             }
+        }
+    }
+
+    /// Whether the block `hit` met really reaches across the boundary above
+    /// the row it was found on: the row above holds the block's previous row,
+    /// in the cell at the block's left edge.
+    ///
+    /// The block's geometry alone cannot say. When the upper rows of a block
+    /// are evicted the lower ones stay, still numbered from the lost top, and
+    /// nothing above them is theirs. A block only ever loses whole rows, from
+    /// the top, so the one row above decides it. A packed row is read without
+    /// being restored.
+    fn boundary_above(&self, hit: TallBlockHit) -> BoundaryAbove {
+        let Some((above, expected)) = hit
+            .at_row
+            .checked_sub(1)
+            .zip(hit.geometry.dy().checked_sub(1))
+            .and_then(|(above, dy)| Some((above, hit.geometry.with_offset(0, dy)?)))
+        else {
+            return BoundaryAbove::Clear;
+        };
+        if self
+            .rows
+            .get(above)
+            .is_none_or(|row| row.blocks() != RowBlocks::Tall)
+        {
+            return BoundaryAbove::Clear;
+        }
+        let held = self
+            .row_cells_for_read(above)
+            .get(hit.start_col)
+            .and_then(Cell::multicell);
+        if held == Some(expected) {
+            BoundaryAbove::Crossed
+        } else {
+            BoundaryAbove::Clear
         }
     }
 
@@ -1178,11 +1221,17 @@ impl Buffer {
         }
         // A block that reaches past the edge opposite the lines that leave.
         for hit in self.tall_block_hits(edge, cols) {
-            let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
-            let bottom = top + hit.geometry.rows() - 1;
             let crosses = match direction {
-                IndexDirection::Up => bottom > last,
-                IndexDirection::Down => top < first,
+                IndexDirection::Up => {
+                    // Counted down from the row it was found on: counting from
+                    // the top would be wrong for a block whose top is evicted.
+                    let below = hit
+                        .geometry
+                        .rows()
+                        .saturating_sub(usize::from(hit.geometry.dy()) + 1);
+                    hit.at_row + below > last
+                }
+                IndexDirection::Down => self.boundary_above(hit) == BoundaryAbove::Crossed,
             };
             if crosses {
                 self.erase_tall_block_whole(hit);
