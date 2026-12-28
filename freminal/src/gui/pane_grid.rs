@@ -19,6 +19,7 @@ use std::ops::ControlFlow;
 
 use conv2::ConvUtil;
 use freminal_common::geometry::{Rect, point};
+use freminal_terminal_emulator::interface::MIN_COLUMNS;
 use tracing::error;
 
 use super::panes::{Pane, PaneId};
@@ -182,7 +183,7 @@ pub(super) struct PaneGridMetrics {
 /// A pane's size in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PaneGrid {
-    /// Number of columns; always at least 1.
+    /// Number of columns; always at least [`MIN_COLUMNS`].
     pub(super) cols: usize,
     /// Number of rows; always at least 1.
     pub(super) rows: usize,
@@ -195,8 +196,9 @@ pub(super) struct PaneGrid {
 /// by the same inset). A dimension whose quotient does not convert to a count
 /// (a zero or non-finite cell size, or a negative height) falls back to 10.
 ///
-/// Neither count is ever below 1. The buffer cannot hold text in no columns: a
-/// pane resized to that would lose its whole scrollback, for good.
+/// There is always at least one row, and at least [`MIN_COLUMNS`] columns: in
+/// fewer, text the pane already holds would be lost for good. A pane narrower
+/// than that shows only the part of the grid that fits.
 pub(super) fn pane_grid(content_rect: Rect, metrics: &PaneGridMetrics) -> PaneGrid {
     let content_width = (content_rect.width() - metrics.gutter_inset_logical).max(0.0);
     let cols = (content_width / metrics.logical_char_w)
@@ -206,7 +208,7 @@ pub(super) fn pane_grid(content_rect: Rect, metrics: &PaneGridMetrics) -> PaneGr
             error!("Failed to calculate pane width chars: {e}");
             FALLBACK_CELLS
         })
-        .max(1);
+        .max(MIN_COLUMNS);
     let rows = (content_rect.height() / metrics.logical_char_h)
         .floor()
         .approx_as::<usize>()
@@ -457,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn gutter_wider_than_the_pane_leaves_one_column() {
+    fn gutter_wider_than_the_pane_leaves_two_columns() {
         let metrics = PaneGridMetrics {
             gutter_inset_logical: 500.0,
             ..METRICS
@@ -465,16 +467,16 @@ mod tests {
 
         let grid = pane_grid(rect(0.0, 0.0, 100.0, 600.0), &metrics);
 
-        assert_eq!(grid.cols, 1);
+        assert_eq!(grid.cols, 2);
         assert_eq!(grid.rows, 30);
     }
 
     #[test]
-    fn columns_are_never_fewer_than_one() {
-        // No width, less than one cell, and a negative width.
-        for max_x in [50.0, 59.0, 10.0] {
+    fn columns_are_never_fewer_than_two() {
+        // No width, less than one cell, less than two, and a negative width.
+        for max_x in [50.0, 59.0, 69.0, 10.0] {
             let grid = pane_grid(rect(50.0, 0.0, max_x, 600.0), &METRICS);
-            assert_eq!(grid.cols, 1, "right edge at {max_x}");
+            assert_eq!(grid.cols, 2, "right edge at {max_x}");
         }
     }
 
@@ -643,7 +645,7 @@ mod tests {
     /// A split has a least share of its parent and no least width in cells, so
     /// nested narrow splits can leave a pane less than one cell wide.
     #[test]
-    fn every_pane_of_nested_splits_keeps_a_column_at_any_ratio_and_width() {
+    fn every_pane_of_nested_splits_keeps_two_columns_at_any_ratio_and_width() {
         let metrics = PaneGridMetrics {
             gutter_inset_logical: 6.0,
             ..METRICS
@@ -680,7 +682,7 @@ mod tests {
                     let content =
                         pane_content_rect(pane, central, layout.multiplicity, layout.border_width);
                     let grid = pane_grid(content, &metrics);
-                    assert!(grid.cols >= 1, "{id}: ratio {ratio}, window {width}");
+                    assert!(grid.cols >= 2, "{id}: ratio {ratio}, window {width}");
                     if width >= 800.0 && content.width() - 6.0 < METRICS.logical_char_w {
                         under_one_cell += 1;
                     }

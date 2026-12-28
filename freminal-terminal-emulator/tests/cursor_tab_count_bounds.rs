@@ -12,6 +12,7 @@
 //! `fuzz/regressions/terminal_state/cht-huge-count-hang`.
 
 use freminal_common::pty_write::PtyWrite;
+use freminal_terminal_emulator::interface::MIN_COLUMNS;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
 fn make_state(cols: usize, rows: usize) -> TerminalState {
@@ -66,9 +67,13 @@ fn cbt_with_huge_count_goes_home() {
     assert_eq!(cursor_x(&state), 0);
 }
 
+/// Formerly run at one column, which is no longer reachable through a resize.
+/// `freminal-buffer/tests/wide_glyph_wider_than_line.rs` covers the one-column
+/// buffer for wide glyphs, not for tabs; what hung here was the count, at any
+/// width.
 #[test]
-fn cht_with_huge_count_on_a_one_column_terminal() {
-    let mut state = make_state(1, 1);
+fn cht_with_huge_count_on_the_narrowest_terminal() {
+    let mut state = make_state(MIN_COLUMNS, 1);
     state.handle_incoming_data(b"\x1b[4294967295I");
-    assert_eq!(cursor_x(&state), 0);
+    assert_eq!(cursor_x(&state), MIN_COLUMNS - 1);
 }

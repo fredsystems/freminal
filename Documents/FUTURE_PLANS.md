@@ -1773,6 +1773,37 @@ Small.
 
 ---
 
+### B.100 — Narrowing a Pane Loses Text, and a Minimum Width Cannot Fix It
+
+**Severity: Medium** | **Reference: Task 81 (cleanup entry 81.C26)**
+
+**History.** A narrow pane wraps each long line into many rows, and every row counts against the scrollback limit. Rows
+over the limit are dropped, oldest first, and widening the pane does not bring them back. Measured with 5,000
+lines of 43 characters and the default limit of 10,000 rows, taken from 80 columns to a narrow width and back:
+
+| Narrow width | Lines left of 5,000 |
+| ------------ | ------------------- |
+| 1 column     | 228                 |
+| 2 columns    | 456                 |
+| 10 columns   | 2,005               |
+
+**Enlarged text.** A text sizing block (OSC 66) that is wider than the pane is blanked in the reflow. A
+character at three times the size is lost at 2 columns and survives at 3 (reproduced).
+
+**Why a bigger minimum is not the fix.** Resizes now stop at 2 columns, enough for an ordinary wide character
+and no more. The history loss follows from the row count at any width. A block can be up to 49 columns wide
+(scale 7, width 7), so a minimum that kept every block would be wider than many real panes. The fix has to be
+to stop dropping text.
+Nested splits can leave a pane this narrow in a window of ordinary size (shown by a test of the layout code).
+
+**Approach, undecided:** count whole lines and not rows against the limit, or put off dropping rows after a
+narrowing until new output arrives. Both raise the memory a narrow pane may hold, so either needs a bound.
+Keep a block that does not fit in the stored row and leave it undrawn, rather than blank it.
+**Trigger:** a report of history lost after a resize, or the next change to the scrollback limit or to
+reflow (B.10). **Scope:** Medium.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

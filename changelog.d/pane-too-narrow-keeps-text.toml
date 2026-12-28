@@ -1,9 +1,8 @@
 kind = "fixed"
 area = "tabs-and-panes"
 prs = [753]
-summary = "Squeezing a pane too narrow for a single column no longer erases everything in it."
+summary = "Squeezing a pane narrower than two columns no longer erases its text."
 details = """
 Making a pane very narrow can still lose text. Long lines wrap into many rows, and rows over the scrollback
-limit are dropped, oldest first. At one column wide, characters two columns wide, such as Chinese or
-Japanese text and most emoji, are lost too.
+limit are dropped, oldest first. Enlarged text that is wider than the pane is lost too.
 """

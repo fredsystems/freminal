@@ -2025,12 +2025,10 @@ from generated documentation. With the work staged, undoing a fault is `git rest
     through. Three older tests expected 0 columns; they date from when the function was moved and gave no
     reason. The text loss is tested in the buffer, with `81.C17b`.
 - **`81.C17b` — `Buffer::set_size` itself accepts a width of 0.** The guard behind `81.C17`, for any other
-  caller. **Fixed (`R81.41`)** once Task 263 was merged: a width of 0 is taken as 1, so it goes through the same
-  reflow and clip as any other narrowing, and nothing 263 verified changes. All four new tests fail without it.
-  **Left over, waiting for the ruling of `81.C26`:** the emulator compares the size asked for with the buffer's, so
-  each repeated request for 0 columns would count as a change, tell the program 0 columns and make an open
-  search read the text again. Nothing asks for 0 since `81.C17`. The fix is the same floor at the top of
-  `set_win_size` and the resize event in `interface.rs`, with the emulator test `R81.33` asked for.
+  caller. **Fixed (`R81.41`)** once Task 263 was merged: a width of 0 was taken as 1 (2 since `81.C26`), so it goes through the
+  same reflow and clip as any other narrowing, and nothing 263 verified changes. The new tests fail without it.
+  The emulator compared the size asked for with the buffer's, so each repeated request below the floor counted
+  as a change and told the program a width the screen did not have. **Fixed with `81.C26`.**
 - **`81.C18` — output can stall after a dropped consent request. Older than this task.** Read from the
   code, not reproduced. **Home: `FUTURE_PLANS.md` B.96** (`R81.34`, `R81.44`).
 - **`81.C19` — an allowed image can renumber rows without recording it.** Same enumeration. With a scroll
@@ -2081,9 +2079,14 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   Found by the tests of `81.C17b` and reproduced in the buffer: "ab 世界 cd" taken to 1 column and back to 80
   comes back without the two characters; through 2 columns it is whole. The reflow keeps a wide character
   whole on a row too short for it, and the clip after it blanks the character. Discarding one as it is
-  _written_ is decided (kitty does the same); losing stored ones is not. **Approach:** a floor of 2 columns
-  in place of 1, in `pane_grid` and `Buffer::set_size`. **Open:** needs a ruling, since `R81.33` set the
-  floor at 1. The history loss needs a home of its own.
+  _written_ is decided (kitty does the same); losing stored ones is not. **Fixed (`R81.46`):** the
+  floor is 2 columns in `Buffer::set_size`, in both resize calls of the emulator and in `pane_grid`, from one
+  constant. Removing any one of them fails tests. A text sizing block wider than 2 columns, such as text at
+  three times the size, is still lost in a pane that narrow. **That and the history loss are `FUTURE_PLANS.md`
+  B.100** (`R81.47`, `R81.48`). One column is no longer reachable through a resize, so three saved fuzz inputs
+  of `terminal_state` now run at 2 and no longer reproduce their bugs: `wide-glyph-one-column-primary-oom`,
+  `wide-glyph-one-column-alternate-hang` and `bs-one-column-underflow`. They stay. Those states are tested on
+  one-column buffers in `freminal-buffer`, and `multicell_ops` can still start at one column.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
@@ -2271,6 +2274,12 @@ Taken by the orchestrator on 2026-12-27.
 - **`R81.44`** — B.92 belongs to Task 265, which merges first; `81.C18`'s entry is B.96.
 - **`R81.45`** — B.97 belongs to Task 78. The gaps in the local checks are B.98, and the check for repeated
   entry numbers is B.99.
+- **`R81.46`** — the floor is 2 columns, in this pull request; replaces the 1 of `R81.33`. `pane_grid.rs`,
+  `resize_and_alt.rs` and `interface.rs` granted, with the emulator test.
+- **`R81.47`** — the history loss is `FUTURE_PLANS.md` B.100.
+- **`R81.48`** — `wide_glyph_one_column.rs`, `cursor_tab_count_bounds.rs`, `fuzz/src/lib.rs` and
+  `terminal_state.rs` granted. Each changed test names where the one-column case is covered, the saved inputs
+  and the size table stay, and the enlarged-text loss goes into B.100.
 - **Pull request #753** opened at `2b1a3928`. `81.C17b` and `81.C22` followed once 263 was
   merged in. So did a second five-minute fuzz run, the first with the stricter check of R7 (`81.C23`) and with
   263's buffer: 72,613 executions, no finding. Of its 1,408 new saved inputs, 213 cut the search text 245 times:

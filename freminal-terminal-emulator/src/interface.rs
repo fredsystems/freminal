@@ -8,6 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
+/// The fewest columns a terminal can be resized to (see `Buffer::MIN_COLUMNS`).
+pub const MIN_COLUMNS: usize = freminal_buffer::buffer::Buffer::MIN_COLUMNS;
+
 /// Cached flat representation of the visible window stored between snapshots.
 ///
 /// Two separate `Arc<Vec<T>>` fields match the types in `TerminalSnapshot`
@@ -1035,6 +1038,9 @@ impl TerminalEmulator {
     /// dimensions have changed, sends a `PtyWrite::Resize` through the write channel so that
     /// the kernel's tty layer (TIOCSWINSZ) sees the new size.
     ///
+    /// A width below [`MIN_COLUMNS`] is taken as that many, here and not only in the buffer, so
+    /// that the program is told the size the buffer has.
+    ///
     /// # Errors
     /// Returns an error if the `PtyWrite::Resize` message cannot be sent through the channel.
     pub fn set_win_size(
@@ -1044,6 +1050,7 @@ impl TerminalEmulator {
         font_pixel_width: usize,
         font_pixel_height: usize,
     ) -> Result<(), InterfaceError> {
+        let width_chars = width_chars.max(MIN_COLUMNS);
         let (old_width, old_height) = self.internal.win_size();
         self.internal.set_win_size(
             width_chars,
@@ -1088,6 +1095,9 @@ impl TerminalEmulator {
     /// Unlike `set_win_size`, this method does not need to return `Result`
     /// because send failures are logged rather than propagated — the caller
     /// is on the consumer thread which has no caller to propagate to.
+    ///
+    /// A width below [`MIN_COLUMNS`] is taken as that many, as in
+    /// `set_win_size`.
     pub fn handle_resize_event(
         &mut self,
         width_chars: usize,
@@ -1095,6 +1105,8 @@ impl TerminalEmulator {
         font_pixel_width: usize,
         font_pixel_height: usize,
     ) {
+        let width_chars = width_chars.max(MIN_COLUMNS);
+
         // A scrolled-back view is an offset from the live bottom, which a
         // resize changes the meaning of: note the row at its top now, by
         // number, and find it again once the resize has been applied. A view

@@ -76,18 +76,23 @@ fn row_is_blank_by_content(row: &Row) -> bool {
 }
 
 impl Buffer {
+    /// The fewest columns a resize can leave: the width of one wide character.
+    ///
+    /// Text that does not fit is blanked, and stays so when the width
+    /// returns. In one column that is every wide character, and in none it is
+    /// everything. A text sizing block wider than this is still lost.
+    pub const MIN_COLUMNS: usize = 2;
+
     /// Resize the terminal buffer and return the adjusted `scroll_offset`.
     ///
     /// The caller passes in the current `scroll_offset` (from `ViewState`) and
     /// receives back the clamped/reset value that should be stored into `ViewState`.
     ///
-    /// A width of 0 is taken as 1. No text can be wrapped into 0 columns, so
-    /// the reflow would leave every row as it is and the clip after it would
-    /// then empty them all, scrollback included. One column is not lossless
-    /// either: a wide character does not fit in it and is blanked, and, as at
-    /// any narrow width, the extra rows can pass the scrollback limit.
+    /// A width below [`Self::MIN_COLUMNS`] is taken as that many. A narrow
+    /// width can still lose text for good, because the extra rows that long
+    /// lines wrap into count against the scrollback limit.
     pub fn set_size(&mut self, new_width: usize, new_height: usize, scroll_offset: usize) -> usize {
-        let new_width = new_width.max(1);
+        let new_width = new_width.max(Self::MIN_COLUMNS);
         let width_changed = new_width != self.width;
         let height_changed = new_height != self.height;
 

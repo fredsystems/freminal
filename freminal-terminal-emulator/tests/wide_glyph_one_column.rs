@@ -3,7 +3,8 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! A double-width glyph in a 1-column terminal must not hang the emulator.
+//! A double-width glyph in a terminal asked to be 1 column wide must not hang
+//! the emulator.
 //!
 //! The `terminal_state` fuzz target found a six-byte input -- one column, four
 //! rows, one CJK ideograph -- that made `Buffer::insert_text` wrap forever and
@@ -11,8 +12,11 @@
 //! process. This feeds the same bytes through the same headless pipeline.
 //! Before the fix every test here hung or ran out of memory.
 //!
-//! The decided behaviour is the kitty / xterm one: a glyph wider than the
-//! line is discarded, and the text around it is unaffected.
+//! A resize no longer goes below two columns, so the glyph now fits and is
+//! drawn. A line of one cell is left only where a two-column row is double
+//! width; there the kitty / xterm behaviour holds: a glyph wider than the line
+//! is discarded, and the text around it is unaffected. The one-column buffer
+//! itself is tested in `freminal-buffer/tests/wide_glyph_wider_than_line.rs`.
 
 use freminal_terminal_emulator::interface::TerminalEmulator;
 
@@ -51,6 +55,9 @@ fn screen(emulator: &TerminalEmulator) -> Vec<String> {
     rows
 }
 
+/// The input asked for one column, which a resize no longer gives: it now runs
+/// at two, so it no longer reaches the state that hung. That state is covered
+/// in `freminal-buffer/tests/wide_glyph_wider_than_line.rs`.
 #[test]
 fn fuzz_reproducer_terminates() {
     // The minimised `terminal_state` input: cols seed 0 (1 column), rows seed
@@ -64,17 +71,22 @@ fn fuzz_reproducer_terminates() {
     emulator.handle_incoming_data(&input[3..]);
     drop(emulator.build_snapshot());
 
-    assert!(screen(&emulator).is_empty(), "nothing may be written");
+    assert_eq!(screen(&emulator), [WIDE]);
 }
 
+/// Formerly the one-column case, where the wide glyphs were dropped. One column
+/// is no longer reachable through a resize; that case is covered in
+/// `freminal-buffer/tests/wide_glyph_wider_than_line.rs`.
 #[test]
-fn wide_glyph_is_dropped_and_surrounding_text_kept_in_one_column() {
-    let mut emulator = headless(1, 4);
+fn wide_glyphs_and_the_text_between_them_are_kept_at_a_requested_width_of_one() {
+    let mut emulator = headless(1, 6);
     emulator.handle_incoming_data(format!("a{WIDE}b{WIDE}{WIDE}c").as_bytes());
 
-    assert_eq!(screen(&emulator), ["a", "b", "c"]);
+    assert_eq!(screen(&emulator), ["a", WIDE, "b", WIDE, WIDE, "c"]);
 }
 
+/// This too runs at two columns now; the one-column alternate screen is covered
+/// in `freminal-buffer/tests/wide_glyph_wider_than_line.rs`.
 #[test]
 fn wide_glyph_terminates_on_the_alternate_screen() {
     // The alternate screen has no scrollback, so the old loop spun on a
@@ -82,7 +94,7 @@ fn wide_glyph_terminates_on_the_alternate_screen() {
     let mut emulator = headless(1, 4);
     emulator.handle_incoming_data(format!("\x1b[?1049h{WIDE}a").as_bytes());
 
-    assert_eq!(screen(&emulator), ["a"]);
+    assert_eq!(screen(&emulator), [WIDE, "a"]);
 }
 
 #[test]
