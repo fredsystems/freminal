@@ -1238,7 +1238,10 @@ An implementer that needs a file outside its list stops and reports.
   `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix option is passed through
   whole, as `keybindings` is. The published section points at the user documentation, since a map has
   no option rows. The example says that adding one preset hides any the system file provides
-  (`R78.10`). _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
+  (`R78.10`), and that freminal protects only the files it saves itself. The Nix option's description
+  says that a value set there is readable by every user of the machine, to keep a secret in a
+  `FREMINAL_CONFIG` file outside the store instead, and that such a file's `[presets]` replaces the Nix
+  one whole, so it must hold every preset. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
 - **78.4 — A pane's own theme and bell.** _Files:_ new `freminal/src/gui/pane_preset.rs`;
   `panes/mod.rs` (one field and `from_channels`); `window.rs`; `settings_dispatch.rs`; `app_impl.rs`
   (the light/dark change); `layout_ops.rs` (the call at 744); `frame_drain.rs`; one `mod` line. One
@@ -1312,6 +1315,10 @@ An implementer that needs a file outside its list stops and reports.
   writes only the user's file, so a deleted preset that came from the system file would be back at the
   next load. Merging would first need a way to record a deletion. It follows that an empty `[presets]`
   is written, not left out.
+- **`R78.11` (orchestrator, 2026-12-28) — no warning when a config others can read sets a preset's
+  `env`.** freminal cannot tell a secret from an ordinary variable, so the warning would fire on the
+  documented example, `AWS_PROFILE = "work"`. The documentation covers it instead (78.3). The same
+  warning for the file-transfer password, which is always a secret, is `FUTURE_PLANS.md` B.97.
 - **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
   itself, in 78.11, once Task 263 has merged.
 

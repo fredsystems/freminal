@@ -1453,6 +1453,34 @@ size. **Scope:** Large for fonts, Medium for opacity.
 
 ---
 
+### B.97 — Warn When Others Can Read the File-Transfer Password
+
+**Severity: Low** | **Reference: `R78.11`**
+
+`[security] kitty_file_transfer_password` lets a file transfer skip its confirmation prompt. freminal
+makes the config readable by its owner alone when it saves one, and warns then if it cannot. Nothing
+checks a file freminal did not write: one written by hand, copied from another machine, or generated
+by Home Manager into the Nix store, which every user can read.
+
+**Approach:** when a config file that sets the password is loaded, read its mode, following links, and
+add a warning to the ones `load_config_layers` already collects. Name the remedy the Home Manager
+option already gives: a `FREMINAL_CONFIG` file outside the store. Three things to settle:
+
+- A `0644` file inside a `0700` home directory is private, so the file's mode alone gives false
+  warnings. Check the parent directories too.
+- At startup these warnings reach only the log, and on Reload Config they are a toast titled "Config
+  deprecation". The title has to change, and startup may need a toast.
+- Unix only, as the check on saving is. Windows has no mode to read, and reading its access lists is a
+  much larger job.
+
+**Considered and rejected: the same warning for a preset's `env`.** freminal cannot tell a secret from
+an ordinary variable, so it would fire at every launch on the documented example,
+`AWS_PROFILE = "work"`, and teach people to ignore it.
+**Trigger:** a report of an exposed password, or the next change to how config warnings are shown.
+**Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
