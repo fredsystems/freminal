@@ -34,8 +34,8 @@
 //! The size bytes index the `COLUMN_SIZES` and `ROW_SIZES` tables of the
 //! `freminal_fuzz` crate (modulo their length), which hold the edge sizes
 //! (1 to 5, 80, 132, 256, 300 columns; 1 to 5, 24, 120 rows) that a bare byte
-//! would rarely or never reach. The cell is 8x16 pixels. Inputs shorter than
-//! three bytes are ignored.
+//! would rarely or never reach. A terminal asked for 1 column gets 2. The cell
+//! is 8x16 pixels. Inputs shorter than three bytes are ignored.
 //!
 //! Legacy inputs: a header whose two size bytes are both `0xFF` marks a
 //! reproducer committed before the size tables, and the harness then replays it
@@ -44,7 +44,9 @@
 //! (`1 + byte % 300` columns, `1 + byte % 120` rows), and nothing else the
 //! harness does today happens: no host capabilities, no resize, no idle tick,
 //! no scroll window, and a snapshot every fourth chunk. That is what the
-//! committed inputs in `fuzz/regressions/terminal_state/` rely on, and the
+//! committed inputs in `fuzz/regressions/terminal_state/` rely on (those that
+//! asked for one column now run at two and no longer reach what they were saved
+//! for; the tests of `freminal-buffer` build one-column buffers), and the
 //! only cost to fuzzing is that inputs starting `FF FF` (one in 65,536) take
 //! this path.
 //!

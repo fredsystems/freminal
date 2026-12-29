@@ -19,7 +19,10 @@
 //! - Sustained output at the default 10,000-row scrollback capacity
 //!   (`handle_incoming_data()` with every line feed evicting a row)
 //! - The flood pipeline: 4 KiB `seq` chunks through `handle_incoming_data()`
-//!   in batches of 64 and 1, each batch followed by one `build_snapshot()`
+//!   in batches of 64 and 1, each batch followed by one `build_snapshot()`,
+//!   and in batches of 1 above a pinned last line, with the reflow log full
+//! - Cutting the scrollback search corpus (`search_corpus()`) from live,
+//!   compacted and compressed scrollback
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
 //! - Key-event encoding (`KeyEvent::encode`) over a representative key mix and
 //!   over a mix exercising every kitty-keyboard flag
@@ -32,7 +35,10 @@
 // Benchmark harness, not production code: unwrap/expect on setup is acceptable.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::measurement::WallTime;
+use criterion::{
+    BatchSize, BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
+};
 use freminal_common::buffer_states::{
     modes::{
         application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm,
@@ -43,17 +49,19 @@ use freminal_common::buffer_states::{
     tchar::TChar,
 };
 use freminal_terminal_emulator::{
+    MAX_REFLOW_LOG_ENTRIES, ReflowGeneration,
     ansi::FreminalAnsiParser,
     input::{
         EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         KeypadKey, TerminalInputPayload, TextKey,
     },
     interface::TerminalEmulator,
+    snapshot::TerminalSnapshot,
     state::internal::TerminalState,
     terminal_handler::ReclaimTrigger,
 };
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------
 // Criterion configuration
@@ -2654,6 +2662,15 @@ fn assert_flood_at_capacity(emulator: &TerminalEmulator) {
 //     `build_snapshot()`. The same drain at batch size one, so the snapshot
 //     build is amortised over 64x fewer bytes.
 //
+//   seq_pinned_batch1
+//     seq_batch1 with a scroll region from the first row to the second-last
+//     and a pinned last line, as a status line has. Every drain then moves rows
+//     through the middle of the store, so the publish pushes a reflow log
+//     entry. Nothing acknowledges the log, as when the pane has not drawn, so
+//     it stays full and every publish sheds an entry by folding two. A search
+//     corpus is cut once in set-up, at a generation that stays the log's
+//     oldest entry for as long as the log keeps it as a boundary.
+//
 // Throughput is the bytes fed per iteration. Not covered: the channel hop
 // from the reader thread, the consumer wake, and the `ArcSwap` store itself
 // (the snapshot is dropped in place instead); none of those are reachable
@@ -2698,7 +2715,73 @@ fn bench_flood_pipeline(c: &mut Criterion) {
         // Outside the timed spans: drains kept the emulator at capacity.
         assert_flood_at_capacity(&emulator);
     }
+    bench_flood_pinned(&mut group, &fill, ring);
     group.finish();
+}
+
+/// One drain of `chunk`, published.
+fn flood_publish(emulator: &mut TerminalEmulator, chunk: &[u8]) -> TerminalSnapshot {
+    emulator.handle_incoming_data(chunk);
+    emulator.build_snapshot()
+}
+
+/// The entries the reflow log of `snap` holds, and its newest generation.
+fn flood_reflow_log(snap: &TerminalSnapshot) -> (usize, ReflowGeneration) {
+    let entries = snap
+        .reflow_log
+        .as_ref()
+        .map_or(0, |log| log.entries().len());
+    (entries, snap.reflow_latest)
+}
+
+/// `flood_pipeline/seq_pinned_batch1`.
+fn bench_flood_pinned(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    fill: &[u8],
+    ring: &[[u8; FLOOD_CHUNK_BYTES]],
+) {
+    let mut emulator = flood_emulator_at_capacity(fill);
+    let pin = format!(
+        "\x1b[{FLOOD_HEIGHT};1Hpinned\x1b[1;{}r\x1b[{};1H\r\n",
+        FLOOD_HEIGHT - 1,
+        FLOOD_HEIGHT - 1,
+    );
+    let (_, unpinned) = flood_reflow_log(&flood_publish(&mut emulator, pin.as_bytes()));
+    // A whole pass of the ring, then the corpus, then enough drains that the
+    // log is full and the corpus's entry has reached its oldest end.
+    let mut next = 0_usize;
+    let mut drain = |emulator: &mut TerminalEmulator| {
+        let snap = flood_publish(emulator, &ring[next]);
+        next = (next + 1) % FLOOD_RING_CHUNKS;
+        snap
+    };
+    for _ in 0..FLOOD_RING_CHUNKS {
+        std::hint::black_box(drain(&mut emulator));
+    }
+    std::hint::black_box(emulator.internal.handler.search_corpus(0));
+    for _ in 0..2 * MAX_REFLOW_LOG_ENTRIES {
+        std::hint::black_box(drain(&mut emulator));
+    }
+    let (entries, before) = flood_reflow_log(&drain(&mut emulator));
+    assert_eq!(entries, MAX_REFLOW_LOG_ENTRIES, "the log is full");
+    assert!(before > unpinned, "the pinned region splices");
+    assert_flood_at_capacity(&emulator);
+
+    group.throughput(Throughput::Bytes(u64::try_from(FLOOD_CHUNK_BYTES).unwrap()));
+    let mut drained = false;
+    group.bench_function("seq_pinned_batch1", |b| {
+        b.iter(|| {
+            drained = true;
+            // Dropped inside the timed region, as the publish drops the
+            // previous snapshot.
+            std::hint::black_box(drain(&mut emulator));
+        });
+    });
+
+    let (entries, after) = flood_reflow_log(&emulator.build_snapshot());
+    assert_eq!(entries, MAX_REFLOW_LOG_ENTRIES, "the log stayed full");
+    assert!(!drained || after > before, "every drain spliced");
+    assert_flood_at_capacity(&emulator);
 }
 
 // ---------------------------------------------------------------
@@ -2979,6 +3062,157 @@ fn bench_scrollback_memory_realworld(c: &mut Criterion) {
                 std::hint::black_box(measured.internal.handler.buffer().heap_bytes());
             });
         });
+    }
+}
+
+// ---------------------------------------------------------------
+// bench_search_corpus
+//
+// Cutting the whole-buffer corpus the GUI searches: one
+// `TerminalHandler::search_corpus(0)` call, which runs on the PTY thread and
+// holds up child output for as long as it takes. The scrollback is full, on a
+// 124x50 grid, and in one of three storage states when the call starts:
+//
+// - `live`: as output left it, before any idle pass, and never cut before.
+// - `compacted`: every scrollback row in its compact form.
+// - `compressed`: every eligible row then packed into LZ4 blocks, which is
+//   where an idle terminal settles.
+//
+// The state is restored before every sample, untimed, so that the group does
+// not depend on a cut leaving the rows as it found them. A cut made through the
+// full flattens does not: it decompresses blocks, and it leaves a flatten cache
+// on every live row that makes the next cut cheaper. Compacting the rows again
+// drops those caches; for `live` the emulator is rebuilt.
+// The reply is dropped outside the timed region, because the GUI drops it.
+//
+// The 100,000-row variant runs only when the Criterion filter names `100k`.
+// ---------------------------------------------------------------
+
+/// Storage state of the scrollback when the timed corpus cut starts.
+#[derive(Clone, Copy)]
+enum CorpusStorage {
+    Live,
+    Compacted,
+    Compressed,
+}
+
+impl CorpusStorage {
+    const ALL: [Self; 3] = [Self::Live, Self::Compacted, Self::Compressed];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Compacted => "compacted",
+            Self::Compressed => "compressed",
+        }
+    }
+
+    /// Put the emulator's scrollback into this state. `rebuild` makes an
+    /// emulator that has only just received its output.
+    fn restore(self, emulator: &mut TerminalEmulator, rebuild: impl FnOnce() -> TerminalEmulator) {
+        if matches!(self, Self::Live) {
+            *emulator = rebuild();
+        }
+        let buffer = emulator.internal.handler.buffer_mut();
+        match self {
+            Self::Live => {}
+            Self::Compacted => {
+                let _ = buffer.compact_idle_scrollback(usize::MAX);
+            }
+            Self::Compressed => {
+                let _ = buffer.compact_idle_scrollback(usize::MAX);
+                let _ = buffer.compress_idle_scrollback(usize::MAX);
+            }
+        }
+    }
+
+    /// Fail unless the rows are stored as this state's name says, so that a
+    /// figure is never recorded under the wrong ID. Only reads the rows'
+    /// storage flags.
+    fn assert_stored_as_named(self, emulator: &TerminalEmulator, screen_rows: usize) {
+        let rows = emulator.internal.handler.buffer().rows();
+        let scrollback = rows.len() - screen_rows;
+        let compacted = rows.iter().filter(|row| row.is_compact()).count();
+        let compressed = rows.iter().filter(|row| row.is_evicted()).count();
+        let as_named = match self {
+            Self::Live => compacted == 0 && compressed == 0,
+            Self::Compacted => compacted == scrollback && compressed == 0,
+            Self::Compressed => compacted == 0 && compressed == scrollback,
+        };
+        assert!(
+            as_named,
+            "{}: of {} rows ({scrollback} scrollback), {compacted} compacted, \
+             {compressed} compressed",
+            self.label(),
+            rows.len()
+        );
+    }
+}
+
+fn run_search_corpus_group(c: &mut Criterion, name: &str, limit: usize) {
+    const COLUMNS: usize = 124;
+    const SCREEN_ROWS: usize = 50;
+
+    let payload = build_output_payload(limit + SCREEN_ROWS);
+    let build = || {
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(Some(limit));
+        let _ = emulator.set_win_size(COLUMNS, SCREEN_ROWS, 8, 16);
+        // One rendered frame per read burst, as while a window is shown: the
+        // rows a frame drew carry a flatten cache, the ones that scrolled past
+        // between two frames do not.
+        for chunk in payload.chunks(4096) {
+            emulator.handle_incoming_data(chunk);
+            let _ = emulator.build_snapshot();
+        }
+        assert_eq!(
+            emulator.internal.handler.buffer().rows().len(),
+            limit + SCREEN_ROWS,
+            "the scrollback must be full"
+        );
+        emulator
+    };
+    let mut group = c.benchmark_group(name);
+    for storage in CorpusStorage::ALL {
+        let mut emulator = build();
+        // The state the samples start from, both on a new emulator and after a
+        // cut. Checked here so that the sample loop does nothing but restore
+        // and cut.
+        storage.restore(&mut emulator, build);
+        storage.assert_stored_as_named(&emulator, SCREEN_ROWS);
+        drop(std::hint::black_box(
+            emulator.internal.handler.search_corpus(0),
+        ));
+        storage.restore(&mut emulator, build);
+        storage.assert_stored_as_named(&emulator, SCREEN_ROWS);
+        group.bench_function(BenchmarkId::new(storage.label(), limit), |b| {
+            b.iter_custom(|iters| {
+                (0..iters)
+                    .map(|_| {
+                        storage.restore(&mut emulator, build);
+                        let start = Instant::now();
+                        let corpus = emulator.internal.handler.search_corpus(0);
+                        let elapsed = start.elapsed();
+                        drop(std::hint::black_box(corpus));
+                        elapsed
+                    })
+                    .sum()
+            });
+        });
+    }
+    group.finish();
+}
+
+fn bench_search_corpus(c: &mut Criterion) {
+    run_search_corpus_group(c, "bench_search_corpus", 10_000);
+}
+
+fn bench_search_corpus_100k(c: &mut Criterion) {
+    let wanted = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .any(|f| f.contains("100k"));
+    if wanted {
+        run_search_corpus_group(c, "bench_search_corpus_100k", 100_000);
     }
 }
 
@@ -3350,6 +3584,8 @@ criterion_group!(
         bench_scrolled_back_output,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,
+        bench_search_corpus,
+        bench_search_corpus_100k,
         bench_cluster_text,
         cluster_clock_probe,
 );

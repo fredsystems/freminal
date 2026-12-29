@@ -1,0 +1,8 @@
+kind = "changed"
+area = "search"
+prs = [753]
+summary = "Searching with match case off now ignores case for accented and non-Latin letters too, without Regex ticked."
+details = """
+For example, `é` now finds `É`, as it already did as a regular expression. Case is folded one
+character to one character, so `straße` still does not find `STRASSE`.
+"""

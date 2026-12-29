@@ -3,14 +3,17 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Search-in-scrollback: text search logic and overlay UI.
+//! Search-in-scrollback: the overlay UI, and what the view does with matches.
+//! Matching itself is in [`super::search_engine`], and runs on the pane's
+//! search thread (`search_worker`).
 //!
-//! The search runs on the GUI thread against a full-buffer `TChar` corpus
-//! (scrollback + visible) fetched on demand from the PTY thread via
-//! `InputEvent::RequestSearchBuffer`.  The cached corpus is stored in
-//! `SearchState::cached_full_buffer` and refreshed whenever the buffer's
-//! extent (`row_base` + `total_rows`) changes, which at scrollback capacity
-//! happens on every evicted row even though `total_rows` itself is frozen.
+//! The search runs against a full-buffer corpus (scrollback + visible)
+//! fetched on demand from the PTY thread via
+//! `InputEvent::RequestSearchBuffer`, and refreshed once output has changed the
+//! buffer since it was cut: the snapshot's output generation is newer than the
+//! corpus's. At equal generations a differing extent (`row_base` +
+//! `total_rows`) refreshes it too, as a safety net. A corpus newer than the
+//! snapshot being drawn is left alone. See `SearchState::corpus_is_stale`.
 //!
 //! # Data flow
 //!
@@ -18,8 +21,8 @@
 //! 2. The overlay is rendered as an `egui::Area` on top of the terminal area.
 //! 3. The widget sends `InputEvent::RequestSearchBuffer` to the PTY thread,
 //!    which responds with the concatenated scrollback + visible `TChar` data.
-//! 4. On each frame where `SearchState::needs_refresh()` is true, `run_search()`
-//!    is called against the cached full buffer and results stored in
+//! 4. The corpus and the query go to the search thread, and a later frame's
+//!    `SearchState::advance_search()` stores what it found in
 //!    `SearchState::matches`.  Match rows are stable logical row numbers
 //!    (`RowNumber`), numbered from the corpus's `row_base`.
 //! 5. `matches_to_highlights()` filters to the visible window and converts
@@ -29,17 +32,15 @@
 
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Shadow, Ui};
-use freminal_common::buffer_states::{
-    cluster_table::ClusterLookup, row_number::RowNumber, tchar::TChar,
-};
+use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
-use regex::Regex;
 
 use super::hover_cursor::HoverAffordance;
 use super::{
     panes::PaneId,
     renderer::MatchHighlight,
-    view_state::{MatchSpan, SearchState, ViewState},
+    search_engine::{MatchTotal, QUERY_CHAR_LIMIT, SearchedRows},
+    view_state::{BarReport, BarTint, SearchState, SearchStatus, ViewState},
 };
 
 // ---------------------------------------------------------------------------
@@ -114,6 +115,9 @@ pub struct SearchBarFrame {
     pub paint_rect: Rect,
     /// Whether this frame's chrome is safely bounded to `paint_rect`.
     pub safety: SearchOverlaySafety,
+    /// How long until the bar says something else with no further input, for
+    /// the caller to ask for that frame.
+    pub changes_in: Option<std::time::Duration>,
 }
 
 /// Expand `area_rect` by a popup frame's drop-shadow margin.
@@ -129,222 +133,8 @@ fn expand_by_shadow_margin(area_rect: Rect, shadow: Shadow) -> Rect {
 }
 
 // ---------------------------------------------------------------------------
-//  Core text search
+//  Highlights
 // ---------------------------------------------------------------------------
-
-/// One corpus row as plain text, with the display columns of its cells.
-struct ExtractedRow {
-    /// The row's text: every cell's text, concatenated.
-    text: String,
-    /// The number of corpus entries consumed (including the trailing
-    /// `NewLine` if present).
-    consumed: usize,
-    /// One entry per byte of `text`: the 0-indexed display column at which
-    /// the cell containing that byte starts.
-    byte_to_col: Vec<usize>,
-    /// One entry per byte of `text`: the display column just past the cell
-    /// containing that byte (`byte_to_col` plus the cell's stored width).
-    byte_to_col_end: Vec<usize>,
-}
-
-/// Extract a plain `String` row from `chars`, stopping at a `NewLine` or the
-/// end of the slice.
-///
-/// `widths` holds the stored column span of each `chars` entry (the corpus's
-/// `widths`). Columns are built from those spans, never recomputed from the
-/// text, so a cell carrying an attached zero-width mark takes the one column
-/// the buffer gave it and a wide cell takes two. A span missing from a short
-/// slice counts as one column (a caller bug, caught by a debug assertion).
-fn extract_row_string(
-    chars: &[TChar],
-    widths: &[u8],
-    clusters: &impl ClusterLookup,
-) -> ExtractedRow {
-    debug_assert_eq!(
-        chars.len(),
-        widths.len(),
-        "corpus widths must be parallel to corpus chars"
-    );
-    let mut row = ExtractedRow {
-        text: String::new(),
-        consumed: 0,
-        byte_to_col: Vec::new(),
-        byte_to_col_end: Vec::new(),
-    };
-    let mut display_col = 0usize;
-    for (i, tc) in chars.iter().enumerate() {
-        row.consumed += 1;
-        if matches!(tc, TChar::NewLine) {
-            break;
-        }
-        // A cell's columns are advanced whether or not its bytes decode, so a
-        // damaged cell cannot shift every later match on the row. Its text is
-        // U+FFFD, which keeps the text and the column maps describing the
-        // same cells.
-        let text = std::str::from_utf8(tc.as_bytes_with(clusters)).unwrap_or("\u{FFFD}");
-        let width = widths.get(i).copied().map_or(1, usize::from);
-        for _ in 0..text.len() {
-            row.byte_to_col.push(display_col);
-            row.byte_to_col_end.push(display_col + width);
-        }
-        row.text.push_str(text);
-        display_col += width;
-    }
-    row
-}
-
-/// Compute the display columns covered by the byte range `start..end` of
-/// `row.text`.
-///
-/// The range covers every cell any of whose bytes lie inside it, so a match
-/// that ends partway through a cell (a base letter inside a cell that also
-/// carries a combining mark) highlights the whole cell, and a match that
-/// spans a wide cell counts both of its columns.
-///
-/// Returns `(col_start, width_cols)`; the width is 0 for an empty or
-/// out-of-range byte range.
-fn byte_range_to_display_cols(
-    row: &ExtractedRow,
-    byte_start: usize,
-    byte_end: usize,
-) -> (usize, usize) {
-    let col_start = row.byte_to_col.get(byte_start).copied().unwrap_or(0);
-    let col_end = byte_end
-        .checked_sub(1)
-        .filter(|&last| last >= byte_start)
-        .and_then(|last| row.byte_to_col_end.get(last).copied())
-        .unwrap_or(col_start);
-    (col_start, col_end.saturating_sub(col_start))
-}
-
-/// Run a substring search over all rows in the provided `TChar` buffer.
-///
-/// Returns a `Vec<MatchSpan>` in document order (top row first, left-to-right
-/// within each row).  Row `i` of the input buffer is numbered `first_row + i`
-/// (the corpus's `row_base`), so each span's `row` is the stable logical
-/// number of the row it was found on; `col_start`/`col_end` are display-column
-/// indices within that row (wide characters such as CJK ideographs occupy two
-/// columns).  `visible_widths` is the corpus's stored column span for each
-/// `visible_chars` entry and is what the columns are computed from.
-///
-/// When the query is empty the result is always empty.
-///
-/// `case_sensitive` controls whether the substring match is compared
-/// verbatim (`true`) or after ASCII-lowercase folding (`false`). In
-/// regex mode, `case_sensitive = false` prepends `(?i)` to the pattern.
-///
-/// # Errors
-///
-/// When `regex_mode` is `true` and the query is not a valid regex, returns an
-/// empty `Vec` (the caller displays the error via `SearchState`).
-#[must_use]
-pub fn run_search(
-    query: &str,
-    regex_mode: bool,
-    case_sensitive: bool,
-    visible_chars: &[TChar],
-    visible_widths: &[u8],
-    clusters: &impl ClusterLookup,
-    first_row: RowNumber,
-) -> (Vec<MatchSpan>, Option<String>) {
-    debug_assert_eq!(
-        visible_chars.len(),
-        visible_widths.len(),
-        "corpus widths must be parallel to corpus chars"
-    );
-    if query.is_empty() {
-        return (Vec::new(), None);
-    }
-
-    let compiled_regex = if regex_mode {
-        // For case-insensitive regex, prepend the `(?i)` inline flag.
-        // The regex engine's ASCII-only matching semantics still apply
-        // to the non-literal parts of the pattern.
-        let effective_pattern = if case_sensitive {
-            query.to_string()
-        } else {
-            format!("(?i){query}")
-        };
-        match Regex::new(&effective_pattern) {
-            Ok(re) => Some(re),
-            Err(e) => return (Vec::new(), Some(e.to_string())),
-        }
-    } else {
-        None
-    };
-
-    let needle_folded = if case_sensitive {
-        query.to_string()
-    } else {
-        query.to_ascii_lowercase()
-    };
-
-    let mut matches = Vec::new();
-    let mut row = 0usize;
-    let mut remaining = visible_chars;
-    let mut remaining_widths = visible_widths;
-
-    while !remaining.is_empty() {
-        let extracted = extract_row_string(remaining, remaining_widths, clusters);
-        remaining = &remaining[extracted.consumed..];
-        remaining_widths = remaining_widths
-            .get(extracted.consumed..)
-            .unwrap_or_default();
-        let row_str = extracted.text.as_str();
-
-        if regex_mode {
-            if let Some(re) = &compiled_regex {
-                for m in re.find_iter(row_str) {
-                    let (col_start, width_cols) =
-                        byte_range_to_display_cols(&extracted, m.start(), m.end());
-                    if width_cols == 0 {
-                        continue;
-                    }
-                    matches.push(MatchSpan {
-                        row: first_row.saturating_add(row),
-                        col_start,
-                        col_end: col_start + width_cols - 1,
-                    });
-                }
-            }
-        } else {
-            // Substring search. In case-insensitive mode both needle and
-            // haystack are ASCII-lowercased before comparison; otherwise
-            // the raw strings are compared directly.
-            let haystack_owned;
-            let haystack_ref: &str = if case_sensitive {
-                row_str
-            } else {
-                haystack_owned = row_str.to_ascii_lowercase();
-                &haystack_owned
-            };
-            let mut search_from = 0usize;
-            while let Some(byte_pos) = haystack_ref[search_from..].find(&needle_folded) {
-                let abs_byte = search_from + byte_pos;
-                let match_byte_end = abs_byte + needle_folded.len();
-                let (col_start, width_cols) =
-                    byte_range_to_display_cols(&extracted, abs_byte, match_byte_end);
-                if width_cols == 0 {
-                    break;
-                }
-                matches.push(MatchSpan {
-                    row: first_row.saturating_add(row),
-                    col_start,
-                    col_end: col_start + width_cols - 1,
-                });
-                // Advance past this match (at least 1 byte to avoid infinite loop).
-                search_from = match_byte_end.max(abs_byte + 1);
-                if search_from > haystack_ref.len() {
-                    break;
-                }
-            }
-        }
-
-        row += 1;
-    }
-
-    (matches, None)
-}
 
 /// Convert `SearchState::matches` into `MatchHighlight` instances suitable
 /// for the renderer vertex builder.
@@ -355,8 +145,57 @@ pub fn run_search(
 /// the window) or in the other screen's namespace is simply not drawn.
 ///
 /// The current match uses `is_current = true`; all others use `is_current = false`.
+///
+/// The matches must be in ascending row order, which is the order a search
+/// returns them in and which translating them through splices keeps. Only the
+/// matches in the window are then visited, however many there are.
 #[must_use]
 pub fn matches_to_highlights(
+    state: &SearchState,
+    window_start: RowNumber,
+    term_height: usize,
+) -> Vec<MatchHighlight> {
+    let first = state
+        .matches
+        .partition_point(|span| span.row < window_start);
+    let highlights: Vec<_> = state
+        .matches
+        .iter()
+        .enumerate()
+        .skip(first)
+        .map_while(|(i, span)| {
+            // `None` past the window, and for the other screen's rows, which
+            // all number after every primary row.
+            let row = span
+                .row
+                .rows_after(window_start)
+                .filter(|&row| row < term_height)?;
+            Some(MatchHighlight {
+                row,
+                col_start: span.col_start,
+                col_end: span.col_end,
+                is_current: i == state.current_match,
+            })
+        })
+        .collect();
+    // Only what was looked at, and its neighbours: checking every match would
+    // cost the walk this avoids.
+    debug_assert!(
+        state
+            .matches
+            .iter()
+            .skip(first.saturating_sub(1))
+            .take(highlights.len().saturating_add(2))
+            .is_sorted_by_key(|span| span.row),
+        "search matches are in row order"
+    );
+    highlights
+}
+
+/// [`matches_to_highlights`] by looking at every match, whatever their order:
+/// what the binary search is checked against.
+#[cfg(test)]
+fn matches_to_highlights_by_walking(
     state: &SearchState,
     window_start: RowNumber,
     term_height: usize,
@@ -522,28 +361,119 @@ pub fn jump_to_next_command(view_state: &mut ViewState, snap: &TerminalSnapshot)
 //  Overlay UI
 // ---------------------------------------------------------------------------
 
+/// How long after an edit the bar goes on saying what it said before it, in
+/// seconds of frame time.
+///
+/// Long enough for a frame and a trip to the search thread and back, so that an
+/// ordinary search changes the bar once; short enough that what is still shown
+/// is not taken for the answer.
+const EDIT_HOLD_SECONDS: f64 = 0.2;
+
+/// What the counter says while a search is awaited.
+const SEARCHING: &str = "Searching\u{2026}";
+
+/// What the bar adds when the search did not read every row, so that "No
+/// matches" is not taken to cover the older ones.
+const OLDER_ROWS_NOT_SEARCHED: &str = "Older rows not searched";
+
+/// What the bar says at frame time `now`, and how long until it says something
+/// else with no further input.
+///
+/// While the query awaits its answer the bar goes on saying what it said, for
+/// [`EDIT_HOLD_SECONDS`] from the first edit not answered. Later edits do not
+/// extend that, or steady typing over a slow search would hold an old answer
+/// for good.
+fn bar_report(search: &mut SearchState, now: f64) -> (BarReport, Option<std::time::Duration>) {
+    if !search.awaits_answer() {
+        let nothing = !search.query.is_empty()
+            && (search.found_nothing() || matches!(search.status, SearchStatus::Rejected(_)));
+        search.bar.unanswered_since = None;
+        let counter = match_counter(search);
+        search.bar.shown = BarReport {
+            searched: if counter.is_empty() {
+                SearchedRows::All
+            } else {
+                search.searched_rows
+            },
+            counter,
+            tint: if nothing {
+                BarTint::NoMatch
+            } else {
+                BarTint::Plain
+            },
+        };
+        return (search.bar.shown.clone(), None);
+    }
+    let since = *search.bar.unanswered_since.get_or_insert(now);
+    let left = since + EDIT_HOLD_SECONDS - now;
+    if left > 0.0 {
+        let left = std::time::Duration::try_from_secs_f64(left).ok();
+        return (search.bar.shown.clone(), left);
+    }
+    search.bar.shown = BarReport {
+        counter: SEARCHING.to_owned(),
+        searched: SearchedRows::All,
+        tint: BarTint::Plain,
+    };
+    (search.bar.shown.clone(), None)
+}
+
+/// The text of the search bar's match counter.
+///
+/// "No matches" is said only of a search that finished. A query that was
+/// rejected or has not been tried yet leaves the counter empty. A `+` after the
+/// total means there are more matches than the search keeps.
+fn match_counter(search: &SearchState) -> String {
+    if search.status == SearchStatus::Unavailable {
+        "Search unavailable".to_owned()
+    } else if search.query.is_empty() {
+        String::new()
+    } else if matches!(search.status, SearchStatus::Searching { .. }) {
+        SEARCHING.to_owned()
+    } else if !search.matches.is_empty() {
+        let more = match search.match_total {
+            MatchTotal::Exact => "",
+            MatchTotal::Capped => "+",
+        };
+        format!(
+            "{}/{}{more}",
+            search.current_match + 1,
+            search.matches.len()
+        )
+    } else if search.found_nothing() {
+        "No matches".to_owned()
+    } else {
+        String::new()
+    }
+}
+
 /// Row 1 of the search bar: the text-input field, match counter, and the
 /// Prev/Next/Close buttons. Extracted from [`show_search_bar`] to keep that
 /// function under clippy's `too_many_lines` threshold; not meaningfully
 /// reusable or testable on its own (it needs a live `Ui`), so this is a
 /// pure decomposition, not a new concept.
 ///
-/// Returns the action triggered this frame (if any) and the paint-safety
-/// classification of the tooltip-bearing controls (Prev, Next, or Close).
+/// Returns the action triggered this frame (if any), the paint-safety
+/// classification of the tooltip-bearing controls (Prev, Next, or Close) and
+/// [`SearchBarFrame::changes_in`].
 fn show_search_bar_row_1(
     ui: &mut Ui,
     view_state: &mut ViewState,
-    match_count: usize,
-    current: usize,
-) -> (SearchBarAction, SearchOverlaySafety) {
+) -> (
+    SearchBarAction,
+    SearchOverlaySafety,
+    Option<std::time::Duration>,
+) {
+    let mut bar_changes_in = None;
     let mut action = SearchBarAction::None;
     let mut safety = SearchOverlaySafety::Bounded;
 
     ui.horizontal(|ui| {
-        // When the user has typed a query but no matches were found,
-        // tint the text-edit background red so the empty-result state
-        // is visible even without reading the match-count label.
-        let no_matches = !view_state.search_state.query.is_empty() && match_count == 0;
+        // When the query found nothing or was rejected, tint the text-edit
+        // background red so that state is visible even without reading the
+        // labels.
+        let now = ui.input(|i| i.time);
+        let (before_edit, _) = bar_report(&mut view_state.search_state, now);
         // Tint from the palette error color so the no-match
         // state follows the theme (no hard-coded red).
         let error_color = ui.visuals().error_fg_color;
@@ -552,8 +482,9 @@ fn show_search_bar_row_1(
         let mut text_edit = egui::TextEdit::singleline(&mut view_state.search_state.query)
             .hint_text("Search…")
             .desired_width(180.0)
+            .char_limit(QUERY_CHAR_LIMIT)
             .lock_focus(true);
-        if no_matches {
+        if before_edit.tint == BarTint::NoMatch {
             text_edit = text_edit.background_color(no_match_bg);
         }
 
@@ -580,16 +511,10 @@ fn show_search_bar_row_1(
             response.request_focus();
         }
 
-        // Match counter.
-        ui.label(if match_count == 0 {
-            if view_state.search_state.query.is_empty() {
-                String::new()
-            } else {
-                "No matches".to_string()
-            }
-        } else {
-            format!("{current}/{match_count}")
-        });
+        // Match counter. Asked again, as the field may just have been edited.
+        let (report, changes_in) = bar_report(&mut view_state.search_state, now);
+        bar_changes_in = changes_in;
+        ui.label(report.counter);
 
         // ← Prev button.
         let prev_response = ui.button("<").on_hover_text("Previous match");
@@ -611,7 +536,7 @@ fn show_search_bar_row_1(
         }
     });
 
-    (action, safety)
+    (action, safety, bar_changes_in)
 }
 
 /// Row 2 of the search bar: the Regex/match-case toggles and the error
@@ -621,11 +546,7 @@ fn show_search_bar_row_1(
 /// Returns the paint-safety classification of the match-case checkbox (the
 /// only tooltip-bearing control in this row). `Regex` has no
 /// tooltip and deliberately does not contribute.
-fn show_search_bar_row_2(
-    ui: &mut Ui,
-    view_state: &mut ViewState,
-    error_msg: Option<&str>,
-) -> SearchOverlaySafety {
+fn show_search_bar_row_2(ui: &mut Ui, view_state: &mut ViewState) -> SearchOverlaySafety {
     let mut safety = SearchOverlaySafety::Bounded;
 
     ui.horizontal(|ui| {
@@ -638,9 +559,17 @@ fn show_search_bar_row_2(
         if case_response.hovered() {
             safety = SearchOverlaySafety::TooltipMayEscape;
         }
-        if let Some(err) = error_msg {
+        if let Some(error) = view_state.search_state.query_error() {
             let error_color = ui.visuals().error_fg_color;
-            ui.colored_label(error_color, err);
+            ui.colored_label(error_color, error.to_string());
+        }
+        // Below the counter and not after it, which would make the bar wider
+        // than a narrow pane.
+        match view_state.search_state.bar.shown.searched {
+            SearchedRows::All => {}
+            SearchedRows::NewestOnly => {
+                ui.label(OLDER_ROWS_NOT_SEARCHED);
+            }
         }
     });
 
@@ -666,16 +595,8 @@ pub fn show_search_bar(
     ui: &mut Ui,
     view_state: &mut ViewState,
     terminal_rect: Rect,
-    error_msg: Option<&str>,
     pane_id: PaneId,
 ) -> SearchBarFrame {
-    let match_count = view_state.search_state.matches.len();
-    let current = if match_count > 0 {
-        view_state.search_state.current_match + 1
-    } else {
-        0
-    };
-
     // Anchor the search bar to the top-right corner of the pane's terminal area.
     // Use pivot(RIGHT_TOP) so that fixed_pos refers to the Area's right-top corner,
     // not its top-left.  Do NOT use .anchor() — it overrides fixed_pos and positions
@@ -687,6 +608,7 @@ pub fn show_search_bar(
     // Prev, Next, Close, and the "Aa" match-case checkbox. `Regex` has no
     // tooltip and deliberately does not contribute.
     let mut safety = SearchOverlaySafety::Bounded;
+    let mut changes_in = None;
 
     // Constructed once so the shadow margin used below to compute
     // `paint_rect` is the exact same `Shadow` value the frame paints with,
@@ -704,11 +626,12 @@ pub fn show_search_bar(
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_min_width(260.0);
-                    let (row_1_action, row_1_safety) =
-                        show_search_bar_row_1(ui, view_state, match_count, current);
+                    let (row_1_action, row_1_safety, row_1_changes_in) =
+                        show_search_bar_row_1(ui, view_state);
+                    changes_in = row_1_changes_in;
                     action = row_1_action;
                     safety = safety.combine(row_1_safety);
-                    safety = safety.combine(show_search_bar_row_2(ui, view_state, error_msg));
+                    safety = safety.combine(show_search_bar_row_2(ui, view_state));
                 });
         });
 
@@ -722,6 +645,7 @@ pub fn show_search_bar(
         action,
         paint_rect,
         safety,
+        changes_in,
     }
 }
 
@@ -732,13 +656,107 @@ pub fn show_search_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::search_engine::{
+        CaseMatching, CompiledQuery, MATCH_CAP, MatchSpan, QueryError, QuerySyntax, ScanOutcome,
+        SearchQuery, SearchResults, SearchText, Uninterrupted,
+    };
     use crate::gui::test_support::natural_widths;
     use std::sync::Arc;
+    use std::time::Duration;
 
-    use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
+    use proptest::prelude::*;
+    use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
+
+    use crate::gui::search_worker::carry_span;
+
+    use crate::gui::search_worker::WorkerSlot;
+    use freminal_common::buffer_states::cluster_table::{
+        ClusterLookup, ClusterTable, ClusterTableView,
+    };
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
-    use freminal_terminal_emulator::snapshot::BufferExtent;
+    use freminal_terminal_emulator::{
+        ReflowGeneration, ReflowRemap,
+        io::SearchCorpus,
+        snapshot::{BufferExtent, OutputGeneration},
+    };
+
+    fn literal(text: &str) -> SearchQuery {
+        SearchQuery {
+            text: text.to_owned(),
+            syntax: QuerySyntax::Literal,
+            case: CaseMatching::Insensitive,
+        }
+    }
+
+    fn exact(text: &str) -> SearchQuery {
+        SearchQuery {
+            case: CaseMatching::Sensitive,
+            ..literal(text)
+        }
+    }
+
+    fn pattern(text: &str) -> SearchQuery {
+        SearchQuery {
+            syntax: QuerySyntax::Regex,
+            ..literal(text)
+        }
+    }
+
+    fn exact_pattern(text: &str) -> SearchQuery {
+        SearchQuery {
+            case: CaseMatching::Sensitive,
+            ..pattern(text)
+        }
+    }
+
+    /// Extract, compile and scan in one step, as the first search of a corpus
+    /// does.
+    fn run_search(
+        query: &SearchQuery,
+        chars: &[TChar],
+        widths: &[u8],
+        clusters: &impl ClusterLookup,
+        first_row: RowNumber,
+    ) -> (Vec<MatchSpan>, Option<QueryError>) {
+        let text = SearchText::extract(chars, widths, clusters, first_row);
+        match CompiledQuery::new(query.clone()) {
+            Ok(compiled) => match text.scan(&compiled, &mut Uninterrupted) {
+                ScanOutcome::Finished(results) => (results.matches, None),
+                ScanOutcome::Abandoned => panic!("nothing abandons the scan"),
+            },
+            Err(error) => (Vec::new(), Some(error)),
+        }
+    }
+
+    /// The extent of a one-row buffer.
+    const ONE_ROW: BufferExtent = BufferExtent {
+        row_base: RowNumber::ZERO,
+        total_rows: 1,
+    };
+
+    /// Hand `search` a corpus of one row reading `row`, and wait for it to be
+    /// searched.
+    fn search_row(search: &mut SearchState, row: &str) {
+        let chars = make_chars(&[row]);
+        let corpus = SearchCorpus {
+            extent: ONE_ROW,
+            output_generation: OutputGeneration::ZERO,
+            cut_cost: Duration::ZERO,
+            reflow: ReflowGeneration::ZERO,
+            widths: natural_widths(&chars),
+            chars,
+            clusters: ClusterTableView::default(),
+        };
+        let _ = search.step_corpus(
+            Some(corpus),
+            ONE_ROW,
+            OutputGeneration::ZERO,
+            ReflowGeneration::ZERO,
+            0.0,
+        );
+        search.settle(ReflowGeneration::ZERO);
+    }
 
     /// Build a `Vec<TChar>` from a slice of row strings.
     fn make_chars(rows: &[&str]) -> Vec<TChar> {
@@ -752,6 +770,348 @@ mod tests {
             }
         }
         chars
+    }
+
+    // ── The binary search against a walk of every match ───────────────────
+
+    /// The columns of the random matches' grid.
+    const COLUMNS: usize = 80;
+
+    /// The first row number of the alternate screen.
+    const ALTERNATE_FIRST: u64 = 1 << 63;
+
+    /// A runner that generates the same cases on every run.
+    fn reproducible(cases: u32) -> TestRunner {
+        TestRunner::new_with_rng(
+            ProptestConfig::with_cases(cases),
+            TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+        )
+    }
+
+    /// Matches in document order, several often sharing a row, some ending in
+    /// the last column; `gaps` are the rows between one match and the next.
+    fn spans_from(first: u64, matches: &[(usize, usize, usize)]) -> Vec<MatchSpan> {
+        let mut row = RowNumber::new(first);
+        let mut col = 0;
+        matches
+            .iter()
+            .map(|&(gap, skip, len)| {
+                if gap > 0 || col + skip >= COLUMNS {
+                    row = row.saturating_add(gap.max(1));
+                    col = 0;
+                }
+                let col_start = col + skip;
+                let col_end = (col_start + len).min(COLUMNS - 1);
+                col = col_end + 1;
+                MatchSpan {
+                    row,
+                    col_start,
+                    col_end,
+                }
+            })
+            .collect()
+    }
+
+    fn matches_strategy() -> impl Strategy<Value = Vec<(usize, usize, usize)>> {
+        prop::collection::vec(
+            (
+                prop_oneof![3 => Just(0_usize), 2 => Just(1), 1 => 2..6_usize],
+                prop_oneof![4 => 0..12_usize, 1 => Just(COLUMNS - 1)],
+                0..10_usize,
+            ),
+            0..60,
+        )
+    }
+
+    #[test]
+    fn highlights_by_binary_search_are_the_highlights_of_a_full_walk() {
+        let alternate = ALTERNATE_FIRST;
+        assert_eq!(RowNumber::new(alternate), RowNumber::ALTERNATE_BASE);
+        let bases = [0, 1_000, alternate];
+        let strategy = (
+            0..bases.len(),
+            matches_strategy(),
+            // Matches of the other screen after primary ones.
+            prop::option::weighted(0.2, matches_strategy()),
+            0..bases.len(),
+            0..80_usize,
+            0..14_usize,
+            0..64_usize,
+        );
+        // Windows seen: with no matches, with none visible among some, with
+        // the current match visible and not, and cut off at each end.
+        let seen = std::cell::RefCell::new([0_usize; 6]);
+        reproducible(20_000)
+            .run(
+                &strategy,
+                |(base, matches, others, window_base, offset, term_height, current)| {
+                    let mut spans = spans_from(bases[base], &matches);
+                    if base < 2
+                        && let Some(others) = others
+                    {
+                        spans.extend(spans_from(alternate, &others));
+                    }
+                    let state = SearchState {
+                        matches: spans,
+                        current_match: current,
+                        ..SearchState::default()
+                    };
+                    // From before the first match to past the last, mostly on
+                    // the screen the matches are on.
+                    let window_base = if window_base == 0 {
+                        bases[window_base]
+                    } else {
+                        bases[base]
+                    };
+                    let start = RowNumber::new(window_base).saturating_add(offset);
+                    let start = start.checked_offset(-10).unwrap_or(start);
+
+                    let walked = matches_to_highlights_by_walking(&state, start, term_height);
+                    prop_assert_eq!(&matches_to_highlights(&state, start, term_height), &walked);
+
+                    let mut seen = seen.borrow_mut();
+                    let shown_current = walked.iter().any(|h| h.is_current);
+                    let rows: Vec<_> = state.matches.iter().map(|m| m.row).collect();
+                    seen[0] += usize::from(rows.is_empty());
+                    seen[1] += usize::from(!rows.is_empty() && walked.is_empty());
+                    seen[2] += usize::from(shown_current);
+                    seen[3] += usize::from(!walked.is_empty() && !shown_current);
+                    seen[4] += usize::from(!walked.is_empty() && rows[0] < start);
+                    seen[5] += usize::from(
+                        !walked.is_empty()
+                            && rows
+                                .last()
+                                .is_some_and(|&row| row >= start.saturating_add(term_height)),
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let seen = seen.into_inner();
+        assert!(seen.iter().all(|&count| count > 100), "{seen:?}");
+    }
+
+    /// What the binary search relies on: whatever splices do to matches, those
+    /// that survive stay in order. Any splice at all, merged or not, on either
+    /// screen, including ones no store could produce.
+    #[test]
+    fn splices_keep_matches_in_document_order() {
+        let alternate = ALTERNATE_FIRST;
+        // Against zero and the boundary between the screens, where a move can
+        // leave a namespace.
+        let bases = [0, 1_000, alternate - 30, alternate];
+        let splice = (0..bases.len(), 0..60_u64, 0..8_usize, 0..8_usize, 0..90_u64);
+        let strategy = (
+            0..bases.len(),
+            matches_strategy(),
+            prop::option::weighted(0.3, matches_strategy()),
+            prop::collection::vec(splice, 1..12),
+        );
+        reproducible(5_000)
+            .run(&strategy, |(base, matches, others, splices)| {
+                let mut spans = spans_from(bases[base], &matches);
+                if base < 2
+                    && let Some(others) = others
+                {
+                    spans.extend(spans_from(alternate, &others));
+                }
+                let stages: Vec<_> = splices
+                    .iter()
+                    .map(|&(base, at, removed, inserted, old_end)| {
+                        ReflowRemap::splice(
+                            RowNumber::new(bases[base] + at),
+                            removed,
+                            inserted,
+                            RowNumber::new(bases[base] + old_end),
+                        )
+                    })
+                    .collect();
+                let mut merged = ReflowRemap::default();
+                for stage in &stages {
+                    merged.chain(stage.clone());
+                }
+                for carried in [
+                    spans
+                        .iter()
+                        .filter_map(|&span| carry_span(&stages, span))
+                        .collect::<Vec<_>>(),
+                    spans
+                        .iter()
+                        .filter_map(|&span| carry_span([&merged], span))
+                        .collect(),
+                ] {
+                    prop_assert!(
+                        carried.is_sorted_by_key(|m| (m.row, m.col_start)),
+                        "{carried:?}"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "search matches are in row order")]
+    fn highlights_refuse_matches_out_of_row_order() {
+        let at = |row| MatchSpan {
+            row: RowNumber::new(row),
+            col_start: 0,
+            col_end: 0,
+        };
+        let state = SearchState {
+            matches: vec![at(5), at(3)],
+            ..SearchState::default()
+        };
+        let _ = matches_to_highlights(&state, RowNumber::ZERO, 10);
+    }
+
+    // ── What the bar keeps saying after an edit ──────────────────────────
+
+    /// An open search whose answer for `query`, `rows` matches, has been
+    /// shown.
+    fn answered(query: &str, rows: usize) -> SearchState {
+        let mut search = SearchState {
+            is_open: true,
+            query: query.to_owned(),
+            ..SearchState::default()
+        };
+        answer(&mut search, rows);
+        let _ = bar_report(&mut search, 0.0);
+        search
+    }
+
+    fn answer(search: &mut SearchState, matches: usize) {
+        let span = MatchSpan {
+            row: RowNumber::ZERO,
+            col_start: 0,
+            col_end: 0,
+        };
+        search.replace_matches(vec![span; matches]);
+    }
+
+    /// Edit the query, as a key in the field does before the search thread is
+    /// told.
+    fn edit(search: &mut SearchState, query: &str) {
+        query.clone_into(&mut search.query);
+    }
+
+    fn says(search: &mut SearchState, now: f64) -> (String, BarTint) {
+        let (report, _) = bar_report(search, now);
+        (report.counter, report.tint)
+    }
+
+    fn plain(counter: &str) -> (String, BarTint) {
+        (counter.to_owned(), BarTint::Plain)
+    }
+
+    fn found_none() -> (String, BarTint) {
+        ("No matches".to_owned(), BarTint::NoMatch)
+    }
+
+    #[test]
+    fn an_edit_is_held_until_the_limit_and_no_longer() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        let (report, changes_in) = bar_report(&mut search, 10.0);
+        assert_eq!(report.counter, "1/2");
+        assert_eq!(
+            changes_in,
+            Some(std::time::Duration::from_secs_f64(EDIT_HOLD_SECONDS))
+        );
+        assert_eq!(says(&mut search, 10.0 + 0.199), plain("1/2"));
+        let (report, changes_in) = bar_report(&mut search, 10.0 + 0.201);
+        assert_eq!(report.counter, SEARCHING);
+        assert_eq!(changes_in, None);
+    }
+
+    #[test]
+    fn keys_typed_during_the_hold_do_not_extend_it() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        assert_eq!(says(&mut search, 10.0), plain("1/2"));
+        edit(&mut search, "abc");
+        assert_eq!(says(&mut search, 10.15), plain("1/2"));
+        edit(&mut search, "abcd");
+        assert_eq!(says(&mut search, 10.21), plain(SEARCHING));
+    }
+
+    #[test]
+    fn a_held_no_matches_does_not_return_once_searching_was_said() {
+        let mut search = answered("zz", 0);
+        assert_eq!(search.bar.shown.counter, "No matches");
+        edit(&mut search, "zzz");
+        assert_eq!(says(&mut search, 10.0), found_none(), "held");
+        assert_eq!(says(&mut search, 10.3), plain(SEARCHING));
+        edit(&mut search, "zzzz");
+        assert_eq!(says(&mut search, 10.31), plain(SEARCHING));
+    }
+
+    #[test]
+    fn a_held_count_gives_way_to_the_new_answer_at_once() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        assert_eq!(says(&mut search, 10.0), plain("1/2"));
+        answer(&mut search, 0);
+        assert_eq!(says(&mut search, 10.01), found_none());
+        // The next edit starts a hold of its own.
+        edit(&mut search, "a");
+        assert_eq!(says(&mut search, 11.0), found_none());
+    }
+
+    #[test]
+    fn a_cleared_query_leaves_nothing_to_hold() {
+        let mut search = answered("zz", 0);
+        edit(&mut search, "");
+        assert_eq!(says(&mut search, 10.0), plain(""));
+        edit(&mut search, "y");
+        assert_eq!(says(&mut search, 10.01), plain(""));
+    }
+
+    #[test]
+    fn a_broken_pattern_typed_after_a_good_query_never_says_no_matches() {
+        let mut search = answered("a", 2);
+        search.regex_mode = true;
+        answer(&mut search, 2);
+        let _ = bar_report(&mut search, 9.0);
+        edit(&mut search, "a(");
+        for now in [10.0, 10.1, 10.3] {
+            assert_ne!(says(&mut search, now).0, "No matches", "at {now}");
+        }
+        search.reject_query(QueryError::PatternTooLarge);
+        assert_eq!(says(&mut search, 10.4), (String::new(), BarTint::NoMatch));
+    }
+
+    #[test]
+    fn an_unavailable_search_is_said_at_once() {
+        let mut search = answered("a", 2);
+        edit(&mut search, "ab");
+        search.status = SearchStatus::Unavailable;
+        assert_eq!(says(&mut search, 10.0), plain("Search unavailable"));
+    }
+
+    #[test]
+    fn the_bar_asks_for_a_frame_when_the_hold_ends() {
+        let ctx = egui::Context::default();
+        let mut view_state = ViewState::new();
+        view_state.search_state = answered("a", 2);
+        edit(&mut view_state.search_state, "ab");
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let input = egui::RawInput {
+            time: Some(10.0),
+            screen_rect: Some(rect),
+            ..egui::RawInput::default()
+        };
+        let mut changes_in = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            changes_in = show_search_bar(ui, &mut view_state, rect, PaneId::first()).changes_in;
+        });
+        // Nothing paints it.
+        output.textures_delta.clear();
+        assert_eq!(
+            changes_in,
+            Some(std::time::Duration::from_secs_f64(EDIT_HOLD_SECONDS))
+        );
     }
 
     // ── SearchOverlaySafety::combine ─────────────────────────────────────
@@ -773,15 +1133,195 @@ mod tests {
         assert_eq!(TooltipMayEscape.combine(TooltipMayEscape), TooltipMayEscape);
     }
 
+    // ── The bar's counter and field ─────────────────────────────────────────
+
+    fn compile_error(text: &str) -> QueryError {
+        CompiledQuery::new(pattern(text)).expect_err("the pattern must be refused")
+    }
+
+    #[test]
+    fn the_counter_is_blank_for_a_rejected_query_and_not_otherwise() {
+        let mut search = SearchState {
+            is_open: true,
+            query: "(foo".to_owned(),
+            regex_mode: true,
+            ..SearchState::default()
+        };
+        assert_eq!(match_counter(&search), "", "not searched yet");
+        search.reject_query(compile_error("(foo"));
+        assert_eq!(match_counter(&search), "");
+        search.query.push('b');
+        assert_eq!(match_counter(&search), "", "edited, not tried yet");
+
+        search.query = "foo".to_owned();
+        search.replace_matches(Vec::new());
+        assert_eq!(match_counter(&search), "No matches");
+
+        let span = MatchSpan {
+            row: RowNumber::ZERO,
+            col_start: 0,
+            col_end: 2,
+        };
+        search.replace_matches(vec![span, span]);
+        assert_eq!(match_counter(&search), "1/2");
+    }
+
+    #[test]
+    fn the_counter_marks_a_capped_total_with_a_plus() {
+        let open = || SearchState {
+            is_open: true,
+            query: "a".to_owned(),
+            ..SearchState::default()
+        };
+        let mut search = open();
+        search_row(&mut search, &"a".repeat(MATCH_CAP));
+        assert_eq!(match_counter(&search), "1/100000");
+
+        let mut search = open();
+        search_row(&mut search, &"a".repeat(MATCH_CAP + 1));
+        assert_eq!(match_counter(&search), "1/100000+");
+
+        search.close();
+        assert_eq!(search.match_total, MatchTotal::Exact);
+    }
+
+    /// Every pairing of the two limits, with and without matches, as drawn.
+    #[test]
+    fn the_bar_says_when_older_rows_were_not_searched() {
+        use MatchTotal::{Capped, Exact};
+        use SearchedRows::{All, NewestOnly};
+        let span = MatchSpan {
+            row: RowNumber::ZERO,
+            col_start: 0,
+            col_end: 0,
+        };
+        let ctx = egui::Context::default();
+        let mut view_state = ViewState::new();
+        view_state.search_state.is_open = true;
+        view_state.search_state.query = "a".to_owned();
+        for (found, total, searched, counter) in [
+            (0, Exact, All, "No matches"),
+            (0, Exact, NewestOnly, "No matches"),
+            (2, Exact, All, "1/2"),
+            (2, Exact, NewestOnly, "1/2"),
+            (2, Capped, All, "1/2+"),
+            (2, Capped, NewestOnly, "1/2+"),
+        ] {
+            view_state.search_state.accept_results(SearchResults {
+                matches: vec![span; found],
+                total,
+                searched,
+            });
+            let mut bar = Vec::new();
+            // The first frame of a new area only measures it.
+            for _ in 0..3 {
+                bar = frame(&ctx, &mut view_state, Vec::new());
+            }
+            let shown = |text: &str| bar.iter().any(|painted| painted == text);
+            assert!(shown(counter), "{bar:?}");
+            assert_eq!(
+                shown(OLDER_ROWS_NOT_SEARCHED),
+                searched == NewestOnly,
+                "{bar:?}"
+            );
+        }
+
+        // Nothing is counted for an empty query, so there is nothing to add.
+        view_state.search_state.query.clear();
+        view_state.search_state.accept_results(SearchResults {
+            searched: NewestOnly,
+            ..SearchResults::default()
+        });
+        let bar = frame(&ctx, &mut view_state, Vec::new());
+        assert!(!bar.iter().any(|text| text == OLDER_ROWS_NOT_SEARCHED));
+    }
+
+    /// Whatever drops the results drops what was said of them.
+    #[test]
+    fn a_note_on_older_rows_goes_with_its_results() {
+        let drops: [fn(&mut SearchState); 3] =
+            [SearchState::close, SearchState::drop_matches, |search| {
+                search.replace_matches(Vec::new());
+            }];
+        for drop in drops {
+            let mut search = SearchState {
+                is_open: true,
+                query: "a".to_owned(),
+                ..SearchState::default()
+            };
+            search.accept_results(SearchResults {
+                searched: SearchedRows::NewestOnly,
+                ..SearchResults::default()
+            });
+            assert_eq!(search.searched_rows, SearchedRows::NewestOnly);
+            drop(&mut search);
+            assert_eq!(search.searched_rows, SearchedRows::All);
+        }
+    }
+
+    /// Draw the search bar once, delivering `events` to it. Returns the texts
+    /// it painted.
+    fn frame(
+        ctx: &egui::Context,
+        view_state: &mut ViewState,
+        events: Vec<egui::Event>,
+    ) -> Vec<String> {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let input = egui::RawInput {
+            screen_rect: Some(rect),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let _ = show_search_bar(ui, view_state, rect, PaneId::first());
+        });
+        // Nothing is painted, so the glyph atlas uploads are thrown away.
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn collect_texts(shape: &egui::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_texts(shape, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn pasting_an_over_long_query_truncates_it() {
+        let ctx = egui::Context::default();
+        let mut view_state = ViewState::new();
+        view_state.search_state.is_open = true;
+        // The first frames measure the new area and give the field focus.
+        for _ in 0..3 {
+            frame(&ctx, &mut view_state, Vec::new());
+        }
+
+        let pasted = "\u{E9}".repeat(QUERY_CHAR_LIMIT + 10);
+        frame(&ctx, &mut view_state, vec![egui::Event::Paste(pasted)]);
+
+        assert_eq!(
+            view_state.search_state.query,
+            "\u{E9}".repeat(QUERY_CHAR_LIMIT)
+        );
+    }
+
     // ── run_search: substring ──────────────────────────────────────────────
 
     #[test]
     fn search_empty_query_returns_no_matches() {
         let chars = make_chars(&["hello world"]);
         let (matches, err) = run_search(
-            "",
-            false,
-            false,
+            &literal(""),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -795,9 +1335,7 @@ mod tests {
     fn search_single_match_on_first_row() {
         let chars = make_chars(&["hello world"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            false,
+            &literal("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -814,9 +1352,7 @@ mod tests {
     fn search_match_in_middle_of_row() {
         let chars = make_chars(&["abc foo bar"]);
         let (matches, err) = run_search(
-            "foo",
-            false,
-            false,
+            &literal("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -832,9 +1368,7 @@ mod tests {
     fn search_multiple_matches_same_row() {
         let chars = make_chars(&["abcabc"]);
         let (matches, err) = run_search(
-            "abc",
-            false,
-            false,
+            &literal("abc"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -850,9 +1384,7 @@ mod tests {
     fn search_matches_across_rows() {
         let chars = make_chars(&["foo bar", "baz foo"]);
         let (matches, err) = run_search(
-            "foo",
-            false,
-            false,
+            &literal("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -868,9 +1400,7 @@ mod tests {
     fn search_case_insensitive() {
         let chars = make_chars(&["Hello WORLD"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            false,
+            &literal("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -885,9 +1415,7 @@ mod tests {
     fn search_no_match_returns_empty() {
         let chars = make_chars(&["hello world"]);
         let (matches, err) = run_search(
-            "xyz",
-            false,
-            false,
+            &literal("xyz"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -903,9 +1431,7 @@ mod tests {
         // "世界hi" → display columns: 世=0-1, 界=2-3, h=4, i=5
         let chars = make_chars(&["世界hi"]);
         let (matches, err) = run_search(
-            "hi",
-            false,
-            false,
+            &literal("hi"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -923,9 +1449,7 @@ mod tests {
     fn search_regex_basic_match() {
         let chars = make_chars(&["foo123bar"]);
         let (matches, err) = run_search(
-            r"\d+",
-            true,
-            false,
+            &pattern(r"\d+"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -941,9 +1465,7 @@ mod tests {
     fn search_invalid_regex_returns_error() {
         let chars = make_chars(&["hello"]);
         let (matches, err) = run_search(
-            r"[invalid",
-            true,
-            false,
+            &pattern(r"[invalid"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -957,9 +1479,7 @@ mod tests {
     fn search_regex_no_match_returns_empty() {
         let chars = make_chars(&["hello"]);
         let (matches, err) = run_search(
-            r"\d+",
-            true,
-            false,
+            &pattern(r"\d+"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -975,9 +1495,7 @@ mod tests {
     fn search_case_sensitive_substring_rejects_different_case() {
         let chars = make_chars(&["Hello WORLD"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            true,
+            &exact("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -994,9 +1512,7 @@ mod tests {
     fn search_case_sensitive_substring_matches_exact_case() {
         let chars = make_chars(&["Hello hello HELLO"]);
         let (matches, err) = run_search(
-            "hello",
-            false,
-            true,
+            &exact("hello"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1011,9 +1527,7 @@ mod tests {
     fn search_case_insensitive_regex_matches_mixed_case() {
         let chars = make_chars(&["FOO bar Baz"]);
         let (matches, err) = run_search(
-            "foo",
-            true,
-            false,
+            &pattern("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1028,9 +1542,7 @@ mod tests {
     fn search_case_sensitive_regex_rejects_different_case() {
         let chars = make_chars(&["FOO bar"]);
         let (matches, err) = run_search(
-            "foo",
-            true,
-            true,
+            &exact_pattern("foo"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1104,10 +1616,9 @@ mod tests {
 
     #[test]
     fn needs_refresh_true_when_query_changed() {
-        let visible = Arc::new(make_chars(&["hello"]));
         let state = SearchState {
             query: "foo".to_string(),
-            cached_full_buffer: Some(visible),
+            last_known_extent: Some(ONE_ROW),
             ..SearchState::default()
         };
         assert!(state.needs_refresh());
@@ -1115,10 +1626,9 @@ mod tests {
 
     #[test]
     fn needs_refresh_false_after_mark_fresh() {
-        let visible = Arc::new(make_chars(&["hello"]));
         let mut state = SearchState {
             query: "foo".to_string(),
-            cached_full_buffer: Some(visible),
+            last_known_extent: Some(ONE_ROW),
             ..SearchState::default()
         };
         state.mark_fresh();
@@ -1132,13 +1642,12 @@ mod tests {
             last_searched_query: "foo".to_string(),
             ..SearchState::default()
         };
-        // No cached buffer → always needs refresh.
+        // No corpus yet → always needs refresh.
         assert!(state.needs_refresh());
     }
 
     #[test]
     fn close_resets_state() {
-        let visible = Arc::new(make_chars(&["foo"]));
         let mut state = SearchState {
             is_open: true,
             query: "foo".to_string(),
@@ -1153,9 +1662,6 @@ mod tests {
             last_searched_query: "foo".to_string(),
             last_searched_regex: true,
             last_searched_case_sensitive: false,
-            cached_full_buffer: Some(visible),
-            cached_full_buffer_widths: Arc::new(vec![1, 1, 1]),
-            cached_full_buffer_clusters: ClusterTableView::default(),
             last_known_extent: Some(BufferExtent {
                 row_base: RowNumber::new(3),
                 total_rows: 10,
@@ -1166,6 +1672,7 @@ mod tests {
                 total_rows: 10,
             }),
             last_corpus_request_at: Some(1.5),
+            ..SearchState::default()
         };
         state.close();
         assert!(!state.is_open);
@@ -1174,11 +1681,11 @@ mod tests {
         assert_eq!(state.last_searched_query, "");
         assert!(!state.last_searched_regex);
         assert!(!state.last_searched_case_sensitive);
-        assert!(state.cached_full_buffer.is_none());
-        assert!(state.cached_full_buffer_widths.is_empty());
+        assert!(matches!(state.worker, WorkerSlot::NotStarted));
         assert_eq!(state.last_known_extent, None);
         assert_eq!(state.searched_extent, None);
-        assert_eq!(state.last_corpus_request_at, None);
+        // Kept: it is what spaces the next open's request from this one.
+        assert_eq!(state.last_corpus_request_at, Some(1.5));
         assert_eq!(
             state.buffer_request_state,
             crate::gui::view_state::BufferRequestState::Idle
@@ -1275,9 +1782,7 @@ mod tests {
     fn run_search_numbers_rows_from_the_corpus_base() {
         let chars = make_chars(&["alpha", "needle", "beta", "needle"]);
         let (matches, err) = run_search(
-            "needle",
-            false,
-            false,
+            &literal("needle"),
             &chars,
             &natural_widths(&chars),
             &ClusterTable::new(),
@@ -1296,7 +1801,7 @@ mod tests {
         widths: &[u8],
         clusters: &impl ClusterLookup,
     ) -> Vec<(usize, usize)> {
-        let (found, err) = run_search(query, false, true, chars, widths, clusters, RowNumber::ZERO);
+        let (found, err) = run_search(&exact(query), chars, widths, clusters, RowNumber::ZERO);
         assert!(err.is_none());
         found.iter().map(|m| (m.col_start, m.col_end)).collect()
     }
@@ -1377,9 +1882,7 @@ mod tests {
         let widths = natural_widths(&chars);
         assert_eq!(widths, [2, 1, 0, 1, 1]);
         let (found, _) = run_search(
-            "x",
-            false,
-            true,
+            &exact("x"),
             &chars,
             &widths,
             &ClusterTable::new(),
@@ -1396,35 +1899,6 @@ mod tests {
             })
             .collect();
         assert_eq!(spans, [(0, 2, 2), (1, 1, 1)]);
-    }
-
-    /// A cell holding several code points yields all of them as row text, both
-    /// inline and from the cluster table, and spends only its own columns.
-    #[test]
-    fn extract_row_string_emits_every_code_point_of_a_cell() {
-        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
-        let stacked = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
-        let mut table = ClusterTable::new();
-        let chars = vec![
-            TChar::Ascii(b'a'),
-            TChar::from_cluster("e\u{0301}", &mut table),
-            TChar::from_cluster("\u{0915}\u{093F}", &mut table),
-            TChar::from_cluster(family, &mut table),
-            TChar::from_cluster(stacked, &mut table),
-            TChar::Ascii(b'b'),
-        ];
-        assert!(matches!(chars[1], TChar::Utf8(..)));
-        assert!(matches!(chars[3], TChar::Cluster(_)));
-        assert!(matches!(chars[4], TChar::Cluster(_)));
-        let widths = [1, 1, 1, 2, 1, 1];
-
-        let row = extract_row_string(&chars, &widths, &table);
-        assert_eq!(
-            row.text,
-            format!("ae\u{0301}\u{0915}\u{093F}{family}{stacked}b")
-        );
-        assert_eq!(row.byte_to_col.len(), row.text.len());
-        assert_eq!(row.byte_to_col.last().copied(), Some(6), "b is at column 6");
     }
 
     /// Selection copy and search, end to end through a real emulator, see
@@ -1457,9 +1931,7 @@ mod tests {
 
         for needle in ["e\u{0301}", "\u{0915}\u{093F}", family] {
             let (found, err) = run_search(
-                needle,
-                false,
-                true,
+                &exact(needle),
                 &corpus.chars,
                 &corpus.widths,
                 &corpus.clusters,
@@ -1469,9 +1941,7 @@ mod tests {
             assert_eq!(found.len(), 1, "{needle:?} is found whole");
         }
         let (found, _) = run_search(
-            family,
-            false,
-            true,
+            &exact(family),
             &corpus.chars,
             &corpus.widths,
             &corpus.clusters,
@@ -1499,9 +1969,7 @@ mod tests {
         let view: ClusterTableView = table.view();
 
         let (found, err) = run_search(
-            "b",
-            false,
-            false,
+            &literal("b"),
             &chars,
             &natural_widths(&chars),
             &view,
@@ -1512,9 +1980,7 @@ mod tests {
         assert_eq!((found[0].col_start, found[0].col_end), (2, 2));
 
         let (found, _) = run_search(
-            text,
-            false,
-            true,
+            &exact(text),
             &chars,
             &natural_widths(&chars),
             &view,
@@ -1524,9 +1990,7 @@ mod tests {
         assert_eq!((found[0].col_start, found[0].col_end), (1, 1));
 
         let (found, _) = run_search(
-            text,
-            false,
-            true,
+            &exact(text),
             &chars,
             &natural_widths(&chars),
             &ClusterTableView::default(),
@@ -1633,9 +2097,7 @@ mod tests {
         emu.handle_incoming_data(b"needle\r\n");
         let corpus_a = emu.internal.handler.search_corpus(0);
         let (found_a, _) = run_search(
-            "needle",
-            false,
-            false,
+            &literal("needle"),
             &corpus_a.chars,
             &natural_widths(&corpus_a.chars),
             &corpus_a.clusters,
@@ -1659,7 +2121,7 @@ mod tests {
         );
         assert!(snap.row_base > RowNumber::ZERO, "setup: rows were evicted");
         assert!(
-            state.corpus_is_stale(snap.extent()),
+            state.corpus_is_stale(snap.extent(), OutputGeneration::ZERO),
             "the corpus must be reported stale at capacity"
         );
 
@@ -1667,9 +2129,7 @@ mod tests {
         let corpus_b = emu.internal.handler.search_corpus(0);
         assert_eq!(corpus_b.extent, snap.extent());
         let (found_b, _) = run_search(
-            "needle",
-            false,
-            false,
+            &literal("needle"),
             &corpus_b.chars,
             &natural_widths(&corpus_b.chars),
             &corpus_b.clusters,
@@ -1684,7 +2144,7 @@ mod tests {
             index_a.and_then(|i| i.checked_sub(2))
         );
         state.last_known_extent = Some(corpus_b.extent);
-        assert!(!state.corpus_is_stale(snap.extent()));
+        assert!(!state.corpus_is_stale(snap.extent(), OutputGeneration::ZERO));
     }
 
     // ── expand_by_shadow_margin ──────────────────────────────
@@ -1826,9 +2286,7 @@ mod tests {
         emu.handle_incoming_data(b"ab\x1b]66;s=3:w=1;Q\x07cd");
         let snap = emu.build_snapshot();
         let (found, err) = run_search(
-            "Q",
-            false,
-            false,
+            &literal("Q"),
             &snap.visible_chars,
             &snap.visible_widths,
             &snap.clusters,
