@@ -1697,9 +1697,9 @@ mod tests {
     //
     // The settings.rs-level gate
     // (`committed_preview != preview_before`) is untestable in isolation
-    // because it lives inside `show()` / `show_standalone()`, which need a
+    // because it lives inside `show_standalone()`, which needs a
     // live `egui::Context` to exercise at all -- no existing test in this
-    // module or `settings.rs` renders those functions. The two blockers it
+    // module or `settings.rs` renders that function. The two blockers it
     // caused are pinned here instead, at the pure-function level Fix 2 and
     // Fix 3 pushed the actual decisions down to:
     // `debounced_revert_needs_push` (used by the three

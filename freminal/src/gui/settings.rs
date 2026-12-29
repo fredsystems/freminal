@@ -202,7 +202,7 @@ pub struct SettingsModal {
     read_only_reason: Option<String>,
 
     /// The OS colour-scheme preference at the time the modal was last opened or
-    /// `show()` / `show_standalone()` was called.  Used to resolve
+    /// `show_standalone()` was called.  Used to resolve
     /// `ThemeMode::Auto` to the correct active slug when constructing a
     /// [`VisualPreview`].
     os_color_scheme: ColorScheme,
@@ -230,7 +230,7 @@ pub struct SettingsModal {
     pub discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
 
     /// Set by `show_startup_tab` when the user clicks a delete button next to
-    /// a layout.  Consumed by `show_standalone` / `show` which return it as
+    /// a layout.  Consumed by `show_standalone` which returns it as
     /// `SettingsAction::DeleteLayout`.
     pending_delete_layout: Option<std::path::PathBuf>,
 
@@ -242,13 +242,13 @@ pub struct SettingsModal {
     /// required once per close attempt.
     baseline_toml: String,
 
-    /// Pending close request from Cancel, embedded X, or OS close.  When
+    /// Pending close request from Cancel or OS close.  When
     /// `Asking`, the settings UI renders a confirmation prompt instead of
     /// actually closing.  Cleared by Save / Discard / keep-open decisions.
     pending_close: PendingClose,
 
     /// Set by `show_notifications_tab` when the user clicks "Test
-    /// Notification".  Consumed by `show` / `show_standalone` which return it
+    /// Notification".  Consumed by `show_standalone` which returns it
     /// as `SettingsAction::TestNotification` so the app can route a sample
     /// notification through the draft `[notifications]` config.
     pending_test_notification: bool,
@@ -314,7 +314,7 @@ pub struct SettingsModal {
     word_characters_forward_dropped: usize,
 
     /// Set by `show_security_tab` when the user clicks "Test Paste".  Consumed
-    /// by `show` / `show_standalone` which return it as
+    /// by `show_standalone` which returns it as
     /// `SettingsAction::TestPaste` so the app can open the confirm dialog with
     /// sample content using the draft `[paste_guard]` config.
     pending_test_paste: bool,
@@ -432,7 +432,7 @@ impl SettingsModal {
     ///
     /// Returns `true` if the modal may close immediately (no pending edits),
     /// `false` if the caller should keep the window open so the user can
-    /// resolve the confirm prompt.  Callers include the embedded Cancel
+    /// resolve the confirm prompt.  Callers include the Cancel
     /// button and the egui window X — i.e. the modal closing *itself*.
     ///
     /// The owning terminal window's close path does not use
@@ -565,7 +565,8 @@ impl SettingsModal {
         self.active_tab = tab;
     }
 
-    /// Show the modal window. Returns the action the caller should take.
+    /// Render the settings UI, filling the whole egui context: Settings is its
+    /// own OS window. Returns the action the caller should take.
     ///
     /// When `SettingsAction::Applied` is returned, the caller should:
     ///   1. Replace its live config with `self.applied_config()`.
@@ -573,11 +574,6 @@ impl SettingsModal {
     ///
     /// `os_color_scheme` is used to resolve `ThemeMode::Auto` for the
     /// `VisualPreview` snapshot.
-    /// Render the settings UI as a standalone window (fills the entire egui context).
-    ///
-    /// Unlike `show()`, which creates a floating `egui::Window` inside a parent
-    /// terminal window, this method renders directly into a `CentralPanel`.
-    /// Used when the settings dialog is its own OS window.
     pub fn show_standalone(
         &mut self,
         ctx: &egui::Context,
@@ -620,7 +616,7 @@ impl SettingsModal {
             }
 
             // --- Tab bar ---
-            self.show_tab_bar(ui, "settings_tab_bar_standalone");
+            self.show_tab_bar(ui);
 
             // --- Tab content ---
             // Both axes so horizontally-overflowing content (long labels,
@@ -750,107 +746,6 @@ impl SettingsModal {
         action
     }
 
-    // The main inline-modal entry point. Dominated by sequential preview /
-    // revert / dirty-state checks; splitting would scatter the apply-flow
-    // logic across opaque helpers.
-    #[allow(clippy::too_many_lines)]
-    pub fn show(&mut self, ctx: &egui::Context, os_color_scheme: ColorScheme) -> SettingsAction {
-        self.os_color_scheme = os_color_scheme;
-        if !self.is_open {
-            return SettingsAction::None;
-        }
-
-        let mut action = SettingsAction::None;
-        let mut open = self.is_open;
-
-        // Snapshot the previewable state before rendering so we can detect
-        // whether the user changed any of it this frame.
-        let preview_before = VisualPreview::from_config(&self.draft, self.os_color_scheme);
-
-        // Build an opaque window frame so the settings modal is never
-        // affected by background_opacity (which lowers window_fill alpha
-        // for compositor transparency).
-        let opaque_frame = {
-            let style = ctx.global_style();
-            let base = egui::Frame::window(&style);
-            let [r, g, b, _] = style.visuals.window_fill().to_array();
-            base.fill(egui::Color32::from_rgba_unmultiplied(r, g, b, 255))
-        };
-
-        egui::Window::new("Settings")
-            .collapsible(false)
-            .resizable(true)
-            .default_width(450.0)
-            .frame(opaque_frame)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                // --- Read-only banner ---
-                let is_read_only = self.read_only_reason.is_some();
-                if let Some(reason) = self.read_only_reason.clone() {
-                    Self::show_warning_banner(ui, &reason);
-                }
-
-                // --- Tab bar ---
-                self.show_tab_bar(ui, "settings_tab_bar_modal");
-
-                // --- Tab content ---
-                // Both axes so overflowed content is reachable without
-                // enlarging the modal. `max_height(300.0)` keeps the modal
-                // compact regardless of the selected tab's content size
-                // (keybindings, themes, etc.). Scrollbars only appear when
-                // content actually overflows.
-                egui::ScrollArea::both()
-                    .auto_shrink([false; 2])
-                    .max_height(300.0)
-                    .scroll_bar_visibility(
-                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                    )
-                    .show(ui, |ui| {
-                        // In read-only mode, disable all interactive widgets
-                        // so the user can browse but not edit.
-                        if is_read_only {
-                            ui.disable();
-                        }
-                        self.draw_active_tab(ui);
-                    });
-
-                ui.separator();
-
-                // --- Status message ---
-                if let Some(msg) = &self.status_message {
-                    let warn = ui.visuals().warn_fg_color;
-                    ui.colored_label(warn, msg);
-                }
-
-                self.show_action_buttons(ui, is_read_only, &mut action);
-            });
-
-        // Handle the X button on the window title bar.  When the user clicks
-        // X, egui sets `open = false`; route that through the guard too so
-        // the X respects unsaved changes.  If the guard vetoes the close,
-        // re-open the embedded window by leaving `is_open = true`.
-        if !open && self.is_open && !self.request_close() {
-            // Guard deferred the close — keep the window open so the
-            // confirm prompt can render on top.
-        } else if !open {
-            self.is_open = false;
-        }
-
-        // Render the unsaved-changes prompt on top of the settings UI.
-        let prompt_action = self.show_confirm_close_prompt(ctx);
-        if prompt_action == SettingsAction::Applied {
-            action = prompt_action;
-        }
-
-        let result = self.resolve_frame_action(action, &preview_before);
-        if self.has_pending_click() {
-            // A click was held back so this frame's edit could be previewed
-            // first; schedule the frame that delivers it.
-            ctx.request_repaint();
-        }
-        result
-    }
-
     /// Returns a reference to the draft config. Only meaningful after
     /// `SettingsAction::Applied` is returned.
     #[must_use]
@@ -876,7 +771,7 @@ impl SettingsModal {
     }
 
     /// The OS colour-scheme preference last observed by this modal (via
-    /// `open()` or the most recent `show()` / `show_standalone()` call).
+    /// `open()` or the most recent `show_standalone()` call).
     ///
     /// Used by callers that need to construct a [`VisualPreview`] reference
     /// outside of the preview flow itself -- e.g. after "Reload Config" --
@@ -934,12 +829,8 @@ impl SettingsModal {
     //  Tab implementations
     // -------------------------------------------------------------------------
 
-    /// Render the horizontally-scrolling tab selector bar. Shared between the
-    /// modal (`show`) and the standalone (`show_standalone`) renderers so the
-    /// scroll affordance behaviour stays consistent. `id_salt` must differ
-    /// between call sites to avoid egui id clashes when both renderers exist
-    /// in the same frame.
-    fn show_tab_bar(&mut self, ui: &mut Ui, id_salt: &'static str) {
+    /// Render the horizontally-scrolling tab selector bar.
+    fn show_tab_bar(&mut self, ui: &mut Ui) {
         // Use a non-floating (solid) scrollbar style scoped to this
         // ScrollArea so the horizontal scrollbar gets its own strip below
         // the tab buttons instead of floating over them and expanding on
@@ -953,7 +844,7 @@ impl SettingsModal {
             scroll.bar_outer_margin = 0.0;
 
             egui::ScrollArea::horizontal()
-                .id_salt(id_salt)
+                .id_salt("settings_tab_bar")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1348,7 +1239,7 @@ impl SettingsModal {
     ///
     /// Writes directly into `draft.chrome.profile`, so it is persisted on
     /// Apply like any other draft field. The top-level before/after
-    /// `VisualPreview` diff in `show` / `show_standalone` notices the change
+    /// `VisualPreview` diff in `show_standalone` notices the change
     /// and returns `SettingsAction::Preview` for a live restyle -- this
     /// picker does not need its own change-detection copy or one-shot signal.
     fn show_style_profile_picker(&mut self, ui: &mut Ui) {
@@ -4265,7 +4156,7 @@ mod tests {
     fn show_returns_none_when_closed() {
         let modal = SettingsModal::new(None);
         assert!(!modal.is_open);
-        // When closed, show() returns None — we can't test this without egui
+        // When closed, show_standalone() returns None — we can't test this without egui
         // context, but the logic is trivially verified by code inspection.
     }
 
@@ -4876,7 +4767,7 @@ mod tests {
         assert!(!modal.pending_test_notification);
         // Simulate the button click side-effect.
         modal.pending_test_notification = true;
-        // The drain in `show`/`show_standalone` takes the flag and returns the
+        // The drain in `show_standalone` takes the flag and returns the
         // action; emulate that here.
         let drained = std::mem::take(&mut modal.pending_test_notification);
         assert!(drained);
@@ -5052,7 +4943,7 @@ mod tests {
         assert!(!modal.pending_test_paste);
         // Simulate the button click side-effect.
         modal.pending_test_paste = true;
-        // The drain in `show`/`show_standalone` takes the flag and returns
+        // The drain in `show_standalone` takes the flag and returns
         // `SettingsAction::TestPaste`; emulate that here.
         let drained = std::mem::take(&mut modal.pending_test_paste);
         assert!(drained);
