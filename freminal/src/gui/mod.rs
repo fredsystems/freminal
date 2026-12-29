@@ -71,6 +71,7 @@ mod hidden_sizing;
 mod host_capabilities;
 mod hot_reload;
 mod hover_cursor;
+mod hover_focus;
 pub(crate) mod icons;
 mod kitty_clipboard;
 mod layout_ops;

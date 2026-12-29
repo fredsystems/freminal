@@ -32,6 +32,9 @@ use super::frame_drain::{
 };
 use super::geometry_interop;
 use super::hidden_sizing;
+use super::hover_focus::{
+    hover_focus_this_frame, panes_under_pointer, record_active_pane_at_frame_end, shown_pane,
+};
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
@@ -55,7 +58,7 @@ use super::rendering;
 use super::restored_session::{ClosingSave, LayoutOpening, LayoutSource, RestoredSession};
 use super::session::{StartupSource, startup_source};
 use super::settings_dispatch::option_as_alt_for;
-use super::tabs::{Tab, TabId, TabManager};
+use super::tabs::{Tab, TabManager};
 use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     ExtraCursorAppearances, cursor_focus, resolve_cursor_appearance,
@@ -125,7 +128,7 @@ fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneI
 /// frameless pass both run this, so they cannot disagree about it. A tab
 /// switched later in a frame is covered by the syncs before the pane loop and at
 /// the end of the frame.
-fn close_dead_panes_and_record_visibility(
+pub(super) fn close_dead_panes_and_record_visibility(
     win: &mut PerWindowState,
     recording_swap: &RecordingSwap,
     restored_session: &mut RestoredSession,
@@ -251,78 +254,6 @@ fn os_color_scheme(ctx: &egui::Context) -> ColorScheme {
     match ctx.theme() {
         egui::Theme::Dark => ColorScheme::Dark,
         egui::Theme::Light => ColorScheme::Light,
-    }
-}
-
-/// Whether the active pane is still the one the previous frame left active.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActivePaneSinceFrameEnd {
-    /// It is, or there has been no frame yet.
-    Same,
-    /// Focus moved to another pane, or another tab.
-    Changed,
-}
-
-/// Compare the `(tab, pane)` that is `current` with the one `recorded` at the
-/// end of the previous frame, if there was one.
-fn active_pane_since_frame_end(
-    recorded: Option<(TabId, panes::PaneId)>,
-    current: (TabId, panes::PaneId),
-) -> ActivePaneSinceFrameEnd {
-    match recorded {
-        Some(recorded) if recorded != current => ActivePaneSinceFrameEnd::Changed,
-        Some(_) | None => ActivePaneSinceFrameEnd::Same,
-    }
-}
-
-/// The active tab and its active pane.
-fn shown_pane(win: &PerWindowState) -> (TabId, panes::PaneId) {
-    let tab = win.tabs.active_tab();
-    (tab.id, tab.active_pane)
-}
-
-/// Record which pane this frame leaves active. Called once nothing more in the
-/// frame can move focus.
-fn record_active_pane_at_frame_end(win: &mut PerWindowState) {
-    win.active_pane_at_frame_end = Some(shown_pane(win));
-}
-
-/// Whether focus may follow the mouse on this frame, and if not, why.
-///
-/// Hovering follows only on a frame that holds a motion event. That is a fact
-/// about the frame, so nothing has to be remembered between frames. Neither
-/// `Pointer::delta` nor `Pointer::is_moving` answers it: the delta is zero on
-/// the frame the pointer enters the window, and `is_moving` follows recent
-/// velocity. A motion that was not worth a frame of its own stays queued in
-/// egui until the next frame drawn, which is why hovering also holds back when
-/// `active_pane` has changed: the motion may be older than the change.
-fn hover_focus_this_frame(
-    ctx: &egui::Context,
-    terminals: crate::gui::panes::TerminalHold,
-    tab_bar: crate::gui::panes::TabBarPointer,
-    active_pane: ActivePaneSinceFrameEnd,
-) -> crate::gui::panes::HoverFocus {
-    use crate::gui::panes::{HoverFocus, TerminalHold};
-
-    if terminals == TerminalHold::Held {
-        return HoverFocus::OverlayOpen;
-    }
-    let from_tab_bar = HoverFocus::from(tab_bar);
-    if from_tab_bar != HoverFocus::Follows {
-        return from_tab_bar;
-    }
-    let moved = ctx.input(|input| {
-        input
-            .events
-            .iter()
-            .any(|event| matches!(event, egui::Event::PointerMoved(_)))
-    });
-    if !moved {
-        return HoverFocus::PointerStill;
-    }
-    match active_pane {
-        ActivePaneSinceFrameEnd::Changed => HoverFocus::ActivePaneChanged,
-        ActivePaneSinceFrameEnd::Same => HoverFocus::Follows,
     }
 }
 
@@ -3464,7 +3395,12 @@ impl freminal_windowing::App for FreminalGui {
                     crate::gui::panes::TerminalHold::Free
                 },
                 drawn_tab_bar_drag.into(),
-                active_pane_since_frame_end(win.active_pane_at_frame_end, shown_pane(&win)),
+                panes_under_pointer(
+                    win.active_pane_at_frame_end,
+                    shown_pane(&win),
+                    &win.prev_chrome_tab_snapshot,
+                    &pane_layout,
+                ),
             );
 
             for (pane_id, pane_rect) in &pane_layout {
@@ -9268,381 +9204,6 @@ mod chrome_snapshot_shortcut_tests {
 }
 
 #[cfg(test)]
-mod hover_focus_tests {
-    //! Focus following the mouse, decided by the real per-frame function over
-    //! frames of a real `egui::Context`. The pane loop of `update()` needs a GL
-    //! context, so `Fixture::frame` repeats its per-pane step: the same calls,
-    //! in the same order, on a real window's pane tree.
-
-    use super::{
-        ActivePaneSinceFrameEnd, DeadPaneOutcome, active_pane_since_frame_end,
-        close_dead_panes_and_record_visibility, hover_focus_this_frame, pointer_reach,
-        record_active_pane_at_frame_end, shown_pane,
-    };
-    use crate::gui::actions::focus_pane_in_tabs;
-    use crate::gui::geometry_interop;
-    use crate::gui::panes::{
-        HoverFocus, PaneId, PaneIdGenerator, PaneLife, SplitDirection, TabBarPointer, TerminalHold,
-        should_focus_inactive_pane,
-    };
-    use crate::gui::restored_session::RestoredSession;
-    use crate::gui::tabs::TabId;
-    use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
-    use crate::gui::window::PerWindowState;
-    use crate::gui::window_overlay::PointerReach;
-    use freminal_common::config::Config;
-    use freminal_terminal_emulator::recording::RecordingSwap;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-    use freminal_windowing::WindowId;
-
-    /// Over the left half of the window, and over the right half.
-    const LEFT: egui::Pos2 = egui::pos2(100.0, 300.0);
-    const RIGHT: egui::Pos2 = egui::pos2(700.0, 300.0);
-
-    /// Whether a frame's primary button was pressed over a pane.
-    #[derive(Debug, Clone, Copy)]
-    enum Click {
-        Pressed,
-        Absent,
-    }
-
-    struct Fixture {
-        ctx: egui::Context,
-        win: PerWindowState,
-        ids: PaneIdGenerator,
-        /// A pane the next frame focuses after its pane loop, as a key
-        /// action does.
-        focused_after_the_panes: Option<PaneId>,
-    }
-
-    impl Fixture {
-        /// One window with one pane.
-        fn new() -> (Self, PaneId) {
-            let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
-            let win = gui
-                .windows
-                .remove(&WindowId::for_test(1))
-                .expect("window 1 exists");
-            let first = win.tabs.active_tab().active_pane;
-            let ctx = egui::Context::default();
-            let fixture = Self {
-                ctx,
-                win,
-                ids: PaneIdGenerator::new(100),
-                focused_after_the_panes: None,
-            };
-            (fixture, first)
-        }
-
-        /// Split the active pane side by side and focus the new one, as the
-        /// split key does.
-        fn split_active(&mut self) -> PaneId {
-            let id = self.ids.next_id();
-            let (pane, _rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
-            let tab = self.win.tabs.active_tab_mut();
-            tab.pane_tree
-                .split_with_id(tab.active_pane, SplitDirection::Horizontal, pane)
-                .expect("the split succeeds");
-            self.win.focus_pane_in_active_tab(id);
-            id
-        }
-
-        fn active(&self) -> PaneId {
-            self.win.tabs.active_tab().active_pane
-        }
-
-        /// Draw one frame with `events`, and return what it decided about
-        /// hovering.
-        fn frame(
-            &mut self,
-            events: Vec<egui::Event>,
-            hold: TerminalHold,
-            tab_bar: TabBarPointer,
-            click: Click,
-        ) -> HoverFocus {
-            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-            let raw = egui::RawInput {
-                screen_rect: Some(window),
-                events,
-                ..egui::RawInput::default()
-            };
-            let win = &mut self.win;
-            let focused_after_the_panes = self.focused_after_the_panes.take();
-            let mut decided = None;
-            self.ctx
-                .run_ui(raw, |ui| {
-                    let since =
-                        active_pane_since_frame_end(win.active_pane_at_frame_end, shown_pane(win));
-                    let hover = hover_focus_this_frame(ui.ctx(), hold, tab_bar, since);
-                    decided = Some(hover);
-                    let active = win.tabs.active_tab().active_pane;
-                    let layout = win
-                        .tabs
-                        .active_tab()
-                        .pane_tree
-                        .layout(geometry_interop::rect_from_egui(window))
-                        .expect("the tree is not empty");
-                    for (pane_id, rect) in layout {
-                        let pos = ui.ctx().pointer_hover_pos();
-                        let over = pos
-                            .is_some_and(|pos| geometry_interop::rect_to_egui(rect).contains(pos));
-                        let clicked = over && matches!(click, Click::Pressed);
-                        if pane_id != active
-                            && pointer_reach(ui.ctx(), pos, pane_id) == PointerReach::Reaches
-                            && should_focus_inactive_pane(clicked, true, over, hover)
-                        {
-                            win.focus_pane_in_active_tab(pane_id);
-                        }
-                    }
-                    if let Some(pane) = focused_after_the_panes {
-                        win.focus_pane_in_active_tab(pane);
-                    }
-                    record_active_pane_at_frame_end(win);
-                })
-                .drop_without_applying_deltas();
-            decided.expect("the frame ran")
-        }
-
-        /// A frame with nothing held back.
-        fn plain_frame(&mut self, events: Vec<egui::Event>) -> HoverFocus {
-            self.frame(
-                events,
-                TerminalHold::Free,
-                TabBarPointer::Free,
-                Click::Absent,
-            )
-        }
-    }
-
-    fn moved_to(pos: egui::Pos2) -> Vec<egui::Event> {
-        vec![egui::Event::PointerMoved(pos)]
-    }
-
-    #[test]
-    fn a_pointer_resting_over_an_inactive_pane_does_not_take_focus() {
-        let (mut f, first) = Fixture::new();
-        let second = f.split_active();
-        f.plain_frame(moved_to(LEFT));
-        assert_eq!(f.active(), first, "moving there takes focus");
-
-        // Focus moves by another route; the pointer stays where it is.
-        f.win.focus_pane_in_active_tab(second);
-        assert_eq!(f.plain_frame(Vec::new()), HoverFocus::PointerStill);
-        assert_eq!(f.active(), second);
-    }
-
-    #[test]
-    fn a_new_split_keeps_focus_while_the_pointer_rests_over_the_old_pane() {
-        let (mut f, first) = Fixture::new();
-        f.plain_frame(moved_to(LEFT));
-        let second = f.split_active();
-        assert_ne!(first, second);
-        f.plain_frame(Vec::new());
-        assert_eq!(f.active(), second);
-    }
-
-    #[test]
-    fn the_pointer_entering_the_window_takes_focus() {
-        let (mut f, first) = Fixture::new();
-        f.split_active();
-        assert_eq!(f.plain_frame(moved_to(LEFT)), HoverFocus::Follows);
-        assert_eq!(f.active(), first);
-    }
-
-    #[test]
-    fn a_motion_event_at_an_unchanged_position_takes_focus() {
-        let (mut f, first) = Fixture::new();
-        let second = f.split_active();
-        f.plain_frame(moved_to(LEFT));
-        f.win.focus_pane_in_active_tab(second);
-        f.plain_frame(Vec::new());
-        assert_eq!(f.plain_frame(moved_to(LEFT)), HoverFocus::Follows);
-        assert_eq!(f.active(), first);
-    }
-
-    /// Over the left half, the third quarter and the last quarter of a row of
-    /// three panes.
-    const ROW: [egui::Pos2; 3] = [
-        egui::pos2(100.0, 300.0),
-        egui::pos2(500.0, 300.0),
-        egui::pos2(700.0, 300.0),
-    ];
-
-    /// Three panes side by side, the last one active, in layout order.
-    fn row() -> (Fixture, [PaneId; 3]) {
-        let (mut f, first) = Fixture::new();
-        let second = f.split_active();
-        let third = f.split_active();
-        (f, [first, second, third])
-    }
-
-    #[test]
-    fn an_old_motion_does_not_take_focus_back_from_a_pane_focused_between_frames() {
-        let (mut f, first) = Fixture::new();
-        let second = f.split_active();
-        f.plain_frame(moved_to(LEFT));
-        assert_eq!(f.active(), first);
-
-        // The motion inside the first pane is queued for the next frame when
-        // something else, a notification say, focuses the second.
-        let _ = focus_pane_in_tabs(&mut f.win.tabs, second);
-        assert_eq!(f.plain_frame(moved_to(LEFT)), HoverFocus::ActivePaneChanged);
-        assert_eq!(f.active(), second);
-
-        assert_eq!(f.plain_frame(moved_to(LEFT)), HoverFocus::Follows);
-        assert_eq!(f.active(), first, "it is held back for one frame");
-    }
-
-    #[test]
-    fn an_old_motion_does_not_take_focus_from_the_replacement_of_an_exited_pane() {
-        let (mut f, panes) = row();
-        f.plain_frame(Vec::new());
-        let dying = panes[2];
-        assert_eq!(f.active(), dying);
-
-        f.win
-            .tabs
-            .active_tab_mut()
-            .pane_tree
-            .find_mut(dying)
-            .expect("the pane exists")
-            .life = PaneLife::CloseRequested;
-        let outcome = close_dead_panes_and_record_visibility(
-            &mut f.win,
-            &RecordingSwap::default(),
-            &mut RestoredSession::new(),
-        );
-        assert!(matches!(outcome, DeadPaneOutcome::Continue));
-        let replacement = f.active();
-        assert_ne!(replacement, dying);
-
-        // Two panes are left, each half the window.
-        let other = panes[..2]
-            .iter()
-            .position(|&pane| pane != replacement)
-            .expect("another pane is left");
-        let over_other = [LEFT, RIGHT][other];
-        f.plain_frame(moved_to(over_other));
-        assert_eq!(f.active(), replacement);
-    }
-
-    #[test]
-    fn a_pointer_sweeping_over_three_panes_focuses_the_last() {
-        let (mut f, panes) = row();
-        f.plain_frame(Vec::new());
-        for (pos, pane) in ROW.into_iter().zip(panes) {
-            assert_eq!(f.plain_frame(moved_to(pos)), HoverFocus::Follows);
-            assert_eq!(f.active(), pane);
-        }
-    }
-
-    #[test]
-    fn a_focus_change_made_by_a_frame_does_not_hold_back_the_next_motion() {
-        let (mut f, first) = Fixture::new();
-        let second = f.split_active();
-        f.focused_after_the_panes = Some(first);
-        f.plain_frame(Vec::new());
-        assert_eq!(f.active(), first);
-
-        assert_eq!(f.plain_frame(moved_to(RIGHT)), HoverFocus::Follows);
-        assert_eq!(f.active(), second);
-    }
-
-    #[test]
-    fn a_click_takes_focus_on_a_held_back_frame() {
-        let (mut f, first) = Fixture::new();
-        let second = f.split_active();
-        f.plain_frame(moved_to(LEFT));
-        let _ = focus_pane_in_tabs(&mut f.win.tabs, second);
-        let hover = f.frame(
-            moved_to(LEFT),
-            TerminalHold::Free,
-            TabBarPointer::Free,
-            Click::Pressed,
-        );
-        assert_eq!(hover, HoverFocus::ActivePaneChanged);
-        assert_eq!(f.active(), first);
-    }
-
-    #[test]
-    fn a_tab_switch_between_frames_holds_back_an_old_motion() {
-        let (mut f, _first) = Fixture::new();
-        let pane = f.ids.next_id();
-        let (tab, _rx) = crate::gui::test_support::tab_with_input_rx(TabId::offset(1), pane);
-        f.win.tabs.add_tab(tab);
-        let second = f.split_active();
-        let _ = f.win.tabs.switch_to(0);
-        f.plain_frame(moved_to(LEFT));
-
-        f.win.switch_to_tab_n(1);
-        assert_eq!(f.plain_frame(moved_to(LEFT)), HoverFocus::ActivePaneChanged);
-        assert_eq!(f.active(), second);
-    }
-
-    #[test]
-    fn only_a_recorded_pane_that_differs_counts_as_changed() {
-        let mut ids = PaneIdGenerator::new(100);
-        let (a, b) = (ids.next_id(), ids.next_id());
-        let tab = TabId::first();
-        for (recorded, expected) in [
-            (None, ActivePaneSinceFrameEnd::Same),
-            (Some((tab, a)), ActivePaneSinceFrameEnd::Same),
-            (Some((tab, b)), ActivePaneSinceFrameEnd::Changed),
-            (
-                Some((TabId::offset(1), a)),
-                ActivePaneSinceFrameEnd::Changed,
-            ),
-        ] {
-            assert_eq!(active_pane_since_frame_end(recorded, (tab, a)), expected);
-        }
-    }
-
-    #[test]
-    fn a_click_takes_focus_with_the_pointer_still() {
-        let (mut f, first) = Fixture::new();
-        let second = f.split_active();
-        f.plain_frame(moved_to(LEFT));
-        f.win.focus_pane_in_active_tab(second);
-        f.frame(
-            Vec::new(),
-            TerminalHold::Free,
-            TabBarPointer::Free,
-            Click::Pressed,
-        );
-        assert_eq!(f.active(), first);
-    }
-
-    #[test]
-    fn the_tab_bar_and_an_open_overlay_hold_hover_back_from_a_moving_pointer() {
-        let (mut f, _first) = Fixture::new();
-        let second = f.split_active();
-        f.plain_frame(moved_to(RIGHT));
-        for (hold, tab_bar, expected) in [
-            (
-                TerminalHold::Free,
-                TabBarPointer::Owned,
-                HoverFocus::TabBarHasPointer,
-            ),
-            (
-                TerminalHold::Held,
-                TabBarPointer::Free,
-                HoverFocus::OverlayOpen,
-            ),
-            (
-                TerminalHold::Held,
-                TabBarPointer::Owned,
-                HoverFocus::OverlayOpen,
-            ),
-        ] {
-            for events in [moved_to(LEFT), Vec::new()] {
-                assert_eq!(f.frame(events, hold, tab_bar, Click::Absent), expected);
-                assert_eq!(f.active(), second);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 mod pane_move_frame_tests {
     //! The frame drawn after a pane move: the move reaches the screen, the
     //! next frame does not repeat it, and every pane whose character grid
@@ -9658,6 +9219,9 @@ mod pane_move_frame_tests {
     use crate::gui::chrome_damage::{self, PasswordIndicator};
     use crate::gui::geometry_interop;
     use crate::gui::hidden_sizing::{self, CellSizes, FontSizes, HiddenGeometry};
+    use crate::gui::hover_focus::{
+        PanesUnderPointer, panes_under_pointer, record_active_pane_at_frame_end, shown_pane,
+    };
     use crate::gui::pane_grid::{self, PaneGridMetrics};
     use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
     use crate::gui::program_status_watch::refresh_program_status;
@@ -9770,6 +9334,9 @@ mod pane_move_frame_tests {
         layout: Vec<(PaneId, egui::Rect)>,
         signals: chrome_damage::ChromeSignals,
         damage: FrameDamage,
+        /// What hovering was told about the panes, before this frame's own
+        /// snapshot replaced the last one.
+        under_pointer: PanesUnderPointer,
     }
 
     impl Fixture {
@@ -9850,6 +9417,12 @@ mod pane_move_frame_tests {
                 })
                 .collect();
             let zoomed = self.win.tabs.active_tab().zoomed_pane;
+            let under_pointer = panes_under_pointer(
+                self.win.active_pane_at_frame_end,
+                shown_pane(&self.win),
+                &self.win.prev_chrome_tab_snapshot,
+                &layout,
+            );
             let signals = stage_chrome_frame(
                 &mut self.win,
                 start,
@@ -9863,10 +9436,12 @@ mod pane_move_frame_tests {
                 frame_damage::decide_frame_damage(false, false, &per_pane),
                 chrome_damage::decide_chrome_damage(&signals, false, false),
             );
+            record_active_pane_at_frame_end(&mut self.win);
             Frame {
                 layout,
                 signals,
                 damage,
+                under_pointer,
             }
         }
 
@@ -9910,6 +9485,7 @@ mod pane_move_frame_tests {
             f.frame();
             let before = f.frame();
             assert_unchanged(&before, "the starting layout has settled");
+            assert_eq!(before.under_pointer, PanesUnderPointer::AsLastFrame);
 
             f.apply(case.action);
             let after = f.frame();
@@ -9919,8 +9495,11 @@ mod pane_move_frame_tests {
             // the area a move changes is known, so a repaint bounded to it
             // would be right too.
             assert!(matches!(after.damage, FrameDamage::Full), "{case:?}");
+            assert_eq!(after.under_pointer, PanesUnderPointer::Changed, "{case:?}");
 
-            assert_unchanged(&f.frame(), &format!("the frame after, {case:?}"));
+            let next = f.frame();
+            assert_unchanged(&next, &format!("the frame after, {case:?}"));
+            assert_eq!(next.under_pointer, PanesUnderPointer::AsLastFrame);
         }
     }
 

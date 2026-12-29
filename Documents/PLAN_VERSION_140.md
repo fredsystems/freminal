@@ -4174,7 +4174,7 @@ sampled starts, all with the same counts.
 - **`R265.26`** (orchestrator) — hovering takes focus only on a frame with a pointer-move event. The
   event is a fact about the frame; a remembered pointer position would go stale. It needs no stored
   state, and covers splits, closes, tab switches and closing dialogs with no extra cases.
-  **Overstated, corrected by `R265.31`:** a movement still waiting to be drawn could undo a focus change
+  **Overstated, corrected by `R265.31` and `R265.33`:** a movement still waiting to be drawn could undo a focus change
   made by a notification or an exiting program, so it did not cover every close, and the fix does need
   one stored value.
 - **`R265.27`** (orchestrator) — answers `R265.15`: making an empty `PaneTree` impossible was
@@ -4196,6 +4196,16 @@ sampled starts, all with the same counts.
   one value per window. It is the reference for a question about now, not an old answer to it.
 - **`R265.32`** (orchestrator) — `265.C10` was to be deferred if `main` fails for the same reason. It
   does so in one case of two; `R265.23` caused the other. Both are fixed here.
+- **`R265.33`** (orchestrator) — hovering also takes no focus on a frame whose panes are laid out
+  differently from the last frame's. A split, move or resize can make it ignore one real movement; the
+  next one works.
+- **The conditions on hovering, considered together.** They are two questions, not three conditions.
+  _Is there a movement this frame?_ stands alone: without one there is no position to judge. _Was it
+  made over the panes as they are now?_ covers the active pane and the layout, which matter for the same
+  reason: a movement can wait while something changes, and its position then means something else. That
+  question has one name and one comparison, `PanesUnderPointer` in `hover_focus.rs`; a further way for a
+  position to change its meaning belongs there. An open overlay and a dragged tab stay separate, because
+  they decide who owns the pointer.
 
 ### Task 265 semantics
 
@@ -4405,12 +4415,16 @@ fixing the first, also by reading.
   movement at all. Movement inside the active pane that needs no redraw waits for the next frame. If
   focus moved in the meantime, that movement took it back. Two ways in: an activated notification
   (`drain_osc99_focus_requests`, which also runs with no frame drawn and while another window draws),
-  and the active pane's program exiting. _Impact:_ rare and short, longer with a cursor that does not
-  blink. _Fix:_ `R265.31`. The value is recorded after the last step of a frame that can move focus.
+  and the active pane's program exiting. The second review found a third, by running the
+  decision code: the active pane stays, but another pane closes, moves or is resized, and a different
+  one is then under the pointer. Pane moves are a new way to cause it. _Impact:_ rare and short, longer with a cursor that does not
+  blink. _Fix:_ `R265.31` and `R265.33`. The layout compared with is the one the last frame drew, already
+  kept for chrome damage. The active pane is recorded after the last step of a frame that can move focus.
   `previous_active_pane_key` does not serve: it also differs on the frame after hovering moved focus, so
   a fast sweep over three panes could stop on the second. _Tests:_ focus moved between frames, a pane
-  closing, a tab switch, the sweep, a change the frame made itself, a click. They repeat the pane loop's
-  step and the place of the recording. **Fixed** (`R265.31`).
+  closing, a tab switch, the sweep, a change the frame made itself, a click, and for the layout another
+  pane closing, a move, an equal swap and a window resize. They repeat the pane loop's
+  step and the place of the recording. **Fixed** (`R265.31`, `R265.33`).
 - **`265.C10` — A divider drag stops when a pane that names it exits** (`panes/mod.rs`, `SplitId`).
   Found by the branch review. If the program in either pane that names the dragged divider exits, the
   divider stopped following the pointer until the button was released. No other divider moved. `main`'s
