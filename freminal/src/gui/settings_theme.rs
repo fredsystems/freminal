@@ -10,7 +10,7 @@ use egui::Ui;
 use freminal_common::config::{ThemeConfig, ThemeMode};
 use freminal_common::themes::{self, ThemePalette};
 
-use super::chrome_paint::row::{RowState, item_row};
+use super::chrome_paint::row::{RowLabel, RowState, item_row};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
 use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
@@ -36,6 +36,15 @@ impl ThemeList {
         match self {
             Self::Dark => "Dark Theme:",
             Self::Light => "Light Theme:",
+        }
+    }
+
+    /// What a row of this list is called by assistive technology. Every theme
+    /// is in both lists, so the visible name alone would be said twice.
+    fn row_name(self, theme: &str) -> String {
+        match self {
+            Self::Dark => format!("{theme}, dark theme"),
+            Self::Light => format!("{theme}, light theme"),
         }
     }
 
@@ -118,7 +127,8 @@ fn show_list(
             } else {
                 RowState::Idle
             };
-            if keep_in_view(item_row(ui, shape, state, theme.name, |_| {})).clicked() {
+            let label = RowLabel::named(theme.name, list.row_name(theme.name));
+            if keep_in_view(item_row(ui, shape, state, label, |_| {})).clicked() {
                 picked = Some(theme.slug);
             }
         }
@@ -397,6 +407,21 @@ mod tests {
 
     fn last_theme() -> &'static str {
         themes::all_themes().last().expect("there are themes").name
+    }
+
+    #[test]
+    fn the_two_rows_of_a_theme_are_named_by_their_list() {
+        let window = Window::open("");
+
+        for (list, name) in [
+            (DARK, "Dracula, dark theme"),
+            (LIGHT, "Dracula, light theme"),
+        ] {
+            // Found by where the plain theme name is painted.
+            let row = window.row(list, "Dracula");
+            assert_eq!(window.node(row).label(), Some(name));
+            assert!(!window.shows(name), "the name is not painted");
+        }
     }
 
     #[test]

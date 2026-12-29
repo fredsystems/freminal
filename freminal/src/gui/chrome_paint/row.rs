@@ -20,6 +20,37 @@ pub(in crate::gui) enum RowState {
     Disabled,
 }
 
+/// What a row says: the text it shows, and what assistive technology calls it
+/// where that text alone would not tell the row from another.
+///
+/// Anything that converts to [`egui::WidgetText`] is a label named by its text.
+pub(in crate::gui) struct RowLabel {
+    text: egui::WidgetText,
+    name: Option<String>,
+}
+
+impl RowLabel {
+    /// A row that shows `text` and is called `name` by assistive technology.
+    pub(in crate::gui) fn named(
+        text: impl Into<egui::WidgetText>,
+        name: impl Into<String>,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            name: Some(name.into()),
+        }
+    }
+}
+
+impl<T: Into<egui::WidgetText>> From<T> for RowLabel {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            name: None,
+        }
+    }
+}
+
 /// The text colour of a row drawn in `look`.
 fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color32 {
     let v = ui.visuals();
@@ -49,10 +80,10 @@ pub(in crate::gui) fn item_row(
     ui: &mut egui::Ui,
     shape: ChromeShape,
     state: RowState,
-    label: impl Into<egui::WidgetText>,
+    label: impl Into<RowLabel>,
     trailing: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
-    let label = label.into();
+    let RowLabel { text: label, name } = label.into();
     let enabled = state != RowState::Disabled;
     ui.add_enabled_ui(enabled, |ui| {
         let font = egui::TextStyle::Button;
@@ -67,7 +98,7 @@ pub(in crate::gui) fn item_row(
                 egui::Role::Button,
                 ui.is_enabled(),
                 state == RowState::Selected,
-                label.text(),
+                name.as_deref().unwrap_or_else(|| label.text()),
             )
         });
         if !ui.is_rect_visible(rect) {
@@ -115,7 +146,7 @@ mod tests {
     use freminal_common::gui_theme::StyleProfile;
     use freminal_common::themes::{CATPPUCCIN_MOCHA, ThemePalette, all_themes};
 
-    use super::{RowState, item_row};
+    use super::{RowLabel, RowState, item_row};
     use crate::gui::chrome_paint::surface::ChromeShape;
     use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
 
@@ -368,6 +399,59 @@ mod tests {
         assert!(label.galley.elided);
         assert!(label.visual_bounding_rect().right() <= key.pos.x);
         assert!(key.visual_bounding_rect().right() <= drawn.response.rect.right());
+    }
+
+    /// The names in the accessibility tree and the texts painted by one row
+    /// reading `label`.
+    fn said_and_shown(label: impl Into<RowLabel>) -> (Vec<String>, Vec<String>) {
+        let ctx = styled(StyleProfile::Modern, &CATPPUCCIN_MOCHA);
+        let shape = ChromeShape::of(StyleProfile::Modern);
+        let mut label = Some(label.into());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if let Some(label) = label.take() {
+                item_row(ui, shape, RowState::Idle, label, |_| {});
+            }
+        });
+        let said = output
+            .platform_output
+            .accesskit_update
+            .take()
+            .expect("an accessibility tree")
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| Some(node.label().or_else(|| node.value())?.to_owned()))
+            .collect();
+        let shown = std::mem::take(&mut output.shapes)
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        (said, shown)
+    }
+
+    #[test]
+    fn a_row_with_its_own_name_announces_it_and_paints_only_its_text() {
+        let (said, shown) = said_and_shown(RowLabel::named("Dracula", "Dracula, dark theme"));
+
+        assert_eq!(said, ["Dracula, dark theme"]);
+        assert_eq!(shown, ["Dracula"]);
+    }
+
+    #[test]
+    fn a_row_given_plain_text_announces_that_text() {
+        for label in [
+            RowLabel::from("Dracula"),
+            RowLabel::from(String::from("Dracula")),
+            RowLabel::from(egui::RichText::new("Dracula").strong()),
+        ] {
+            let (said, shown) = said_and_shown(label);
+
+            assert_eq!(said, ["Dracula"]);
+            assert_eq!(shown, ["Dracula"]);
+        }
     }
 
     #[test]

@@ -1845,7 +1845,7 @@ if a test needs loosening, or if a paired preview and revert action appears.
   exports; `settings_theme.rs`. A commit of its own after 79.1. The theme rows are named by theme and
   list (`R79.14`). _Tests:_ a row with its own name; a row without one is named by its visible text;
   the two lists' rows for one theme have different names. _Stop:_ an existing `row.rs` test or
-  `chrome_preview.rs` would need editing.
+  `chrome_preview.rs` would need editing. **Done 2026-12-29.** Neither was edited.
 - **79.1c — Each list is one Tab stop (`R79.16`, `R79.17`).** _Files:_ `chrome_paint/row.rs` and its
   module's exports; `settings_theme.rs`. A second function beside `item_row` says whether a row is a
   Tab stop and shares its drawing code. Tab enters a list at the chosen theme and the next Tab leaves
