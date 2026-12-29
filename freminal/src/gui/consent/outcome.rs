@@ -605,6 +605,50 @@ mod tests {
         );
     }
 
+    /// Make the active tab's pane run a command.
+    fn run_command_in_active_tab(win: &PerWindowState) {
+        use freminal_common::buffer_states::command_block::CommandBlock;
+        use freminal_common::buffer_states::ftcs::MarkerKey;
+        use freminal_common::buffer_states::row_number::RowNumber;
+
+        let pane = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .unwrap_or_else(|| panic!("the active tab has a pane"));
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f"));
+        block.output_start_row = Some(RowNumber::new(1));
+        let mut snapshot = (**pane.arc_swap.load()).clone();
+        snapshot.command_blocks = vec![block].into();
+        pane.arc_swap.store(std::sync::Arc::new(snapshot));
+    }
+
+    #[test]
+    fn force_close_in_the_same_frame_does_not_confirm_a_prompt_never_drawn() {
+        use freminal_common::keybindings::KeyAction;
+
+        let (mut gui, mut win) = app_with_two_tabs();
+        gui.config.close_guard.enabled = true;
+        run_command_in_active_tab(&win);
+
+        gui.apply_deferred_action(KeyAction::ForceClose, &mut win, window_id());
+        gui.apply_deferred_action(KeyAction::CloseTab, &mut win, window_id());
+
+        assert_eq!(forced_close_outcome(&mut win), ConsentOutcome::Idle);
+        assert!(win.consent.is_open(), "the close prompt still waits");
+        assert_eq!(win.tabs.tab_count(), 2);
+
+        // Once the prompt has been drawn, the same key confirms it.
+        super::super::headless_frame(&mut win.consent, &egui::Context::default(), Vec::new());
+        gui.apply_deferred_action(KeyAction::ForceClose, &mut win, window_id());
+        let outcome = forced_close_outcome(&mut win);
+        apply(&mut gui, &mut win, &outcome);
+
+        assert!(!win.consent.is_open());
+        let ids: Vec<_> = win.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![TabId::offset(1)]);
+    }
+
     #[test]
     fn a_prompt_revealed_by_force_close_does_not_take_that_frames_enter() {
         let (_gui, mut win) = app_with_two_tabs();
