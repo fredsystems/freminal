@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "terminal"
+summary = "Text typed in insert mode now wraps at the end of a row instead of being lost."
+details = """
+In insert mode (`CSI 4 h`) the characters that did not fit on the row disappeared, wide characters included. They now
+wrap onto the next row and push the text there to the right.
+
+Text that skips past a tall block into the left and right margins now pushes the text there too, with autowrap on or
+off.
+"""

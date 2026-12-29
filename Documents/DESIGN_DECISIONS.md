@@ -3810,8 +3810,8 @@ line selection, copy and URL detection joined them too.
   - **The wider rule was built first and withdrawn (`R263.27`).** It ended the wrap of every row whose last wrapping
     column an erase blanked. That needs to know which rows really hold a block and where each row wrapped. The buffer
     keeps neither reliably: a block whose top rows were evicted still has its old shape; the record of the column
-    (`Row::wrap_column`) is missing after an alternate screen is narrowed past it, and stays behind when a scroll
-    inside left and right margins moves the text. Each version of that rule split lines that no erase had
+    (`Row::wrap_column`) is missing after an alternate screen is narrowed past it, and after a scroll inside left and
+    right margins it can say that there is nothing to attach to although the row still wraps. Each version of that rule split lines that no erase had
     touched. **Do not widen the rule again without first making those two facts reliable.**
   - **What the narrow rule costs:** a covered row that the sequence did not name keeps a stale mark when the block held
     its end. Separate text printed there later still joins the next row, as before Task 263.
@@ -3823,6 +3823,9 @@ line selection, copy and URL detection joined them too.
   holds its previous row, so IL, DL, RI, SD, an unscroll and a scroll of the region above no longer erase what is left of a
   block whose top was evicted, unless they cut between the rows that are left. This was
   first done for the wider rule. It does not depend on it: the half used to vanish.
+  - **The same holds from below (Task 264).** DECALN overwrites a block's lower rows and can leave its top rows in the scrollback, so a block does not
+    only lose rows from the top. A move up counts a block as cut only if the row below holds its next row, a restore of saved rows
+    checks every row, and copy takes a block's text only if every row from its top to the copied one is still that block.
 - **Two other things follow the mark.** The first is `?45`. Backspace at column 0 no longer steps back onto a row
   above that EL 2 erased, or that EL 1 or ED 1 left without text; in xterm it does. After an EL 0 that started past
   column 0 it does step back, as before Task 263; in xterm it does not. For EL 0 from column 0, ECH, DCH, ED 0, ED 2 and
@@ -3840,6 +3843,61 @@ line selection, copy and URL detection joined them too.
 - **Real wraps still join.** Padded rows that autowrapped (a progress bar printed at full width with no
   newline) join on widening and come out shifted on narrowing. kitty breaks the same bytes at the same
   places. That is not a stale mark, and nothing here changes it.
+
+---
+
+## Insert Mode Wraps, and Writes a Run at a Time (Task 264)
+
+Text typed in insert mode (IRM) used to vanish at the end of a row: the columns were opened first and the text
+wrapped afterwards, so the last characters were pushed off the row. Wide characters were lost too.
+
+- **Wrap first, then open columns.** Each character wraps if it does not fit, and the columns open on the row it lands on, as
+  in xterm and kitty. A wide character that does not fit leaves the last column alone.
+- **Columns open only between the margins,** and none with the cursor outside them. This is ICH's rule. Text that skips past
+  a tall block into the margins opens its columns there.
+- **Text with no room shifts nothing.** On a double-width or double-height row, text at a cursor past the last usable column is
+  dropped before any column opens, as in xterm. Opening them first shifted the hidden half of the row.
+- **REP is typed text.** `CSI b` follows insert mode, as in xterm and kitty.
+- **A run that fits on a row shares one shift.** Shifting once per character made a long run on a 500-column row more than ten times
+  dearer, and one `CSI 65535 b` far worse. The rule is that a run gives the same screen as the same characters one at a time.
+  - **With autowrap off, an overflowing character may be skipped only once later ones have pushed it off the end of the shifted
+    columns.** Keeping just the last character looks right and is wrong: on a double-width row the text ends at half the width and the
+    shift runs over all of it. The grouping rule was wrong twice before a differential test pinned it. Do not write a second copy
+    of it, for REP or anything else.
+  - A single character goes straight to the write loop, which keeps ordinary typing cheap and keeps the comparison honest: the reference does
+    not run the code it checks. The suite compares 4,000 random screens, and `multicell_ops` does so for every input.
+- **A tall block in the way is still erased whole,** as for the other cell edits (see "Erasing a Text-Sizing Block Erases It
+  Whole, History Included"). Text in replace mode skips past the lower rows of such a block. The two differ, and that is the
+  current decision.
+
+---
+
+## The Recorded Wrap Column (Tasks 194, 264)
+
+A combining character at the start of a continuation row attaches to the last cell of the row above. The row above records the
+column its text wrapped at, because margins and widths change later (R194.7). `WrapRecord` says one of four things:
+
+| Record       | Meaning                                                         | The combining character                                  |
+| ------------ | --------------------------------------------------------------- | -------------------------------------------------------- |
+| `Unrecorded` | Nothing is known                                                | Attaches at the last column of the current margins       |
+| `Column`     | The last column written before the wrap                         | Attaches there                                           |
+| `Unused`     | What came next was too wide, so the wrap left this column as is | Attaches to what stands there now; dropped on a blank    |
+| `NoCell`     | The text wrapped after was scrolled away                        | Dropped                                                  |
+
+- **"Nothing recorded" and "scrolled away" are different states.** Both were once a missing record. The fallback to the margins was right for
+  one and put the character on a wrong letter for the other, and nothing in the fallback could tell them apart.
+- **An unused column is judged when the character arrives, not when the text wraps.** In between, the column can be written or the row reflowed.
+  Judged at the wrap, the rule dropped characters that belonged on text. A recorded value is safe to keep when it is a fact about the
+  past (where the text wrapped) and not when it is an answer about the present (whether a cell is blank).
+- **`NoCell` is an early answer, and right to be.** Whether the row below still continues this text cannot be read from the cell, and being wrong only
+  drops a character. Bringing the record back when text is written there was measured: it puts characters on wrong letters.
+- **In a scroll inside left and right margins the record moves with its text.** If the text did not wrap onto the next row, or was
+  separated from it, the row gets `NoCell`. Dropping every record in the scrolled columns was tried first, and lost far more
+  characters than it corrected. The wrap mark itself does not move, so some characters are still dropped: `FUTURE_PLANS.md` B.113.
+- **It fits the two bytes the record always had.** Columns up to 32,765 can be stored. A larger one becomes `NoCell`, because a
+  dropped character is better than one on the wrong letter.
+- **Only a comparison with the old code found the faults in the first versions.** The suite, clippy and the fuzz corpus all passed on them. A
+  random generator for this must overwrite old rows often and resize, because every fault here comes from stale state.
 
 ---
 
@@ -7403,7 +7461,8 @@ for `right + 1` was rejected: two sources of truth that can disagree.
   margin: a line that started right of it ran to the screen edge. `Row` records the column its
   write wrapped at, in two bytes of existing padding (`Row` stays 128, `Cell` 64: stop if either
   would grow). A column, not a margin-or-edge flag, because margins can change after the write.
-  Reflow sets it, clears and joins drop it.
+  Reflow sets it, clears and joins drop it. What the record can say has since grown: see "The Recorded Wrap
+  Column".
 - **Line-size controls move the cursor (R194.9).** Making a row double width or double height
   clamps the cursor to half the width and keeps the wrap flag, as xterm's `repaint_line`. That
   applies only when DECLRMM is off; xterm ignores the controls under margins.

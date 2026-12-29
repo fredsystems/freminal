@@ -3458,8 +3458,9 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   it writes one first, through the ordinary text operation and its checks. On 20,000 fixed random inputs, EL 0s on a row whose line
   goes on below rose from 358 to 659 (+84%); the first version wrote no line and reached 406. With EL 0 broken on purpose at column 1, 139 of
   those inputs fail, from 56, and no older committed input does. Committed inputs decode as before.
-- **264.8 — Documents.** This plan, `DESIGN_DECISIONS.md`, the IRM entry under `docs/vt/`, and the changelog, which says that wide
-  characters were lost as well.
+- **264.8 — Documents.** **Done.** `DESIGN_DECISIONS.md` ("Insert Mode Wraps, and Writes a Run at a Time", "The Recorded Wrap Column",
+  and corrections to two older sections), six changelog fragments and one extended. The IRM and REP entries under `docs/vt/` came with
+  their fixes. The `fuzz/README.md` row is placed after the merge, by the orchestrator.
 - **264.9 — Branch review and fixes.**
 
 **Stays open after this task:** 263.C6 and the increase of `R263.11`. Both wait for 14 nightly runs, which began on
