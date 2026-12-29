@@ -1,6 +1,6 @@
 kind = "fixed"
 area = "ui"
-summary = "Typing that answers and closes the layout picker or a dialog before the screen is next redrawn is no longer sent to the shell as well."
+summary = "Typing that closes the layout picker or a tab's rename box before the screen is next redrawn is no longer sent to the shell as well."
 details = """
 This could happen just after a shortcut opened it, for example on a busy machine.
 """

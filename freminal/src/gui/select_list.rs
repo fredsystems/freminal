@@ -19,8 +19,8 @@
 //! [`show_list_content`] draws the filter field, the rows and the footer into
 //! whatever holds the list: the command-history palette puts it in its own
 //! overlay, and the layout picker, the preset list and the command palette in
-//! the centred window of [`show_list_window`]. Each supplies what a row holds. The decisions under
-//! it draw nothing, so they are testable without a frame.
+//! the centred window of [`show_list_window`]. Each supplies what a row holds.
+//! The decisions under it draw nothing, so they are testable without a frame.
 //!
 //! A frame goes in this order: take the keys with [`take_list_keys`] before
 //! adding the filter field, so Enter and the arrows do not also act on it;

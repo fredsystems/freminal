@@ -883,10 +883,11 @@ pub enum KeyAction {
     /// Open the command palette, a searchable list of the actions with the
     /// shortcut of each.
     ///
-    /// Type to filter, Up and Down to move, Enter to run, Escape to close. An
-    /// action that would do nothing at the moment is greyed out. The palette
-    /// acts on the pane that had focus when it opened, and closes if focus
-    /// moves or something else takes the keyboard.
+    /// Type to filter, Up and Down to move, Enter to run, Escape to close.
+    /// Many actions that would do nothing at the moment are greyed out, though
+    /// Freminal cannot always tell. The palette acts on the pane that had
+    /// focus when it opened, and closes if that pane loses focus or something
+    /// else takes the keyboard.
     ///
     /// Default binding: `Ctrl+Shift+P`.
     OpenCommandPalette,

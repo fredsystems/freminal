@@ -813,6 +813,8 @@ mod tests {
                 win.renaming_tab = Some(win.tabs.active_tab().id);
             }
             WindowOverlay::TabGroupEditor => {
+                // The editor is in the tab bar, which one tab alone hides.
+                gui.config.tabs.show_single_tab = true;
                 gui.apply_deferred_action(KeyAction::AddTabToNewGroup, win, WindowId::for_test(1));
                 assert!(win.group_editor.is_some(), "a new group opens its editor");
             }

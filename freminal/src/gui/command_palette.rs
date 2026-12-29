@@ -304,6 +304,11 @@ mod tests {
     }
 
     /// One window drawn frame by frame, in the order `App::update` does it.
+    ///
+    /// It repeats that order by hand rather than running `App::update`, so a
+    /// wiring mistake there passes these tests. It has no pane-border sensors
+    /// and no raw (keypad and media) keys, and does not act on the answers of
+    /// the Save Layout and consent prompts.
     struct Live {
         ctx: egui::Context,
         gui: FreminalGui,
@@ -995,8 +1000,9 @@ mod tests {
         assert_eq!(live.typed_to_panes(), Vec::<u8>::new());
     }
 
+    // An empty name is never saved, so no `Enter` could answer this prompt.
     #[test]
-    fn a_held_enter_does_not_save_a_layout() {
+    fn save_layout_run_with_a_held_enter_leaves_the_prompt_unanswered_and_unnamed() {
         let mut live = Live::new(1);
         choose_and_hold(&mut live, "save layout");
         assert_eq!(live.gui.pending_save_layout.as_deref(), Some(""));
@@ -1135,6 +1141,94 @@ mod tests {
         assert_eq!(live.win.follow_up.take(), FollowUpFrame::NotNeeded);
         live.frame(vec![text("b")]);
         assert_eq!(live.typed_to_panes(), b"b");
+    }
+
+    /// Two tabs, so that there is a bar, and the editor `action` opens,
+    /// answered with `answer` in its first frame.
+    fn answer_tab_editor(action: KeyAction, answer: Vec<Event>) -> Live {
+        let mut live = Live::new(2);
+        open_unsettled(&mut live, action);
+        assert!(
+            live.win.renaming_tab.is_some() || live.win.group_editor.is_some(),
+            "setup: it opens"
+        );
+        live.frame(answer);
+        live
+    }
+
+    fn text_and_escape() -> Vec<Event> {
+        let mut events = vec![text("x")];
+        events.extend(tap(Key::Escape));
+        events
+    }
+
+    #[test]
+    fn a_tab_rename_editor_dismissed_in_its_first_frame_sends_the_terminal_nothing() {
+        let live = answer_tab_editor(KeyAction::RenameTab, text_and_escape());
+        assert!(live.win.renaming_tab.is_none(), "setup: it closes");
+        assert_eq!(live.typed_to_panes(), Vec::<u8>::new());
+    }
+
+    // This editor also reports the tab bar's popup as open in the frame it
+    // closes, which holds the terminals by itself.
+    #[test]
+    fn a_tab_group_editor_dismissed_in_its_first_frame_sends_the_terminal_nothing() {
+        let live = answer_tab_editor(KeyAction::AddTabToNewGroup, text_and_escape());
+        assert!(live.win.group_editor.is_none(), "setup: it closes");
+        assert_eq!(live.typed_to_panes(), Vec::<u8>::new());
+    }
+
+    // ── editors with no tab bar to show them ────────────────────────
+
+    /// Run `action` in a window of one tab, whose bar is hidden, then type
+    /// three letters in successive frames.
+    fn typing_after(action: KeyAction) -> Live {
+        let mut live = Live::new(1);
+        assert_eq!(
+            live.gui.tab_bar_visibility(&live.win),
+            TabBarVisibility::Hidden,
+            "setup"
+        );
+        open_unsettled(&mut live, action);
+        for letter in ["a", "b", "c"] {
+            live.frame(vec![text(letter)]);
+        }
+        live
+    }
+
+    #[test]
+    fn renaming_a_tab_with_no_tab_bar_costs_no_typing() {
+        let live = typing_after(KeyAction::RenameTab);
+        assert!(live.win.renaming_tab.is_none());
+        assert_eq!(live.typed_to_panes(), b"abc");
+    }
+
+    #[test]
+    fn a_new_group_made_with_no_tab_bar_costs_no_typing() {
+        let live = typing_after(KeyAction::AddTabToNewGroup);
+        assert!(live.win.group_editor.is_none());
+        let group = live
+            .win
+            .tabs
+            .active_tab()
+            .group()
+            .expect("the group is made");
+        let group = live.win.tabs.group(group).expect("the group is there");
+        assert_eq!(group.name, None);
+        assert_eq!(live.typed_to_panes(), b"abc");
+    }
+
+    #[test]
+    fn both_tab_editors_open_when_the_bar_is_shown() {
+        let mut live = Live::new(2);
+        open_unsettled(&mut live, KeyAction::RenameTab);
+        live.settle();
+        assert!(live.win.renaming_tab.is_some());
+
+        let mut live = Live::new(2);
+        open_unsettled(&mut live, KeyAction::AddTabToNewGroup);
+        live.settle();
+        assert!(live.win.group_editor.is_some());
     }
 
     // ── losing the keyboard ─────────────────────────────────────────

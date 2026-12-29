@@ -3252,7 +3252,8 @@ By the orchestrator, 2026-12-29.
 - **`R83.15`** — fixed here: a list that opens and closes between two frames held nothing back, so its text and
   Enter also went to the shell. Only the dialogs were sampled as the frame began. It is in scope because this branch
   asserts that one surface has the keyboard, and must not ship a counterexample. Reproduced by test for the palette,
-  the preset and layout lists and the Save Layout prompt, and fixed for every window overlay by one rule
+  the preset and layout lists, the Save Layout prompt and the tab rename editor (the group editor never leaked: the tab
+  bar reports it as an open popup in the frame it closes, which holds the terminals by itself), and fixed for every window overlay by one rule
   (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears to have the fault too:
   read in that release's code, not run.
   - _A cost:_ after any overlay closes, typing reaches the terminal in the second frame, not the first as before.

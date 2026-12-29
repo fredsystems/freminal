@@ -156,12 +156,14 @@ and press Escape to close the palette.
 You do not have to type the whole name. The start of each word is enough, in any order, and so are
 the first letters: `new t`, `tab new` and `nt` all put New Tab first.
 
-An action that would do nothing at the moment is greyed out and cannot be chosen, such as Close Tab
-when there is only one tab. If the best match is greyed out, Enter does nothing rather than run the
+Many actions that would do nothing at the moment are greyed out and cannot be chosen, such as Close
+Tab when there is only one tab. Freminal cannot always tell, so an action that is not greyed out may
+still have nothing to do, such as Paste with an empty clipboard. If the best match is greyed out, Enter does nothing rather than run the
 next one in the list.
 
-The palette acts on the pane that had focus when you opened it. It closes if you move to another
-pane or tab, or open a menu or a dialog. It does not open while the focused pane's search bar or
+The palette acts on the pane that had focus when you opened it. Clicking another pane does not close
+it; press Escape for that. It closes by itself if you click another tab or open a menu, if a dialog
+appears, or if its pane closes. It does not open while the focused pane's search bar or
 command history is showing.
 
 To use another shortcut, bind the `open_command_palette` action:

@@ -2006,6 +2006,10 @@ prompt while the first is set. With two windows open, asking for it in one opens
 terminals back. The keyboard focus is asked for once, by whichever window draws first, so the name field of the
 window the user is looking at may not get it. It has been so since the prompt was added (`293f5a8d`, 2026-04-20).
 
+About and Welcome are application state too (`about_window_open`, `welcome`). Closing any of the three in one window
+closes it in the others, which then hold their terminals back for the frame that finds it gone, so text typed there in
+that frame is lost. Found by reading, not tried. Moving the state into the window fixes both.
+
 **Approach:** move both into `PerWindowState`, as the layout and preset pickers are, so that the prompt opens and
 takes the focus in the window that asked. Test: two windows, the prompt asked for in the second; the first shows
 nothing and keeps its keyboard, whichever draws first.

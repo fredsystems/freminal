@@ -10,6 +10,7 @@ use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
 use super::action_applicability::ActionApplicability;
+use super::app_impl::TabBarVisibility;
 use super::group_editor::GroupEditor;
 use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::reflow_anchors::follow_reflow;
@@ -1280,6 +1281,11 @@ impl super::FreminalGui {
                 self.toggle_recording();
             }
             KeyAction::RenameTab => {
+                // With no tab bar the editor could not be seen, and would
+                // hold the keyboard until the next frame closed it.
+                if self.action_applicability(action, win) == ActionApplicability::DoesNothing {
+                    return;
+                }
                 // Begin an inline rename on the active tab.  The tab bar
                 // renders a TextEdit in place of the label while
                 // `renaming_tab` is set; Enter commits, Escape cancels.
@@ -1293,6 +1299,12 @@ impl super::FreminalGui {
             KeyAction::AddTabToNewGroup => {
                 let index = win.tabs.active_index();
                 win.add_tab_to_new_group(index);
+                // The group's editor is in the tab bar. The group is made
+                // all the same; its editor is not left to hold the keyboard
+                // unseen.
+                if self.tab_bar_visibility(win) == TabBarVisibility::Hidden {
+                    win.close_group_editor();
+                }
             }
             KeyAction::RemoveTabFromGroup => {
                 // An ungrouped tab has nothing to leave: stay quiet rather
@@ -2629,6 +2641,8 @@ mod follow_up_tests {
     #[test]
     fn deferred_actions_that_change_displayed_state_each_request_a_frame() {
         let (mut gui, mut win) = app_with_window(2);
+        // `CloseTab` leaves one tab, and renaming needs the bar to be shown.
+        gui.config.tabs.show_single_tab = true;
 
         for action in [
             KeyAction::OpenSettings,
