@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Dragging the divider between panes always resizes that divider's own split."
+details = """
+With three or more panes in a row or column, dragging an outer divider could move an inner one
+instead.
+"""

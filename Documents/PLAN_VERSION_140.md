@@ -4270,7 +4270,7 @@ its types have no caller and fail the dead-code lint.
   does not take focus; a moved one does; a click always does.
 - **265.6 — Drawing and sizes. Done.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
   present, and each pane whose grid changed is sent its new size.
-- **265.7 — User documentation and branch review.** _Files:_ `docs/`, `changelog.d/`. The changelog
+- **265.7 — User documentation and branch review. Done.** _Files:_ `docs/`, `changelog.d/`. The changelog
   covers the actions, the divider and the hover change.
 
 ### Task 265 hands-on steps
