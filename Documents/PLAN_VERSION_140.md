@@ -4268,7 +4268,7 @@ its types have no caller and fail the dead-code lint.
 - **265.5 — Hover focus (`265.C3`). Done.** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
   change or move, hovering takes focus again only once the pointer moves. _Tests:_ a still pointer
   does not take focus; a moved one does; a click always does.
-- **265.6 — Drawing and sizes.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
+- **265.6 — Drawing and sizes. Done.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
   present, and each pane whose grid changed is sent its new size.
 - **265.7 — User documentation and branch review.** _Files:_ `docs/`, `changelog.d/`. The changelog
   covers the actions, the divider and the hover change.
@@ -4278,7 +4278,6 @@ its types have no caller and fail the dead-code lint.
 - **Divider drag (265.2).** No test drives a real mouse drag. Split left and right, then split the left
   pane left and right again, and drag the right-hand divider. That divider moves, and the one between
   the two left panes keeps its share of their space.
-
 - **Hover focus (265.5).** The tests repeat the pane loop's step instead of running it. With
   focus-follows-mouse on, rest the pointer over a pane, split that pane from the keyboard and type. The
   text goes to the new pane, and the pointer takes focus back only when it moves.

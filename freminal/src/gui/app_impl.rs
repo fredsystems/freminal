@@ -7411,7 +7411,7 @@ mod tab_label_damage_tests {
 
     const SEPARATOR: &str = ": ";
 
-    fn quiet_inputs() -> ChromeSignalInputs {
+    pub(super) fn quiet_inputs() -> ChromeSignalInputs {
         ChromeSignalInputs {
             ui_overlay_open: false,
             chrome_style_changed: false,
@@ -9418,6 +9418,363 @@ mod hover_focus_tests {
                 assert_eq!(f.frame(events, hold, tab_bar, Click::Absent), expected);
                 assert_eq!(f.active(), second);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pane_move_frame_tests {
+    //! The frame drawn after a pane move: it is presented in full, and every
+    //! pane whose character grid changed is told its new size. Each move is
+    //! applied through `apply_deferred_action`, and the frame runs the layout,
+    //! sizing and chrome-damage functions `update()` runs, in its order.
+
+    use std::time::Instant;
+
+    use super::tab_label_damage_tests::quiet_inputs;
+    use super::{frame_damage, stage_chrome_frame};
+    use crate::gui::FreminalGui;
+    use crate::gui::chrome_damage::{self, PasswordIndicator};
+    use crate::gui::geometry_interop;
+    use crate::gui::hidden_sizing::{self, CellSizes, FontSizes, HiddenGeometry};
+    use crate::gui::pane_grid::{self, PaneGridMetrics};
+    use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::program_status_watch::refresh_program_status;
+    use crate::gui::renderer::PaneFrameDamage;
+    use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
+    use crate::gui::window::PerWindowState;
+    use crossbeam_channel::Receiver;
+    use freminal_common::config::{Config, TabTitlePolicy};
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{FrameDamage, WindowId};
+
+    use SplitDirection::{Horizontal, Vertical};
+
+    const MOVES: [KeyAction; 5] = [
+        KeyAction::MovePaneLeft,
+        KeyAction::MovePaneDown,
+        KeyAction::MovePaneUp,
+        KeyAction::MovePaneRight,
+        KeyAction::StackPaneWithNeighbor,
+    ];
+
+    /// Three panes side by side: half the width, then a quarter each.
+    const ROW: &[(usize, SplitDirection)] = &[(0, Horizontal), (1, Horizontal)];
+    /// Three panes one above another: half the height, then a quarter each.
+    const COLUMN: &[(usize, SplitDirection)] = &[(0, Vertical), (1, Vertical)];
+    /// Two panes of the same size, side by side.
+    const PAIR: &[(usize, SplitDirection)] = &[(0, Horizontal)];
+    /// A pane beside a stack of two.
+    const BESIDE_STACK: &[(usize, SplitDirection)] = &[(0, Horizontal), (1, Vertical)];
+
+    const CELL_PX: (usize, usize) = (10, 20);
+
+    /// A grid as `(columns, rows)`, or `None` for a pane told nothing.
+    type Told = Option<(usize, usize)>;
+
+    /// The payload of an [`InputEvent::Resize`]: columns, rows, and the cell
+    /// width and height.
+    type Resize = (usize, usize, usize, usize);
+
+    /// One move on one arrangement.
+    #[derive(Debug)]
+    struct Case {
+        splits: &'static [(usize, SplitDirection)],
+        active: usize,
+        action: KeyAction,
+        /// What each pane, in the order the panes were made, is told after it.
+        told: &'static [Told],
+    }
+
+    const CASES: &[Case] = &[
+        // Swaps of unequal slots.
+        Case {
+            splits: ROW,
+            active: 1,
+            action: KeyAction::MovePaneLeft,
+            told: &[Some((19, 40)), Some((39, 40)), None],
+        },
+        Case {
+            splits: COLUMN,
+            active: 1,
+            action: KeyAction::MovePaneUp,
+            told: &[Some((80, 9)), Some((80, 19)), None],
+        },
+        // Swaps of equal slots: only the order of the panes changes.
+        Case {
+            splits: ROW,
+            active: 1,
+            action: KeyAction::MovePaneRight,
+            told: &[None, None, None],
+        },
+        Case {
+            splits: COLUMN,
+            active: 1,
+            action: KeyAction::MovePaneDown,
+            told: &[None, None, None],
+        },
+        Case {
+            splits: PAIR,
+            active: 0,
+            action: KeyAction::MovePaneRight,
+            told: &[None, None],
+        },
+        // A stack: only the rects change, not the order.
+        Case {
+            splits: ROW,
+            active: 1,
+            action: KeyAction::StackPaneWithNeighbor,
+            told: &[None, Some((39, 19)), Some((39, 19))],
+        },
+        // Into the stack beside it, level with its lower pane.
+        Case {
+            splits: BESIDE_STACK,
+            active: 0,
+            action: KeyAction::MovePaneRight,
+            told: &[Some((80, 9)), Some((80, 19)), Some((80, 9))],
+        },
+    ];
+
+    struct Fixture {
+        gui: FreminalGui,
+        win: PerWindowState,
+        /// The panes and their input channels, in the order they were made.
+        panes: Vec<(PaneId, Receiver<InputEvent>)>,
+    }
+
+    /// What one frame laid out and decided.
+    struct Frame {
+        layout: Vec<(PaneId, egui::Rect)>,
+        signals: chrome_damage::ChromeSignals,
+        damage: FrameDamage,
+    }
+
+    impl Fixture {
+        /// One tab built by splitting: each entry of `splits` splits the pane
+        /// made at that index. The pane made at `active` has focus.
+        fn new(splits: &[(usize, SplitDirection)], active: usize) -> Self {
+            let (mut gui, mut windows) = gui_with_windows(&Config::default(), &[1]);
+            let mut win = gui
+                .windows
+                .remove(&WindowId::for_test(1))
+                .expect("window 1 exists");
+            let mut panes = windows.remove(0);
+            let mut ids = PaneIdGenerator::new(100);
+            for &(target, direction) in splits {
+                let id = ids.next_id();
+                let (pane, rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
+                win.tabs
+                    .active_tab_mut()
+                    .pane_tree
+                    .split_with_id(panes[target].0, direction, pane)
+                    .expect("the split succeeds");
+                panes.push((id, rx));
+            }
+            win.tabs.active_tab_mut().active_pane = panes[active].0;
+            Self { gui, win, panes }
+        }
+
+        fn apply(&mut self, action: KeyAction) {
+            self.gui
+                .apply_deferred_action(action, &mut self.win, WindowId::for_test(1));
+        }
+
+        /// Draw one frame in which no pane has damage of its own.
+        fn frame(&mut self) -> Frame {
+            let central = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0));
+            let look = refresh_program_status(&mut self.win.tabs);
+            let start = self.win.begin_chrome_snapshot(
+                TabTitlePolicy::Prefix,
+                ": ",
+                PasswordIndicator::Enabled,
+                &look,
+            );
+
+            let central_rect = geometry_interop::rect_from_egui(central);
+            let tab_layout = pane_grid::tab_pane_layout(self.win.tabs.active_tab(), central_rect);
+            let layout: Vec<(PaneId, egui::Rect)> = tab_layout
+                .panes
+                .iter()
+                .map(|(id, r)| (*id, geometry_interop::rect_to_egui(*r)))
+                .collect();
+            let _ = hidden_sizing::size_window_panes(
+                &mut self.win.tabs,
+                &mut self.win.hidden_sizing,
+                &tab_layout,
+                HiddenGeometry {
+                    central_rect,
+                    metrics: PaneGridMetrics {
+                        logical_char_w: 10.0,
+                        logical_char_h: 20.0,
+                        gutter_inset_logical: 0.0,
+                    },
+                    fonts: FontSizes {
+                        base: 14.0,
+                        active: 14.0,
+                    },
+                },
+                CellSizes::new(CELL_PX, 1.0, &|_| None),
+                Instant::now(),
+                0,
+            );
+
+            let per_pane: Vec<frame_damage::PaneDamageInput> = layout
+                .iter()
+                .map(|_| frame_damage::PaneDamageInput {
+                    bell_active: false,
+                    cursor_damage: PaneFrameDamage::Unchanged,
+                    search_overlay_rects: Vec::new(),
+                })
+                .collect();
+            let zoomed = self.win.tabs.active_tab().zoomed_pane;
+            let signals = stage_chrome_frame(
+                &mut self.win,
+                start,
+                &layout,
+                central,
+                zoomed,
+                &per_pane,
+                &quiet_inputs(),
+            );
+            let damage = frame_damage::compose_with_chrome_damage(
+                frame_damage::decide_frame_damage(false, false, &per_pane),
+                chrome_damage::decide_chrome_damage(&signals, false, false),
+            );
+            Frame {
+                layout,
+                signals,
+                damage,
+            }
+        }
+
+        /// The sizes each pane has been sent since the last call.
+        fn resizes(&self) -> Vec<Vec<Resize>> {
+            self.panes
+                .iter()
+                .map(|(_, rx)| {
+                    rx.try_iter()
+                        .filter_map(|event| match event {
+                            InputEvent::Resize(cols, rows, w, h) => Some((cols, rows, w, h)),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+    }
+
+    fn ids(frame: &Frame) -> Vec<PaneId> {
+        frame.layout.iter().map(|(id, _)| *id).collect()
+    }
+
+    fn rects(frame: &Frame) -> Vec<egui::Rect> {
+        frame.layout.iter().map(|(_, rect)| *rect).collect()
+    }
+
+    fn assert_unchanged(frame: &Frame, what: &str) {
+        assert!(!frame.signals.pane_layout_changed, "{what}");
+        assert!(
+            matches!(frame.damage, FrameDamage::None),
+            "{what}: {:?}",
+            frame.damage
+        );
+    }
+
+    #[test]
+    fn the_frame_after_a_move_is_presented_in_full_once() {
+        for case in CASES {
+            let mut f = Fixture::new(case.splits, case.active);
+            f.frame();
+            let before = f.frame();
+            assert_unchanged(&before, "the starting layout has settled");
+
+            f.apply(case.action);
+            let after = f.frame();
+            assert_ne!(after.layout, before.layout, "{case:?}");
+            assert!(after.signals.pane_layout_changed, "{case:?}");
+            assert!(matches!(after.damage, FrameDamage::Full), "{case:?}");
+
+            assert_unchanged(&f.frame(), &format!("the frame after, {case:?}"));
+        }
+    }
+
+    #[test]
+    fn a_swap_of_equal_panes_and_a_stack_each_change_one_half_of_the_layout() {
+        let mut swap = Fixture::new(PAIR, 0);
+        let before = swap.frame();
+        swap.apply(KeyAction::MovePaneRight);
+        let after = swap.frame();
+        assert_eq!(rects(&after), rects(&before));
+        assert_ne!(ids(&after), ids(&before));
+        assert!(after.signals.pane_layout_changed);
+
+        let mut stack = Fixture::new(ROW, 1);
+        let before = stack.frame();
+        stack.apply(KeyAction::StackPaneWithNeighbor);
+        let after = stack.frame();
+        assert_eq!(ids(&after), ids(&before));
+        assert_ne!(rects(&after), rects(&before));
+        assert!(after.signals.pane_layout_changed);
+    }
+
+    #[test]
+    fn a_press_that_moves_nothing_changes_no_layout() {
+        let at_the_edge = [
+            (ROW, 0, KeyAction::MovePaneLeft),
+            (ROW, 2, KeyAction::MovePaneRight),
+            (COLUMN, 0, KeyAction::MovePaneUp),
+            (COLUMN, 2, KeyAction::MovePaneDown),
+        ];
+        for (splits, active, action) in at_the_edge {
+            let mut f = Fixture::new(splits, active);
+            f.frame();
+            f.apply(action);
+            assert_unchanged(&f.frame(), &format!("{action:?} at the edge"));
+        }
+        for action in MOVES {
+            let mut zoomed = Fixture::new(ROW, 1);
+            zoomed.win.tabs.active_tab_mut().zoomed_pane = Some(zoomed.panes[1].0);
+            zoomed.frame();
+            zoomed.apply(action);
+            assert_unchanged(&zoomed.frame(), &format!("{action:?} while zoomed"));
+
+            let mut lone = Fixture::new(&[], 0);
+            lone.frame();
+            lone.apply(action);
+            assert_unchanged(&lone.frame(), &format!("{action:?} on a lone pane"));
+        }
+    }
+
+    #[test]
+    fn a_move_tells_each_pane_whose_grid_changed_its_new_size_once() {
+        for case in CASES {
+            let mut f = Fixture::new(case.splits, case.active);
+            f.frame();
+            assert!(
+                f.resizes().iter().all(|sent| sent.len() == 1),
+                "every pane is told its starting size, {case:?}"
+            );
+
+            f.apply(case.action);
+            f.frame();
+            let expected: Vec<Vec<Resize>> = case
+                .told
+                .iter()
+                .map(|told| {
+                    told.iter()
+                        .map(|&(cols, rows)| (cols, rows, CELL_PX.0, CELL_PX.1))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(f.resizes(), expected, "{case:?}");
+
+            f.frame();
+            assert!(
+                f.resizes().iter().all(Vec::is_empty),
+                "nothing is told twice, {case:?}"
+            );
         }
     }
 }
