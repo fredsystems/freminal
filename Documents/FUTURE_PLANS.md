@@ -1853,7 +1853,8 @@ the application:
 1. **A pane's right-click menu does not keep the keyboard from its pane's open search bar or command history
    list.** It was left because it is a different mechanism from the other menus: each pane holds a
    `context_menu_pos` and draws its own `egui::Area`, so it is not in egui's popup state, which is where the
-   menu bar and the tab bar popup are sampled from. It has no Escape handling either. It would become a third
+   menu bar and the tab bar popup are sampled from. It has no Escape handling either, and with focus-follows-mouse moving off it
+   onto another pane still moves the focus. It would become a third
    `PaneSurface`, with an Escape that closes it.
 2. **The shortcuts for search and command history do nothing in a pane that has either open.** The terminal
    widget skips the pane's key bindings while one is open. So the shortcut cannot bring an open surface back to
@@ -1920,6 +1921,55 @@ than Task 78.
 a consequence. The evidence is written already: `what_the_dialogs_do_with_a_key_agrees_with_the_owner` lists the
 seven cases of a pair, a key and the dialog that should not have acted, and its expected list becomes empty.
 **Trigger:** the next change to how a dialog reads keys, or a new dialog. **Scope:** Small to medium.
+
+---
+
+### B.115 — A Program Can Keep a Consent Prompt Covered With Toasts
+
+**Severity: Medium** | **Reference: `78.C22`, `R78.39`; older than Task 78, found by reading, not tried**
+
+A program in the terminal can hide the text and the buttons of a consent prompt for as long as it likes, in a
+window of any size and with the default settings. Every OSC 52 clipboard write from the active pane, allowed by
+default, raises a toast in the middle of the window (`route_osc52_toasts`, `WINDOW_CENTERED`), where the prompts
+are. No limit on how often was found, and `notifications.enabled` does not govern it. Up to five toasts stack;
+a click closes one while the next arrives. A program's own notifications (OSC 99, off by default) sit at the
+top right, reach a prompt only in a narrow window, and can stay until dismissed.
+
+**What is lost is the user's ability to read what they are allowing.** What limits the harm: the keyboard goes
+on working, Escape always declines, and a prompt that guards something a program asked for is confirmed by
+Ctrl+Enter. **One case is not ruled out:** a toast that goes away just before the click leaves the prompt's
+button under the pointer. Toasts are evicted by newer ones, and a program can withdraw its own notification.
+
+**Approach:** hold toasts back in a window while a consent prompt is open there. A toast that is not shown must
+neither age nor be lost, and must appear when the prompt is answered. A limit on how often OSC 52 raises a toast
+is worth having besides.
+
+**Do not let the prompt win the click while the toast stays painted on top.** A program chooses the text of its
+notification, so a click on its "Dismiss" could press a hidden "Allow". That holds for more than toasts: **a
+design in which the surface the user sees does not get the click lets whoever controls that surface choose what
+the user presses.**
+
+Tests: writes in a loop with a prompt open show no toast over it, and the toasts appear afterwards; a prompt that
+arrives under a toast already shown.
+**Trigger:** soon. **Scope:** Small to medium.
+
+---
+
+### B.116 — Right-Click Paste Goes to the Focused Pane, Not the One Clicked
+
+**Severity: Medium (text lands silently in another shell)** | **Reference: `78.C22`; older than Task 78, found by
+reading, not tried**
+
+A right-click on a pane without focus opens that pane's menu but does not focus the pane. Its Paste sends
+`ViewportCommand::RequestPaste` (`terminal/widget.rs`), which names no pane, so the text goes to the focused
+one. It is the pointer's version of `78.C17`: the user's own action reaches something other than what they aimed
+at.
+
+**Approach:** as a middle-click paste does (`begin_middle_click_paste` in `clipboard_reads.rs`): focus the pane
+first, then read the clipboard for that pane, so that a focus change while the read is under way does not
+redirect it. Go through the menu's other entries for the same fault (New Terminal, Split). Test: two panes,
+Paste from the menu of the one without focus.
+**Trigger:** the next work on the pane's right-click menu (B.110 has another fault of it). **Scope:** Small.
 
 ---
 

@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Splitting a zoomed pane ends the zoom. Before, the new pane had the focus but stayed hidden behind the zoomed one."

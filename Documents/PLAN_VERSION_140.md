@@ -503,7 +503,8 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   which owns pane geometry.
 - **`260.C4` — Zoom Pane has no pane-count guard on the key path** (`actions.rs:1224`). A lone pane
   can be marked zoomed, and `spawn_split_pane` was not seen to clear the mark, so a later split may
-  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.**
+  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.** The split
+  half is fixed: a split now ends the zoom (`78.C22`). What is left is that a lone pane can be zoomed.
 - **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Fixed in
   260.4.**
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
@@ -1485,13 +1486,22 @@ An implementer that needs a file outside its list stops and reports.
   one more frame before it can be answered; the frame that is left is in B.109.
   _Accepted limit:_ in the one frame where the keyboard has passed to a picker that is not on screen yet, a click
   goes to the old surface, which is the one the user sees.
-  _Accepted limit, established by reading and not tried:_ a toast can cover a dialog's buttons, in a small window
-  perhaps all of them, and then takes the click. **How long is up to the program in the terminal, with no upper
-  bound:** its notification can ask to stay until it is dismissed (freminal's own leave after 6 to 15 seconds).
-  One click on the toast closes it, and the keyboard goes on working. So terminal output can decide which part of
-  freminal's own interface can be clicked, which is a trust question and not one of layers. Whether dialogs
-  should be drawn above toasts, hiding a toast that arrives meanwhile, is with the maintainer. Nothing changes
-  here.
+  _Known fault, older than this task, established by reading and not tried:_ **a program in the terminal can keep
+  the buttons and the text of a prompt covered with toasts, in a window of any size and with the default
+  settings.** Every OSC 52 clipboard write from the active pane, allowed by default, raises a toast in the middle
+  of the window, where the prompts are. Nothing was found that limits how often, and `notifications.enabled` does
+  not govern it. Up to five stack, and a click closes one while the next arrives. A program's own notifications
+  (off by default) sit at the top right, and can stay until dismissed. The keyboard goes on working. `main`
+  already has the consent, Save Layout, About and Welcome dialogs below the toasts' click areas; new here is
+  only the tab group editor. The reviewer advises against letting a dialog win the click under a toast: a
+  program chooses the text of its notification, so a click on its "Dismiss" could press a hidden "Allow".
+  Better: hold toasts back while a consent prompt is open, without ageing or losing them. This is B.115.
+  _Can a program use a toast that never leaves to keep a prompt unanswerable?_ **Not by keyboard,** by reading.
+  Whether anything else is in the foreground is asked once for each prompt, in the frame it first becomes the
+  head, and costs it one frame; the next frame uses that up without asking again. This does not depend on what
+  is drawn above what, so a change of layers does not reopen it. **It would reopen if the question were asked on
+  every frame.** Nor can a program keep changing the prompt at the head: its requests go behind those already
+  waiting. By mouse a toast can cover the buttons, which is the limit above.
 - **`R78.40` (orchestrator, 2026-12-29) — a key can still answer a prompt one frame before it is first visible,**
   where nothing else is in the foreground. Deferred to B.109: it was on `main` before this task, which neither
   spread nor caused it, and it is a fault of timing and not against `R78.37`.
@@ -1722,6 +1732,29 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
     that. The test loops over the lists production uses, but the menu, popup and drag values are written by
     hand. **No test can see a surface that takes keys and was never registered:** that needs `App::update`,
     which needs a real window.
+  - **Did this belong in Task 78? No, and it could have been separated** (third review, by someone who made none
+    of the decisions). It is about 23% of the lines the branch adds. None of its faults came from presets: most
+    were on `main`, and the two this branch caused came from the keyboard work itself. The shared list is a weak
+    reason, as search, dialogs, toasts and drawing order do not use it. The last cheap place to split was after
+    `37e10a24`, before `af666246`, when `78.C17` had named a second class of fault. **For the next task: split
+    when a review names a new class of fault that is also on `main`, not when the fix grows large.** That a
+    feature brings old faults to light is a reason to file them, not to fix them there.
+- **`78.C22` — Third review.** _Home:_ this task, unless said otherwise.
+  - Splitting a zoomed pane gave the keyboard to a pane that was not drawn. Older than this task and known in
+    part as `260.C4`; the one keyboard owner made it worse, as a search bar in the visible pane then took no keys
+    either. The split now ends the zoom. What `260.C4` says of a lone pane stays with Task 96.
+  - With focus-follows-mouse, moving the pointer while a picker was open could change the focused pane and hide
+    the picker.
+  - The changelog left out two fixes: the fourth time (see `78.C21`).
+  - The recorded limit about toasts over a dialog understated what a program can do (`R78.39`).
+  - Tests: the one-owner test with a zoom on another pane, and a lasting toast over each kind of prompt.
+  - Two older faults: toasts over a consent prompt (B.115), and the right-click menu's Paste, which goes to the
+    focused pane (B.116).
+  - **The skill `freminal-modal-input-suppression` describes the model from before `KeyboardOwner`.** Skill files
+    are the maintainer's, so it is not changed here and is with them. Until it is, an author of a new overlay,
+    Task 83 first, needs to be told: one owner per frame, which surfaces ask for; dialogs do not ask, and are
+    named as outside it; the owner is drawn on top and gets the clicks (`window_layer`, `raise_keyboard_owner`);
+    a pane's own surface is opened through `PaneSurface::open`.
 
 ---
 

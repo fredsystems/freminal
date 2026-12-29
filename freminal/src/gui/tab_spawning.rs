@@ -423,7 +423,9 @@ impl FreminalGui {
             error!("Failed to send FocusChange(false) to previous pane {target_id}: {e}");
         }
 
-        // Move keyboard focus to the newly created pane.
+        // Move keyboard focus to the newly created pane. A zoom is on the pane
+        // that was split, and would hide the one now taking the keys.
+        tab.zoomed_pane = None;
         tab.active_pane = new_pane_id;
 
         if let Some(new_pane) = tab.pane_tree.find(new_pane_id) {
@@ -946,6 +948,41 @@ mod spawn_site_tests {
             Some(2),
             "the pane was added"
         );
+    }
+
+    /// Zoom the focused pane, as the key binding does.
+    fn zoom_focused(win: &mut PerWindowState) -> panes::PaneId {
+        let tab = win.tabs.active_tab_mut();
+        let focused = tab.active_pane;
+        tab.zoomed_pane = Some(focused);
+        focused
+    }
+
+    /// The new pane is the focused one, so a zoom left on the old pane would
+    /// hide it while it takes the keys.
+    #[test]
+    fn a_split_while_zoomed_ends_the_zoom() {
+        let (gui, mut win) = gui_with_one_window();
+        let old = zoom_focused(&mut win);
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+
+        let tab = win.tabs.active_tab();
+        assert_ne!(tab.active_pane, old);
+        assert_eq!(tab.zoomed_pane, None);
+    }
+
+    #[test]
+    fn a_split_that_fails_leaves_the_zoom() {
+        let (mut gui, mut win) = gui_with_one_window();
+        gui.args.shell = Some("/nonexistent/shell".to_owned());
+        let old = zoom_focused(&mut win);
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+
+        let tab = win.tabs.active_tab();
+        assert_eq!(tab.pane_tree.pane_count().ok(), Some(1), "setup: no split");
+        assert_eq!(tab.zoomed_pane, Some(old));
     }
 
     /// A layout leaf spawns with the site its caller names: the startup first

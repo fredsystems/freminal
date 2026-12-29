@@ -1327,7 +1327,7 @@ mod tests {
             takers.push("the tab drag".to_owned());
         }
         // The terminal widget's own rule, and the one frame it stays held
-        // after something closes.
+        // after something closes. Only a drawn pane's widget runs.
         let ending = matches!(
             owner,
             KeyboardOwner::ClosingOverlay(_) | KeyboardOwner::EndingTabDrag
@@ -1336,6 +1336,7 @@ mod tests {
             && !gui.modal_open(win)
             && !ending
             && focused_has_a_surface == Keys::Left
+            && tab.zoomed_pane.is_none_or(|zoomed| zoomed == focused)
         {
             takers.push("the terminal".to_owned());
         }
@@ -1371,8 +1372,11 @@ mod tests {
                             PaneSurface::CommandHistory => state.command_history.is_open = open,
                         }
                     }
-                    for focused in [left, right] {
-                        for zoomed in [None, Some(focused)] {
+                    for (focused, other) in [(left, right), (right, left)] {
+                        // A zoom on the other pane hides the focused one. No
+                        // path leaves a tab like that, and the answer is still
+                        // pinned here.
+                        for zoomed in [None, Some(focused), Some(other)] {
                             let tab = app.win.tabs.active_tab_mut();
                             tab.active_pane = focused;
                             tab.zoomed_pane = zoomed;
@@ -1387,6 +1391,11 @@ mod tests {
     /// Over every sample: exactly one taker, unless two things that belong to
     /// no pane are open at once, when no pane's surface and no filterable list
     /// may join them.
+    ///
+    /// With the focused pane hidden by another's zoom, no surface owns the
+    /// keys, the focused pane's included. An open dialog, menu, popup, drag or
+    /// filterable list takes them as usual. With none of those, the owner is
+    /// the focused pane's terminal, which is not drawn, so nothing reads them.
     fn assert_one_taker(app: &App, open: Option<WindowOverlay>, held: &[Option<WindowOverlay>]) {
         for &held in held {
             for menu in [MenuDropdown::Closed, MenuDropdown::Open] {
@@ -1430,7 +1439,22 @@ mod tests {
                                     .collect::<Vec<_>>()
                             )
                         };
-                        if outside_panes <= 1 {
+                        let hidden = tab
+                            .zoomed_pane
+                            .is_some_and(|zoomed| zoomed != tab.active_pane);
+                        let owner = app.gui.keyboard_owner(&app.win, samples);
+                        if hidden {
+                            assert!(!matches!(owner, KeyboardOwner::Pane(..)), "{}", context());
+                        }
+                        if hidden && outside_panes == 0 && open.is_none() {
+                            assert_eq!(takers, Vec::<String>::new(), "{}", context());
+                            assert_eq!(
+                                owner,
+                                KeyboardOwner::Terminal(tab.active_pane),
+                                "{}",
+                                context()
+                            );
+                        } else if outside_panes <= 1 {
                             assert_eq!(takers.len(), 1, "{}", context());
                         } else {
                             assert!(

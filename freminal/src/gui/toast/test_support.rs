@@ -7,11 +7,13 @@
 
 use std::time::Instant;
 
+use freminal_windowing::WindowId;
+
 use super::input::{ToastButtonInput, ToastLayoutInput};
 use super::layout::{ToastGeometry, ToastLayoutOutput, layout_toasts};
 use super::{
-    ANIM_IN, SCALE_IN, SLIDE_IN_PTS, Toast, ToastAnim, ToastKind, ToastLifetime, ToastMeasureSizes,
-    ToastPlacement, ToastPosition, ToastStack,
+    ANIM_IN, SCALE_IN, SLIDE_IN_PTS, Toast, ToastAnim, ToastFrameResources, ToastKind,
+    ToastLifetime, ToastMeasureSizes, ToastPlacement, ToastPosition, ToastStack,
 };
 use crate::gui::font_manager::FontManager;
 use crate::gui::renderer::{ToastRenderState, ToastTextMetrics};
@@ -28,6 +30,24 @@ impl ToastStack {
         toast.life_start = arrived;
         toast.lifetime = ToastLifetime::UntilDismissed;
         self.push_entry(toast);
+    }
+
+    /// Draw the stack in a frame of `ctx`, as the window does after its
+    /// dialogs, so that the toasts' click areas exist.
+    pub(in crate::gui) fn draw_for_test(&mut self, ctx: &egui::Context, fonts: &mut FontManager) {
+        let resources = ToastFrameResources {
+            render_state: &ToastRenderState::new_shared(),
+            font_manager: fonts,
+        };
+        let outcome = self.show(
+            ctx,
+            ctx.content_rect(),
+            WindowId::for_test(1),
+            |_| None,
+            resources,
+            1.0,
+        );
+        assert_eq!(outcome.rects.len(), self.len(), "every toast is shown");
     }
 
     /// Whether a toast titled `title` is on the stack.

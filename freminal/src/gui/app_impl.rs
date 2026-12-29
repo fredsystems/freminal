@@ -3771,8 +3771,13 @@ impl freminal_windowing::App for FreminalGui {
                 // button is still down) says nothing about where the user
                 // wants keyboard focus, so only the hover arm yields; a click
                 // still focuses. `drawn_tab_bar_drag` is `Dragging` on exactly
-                // the frames the bar owns the pointer.
-                let tab_bar_pointer = crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag);
+                // the frames the bar owns the pointer. The hover arm also
+                // yields while an overlay holds the terminals back.
+                let hover_focus = if ui_overlay_open {
+                    crate::gui::panes::HoverFocus::OverlayOpen
+                } else {
+                    crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag).into()
+                };
                 let should_focus = !is_active
                     && !border_drag_active
                     && reach == PointerReach::Reaches
@@ -3780,7 +3785,7 @@ impl freminal_windowing::App for FreminalGui {
                         left_clicked,
                         self.config.tabs.focus_follows_mouse,
                         pointer_over_content,
-                        tab_bar_pointer,
+                        hover_focus,
                     );
                 if should_focus {
                     // Switches the active pane (with the focus event pair)
