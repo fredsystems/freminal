@@ -1282,7 +1282,11 @@ mod spawn_site_tests {
 
     #[test]
     fn layout_panes_loaded_during_a_preview_start_in_it_and_cancel_takes_it_back() {
+        use clap::Parser as _;
         let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        // The pane is asked a question, so it must not run `$SHELL`, whose
+        // startup files can take any time and discard what was typed early.
+        gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
         gui.preview_theme = Some(&NORD);
         let window_id = WindowId::for_test(1);
         let _ = gui.apply_layout_to_window(&one_leaf_window(), LayoutSource::Library, window_id);

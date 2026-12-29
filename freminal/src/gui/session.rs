@@ -1289,7 +1289,11 @@ shell = "{shell}"
             config: &Config,
             session: &str,
         ) -> (FreminalGui, Vec<(PaneId, String)>, tempfile::TempDir) {
+            use clap::Parser as _;
             let (mut gui, _, dir) = gui_with_layout_library(config, &[]);
+            // A pane that names no shell must not run `$SHELL` and the startup
+            // files of whoever runs the tests.
+            gui.args = freminal_common::args::Args::parse_from(["freminal", "--shell", "/bin/sh"]);
             std::fs::write(session_in(&dir), session).expect("write the session");
             let resolved = gui
                 .resolve_startup_layout_or_session()

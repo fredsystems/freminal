@@ -1611,7 +1611,11 @@ mod spawn_site_tests {
     /// renamed). A session without groups saves no group keys.
     #[test]
     fn saved_groups_load_back_as_the_same_groups() {
+        use clap::Parser as _;
         let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        // The panes must not run `$SHELL` and the startup files of whoever
+        // runs the tests.
+        gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
         let plain = gui
             .build_layout("plain", None)
             .to_toml_string()
