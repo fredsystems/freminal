@@ -3362,6 +3362,13 @@ own egui context that never receives the chrome fonts. v0.14.0 must not ship wit
 different fonts. Meeting this also resolves `FUTURE_PLANS.md` B.21, whose font sample is drawn in
 the wrong face for the same reason.
 
+**Condition on that, from Task 79's recon (`R79.4`): the chrome fonts must be refreshed while the
+Settings window is open, not only when it is created.** B.21's symptom is that the font tab's sample
+ignores the family the user has just drafted. Setting the fonts once at window creation gives the
+Settings window the right face but leaves the sample showing the committed family, so **B.21 would
+survive a fix that satisfies `R261.9`.** Task 79 declined to pull B.21 in for exactly this reason:
+the work is the same work, and it belongs here.
+
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
 Open for the lead (`Q262.x`): how far to go on the menu bar.
