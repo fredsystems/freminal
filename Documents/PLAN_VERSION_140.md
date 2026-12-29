@@ -1803,10 +1803,132 @@ is why that skill exists.
 Owns the `settings.rs` Theme tab (`show_theme_tab:1127`). The colour-picker panel is a focusable
 overlay and must register through Task 260's seam.
 
-Open for the lead (`Q79.x`): preview scope (Settings panel only, or the real active terminal);
-custom theme format and location; egui-native colour picker versus a custom one for
-accessibility; and whether B.21 (the font tab's sample ignores the drafted family, because the
-Settings window runs in its own egui context) is pulled in here.
+The questions this section left open (`Q79.x`) are answered under "Task 79 rulings".
+
+### Task 79 activation pass: corrections to the recon
+
+Read against `f8b0f42b` on 2026-12-29. Line numbers are as of that commit.
+
+- **The colour picker is not a window overlay.** The text above is wrong on this. Settings is its own
+  OS window with its own egui context, and `App::update` draws it and returns (`app_impl.rs:1976`)
+  before any overlay code runs. `overlay_state` needs a `PerWindowState`, which that window does not
+  have. So there is no registration, no `KeyboardOwner` and no place in `WindowOverlay::ALL`.
+  **If the editor is ever moved into a terminal window, it belongs just after `SaveLayoutPrompt`,
+  above the command palette, because it holds unsaved edits.**
+- **The theme is already a `VisualPreview` field** (`theme_slug`). Hovering only has to feed it.
+- **Every theme is a `&'static ThemePalette`**, in about 14 files up to the snapshot and
+  `InputEvent::ThemeChange`. A theme read from a file cannot be one without leaking memory.
+- **`apply_config_state` compares theme names**, so new colours under the same name would not reach
+  the panes.
+- **egui's colour picker does not suit a keyboard.** Its colour square and hue strip ignore keys, it
+  has no hex field, and it names every colour button "Color".
+
+### Task 79 subtasks
+
+Serial, in this order: **79.1, 79.2, 79.4, then 79.3, then 79.5 to 79.9.** 79.3 and 79.5 wait for
+Task 83 to merge, and the orchestrator is told before either starts (`R79.11`).
+
+Every subtask is IMPLEMENTATION and passes `cargo xtask ci`, `cargo xtask changelog check`,
+`check-msrv`, `check-macos` and `check-windows`. Every one stops if it needs a file outside its list,
+if a test needs loosening, or if a paired preview and revert action appears.
+
+- **79.1 — Theme lists.** _Files:_ new `settings_theme.rs`; `settings.rs` (Theme tab only); a shared
+  home for the keyboard scrolling helpers; `settings_presets.rs` (moving those helpers out, nothing
+  else); the `mod` lines. The tab moves to its own module, and inline lists built on `item_row`
+  replace the two dropdowns. Choosing a theme behaves as before. A focused row is scrolled into view,
+  and Page Up and Page Down scroll the tab when the config is read-only (`79.C4`). `79.C1` is fixed
+  here. _Tests:_ choosing by click and by key; the focused row is visible; a read-only config cannot
+  be changed. _Stop:_ `item_row` would need changing, or an existing Presets tab test would need
+  editing (`R79.13`).
+- **79.2 — Preview on hover and focus.** _Files:_ `settings_theme.rs`, `settings.rs`,
+  `visual_preview.rs`, `settings_dispatch.rs`, `changelog.d/`. The theme pointed at stands in for the
+  drafted one in the snapshot. `79.C2` is fixed here. _Tests:_ leaving the list restores the draft;
+  Cancel and closing restore the committed theme; pointing never makes Settings unsaved or saves
+  anything; a pane whose preset sets the theme does not change. _Stop:_ a theme only pointed at can
+  reach the saved config. **First hands-on build.**
+- **79.3 — `SharedTheme`.** _Files:_ `themes.rs`; the emulator's `io/mod.rs`, `snapshot.rs`,
+  `terminal_handler/mod.rs` and `color_state.rs`; the GUI's `app_impl.rs`, `window.rs`, `menu.rs`,
+  `mod.rs`, `pty.rs`, `pane_preset.rs`, `effective_theme.rs`, `tab_strip_entries.rs`,
+  `settings_dispatch.rs`, `terminal/widget.rs` and `terminal/frame_dirty.rs`; callers in tests and
+  benches. A theme is a built-in `&'static` or an `Arc`, equal by pointer and then by value. The type
+  changes and nothing else. _Tests:_ existing assertions unchanged; Callgrind on the snapshot and
+  frame-decision benches within +2% and +5%. _Stop:_ a limit is passed, or overlay code needs editing.
+- **79.4 — The `[custom_themes]` section.** _Files:_ new `freminal-common/src/custom_theme.rs`;
+  `config.rs`; `lib.rs`. The types, `ConfigPartial`, the merge arm and the section's own checks.
+  Nothing uses it yet. _Tests:_ the guard test extended; a save and reload; two layers; a bad colour, a
+  wrong ANSI count, a blank name and a built-in name are each refused. _Stop:_ it needs merging by name.
+- **79.5 — Use custom themes everywhere.** _Files:_ `custom_theme.rs`, `config.rs`, `preset.rs`,
+  `effective_theme.rs`, `pane_preset.rs`, `window.rs`, `visual_preview.rs`, `settings.rs`,
+  `settings_theme.rs`, `settings_presets.rs`, `settings_dispatch.rs`, `app_impl.rs`. Themes are looked
+  up through the config, and `VisualPreview::theme_slug` becomes the resolved theme, so an edited
+  colour previews and reverts. _Tests:_ new colours under the same name reach every pane on Apply and
+  Reload, those with a preset included; Cancel restores the old ones. _Stop:_ a lookup cannot reach the
+  config.
+- **79.6 — The rest of the config checklist.** _Files:_ `config_example.toml`,
+  `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix theme options are fixed lists
+  today and must accept custom names. _Tests:_ `cargo xtask site-data`, the Nix linters, and a real
+  evaluation of the module. _Stop:_ the bundle's schema version must change.
+- **79.7 — Editor logic.** _Files:_ new `theme_editor.rs`; one `mod` line. Hex parsing, a colour
+  conversion that keeps the hue of a grey, duplicate, rename, delete, and refusing to save invalid text
+  (`R78.16`). No drawing. It shares a commit with 79.8 if the lints refuse uncalled code. _Tests:_ each
+  rule from both sides. _Stop:_ a rule has no ruling.
+- **79.8 — The editor panel.** _Files:_ `settings_theme.rs`, `theme_editor.rs`, `settings.rs`,
+  `config_reference.rs`. Duplicate a built-in theme, edit it live and save it, with a sample that shows
+  all 22 colours. _Tests:_ the whole flow by key events alone; every control has its own accessible
+  name; an edit reaches the saved file; Cancel restores. _Stop:_ it needs a popup or an overlay.
+  **Second hands-on build.**
+- **79.9 — Documentation and branch review.** _Files:_ `docs/configuration.md`,
+  `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, a `config_toml` fuzz seed, this section. _Tests:_
+  each changelog sentence checked against the diff; `fuzz-replay`; `lint-markdown`. _Stop:_ the review
+  names a new class of fault that is also on `main`.
+
+### Task 79 rulings
+
+All by the orchestrator, 2026-12-29. `R79.1`, `R79.2`, `R79.7` and `R79.9` are visible to users and are
+also with the maintainer, with these answers in force meanwhile.
+
+- **`R79.1` — preview in the real terminals, in every window.** The Settings window keeps the drafted
+  theme, so the list does not change colour under the pointer. Keyboard focus previews as hovering does.
+  Pointing at a light theme in dark mode previews it too: a hover that showed nothing would look broken.
+- **`R79.2` — `[custom_themes.NAME]` in `config.toml`, with colours as `"#rrggbb"`.** A later file's
+  section replaces the earlier one whole. The name of a built-in theme is refused.
+- **`R79.3` — our own picker, built from egui parts:** a hex field, and hue, saturation and value as
+  number boxes with sliders.
+- **`R79.4` — B.21 stays with Task 262**, whose section the orchestrator updates.
+- **`R79.5` — the editor is inline in the Theme tab.** No popup and no new binding.
+- **`R79.6` — `SharedTheme`, not leaked palettes.** Leaking would lose one palette for every frame of a
+  slider drag. A compile test showed that built-in themes stay `const` when their names become `Cow`.
+- **`R79.7` — inline lists on Task 261's `item_row` replace both dropdowns.**
+- **`R79.8` — a theme that `[theme]` or a preset uses cannot be deleted, and the message names the
+  user. Renaming updates those references.** Otherwise the saved config would fail to load.
+- **`R79.9` — 22 colours can be edited:** the 16 ANSI ones, foreground, background, cursor, cursor text
+  and both selection colours. Interface colours are derived, with text forced to be readable, because a
+  theme that makes Settings unusable cannot be fixed from inside Settings. The source says so.
+- **`R79.10` — `79.C3` is deleted here, in its own commit**, and the build confirms that nothing used it.
+- **`R79.11` — the files listed above are granted.** 79.3 and 79.5 only once Task 83 has merged.
+- **`R79.12` — `79.C1` and `79.C2` are fixed here**, each with a test that fails on the old code.
+- **`R79.13` — the keyboard scrolling helpers are moved once, in 79.1, not copied and merged later.**
+  79.5 waits for Task 83, so a copy would have no fixed end. `settings_presets.rs` is granted for those
+  helpers only. The Presets tab's existing tests are not edited: if one has to change, the move altered
+  behaviour, and the work stops.
+
+### Task 79 cleanup entries
+
+- **`79.C1` — With the old `[theme] name` key set, Settings shows the wrong dark theme** (`settings.rs`,
+  `show_theme_tab`). It shows `dark_name`, not the theme in use, and choosing Catppuccin Mocha has no
+  effect, because `name` wins while `dark_name` is that default. _Fix:_ show the theme in use, and clear
+  `name` when a dark theme is chosen. _Home:_ 79.1.
+- **`79.C2` — Previewing a theme and going back leaves every window on one theme**
+  (`settings_dispatch.rs`, `change_preview_theme`). In `auto` mode, windows whose light or dark
+  preference differs stay on the wrong theme until Settings closes. Rare on `main`; hovering makes it
+  common. _Fix:_ going back to the committed theme ends the preview, as Cancel does. _Home:_ 79.2.
+- **`79.C3` — `SettingsModal::show` has no callers** (`settings.rs`). It drew Settings inside a terminal
+  window. _Home:_ this task (`R79.10`).
+- **`79.C4` — The Theme tab needs the keyboard scrolling the Presets tab has** (`settings_theme.rs`).
+  This follows directly from `R79.7`: inline lists make the tab taller than its window, so a focused row
+  can be out of sight, and with a read-only config the keyboard cannot reach what is below. The same
+  is due for any tab that gains a list. _Fix:_ move the helpers out of `settings_presets.rs` into one
+  shared place that both tabs use (`R79.13`). _Home:_ 79.1.
 
 ---
 
