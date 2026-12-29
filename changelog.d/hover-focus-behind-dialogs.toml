@@ -1,0 +1,4 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "With focus-follows-mouse on, moving the pointer while a dialog, menu or picker is open no longer changes the focused pane."
+prs = [756]

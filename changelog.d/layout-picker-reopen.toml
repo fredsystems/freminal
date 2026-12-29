@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Reopening the layout picker shows the highlighted layout again instead of staying scrolled away from it."
+prs = [756]
+details = """
+After scrolling through a long list and closing it, the picker reopened scrolled down with the first layout
+highlighted out of view, so Enter loaded a layout you could not see.
+"""

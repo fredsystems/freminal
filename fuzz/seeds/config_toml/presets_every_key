@@ -1,0 +1,12 @@
+[presets.work]
+shell = "/bin/dummy-shell"
+command = "echo dummy"
+env = { DUMMY_NAME = "dummy-value" }
+bell = "none"
+dark_theme = "dracula"
+light_theme = "catppuccin-latte"
+
+[presets.bare]
+
+[presets.home.env]
+DUMMY_OTHER = "dummy-value"

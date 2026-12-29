@@ -5,6 +5,7 @@
 
 //! The `FreminalTerminalWidget` egui widget and GPU render state.
 
+use crate::gui::renderer::gpu::WindowFill;
 use crate::gui::{
     folding::{RenderedRow, RowMap, compute_fold_ranges},
     font_fallback_index::FallbackIndexHandle,
@@ -1563,9 +1564,9 @@ pub struct RenderState {
     /// background opacity, or the opacity listed for the pane's default
     /// background colour.
     pub(super) bg_opacity: f32,
-    /// OSC 11 base fill: the pane's resolved default
-    /// background as `[r, g, b]` in `0.0..=1.0`, or `None` when it equals the
-    /// configured theme's (nothing is drawn underneath the cells then).
+    /// The base fill: the pane's resolved default background as `[r, g, b]`
+    /// in `0.0..=1.0`, or `None` when it equals the window fill's colour
+    /// (nothing is drawn underneath the cells then).
     ///
     /// Set by the full-rebuild block alongside [`Self::bg_opacity`] and, like
     /// it, retained for cursor-only frames so they redraw the same fill.
@@ -1918,12 +1919,12 @@ pub struct PaneRenderCache {
     /// and a full rebuild is required.  `None` before the first rebuild or
     /// after [`Self::invalidate_theme_cache`].
     pub(super) previous_screen_inversion: Option<ScreenInversion>,
-    /// The background opacity from the last full vertex rebuild. The
-    /// rebuild is what stores it for the draw (`RenderState::bg_opacity`, the
-    /// opacity of the base fill), so a change requires a full rebuild even
-    /// though no vertex depends on it.  `None` before the first rebuild or
+    /// The window fill from the last full vertex rebuild. The rebuild is what
+    /// decides the base fill from it (`RenderState::base_fill` and
+    /// `RenderState::bg_opacity`), so a change requires a full rebuild even
+    /// when no vertex depends on it.  `None` before the first rebuild or
     /// after [`Self::invalidate_theme_cache`].
-    pub(super) previous_bg_opacity: Option<f32>,
+    pub(super) previous_window_fill: Option<WindowFill>,
     /// The background image's opacity and fit mode from the last full vertex
     /// rebuild -- the values [`RenderState::bg_image_opacity`] and
     /// [`RenderState::bg_image_mode`] currently hold, which only a rebuild
@@ -2282,7 +2283,7 @@ impl PaneRenderCache {
             previous_resolved_colors: None,
             previous_transparent_background_colors: None,
             previous_screen_inversion: None,
-            previous_bg_opacity: None,
+            previous_window_fill: None,
             previous_bg_image: None,
             previous_command_block_overlay_style: None,
             previous_selection: None,
@@ -2388,7 +2389,7 @@ impl PaneRenderCache {
         self.previous_resolved_colors = None;
         self.previous_transparent_background_colors = None;
         self.previous_screen_inversion = None;
-        self.previous_bg_opacity = None;
+        self.previous_window_fill = None;
     }
 
     /// Force a full vertex rebuild on the next frame by clearing the cached
@@ -3715,7 +3716,8 @@ impl FreminalTerminalWidget {
     ///   progress. The invisible drag-sensor rect geometrically overlaps
     ///   the adjacent pane's `terminal_rect`, so without this the same
     ///   press+drag would also start/extend a real text selection there.
-    /// - `bg_opacity` — background panel opacity (`0.0`–`1.0`) from config.
+    /// - `window_fill` — what lies beneath the pane: the colour and opacity the
+    ///   window's chrome filled the panel with.
     /// - `bg_image_opacity` — background image opacity (`0.0`–`1.0`) from config.
     /// - `bg_image_mode` — background image fit mode from config.
     /// - `binding_map` — user key-binding map; bound combos are intercepted before PTY dispatch.
@@ -3763,7 +3765,7 @@ impl FreminalTerminalWidget {
         search_buffer_rx: &Receiver<SearchCorpus>,
         ui_overlay_open: bool,
         border_drag_active: bool,
-        bg_opacity: f32,
+        window_fill: WindowFill,
         bg_image_opacity: f32,
         bg_image_mode: freminal_common::config::BackgroundImageMode,
         command_blocks_config: &freminal_common::config::CommandBlocksConfig,
@@ -3778,6 +3780,7 @@ impl FreminalTerminalWidget {
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
         pane_life: &mut crate::gui::panes::PaneLife,
+        search_input: crate::gui::select_list::ListInput,
     ) -> PaneShowOutcome {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
@@ -4419,7 +4422,7 @@ impl FreminalTerminalWidget {
                     layout: &layout,
                     fold_epoch,
                     command_blocks_config,
-                    bg_opacity,
+                    window_fill,
                     bg_image: bg_image_style,
                 },
                 view_state,
@@ -4906,8 +4909,10 @@ impl FreminalTerminalWidget {
                     );
                     // One decision per frame: the listed colours matter only in
                     // a translucent window with a non-empty list.
-                    let listed =
-                        ListedBackgrounds::gate(&snap.transparent_background_colors, bg_opacity);
+                    let listed = ListedBackgrounds::gate(
+                        &snap.transparent_background_colors,
+                        window_fill.opacity,
+                    );
                     let BackgroundBuild {
                         cursor: cursor_range,
                         listed_floats,
@@ -5032,10 +5037,10 @@ impl FreminalTerminalWidget {
                     // The base fill's opacity is the window's, or the one a
                     // program listed for the pane's default background colour.
                     let pane_background = PaneBackground::resolve(
-                        snap.theme.background,
+                        window_fill.color,
                         &snap.resolved_colors,
                         snap.screen_inversion,
-                        bg_opacity,
+                        window_fill.opacity,
                         listed,
                     );
                     rs_ref.bg_opacity = pane_background.opacity;
@@ -5121,10 +5126,10 @@ impl FreminalTerminalWidget {
                     cache.previous_transparent_background_colors =
                         Some(ListedBackgrounds::effective_colors(
                             &snap.transparent_background_colors,
-                            bg_opacity,
+                            window_fill.opacity,
                         ));
                     cache.previous_screen_inversion = Some(snap.screen_inversion);
-                    cache.previous_bg_opacity = Some(bg_opacity);
+                    cache.previous_window_fill = Some(window_fill);
                     // Captured BEFORE the overwrite below so the damage
                     // build a few lines down can still see where THIS
                     // frame's selection was painted last time
@@ -6172,7 +6177,7 @@ impl FreminalTerminalWidget {
         let mut search_popup_rect: Option<crate::gui::renderer::PaneDamageRect> = None;
         let mut search_popup_safety = crate::gui::search::SearchOverlaySafety::Bounded;
         if view_state.search_state.is_open {
-            let bar_frame = show_search_bar(ui, view_state, terminal_rect, pane_id);
+            let bar_frame = show_search_bar(ui, view_state, terminal_rect, pane_id, search_input);
             // Through the cache, not the `Context`: ignored pointer motion
             // would otherwise put the frame off.
             if let Some(wait) = bar_frame.changes_in {
@@ -12986,6 +12991,180 @@ mod show_frame_tests {
         // arrow is described from egui alone.
         harness.show_frame(&snap, arrow_up_events());
         assert_eq!(sent_keys(&harness), vec![b"\x1b[A".to_vec()]);
+    }
+}
+
+/// A pane paints its own background wherever the window behind it is another
+/// colour, whatever theme each of them has.
+#[cfg(test)]
+mod pane_window_fill_tests {
+    use super::*;
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+    use crate::gui::test_support::ShowHarness;
+    use freminal_common::colors::{ColorPalette, DynamicColorOverrides};
+    use freminal_common::themes::{CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA};
+
+    /// `snap` as the PTY thread publishes it after its theme became `theme`:
+    /// the same content with that theme's colours.
+    fn themed(snap: &TerminalSnapshot, theme: &'static ThemePalette) -> TerminalSnapshot {
+        let mut themed = snap.clone();
+        themed.theme = theme;
+        themed.resolved_colors = Arc::new(ResolvedColors::resolve(
+            theme,
+            &ColorPalette::default(),
+            &DynamicColorOverrides::default(),
+        ));
+        themed
+    }
+
+    fn window_of(theme: &ThemePalette, opacity: f32) -> WindowFill {
+        WindowFill {
+            color: theme.background,
+            opacity,
+        }
+    }
+
+    /// The base fill the last full rebuild left for the paint callback.
+    fn base_fill(harness: &ShowHarness) -> Option<[f32; 3]> {
+        harness.render_state.lock().unwrap().base_fill
+    }
+
+    fn fill_of(theme: &ThemePalette) -> [f32; 3] {
+        <[u8; 3]>::from(theme.background).map(|channel| f32::from(channel) / 255.0)
+    }
+
+    fn assert_damages_the_pane_only(harness: &ShowHarness) {
+        let terminal_rect = harness.cache.pointer_report_inputs.terminal_rect;
+        let pane = PaneDamageRect::from_cursor_cells(
+            terminal_rect.min.x,
+            terminal_rect.min.y,
+            harness.framebuffer_height_px(),
+            &[(0.0, 0.0, terminal_rect.width(), terminal_rect.height())],
+        )
+        .expect("the pane lies inside the framebuffer");
+        assert_eq!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::Region(vec![pane])
+        );
+    }
+
+    /// The window changes theme a frame or more before the pane's snapshot
+    /// does: the pane keeps its old background meanwhile, and leaves no fill
+    /// behind once the snapshot has the new one.
+    #[test]
+    fn a_window_theme_change_ahead_of_the_snapshot_leaves_no_stale_fill() {
+        let mut harness = ShowHarness::new();
+        let old = harness.feed(b"text");
+        harness.show_frame(&old, Vec::new());
+        assert_eq!(base_fill(&harness), None, "premise: the pane matches");
+
+        harness.window_fill = window_of(&CATPPUCCIN_LATTE, 1.0);
+        harness.show_frame(&old, Vec::new());
+
+        assert_eq!(base_fill(&harness), Some(fill_of(&CATPPUCCIN_MOCHA)));
+        assert_damages_the_pane_only(&harness);
+
+        harness.show_frame(&old, Vec::new());
+        assert_eq!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::Unchanged,
+            "an unchanged window fill damages nothing"
+        );
+
+        let new = themed(&old, &CATPPUCCIN_LATTE);
+        harness.show_frame(&new, Vec::new());
+
+        assert_eq!(base_fill(&harness), None);
+        assert_damages_the_pane_only(&harness);
+    }
+
+    /// The pane's opacity follows the window fill too.
+    #[test]
+    fn the_base_fill_is_drawn_at_the_window_opacity() {
+        let mut harness = ShowHarness::new();
+        harness.window_fill = window_of(&CATPPUCCIN_LATTE, 0.5);
+        let snap = harness.feed(b"text");
+
+        harness.show_frame(&snap, Vec::new());
+
+        assert_eq!(base_fill(&harness), Some(fill_of(&CATPPUCCIN_MOCHA)));
+        let opacity = harness.render_state.lock().unwrap().bg_opacity;
+        assert_eq!(opacity.to_bits(), 0.5_f32.to_bits());
+    }
+
+    /// What the real `show` decides, drawn over the window fill and read back.
+    #[cfg(all(target_os = "linux", feature = "gl-pixel"))]
+    mod pixels {
+        use super::*;
+        use crate::gui::renderer::headless::{CursorPresence, SyntheticFrame};
+        use crate::gui::renderer::pixel_harness::PanelFill;
+        use crate::gui::renderer::pixel_harness::tests::capture_over_panel_or_skip;
+        use conv2::ConvUtil;
+        use freminal_common::themes::NORD;
+
+        fn byte(unit: f32) -> u8 {
+            (unit * 255.0).round().approx_as::<u8>().unwrap()
+        }
+
+        /// The premultiplied RGBA8 of `theme`'s background at `percent`.
+        fn background_at(theme: &ThemePalette, percent: u8) -> [u8; 4] {
+            let (r, g, b) = theme.background;
+            let scale =
+                |c: u8| u8::try_from((u32::from(c) * u32::from(percent) + 50) / 100).unwrap();
+            [scale(r), scale(g), scale(b), scale(255)]
+        }
+
+        /// The background pixel of a pane whose theme is `pane`, in a window
+        /// whose theme is `window`, or `None` without a GL context.
+        fn pane_pixel(
+            pane: &'static ThemePalette,
+            window: &ThemePalette,
+            percent: u8,
+        ) -> Option<[u8; 4]> {
+            let mut harness = ShowHarness::new();
+            harness.window_fill = window_of(window, f32::from(percent) / 100.0);
+            let snap = themed(&harness.feed(b""), pane);
+            harness.show_frame(&snap, Vec::new());
+
+            let (fill, opacity) = {
+                let state = harness.render_state.lock().unwrap();
+                (state.base_fill.map(|rgb| rgb.map(byte)), state.bg_opacity)
+            };
+            let frame = SyntheticFrame::new(20, 6)
+                .with_cursor(CursorPresence::Hidden)
+                .with_opacity_percent((opacity * 100.0).round().approx_as::<u8>().unwrap())
+                .with_base_fill(fill);
+            let panel = PanelFill {
+                rgb: window.background,
+                opacity_percent: percent,
+            };
+            let captured = capture_over_panel_or_skip(&frame, panel, "pane-window-fill")?;
+            Some(captured.pixel(1, 1).expect("pixel inside the frame"))
+        }
+
+        #[test]
+        fn panes_of_different_themes_over_one_window_fill_each_show_their_own_background() {
+            for window in [&CATPPUCCIN_MOCHA, &CATPPUCCIN_LATTE] {
+                for percent in [100, 50] {
+                    for pane in [&CATPPUCCIN_MOCHA, &CATPPUCCIN_LATTE, &NORD] {
+                        let Some(actual) = pane_pixel(pane, window, percent) else {
+                            return;
+                        };
+                        let expected = background_at(pane, percent);
+                        assert!(
+                            actual
+                                .iter()
+                                .zip(expected)
+                                .all(|(&a, e)| a.abs_diff(e) <= 1),
+                            "{} pane in a {} window at {percent}%: expected {expected:?}, \
+                             got {actual:?}",
+                            pane.name,
+                            window.name
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

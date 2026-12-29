@@ -296,11 +296,11 @@ pub(super) fn drain_command_finished_events(
 
                     // Ring the bell on command completion when
                     // `[bell] on_command_finished` is set.
-                    // Uses the configured bell mode, mirroring the
+                    // Uses the pane's bell mode, mirroring the
                     // `WindowManipulation::Bell` path in `rendering`.
                     if bell_config.on_command_finished {
                         use freminal_common::config::BellMode;
-                        let mode = bell_config.mode;
+                        let mode = pane.preset.bell_mode(bell_config.mode);
                         if matches!(mode, BellMode::Visual | BellMode::Both) {
                             pane.bell_active = true;
                             pane.view_state.bell_since = Some(std::time::Instant::now());
@@ -655,7 +655,7 @@ pub(super) fn drain_window_manipulation_commands(
                     &mut pane.icon_name,
                     &mut pane.bell_active,
                     &mut pane.view_state.bell_since,
-                    config.bell.mode,
+                    pane.preset.bell_mode(config.bell.mode),
                     &rendering::WindowManipFlags {
                         allow_clipboard_read: config.security.allow_clipboard_read,
                         clipboard_write: config.security.allow_clipboard_write,
@@ -795,11 +795,13 @@ mod tests {
     use super::{
         CellPixels, DeadPaneOutcome, ViewportMemory, WindowFocus, WindowManipulationEvents,
         drain_command_finished_events, drain_for_frame, drain_frame_window_commands,
-        drain_window_commands_without_frame, osc99_pane_state,
+        drain_window_commands_without_frame, drain_window_manipulation_commands, osc99_pane_state,
     };
     use crate::gui::osc99::{
         Osc99Request, PaneKeyboardFocus, PaneVisibility, TabActivity, WindowMinimized,
     };
+    use crate::gui::pane_preset::PanePreset;
+    use crate::gui::pane_preset::test_support::{looks, with_presets};
     use crate::gui::panes::{Pane, PaneId, PaneIdGenerator};
     use crate::gui::pty::CommandFinishedEvent;
     use crate::gui::tabs::{Tab, TabId, TabManager};
@@ -1235,6 +1237,117 @@ mod tests {
             panes[0].bell_active,
             "on_command_finished + BellMode::Visual must set bell_active"
         );
+    }
+
+    /// Two panes in two tabs, the first opened with a preset whose bell is
+    /// `preset_bell`, each with a finished command and a terminal bell
+    /// waiting. Returns which panes show a bell after `drain` runs.
+    fn bells_shown(
+        preset_bell: freminal_common::config::BellMode,
+        drain: impl FnOnce(&mut TabManager),
+    ) -> [bool; 2] {
+        let config = with_presets(
+            Config::default(),
+            &[("p", looks(None, None, Some(preset_bell)))],
+        );
+        let mut ids = PaneIdGenerator::new(0);
+        let mut panes = (0..2).map(|_| {
+            let (event_tx, event_rx) = crossbeam_channel::unbounded();
+            let (command_tx, command_rx) = crossbeam_channel::unbounded();
+            event_tx
+                .send(CommandFinishedEvent {
+                    pane_id: 0,
+                    block: finished_block(Some(0), 1),
+                })
+                .expect("send");
+            command_tx
+                .send(WindowCommand::Viewport(WindowManipulation::Bell))
+                .expect("send");
+            test_pane_with(ids.next_id(), event_rx, command_rx)
+        });
+        let mut first = panes.next().expect("two panes");
+        first.preset = PanePreset::named("p", &config.presets);
+        let second = panes.next().expect("two panes");
+        let mut tabs = TabManager::new(Tab::new(TabId::first(), first));
+        tabs.add_tab(Tab::new(TabId::offset(1), second));
+
+        drain(&mut tabs);
+
+        let shown: Vec<bool> = tabs
+            .iter()
+            .filter_map(|tab| tab.pane_tree.iter_panes().ok())
+            .flatten()
+            .map(|pane| pane.bell_active)
+            .collect();
+        [shown[0], shown[1]]
+    }
+
+    fn command_finished_bells(
+        global: freminal_common::config::BellMode,
+    ) -> impl Fn(&mut TabManager) {
+        move |tabs| {
+            drain_command_finished_events(
+                tabs,
+                &TabTitleConfig::default(),
+                &NotificationsConfig::default(),
+                &BellConfig {
+                    on_command_finished: true,
+                    mode: global,
+                },
+                WindowFocus::Unfocused,
+                &std::cell::RefCell::default(),
+                PlainSink::nowhere,
+            );
+        }
+    }
+
+    fn terminal_bells(global: freminal_common::config::BellMode) -> impl Fn(&mut TabManager) {
+        move |tabs| {
+            let mut config = Config::default();
+            config.bell.mode = global;
+            let _events = drain_window_manipulation_commands(
+                &ViewportFacts::unknown(),
+                &mut Vec::new(),
+                tabs,
+                CellPixels {
+                    width: 8,
+                    height: 16,
+                },
+                WindowFocus::Unfocused,
+                WindowId::for_test(1),
+                &config,
+            );
+        }
+    }
+
+    #[test]
+    fn a_preset_can_silence_one_pane_on_command_completion() {
+        use freminal_common::config::BellMode;
+        let global = BellMode::Visual;
+        let shown = bells_shown(BellMode::None, command_finished_bells(global));
+        assert_eq!(shown, [false, true]);
+    }
+
+    #[test]
+    fn a_preset_can_ring_one_pane_on_command_completion() {
+        use freminal_common::config::BellMode;
+        let global = BellMode::None;
+        let shown = bells_shown(BellMode::Visual, command_finished_bells(global));
+        assert_eq!(shown, [true, false]);
+    }
+
+    #[test]
+    fn a_preset_can_silence_one_panes_terminal_bell() {
+        use freminal_common::config::BellMode;
+        let shown = bells_shown(BellMode::None, terminal_bells(BellMode::Visual));
+        assert_eq!(shown, [false, true]);
+    }
+
+    #[test]
+    fn a_preset_can_ring_one_panes_terminal_bell() {
+        use freminal_common::config::BellMode;
+        let shown = bells_shown(BellMode::Visual, terminal_bells(BellMode::None));
+        assert_eq!(shown, [true, false]);
     }
 
     // ── drain_window_manipulation_commands ──────────────────

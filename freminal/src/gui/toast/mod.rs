@@ -61,6 +61,7 @@ mod layout;
 #[cfg(test)]
 mod test_support;
 
+pub(super) use self::hit::click_area_layer;
 use self::hit::{PointerOver, ToastClickPart, ToastTarget};
 // The layout types `ToastStack::layout_positioned` takes and returns, for the
 // layout benchmark's fixture in `gui`.

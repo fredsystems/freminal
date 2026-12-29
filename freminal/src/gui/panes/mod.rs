@@ -43,6 +43,7 @@ use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::pane_exit::{ChildInput, PaneDeath};
+use super::pane_preset::PanePreset;
 use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
@@ -209,6 +210,10 @@ pub struct Pane {
     /// window's initial title, as xterm's icon name starts as its title.
     pub icon_name: String,
 
+    /// The preset the pane was opened with: what it shows and does instead
+    /// of the global theme and bell.
+    pub preset: PanePreset,
+
     /// Per-pane GUI view state (scroll offset, selection, blink, mouse).
     pub view_state: ViewState,
 
@@ -371,7 +376,7 @@ impl Pane {
     /// empty `command_texts` cache, and `None` for
     /// [`Self::shell_histfile_last_seen`].  The caller supplies the
     /// initial `title` (typically `"Terminal"` or a layout-restored
-    /// title).
+    /// title), and the `preset` the pane was spawned with.
     ///
     /// Centralising this construction keeps the seven callsites in
     /// `tab_spawning`, `app_impl`, and the layout-restore path in step
@@ -381,6 +386,7 @@ impl Pane {
         channels: super::pty::TabChannels,
         window_post: Arc<Mutex<crate::gui::renderer::WindowPostRenderer>>,
         title: String,
+        preset: PanePreset,
     ) -> Self {
         let mut view_state = super::view_state::ViewState::new();
         view_state.last_sent_size = channels.spawn_grid;
@@ -400,6 +406,7 @@ impl Pane {
             bell_active: false,
             title_stack: TitleStack::new(),
             icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
+            preset,
             view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
@@ -1558,7 +1565,11 @@ fn collect_layout_panes<F>(
                 directory: cwd,
                 command: None,
                 shell: None,
-                env: std::collections::BTreeMap::new(),
+                env: freminal_common::preset::PresetEnv::default(),
+                // The name the pane has now, configured or not. The preset's
+                // own shell, command and env stay out: written beside the name
+                // they would win over later edits to the preset.
+                preset: pane.preset.name().map(str::to_owned),
                 title: if pane.title.is_empty() || pane.title == "Terminal" {
                     None
                 } else {
@@ -1604,7 +1615,8 @@ fn collect_layout_panes<F>(
                 directory: None,
                 command: None,
                 shell: None,
-                env: std::collections::BTreeMap::new(),
+                env: freminal_common::preset::PresetEnv::default(),
+                preset: None,
                 title: None,
                 active: false,
             });
@@ -1731,6 +1743,28 @@ pub(in crate::gui) enum TabBarPointer {
     Free,
 }
 
+/// Whether focus may follow the mouse this frame, and if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum HoverFocus {
+    /// Nothing holds it back.
+    Follows,
+    /// The tab bar owns the pointer.
+    TabBarHasPointer,
+    /// The terminals are held back: a dialog, a picker, a menu or the like is
+    /// open. Moving the focus under it would change which pane's surfaces can
+    /// cover it and take its keys.
+    OverlayOpen,
+}
+
+impl From<TabBarPointer> for HoverFocus {
+    fn from(tab_bar: TabBarPointer) -> Self {
+        match tab_bar {
+            TabBarPointer::Owned => Self::TabBarHasPointer,
+            TabBarPointer::Free => Self::Follows,
+        }
+    }
+}
+
 /// Decide whether a **non-active** pane should receive keyboard focus this
 /// frame.
 ///
@@ -1740,13 +1774,14 @@ pub(in crate::gui) enum TabBarPointer {
 ///
 /// - it was explicitly left-clicked (`left_clicked`), or
 /// - focus-follows-mouse is enabled (`focus_follows_mouse`), the pointer is
-///   currently over the pane's content rect (`pointer_over_content`), and the
-///   tab bar does not own the pointer (`tab_bar`).
+///   currently over the pane's content rect (`pointer_over_content`), and
+///   nothing holds the hover back (`hover`).
 ///
-/// Only the hover arm yields to the tab bar: dragging a tab across a split
-/// pane must not change the active pane, because the pointer's position then
-/// says nothing about where the user wants keyboard focus. A click is the
-/// user's explicit choice and is unaffected.
+/// Only the hover arm yields. Dragging a tab across a split pane must not
+/// change the active pane, because the pointer's position then says nothing
+/// about where the user wants keyboard focus, and neither does moving it about
+/// while an overlay is open. A click is the user's explicit choice and is
+/// unaffected.
 ///
 /// Following the mouse only changes the *focused* (keyboard target) pane; it
 /// never retargets in-flight mouse input.
@@ -1755,10 +1790,10 @@ pub(in crate::gui) const fn should_focus_inactive_pane(
     left_clicked: bool,
     focus_follows_mouse: bool,
     pointer_over_content: bool,
-    tab_bar: TabBarPointer,
+    hover: HoverFocus,
 ) -> bool {
     let follows_mouse =
-        focus_follows_mouse && pointer_over_content && matches!(tab_bar, TabBarPointer::Free);
+        focus_follows_mouse && pointer_over_content && matches!(hover, HoverFocus::Follows);
     left_clicked || follows_mouse
 }
 
@@ -1790,46 +1825,87 @@ mod tests {
 
     // ── should_focus_pane tests ───────────────────────────
 
-    use TabBarPointer::{Free, Owned};
+    use HoverFocus::{Follows, OverlayOpen, TabBarHasPointer};
 
     #[test]
     fn click_focuses_inactive_pane_regardless_of_ffm() {
         // A left-click on a non-active pane always transfers focus, even when
         // focus-follows-mouse is disabled and the pointer is not over it.
-        assert!(should_focus_inactive_pane(true, false, false, Free));
-        assert!(should_focus_inactive_pane(true, true, true, Free));
+        assert!(should_focus_inactive_pane(true, false, false, Follows));
+        assert!(should_focus_inactive_pane(true, true, true, Follows));
     }
 
     #[test]
     fn click_focuses_inactive_pane_even_while_the_tab_bar_owns_the_pointer() {
         // The click arm is the user's explicit choice; only the hover arm
         // yields to the tab bar.
-        assert!(should_focus_inactive_pane(true, false, false, Owned));
-        assert!(should_focus_inactive_pane(true, true, true, Owned));
+        assert!(should_focus_inactive_pane(
+            true,
+            false,
+            false,
+            TabBarHasPointer
+        ));
+        assert!(should_focus_inactive_pane(
+            true,
+            true,
+            true,
+            TabBarHasPointer
+        ));
     }
 
     #[test]
     fn hover_focuses_inactive_pane_only_when_ffm_enabled() {
         // Hover over a non-active pane focuses it only when focus-follows-mouse
         // is enabled.
-        assert!(should_focus_inactive_pane(false, true, true, Free));
-        assert!(!should_focus_inactive_pane(false, false, true, Free));
+        assert!(should_focus_inactive_pane(false, true, true, Follows));
+        assert!(!should_focus_inactive_pane(false, false, true, Follows));
     }
 
     #[test]
     fn hover_does_not_focus_inactive_pane_while_the_tab_bar_owns_the_pointer() {
         // A tab dragged over a split pane (or a cancelled drag still held)
         // must not switch the active pane, with focus-follows-mouse on.
-        assert!(!should_focus_inactive_pane(false, true, true, Owned));
-        assert!(!should_focus_inactive_pane(false, false, true, Owned));
+        assert!(!should_focus_inactive_pane(
+            false,
+            true,
+            true,
+            TabBarHasPointer
+        ));
+        assert!(!should_focus_inactive_pane(
+            false,
+            false,
+            true,
+            TabBarHasPointer
+        ));
     }
 
     #[test]
     fn no_focus_when_inactive_and_no_interaction() {
         // A non-active pane with no click and no pointer-over does not focus.
-        assert!(!should_focus_inactive_pane(false, true, false, Free));
-        assert!(!should_focus_inactive_pane(false, false, false, Free));
-        assert!(!should_focus_inactive_pane(false, true, false, Owned));
+        assert!(!should_focus_inactive_pane(false, true, false, Follows));
+        assert!(!should_focus_inactive_pane(false, false, false, Follows));
+        assert!(!should_focus_inactive_pane(
+            false,
+            true,
+            false,
+            TabBarHasPointer
+        ));
+    }
+
+    #[test]
+    fn hover_does_not_focus_inactive_pane_while_an_overlay_is_open() {
+        // Moving the focus under a picker could put a search bar over it, which
+        // would take the picker's keys.
+        assert!(!should_focus_inactive_pane(false, true, true, OverlayOpen));
+        // A click is unaffected.
+        assert!(should_focus_inactive_pane(true, true, true, OverlayOpen));
+        assert!(should_focus_inactive_pane(true, false, false, OverlayOpen));
+    }
+
+    #[test]
+    fn the_tab_bar_pointer_decides_whether_a_hover_follows() {
+        assert_eq!(HoverFocus::from(TabBarPointer::Free), Follows);
+        assert_eq!(HoverFocus::from(TabBarPointer::Owned), TabBarHasPointer);
     }
 
     // ── pane_at_pos tests ───────────────────────────────
@@ -2207,7 +2283,13 @@ mod tests {
             spawn_cell_px,
         };
         let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
-        let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());
+        let pane = Pane::from_channels(
+            PaneId(0),
+            channels,
+            window_post,
+            "p".to_owned(),
+            PanePreset::default(),
+        );
         (pane, input_rx)
     }
 
@@ -2296,7 +2378,13 @@ mod tests {
             spawn_cell_px: (0, 0),
         };
         let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
-        let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());
+        let pane = Pane::from_channels(
+            PaneId(0),
+            channels,
+            window_post,
+            "p".to_owned(),
+            PanePreset::default(),
+        );
 
         let weak = Arc::downgrade(&pane.reply_tx);
         assert!(weak.upgrade().is_some(), "handle is live while the pane is");

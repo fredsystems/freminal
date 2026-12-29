@@ -18,6 +18,8 @@ use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
+pub use crate::parse_detail::ParseDetail;
+use crate::preset::PresetsConfig;
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
 
@@ -72,10 +74,18 @@ pub struct Config {
     pub keyboard: KeyboardConfig,
     /// Text selection and the middle-click paste of the PRIMARY selection (Linux and BSD).
     pub selection: SelectionConfig,
+    /// Presets: named bundles of settings that a pane can be opened with, one `[presets.NAME]` table each. A name must not be blank. When more than one configuration file has a `[presets]` section, the one read last is used on its own: presets from different files are not combined. There are none by default.
+    // Always written, even when empty: the user's file has to be able to say
+    // "no presets", or deleting the last one would bring back those of an
+    // earlier file such as the system config.
+    pub presets: PresetsConfig,
     /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
-
+    // New sections go above this comment.
+    // A new section that holds secrets next to a value `validate` quotes needs
+    // its own table check; see the presets check (`TableOnly` in preset.rs)
+    // for why.
     /// Indicates which external tool manages this config file.
     ///
     /// When set (e.g. `"home-manager"`), the settings modal opens in read-only
@@ -122,6 +132,7 @@ impl Default for Config {
             progress: ProgressConfig::default(),
             keyboard: KeyboardConfig::default(),
             selection: SelectionConfig::default(),
+            presets: PresetsConfig::default(),
             keybindings: KeybindingsConfig::default(),
             managed_by: None,
             startup: StartupConfig::default(),
@@ -808,8 +819,9 @@ fn deserialize_file_transfer_password<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    // The serde message for a value of the wrong type quotes the value, and
-    // this one may be a password, so the failure says only what was expected.
+    // `ParseDetail` already drops the value from a wrong-type message. The
+    // overlap is deliberate: this field is always a secret, so its own error
+    // holds none either.
     let raw = Option::<String>::deserialize(deserializer).map_err(|_| {
         <D::Error as serde::de::Error>::custom("the file-transfer password must be a string")
     })?;
@@ -2336,13 +2348,14 @@ impl SelectionConfig {
 /// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(transparent)]
 pub struct KeybindingsConfig {
     /// Override map: action name → key combo string.
     ///
     /// Stored as flat key-value pairs so that the TOML representation is a
-    /// simple table of `action = "combo"` entries.
-    #[serde(flatten)]
+    /// simple table of `action = "combo"` entries. The struct is transparent
+    /// and not flattened so that an error keeps the position of its entry.
+    #[serde(deserialize_with = "crate::preset::string_table")]
     pub overrides: HashMap<String, String>,
 }
 
@@ -2382,6 +2395,7 @@ struct ConfigPartial {
     pub progress: Option<ProgressConfig>,
     pub keyboard: Option<KeyboardConfig>,
     pub selection: Option<SelectionConfig>,
+    pub presets: Option<PresetsConfig>,
     pub keybindings: Option<KeybindingsConfig>,
     pub managed_by: Option<String>,
     pub startup: Option<StartupConfig>,
@@ -2479,6 +2493,11 @@ impl Config {
         if let Some(selection) = partial.selection {
             self.selection = selection;
         }
+        // Replaced as a whole, not merged by name, so that a later file can
+        // remove a preset.
+        if let Some(presets) = partial.presets {
+            self.presets = presets;
+        }
         if let Some(keybindings) = partial.keybindings {
             // Merge override maps: later layers add to / overwrite earlier ones.
             for (action, combo) in keybindings.overrides {
@@ -2547,6 +2566,8 @@ impl Config {
         self.managed_by.is_some()
     }
 
+    /// Before quoting a value of a new section here, read the comment after the
+    /// section fields of [`Config`].
     fn validate(&self) -> Result<(), ConfigError> {
         if !(4.0..=96.0).contains(&self.font.size) {
             return Err(ConfigError::Validation(format!(
@@ -2602,6 +2623,10 @@ impl Config {
             )));
         }
 
+        self.presets
+            .validate()
+            .map_err(|error| ConfigError::Validation(error.to_string()))?;
+
         // Validate keybinding overrides: every action name must be recognized,
         // and every combo string must parse (or be "none" / empty to disable).
         for (action_str, combo_str) in &self.keybindings.overrides {
@@ -2643,48 +2668,6 @@ impl Config {
 // ---------------------------------------------------------------------------------------------
 //  Errors
 // ---------------------------------------------------------------------------------------------
-/// Where in a config text a parse failed, and why, without any of its text.
-///
-/// `toml::de::Error` displays a snippet of the offending line, and a line of a
-/// config can hold the file-transfer password. This keeps the parser's message
-/// and the position and drops the snippet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseDetail {
-    message: String,
-    /// 1-based line and column of the start of the error, when it has a span.
-    position: Option<(usize, usize)>,
-}
-
-impl ParseDetail {
-    pub(crate) fn new(error: &toml::de::Error, source: &str) -> Self {
-        let position = error.span().map(|span| {
-            let mut start = span.start.min(source.len());
-            while !source.is_char_boundary(start) {
-                start -= 1;
-            }
-            let before = &source[..start];
-            let line = before.matches('\n').count() + 1;
-            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-            (line, before[line_start..].chars().count() + 1)
-        });
-        Self {
-            message: error.message().to_owned(),
-            position,
-        }
-    }
-}
-
-impl std::fmt::Display for ParseDetail {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.position {
-            Some((line, column)) => {
-                write!(f, "line {line}, column {column}: {}", self.message)
-            }
-            None => f.write_str(&self.message),
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("I/O error reading {path}: {source}")]
@@ -2777,6 +2760,7 @@ pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), C
     cfg.shell.sanitize_term(&mut warnings);
     cfg.ui
         .warn_about_transparent_background_colors(&mut warnings);
+    cfg.presets.warn_about_unusable_env(&mut warnings);
     cfg.validate()?;
     Ok((cfg, warnings))
 }
@@ -2891,8 +2875,9 @@ pub fn config_layer_paths_with(
 /// never persisted to disk.
 ///
 /// On Unix a new file is created readable by its owner alone, and an existing
-/// file is made so when `config` holds a file-transfer password; see
-/// `write_config_file`. A mode that cannot be set never fails the save.
+/// file is made so when `config` holds a file-transfer password or a preset
+/// with environment variables; see `write_config_file`. A mode that cannot be
+/// set never fails the save.
 ///
 /// # Errors
 ///
@@ -2919,10 +2904,12 @@ pub fn save_config(config: &Config, path: Option<&Path>) -> Result<(), ConfigErr
     let toml_str =
         toml::to_string_pretty(config).map_err(|e| ConfigError::Serialize(e.to_string()))?;
 
-    let contents = if config.security.kitty_file_transfer_password.is_some() {
-        ConfigContents::HoldsPassword
+    let contents = if config.security.kitty_file_transfer_password.is_some()
+        || config.presets.any_sets_env()
+    {
+        ConfigContents::HoldsSecrets
     } else {
-        ConfigContents::NoPassword
+        ConfigContents::NoSecrets
     };
     write_config_file(&target, &toml_str, contents).map_err(|source| ConfigError::Write {
         path: target,
@@ -3300,6 +3287,7 @@ pub(crate) mod test_env {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preset::{Preset, PresetEnv};
 
     /// Minimal wrapper used to assert the TOML key/value form of
     /// [`GutterPosition`] independent of the full [`Config`] document.
@@ -4838,6 +4826,21 @@ mode = "none"
         original.selection.middle_click_paste = !Config::default().selection.middle_click_paste;
         original.selection.word_characters = WordCharacterSet::new(":,→");
         original.selection.word_characters_forward = WordCharacterSet::new("-");
+        let preset = Preset {
+            dark_theme: Some("dracula".to_owned()),
+            light_theme: Some("catppuccin-latte".to_owned()),
+            bell: Some(BellMode::Both),
+            shell: Some("/bin/zsh".to_owned()),
+            command: Some("ssh build-host".to_owned()),
+            env: PresetEnv::new(std::collections::BTreeMap::from([(
+                "AWS_PROFILE".to_owned(),
+                "work".to_owned(),
+            )])),
+        };
+        original
+            .presets
+            .by_name
+            .insert("work".to_owned(), preset.clone());
         original
             .keybindings
             .overrides
@@ -5032,6 +5035,11 @@ mode = "none"
             loaded.onboarding.first_run_complete, original.onboarding.first_run_complete,
             "onboarding section dropped"
         );
+        assert_eq!(
+            loaded.presets.get("work"),
+            Some(&preset),
+            "presets section dropped"
+        );
 
         // Exhaustiveness guard: this destructure has NO `..` rest pattern, so
         // adding a new field to `Config` breaks compilation here until the
@@ -5064,6 +5072,7 @@ mode = "none"
             progress: _,
             keyboard: _,
             selection: _,
+            presets: _,
             keybindings: _,
             managed_by: _,
             startup: _,
@@ -5470,6 +5479,88 @@ mode = "both"
                 toml_str.contains(&format!("macos_option_as_alt = \"{text}\"")),
                 "expected macos_option_as_alt = {text:?} in:\n{toml_str}"
             );
+        }
+    }
+
+    /// The error for `text`, which must not show `value`.
+    fn parse_error_without(text: &str, value: &str) -> String {
+        let err = Config::from_toml_str(text).expect_err(text);
+        for shown in [err.to_string(), format!("{err:?}"), format!("{err:#?}")] {
+            assert!(!shown.contains(value), "{text}: {shown}");
+        }
+        err.to_string()
+    }
+
+    #[test]
+    fn a_parse_error_names_the_key_and_never_the_value() {
+        for (text, value, shown) in [
+            (
+                "[presets.work]\nbell = \"loud\"",
+                "loud",
+                "line 2, column 8: presets.work.bell: unknown variant, expected one of \
+                 `visual`, `none`, `audio`, `both`",
+            ),
+            (
+                "presets = { work = { bell = \"loud\" } }",
+                "loud",
+                "line 1, column 29: presets.work.bell: unknown variant, expected one of \
+                 `visual`, `none`, `audio`, `both`",
+            ),
+            (
+                "[security]\nallow_clipboard_read = \"SECRET\"",
+                "SECRET",
+                "line 2, column 24: security.allow_clipboard_read: invalid type: string, \
+                 expected a boolean",
+            ),
+            (
+                "security = \"kitty_file_transfer_password=SECRET\"",
+                "SECRET",
+                "line 1, column 12: security: invalid type: string, expected struct \
+                 SecurityConfig",
+            ),
+            (
+                "[keybindings]\ncopy = 90210",
+                "90210",
+                "line 2, column 8: keybindings.copy: invalid type: integer, expected a string",
+            ),
+            (
+                "[presets.\"a.b \\\"q\\\"\\n\"]\nbell = \"SECRET\"",
+                "SECRET",
+                "line 2, column 8: presets.\"a.b \\\"q\\\"\\n\".bell: unknown variant, \
+                 expected one of `visual`, `none`, `audio`, `both`",
+            ),
+        ] {
+            let err = parse_error_without(text, value);
+            assert!(err.ends_with(shown), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_names_no_key_and_quotes_nothing() {
+        for (text, shown) in [
+            (
+                "[security]\nkitty_file_transfer_password = \"SECRET",
+                "line 2, column 39: invalid basic string, expected `\"`",
+            ),
+            (
+                "[font]\nsize = 1\nsize = 90210",
+                "line 3, column 1: duplicate key",
+            ),
+            (
+                "font = SECRET",
+                "line 1, column 8: string values must be quoted, expected literal string",
+            ),
+        ] {
+            let value = if text.contains("SECRET") {
+                "SECRET"
+            } else {
+                "90210"
+            };
+            let err = parse_error_without(text, value);
+            assert!(err.ends_with(shown), "{err}");
+            for key in ["security", "kitty", "font:", "size"] {
+                assert!(!err.contains(key), "{err}");
+            }
         }
     }
 
@@ -6907,6 +6998,43 @@ path = "/tmp/my.frag"
         let fresh = dir.path().join("fresh.toml");
         save_config(&Config::default(), Some(&fresh)).expect("save");
         assert_eq!(mode(&fresh), 0o600, "a new file is owner only");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_config_makes_the_file_private_only_when_a_preset_sets_env() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode =
+            |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        let mut cfg = Config::default();
+        cfg.presets.by_name.insert(
+            "work".to_owned(),
+            Preset {
+                command: Some("top".to_owned()),
+                ..Preset::default()
+            },
+        );
+        save_config(&cfg, Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o644, "no env: the mode is kept");
+
+        cfg.presets.by_name.insert(
+            "secret".to_owned(),
+            Preset {
+                env: PresetEnv::new(std::collections::BTreeMap::from([(
+                    "TOKEN".to_owned(),
+                    "s3cret".to_owned(),
+                )])),
+                ..Preset::default()
+            },
+        );
+        save_config(&cfg, Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o600, "a preset with env: owner only");
     }
 
     // --- save_config / load_config with explicit path ---

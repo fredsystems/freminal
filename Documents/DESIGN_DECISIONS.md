@@ -8360,6 +8360,74 @@ Not done: matches across lines, and searching a whole tab or window.
 
 ---
 
+## Presets (Task 78)
+
+A preset is a named bundle of theme, shell, startup command, environment and bell, chosen when a
+tab or pane is opened or switched to on a live pane. It is called a preset because `[chrome]
+profile` already means something else and "workspace" would read as a layout.
+
+### Not a configuration layer
+
+A preset is never merged into the live `Config`. A pane keeps the preset's name and what it
+resolved to, and every place that applies a global setting to a pane asks the pane for its answer.
+Merging was rejected for two reasons: config merging replaces whole sections, so a preset setting
+one key would reset the rest of that section, and Settings Apply serialises the whole live config,
+so a merged preset would be written into the user's global settings.
+
+Only settings that belong to a pane are in. Font family, font size and opacity belong to the
+window: one font manager's cell size sets the grid of every pane in it, and the window's fill and
+clear colour use one opacity.
+
+### Saved layouts hold the name only
+
+A saved layout or session records each pane's preset name and none of its values. Values written
+beside the name would win over later edits to the preset, and would copy `env` values into a
+second file. The consequence is accepted: a pane switched to another preset is restored with that
+preset's shell and environment, not those of the program that was running.
+
+A restored session does not type a preset's command, since the user did not ask for those panes
+just then. A split takes the focused pane's preset without the command, being a second shell and
+not a second run of what the preset starts.
+
+### One config file's presets replace another's
+
+A later config file's `[presets]` replaces the earlier one's whole, as every section but
+`[keybindings]` does. Merging by name breaks deleting: Settings Apply writes only the user's file,
+so a deleted preset that came from the system file would be back at the next load. Merging would
+first need a way to record a deletion. It follows that an empty `[presets]` is written, not left
+out.
+
+### Themes and backgrounds
+
+Two panes of one window can have different themes. The chrome is therefore drawn in the window's
+own theme, not the focused pane's, so that menus and tabs do not change colour with focus, and each
+pane is told what colour lies beneath it and paints its own background when that differs.
+
+Every theme sent to a running pane is built by one function (`theme_event` in the GUI's window
+state), so the preset rules are applied in one place. A push that forgets them gives a preset pane
+the global theme.
+
+### Parse errors drop values and keep keys
+
+A config or layout parse error gives the line and column, names the key when the file is valid TOML,
+and never quotes the value: the
+message reaches the log and a toast, and any value may be a secret. Keys are not secrets, and an
+error with neither would be useless. This covers only what the parser reports. Validation runs on
+values that loaded, and quotes some on purpose (an unknown theme name). Because a derived struct
+can also be read from a list, `[presets]` and each preset are required to be tables: otherwise a
+misplaced `env = ["..."]` would load as a theme name and be quoted. A new section that holds
+secrets beside a value that validation quotes needs the same check. `Debug` is separate: a type
+holding secrets needs its own.
+
+### A Settings editor refuses text it cannot accept
+
+While an edited box holds something invalid, Apply, OK and the close prompt's Save refuse and point
+to it, because saving would silently keep the old value. A value that came from the file and was
+not edited is saved back as it was, even if the editor would refuse it, so that a config written by
+hand or by Nix never has to be repaired in order to change another setting.
+
+---
+
 ## Workspace Lint Configuration (issue 552)
 
 ### Where the lints live

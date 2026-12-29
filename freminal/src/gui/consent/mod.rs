@@ -36,6 +36,7 @@ mod paste;
 mod protocol;
 mod wire;
 
+use crate::gui::window_overlay::window_layer;
 use std::collections::VecDeque;
 
 use freminal_common::buffer_states::consent::{ConsentId, ConsentNotAsked};
@@ -395,6 +396,12 @@ pub(in crate::gui) struct ConsentQueue {
     /// The prompt drawn as the head on the last frame. A head that differs
     /// from it is on screen for the first time and cannot be answered yet.
     drawn_head: Option<ConsentPromptId>,
+    /// The head that is owed one more frame before it can be answered,
+    /// because something else was in the foreground when it first appeared.
+    owed_a_frame: Option<ConsentPromptId>,
+    /// The layer the last head was drawn in. It is still counted as on screen
+    /// for the frame after that prompt leaves, and is not something else.
+    drawn_layer: Option<egui::LayerId>,
     /// The raw value of the next [`ConsentPromptId`].
     next_id: u64,
 }
@@ -537,7 +544,7 @@ impl ConsentQueue {
     /// the one on screen and has been drawn. `None` otherwise: a close prompt
     /// that is not shown is never answered by a key.
     pub(in crate::gui) fn take_shown_close(&mut self) -> Option<ConsentRequest> {
-        let drawn = self.drawn_head;
+        let drawn = self.drawn_head.filter(|&id| self.owed_a_frame != Some(id));
         let shown_is_close = self.entries.front().is_some_and(|entry| {
             entry.request.kind() == RequestKind::Close && drawn == Some(entry.id)
         });
@@ -583,6 +590,13 @@ impl ConsentQueue {
         id
     }
 
+    /// The egui layer the head prompt is drawn in.
+    pub(in crate::gui) fn layer(&self) -> Option<egui::LayerId> {
+        self.entries
+            .front()
+            .map(|head| window_layer(head.request.title()))
+    }
+
     /// Render the head prompt for one frame and return what the user did.
     ///
     /// Only the head is drawn. When the user resolves it, it leaves the queue
@@ -596,8 +610,27 @@ impl ConsentQueue {
         // A prompt that has just become the head, however it got there, is
         // shown but not answerable until it has been on screen for a frame: the
         // keys and clicks of this frame were meant for whatever came before.
-        let first_draw = self.drawn_head != Some(head.id);
+        //
+        // With something else in the foreground, one frame is not enough.
+        // egui measures a window it has not shown before in a pass that paints
+        // nothing, and a window it has shown before stays below what was
+        // pressed as it arrived, so the first frame may show the other thing
+        // on top.
+        let layer = window_layer(head.request.title());
+        let first_draw = if self.drawn_head == Some(head.id) {
+            self.owed_a_frame.take() == Some(head.id)
+        } else {
+            let before = self.drawn_layer;
+            let company = ctx.memory(|memory| {
+                memory.areas().visible_layer_ids().iter().any(|&other| {
+                    other.order == layer.order && other != layer && Some(other) != before
+                })
+            });
+            self.owed_a_frame = company.then_some(head.id);
+            true
+        };
         self.drawn_head = Some(head.id);
+        self.drawn_layer = Some(layer);
 
         let repeat = head.request.key_repeat();
         let escape = key_state(ctx, egui::Key::Escape, repeat);
@@ -633,6 +666,8 @@ impl ConsentQueue {
         let confirm_label = head.request.confirm_label();
         let cancel_label = head.request.cancel_label();
         egui::Window::new(title)
+            .id(layer.id)
+            .order(layer.order)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -989,14 +1024,16 @@ mod tests {
     #[test]
     fn escape_cancels_a_close_prompt() {
         let mut queue = ConsentQueue::default();
-        queue.open_close(close_prompt(CloseScope::Tab(2)));
+        queue.open_close(close_prompt(CloseScope::Tab(TabId::offset(2))));
 
         let ctx = egui::Context::default();
         let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]);
 
         assert_eq!(
             outcome,
-            ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Tab(2))))
+            ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Tab(
+                TabId::offset(2)
+            ))))
         );
         assert!(!queue.is_open());
     }
@@ -1004,9 +1041,9 @@ mod tests {
     #[test]
     fn reopening_close_leaves_one_close_prompt_at_the_head_under_a_new_id() {
         let mut queue = ConsentQueue::default();
-        queue.open_close(close_prompt(CloseScope::Pane));
+        queue.open_close(close_prompt(CloseScope::Pane(PaneId::first())));
         queue.open_broadcast(prompt(1));
-        queue.open_close(close_prompt(CloseScope::Tab(1)));
+        queue.open_close(close_prompt(CloseScope::Tab(TabId::offset(1))));
         let before = queue.shown_id();
 
         queue.open_close(close_prompt(CloseScope::Window));
@@ -1066,14 +1103,16 @@ mod tests {
     fn a_shown_close_prompt_is_taken() {
         let mut queue = ConsentQueue::default();
         queue.open_broadcast(prompt(1));
-        queue.open_close(close_prompt(CloseScope::Pane));
+        queue.open_close(close_prompt(CloseScope::Pane(PaneId::first())));
         // Taken only once drawn: a prompt not yet on screen is not answered.
         assert_eq!(queue.take_shown_close(), None);
         headless_frame(&mut queue, &egui::Context::default(), Vec::new());
 
         assert_eq!(
             queue.take_shown_close(),
-            Some(ConsentRequest::Close(close_prompt(CloseScope::Pane)))
+            Some(ConsentRequest::Close(close_prompt(CloseScope::Pane(
+                PaneId::first()
+            ))))
         );
         assert_eq!(queue.entries.len(), 1);
         assert_eq!(queue.take_shown_close(), None);
@@ -1086,7 +1125,7 @@ mod tests {
         let id = queue.allocate_id();
         queue.entries.push_back(ConsentEntry {
             id,
-            request: ConsentRequest::Close(close_prompt(CloseScope::Pane)),
+            request: ConsentRequest::Close(close_prompt(CloseScope::Pane(PaneId::first()))),
         });
         let before: Vec<_> = queue.entries.iter().cloned().collect();
 
@@ -1269,7 +1308,7 @@ mod tests {
     fn only_a_paste_prompt_counts_as_a_queued_paste() {
         let mut queue = ConsentQueue::default();
         queue.open_broadcast(prompt(1));
-        queue.open_close(close_prompt(CloseScope::Pane));
+        queue.open_close(close_prompt(CloseScope::Pane(PaneId::first())));
         assert!(!queue.has_paste());
 
         queue.open_paste(Some(paste_prompt("x")));
@@ -1943,5 +1982,150 @@ mod tests {
             headless_frame(&mut queue, &ctx, tap(egui::Key::Enter)),
             ConsentOutcome::Confirmed(request(2))
         );
+    }
+
+    // ── a toast that never leaves ──────────────────────────────────────
+
+    /// What is in the foreground beside the prompt.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Toasts {
+        Nothing,
+        One,
+        Several,
+        /// One more arrives in each frame.
+        Arriving,
+    }
+
+    const LASTING: [Toasts; 3] = [Toasts::One, Toasts::Several, Toasts::Arriving];
+
+    /// The key that answers a prompt.
+    #[derive(Debug, Clone, Copy)]
+    enum Answer {
+        /// The prompt's own confirm chord.
+        Confirm,
+        Escape,
+    }
+
+    /// A fresh press of `answer`'s key: released first, so that egui does not
+    /// report it as the repeat of a held key.
+    fn press(request: &ConsentRequest, answer: Answer) -> Vec<egui::Event> {
+        let (pressed, modifiers) = match answer {
+            Answer::Escape => (egui::Key::Escape, egui::Modifiers::NONE),
+            Answer::Confirm => (
+                egui::Key::Enter,
+                match request.confirm_chord() {
+                    ConfirmChord::Enter => egui::Modifiers::NONE,
+                    ConfirmChord::CtrlEnter => egui::Modifiers::CTRL,
+                    ConfirmChord::CommandEnter => egui::Modifiers::COMMAND,
+                },
+            ),
+        };
+        let event = |down| egui::Event::Key {
+            key: pressed,
+            physical_key: Some(pressed),
+            pressed: down,
+            repeat: false,
+            modifiers,
+        };
+        vec![
+            egui::Event::ModifiersChanged(modifiers),
+            event(false),
+            event(true),
+        ]
+    }
+
+    /// Show `queue`'s prompt beside `toasts`, pressing `answer`'s key in every
+    /// frame, and return the number of the frame that answered it, the first
+    /// being 1.
+    ///
+    /// The second frame is already past a protocol prompt's arming delay, so
+    /// that only the wait for the foreground can hold it there.
+    fn answering_frame(mut queue: ConsentQueue, toasts: Toasts, answer: Answer) -> usize {
+        let ctx = egui::Context::default();
+        let mut fonts = crate::gui::font_manager::FontManager::new_for_tests(
+            &freminal_common::config::Config::default(),
+            1.0,
+        )
+        .expect("fonts");
+        let mut stack = crate::gui::toast::ToastStack::default();
+        let push = |stack: &mut crate::gui::toast::ToastStack| {
+            stack.push_arrived(
+                "lasting",
+                crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+            );
+        };
+        match toasts {
+            Toasts::Nothing => {}
+            Toasts::One | Toasts::Arriving => push(&mut stack),
+            Toasts::Several => (0..3).for_each(|_| push(&mut stack)),
+        }
+
+        let mut run = |queue: &mut ConsentQueue,
+                       stack: &mut crate::gui::toast::ToastStack,
+                       time: f64,
+                       events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                time: Some(time),
+                ..egui::RawInput::default()
+            };
+            let mut outcome = ConsentOutcome::Idle;
+            let mut output = ctx.run_ui(raw, |ui| {
+                outcome = queue.show(ui.ctx());
+                stack.draw_for_test(ui.ctx(), &mut fonts);
+            });
+            output.textures_delta.clear();
+            outcome
+        };
+        // The toasts are on screen before the prompt arrives.
+        let head = queue.entries.pop_front().expect("a prompt");
+        for _ in 0..2 {
+            run(&mut queue, &mut stack, 0.0, Vec::new());
+        }
+        let events = press(&head.request, answer);
+        queue.entries.push_front(head);
+
+        for (number, time) in (1..).zip([1.0, 1.0 + ARMED_AT, 1.1 + ARMED_AT]) {
+            if toasts == Toasts::Arriving {
+                push(&mut stack);
+            }
+            let outcome = run(&mut queue, &mut stack, time, events.clone());
+            match (&outcome, answer) {
+                (ConsentOutcome::Idle, _) => {}
+                (ConsentOutcome::Confirmed(_), Answer::Confirm)
+                | (ConsentOutcome::Cancelled(_), Answer::Escape) => return number,
+                _ => panic!("{answer:?} gave {outcome:?}"),
+            }
+        }
+        panic!("{toasts:?}, {answer:?}: not answered in three frames");
+    }
+
+    /// A queue holding one prompt of `kind`, `protocol` being the protocol
+    /// one.
+    fn queued(kind: RequestKind, protocol: &ProtocolPrompt) -> ConsentQueue {
+        let mut queue = ConsentQueue::default();
+        match kind {
+            RequestKind::Broadcast => queue.open_broadcast(prompt(1)),
+            RequestKind::Close => queue.open_close(close_prompt(CloseScope::Window)),
+            RequestKind::Paste => queue.open_paste(Some(paste_prompt("a\nb"))),
+            RequestKind::Protocol => queue.open_protocol(protocol.clone()),
+        }
+        queue
+    }
+
+    #[test]
+    fn a_lasting_toast_costs_a_prompt_one_extra_frame() {
+        use RequestKind::{Broadcast, Close, Paste, Protocol};
+        let (protocol, _tx, _rx) = protocol_prompt(not_offered(), 1);
+        for kind in [Broadcast, Close, Paste, Protocol] {
+            for answer in [Answer::Confirm, Answer::Escape] {
+                let answered = |toasts| answering_frame(queued(kind, &protocol), toasts, answer);
+                // Alone, only the first frame is refused.
+                assert_eq!(answered(Toasts::Nothing), 2, "{kind:?} {answer:?}");
+                for toasts in LASTING {
+                    assert_eq!(answered(toasts), 3, "{kind:?} {answer:?} {toasts:?}");
+                }
+            }
+        }
     }
 }

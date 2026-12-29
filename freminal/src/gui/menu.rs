@@ -3,6 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use super::window_overlay::window_layer;
 use egui;
 use freminal_common::config::TabTitlePolicy;
 use freminal_common::keybindings::KeyAction;
@@ -46,6 +47,12 @@ use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
 use super::{TabBarAction, TabBarOutput};
 use freminal_common::tab_group::GroupCollapse;
+
+/// The title of the "About" dialog.
+pub(super) const ABOUT_TITLE: &str = "About Freminal";
+
+/// The title of the prompt for a new layout's name.
+pub(super) const SAVE_LAYOUT_TITLE: &str = "Save Layout";
 
 /// How the overflow menu resolves a tab's name.
 #[derive(Clone, Copy)]
@@ -641,8 +648,11 @@ impl super::FreminalGui {
             // Clone to avoid holding an immutable borrow of `self` while
             // the loop body needs `&mut self`.
             let layouts = self.discovered_layouts.clone();
+            let list = ui.unique_id();
             for summary in &layouts {
-                if ui.button(&summary.name).clicked() {
+                // Named after the file, as two layouts may share a name.
+                let id = list.with(("layout_entry", &summary.path));
+                if named_entry(ui, id, |ui| ui.button(&summary.name)).clicked() {
                     self.queue_layout_load(summary);
                     ui.close();
                 }
@@ -841,7 +851,10 @@ impl super::FreminalGui {
         }
 
         let mut open = true;
-        egui::Window::new("About Freminal")
+        let layer = window_layer(ABOUT_TITLE);
+        egui::Window::new(ABOUT_TITLE)
+            .id(layer.id)
+            .order(layer.order)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -889,13 +902,30 @@ impl super::FreminalGui {
     /// Render the "Tab" dropdown menu contents.
     ///
     /// Returns a `TabBarAction` if the user clicked a tab management item.
-    pub(super) fn show_tab_menu(&self, ui: &mut egui::Ui, win: &PerWindowState) -> TabBarAction {
+    /// "New Tab with Preset..." has none: it queues its `KeyAction` onto
+    /// `win.pending_menu_actions`, as the Edit menu's entries do.
+    pub(super) fn show_tab_menu(
+        &self,
+        ui: &mut egui::Ui,
+        win: &mut PerWindowState,
+    ) -> TabBarAction {
         if ui
             .add(self.menu_button_for("New Tab", KeyAction::NewTab))
             .clicked()
         {
             ui.close();
             return TabBarAction::NewTab;
+        }
+
+        if ui
+            .add_enabled(
+                self.applies(KeyAction::NewTabWithPreset, win),
+                self.menu_button_for("New Tab with Preset...", KeyAction::NewTabWithPreset),
+            )
+            .clicked()
+        {
+            win.pending_menu_actions.push(KeyAction::NewTabWithPreset);
+            ui.close();
         }
 
         let active = win.tabs.active_index();
@@ -1021,6 +1051,19 @@ impl super::FreminalGui {
             } else {
                 tab.zoomed_pane = Some(current);
             }
+            ui.close();
+        }
+
+        ui.separator();
+
+        if ui
+            .add_enabled(
+                self.applies(KeyAction::SwitchPreset, win),
+                self.menu_button_for("Switch Preset...", KeyAction::SwitchPreset),
+            )
+            .clicked()
+        {
+            win.pending_menu_actions.push(KeyAction::SwitchPreset);
             ui.close();
         }
     }
@@ -1966,11 +2009,11 @@ impl super::FreminalGui {
         output
     }
 
-    /// The theme `win`'s chrome is drawn in: the one the Settings window is
-    /// previewing, or else the configured one.
+    /// The theme `win`'s chrome is drawn in, and so the colour of the window
+    /// fill beneath its panes: the one the Settings window is previewing, or
+    /// else the configured one.
     pub(super) fn chrome_palette(&self, win: &PerWindowState) -> &'static ThemePalette {
-        self.preview_theme
-            .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette)
+        self.shown_theme(win.os_color_scheme).palette
     }
 
     /// The theme the overflow menu draws its group headers' swatches in: only
@@ -2353,6 +2396,7 @@ impl super::FreminalGui {
         let mut tooltip = TabBarTooltip::Idle;
         let active = tabs.active_index();
         let indent = ui.spacing().indent;
+        let list = ui.unique_id();
         let mut show_entry = |ui: &mut egui::Ui, index: usize, tab: &Tab| {
             let activity = if index == active {
                 TabActivity::Active
@@ -2371,7 +2415,8 @@ impl super::FreminalGui {
             atoms.push_right(egui::Atom::grow());
 
             let entry = egui::Button::selectable(activity == TabActivity::Active, atoms).truncate();
-            let response = ui.add(entry);
+            let id = list.with(("overflow_entry", tab.id));
+            let response = named_entry(ui, id, |ui| ui.add(entry));
             if response.clicked() {
                 if activity == TabActivity::Background {
                     action = TabBarAction::SwitchTo(index);
@@ -2410,7 +2455,7 @@ impl super::FreminalGui {
                 }
                 ui.scope(|ui| {
                     ui.visuals_mut().indent_has_left_vline = false;
-                    ui.indent(("overflow_group_entry", index), |ui| {
+                    ui.indent(("overflow_group_entry", tab.id), |ui| {
                         show_entry(ui, index, tab);
                     });
                 });
@@ -3412,7 +3457,10 @@ impl super::FreminalGui {
         let mut confirmed = false;
         let mut cancelled = false;
 
-        egui::Window::new("Save Layout")
+        let layer = window_layer(SAVE_LAYOUT_TITLE);
+        egui::Window::new(SAVE_LAYOUT_TITLE)
+            .id(layer.id)
+            .order(layer.order)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -3470,6 +3518,17 @@ impl super::FreminalGui {
     }
 }
 
+/// Draw a list entry so that egui knows its widgets by `id`, which names what
+/// the entry stands for and is unique among the frame's widgets.
+///
+/// egui otherwise numbers widgets by position, so when the list changes while it
+/// is open, keyboard focus or a press begun on an entry would pass to whatever
+/// moved into its place. The layout and drawing are those of the entry alone.
+fn named_entry<R>(ui: &mut egui::Ui, id: egui::Id, entry: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), entry)
+        .inner
+}
+
 #[cfg(test)]
 mod tests {
     use freminal_common::config::Config;
@@ -3492,8 +3551,10 @@ mod tests {
     use crate::gui::tab_strip_layout::{
         CHIP_MIN_WIDTH, OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabWidths,
     };
+    use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
+    use freminal_common::layout::LayoutSummary;
 
     fn window_id() -> WindowId {
         WindowId::for_test(1)
@@ -9585,6 +9646,298 @@ mod tests {
         );
     }
 
+    // ---- a menu list that changes while it is open ----
+
+    /// The keyboard focus rect, if a widget has the focus.
+    fn focus_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+        let id = ctx.memory(egui::Memory::focused)?;
+        ctx.read_response(id).map(|response| response.rect)
+    }
+
+    /// Shift+Tab through the open menu, from its last entry, until the entry
+    /// reading `title` has the keyboard focus.
+    /// Backwards, because in a grouped window Tab does not get from the strip
+    /// past a group's chip to the menu.
+    fn focus_entry(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        open: &BarFrame,
+        title: &str,
+    ) {
+        let entry = menu_text(open, title).center();
+        for _ in 0..40 {
+            if focus_rect(ctx).is_some_and(|rect| rect.contains(entry)) {
+                return;
+            }
+            let back = egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: Some(egui::Key::Tab),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            };
+            bar_frame(ctx, gui, win, NARROW, vec![back]);
+            bar_frame(ctx, gui, win, NARROW, Vec::new());
+        }
+        panic!("{title} never took the focus");
+    }
+
+    /// Ten tabs with the overflow menu open, grouped or not.
+    fn open_menu_of_ten(grouped: bool) -> (FreminalGui, PerWindowState, egui::Context, BarFrame) {
+        let (gui, mut win) = if grouped {
+            let (gui, win, _id) = grouped_window(10, 1..4, Some("work"));
+            (gui, win)
+        } else {
+            numbered_window(10)
+        };
+        win.tabs.switch_to(0).expect("switch");
+        let ctx = egui::Context::default();
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        (gui, win, ctx, open)
+    }
+
+    /// The tabs a list test focuses, with a tab above each that closes: a
+    /// flat list, a grouped tab, and an ungrouped tab below a group.
+    const LIST_CASES: [(bool, usize, usize); 4] =
+        [(false, 3, 1), (true, 2, 0), (true, 3, 1), (true, 6, 0)];
+
+    #[test]
+    fn keyboard_focus_stays_on_its_tab_when_a_tab_above_closes() {
+        for (grouped, focused, closed) in LIST_CASES {
+            let (gui, mut win, ctx, open) = open_menu_of_ten(grouped);
+            let title = numbered_titles(10)[focused].clone();
+            focus_entry(&ctx, &gui, &mut win, &open, &title);
+            let wanted = win.tabs.iter().nth(focused).expect("the tab").id;
+
+            win.tabs.close_tab(closed).expect("close");
+            bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, NARROW, vec![key(egui::Key::Enter)]);
+
+            assert_eq!(
+                chosen_tab(&frame, &win),
+                Some(wanted),
+                "grouped {grouped}, {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_does_nothing_after_the_focused_tab_closes() {
+        for (grouped, focused, _) in LIST_CASES {
+            let (gui, mut win, ctx, open) = open_menu_of_ten(grouped);
+            let title = numbered_titles(10)[focused].clone();
+            focus_entry(&ctx, &gui, &mut win, &open, &title);
+
+            win.tabs.close_tab(focused).expect("close");
+            bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, NARROW, vec![key(egui::Key::Enter)]);
+
+            assert!(
+                matches!(frame.action, TabBarAction::None),
+                "grouped {grouped}, {title}: Enter chose a neighbour"
+            );
+        }
+    }
+
+    /// The tab `frame` asked to switch to.
+    fn chosen_tab(frame: &BarFrame, win: &PerWindowState) -> Option<TabId> {
+        match frame.action {
+            TabBarAction::SwitchTo(index) => win.tabs.iter().nth(index).map(|tab| tab.id),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_press_on_an_entry_is_not_released_on_another_tab() {
+        for (grouped, pressed, closed) in LIST_CASES {
+            for gone in [closed, pressed] {
+                let (gui, mut win, ctx, open) = open_menu_of_ten(grouped);
+                let title = numbered_titles(10)[pressed].clone();
+                let pos = menu_text(&open, &title).center();
+                let moved = vec![egui::Event::PointerMoved(pos)];
+                bar_frame(&ctx, &gui, &mut win, NARROW, moved);
+                bar_frame(
+                    &ctx,
+                    &gui,
+                    &mut win,
+                    NARROW,
+                    vec![pointer_button(pos, true)],
+                );
+
+                // egui credits the release to the entry that was pressed,
+                // wherever it is now, so it may choose that tab only.
+                let tab = win.tabs.iter().nth(pressed).expect("the tab").id;
+                let wanted = (gone != pressed).then_some(tab);
+
+                win.tabs.close_tab(gone).expect("close");
+                bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+                let released = vec![pointer_button(pos, false)];
+                let frame = bar_frame(&ctx, &gui, &mut win, NARROW, released);
+
+                assert_eq!(
+                    chosen_tab(&frame, &win),
+                    wanted,
+                    "grouped {grouped}, {title}, tab {gone} gone"
+                );
+            }
+        }
+    }
+
+    // ---- the Layouts menu ----
+
+    /// A layout library file named `file`, showing as `name`, whose one tab
+    /// is titled `file` so that a queued layout says which file it came from.
+    fn layout_in(dir: &std::path::Path, file: &str, name: &str) -> LayoutSummary {
+        let path = dir.join(format!("{file}.toml"));
+        std::fs::write(
+            &path,
+            format!(
+                "[layout]\nname = \"{name}\"\n\n[[tabs]]\ntitle = \"{file}\"\n\n  \
+                 [[tabs.panes]]\n  id = \"main\"\n"
+            ),
+        )
+        .expect("write layout");
+        LayoutSummary {
+            name: name.to_owned(),
+            description: None,
+            path,
+        }
+    }
+
+    /// Draw the "Layouts" menu contents for one frame under `events`.
+    fn layouts_frame(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw_input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw_input, |ui| {
+            gui.show_layouts_menu(ui, win, window_id());
+        });
+        let mut texts = Vec::new();
+        let mut shown = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut texts, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    /// The tab title of the layout queued for loading: its file's name.
+    fn queued_file(gui: &FreminalGui) -> Option<String> {
+        gui.pending_load_layout
+            .as_ref()
+            .and_then(|queued| queued.layout.windows.first()?.tabs.first()?.title.clone())
+    }
+
+    /// Focus the `index`th layout entry: "Save Layout" comes first.
+    fn focus_layout(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        index: usize,
+    ) {
+        layouts_frame(ctx, gui, win, Vec::new());
+        for _ in 0..=(index + 1) {
+            layouts_frame(ctx, gui, win, vec![key(egui::Key::Tab)]);
+        }
+        layouts_frame(ctx, gui, win, Vec::new());
+    }
+
+    #[test]
+    fn a_focused_layout_keeps_the_focus_when_another_is_saved_above_it() {
+        // Two layouts may share a name: the file tells them apart.
+        for names in [["beta", "gamma"], ["same", "same"]] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (mut gui, mut win) = app_with_window();
+            gui.discovered_layouts = vec![
+                layout_in(dir.path(), "b", names[0]),
+                layout_in(dir.path(), "c", names[1]),
+            ];
+            let ctx = egui::Context::default();
+            focus_layout(&ctx, &mut gui, &mut win, 1);
+
+            gui.discovered_layouts
+                .insert(0, layout_in(dir.path(), "a", names[0]));
+            layouts_frame(&ctx, &mut gui, &mut win, Vec::new());
+            layouts_frame(&ctx, &mut gui, &mut win, vec![key(egui::Key::Enter)]);
+
+            assert_eq!(queued_file(&gui).as_deref(), Some("c"), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn enter_does_nothing_after_the_focused_layout_goes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut gui, mut win) = app_with_window();
+        gui.discovered_layouts = ["a", "b", "c"]
+            .map(|file| layout_in(dir.path(), file, file))
+            .to_vec();
+        let ctx = egui::Context::default();
+        focus_layout(&ctx, &mut gui, &mut win, 1);
+
+        gui.discovered_layouts.remove(1);
+        layouts_frame(&ctx, &mut gui, &mut win, Vec::new());
+        layouts_frame(&ctx, &mut gui, &mut win, vec![key(egui::Key::Enter)]);
+
+        assert_eq!(queued_file(&gui), None, "Enter loaded a neighbour");
+        assert_eq!(gui.pending_save_layout, None);
+    }
+
+    /// Press on the entry of "c", below "b", change the list with `change`,
+    /// release where the press was, and return the file of the layout that was
+    /// queued.
+    fn press_then_release_on_c(change: impl FnOnce(&mut Vec<LayoutSummary>)) -> Option<String> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut gui, mut win) = app_with_window();
+        gui.discovered_layouts = ["b", "c"]
+            .map(|file| layout_in(dir.path(), file, file))
+            .to_vec();
+        let ctx = egui::Context::default();
+        let texts = layouts_frame(&ctx, &mut gui, &mut win, Vec::new());
+        let pos = texts
+            .iter()
+            .find_map(|(text, rect)| (text == "c").then(|| rect.center()))
+            .expect("the entry of c");
+        layouts_frame(
+            &ctx,
+            &mut gui,
+            &mut win,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        layouts_frame(&ctx, &mut gui, &mut win, vec![pointer_button(pos, true)]);
+
+        change(&mut gui.discovered_layouts);
+        layouts_frame(&ctx, &mut gui, &mut win, Vec::new());
+        layouts_frame(&ctx, &mut gui, &mut win, vec![pointer_button(pos, false)]);
+        queued_file(&gui)
+    }
+
+    #[test]
+    fn a_press_on_a_layout_is_not_released_on_another() {
+        // Another is saved above it: the release is still the pressed entry's.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let above = layout_in(dir.path(), "a", "a");
+        let saved = press_then_release_on_c(|layouts| layouts.insert(0, above));
+        assert_eq!(saved.as_deref(), Some("c"));
+
+        // The entry above it goes: "c" moves up from under the pointer.
+        let removed = press_then_release_on_c(|layouts| {
+            layouts.remove(0);
+        });
+        assert_eq!(removed.as_deref(), Some("c"));
+
+        // The pressed entry itself goes, and another takes its place.
+        let below = layout_in(dir.path(), "d", "d");
+        let replaced = press_then_release_on_c(|layouts| layouts[1] = below);
+        assert_eq!(replaced, None);
+    }
+
     #[test]
     fn a_rename_of_a_tab_hidden_in_a_collapsed_group_is_cancelled() {
         let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
@@ -10053,9 +10406,15 @@ mod tests {
     fn the_editor_is_a_modal_for_the_layout_picker_and_keys() {
         let (mut gui, mut win, _id, _ctx) = window_with_open_editor();
         let _ = gui.welcome.dismiss();
-        assert!(gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(
+            gui.picker_cover(&win),
+            crate::gui::window_overlay::OverlayCover::Covered
+        );
         win.group_editor = None;
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(
+            gui.picker_cover(&win),
+            crate::gui::window_overlay::OverlayCover::Clear
+        );
     }
 
     #[test]
@@ -10096,7 +10455,7 @@ mod tests {
     fn tab_menu_frame(
         ctx: &egui::Context,
         gui: &FreminalGui,
-        win: &PerWindowState,
+        win: &mut PerWindowState,
         events: Vec<egui::Event>,
     ) -> (TabBarAction, Vec<(String, egui::Rect)>) {
         let raw = egui::RawInput {
@@ -10120,7 +10479,11 @@ mod tests {
     }
 
     /// Click the Tab menu's entry `label`, and return what the menu chose.
-    fn click_tab_menu_entry(gui: &FreminalGui, win: &PerWindowState, label: &str) -> TabBarAction {
+    fn click_tab_menu_entry(
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        label: &str,
+    ) -> TabBarAction {
         let ctx = egui::Context::default();
         tab_menu_frame(&ctx, gui, win, Vec::new());
         let (_, texts) = tab_menu_frame(&ctx, gui, win, Vec::new());
@@ -10140,7 +10503,7 @@ mod tests {
         win.tabs
             .set_group_collapse(id, GroupCollapse::Collapsed)
             .expect("collapses");
-        let next = click_tab_menu_entry(&gui, &win, "Next Tab");
+        let next = click_tab_menu_entry(&gui, &mut win, "Next Tab");
         assert!(matches!(next, TabBarAction::NextTab), "the key's action");
         gui.dispatch_tab_bar_action(next, &mut win);
         assert_eq!(win.tabs.active_index(), 3, "next skips the hidden tabs");
@@ -10149,7 +10512,7 @@ mod tests {
             Some(GroupCollapse::Collapsed),
             "and does not expand the group"
         );
-        let previous = click_tab_menu_entry(&gui, &win, "Previous Tab");
+        let previous = click_tab_menu_entry(&gui, &mut win, "Previous Tab");
         assert!(matches!(previous, TabBarAction::PrevTab));
         gui.dispatch_tab_bar_action(previous, &mut win);
         assert_eq!(win.tabs.active_index(), 0, "previous skips them too");
@@ -10160,13 +10523,13 @@ mod tests {
         // The group holds every tab, and the active one is in it.
         let (gui, mut win, _id) = grouped_window(3, 0..3, Some("all"));
         win.tabs.switch_to(1).expect("tab 1");
-        let action = click_tab_menu_entry(&gui, &win, "Collapse Tab's Group");
+        let action = click_tab_menu_entry(&gui, &mut win, "Collapse Tab's Group");
         assert!(matches!(action, TabBarAction::None), "a disabled entry");
 
         // With a tab outside the group, it works.
         let (gui, mut win, id) = grouped_window(4, 1..3, Some("some"));
         win.tabs.switch_to(1).expect("tab 1");
-        let action = click_tab_menu_entry(&gui, &win, "Collapse Tab's Group");
+        let action = click_tab_menu_entry(&gui, &mut win, "Collapse Tab's Group");
         assert!(matches!(action, TabBarAction::ToggleGroupCollapsed(group) if group == id));
     }
 
@@ -10331,6 +10694,314 @@ mod tests {
         assert_eq!(open(&switched), [false, true], "the hover moves on to Tab");
         let back = menu_bar_after(&ctx, &mut gui, &mut win, moved(edit));
         assert_eq!(open(&back), [true, false], "and back to Edit");
+    }
+
+    // ---- the preset entries ----
+
+    use crate::gui::chrome_damage::MenuDropdown;
+    use crate::gui::preset_picker::{PresetPickerOutcome, PresetSelection};
+
+    /// A menu entry that opens the preset list.
+    #[derive(Debug, Clone, Copy)]
+    enum PresetEntry {
+        NewTab,
+        Switch,
+    }
+
+    impl PresetEntry {
+        const ALL: [Self; 2] = [Self::NewTab, Self::Switch];
+
+        const fn menu(self) -> &'static str {
+            match self {
+                Self::NewTab => "Tab",
+                Self::Switch => "Pane",
+            }
+        }
+
+        const fn label(self) -> &'static str {
+            match self {
+                Self::NewTab => "New Tab with Preset...",
+                Self::Switch => "Switch Preset...",
+            }
+        }
+
+        const fn action(self) -> KeyAction {
+            match self {
+                Self::NewTab => KeyAction::NewTabWithPreset,
+                Self::Switch => KeyAction::SwitchPreset,
+            }
+        }
+    }
+
+    /// How a menu entry is pressed. egui closes a menu by itself on a pointer
+    /// click only, so the two are different paths.
+    #[derive(Debug, Clone, Copy)]
+    enum Press {
+        Pointer,
+        Keyboard,
+    }
+
+    /// An app with the preset `dim`, one window of one tab, and no welcome
+    /// overlay.
+    fn preset_app() -> (FreminalGui, PerWindowState) {
+        let config = crate::gui::pane_preset::test_support::with_presets(
+            Config::default(),
+            &[(
+                "dim",
+                crate::gui::pane_preset::test_support::looks(None, None, None),
+            )],
+        );
+        let (mut gui, _panes) = gui_with_windows(&config, &[1]);
+        let _ = gui.welcome.dismiss();
+        let win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        (gui, win)
+    }
+
+    /// One frame of the contents of the menu that holds `entry`, drawn
+    /// straight into the root ui. Returns the text it drew.
+    fn entry_menu_frame(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        entry: PresetEntry,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| match entry {
+            PresetEntry::NewTab => {
+                let chosen = gui.show_tab_menu(ui, win);
+                assert!(matches!(chosen, TabBarAction::None), "no tab bar action");
+            }
+            PresetEntry::Switch => gui.show_pane_menu(ui, win),
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in &output.shapes {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        shown
+    }
+
+    fn place_of(texts: &[(String, egui::Rect)], wanted: &str) -> egui::Pos2 {
+        texts
+            .iter()
+            .find_map(|(text, rect)| (text == wanted).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("{wanted} is not drawn: {texts:?}"))
+    }
+
+    /// Click the entry in its menu's contents.
+    fn click_preset_entry(gui: &FreminalGui, win: &mut PerWindowState, entry: PresetEntry) {
+        let ctx = egui::Context::default();
+        entry_menu_frame(&ctx, gui, win, entry, Vec::new());
+        let texts = entry_menu_frame(&ctx, gui, win, entry, Vec::new());
+        let at = place_of(&texts, entry.label());
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![pointer_button(at, true)],
+            vec![pointer_button(at, false)],
+        ] {
+            entry_menu_frame(&ctx, gui, win, entry, events);
+        }
+    }
+
+    #[test]
+    fn each_preset_entry_is_drawn_with_its_key_and_queues_its_action() {
+        for entry in PresetEntry::ALL {
+            let (gui, mut win) = preset_app();
+            let ctx = egui::Context::default();
+            entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let texts = entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let key = gui
+                .binding_map
+                .combo_for(entry.action())
+                .expect("the action is bound by default")
+                .display_platform();
+            let row = place_of(&texts, entry.label()).y;
+            assert!(
+                texts
+                    .iter()
+                    .any(|(text, rect)| *text == key && (rect.center().y - row).abs() < 2.0),
+                "{entry:?} shows {key}: {texts:?}"
+            );
+
+            click_preset_entry(&gui, &mut win, entry);
+
+            assert_eq!(win.pending_menu_actions, vec![entry.action()], "{entry:?}");
+        }
+    }
+
+    #[test]
+    fn each_preset_entry_queues_its_action_from_the_keyboard() {
+        for entry in PresetEntry::ALL {
+            let (gui, mut win) = preset_app();
+            let ctx = egui::Context::default();
+            entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let texts = entry_menu_frame(&ctx, &gui, &mut win, entry, Vec::new());
+            let at = place_of(&texts, entry.label());
+            let focused = |ctx: &egui::Context| {
+                ctx.memory(egui::Memory::focused)
+                    .and_then(|id| ctx.read_response(id))
+                    .is_some_and(|response| response.rect.contains(at))
+            };
+
+            let mut tabs = 0;
+            while !focused(&ctx) {
+                assert!(tabs < 12, "Tab never reaches {entry:?}");
+                entry_menu_frame(&ctx, &gui, &mut win, entry, vec![key(egui::Key::Tab)]);
+                tabs += 1;
+            }
+            assert_eq!(win.pending_menu_actions, Vec::<KeyAction>::new());
+            entry_menu_frame(&ctx, &gui, &mut win, entry, vec![key(egui::Key::Enter)]);
+
+            assert_eq!(win.pending_menu_actions, vec![entry.action()], "{entry:?}");
+        }
+    }
+
+    #[test]
+    fn switch_preset_is_disabled_without_a_pane_to_switch() {
+        let (gui, mut win) = preset_app();
+        win.tabs.active_tab_mut().active_pane =
+            crate::gui::panes::PaneIdGenerator::new(100).next_id();
+
+        click_preset_entry(&gui, &mut win, PresetEntry::Switch);
+
+        assert_eq!(win.pending_menu_actions, Vec::<KeyAction>::new());
+    }
+
+    /// One frame of the menu bar with the preset list over it, then the
+    /// queued menu actions, in the order `update()` does them.
+    fn bar_and_list_frame(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, egui::Rect)>, PresetPickerOutcome) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, SCREEN_HEIGHT),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut outcome = PresetPickerOutcome::Idle;
+        let mut output = ctx.run_ui(raw, |ui| {
+            let cover = gui.preset_picker_cover(win);
+            let (_, menu_open) = egui::Panel::top("menu_bar")
+                .show(ui, |ui| gui.show_menu_bar(ui, win, window_id()))
+                .inner;
+            let menu = if menu_open {
+                MenuDropdown::Open
+            } else {
+                MenuDropdown::Closed
+            };
+            outcome = gui.show_preset_picker(ui.ctx(), win, cover, menu, TabBarPopup::Closed);
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in std::mem::take(&mut output.shapes) {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        let mut deferred = Vec::new();
+        for queued in std::mem::take(&mut win.pending_menu_actions) {
+            FreminalGui::dispatch_menu_action(win, queued, &mut deferred);
+        }
+        for action in deferred {
+            gui.apply_deferred_action(action, win, window_id());
+        }
+        (shown, outcome)
+    }
+
+    fn bar_and_list_click(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        label: &str,
+    ) {
+        bar_and_list_frame(ctx, gui, win, Vec::new());
+        let (texts, _) = bar_and_list_frame(ctx, gui, win, Vec::new());
+        let at = place_of(&texts, label);
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![pointer_button(at, true)],
+            vec![pointer_button(at, false)],
+        ] {
+            bar_and_list_frame(ctx, gui, win, events);
+        }
+    }
+
+    /// Tab to the entry `label` of the open dropdown and press Enter.
+    fn bar_and_list_enter(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        label: &str,
+    ) {
+        bar_and_list_frame(ctx, gui, win, Vec::new());
+        let (texts, _) = bar_and_list_frame(ctx, gui, win, Vec::new());
+        let at = place_of(&texts, label);
+        let focused = |ctx: &egui::Context| {
+            ctx.memory(egui::Memory::focused)
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| response.rect.contains(at))
+        };
+        let mut tabs = 0;
+        while !focused(ctx) {
+            assert!(tabs < 30, "Tab never reaches {label}");
+            bar_and_list_frame(ctx, gui, win, vec![key(egui::Key::Tab)]);
+            tabs += 1;
+        }
+        bar_and_list_frame(ctx, gui, win, vec![key(egui::Key::Enter)]);
+    }
+
+    /// Through the real menu bar: the dropdown closes, the list it leaves
+    /// behind takes typing, and it is open for the entry's purpose.
+    #[test]
+    fn a_preset_entry_opens_the_list_for_its_purpose_and_it_takes_typing() {
+        for (entry, press) in PresetEntry::ALL
+            .into_iter()
+            .flat_map(|entry| [(entry, Press::Pointer), (entry, Press::Keyboard)])
+        {
+            let (mut gui, mut win) = preset_app();
+            let pane = win.tabs.active_tab().active_pane;
+            let ctx = egui::Context::default();
+
+            bar_and_list_click(&ctx, &mut gui, &mut win, entry.menu());
+            match press {
+                Press::Pointer => bar_and_list_click(&ctx, &mut gui, &mut win, entry.label()),
+                Press::Keyboard => bar_and_list_enter(&ctx, &mut gui, &mut win, entry.label()),
+            }
+            assert!(win.preset_picker.is_open(), "{entry:?} {press:?}");
+            bar_and_list_frame(&ctx, &mut gui, &mut win, Vec::new());
+            let (texts, _) = bar_and_list_frame(&ctx, &mut gui, &mut win, Vec::new());
+            assert!(
+                texts.iter().all(|(text, _)| text != entry.label()),
+                "{press:?}: the menu closed: {texts:?}"
+            );
+
+            let (_, outcome) = bar_and_list_frame(
+                &ctx,
+                &mut gui,
+                &mut win,
+                vec![egui::Event::Text("dim".to_owned()), key(egui::Key::Enter)],
+            );
+
+            let expected = match entry {
+                PresetEntry::NewTab => PresetPickerOutcome::Open("dim".to_owned()),
+                PresetEntry::Switch => PresetPickerOutcome::Switch {
+                    pane,
+                    to: PresetSelection::Named("dim".to_owned()),
+                },
+            };
+            assert_eq!(outcome, expected, "{entry:?} {press:?}");
+        }
     }
 }
 

@@ -27,6 +27,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::base_dirs::BaseDirs;
+use crate::parse_detail::ParseDetail;
 use serde::{Deserialize, Serialize};
 
 /// Rectangular window geometry.
@@ -106,13 +107,24 @@ impl WindowState {
         let Ok(content) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        toml::from_str(&content).unwrap_or_else(|e| {
-            tracing::warn!(
-                "window_state: failed to parse {}: {e}; using defaults",
-                path.display()
-            );
+        Self::parse(&content).unwrap_or_else(|detail| {
+            tracing::warn!("{}", Self::parse_warning(path, &detail));
             Self::default()
         })
+    }
+
+    /// Parse the contents of the file, or say what is wrong with them without
+    /// quoting them.
+    fn parse(content: &str) -> Result<Self, ParseDetail> {
+        toml::from_str(content).map_err(|error| ParseDetail::new(&error, content))
+    }
+
+    /// The warning to log when the file at `path` does not parse.
+    fn parse_warning(path: &Path, detail: &ParseDetail) -> String {
+        format!(
+            "window_state: failed to parse {}: {detail}; using defaults",
+            path.display()
+        )
     }
 
     /// Serialize to a pretty-printed TOML string.
@@ -213,6 +225,18 @@ pub fn window_state_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_parse_warning_names_the_key_and_quotes_no_value_or_line() {
+        let detail = WindowState::parse("main_windows = \"SECRET\"")
+            .expect_err("the value has the wrong type");
+
+        // The whole logged line.
+        assert_eq!(
+            WindowState::parse_warning(Path::new("dir/s.toml"), &detail),
+            "window_state: failed to parse dir/s.toml: line 1, column 16: main_windows: invalid type: string, expected a sequence; using defaults"
+        );
+    }
 
     #[test]
     fn default_state_serializes_to_empty_table() {

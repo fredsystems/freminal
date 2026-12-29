@@ -30,6 +30,8 @@
 //! 6. The current match scroll offset is updated by `scroll_to_match()`,
 //!    which converts the match's row number to a buffer index at the seam.
 
+use super::select_list::{ListInput, focus_before_field};
+use super::window_overlay::PaneSurface;
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Shadow, Ui};
 use freminal_common::buffer_states::row_number::RowNumber;
@@ -459,6 +461,7 @@ fn match_counter(search: &SearchState) -> String {
 fn show_search_bar_row_1(
     ui: &mut Ui,
     view_state: &mut ViewState,
+    input: ListInput,
 ) -> (
     SearchBarAction,
     SearchOverlaySafety,
@@ -479,7 +482,12 @@ fn show_search_bar_row_1(
         let error_color = ui.visuals().error_fg_color;
         let no_match_bg =
             Color32::from_rgba_unmultiplied(error_color.r(), error_color.g(), error_color.b(), 48);
+        // Its own identity, known before the field is added. `ui` is the
+        // bar's own, so no two panes share it.
+        let id = ui.make_persistent_id("search_query");
+        focus_before_field(ui, id, input);
         let mut text_edit = egui::TextEdit::singleline(&mut view_state.search_state.query)
+            .id(id)
             .hint_text("Search…")
             .desired_width(180.0)
             .char_limit(QUERY_CHAR_LIMIT)
@@ -492,7 +500,10 @@ fn show_search_bar_row_1(
         let response = ui.add(text_edit);
 
         // Handle Enter / Shift+Enter inside the text field.
-        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        if input == ListInput::Takes
+            && response.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter))
+        {
             if ui.input(|i| i.modifiers.shift) {
                 action = SearchBarAction::Prev;
             } else {
@@ -501,14 +512,20 @@ fn show_search_bar_row_1(
         }
 
         // Handle Escape inside the text field.
-        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        if input == ListInput::Takes
+            && response.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Escape))
+        {
             action = SearchBarAction::Close;
         }
 
-        // Always request focus when the search bar is open so the
-        // user can start typing immediately.
-        if !response.has_focus() {
-            response.request_focus();
+        // A bar with the keyboard takes the focus, so the user can type at
+        // once. One without it gives up what a click on the field just asked
+        // for, or typed text would reach it.
+        match input {
+            ListInput::Takes if !response.has_focus() => response.request_focus(),
+            ListInput::Leaves if response.has_focus() => response.surrender_focus(),
+            ListInput::Takes | ListInput::Leaves => {}
         }
 
         // Match counter. Asked again, as the field may just have been edited.
@@ -581,7 +598,8 @@ fn show_search_bar_row_2(ui: &mut Ui, view_state: &mut ViewState) -> SearchOverl
 /// The overlay is rendered as a floating `egui::Area` at the top-right
 /// corner of `terminal_rect`.  It handles its own keyboard input (Enter,
 /// Shift+Enter, Escape) so the caller does not need to intercept those keys
-/// separately.
+/// separately. `input` says whether this bar has the keyboard: with
+/// `ListInput::Leaves` it is drawn and answers the pointer only.
 ///
 /// The function also updates `view_state.search_state.query` in response to
 /// text-field input, but does NOT run the actual search — that is handled by
@@ -596,6 +614,7 @@ pub fn show_search_bar(
     view_state: &mut ViewState,
     terminal_rect: Rect,
     pane_id: PaneId,
+    input: ListInput,
 ) -> SearchBarFrame {
     // Anchor the search bar to the top-right corner of the pane's terminal area.
     // Use pivot(RIGHT_TOP) so that fixed_pos refers to the Area's right-top corner,
@@ -616,7 +635,7 @@ pub fn show_search_bar(
     // it here and reusing it inside the closure costs nothing).
     let popup_frame = Frame::popup(ui.style());
 
-    let area_response = Area::new(egui::Id::unique("search_overlay").with(pane_id))
+    let area_response = Area::new(PaneSurface::SearchBar.area_id(pane_id))
         .order(Order::Foreground)
         .pivot(Align2::RIGHT_TOP)
         .fixed_pos(anchor_pos)
@@ -627,7 +646,7 @@ pub fn show_search_bar(
                 .show(ui, |ui| {
                     ui.set_min_width(260.0);
                     let (row_1_action, row_1_safety, row_1_changes_in) =
-                        show_search_bar_row_1(ui, view_state);
+                        show_search_bar_row_1(ui, view_state, input);
                     changes_in = row_1_changes_in;
                     action = row_1_action;
                     safety = safety.combine(row_1_safety);
@@ -636,7 +655,10 @@ pub fn show_search_bar(
         });
 
     // Also allow Escape at the window level (in case the text field doesn't have focus).
-    if action == SearchBarAction::None && ui.input(|i| i.key_pressed(Key::Escape)) {
+    if input == ListInput::Takes
+        && action == SearchBarAction::None
+        && ui.input(|i| i.key_pressed(Key::Escape))
+    {
         action = SearchBarAction::Close;
     }
 
@@ -1104,7 +1126,9 @@ mod tests {
         };
         let mut changes_in = None;
         let mut output = ctx.run_ui(input, |ui| {
-            changes_in = show_search_bar(ui, &mut view_state, rect, PaneId::first()).changes_in;
+            changes_in =
+                show_search_bar(ui, &mut view_state, rect, PaneId::first(), ListInput::Takes)
+                    .changes_in;
         });
         // Nothing paints it.
         output.textures_delta.clear();
@@ -1273,7 +1297,7 @@ mod tests {
             ..egui::RawInput::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            let _ = show_search_bar(ui, view_state, rect, PaneId::first());
+            let _ = show_search_bar(ui, view_state, rect, PaneId::first(), ListInput::Takes);
         });
         // Nothing is painted, so the glyph atlas uploads are thrown away.
         output.textures_delta.clear();

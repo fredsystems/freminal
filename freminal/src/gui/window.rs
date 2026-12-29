@@ -9,12 +9,15 @@ use egui;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::colors::BackgroundTransparency;
 use freminal_common::config::{ThemeConfig, ThemeMode};
+use freminal_common::preset::PresetsConfig;
 use freminal_common::send_or_log;
 use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::effective_theme::EffectiveTheme;
+use super::pane_preset::{PanePreset, ThemePush, previewing};
+use super::panes::Pane;
 use super::{
     PaneBorderDrag,
     chrome_damage::{ChromeSnapshotStart, ChromeTabSnapshot, DismissiblePresence},
@@ -560,6 +563,14 @@ pub(super) struct PerWindowState {
     /// this window's tabs.
     pub(super) layout_picker: super::layout_picker::LayoutPicker,
 
+    /// The preset list of this window.
+    ///
+    /// Opened by `KeyAction::NewTabWithPreset` or `KeyAction::SwitchPreset`
+    /// and rendered every frame while open as a floating overlay. A chosen
+    /// preset opens a tab in this window, or goes to the pane that had focus
+    /// when the list opened.
+    pub(super) preset_picker: super::preset_picker::PresetPicker,
+
     /// The clipboard reads this window asked the windowing layer for and has
     /// not been answered: OSC 52 queries, and pastes requested through the
     /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the
@@ -800,6 +811,17 @@ pub(super) struct PerWindowState {
     pub(super) pending_viewport_effects: PendingViewportEffects,
 }
 
+/// The event that gives `pane` the palette `push` means for it, or `None`
+/// when the pane keeps the one it has.
+///
+/// Every theme sent to a running pane is built by this one helper, so the
+/// preset rules are applied in one place. A new sender must call it too.
+fn theme_event(pane: &Pane, push: ThemePush) -> Option<InputEvent> {
+    pane.preset
+        .pushed_palette(push)
+        .map(InputEvent::ThemeChange)
+}
+
 impl PerWindowState {
     /// The effective colour scheme of this window under `mode`: the mode's
     /// own scheme, or this window's last-seen OS preference for `auto`.
@@ -812,13 +834,15 @@ impl PerWindowState {
         EffectiveTheme::resolve(theme, self.os_color_scheme)
     }
 
-    /// Send `event` (built per pane) to every pane in every tab.
-    fn send_to_every_pane(&self, event: impl Fn() -> InputEvent) {
+    /// Send every pane in every tab the event `event` gives for it, if any.
+    fn send_to_every_pane(&self, event: impl Fn(&Pane) -> Option<InputEvent>) {
         for tab in &self.tabs {
             match tab.pane_tree.iter_panes() {
                 Ok(panes) => {
                     for pane in panes {
-                        send_or_log!(pane.input_tx, event(), "Failed to send to pane");
+                        if let Some(event) = event(pane) {
+                            send_or_log!(pane.input_tx, event, "Failed to send to pane");
+                        }
                     }
                 }
                 Err(e) => {
@@ -828,34 +852,120 @@ impl PerWindowState {
         }
     }
 
+    /// Call `change` on every pane in every tab.
+    fn for_every_pane_mut(&mut self, mut change: impl FnMut(&mut Pane)) {
+        for tab in self.tabs.iter_mut() {
+            match tab.pane_tree.iter_panes_mut() {
+                Ok(panes) => {
+                    for pane in panes {
+                        change(pane);
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("iter_panes_mut() failed while changing every pane: {e}");
+                }
+            }
+        }
+    }
+
     /// Push this window's effective colour scheme under `mode` to every pane
     /// in every tab. A pane whose scheme is unchanged ignores the push.
     pub(super) fn send_color_scheme(&self, mode: ThemeMode) {
         let scheme = self.color_scheme(mode);
-        self.send_to_every_pane(|| InputEvent::ColorSchemeUpdate(scheme));
+        self.send_to_every_pane(|_| Some(InputEvent::ColorSchemeUpdate(scheme)));
     }
 
     /// Push the background transparency settings to every pane in every tab,
     /// so an `OSC 21` query of a transparent colour is answered from them.
     pub(super) fn send_background_transparency(&self, transparency: BackgroundTransparency) {
-        self.send_to_every_pane(|| {
-            InputEvent::BackgroundTransparencyChange(Box::new(transparency))
+        self.send_to_every_pane(|_| {
+            Some(InputEvent::BackgroundTransparencyChange(Box::new(
+                transparency,
+            )))
         });
     }
 
-    /// Push `palette` to every pane in every tab.
-    pub(super) fn send_palette(&self, palette: &'static ThemePalette) {
-        self.send_to_every_pane(|| InputEvent::ThemeChange(palette));
+    /// Give every pane the palette `push` means for it, so a pane's preset is
+    /// honoured. See [`theme_event`] for the rule every sender follows.
+    pub(super) fn send_theme(&self, push: ThemePush) {
+        self.send_to_every_pane(|pane| theme_event(pane, push));
     }
 
-    /// Push this window's effective theme under `theme` to every pane: the
-    /// active palette (the OS preference decides in `auto` mode), then the
-    /// colour scheme, so an application told of a scheme change already
+    /// Give the pane `pane_id` the preset `preset` and send it the palette it
+    /// now shows, where the window's committed theme is `theme` and `preview`
+    /// is the palette being previewed, if one is. Nothing else is sent, and a
+    /// pane that no longer exists is left alone.
+    pub(super) fn set_pane_preset(
+        &mut self,
+        pane_id: super::panes::PaneId,
+        preset: PanePreset,
+        theme: EffectiveTheme,
+        preview: Option<&'static ThemePalette>,
+    ) {
+        let Some(pane) = self
+            .tabs
+            .iter_mut()
+            .find_map(|tab| tab.pane_tree.find_mut(pane_id))
+        else {
+            return;
+        };
+        pane.preset = preset;
+        let push = ThemePush::Effective(previewing(theme, preview));
+        if let Some(event) = theme_event(pane, push) {
+            send_or_log!(pane.input_tx, event, "Failed to send to pane");
+        }
+        pane.render_cache.invalidate_theme_cache();
+    }
+
+    /// Push this window's theme under `theme` to every pane: the active
+    /// palette (the OS preference decides in `auto` mode) or `preview`, then
+    /// the colour scheme, so an application told of a scheme change already
     /// reads the new colours.
-    pub(super) fn send_effective_theme(&self, theme: &ThemeConfig) {
+    pub(super) fn send_effective_theme(
+        &self,
+        theme: &ThemeConfig,
+        preview: Option<&'static ThemePalette>,
+    ) {
         let effective = self.effective_theme(theme);
-        self.send_palette(effective.palette);
-        self.send_to_every_pane(|| InputEvent::ColorSchemeUpdate(effective.color_scheme));
+        self.send_theme(ThemePush::Effective(previewing(effective, preview)));
+        self.send_to_every_pane(|_| Some(InputEvent::ColorSchemeUpdate(effective.color_scheme)));
+    }
+
+    /// Make every pane rebuild its vertex data with the new palette.
+    pub(super) fn invalidate_theme_caches(&mut self) {
+        self.for_every_pane_mut(|pane| pane.render_cache.invalidate_theme_cache());
+    }
+
+    /// Resolve every pane's preset again, against `presets`.
+    pub(super) fn refresh_pane_presets(&mut self, presets: &PresetsConfig) {
+        self.for_every_pane_mut(|pane| pane.preset.refresh(presets));
+    }
+
+    /// Record that the operating system now prefers `scheme` and bring the
+    /// panes up to date: in `auto` mode each gets its palette, or `preview`
+    /// while one is showing, then every pane is told the effective colour
+    /// scheme.
+    ///
+    /// Owes a frame when the palettes changed. The chrome is not touched
+    /// here: each frame styles it from the window's theme.
+    pub(super) fn follow_os_color_scheme(
+        &mut self,
+        scheme: ColorScheme,
+        theme: &ThemeConfig,
+        preview: Option<&'static ThemePalette>,
+    ) {
+        self.os_color_scheme = scheme;
+        if theme.mode == ThemeMode::Auto {
+            let shown = previewing(self.effective_theme(theme), preview);
+            self.send_theme(ThemePush::Effective(shown));
+            self.invalidate_theme_caches();
+            self.follow_up.request();
+        }
+        // In `auto` mode this changes the effective colour scheme; each pane
+        // reports the change if its application asked (`?2031`). Sent after
+        // the palette so an application that re-reads the colours on the
+        // report sees the new ones.
+        self.send_color_scheme(theme.mode);
     }
 
     /// Resolve this window's queued key records against the egui events of
@@ -2379,6 +2489,8 @@ mod color_scheme_tests {
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
 
+    use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
     use crate::gui::test_support::gui_with_windows;
 
     #[test]
@@ -2417,5 +2529,108 @@ mod color_scheme_tests {
                 "pane {id} got {events:?}"
             );
         }
+    }
+
+    /// A window of three tabs under `mode`: a pane whose preset sets both
+    /// themes, one with no preset, and one whose preset sets only the dark
+    /// theme.
+    fn three_looks(
+        mode: ThemeMode,
+    ) -> (
+        crate::gui::FreminalGui,
+        Vec<crossbeam_channel::Receiver<InputEvent>>,
+    ) {
+        let mut config = Config::default();
+        config.theme.mode = mode;
+        let config = with_presets(
+            config,
+            &[
+                (
+                    "both",
+                    looks(Some("dracula"), Some("solarized-light"), None),
+                ),
+                ("dark-only", looks(Some("dracula"), None, None)),
+            ],
+        );
+        let (mut gui, mut windows) = gui_with_windows(&config, &[3]);
+        let panes = windows.remove(0);
+        give_preset(&mut gui, WindowId::for_test(1), panes[0].0, "both");
+        give_preset(&mut gui, WindowId::for_test(1), panes[2].0, "dark-only");
+        (gui, panes.into_iter().map(|(_, rx)| rx).collect())
+    }
+
+    #[test]
+    fn an_os_change_moves_each_pane_to_its_own_palette_then_tells_the_scheme() {
+        let (mut gui, panes) = three_looks(ThemeMode::Auto);
+        let theme = gui.config.theme.clone();
+        let win = gui
+            .windows
+            .get_mut(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("the fixture has window 1"));
+
+        win.follow_os_color_scheme(ColorScheme::Dark, &theme, None);
+
+        assert_eq!(std::mem::take(&mut win.follow_up), FollowUpFrame::Needed);
+        let seen: Vec<_> = panes.iter().map(theme_events).collect();
+        assert_eq!(
+            seen,
+            [
+                ["theme Dracula", "scheme Dark"],
+                ["theme Catppuccin Mocha", "scheme Dark"],
+                ["theme Dracula", "scheme Dark"],
+            ]
+        );
+
+        win.follow_os_color_scheme(ColorScheme::Light, &theme, None);
+
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+        let seen: Vec<_> = panes.iter().map(theme_events).collect();
+        assert_eq!(
+            seen,
+            [
+                ["theme Solarized Light", "scheme Light"],
+                ["theme Catppuccin Latte", "scheme Light"],
+                ["theme Catppuccin Latte", "scheme Light"],
+            ]
+        );
+    }
+
+    #[test]
+    fn an_os_change_in_a_fixed_mode_sends_no_palette() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+        let theme = gui.config.theme.clone();
+        let win = gui
+            .windows
+            .get_mut(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("the fixture has window 1"));
+
+        win.follow_os_color_scheme(ColorScheme::Dark, &theme, None);
+
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+        assert_eq!(win.os_color_scheme, ColorScheme::Dark);
+        for rx in &panes {
+            assert_eq!(theme_events(rx), ["scheme Dark"]);
+        }
+    }
+
+    #[test]
+    fn the_effective_theme_push_of_a_loaded_layout_keeps_preset_themes() {
+        let (gui, panes) = three_looks(ThemeMode::Light);
+        let win = gui
+            .windows
+            .get(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("the fixture has window 1"));
+
+        win.send_effective_theme(&gui.config.theme, None);
+
+        let seen: Vec<_> = panes.iter().map(theme_events).collect();
+        assert_eq!(
+            seen,
+            [
+                ["theme Solarized Light", "scheme Light"],
+                ["theme Catppuccin Latte", "scheme Light"],
+                ["theme Catppuccin Latte", "scheme Light"],
+            ]
+        );
     }
 }

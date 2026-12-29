@@ -5,15 +5,56 @@
 
 //! Fixtures shared by the toast module's test modules.
 
+use std::time::Instant;
+
+use freminal_windowing::WindowId;
+
 use super::input::{ToastButtonInput, ToastLayoutInput};
 use super::layout::{ToastGeometry, ToastLayoutOutput, layout_toasts};
 use super::{
-    SCALE_IN, SLIDE_IN_PTS, ToastAnim, ToastKind, ToastMeasureSizes, ToastPosition, ToastStack,
+    ANIM_IN, SCALE_IN, SLIDE_IN_PTS, Toast, ToastAnim, ToastFrameResources, ToastKind,
+    ToastLifetime, ToastMeasureSizes, ToastPlacement, ToastPosition, ToastStack,
 };
 use crate::gui::font_manager::FontManager;
 use crate::gui::renderer::{ToastRenderState, ToastTextMetrics};
 
 impl ToastStack {
+    /// Push a toast whose entry animation is already over and that never
+    /// expires, so that a test of where it is drawn and what clicks it takes
+    /// does not depend on how fast the test runs. A click still dismisses it.
+    pub(in crate::gui) fn push_arrived(&mut self, title: &str, placement: ToastPlacement) {
+        let id = self.alloc_id();
+        let mut toast = Toast::new(ToastKind::Info, title.to_owned(), None, id, placement);
+        let arrived = Instant::now().checked_sub(ANIM_IN).unwrap();
+        toast.created = arrived;
+        toast.life_start = arrived;
+        toast.lifetime = ToastLifetime::UntilDismissed;
+        self.push_entry(toast);
+    }
+
+    /// Draw the stack in a frame of `ctx`, as the window does after its
+    /// dialogs, so that the toasts' click areas exist.
+    pub(in crate::gui) fn draw_for_test(&mut self, ctx: &egui::Context, fonts: &mut FontManager) {
+        let resources = ToastFrameResources {
+            render_state: &ToastRenderState::new_shared(),
+            font_manager: fonts,
+        };
+        let outcome = self.show(
+            ctx,
+            ctx.content_rect(),
+            WindowId::for_test(1),
+            |_| None,
+            resources,
+            1.0,
+        );
+        assert_eq!(outcome.rects.len(), self.len(), "every toast is shown");
+    }
+
+    /// Whether a toast titled `title` is on the stack.
+    pub(in crate::gui) fn holds(&self, title: &str) -> bool {
+        self.entries.iter().any(|toast| toast.title == title)
+    }
+
     /// The title and detail of the newest toast as they are drawn, shaped with
     /// the real fonts, with the detail's lines joined. Text cut to fit ends in
     /// an ellipsis, unlike [`ToastStack::last_text`].

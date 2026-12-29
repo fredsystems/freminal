@@ -364,19 +364,11 @@ fn main() {
     // command runs in the first pane (which never starts a shell); --shell
     // applies to the panes opened later.  `--layout` positionals are not a
     // command, so they do not warn.
-    let mut args = args;
     if args.startup_command().is_some() && args.shell.is_some() {
         warn!(
             "Both --shell and a command were specified; the command runs in the \
              first pane and --shell applies to the panes opened later"
         );
-    }
-
-    // Propagate the merged shell path back into args so that
-    // TerminalEmulator::new (which reads args.shell) gets the effective
-    // value from the CLI > TOML > default precedence chain.
-    if args.shell.is_none() {
-        args.shell = cfg.shell_path().map(String::from);
     }
 
     // ── 3. Spawn PTY and start GUI ──────────────────────────────────

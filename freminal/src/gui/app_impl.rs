@@ -10,7 +10,7 @@ use egui::{self, CentralPanel, Panel, ViewportCommand};
 use egui_glow::CallbackFn;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
-use freminal_common::config::{CommandBlocksConfig, ThemeMode};
+use freminal_common::config::CommandBlocksConfig;
 use freminal_common::geometry::Rect;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
@@ -22,6 +22,7 @@ use tracing::{debug, error, trace, warn};
 use super::actions::PendingClosePane;
 use super::chrome_damage;
 use super::chrome_paint::pane_border::{KeyboardAudience, PaneBorderInk, broadcast_label};
+use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
 use super::frame_drain::{
@@ -48,9 +49,10 @@ use super::program_status_watch::{
     WindowSight, drain_program_status_attention, refresh_program_status,
 };
 use super::published_frame_state::PanePointerPublication;
+use super::renderer::gpu::WindowFill;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
-use super::restored_session::{ClosingSave, LayoutSource, RestoredSession};
+use super::restored_session::{ClosingSave, LayoutOpening, LayoutSource, RestoredSession};
 use super::session::{StartupSource, startup_source};
 use super::settings_dispatch::option_as_alt_for;
 use super::tabs::{Tab, TabManager};
@@ -68,7 +70,10 @@ use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
-use super::window_overlay::OverlayPresence;
+use super::window_overlay::{
+    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, focus_pressed_surface,
+    pointer_reach,
+};
 use super::{FreminalGui, PaneBorderDrag};
 
 #[doc(hidden)]
@@ -1292,11 +1297,10 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Subsequent window — spawn a new PTY tab.
-            let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_scheme))
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+            let theme = self.shown_theme(os_scheme);
             rendering::set_egui_options(
                 ctx,
-                theme,
+                theme.palette,
                 self.config.ui.background_opacity,
                 &self.gui_theme,
             );
@@ -1331,35 +1335,13 @@ impl freminal_windowing::App for FreminalGui {
             match super::pty::spawn_pty_tab(
                 &self.args,
                 self.config.scrollback.limit,
-                super::pty::PtyTabInitialState {
-                    theme,
-                    auto_detect_urls: self.config.ui.auto_detect_urls,
-                    cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                        &self.config.cursor.shape,
-                        self.config.cursor.blink,
-                    ),
-                    host_capabilities: super::host_capabilities::host_capabilities(
-                        &self.config,
-                        self.osc99_daemon.get(),
-                        self.clipboard_backend.get(),
-                    ),
-                    file_transfer_password: self
-                        .config
-                        .security
-                        .kitty_file_transfer_password
-                        .clone(),
-                    background_transparency: super::host_capabilities::background_transparency(
-                        &self.config,
-                    ),
-                    color_scheme: self.config.theme.mode.color_scheme(os_scheme),
-                    word_characters: Arc::new(self.config.selection.word_rule()),
-                },
+                self.pane_initial_state(theme),
                 &repaint_handle,
                 initial_size,
                 super::pty::PtyTabConfig {
                     spawn: self.new_window_spawn_choice(),
                     cwd: None,
-                    shell_override: None,
+                    shell_override: self.pane_shell(None),
                     extra_env: None,
                     term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
                     recording_swap: self.recording_swap.clone(),
@@ -1378,6 +1360,7 @@ impl freminal_windowing::App for FreminalGui {
                         channels,
                         Arc::clone(&window_post),
                         "Terminal".to_owned(),
+                        super::pane_preset::PanePreset::default(),
                     );
                     let tab_id = super::tabs::TabId::first();
                     let tab = Tab::new(tab_id, pane);
@@ -1710,14 +1693,14 @@ impl freminal_windowing::App for FreminalGui {
             // Fully opaque: use the terminal background color from the theme.
             // Honor the live preview override so the window background tracks a
             // theme being previewed in Settings, not just the committed config.
-            let os_color_scheme = self
-                .windows
-                .get(&window_id)
-                .map_or(ColorScheme::Light, |w| w.os_color_scheme);
-            let theme = self.preview_theme.unwrap_or_else(|| {
-                freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
-                    .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA)
-            });
+            let theme = self.windows.get(&window_id).map_or_else(
+                || {
+                    self.preview_theme.unwrap_or_else(|| {
+                        EffectiveTheme::resolve(&self.config.theme, ColorScheme::Light).palette
+                    })
+                },
+                |win| self.chrome_palette(win),
+            );
             let (r, g, b) = theme.background;
             let color = egui::Color32::from_rgb(r, g, b);
             color.to_normalized_gamma_f32()
@@ -2064,7 +2047,7 @@ impl freminal_windowing::App for FreminalGui {
             // session cleanup lives in one place: see
             // `end_settings_session`.
             if !self.settings_modal.is_open {
-                self.end_settings_session(handle);
+                self.end_settings_session(handle, None);
                 self.persist_window_state();
                 self.settings_window_id = None;
                 self.settings_owner = None;
@@ -2285,36 +2268,7 @@ impl freminal_windowing::App for FreminalGui {
         // ── Detect OS dark/light preference changes ───────────────────────────
         let current_os_scheme = os_color_scheme(ctx);
         if current_os_scheme != win.os_color_scheme {
-            win.os_color_scheme = current_os_scheme;
-
-            if self.config.theme.mode == ThemeMode::Auto {
-                let slug = self.config.theme.active_slug(win.os_color_scheme);
-                if let Some(theme) = freminal_common::themes::by_slug(slug) {
-                    // Notify every pane in every tab so all PTY threads get the new palette.
-                    win.send_palette(theme);
-                    rendering::update_egui_theme(
-                        ctx,
-                        theme,
-                        self.config.ui.background_opacity,
-                        &self.gui_theme,
-                    );
-                    // Invalidate theme cache on all panes in all tabs so the
-                    // next frame forces a full vertex rebuild with the new palette.
-                    for tab in win.tabs.iter_mut() {
-                        if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
-                            for pane in panes {
-                                pane.render_cache.invalidate_theme_cache();
-                            }
-                        }
-                    }
-                }
-            }
-
-            // In `auto` mode this changes the effective colour scheme; each
-            // pane reports the change if its application asked (`?2031`).
-            // Sent after the palette so an application that re-reads the
-            // colours on the report sees the new ones.
-            win.send_color_scheme(self.config.theme.mode);
+            self.follow_os_scheme_in_frame(&mut win, current_os_scheme);
         }
 
         // ── Shader hot-reload ─────────────────────────────────────────────────
@@ -2469,52 +2423,19 @@ impl freminal_windowing::App for FreminalGui {
             p.view_state.scroll_offset = snap.scroll_offset;
         }
 
-        // Apply the full palette-derived chrome `Visuals` BEFORE any
-        // chrome is drawn this frame.  The menu bar and tab bar are rendered
-        // immediately below, so the style must be in place first — applying it
-        // after them (as it was) left the bars styled by the *previous* frame's
-        // palette, so a live theme change did not reach the menu/tab bar until
-        // a later frame happened to repaint them (the "bars don't update"
-        // symptom).
+        // Style the chrome BEFORE any of it is drawn this frame: the menu bar
+        // and tab bar are rendered immediately below, and a style applied
+        // after them leaves them in the previous frame's palette until
+        // something else repaints them.
         //
-        // Gated: only call `global_style_mut` when the inputs have changed.
-        // `global_style_mut` triggers `Arc::make_mut` on the egui `Style`,
-        // which clones every frame unless skipped — and `build_visuals` itself
-        // is non-trivial, so the cache short-circuits the rebuild on the
-        // steady-state (unchanged) path.
-        //
-        // Chrome styles from the live preview theme when one is active
-        // (Settings theme picker), falling back to the snapshot's theme at
-        // steady state.  The preview override makes chrome re-theme immediately
-        // and deterministically — it does not depend on the GUI happening to
-        // read the post-`ThemeChange` snapshot (a race that left the
-        // background/chrome stale until a mouseover repaint).
-        let bg_opacity = self.config.ui.background_opacity;
-        // Hoisted out of the block below (rather than a plain `let` inside
-        // it) so the chrome-damage signal computed further down can
-        // read this frame's style-change verdict too.
-        let chrome_style_changed;
-        {
-            let gui_theme = self.gui_theme;
-            let chrome_theme = self.preview_theme.unwrap_or(snap.theme);
-            chrome_style_changed = match win.style_cache {
-                Some((prev_theme, prev_opacity, prev_gui_theme)) => {
-                    !std::ptr::eq(prev_theme, chrome_theme)
-                        || prev_opacity.to_bits() != bg_opacity.to_bits()
-                        || prev_gui_theme != gui_theme
-                }
-                None => true,
-            };
-            if chrome_style_changed {
-                let visuals =
-                    crate::gui::chrome_style::build_visuals(&gui_theme, chrome_theme, bg_opacity);
-                ctx.global_style_mut(|style| {
-                    style.visuals = visuals;
-                    crate::gui::chrome_style::apply_chrome_spacing(style, &gui_theme);
-                });
-                win.style_cache = Some((chrome_theme, bg_opacity, gui_theme));
-            }
-        }
+        // `window_fill` is what the panel fill paints beneath every pane this
+        // frame: taken with the style, so a pane compares itself with the
+        // colour actually there.
+        let ChromeStyleFrame {
+            window_fill,
+            restyle,
+        } = self.style_window_chrome(ctx, &mut win);
+        let chrome_style_changed = restyle == ChromeRestyle::Restyled;
 
         // Build the root Ui, menu bar, and tab bar; `CentralPanel` reserves
         // the remaining space for `central_body` below.
@@ -2539,6 +2460,10 @@ impl freminal_windowing::App for FreminalGui {
         // that same Escape. The menu dropdown and the tab bar popup report
         // `Open` on the frame they close, so they need no sample.
         let picker_cover = self.picker_cover(&win);
+        let preset_picker_cover = self.preset_picker_cover(&win);
+        // And what had the keyboard ahead of the panes: it keeps it for the
+        // frame that closes it (see `keyboard_owner`).
+        let held_overlay = self.overlay_ahead_of_panes(&win);
 
         // Every pane's program-status records, loaded once for the frame. The
         // tab bar's badges, the chrome sample and the attention drain below all
@@ -2596,8 +2521,11 @@ impl freminal_windowing::App for FreminalGui {
         let mut drawn_tab_bar_popup = chrome_damage::TabBarPopup::Closed;
         let mut drawn_tab_bar_tooltip = chrome_damage::TabBarTooltip::Idle;
         let mut drawn_tab_bar_drag = chrome_damage::TabBarDragState::Idle;
+        // A drag the bar cancels as it draws is not reported by it.
+        let mut tab_drag_before_bar = chrome_damage::TabBarDragState::Idle;
 
         if show_tab_bar {
+            tab_drag_before_bar = TabDrag::before_bar(&win);
             let panel = match self.config.tabs.position {
                 freminal_common::config::TabBarPosition::Top => Panel::top("tab_bar"),
                 freminal_common::config::TabBarPosition::Bottom => Panel::bottom("tab_bar"),
@@ -2958,13 +2886,32 @@ impl freminal_windowing::App for FreminalGui {
                 all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
             }
 
+            // A tab drag covers the two filterable lists, for the frame that
+            // ends it as well.
+            let tab_drag = TabDrag {
+                before_bar: tab_drag_before_bar,
+                drawn: drawn_tab_bar_drag,
+            };
+
+            // Preset list.  A floating overlay that yields as the layout
+            // picker does, and that the layout picker yields to, so it is
+            // drawn first. What it asks for is done with the deferred
+            // actions, after the panes of the current tab have been drawn.
+            let preset_choice = self.show_preset_picker(
+                ctx,
+                &mut win,
+                preset_picker_cover.with_drag(tab_drag),
+                drawn_menu_dropdown,
+                drawn_tab_bar_popup,
+            );
+
             // Layout picker.  A floating overlay, so it is available whether
             // or not the menu bar is shown.  It yields to every other dialog,
             // menu and popup (see `show_layout_picker`).
             self.show_layout_picker(
                 ctx,
                 &mut win,
-                picker_cover,
+                picker_cover.with_drag(tab_drag),
                 drawn_menu_dropdown,
                 drawn_tab_bar_popup,
             );
@@ -3035,24 +2982,31 @@ impl freminal_windowing::App for FreminalGui {
             // Track repaint needs across all panes.
             let mut shortest_repaint_delay: Option<std::time::Duration> = None;
 
-            // Tab rename is treated as an overlay: while the inline rename
-            // TextEdit is active, the terminal widget must release keyboard
-            // focus and stop consuming pointer events, or keystrokes would
-            // be forwarded to the PTY instead of the edit buffer.
-            let ui_overlay_open = any_menu_open
-                || drawn_tab_bar_popup == chrome_damage::TabBarPopup::Open
-                // A tab being dragged owns the pointer and Escape: the
-                // release that drops it, and the Escape that cancels it, must
-                // not reach the terminal. It also forces every frame of the
-                // drag to present in full.
-                || drawn_tab_bar_drag == chrome_damage::TabBarDragState::Dragging
-                // Every dialog and in-window text editor, the tab rename
-                // included, takes the keyboard from the terminal. The layout
-                // picker is one: its window extent (old and new, from egui's
-                // area rect) is knowable but not wired into chrome damage, so
-                // it is boundable with work and falls back to a full present
-                // through `ChromeSignals::any_overlay_open`.
-                || self.modal_open(&win);
+            // Who has the keyboard, now that every dialog has drawn. The panes'
+            // search bars and command-history lists ask it, so that none of
+            // them acts on a key that is another's.
+            let keyboard = self.keyboard_owner(
+                &win,
+                KeyboardSamples {
+                    held: held_overlay,
+                    menu: drawn_menu_dropdown,
+                    tab_popup: drawn_tab_bar_popup,
+                    drag: tab_drag,
+                },
+            );
+
+            // While the terminals are held back they release keyboard focus
+            // and stop consuming pointer events, or keystrokes would be sent
+            // to the PTY instead of to what has the keyboard. A dragged tab
+            // also forces every frame of the drag to present in full.
+            //
+            // `modal_open` holds them for a filterable list that is open but
+            // hidden behind a pane's surface. The layout picker and the preset
+            // list have a window extent (old and new, from egui's area rect)
+            // that is knowable but not wired into chrome damage, so they are
+            // boundable with work and fall back to a full present through
+            // `ChromeSignals::any_overlay_open`.
+            let ui_overlay_open = keyboard.holds_every_terminal() || self.modal_open(&win);
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -3179,6 +3133,7 @@ impl freminal_windowing::App for FreminalGui {
                                     .collect::<Vec<_>>(),
                                 geometry_interop::point_from_egui(pos),
                             )
+                            && pointer_reach(ui.ctx(), Some(pos), under_id) == PointerReach::Reaches
                         {
                             win.focus_pane_in_active_tab(under_id);
                         }
@@ -3601,7 +3556,7 @@ impl freminal_windowing::App for FreminalGui {
                             &pane.search_buffer_rx,
                             ui_overlay_open,
                             border_drag_active,
-                            bg_opacity,
+                            window_fill,
                             self.config.ui.background_image_opacity,
                             self.config.ui.background_image_mode,
                             &self.config.command_blocks,
@@ -3616,6 +3571,7 @@ impl freminal_windowing::App for FreminalGui {
                             &present_region_for_panes,
                             split_border_hover,
                             &mut pane.life,
+                            keyboard.input_of(pane_id, PaneSurface::SearchBar),
                         )
                     });
                 #[cfg(feature = "frame-profiling")]
@@ -3758,9 +3714,12 @@ impl freminal_windowing::App for FreminalGui {
                         &mut pane.view_state.command_history,
                         content_rect,
                         pane_id,
-                        seed,
-                        &pane.recent_commands,
-                        &pane.command_texts,
+                        keyboard.input_of(pane_id, PaneSurface::CommandHistory),
+                        crate::gui::command_history::HistorySources {
+                            seed,
+                            recent: &pane.recent_commands,
+                            texts: &pane.command_texts,
+                        },
                     );
                     match action {
                         PaletteAction::None => {}
@@ -3796,10 +3755,13 @@ impl freminal_windowing::App for FreminalGui {
                 // retarget in-flight mouse input. Tab switching is unaffected.
                 // The pointer is over at most one pane at a time, so this cannot
                 // flicker between panes within a frame.
-                let pointer_over_content = ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|pos| content_rect.contains(pos));
+                let pointer_pos = ui.ctx().pointer_hover_pos();
+                let pointer_over_content =
+                    pointer_pos.is_some_and(|pos| content_rect.contains(pos));
+                // A dialog, or another pane's search bar or list hanging over
+                // this pane, takes the pointer: neither a click nor a hover
+                // on it is meant for the pane.
+                let reach = pointer_reach(ui.ctx(), pointer_pos, pane_id);
                 // Freeze focus while dragging a pane divider so the active pane
                 // doesn't flicker between panes as the pointer moves.
                 // On release, focus is set to the pane under the
@@ -3810,15 +3772,21 @@ impl freminal_windowing::App for FreminalGui {
                 // button is still down) says nothing about where the user
                 // wants keyboard focus, so only the hover arm yields; a click
                 // still focuses. `drawn_tab_bar_drag` is `Dragging` on exactly
-                // the frames the bar owns the pointer.
-                let tab_bar_pointer = crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag);
+                // the frames the bar owns the pointer. The hover arm also
+                // yields while an overlay holds the terminals back.
+                let hover_focus = if ui_overlay_open {
+                    crate::gui::panes::HoverFocus::OverlayOpen
+                } else {
+                    crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag).into()
+                };
                 let should_focus = !is_active
                     && !border_drag_active
+                    && reach == PointerReach::Reaches
                     && crate::gui::panes::should_focus_inactive_pane(
                         left_clicked,
                         self.config.tabs.focus_follows_mouse,
                         pointer_over_content,
-                        tab_bar_pointer,
+                        hover_focus,
                     );
                 if should_focus {
                     // Switches the active pane (with the focus event pair)
@@ -3826,11 +3794,20 @@ impl freminal_windowing::App for FreminalGui {
                     win.focus_pane_in_active_tab(pane_id);
                 }
 
+                // A press on this pane's own search bar or history list
+                // focuses it too, including on a part that hangs over a
+                // neighbour. The terminal does not see those presses.
+                if !border_drag_active {
+                    focus_pressed_surface(ui.ctx(), &mut win, pane_id);
+                }
+
                 // A middle click the terminal kept pastes the PRIMARY selection
                 // into the pane that was clicked. An inactive pane is focused
                 // first, as a left click does; the read finishes later and
                 // stashes the paste in that pane (`finish_clipboard_read`).
-                if middle_click_paste == MiddleClickPasteRequest::Requested {
+                if middle_click_paste == MiddleClickPasteRequest::Requested
+                    && reach == PointerReach::Reaches
+                {
                     let read_policy = self.config.security.kitty_clipboard_read;
                     super::clipboard_reads::begin_middle_click_paste(
                         &mut win,
@@ -4431,6 +4408,7 @@ impl freminal_windowing::App for FreminalGui {
             for action in all_deferred_actions {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
             }
+            self.apply_preset_choice(&mut win, preset_choice);
 
             // Say so, in the pane where each Reset Terminal was refused,
             // after every deferred action ran so a pane they closed gets
@@ -4948,6 +4926,16 @@ impl freminal_windowing::App for FreminalGui {
 
         trace!("{}", frame_time);
 
+        // Draw what has the keyboard on top, now that every change of focus
+        // and of what is open has been made.
+        self.raise_keyboard_owner(
+            ctx,
+            &win,
+            drawn_menu_dropdown,
+            drawn_tab_bar_popup,
+            drawn_tab_bar_drag,
+        );
+
         // ── Window-lifecycle requests ───────────────────────────
         //
         // Both requests below are raised from two places: the Freminal menu
@@ -5231,7 +5219,68 @@ impl freminal_windowing::App for FreminalGui {
     }
 }
 
+/// Whether a frame had to rebuild its window's chrome style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChromeRestyle {
+    Restyled,
+    Unchanged,
+}
+
+/// What [`FreminalGui::style_window_chrome`] leaves the rest of a frame.
+pub(super) struct ChromeStyleFrame {
+    pub(super) window_fill: WindowFill,
+    pub(super) restyle: ChromeRestyle,
+}
+
 impl FreminalGui {
+    /// Follow an operating-system light/dark change that `win`'s frame saw.
+    pub(super) fn follow_os_scheme_in_frame(&self, win: &mut PerWindowState, scheme: ColorScheme) {
+        win.follow_os_color_scheme(scheme, &self.config.theme, self.preview_theme);
+    }
+
+    /// Bring the egui style of `win` up to the theme its chrome is drawn in.
+    /// Must run before any chrome is drawn in the frame. This is the one
+    /// place that restyles an open terminal window, so the cache it gates on
+    /// always describes what egui holds.
+    ///
+    /// Gated because `global_style_mut` clones the egui `Style` and building
+    /// the visuals is not free. The theme is the window's own
+    /// ([`Self::chrome_palette`]), never a pane's snapshot: a pane may have a
+    /// theme of its own, which must not recolour the window as focus moves,
+    /// and the snapshot may not yet carry a theme that was just sent.
+    pub(super) fn style_window_chrome(
+        &self,
+        ctx: &egui::Context,
+        win: &mut PerWindowState,
+    ) -> ChromeStyleFrame {
+        let bg_opacity = self.config.ui.background_opacity;
+        let gui_theme = self.gui_theme;
+        let chrome_theme = self.chrome_palette(win);
+        let window_fill = WindowFill {
+            color: chrome_theme.background,
+            opacity: bg_opacity,
+        };
+        let changed = match win.style_cache {
+            Some((prev_theme, prev_opacity, prev_gui_theme)) => {
+                !std::ptr::eq(prev_theme, chrome_theme)
+                    || prev_opacity.to_bits() != bg_opacity.to_bits()
+                    || prev_gui_theme != gui_theme
+            }
+            None => true,
+        };
+        let restyle = if changed {
+            rendering::update_egui_theme(ctx, chrome_theme, bg_opacity, &gui_theme);
+            win.style_cache = Some((chrome_theme, bg_opacity, gui_theme));
+            ChromeRestyle::Restyled
+        } else {
+            ChromeRestyle::Unchanged
+        };
+        ChromeStyleFrame {
+            window_fill,
+            restyle,
+        }
+    }
+
     /// Build a terminal widget for a new window, sharing the app's font
     /// fallback index. A widget that cannot load its bundled fonts means the
     /// build is broken, so this logs and exits (finishing any recording first)
@@ -5652,12 +5701,10 @@ impl FreminalGui {
         let proxy = handle.event_loop_proxy();
         let _ = repaint_handle.set((proxy, window_id));
 
-        let theme =
-            freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        let theme = EffectiveTheme::resolve(&self.config.theme, os_color_scheme);
         rendering::set_egui_options(
             ctx,
-            theme,
+            theme.palette,
             self.config.ui.background_opacity,
             &self.gui_theme,
         );
@@ -5681,31 +5728,13 @@ impl FreminalGui {
         let channels = match super::pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            super::pty::PtyTabInitialState {
-                theme,
-                auto_detect_urls: self.config.ui.auto_detect_urls,
-                cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                    &self.config.cursor.shape,
-                    self.config.cursor.blink,
-                ),
-                host_capabilities: super::host_capabilities::host_capabilities(
-                    &self.config,
-                    self.osc99_daemon.get(),
-                    self.clipboard_backend.get(),
-                ),
-                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
-                background_transparency: super::host_capabilities::background_transparency(
-                    &self.config,
-                ),
-                color_scheme: self.config.theme.mode.color_scheme(os_color_scheme),
-                word_characters: Arc::new(self.config.selection.word_rule()),
-            },
+            self.pane_initial_state(theme),
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
                 spawn: self.startup_spawn_choice(),
                 cwd: first_tab_cwd.as_deref(),
-                shell_override: None,
+                shell_override: self.pane_shell(None),
                 extra_env: None,
                 term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
                 recording_swap: self.recording_swap.clone(),
@@ -5736,6 +5765,7 @@ impl FreminalGui {
             channels,
             Arc::clone(&window_post),
             "Terminal".to_owned(),
+            super::pane_preset::PanePreset::default(),
         );
 
         let tab = Tab::new(super::tabs::TabId::first(), pane);
@@ -5873,6 +5903,7 @@ impl FreminalGui {
             pending_menu_actions: Vec::new(),
             refused_resets: Vec::new(),
             layout_picker: super::layout_picker::LayoutPicker::default(),
+            preset_picker: super::preset_picker::PresetPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
             pending_force_close: false,
@@ -5944,7 +5975,11 @@ impl FreminalGui {
         // own `PerWindowState`.
         for w in &resolved.layout.windows {
             self.pending_layout_windows
-                .push_back(PendingLayoutWindow::new(w.clone(), resolved.source));
+                .push_back(PendingLayoutWindow::new(
+                    w.clone(),
+                    resolved.source,
+                    resolved.opening,
+                ));
         }
 
         // The layout's panes carry the clipboard backend's answers, so ask
@@ -6076,6 +6111,7 @@ impl FreminalGui {
                     Some(SourcedLayout {
                         layout: resolved,
                         source: self.layout_source(&path),
+                        opening: LayoutOpening::Requested,
                     })
                 }
                 Err(e) => {
@@ -6135,6 +6171,7 @@ impl FreminalGui {
             Ok(resolved) => Some(SourcedLayout {
                 layout: resolved,
                 source: LayoutSource::LastSession,
+                opening: LayoutOpening::StartupRestore,
             }),
             Err(e) => {
                 error!(
@@ -7324,7 +7361,7 @@ mod tab_label_damage_tests {
     use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
-    use crate::gui::window_overlay::OverlayPresence;
+    use crate::gui::window_overlay::{OverlayCover, OverlayPresence};
     use freminal_common::config::{Config, TabTitlePolicy};
     use freminal_windowing::{ChromeDamage, FrameDamage, WindowId};
 
@@ -7406,7 +7443,7 @@ mod tab_label_damage_tests {
     }
 
     #[test]
-    fn the_layout_picker_raises_modal_open_but_not_the_other_modal_predicate() {
+    fn the_layout_picker_raises_modal_open_but_does_not_cover_itself() {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
         // A first run opens the welcome overlay; it is a modal of its own.
         let _ = gui.welcome.dismiss();
@@ -7415,25 +7452,26 @@ mod tab_label_damage_tests {
 
         win.layout_picker.open();
         assert!(gui.modal_open(&win));
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
     }
 
-    /// Assert that a dialog other than the picker, named `what`, raises both
-    /// modal predicates.
+    /// Assert that a dialog other than the picker, named `what`, is a modal
+    /// that also covers the layout picker.
     fn assert_modal(gui: &crate::gui::FreminalGui, win: &PerWindowState, what: &str) {
-        assert!(
-            gui.modal_other_than_layout_picker_open(win),
-            "{what} raises the other-modal predicate"
+        assert_eq!(
+            gui.picker_cover(win),
+            OverlayCover::Covered,
+            "{what} covers the layout picker"
         );
         assert!(gui.modal_open(win), "{what} raises modal_open");
     }
 
     #[test]
-    fn each_other_modal_raises_both_modal_predicates() {
+    fn each_other_modal_is_a_modal_and_covers_the_layout_picker() {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
         let _ = gui.welcome.dismiss();
         let mut win = window(1);
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
 
         gui.pending_save_layout = Some(String::new());
         assert_modal(&gui, &win, "the save-layout prompt");
@@ -7452,13 +7490,13 @@ mod tab_label_damage_tests {
         win.renaming_tab = None;
 
         win.consent.open_close(crate::gui::consent::ClosePrompt {
-            scope: crate::gui::close_guard::CloseScope::Pane,
+            scope: crate::gui::close_guard::CloseScope::Pane(crate::gui::panes::PaneId::first()),
             running: Vec::new(),
         });
         assert_modal(&gui, &win, "a consent prompt");
         win.consent = crate::gui::consent::ConsentQueue::default();
 
-        assert!(!gui.modal_other_than_layout_picker_open(&win));
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
     }
 
     #[test]
@@ -9684,6 +9722,65 @@ mod mouse_leave_tests {
             .expect("pane A closes");
         f.move_to(IN_B);
         assert_eq!(f.sent(), (vec![], vec![]));
+    }
+}
+
+/// The window's chrome, and so the fill beneath its panes, is the window's
+/// theme whatever theme the focused pane has.
+#[cfg(test)]
+mod window_theme_tests {
+    use std::sync::Arc;
+
+    use freminal_common::config::{Config, ThemeMode};
+    use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD, ThemePalette};
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{App, WindowId};
+
+    use crate::gui::FreminalGui;
+    use crate::gui::test_support::{gui_with_windows, pane_mut};
+
+    /// A dark, opaque window whose focused pane has the Dracula theme of its
+    /// own.
+    fn gui_with_a_themed_focused_pane() -> FreminalGui {
+        let mut config = Config::default();
+        config.theme.mode = ThemeMode::Dark;
+        config.ui.background_opacity = 1.0;
+        let (mut gui, windows) = gui_with_windows(&config, &[1]);
+        let pane = pane_mut(&mut gui, WindowId::for_test(1), windows[0][0].0);
+        let mut snap = TerminalSnapshot::empty();
+        snap.theme = &DRACULA;
+        pane.arc_swap.store(Arc::new(snap));
+        gui
+    }
+
+    fn chrome_theme(gui: &FreminalGui) -> &'static ThemePalette {
+        gui.chrome_palette(&gui.windows[&WindowId::for_test(1)])
+    }
+
+    fn cleared_to(gui: &FreminalGui, theme: &ThemePalette) -> bool {
+        let expected = <[u8; 3]>::from(theme.background).map(|c| f32::from(c) / 255.0);
+        let actual = gui.clear_color(WindowId::for_test(1));
+        actual[..3]
+            .iter()
+            .zip(expected)
+            .all(|(a, e)| (a - e).abs() < 1e-6)
+    }
+
+    #[test]
+    fn a_focused_pane_theme_does_not_recolour_the_window() {
+        let gui = gui_with_a_themed_focused_pane();
+
+        assert_eq!(chrome_theme(&gui).slug, CATPPUCCIN_MOCHA.slug);
+        assert!(cleared_to(&gui, &CATPPUCCIN_MOCHA));
+    }
+
+    #[test]
+    fn a_previewed_theme_recolours_the_window() {
+        let mut gui = gui_with_a_themed_focused_pane();
+        gui.preview_theme = Some(&NORD);
+
+        assert_eq!(chrome_theme(&gui).slug, NORD.slug);
+        assert!(cleared_to(&gui, &NORD));
     }
 }
 

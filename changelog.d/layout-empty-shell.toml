@@ -1,0 +1,4 @@
+kind = "fixed"
+area = "layouts"
+summary = "An empty `shell` in a layout pane now counts as not set, so the pane starts its usual shell instead of failing."
+prs = [756]

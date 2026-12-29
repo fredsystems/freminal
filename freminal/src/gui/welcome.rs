@@ -19,6 +19,7 @@
 //! [`freminal_common::app_state`]), which is flipped to `true` on Skip,
 //! Finish, or close.
 
+use super::window_overlay::window_layer;
 use std::fmt;
 
 use super::FreminalGui;
@@ -230,7 +231,10 @@ impl FreminalGui {
         let panel = self.welcome.current_panel();
         let (heading, body) = panel_content(panel);
 
+        let layer = window_layer(WINDOW_TITLE);
         egui::Window::new(WINDOW_TITLE)
+            .id(layer.id)
+            .order(layer.order)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])

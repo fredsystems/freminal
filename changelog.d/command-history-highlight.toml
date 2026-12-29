@@ -1,0 +1,19 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "The command history list no longer inserts a different command than the one highlighted or clicked when it changes while open."
+prs = [756]
+details = """
+A command that finished while the list was open moved every entry down, but the highlight stayed at its
+place, so Enter could insert another command. The highlight now follows the command. The list also
+scrolls to keep the highlight in view. Enter pressed straight after typing a filter now acts on the filtered
+list, not on the one before it.
+
+If several panes have the list open, only the focused pane's list now reacts to the keyboard. Before,
+Enter or Escape acted on all of them.
+
+Pressing Enter to answer a prompt shown over the list no longer also inserts the highlighted command, and
+Escape no longer closes the list as well.
+
+Enter, Escape and the arrow keys now act on the list only without Ctrl, Alt or Shift, as in the layout
+picker. Before, they worked with those keys held as well. That was never intended.
+"""

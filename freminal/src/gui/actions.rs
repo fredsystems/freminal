@@ -24,6 +24,7 @@ use super::terminal::primary_selection::publish_settled_selection;
 use super::toast::{ToastKind, ToastPlacement};
 use super::view_state::{PasteAudience, PasteGuardMode};
 use super::window::PerWindowState;
+use super::window_overlay::PaneSurface;
 
 /// The headline of the toast that says Reset Terminal did nothing because the
 /// pane's program has exited.
@@ -485,9 +486,15 @@ pub(super) enum PendingClosePane {
 }
 
 impl super::FreminalGui {
-    pub(super) fn close_focused_pane(ui: &egui::Ui, win: &mut PerWindowState) {
-        let tab = win.tabs.active_tab_mut();
-        let target = tab.active_pane;
+    /// Close pane `target`, in whichever tab holds it. A pane no tab holds
+    /// any more changes nothing.
+    pub(super) fn close_pane(ui: &egui::Ui, win: &mut PerWindowState, target: PaneId) {
+        let visible = win.tabs.active_index();
+        let Some((index, tab)) =
+            (win.tabs.iter_mut().enumerate()).find(|(_, tab)| tab.pane_tree.find(target).is_some())
+        else {
+            return;
+        };
 
         if tab.zoomed_pane == Some(target) {
             tab.zoomed_pane = None;
@@ -495,14 +502,13 @@ impl super::FreminalGui {
 
         match tab.pane_tree.close(target) {
             Ok(_closed) => {
-                let tab = win.tabs.active_tab_mut();
                 if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
                     for pane in panes {
                         pane.view_state.forget_sent_size();
                     }
                 }
-                let tab = win.tabs.active_tab_mut();
-                if let Ok(panes) = tab.pane_tree.iter_panes()
+                if tab.active_pane == target
+                    && let Ok(panes) = tab.pane_tree.iter_panes()
                     && let Some(first) = panes.first()
                 {
                     let new_id = first.id;
@@ -510,8 +516,11 @@ impl super::FreminalGui {
                         error!("Failed to send FocusChange(true) to pane {new_id}: {e}");
                     }
                     tab.active_pane = new_id;
-                    // The pane left in view is the one the user now sees.
-                    if let Some(new_pane) = tab.pane_tree.find_mut(new_id) {
+                    // The pane left in view is the one the user now sees; a
+                    // background tab's keeps what it has not been shown.
+                    if index == visible
+                        && let Some(new_pane) = tab.pane_tree.find_mut(new_id)
+                    {
                         new_pane.acknowledge_program_status();
                     }
                 }
@@ -522,8 +531,7 @@ impl super::FreminalGui {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
-                let idx = win.tabs.active_index();
-                win.close_tab(idx);
+                win.close_tab(index);
             }
             Err(e) => {
                 error!("Failed to close pane {target}: {e}");
@@ -809,6 +817,8 @@ impl super::FreminalGui {
             // Everything else needs full GUI state — route through the
             // existing deferred-action pipeline.
             KeyAction::NewTab
+            | KeyAction::NewTabWithPreset
+            | KeyAction::SwitchPreset
             | KeyAction::CloseTab
             | KeyAction::NextTab
             | KeyAction::PrevTab
@@ -1095,6 +1105,15 @@ impl super::FreminalGui {
                 }
             }
             KeyAction::NewTab => self.spawn_new_tab(win),
+            // Opening an open list resets its filter and selection.
+            KeyAction::NewTabWithPreset => win.preset_picker.open(),
+            KeyAction::SwitchPreset => {
+                let Some(pane) = win.tabs.active_tab().active_pane() else {
+                    return;
+                };
+                win.preset_picker
+                    .open_switch(pane.id, &self.config.presets, pane.preset.name());
+            }
             KeyAction::ForceClose => {
                 // Resolve the close prompt as Force Close when it is the one
                 // on screen. No-op otherwise (handled where the flag is
@@ -1164,7 +1183,7 @@ impl super::FreminalGui {
             }
             KeyAction::OpenSearch => {
                 if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.view_state.search_state.is_open = true;
+                    PaneSurface::SearchBar.open(&mut pane.view_state);
                 } else {
                     warn!("OpenSearch: active tab has no active pane");
                 }
@@ -1175,7 +1194,7 @@ impl super::FreminalGui {
                     let recent_len = pane.recent_commands.len();
                     let texts_len = pane.command_texts.len();
                     let pane_id = pane.id;
-                    pane.view_state.command_history.open();
+                    PaneSurface::CommandHistory.open(&mut pane.view_state);
                     super::command_history::log_open(pane_id, seed_loaded, recent_len, texts_len);
                 } else {
                     warn!("ShowCommandHistory: active tab has no active pane");
@@ -3038,6 +3057,21 @@ mod follow_up_tests {
     }
 
     #[test]
+    fn new_tab_with_preset_opens_the_list_in_the_dispatching_window_and_requests_a_frame() {
+        let (mut gui, mut win) = app_with_window(1);
+        assert!(!win.preset_picker.is_open());
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::NewTabWithPreset),
+            FollowUpFrame::Needed
+        );
+
+        assert!(win.preset_picker.is_open());
+        assert!(!win.layout_picker.is_open());
+        assert_eq!(win.tabs.tab_count(), 1, "nothing is opened yet");
+    }
+
+    #[test]
     fn a_new_window_owes_no_frame() {
         let (_gui, win) = app_with_window(1);
         assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
@@ -3525,6 +3559,220 @@ mod follow_up_tests {
         );
     }
 
+    // ── A close prompt acts on what it named ─────────
+
+    /// Make `pane` run a command.
+    fn run_command_in_pane(win: &PerWindowState, pane: PaneId) {
+        use freminal_common::buffer_states::command_block::CommandBlock;
+        use freminal_common::buffer_states::ftcs::MarkerKey;
+        use freminal_common::buffer_states::row_number::RowNumber;
+
+        let pane = win
+            .tabs
+            .iter()
+            .find_map(|tab| tab.pane_tree.find(pane))
+            .expect("the pane exists");
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f"));
+        block.output_start_row = Some(RowNumber::new(1));
+        let mut snapshot = (**pane.arc_swap.load()).clone();
+        snapshot.command_blocks = vec![block].into();
+        pane.arc_swap.store(std::sync::Arc::new(snapshot));
+    }
+
+    /// End `pane`'s program the way the PTY thread reports it, then run the
+    /// per-frame death poll that removes it.
+    fn exit_program(win: &mut PerWindowState, pane: PaneId) {
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+        use crate::gui::pane_exit::{ChildInput, PaneDeath};
+
+        let (dead_tx, dead_rx) = crossbeam_channel::bounded(1);
+        dead_tx
+            .send(PaneDeath::Closed(ChildInput::Never))
+            .expect("the channel is open");
+        win.tabs
+            .iter_mut()
+            .find_map(|tab| tab.pane_tree.find_mut(pane))
+            .expect("the pane exists")
+            .pty_dead_rx = dead_rx;
+        let outcome = process_dead_panes(
+            win,
+            &freminal_terminal_emulator::recording::empty_recording_swap(),
+            &mut crate::gui::restored_session::RestoredSession::new(),
+        );
+        assert_eq!(outcome, DeadPaneOutcome::Continue);
+    }
+
+    /// The panes of every tab, in tab order.
+    fn panes_by_tab(win: &PerWindowState) -> Vec<Vec<PaneId>> {
+        win.tabs
+            .iter()
+            .map(|tab| {
+                tab.pane_tree
+                    .iter_panes()
+                    .expect("a tree")
+                    .iter()
+                    .map(|pane| pane.id)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The active pane of the tab at `index`.
+    fn pane_of_tab(win: &PerWindowState, index: usize) -> PaneId {
+        win.tabs.iter().nth(index).expect("tab exists").active_pane
+    }
+
+    /// Run the guarded close of the focused pane in a headless frame.
+    fn guarded_close_focused(gui: &FreminalGui, win: &mut PerWindowState) {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            gui.guarded_close_pane(ui, win);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    /// Three tabs, the last split in three with its second pane focused and
+    /// running a command, and the pane prompt open for it. Returns the panes
+    /// of the split tab.
+    fn prompted_pane_close() -> (FreminalGui, PerWindowState, [PaneId; 3], ClosePrompt) {
+        use crate::gui::panes::SplitDirection;
+
+        let (gui, mut win) = app_with_window(3);
+        win.tabs.switch_to(2).expect("tab exists");
+        let first = win.tabs.active_tab().active_pane;
+        let mut ids = PaneIdGenerator::new(500);
+        let mut split = |win: &mut PerWindowState, at| {
+            win.tabs
+                .active_tab_mut()
+                .pane_tree
+                .split(at, SplitDirection::Vertical, &mut ids, |id| {
+                    crate::gui::app_impl::window_bench::detached_pane(id).0
+                })
+                .expect("the pane splits")
+        };
+        let named = split(&mut win, first);
+        let last = split(&mut win, named);
+        win.tabs.active_tab_mut().active_pane = named;
+        run_command_in_pane(&win, named);
+        guarded_close_focused(&gui, &mut win);
+        let prompt = shown_close(&mut win).expect("a prompt");
+        (gui, win, [first, named, last], prompt)
+    }
+
+    /// Tabs 0, 1 and 2, with the prompt open for closing tab 1.
+    fn prompted_tab_close() -> (FreminalGui, PerWindowState, ClosePrompt) {
+        let (gui, mut win) = app_with_window(3);
+        win.tabs.switch_to(0).expect("tab exists");
+        run_command_in_tab(&win, 1);
+        gui.dispatch_tab_bar_action(TabBarAction::Close(1), &mut win);
+        let prompt = shown_close(&mut win).expect("a prompt");
+        (gui, win, prompt)
+    }
+
+    #[test]
+    fn a_confirmed_tab_close_closes_the_named_tab_after_an_earlier_tab_exits() {
+        let (mut gui, mut win, prompt) = prompted_tab_close();
+        let first = pane_of_tab(&win, 0);
+        exit_program(&mut win, first);
+        assert_eq!(tab_ids(&win), vec![1, 2], "setup");
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(tab_ids(&win), vec![2]);
+    }
+
+    #[test]
+    fn a_confirmed_tab_close_does_nothing_when_the_named_tab_is_gone() {
+        let (mut gui, mut win, prompt) = prompted_tab_close();
+        let named = pane_of_tab(&win, 1);
+        exit_program(&mut win, named);
+        assert_eq!(tab_ids(&win), vec![0, 2], "setup");
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(tab_ids(&win), vec![0, 2]);
+    }
+
+    #[test]
+    fn a_confirmed_tab_close_closes_the_named_tab_when_another_is_active() {
+        let (mut gui, mut win, prompt) = prompted_tab_close();
+        win.tabs.switch_to(2).expect("tab exists");
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(tab_ids(&win), vec![0, 2]);
+        assert_eq!(win.tabs.active_tab().id, TabId::offset(2));
+    }
+
+    #[test]
+    fn a_confirmed_pane_close_closes_the_named_pane_and_leaves_the_others() {
+        let (mut gui, mut win, [first, _named, last], prompt) = prompted_pane_close();
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(panes_by_tab(&win)[2], vec![first, last]);
+        assert_eq!(win.tabs.active_tab().active_pane, first);
+    }
+
+    #[test]
+    fn a_confirmed_pane_close_does_nothing_when_the_named_pane_has_exited() {
+        let (mut gui, mut win, [first, named, last], prompt) = prompted_pane_close();
+        exit_program(&mut win, named);
+        assert_eq!(panes_by_tab(&win)[2], vec![first, last], "setup");
+        let before = panes_by_tab(&win);
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(panes_by_tab(&win), before);
+    }
+
+    #[test]
+    fn a_confirmed_pane_close_closes_the_named_pane_after_focus_moved() {
+        let (mut gui, mut win, [first, _named, last], prompt) = prompted_pane_close();
+        win.focus_pane_in_active_tab(last);
+        win.tabs.active_tab_mut().zoomed_pane = Some(last);
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(panes_by_tab(&win)[2], vec![first, last]);
+        let tab = win.tabs.active_tab();
+        assert_eq!(tab.active_pane, last, "focus stays on the pane in use");
+        assert_eq!(tab.zoomed_pane, Some(last), "and so does its zoom");
+    }
+
+    #[test]
+    fn a_confirmed_pane_close_closes_the_named_pane_when_another_tab_is_active() {
+        let (mut gui, mut win, [first, _named, last], prompt) = prompted_pane_close();
+        win.tabs.switch_to(0).expect("tab exists");
+        let others = panes_by_tab(&win)[..2].to_vec();
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(panes_by_tab(&win)[..2], others);
+        assert_eq!(panes_by_tab(&win)[2], vec![first, last]);
+        assert_eq!(win.tabs.active_index(), 0, "the view does not move");
+        let split_tab = win.tabs.iter().nth(2).expect("the split tab");
+        assert_eq!(
+            split_tab.active_pane, first,
+            "its focus moves to a survivor"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_pane_close_of_a_background_tabs_last_pane_closes_that_tab() {
+        let (mut gui, mut win) = app_with_window(3);
+        win.tabs.switch_to(1).expect("tab exists");
+        run_command_in_tab(&win, 1);
+        guarded_close_focused(&gui, &mut win);
+        let prompt = shown_close(&mut win).expect("a prompt");
+        win.tabs.switch_to(2).expect("tab exists");
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(tab_ids(&win), vec![0, 2]);
+        assert_eq!(win.tabs.active_tab().id, TabId::offset(2));
+    }
+
     // ── Program-status acknowledgement ─────────
 
     /// Give every tab's active pane an unacknowledged `error` record.
@@ -3824,7 +4072,7 @@ mod follow_up_tests {
 
         let ctx = egui::Context::default();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            FreminalGui::close_focused_pane(ui, &mut win);
+            FreminalGui::close_pane(ui, &mut win, second);
         });
         output.drop_without_applying_deltas();
 

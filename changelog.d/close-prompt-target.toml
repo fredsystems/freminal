@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Confirming a close no longer closes a different tab or pane when the one you were asked about has already gone."
+prs = [756]
+details = """
+The prompt that asks before closing a tab or pane with a running command now closes only the one it was
+opened for. Before, if a tab or pane closed by itself while the prompt was open, or the focus moved to
+another pane, confirming could close another one and end the command running there. If the one it was
+opened for has gone, confirming does nothing.
+"""

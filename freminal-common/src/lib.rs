@@ -57,6 +57,10 @@ pub mod keybindings;
 pub mod layout;
 /// Cross-crate logging helpers (`send_or_log!` macro).
 pub mod logging;
+/// The text of a TOML parse error, with no value from the file in it.
+mod parse_detail;
+/// Presets: named bundles of settings a pane can be opened with.
+pub mod preset;
 /// PTY write command types shared between the emulator and the OS PTY writer.
 pub mod pty_write;
 /// PRIMARY-selection policies (select-to-copy, middle-click paste).
