@@ -3388,6 +3388,9 @@ All by the orchestrator, 2026-12-28.
   the ruling: only the cells from the cursor on, which such a row does not show. They show once the row returns to single
   width: on a 10-column row of `ABCDEFGHIJ`, `x` at column 6 left `ABCDE FGHI`, and now leaves the text as it was. Margins do not
   add a visible case, because line-size controls do nothing under DECLRMM (`R220.1`).
+- **`R264.11`** (2026-12-29) — insert mode opens the columns for a whole run at once (264.10), and that lands before 264.3. No cap
+  on REP: the cost comes from shifting the row once per character, and a cap would leave typed text slow. A run must give the
+  same screen as the same characters written one at a time, checked by a differential test. Any difference stops the work.
 
 ### Task 264 subtasks
 
@@ -3404,7 +3407,10 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   - Text with no room on a double-width row is dropped and shifts nothing (`R264.10`).
   - A wide character that can never fit its line is dropped and shifts nothing. Only a double-width row on a two-column
     screen is that narrow; the old code blanked the row.
-- **264.3 — REP honours insert mode** (264.C1). **Waits** (`R264.1`).
+- **264.10 — Insert mode writes a run at a time** (`R264.11`). Runs before 264.3. One shift for each run that fits on a row.
+  Oracle: the same characters written one at a time. Named cases: a wide character at the right edge or across the end of the
+  run, a run onto a tall block's lower row (`R249.1`), and a run that crosses the left margin from outside.
+- **264.3 — REP honours insert mode** (264.C1). Written and tested; waits for 264.10.
 - **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Waits** (`R264.1`).
 - **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
   at every row. **Done.** The same fault was in the restore of saved rows; both have a test that failed before the fix.
@@ -3442,6 +3448,23 @@ instructions that vary by tens of millions between runs. Counted this way, two r
 
 The two `wrapping` rows do different work before and after the fix, so their change is not a regression figure. Ordinary text
 (`bench_handle_incoming_data`, all five) moves by +0.03% to +0.06%.
+
+**What a repeat costs in insert mode.** Millions of instructions for one `CSI 65535 b` on a 50-row screen of full rows, with 264.3
+applied. `REP_MAX_COUNT` (65,535) bounds the count, not the count times the row width; it was chosen when a repeat always
+overwrote.
+
+| Columns, autowrap, character | Replace | One at a time | Ratio | Prototype run | Ratio |
+| ---------------------------- | ------- | ------------- | ----- | ------------- | ----- |
+| 80, on, narrow               | 6.2     | 80.5          | 13x   | 19.3          | 3.1x  |
+| 200, on, narrow              | 6.3     | 113.1         | 18x   | 18.6          | 2.9x  |
+| 500, on, narrow              | 6.1     | 312.6         | 51x   | 19.8          | 3.2x  |
+| 500, on, wide                | 15.2    | 215.7         | 14x   | 40.4          | 2.7x  |
+| 80, off, narrow              | 0.9     | 72.9          | 77x   | 1.3           | 1.3x  |
+| 80, off, wide                | 0.3     | 124.7         | 435x  | 0.8           | 2.8x  |
+
+With autowrap off the ratios are high because replace mode is nearly free there, not because inserting costs more. The same
+65,535 characters typed at 500 columns cost 320.6 one at a time and 27.3 in the prototype. **The prototype was only ever measured.**
+Its output was never checked, and it got at least one case wrong by reading: a run that crosses the left margin.
 
 ### Task 264: copying what is left of a tall block
 
