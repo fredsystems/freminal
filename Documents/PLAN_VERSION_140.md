@@ -3391,6 +3391,11 @@ All by the orchestrator, 2026-12-28.
 - **`R264.11`** (2026-12-29) — insert mode opens the columns for a whole run at once (264.10), and that lands before 264.3. No cap
   on REP: the cost comes from shifting the row once per character, and a cap would leave typed text slow. A run must give the
   same screen as the same characters written one at a time, checked by a differential test. Any difference stops the work.
+- **`R264.12`** (2026-12-29) — with autowrap off, an overflowing character may be skipped only once later ones have pushed it off the
+  end of the shifted columns. The first rule kept only the last character and the last wide one before it, and the
+  differential test refuted it: on a double-width row the text ends at half the width but the shift runs the full width, so
+  characters pile up in the hidden half. Smallest case: `abcd` on a two-column double-width row gives `dc` one at a time and gave `db`
+  as a run. A fallback for those rows was declined, because they are the worst case below.
 
 ### Task 264 subtasks
 
@@ -3407,9 +3412,11 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   - Text with no room on a double-width row is dropped and shifts nothing (`R264.10`).
   - A wide character that can never fit its line is dropped and shifts nothing. Only a double-width row on a two-column
     screen is that narrow; the old code blanked the row.
-- **264.10 — Insert mode writes a run at a time** (`R264.11`). Runs before 264.3. One shift for each run that fits on a row.
-  Oracle: the same characters written one at a time. Named cases: a wide character at the right edge or across the end of the
-  run, a run onto a tall block's lower row (`R249.1`), and a run that crosses the left margin from outside.
+- **264.10 — Insert mode writes a run at a time** (`R264.11`, `R264.12`). Runs before 264.3. **Done.** One shift for each run that fits on
+  a row. Correctness rests on this implementation's tests, not on the prototype: 1,200,000 random screens compared with the same
+  characters written one at a time gave no difference, as did every narrow/wide sequence up to eight long on small rows. The
+  suite keeps 4,000 of the random screens, and `multicell_ops` makes the same comparison, which slows it by about a quarter.
+  No extra fallback was needed.
 - **264.3 — REP honours insert mode** (264.C1). Written and tested; waits for 264.10.
 - **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Waits** (`R264.1`).
 - **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
@@ -3437,17 +3444,18 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 iteration, read from the benchmark's own call edge. Other groups' setup calls the same function, which adds about 5.4 billion
 instructions that vary by tens of millions between runs. Counted this way, two runs of the baseline (`d4684a2e`) agree exactly.
 
-| Benchmark (`bench_parse_insert_mode`) | Before    | After     | Change |
-| ------------------------------------- | --------- | --------- | ------ |
-| `mid_row_ascii`                       | 1,206,787 | 1,213,075 | +0.52% |
-| `mid_row_wide`                        | 985,444   | 988,732   | +0.33% |
-| `keystrokes_ascii`                    | 1,879,080 | 1,886,280 | +0.38% |
-| `wrapping_ascii`                      | 1,972,654 | 2,017,037 | n/a    |
-| `wrapping_wide`                       | 2,199,467 | 2,203,470 | n/a    |
-| `replace_mid_row_ascii`               | 195,093   | 195,285   | +0.10% |
+| Benchmark (`bench_parse_insert_mode`) | Before    | 264.2     | 264.10    | Change |
+| ------------------------------------- | --------- | --------- | --------- | ------ |
+| `mid_row_ascii`                       | 1,206,787 | 1,213,075 | 288,606   | -76.1% |
+| `mid_row_wide`                        | 985,444   | 988,732   | 549,421   | -44.2% |
+| `keystrokes_ascii`                    | 1,879,080 | 1,886,280 | 1,942,920 | +3.4%  |
+| `wrapping_ascii`                      | 1,972,654 | 2,017,037 | 662,135   | n/a    |
+| `wrapping_wide`                       | 2,199,467 | 2,203,470 | 1,492,333 | n/a    |
+| `replace_mid_row_ascii`               | 195,093   | 195,285   | 195,525   | +0.2%  |
 
-The two `wrapping` rows do different work before and after the fix, so their change is not a regression figure. Ordinary text
-(`bench_handle_incoming_data`, all five) moves by +0.03% to +0.06%.
+The two `wrapping` rows did different work before 264.2, so their change from the baseline is not a comparison. 264.2 and 264.10 do
+the same work there. `keystrokes_ascii` is over the 2% line: a write of one character gains nothing from grouping and pays about
+110 instructions to find that out. Ordinary text (`bench_handle_incoming_data`, all five) moves by +0.06% to +0.11%.
 
 **What a repeat costs in insert mode.** Millions of instructions for one `CSI 65535 b` on a 50-row screen of full rows, with 264.3
 applied. `REP_MAX_COUNT` (65,535) bounds the count, not the count times the row width; it was chosen when a repeat always
@@ -3462,9 +3470,27 @@ overwrote.
 | 80, off, narrow              | 0.9     | 72.9          | 77x   | 1.3           | 1.3x  |
 | 80, off, wide                | 0.3     | 124.7         | 435x  | 0.8           | 2.8x  |
 
+Double-width rows with autowrap off are the worst case measured: at 500 columns, narrow, 1.0 against 708.8 one at a time, 732x.
+
 With autowrap off the ratios are high because replace mode is nearly free there, not because inserting costs more. The same
 65,535 characters typed at 500 columns cost 320.6 one at a time and 27.3 in the prototype. **The prototype was only ever measured.**
-Its output was never checked, and it got at least one case wrong by reading: a run that crosses the left margin.
+Its output was never checked, and reading it found one wrong case: a run that crosses the left margin. No measured case used margins,
+so the figures stand as costs, but **they are not the expected result.** The real version groups less, so it may be slower.
+
+**Measured on 264.10,** with 264.3 on top and REP writing the whole count at once, in millions:
+
+| Columns, row, autowrap, character | Replace | One at a time | 264.10 | Ratio |
+| --------------------------------- | ------- | ------------- | ------ | ----- |
+| 80, ordinary, on, narrow          | 6.3     | 80.5          | 19.1   | 3.1x  |
+| 500, ordinary, on, narrow         | 5.9     | 312.6         | 19.4   | 3.3x  |
+| 500, ordinary, on, wide           | 14.7    | 215.7         | 40.2   | 2.7x  |
+| 80, ordinary, off, wide           | 0.3     | 124.7         | 0.4    | 1.1x  |
+| 500, double-width, off, narrow    | 1.0     | 708.8         | 3.7    | 3.7x  |
+| 500, double-width, off, wide      | 0.3     | 146.8         | 1.8    | 5.3x  |
+
+**The size of the pieces REP writes decides the double-width case.** Each piece can cost about a row width of shifts there. At 500
+columns, narrow, pieces of 256 cost 697.0, pieces of 1,024 cost 175.4, and one piece costs 3.7. Everywhere else the size
+hardly matters.
 
 ### Task 264: copying what is left of a tall block
 

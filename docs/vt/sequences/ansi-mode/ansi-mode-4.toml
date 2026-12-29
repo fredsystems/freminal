@@ -18,8 +18,10 @@ Insert-mode text shifting via the `Irm` enum; saved and cleared on VT52 entry, r
 `ESC <`.
 
 The handler passes the mode to `Buffer::insert_clusters_in_mode`. In insert
-mode it writes one cell at a time, wraps first, and then opens as many columns
-as the cell is wide on the row the cell lands on. A cell that does not fit
+mode each cell wraps first and then opens as many columns as it is wide on the
+row it lands on. The cells that fit on a row share one shift, and with DECAWM
+off only the cells a full line would still hold are written; both give what
+writing one cell at a time gives. A cell that does not fit
 before the wrap column opens nothing while DECAWM is on, so a wide character
 leaves the last column alone. A write dropped for lack of room (a double-width
 row with the cursor past its last usable column) shifts nothing.

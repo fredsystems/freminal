@@ -162,6 +162,12 @@
 //!   partial ED and a line size change, whatever its cells did; and a text
 //!   write that caused no scroll (either insert mode) ends no wrap. What is not
 //!   held is listed there.
+//! - **Grouped inserts change nothing** (`insert_grouping`): text written in
+//!   insert mode leaves the rows, the cursor, the pending wrap and the
+//!   placements that writing its clusters one at a time leaves. Two replays of
+//!   the operations before the write are built, and the write is made each way
+//!   on one of them. `INSERT_COMPARISONS_PER_INPUT` caps how many writes per
+//!   input are compared.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -186,6 +192,7 @@ mod attribute_change;
 mod cluster_identity;
 mod driver;
 mod erased_wrap;
+mod insert_grouping;
 mod ops;
 mod oracles;
 mod reclaim_text;

@@ -159,6 +159,10 @@ pub enum OracleFailure {
     /// or a non-deterministic buffer operation, not a finding about the
     /// cluster table.
     ReplayDiverged,
+    /// Text written in insert mode left a state that writing its clusters one
+    /// at a time does not; `line` is the first that differs (see
+    /// `insert_grouping`).
+    InsertGroupingDiffers { line: usize },
     /// A row an erase clears was left wrapping: the cursor row of ECH, DCH,
     /// EL 2 or an EL 0 from column 0, a row ED clears, or the cursor row EL 1
     /// or ED 1 left blank.

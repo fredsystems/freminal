@@ -100,6 +100,8 @@ mod image_live_screen_resolution_tests;
 #[cfg(test)]
 mod image_tall_placement_tests;
 mod images;
+#[cfg(test)]
+mod insert_run_tests;
 mod lifecycle;
 mod lines;
 #[cfg(test)]
@@ -859,6 +861,60 @@ fn drawn_over_last_columns(
     Some((wide_before, last))
 }
 
+/// Of `clusters`, written in turn over the last column of a full line in insert
+/// mode, those that leave a trace, among the ones no wider than `span`.
+///
+/// `shifted` is the number of columns from the line's last one to where `ICH`
+/// stops shifting: one, unless the line ends short of that, as a double-width
+/// row does. A cluster is gone once those after it have opened that many
+/// columns, so the last ones that together cover `shifted` columns are kept. A
+/// wide cluster is also drawn over the column before the last, which nothing
+/// shifts, so when none of those is wide, the last wide one before them is kept
+/// too. With `shifted` at one this is what [`drawn_over_last_columns`] picks.
+fn left_by_overflow(
+    clusters: &[Cluster],
+    span: usize,
+    shifted: usize,
+) -> (Option<Cluster>, &[Cluster]) {
+    let fits = |cluster: &Cluster| cluster.width.columns() <= span;
+    let wide = |cluster: &Cluster| fits(cluster) && cluster.width == CellWidth::Double;
+
+    let mut columns = 0;
+    let start = clusters
+        .iter()
+        .rposition(|cluster| {
+            if fits(cluster) {
+                columns += cluster.width.columns();
+            }
+            columns >= shifted
+        })
+        .unwrap_or(0);
+    let (gone, kept) = clusters.split_at(start);
+    let wide_before = if kept.iter().any(wide) {
+        None
+    } else {
+        gone.iter().copied().rfind(wide)
+    };
+    (wide_before, kept)
+}
+
+/// The work insert mode has done on this thread, for the tests that hold it to
+/// the length of the text rather than to its length times the row's width.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default)]
+struct InsertWork {
+    /// Times columns were opened, each one a shift of the row.
+    shifts: usize,
+    /// Clusters looked through while overflowing full lines.
+    overflowed: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static INSERT_WORK: std::cell::Cell<InsertWork> =
+        const { std::cell::Cell::new(InsertWork { shifts: 0, overflowed: 0 }) };
+}
+
 impl Buffer {
     /// Return a new buffer with the given scrollback limit instead of the
     /// default (10000).  This is a builder-style method intended for
@@ -1186,18 +1242,107 @@ impl Buffer {
     /// In insert mode each cluster wraps as in replace mode, and then opens as
     /// many columns as it is wide on the row it lands on, as `ICH` does there
     /// (xterm's `WriteText` calls `InsertChar` after `dotext` has wrapped).
+    ///
+    /// Opening them one cluster at a time would shift the rest of the row once
+    /// per cluster, so the clusters that fit on the row share one shift (see
+    /// [`Self::insert_run_len`]). The result is that of one call per cluster.
     pub fn insert_clusters_in_mode(&mut self, text: &[Cluster], irm: Irm) {
-        if irm.is_insert() {
-            for cluster in text {
-                self.write_clusters(std::slice::from_ref(cluster), irm);
-            }
-        } else {
+        if !irm.is_insert() {
             self.write_clusters(text, irm);
+            return;
+        }
+
+        let mut rest = text;
+        while !rest.is_empty() {
+            // With `DECAWM` off, a pending wrap means this write and every
+            // later one is over the end of a full line.
+            let overflowing = (self.wrap_enabled == Decawm::NoAutoWrap
+                && self.wrap_state == WrapState::Pending)
+                .then_some(self.cursor.pos.y);
+            let (run, after) = rest.split_at(self.insert_run_len(rest));
+            self.write_clusters(run, irm);
+            rest = after;
+
+            if overflowing == Some(self.cursor.pos.y) {
+                rest = self.overflow_full_line(rest);
+            }
         }
     }
 
+    /// How many clusters at the start of `text` insert mode writes with one
+    /// shift of the row: those that fit between the cursor and the end of its
+    /// line. It is one, the next cluster alone, when the cursor holds a pending
+    /// wrap, is outside the left and right margins (where `ICH` does nothing),
+    /// or has no room for that cluster.
+    fn insert_run_len(&self, text: &[Cluster]) -> usize {
+        let (x, y) = (self.cursor.pos.x, self.cursor.pos.y);
+        let (right_edge, left) = self.base_wrap_bounds();
+        if self.wrap_state == WrapState::Pending || !(left..right_edge).contains(&x) {
+            return 1;
+        }
+
+        let room = self.line_end_at(y, x).saturating_sub(x);
+        let mut columns = 0;
+        text.iter()
+            .take_while(|cluster| {
+                columns += cluster.width.columns();
+                columns <= room
+            })
+            .count()
+            .max(1)
+    }
+
+    /// Write what is left of `text` over the end of a full line in insert
+    /// mode, with `DECAWM` off, and return what still has to be written one
+    /// cluster at a time. All of `text` is returned when the cursor holds no
+    /// pending wrap inside the margins.
+    ///
+    /// Each cluster opens its columns at the line's last column, pushing what
+    /// earlier ones wrote there towards the column `ICH` shifts up to, which on
+    /// a double-width row is well past the line's end. Only the clusters that
+    /// are still short of it afterwards are written (see [`left_by_overflow`]),
+    /// so the work does not grow with the length of `text`.
+    ///
+    /// A wide cluster that would be drawn over a lower row of a block moves
+    /// past it instead, so only the clusters before it are dealt with here.
+    fn overflow_full_line<'a>(&mut self, text: &'a [Cluster]) -> &'a [Cluster] {
+        let (x, y) = (self.cursor.pos.x, self.cursor.pos.y);
+        let (right_edge, left) = self.base_wrap_bounds();
+        if self.wrap_state != WrapState::Pending || !(left..right_edge).contains(&x) {
+            return text;
+        }
+
+        let wrap = self.line_bounds(self.row_line_width(y), x);
+        let widest = Cluster {
+            text: TChar::Space,
+            width: CellWidth::Double,
+        };
+        // Narrow clusters meet no block: `ICH` erases one they would land on.
+        let end = if self.overwrite_meets_lower_row_block(y, &[widest], wrap) {
+            text.iter()
+                .position(|cluster| cluster.width == CellWidth::Double)
+                .unwrap_or(text.len())
+        } else {
+            text.len()
+        };
+        let (here, after) = text.split_at(end);
+
+        let span = self.fresh_span_of(wrap.0, wrap.1);
+        let (wide_before, last) = left_by_overflow(here, span, right_edge - x);
+        for cluster in wide_before.iter().chain(last) {
+            self.write_clusters(std::slice::from_ref(cluster), Irm::Insert);
+        }
+        #[cfg(test)]
+        INSERT_WORK.with(|work| {
+            let mut done = work.get();
+            done.overflowed += here.len();
+            work.set(done);
+        });
+        after
+    }
+
     /// The write loop behind [`Buffer::insert_clusters_in_mode`]. In insert
-    /// mode `text` is a single cluster, since each one opens its own columns.
+    /// mode `text` is a single cluster or a run that fits on the cursor's line.
     fn write_clusters(&mut self, text: &[Cluster], irm: Irm) {
         // `start` is an index cursor into the original `text` slice.
         // We never clone the slice — `InsertResponse::Leftover` now returns
@@ -1304,7 +1449,7 @@ impl Buffer {
             self.push_missing_insert_row(row_idx, col, wrap_start_col);
 
             if irm.is_insert() {
-                self.open_insert_columns((col, row_idx), wrap_col, text[start]);
+                self.open_insert_columns((col, row_idx), wrap_col, &text[start..]);
             }
 
             // clone tag here to avoid long-lived borrows of &self
@@ -1395,20 +1540,27 @@ impl Buffer {
         }
     }
 
-    /// Open the columns insert mode needs for `cluster`, about to be written
+    /// Open the columns insert mode needs for `clusters`, about to be written
     /// at `(col, row_idx)`, with `ICH`'s handling of margins, blocks and
     /// images.
     ///
     /// With `DECAWM` on, a cluster that does not fit before `wrap_col` opens
-    /// nothing: it wraps, and the columns open on the row it lands on.
+    /// nothing: it wraps, and the columns open on the row it lands on. Such a
+    /// cluster is always written alone.
     fn open_insert_columns(
         &mut self,
         (col, row_idx): (usize, usize),
         wrap_col: usize,
-        cluster: Cluster,
+        clusters: &[Cluster],
     ) {
-        let width = cluster.width.columns();
+        let width: usize = clusters.iter().map(|cluster| cluster.width.columns()).sum();
         if col + width <= wrap_col || self.wrap_enabled == Decawm::NoAutoWrap {
+            #[cfg(test)]
+            INSERT_WORK.with(|work| {
+                let mut done = work.get();
+                done.shifts += 1;
+                work.set(done);
+            });
             self.cursor.pos.x = col;
             self.cursor.pos.y = row_idx;
             self.insert_spaces(width);

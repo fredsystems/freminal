@@ -29,13 +29,14 @@ use freminal_common::buffer_states::{
     },
     tchar::TChar,
     text_sizing::{TextScale, TextSizing},
-    unicode_cells::{self, PrevCell, Segmented, Segmenter},
+    unicode_cells::{self, Cluster, PrevCell, Segmented, Segmenter},
 };
 
 use super::{
     attribute_change::{AttributeSnapshot, apply_choice},
     cluster_identity::ClusterHistory,
     erased_wrap::{WrapCapture, WrapChecks},
+    insert_grouping::check_same_writes,
     ops::{AlternateEntry, BlockStep, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
     oracles::{OracleFailure, Oracles},
     reclaim_text::{first_text_difference, read_both_screens, unpack_active},
@@ -55,6 +56,20 @@ use super::{
 /// This caps the count so the cost per input stays bounded; the sweeps past
 /// it still run, under the identity oracle on the rows the run reads.
 pub const TWIN_COMPARISONS_PER_INPUT: usize = MAX_OPS;
+
+/// How many writes in insert mode per input are compared against the same
+/// writes made a cluster at a time. Each costs two replays of the operations
+/// before it.
+pub const INSERT_COMPARISONS_PER_INPUT: usize = 16;
+
+/// How a session hands text to the buffer in insert mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InsertWrites {
+    /// Each run of clusters in one call, as the terminal handler does.
+    Grouped,
+    /// One call a cluster, which the grouped call must match.
+    Singly,
+}
 
 /// An oracle failure and the operation it followed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +96,8 @@ pub struct Session {
     header: Header,
     buffer: Buffer,
     insert_mode: Irm,
+    insert_writes: InsertWrites,
+    insert_comparisons: usize,
     reverse_wrap: ReverseWrapAround,
     xt_rev_wrap2: XtRevWrap2,
     oracles: Oracles,
@@ -152,6 +169,8 @@ impl Session {
             buffer: Buffer::new(header.columns, header.rows)
                 .with_scrollback_limit(header.scrollback_limit),
             insert_mode: Irm::Replace,
+            insert_writes: InsertWrites::Grouped,
+            insert_comparisons: 0,
             reverse_wrap: ReverseWrapAround::DontWrap,
             xt_rev_wrap2: XtRevWrap2::Disabled,
             oracles: Oracles::new(),
@@ -301,6 +320,7 @@ impl Session {
             }
             self.oracles.check_structure(&self.buffer).map_err(fail)?;
             self.history.observe_rows(&self.buffer).map_err(fail)?;
+            self.check_insert_grouping(ops, index).map_err(fail)?;
             if matches!(op, Op::ReclaimClusters) {
                 self.check_reclaim(ops, index).map_err(fail)?;
             }
@@ -331,6 +351,42 @@ impl Session {
             self.check_search_cut(earlier)?;
         }
         wraps.check(&self.buffer, &mut self.wrap_checks)
+    }
+
+    /// The write at `ops[index]`, if it put more than one character in insert
+    /// mode, left what writing its clusters one at a time leaves.
+    fn check_insert_grouping(&mut self, ops: &[Op], index: usize) -> Result<(), OracleFailure> {
+        let (Op::Text(text) | Op::LongClusters(text) | Op::Block { text, .. }) = &ops[index] else {
+            return Ok(());
+        };
+        if !self.insert_mode.is_insert()
+            || text.chars().nth(1).is_none()
+            || self.insert_comparisons >= INSERT_COMPARISONS_PER_INPUT
+        {
+            return Ok(());
+        }
+        self.insert_comparisons += 1;
+        let mut grouped = Self::replay(self.header, &ops[..index]);
+        let mut singly = Self::replay(self.header, &ops[..index]);
+        singly.insert_writes = InsertWrites::Singly;
+        grouped.apply(&ops[index]);
+        singly.apply(&ops[index]);
+        check_same_writes(&grouped.buffer, &singly.buffer)
+    }
+
+    /// Hand `clusters` to the buffer in the current insert mode.
+    fn insert_clusters(&mut self, clusters: &[Cluster]) {
+        match self.insert_writes {
+            InsertWrites::Grouped => self
+                .buffer
+                .insert_clusters_in_mode(clusters, self.insert_mode),
+            InsertWrites::Singly => {
+                for cluster in clusters {
+                    self.buffer
+                        .insert_clusters_in_mode(std::slice::from_ref(cluster), self.insert_mode);
+                }
+            }
+        }
     }
 
     /// The search corpus of the screen showing, cut here, equals the full
@@ -741,8 +797,7 @@ impl Session {
             let segmented =
                 Segmenter::segment_scaled(None, sizing.scale, &decoded, self.buffer.clusters_mut());
             if !segmented.clusters.is_empty() {
-                self.buffer
-                    .insert_clusters_in_mode(&segmented.clusters, self.insert_mode);
+                self.insert_clusters(&segmented.clusters);
             }
         }
     }
@@ -762,8 +817,7 @@ impl Session {
             let _outcome: AttachOutcome = self.buffer.apply_attach(previous, attach);
         }
         if !segmented.clusters.is_empty() {
-            self.buffer
-                .insert_clusters_in_mode(&segmented.clusters, self.insert_mode);
+            self.insert_clusters(&segmented.clusters);
         }
     }
 
@@ -882,6 +936,19 @@ mod tests {
                 failure: OracleFailure::ReplayDiverged
             })
         );
+    }
+
+    #[test]
+    fn only_a_write_of_several_characters_in_insert_mode_is_compared() {
+        let mut session = Session::new(header());
+        let ops = [
+            Op::Text("abc".to_owned()),
+            Op::InsertMode(Irm::Insert),
+            Op::Text("x".to_owned()),
+            Op::Text("def".to_owned()),
+        ];
+        assert_eq!(session.run(&ops, 1), Ok(()));
+        assert_eq!(session.insert_comparisons, 1);
     }
 
     #[test]
