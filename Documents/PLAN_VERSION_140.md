@@ -1505,6 +1505,15 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.40` (orchestrator, 2026-12-29) — a key can still answer a prompt one frame before it is first visible,**
   where nothing else is in the foreground. Deferred to B.109: it was on `main` before this task, which neither
   spread nor caused it, and it is a fault of timing and not against `R78.37`.
+- **`R78.41` (orchestrator, 2026-12-29) — the close path goes on telling a hidden survivor that it has the
+  focus,** until B.108. The review of the pull request is right that this is wrong. But nothing tells a pane so
+  when its tab comes into view, so without the message the pane would be wrong while the user types in it,
+  instead of while nobody sees it. This branch is part of the cause: the close prompt now closes the pane it
+  named, which can be in a background tab. **An exception to fixing here what this branch caused: not when only
+  part of the fix is available and the part is worse than the fault.**
+- **`R78.42` (orchestrator, 2026-12-29) — the password in a test of the pane seed is generated, not suppressed.**
+  CodeQL reported the literal. It is a fixture and guards nothing. The alert is dismissed as used in tests only
+  if the generated value does not clear it. A test in `pty.rs` on `main` has the same literal and is left alone.
 - **One rule for logs and debug output: names yes, values no** (orchestrator, 2026-12-29). A preset's or
   pane's `env` values and its `command` can hold a secret, whether or not today's examples do. Debug output
   says that one is set, and never what it is.
@@ -1757,6 +1766,22 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
     Task 83 first, needs to be told: one owner per frame, which surfaces ask for; dialogs do not ask, and are
     named as outside it; the owner is drawn on top and gets the clicks (`window_layer`, `raise_keyboard_owner`);
     a pane's own surface is opened through `PaneSurface::open`.
+- **`78.C23` — The review of the pull request (#756).** _Status:_ fixed 2026-12-29. _Home:_ this task, unless
+  said otherwise.
+  - **"Exactly one owner" was tested for who gains the keyboard and not for who loses it.** A search bar or list
+    released its field only after drawing it, so text typed in the frame in which it lost the keyboard went into
+    the old field. The focus now moves before the field is drawn (`focus_before_field`), both ways. Every owner
+    was then checked as the loser: what is left is in B.114.
+  - With focus-follows-mouse off, a click on the search bar or list of a pane without focus did not focus that
+    pane, so the text went elsewhere. `focus_pressed_surface` does. _Untested:_ its call in `App::update`.
+    In the focused pane the surface behind still does not come forward (B.110).
+  - **A fourth test that started the machine's own shell,** written after `78.C19` had fixed three. Reading had
+    missed it. `SHELL` was then set to a script that logs who starts it: that was the only one among 13,772
+    tests, and none is left. The script cannot see a shell taken from the password database, or a test that
+    clears the environment.
+  - The two state files' parsers return `ParseDetail` and not a finished sentence. The log line is unchanged.
+  - Declined: the focus message to a hidden survivor (`R78.41`), and stopping a capped list's filter early: the
+    list is bounded, and the cap stays in one place after the filter all three lists share.
 
 ---
 

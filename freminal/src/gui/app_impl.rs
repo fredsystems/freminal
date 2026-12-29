@@ -71,7 +71,8 @@ use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::window_overlay::{
-    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, pointer_reach,
+    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, focus_pressed_surface,
+    pointer_reach,
 };
 use super::{FreminalGui, PaneBorderDrag};
 
@@ -3791,6 +3792,13 @@ impl freminal_windowing::App for FreminalGui {
                     // Switches the active pane (with the focus event pair)
                     // and requests the frame that draws the new border.
                     win.focus_pane_in_active_tab(pane_id);
+                }
+
+                // A press on this pane's own search bar or history list
+                // focuses it too, including on a part that hangs over a
+                // neighbour. The terminal does not see those presses.
+                if !border_drag_active {
+                    focus_pressed_surface(ui.ctx(), &mut win, pane_id);
                 }
 
                 // A middle click the terminal kept pastes the PRIMARY selection

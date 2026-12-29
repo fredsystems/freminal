@@ -30,7 +30,7 @@
 //! 6. The current match scroll offset is updated by `scroll_to_match()`,
 //!    which converts the match's row number to a buffer index at the seam.
 
-use super::select_list::ListInput;
+use super::select_list::{ListInput, focus_before_field};
 use super::window_overlay::PaneSurface;
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Shadow, Ui};
@@ -482,7 +482,12 @@ fn show_search_bar_row_1(
         let error_color = ui.visuals().error_fg_color;
         let no_match_bg =
             Color32::from_rgba_unmultiplied(error_color.r(), error_color.g(), error_color.b(), 48);
+        // Its own identity, known before the field is added. `ui` is the
+        // bar's own, so no two panes share it.
+        let id = ui.make_persistent_id("search_query");
+        focus_before_field(ui, id, input);
         let mut text_edit = egui::TextEdit::singleline(&mut view_state.search_state.query)
+            .id(id)
             .hint_text("Search…")
             .desired_width(180.0)
             .char_limit(QUERY_CHAR_LIMIT)
@@ -515,8 +520,8 @@ fn show_search_bar_row_1(
         }
 
         // A bar with the keyboard takes the focus, so the user can type at
-        // once. One without it gives the focus up, or typed text would still
-        // reach its field.
+        // once. One without it gives up what a click on the field just asked
+        // for, or typed text would reach it.
         match input {
             ListInput::Takes if !response.has_focus() => response.request_focus(),
             ListInput::Leaves if response.has_focus() => response.surrender_focus(),

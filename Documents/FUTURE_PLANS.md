@@ -1864,6 +1864,9 @@ the application:
    terminal** (selection, mouse report, link). It no longer gives that pane the focus. `terminal/input.rs`
    tests only the pane's rectangle; `pointer_reach` has the answer, and would have to be passed to the widget
    and to the pointer motion hook.
+4. **With search and command history both open in the focused pane, a click on the one behind does not bring it
+   to the front.** In a pane without focus it does (`focus_pressed_surface`, which returns early for the
+   focused pane).
 
 **Trigger:** the next work on pane overlays; the command palette (Task 83) adds a surface here. **Scope:** Small
 for each.
@@ -1916,6 +1919,10 @@ Dialogs and in-window editors read keys whenever they are open and do not ask
 `FreminalGui::keyboard_owner` (`window_overlay.rs`), so two of them cannot settle between themselves whose key it
 is. When a program's permission request arrives while the Save Layout prompt is open, Escape cancels both. Older
 than Task 78.
+
+**The same happens in the frame in which one loses the keyboard to a prompt.** Checked for every owner: a pane's
+surfaces and the pickers no longer act then. Save Layout and the tab group editor still take that frame's text and
+keys (tried in a test), and so do the tab name editor, the menus and a tab drag (by reading).
 
 **This is a symptom, not a piece of work of its own:** whoever makes the dialogs ask `keyboard_owner` fixes it as
 a consequence. The evidence is written already: `what_the_dialogs_do_with_a_key_agrees_with_the_owner` lists the

@@ -2377,7 +2377,8 @@ pub struct ViewState {
     pub command_history: CommandHistoryState,
 
     /// Which of the pane's search bar and command-history list was opened
-    /// last. When both are open, that one has the keyboard.
+    /// last, or clicked since while the pane was unfocused. When both are
+    /// open, that one has the keyboard.
     pub(super) last_opened_surface: PaneSurface,
 
     // ── Kitty animated image playback ──────────────────

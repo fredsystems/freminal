@@ -255,6 +255,45 @@ pub(super) fn pointer_reach(
     }
 }
 
+/// The surface of `pane` that a primary press of this frame is on, by the layer
+/// under it: a dialog, menu or picker drawn over the surface takes the press.
+pub(super) fn pressed_surface(ctx: &egui::Context, pane: PaneId) -> Option<PaneSurface> {
+    // Where the button went down, which the pointer may have left by the end of
+    // the frame.
+    let at = ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    })?;
+    let layer = ctx.layer_id_at(at)?;
+    PaneSurface::ALL
+        .into_iter()
+        .find(|surface| surface.layer(pane) == layer)
+}
+
+/// Focus `pane`, if it is not the focused one, when this frame presses one of
+/// its surfaces, and put that surface ahead of the pane's others so that it
+/// gets the keyboard. The press may be on a part of the surface that hangs over
+/// a neighbour.
+pub(super) fn focus_pressed_surface(ctx: &egui::Context, win: &mut PerWindowState, pane: PaneId) {
+    if win.tabs.active_tab().active_pane == pane {
+        return;
+    }
+    let Some(surface) = pressed_surface(ctx, pane) else {
+        return;
+    };
+    if let Some(found) = win.tabs.active_tab_mut().pane_tree.find_mut(pane) {
+        found.view_state.last_opened_surface = surface;
+    }
+    win.focus_pane_in_active_tab(pane);
+}
+
 /// The egui layer of a window titled `title` that takes the keyboard. Its
 /// drawing code and [`FreminalGui::raise_keyboard_owner`] both use it.
 ///
@@ -1058,6 +1097,7 @@ mod tests {
                 }
                 frame.lists.push((pane, action));
             }
+            focus_pressed_surface(ui.ctx(), win, pane);
         }
     }
 
@@ -1696,6 +1736,252 @@ mod tests {
         let got = app.click(row);
         assert_eq!(got.list_actions(), []);
         assert!(!app.win.layout_picker.is_open(), "the row was chosen");
+    }
+
+    /// What takes the keyboard from the left pane's surface between frames.
+    #[derive(Debug, Clone, Copy)]
+    enum TakenBy {
+        /// The right pane's surface, opened and focused.
+        OtherPanesSurface(PaneSurface),
+        /// The right pane's terminal.
+        OtherPanesTerminal,
+        /// A consent prompt that arrives.
+        Prompt,
+    }
+
+    #[test]
+    fn a_field_takes_no_text_in_the_frame_it_loses_the_keyboard() {
+        let takers = [
+            TakenBy::OtherPanesSurface(PaneSurface::SearchBar),
+            TakenBy::OtherPanesSurface(PaneSurface::CommandHistory),
+            TakenBy::OtherPanesTerminal,
+            TakenBy::Prompt,
+        ];
+        for loser in PaneSurface::ALL {
+            for taker in takers {
+                // The left pane is drawn first, so nothing has taken the
+                // focus from its field when it draws.
+                let (mut app, left, right) = split_app();
+                loser.open(view(&mut app.win, left));
+                app.settle();
+                app.frame(text("a"));
+                assert_eq!(query(&mut app, left, loser), "a", "setup: {loser:?}");
+                match taker {
+                    TakenBy::OtherPanesSurface(surface) => {
+                        surface.open(view(&mut app.win, right));
+                        app.win.tabs.active_tab_mut().active_pane = right;
+                    }
+                    TakenBy::OtherPanesTerminal => {
+                        app.win.tabs.active_tab_mut().active_pane = right;
+                    }
+                    TakenBy::Prompt => broadcast(&mut app),
+                }
+
+                app.frame(text("b"));
+
+                assert_eq!(query(&mut app, left, loser), "a", "{loser:?} {taker:?}");
+            }
+        }
+    }
+
+    /// The press reaches the field after it has read the frame's text, and the
+    /// focus it asks for is given up again. A menu is open, so the click leaves
+    /// the surface without the keyboard.
+    #[test]
+    fn a_click_on_a_field_without_the_keyboard_lets_no_text_into_it() {
+        for surface in PaneSurface::ALL {
+            let (mut app, left, _right) = split_app();
+            surface.open(view(&mut app.win, left));
+            let at = app.settle().label(hint(surface));
+            for events in [
+                vec![egui::Event::PointerMoved(at)],
+                [vec![button(at, true)], text("x")].concat(),
+                [vec![button(at, false)], text("y")].concat(),
+                text("z"),
+            ] {
+                app.frame_under(MenuDropdown::Open, TabBarPopup::Closed, events);
+                assert_eq!(query(&mut app, left, surface), "", "{surface:?}");
+            }
+        }
+    }
+
+    // ── a press on an unfocused pane's surface ──────────────────────
+
+    fn active(app: &App) -> PaneId {
+        app.win.tabs.active_tab().active_pane
+    }
+
+    /// `surface` open in the unfocused one of two panes: the left one, or with
+    /// `Side::Right`, a right one too narrow to hold it.
+    #[derive(Debug, Clone, Copy)]
+    enum Side {
+        Left,
+        Right,
+    }
+
+    /// Returns the app, the surface's pane and the focused one.
+    fn unfocused(surface: PaneSurface, side: Side) -> (App, PaneId, PaneId) {
+        let (mut app, left, right) = split_app();
+        let (with, focused) = match side {
+            Side::Left => (left, right),
+            Side::Right => {
+                app.divider = 640.0;
+                (right, left)
+            }
+        };
+        surface.open(view(&mut app.win, with));
+        app.settle();
+        focus(&mut app, focused);
+        (app, with, focused)
+    }
+
+    fn hint(surface: PaneSurface) -> &'static str {
+        match surface {
+            PaneSurface::SearchBar => "Search\u{2026}",
+            PaneSurface::CommandHistory => "Filter\u{2026}",
+        }
+    }
+
+    /// What the decision says for each pane in the frame `events` make.
+    fn pressed_in(app: &mut App, events: Vec<egui::Event>) -> [Option<PaneSurface>; 2] {
+        app.frame(events);
+        let ids = panes(&app.win);
+        [ids[0], ids[1]].map(|pane| pressed_surface(&app.ctx, pane))
+    }
+
+    #[test]
+    fn a_press_is_on_the_surface_under_it() {
+        for surface in PaneSurface::ALL {
+            let (mut app, pane, _) = unfocused(surface, Side::Left);
+            let at = app.settle().label(hint(surface));
+            let hover = vec![egui::Event::PointerMoved(at)];
+            assert_eq!(pressed_in(&mut app, hover), [None, None], "a hover");
+            let press = vec![button(at, true)];
+            assert_eq!(pressed_in(&mut app, press), [Some(surface), None]);
+            let held = vec![egui::Event::PointerMoved(at)];
+            assert_eq!(pressed_in(&mut app, held), [None, None], "held");
+            app.frame(vec![button(at, false)]);
+
+            let beside = Pos2::new(10.0, SCREEN.max.y - 10.0);
+            assert!(!surface_rect(&app, surface, pane).contains(beside));
+            app.frame(vec![egui::Event::PointerMoved(beside)]);
+            let press = vec![button(beside, true)];
+            assert_eq!(pressed_in(&mut app, press), [None, None], "on no surface");
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_picker_over_a_surface_is_not_on_the_surface() {
+        for surface in PaneSurface::ALL {
+            let (mut app, left, right) = picker_over(surface);
+            let at = surface_rect(&app, surface, left)
+                .intersect(area_rect(&app, picker_id()))
+                .center();
+            app.frame(vec![egui::Event::PointerMoved(at)]);
+            let press = vec![button(at, true)];
+            assert_eq!(pressed_in(&mut app, press), [None, None], "{surface:?}");
+            assert_eq!(active(&app), right, "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_an_unfocused_surface_gives_it_the_keyboard() {
+        for surface in PaneSurface::ALL {
+            for side in [Side::Left, Side::Right] {
+                let (mut app, pane, neighbour) = unfocused(surface, side);
+                let field = app.settle().label(hint(surface));
+                let at = match side {
+                    Side::Left => field,
+                    // The part hanging over the neighbour.
+                    Side::Right => {
+                        let edge = surface_rect(&app, surface, pane).left() + 20.0;
+                        assert!(edge < app.divider, "setup: {edge}");
+                        Pos2::new(edge, field.y)
+                    }
+                };
+                app.frame(vec![egui::Event::PointerMoved(at)]);
+                assert_eq!(
+                    pointer_reach(&app.ctx, Some(at), neighbour),
+                    PointerReach::Covered
+                );
+                app.frame(vec![button(at, true)]);
+                assert_eq!(active(&app), pane, "{surface:?} {side:?}");
+                app.frame(vec![button(at, false)]);
+                app.settle();
+
+                app.frame(text("q"));
+
+                assert_eq!(query(&mut app, pane, surface), "q", "{surface:?} {side:?}");
+                assert_eq!(active(&app), pane, "{surface:?} {side:?}");
+            }
+        }
+    }
+
+    /// Text typed at once: in the first frame the surface has the keyboard.
+    #[test]
+    fn text_in_the_frame_after_the_press_reaches_the_clicked_field() {
+        for surface in PaneSurface::ALL {
+            let (mut app, pane, _) = unfocused(surface, Side::Left);
+            let at = app.settle().label(hint(surface));
+            app.frame(vec![egui::Event::PointerMoved(at)]);
+            app.frame(vec![button(at, true), button(at, false)]);
+
+            app.frame(text("q"));
+
+            assert_eq!(query(&mut app, pane, surface), "q", "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn the_click_that_focuses_the_pane_still_does_what_it_did() {
+        // A history row.
+        let (mut app, pane, _) = unfocused(PaneSurface::CommandHistory, Side::Left);
+        let row = app.settle().label("ls");
+        let got = app.click(row);
+        assert_eq!(got.list_actions(), [(pane, inserted())]);
+        assert_eq!(active(&app), pane);
+
+        // A button.
+        let (mut app, pane, _) = unfocused(PaneSurface::SearchBar, Side::Left);
+        let close = app.settle().label("X");
+        let got = app.click(close);
+        assert_eq!(got.bar_actions(), [(pane, SearchBarAction::Close)]);
+        assert_eq!(active(&app), pane);
+
+        // The caret in the field: the text goes in where the click was.
+        let (mut app, left, right) = split_app();
+        PaneSurface::SearchBar.open(view(&mut app.win, left));
+        app.settle();
+        app.frame(text("abcdef"));
+        focus(&mut app, right);
+        let typed = app.settle().label("abcdef");
+        // Just inside the text's left end.
+        let start = Pos2::new(typed.x - 19.0, typed.y);
+        app.click(start);
+        app.settle();
+        app.frame(text("0"));
+        assert_eq!(query(&mut app, left, PaneSurface::SearchBar), "0abcdef");
+    }
+
+    #[test]
+    fn a_click_on_the_surface_behind_puts_it_in_front() {
+        use PaneSurface::{CommandHistory, SearchBar};
+        for (behind, in_front) in [(SearchBar, CommandHistory), (CommandHistory, SearchBar)] {
+            let (mut app, left, right) = split_app();
+            behind.open(view(&mut app.win, left));
+            in_front.open(view(&mut app.win, left));
+            app.settle();
+            focus(&mut app, right);
+            let at = app.settle().label(hint(behind));
+
+            app.click(at);
+            app.settle();
+            app.frame(text("q"));
+
+            assert_eq!(active(&app), left, "{behind:?}");
+            assert_eq!(query(&mut app, left, behind), "q", "{behind:?}");
+            assert_eq!(query(&mut app, left, in_front), "", "{behind:?}");
+        }
     }
 
     #[test]

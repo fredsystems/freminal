@@ -366,6 +366,21 @@ pub(super) fn show_list_window<T: ListItem>(
     outcome
 }
 
+/// Settle the focus of a surface's text field, `id`, before the field is added
+/// to `ui`.
+///
+/// A field reads the frame's typed text while it is added, if it has the focus
+/// then. So the focus moves with the keyboard before that: a field whose surface
+/// does not have it takes none of the text of the frame it loses it in, and one
+/// whose surface does takes the text of the first such frame.
+pub(super) fn focus_before_field(ui: &egui::Ui, id: egui::Id, input: ListInput) {
+    ui.memory_mut(|memory| match input {
+        ListInput::Takes if !memory.has_focus(id) => memory.request_focus(id),
+        ListInput::Takes => {}
+        ListInput::Leaves => memory.surrender_focus(id),
+    });
+}
+
 /// Draw a filter field over `items`, the matching rows and the footer into
 /// `ui` for one frame.
 ///
@@ -392,8 +407,13 @@ pub(super) fn show_list_content<T: ListItem>(
         ListInput::Leaves => Vec::new(),
     };
 
+    // Its own identity, known before the field is added. `ui` is the surface's
+    // own, so no two panes share it.
+    let id = ui.make_persistent_id("filter_query");
+    focus_before_field(ui, id, input);
     let response = ui.add(
         egui::TextEdit::singleline(&mut state.query)
+            .id(id)
             .hint_text("Filter…")
             .desired_width(f32::INFINITY)
             // Hold focus so Tab and clicks inside the dialog do not
@@ -404,8 +424,8 @@ pub(super) fn show_list_content<T: ListItem>(
     // open is not enough.
     match input {
         ListInput::Takes if !response.has_focus() => response.request_focus(),
-        // Text goes to whatever has the focus, so a field left holding it
-        // would go on filtering under a dialog or a menu.
+        // A click on the field asks for the focus as it is added, and text
+        // goes to whatever has it.
         ListInput::Leaves if response.has_focus() => response.surrender_focus(),
         ListInput::Takes | ListInput::Leaves => {}
     }

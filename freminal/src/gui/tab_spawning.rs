@@ -596,8 +596,9 @@ mod tests {
         config.cursor.shape = CursorShapeConfig::Bar;
         config.cursor.blink = false;
         config.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
-        config.security.kitty_file_transfer_password =
-            FileTransferPassword::new("seed-pw".to_owned());
+        // Only has to come out as it went in; it opens nothing.
+        let fixture = format!("test-fixture-{}", std::process::id());
+        config.security.kitty_file_transfer_password = FileTransferPassword::new(fixture.clone());
         config.selection.word_characters = WordCharacterSet::new(":,");
         let (gui, _) = gui_with_windows(&config, &[1]);
 
@@ -624,7 +625,7 @@ mod tests {
             seed.file_transfer_password
                 .as_ref()
                 .map(FileTransferPassword::expose),
-            Some("seed-pw")
+            Some(fixture.as_str())
         );
         assert!((seed.background_transparency.window_opacity - 0.4).abs() < f32::EPSILON);
         assert!(!seed.background_transparency.configured.is_empty());
@@ -1354,7 +1355,11 @@ mod spawn_site_tests {
 
     #[test]
     fn a_layout_window_opened_during_a_preview_starts_in_it() {
+        use clap::Parser as _;
         let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        // It must not run `$SHELL`, whose startup files are the host's and can
+        // take any time.
+        gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
         gui.preview_theme = Some(&NORD);
         gui.pending_layout_windows
             .push_back(PendingLayoutWindow::new(

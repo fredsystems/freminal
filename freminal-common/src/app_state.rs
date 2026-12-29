@@ -77,21 +77,24 @@ impl AppState {
         let Ok(content) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        Self::parse(path, &content).unwrap_or_else(|warning| {
-            tracing::warn!("{warning}");
+        Self::parse(&content).unwrap_or_else(|detail| {
+            tracing::warn!("{}", Self::parse_warning(path, &detail));
             Self::default()
         })
     }
 
-    /// Parse the contents of the file at `path`, or give the warning to log.
-    fn parse(path: &Path, content: &str) -> Result<Self, String> {
-        toml::from_str(content).map_err(|error| {
-            format!(
-                "app_state: failed to parse {}: {}; using defaults",
-                path.display(),
-                ParseDetail::new(&error, content)
-            )
-        })
+    /// Parse the contents of the file, or say what is wrong with them without
+    /// quoting them.
+    fn parse(content: &str) -> Result<Self, ParseDetail> {
+        toml::from_str(content).map_err(|error| ParseDetail::new(&error, content))
+    }
+
+    /// The warning to log when the file at `path` does not parse.
+    fn parse_warning(path: &Path, detail: &ParseDetail) -> String {
+        format!(
+            "app_state: failed to parse {}: {detail}; using defaults",
+            path.display()
+        )
     }
 
     /// Serialize to a pretty-printed TOML string.
@@ -206,12 +209,13 @@ mod tests {
 
     #[test]
     fn the_parse_warning_names_the_key_and_quotes_no_value_or_line() {
-        let warning = AppState::parse(Path::new("s.toml"), "first_run_complete = \"SECRET\"")
+        let detail = AppState::parse("first_run_complete = \"SECRET\"")
             .expect_err("the value has the wrong type");
 
+        // The whole logged line.
         assert_eq!(
-            warning,
-            "app_state: failed to parse s.toml: line 1, column 22: first_run_complete: invalid type: string, expected a boolean; using defaults"
+            AppState::parse_warning(Path::new("dir/s.toml"), &detail),
+            "app_state: failed to parse dir/s.toml: line 1, column 22: first_run_complete: invalid type: string, expected a boolean; using defaults"
         );
     }
 
