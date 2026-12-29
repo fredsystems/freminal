@@ -4159,6 +4159,26 @@ sampled starts, all with the same counts.
   pull request, and subtask 265.6b is dropped. The limit of five copies is stated plainly to users.
 - **`R265.20`** (orchestrator) — the text a toast measures is limited per line, not cached: a cache
   misses on the first frame and whenever a program changes the text. `265.C7` records the fault.
+- **`R265.21`** (orchestrator) — this task adds the five variants: `MovePaneLeft`, `MovePaneDown`,
+  `MovePaneUp`, `MovePaneRight` and `StackPaneWithNeighbor`. Task 260 did not pre-allocate them. The
+  matches and count tests they touch are in scope for these five only.
+- **`R265.22`** (orchestrator) — 265.2 also covers `PaneBorderDrag` in `gui/mod.rs` and
+  `benches/pane_resolution_bench.rs`, which builds a `SplitBorder` itself.
+- **`R265.23`** (orchestrator) — a divider identifies its split by one pane from each side; the split
+  is the lowest one that holds both. It names the split itself, not a place to start searching from.
+- **`R265.24`** (orchestrator) — a pane that climbs to a run with no next item lands at that end of the
+  run: in `H(D,V(A,B))`, B right gives `H(D,A,B)`. A key that does nothing there looks like a broken
+  binding.
+- **`R265.25`** (orchestrator) — a pane that lands beside an item takes half of that item's slot. With
+  no next item it takes half of the slot it left. Other ratios do not change.
+- **`R265.26`** (orchestrator) — hovering takes focus only on a frame with a pointer-move event. The
+  event is a fact about the frame; a remembered pointer position would go stale. It needs no stored
+  state, and covers splits, closes, tab switches and closing dialogs with no extra cases.
+- **`R265.27`** (orchestrator) — answers `R265.15`: making an empty `PaneTree` impossible was
+  considered and declined. It would change about 66 call sites for no benefit to users, and a move that
+  fails puts the tree back.
+- **`R265.28`** (orchestrator) — `265.C8` is fixed here.
+- **`R265.29`** (orchestrator) — the user documentation is a short section in `docs/tabs.md`.
 
 ### Task 265 semantics
 
@@ -4172,8 +4192,9 @@ to be nested is invisible on screen and must not change what a key does.
 | The neighbor is a split                     | Enter it, one level deep, at the item level with the moving pane's center        |
 | Which side of that item                     | Before it if the center is in its first half, after it otherwise                 |
 | The parent split is in the other direction  | Climb to the nearest split on the move's axis; enter the next item or land by it |
+| That split has no next item                 | Land at that end of it: `H(D,V(A,B))`, B right gives `H(D,A,B)`                  |
 | The end of an inner run                     | Keep climbing                                                                    |
-| The outer edge, root run on the move's axis | Nothing                                                                          |
+| The outer edge, already an item of that run | Nothing                                                                          |
 | The outer edge, no split on that axis       | A new root split: `V(A,B)`, B left gives `H(B,A)`                                |
 | A split left with one child                 | The child takes its slot; that ratio is dropped and the others stay              |
 | Focus                                       | Stays on the moved pane                                                          |
@@ -4204,13 +4225,18 @@ which side of it a move right or down lands on.
 ### Task 265 subtasks
 
 Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
-commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
-Only `265.C1` and `265.C5` to `265.C7` are authorized so far.
+commands under "Verification" above. `cargo xtask ci`, `cargo xtask changelog check` and
+`cargo xtask check-windows` run once, before the pull request. 265.1 is committed with 265.3: alone,
+its types have no caller and fail the dead-code lint.
+
+`265.C1` and `265.C5` to `265.C7` are merged. `265.C2` and `265.C3` were still in the code at
+`f8b0f42b`.
 
 - **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
   position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
   _Tests:_ each direction's axis and side.
-- **265.2 — Divider identity (`265.C2`).** _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`.
+- **265.2 — Divider identity (`265.C2`).** _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`,
+  `PaneBorderDrag` in `gui/mod.rs`, `benches/pane_resolution_bench.rs`.
   A divider identifies its own split. _Tests:_ dragging the outer divider of `H(H(A,B),C)` changes the
   outer ratio only.
 - **265.3 — The tree operations.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
@@ -4218,8 +4244,9 @@ Only `265.C1` and `265.C5` to `265.C7` are authorized so far.
   panes, no pane is lost or duplicated; a swap and the move back restore every ratio; a 2x2 grid is
   reached from a row.
 - **265.4 — Actions and bindings.** _Files:_ `keybindings.rs`, `actions.rs`,
-  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults (the
-  default count goes from 50 to 55) and dispatch. _Tests:_ parsing, defaults, dispatch, and
+  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults and
+  dispatch, and `265.C8`. Default bindings go from 52 to 57 and `KeyAction::ALL` from 72 to 77; Task 83
+  adds one more binding, and whichever merges second updates the count. _Tests:_ parsing, defaults, dispatch, and
   no effect when zoomed or with one pane.
 - **265.5 — Hover focus (`265.C3`).** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
   change or move, hovering takes focus again only once the pointer moves. _Tests:_ a still pointer
@@ -4252,7 +4279,8 @@ fixing the first, also by reading.
 - **`265.C3` — Hover focus undoes keyboard focus** (`app_impl.rs`, `should_focus_inactive_pane`).
   _Impact:_ with `focus_follows_mouse`, on by default, the pane under the pointer takes focus on every
   drawn frame, even if the pointer has not moved. After a keyboard focus change or move, the next key
-  goes to the wrong pane. _Home:_ 265.5.
+  goes to the wrong pane. By reading, it may also take focus back from a pane just made by a split; 265.5
+  checks whether that happens. _Home:_ 265.5.
 - **`265.C4` — A pane that cannot start takes its layout neighbors with it** (`layout_ops.rs`).
   _Impact:_ if the first pane of a split's second side fails to spawn, that whole side is left out; if
   a tab's first pane fails, the tab is. `265.C1` narrows this, since panes further out now load, but
@@ -4319,6 +4347,11 @@ fixing the first, also by reading.
   A message that fits one line costs the same. A medium-length error costs more than before, about
   three times the chars at 200, because it is drawn on several lines instead of being cut. The cost
   no longer grows past about 2,200 chars for such text, and a test holds it under a fixed maximum.
+
+- **`265.C8` — Pane focus claims to apply while a pane is zoomed** (`action_applicability.rs`). Found
+  while reconciling this plan. _Impact:_ `FocusPane*` does nothing with a zoomed pane, but the query
+  that menus and the command palette ask says it applies. _Fix:_ it does nothing when zoomed. _Tests:_
+  each focus action, zoomed and not. _Home:_ 265.4 (`R265.28`).
 
 ### `265.C5` design: the ways a session file is destroyed
 
