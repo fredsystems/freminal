@@ -182,6 +182,52 @@ pub enum BlockStep {
     Close,
 }
 
+/// Which row of a wrapped pair an [`Op::EraseWrappedLine`] goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapSide {
+    /// The row that wrapped.
+    Wrapped,
+    /// The row that continues it.
+    Continuation,
+}
+
+/// The column of that row an [`Op::EraseWrappedLine`] erases from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapColumn {
+    /// Column 0.
+    First,
+    /// Column 1.
+    Second,
+    /// The last column the row stores a cell in.
+    LastWritten,
+    /// The column before that one.
+    BeforeLastWritten,
+    /// The column after it.
+    PastLastWritten,
+    /// The last column of the screen.
+    RowEnd,
+}
+
+/// What an [`Op::EraseWrappedLine`] writes when it has to make a wrap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapText {
+    /// Narrow letters.
+    Narrow,
+    /// Narrow letters with a wide character where the line wraps, so the last
+    /// column of the row is left unused.
+    Wide,
+}
+
+/// The columns a byte selects.
+const WRAP_COLUMNS: [WrapColumn; 6] = [
+    WrapColumn::First,
+    WrapColumn::Second,
+    WrapColumn::LastWritten,
+    WrapColumn::BeforeLastWritten,
+    WrapColumn::PastLastWritten,
+    WrapColumn::RowEnd,
+];
+
 /// One thing the fuzzer asks of the buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
@@ -312,6 +358,23 @@ pub enum Op {
     /// The text scrollback search reads, cut in place from the screen showing
     /// (and its scrollback) and held to the full flatten. It changes nothing.
     SearchCorpus,
+    /// EL 0 on a soft-wrapped line on the screen: a CUP onto one of its rows
+    /// and then the erase. With no line wrapping on the screen, one is written
+    /// first, as ordinary text; if that wraps nothing either (autowrap off,
+    /// one column or one row) it is an EL 0 where the cursor then is.
+    EraseWrappedLine {
+        /// Which wrap on the screen, counting from the top and wrapping past
+        /// the last.
+        pair: usize,
+        /// The row that wrapped, or its continuation.
+        side: WrapSide,
+        /// The column erased from.
+        column: WrapColumn,
+        /// The screen row a wrap is made from, wrapping past the last.
+        start_row: usize,
+        /// What a wrap is made of.
+        text: WrapText,
+    },
 }
 
 /// A decoded input.
@@ -346,9 +409,9 @@ const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
 /// (selector 1), `ChangeAttributes` (selector 2), `CompressIdle` (selector 3),
 /// `ReclaimClusters` (selector 4), `LongClusters` (selector 5),
 /// `CommandBlock` (selector 6), `PlaceImage` (selector 7), `SaveScreenRows`
-/// (selector 8), `RestoreScreenRows` (selector 9) and `SearchCorpus`
-/// (selector 10).
-const EXTENDED_FAMILIES: u8 = 11;
+/// (selector 8), `RestoreScreenRows` (selector 9), `SearchCorpus`
+/// (selector 10) and `EraseWrappedLine` (selector 11).
+const EXTENDED_FAMILIES: u8 = 12;
 
 /// The tag byte that introduces an extended operation: the byte after it
 /// selects the operation.
@@ -506,7 +569,22 @@ fn decode_extended_op(reader: &mut Reader<'_>, rows: usize) -> Op {
             last: usize::from(reader.byte()) % rows,
         },
         9 => Op::RestoreScreenRows,
-        _ => Op::SearchCorpus,
+        10 => Op::SearchCorpus,
+        _ => Op::EraseWrappedLine {
+            pair: usize::from(reader.byte()),
+            side: if reader.byte() & 1 == 1 {
+                WrapSide::Continuation
+            } else {
+                WrapSide::Wrapped
+            },
+            column: pick(&WRAP_COLUMNS, reader.byte()),
+            start_row: usize::from(reader.byte()) % rows,
+            text: if reader.byte() & 1 == 1 {
+                WrapText::Wide
+            } else {
+                WrapText::Narrow
+            },
+        },
     }
 }
 
@@ -749,11 +827,11 @@ mod tests {
     #[test]
     fn an_extended_prefix_selects_its_operation_and_wraps_past_the_last_extended_operation() {
         // Count byte 5 is COUNTS[5] = 3.
-        for selector in [0, 11, 22, 253] {
+        for selector in [0, 12, 24, 252] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
         }
-        for selector in [1, 12, 23, 254] {
+        for selector in [1, 13, 25, 253] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(
                 input.ops,
@@ -916,7 +994,7 @@ mod tests {
             [Op::SaveScreenRows { first: 0, last: 0 }]
         );
         assert_eq!(with(&[EXTENDED_PREFIX, 9]), [Op::RestoreScreenRows]);
-        assert_eq!(with(&[EXTENDED_PREFIX, 20]), [Op::RestoreScreenRows]);
+        assert_eq!(with(&[EXTENDED_PREFIX, 21]), [Op::RestoreScreenRows]);
         // Four rows (row table index 3): the bytes wrap onto the screen.
         let four = decode_input(&[0, 3, 0, 0, EXTENDED_PREFIX, 8, 5, 3]).ops;
         assert_eq!(four, [Op::SaveScreenRows { first: 1, last: 3 }]);
@@ -927,6 +1005,51 @@ mod tests {
         assert_eq!(
             decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 10, 11]).ops,
             [Op::SearchCorpus, Op::LineFeed]
+        );
+    }
+
+    #[test]
+    fn extended_operation_eleven_decodes_the_wrap_the_side_and_the_column() {
+        // Four rows (row table index 3).
+        let decoded = |tail: &[u8]| {
+            let mut bytes = vec![0, 3, 0, 0, EXTENDED_PREFIX, 11];
+            bytes.extend_from_slice(tail);
+            decode_input(&bytes).ops
+        };
+        let op = |pair, side, column, start_row, text| Op::EraseWrappedLine {
+            pair,
+            side,
+            column,
+            start_row,
+            text,
+        };
+        for (byte, column) in (0..).zip(WRAP_COLUMNS) {
+            assert_eq!(
+                decoded(&[7, 0, byte]),
+                [op(7, WrapSide::Wrapped, column, 0, WrapText::Narrow)],
+                "column byte {byte}"
+            );
+        }
+        assert_eq!(
+            decoded(&[255, 3, 7, 6, 3]),
+            [op(
+                255,
+                WrapSide::Continuation,
+                WrapColumn::Second,
+                2,
+                WrapText::Wide
+            )]
+        );
+        // Missing operands read as zero.
+        assert_eq!(
+            decoded(&[]),
+            [op(
+                0,
+                WrapSide::Wrapped,
+                WrapColumn::First,
+                0,
+                WrapText::Narrow
+            )]
         );
     }
 

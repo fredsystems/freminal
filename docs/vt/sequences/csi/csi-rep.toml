@@ -9,7 +9,7 @@ The count is clamped to 65535, xterm's `MAX_I_PARAM`, so one sequence
 cannot allocate unbounded memory.
 
 The repeated characters are printed like ordinary text, so a pending wrap is set and consumed as
-for any print.
+for any print. In insert mode the repeats shift the row like typed text.
 '''
 example = 'printf "a\e[9b"'
 internal_notes = '''

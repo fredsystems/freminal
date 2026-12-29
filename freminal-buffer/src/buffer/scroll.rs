@@ -21,7 +21,7 @@ use freminal_common::buffer_states::{
 
 use crate::{
     cell::Cell,
-    row::{Row, RowBlocks, RowJoin, RowOrigin},
+    row::{Row, RowBlocks, RowJoin, RowOrigin, WrapRecord},
 };
 
 use crate::buffer::{
@@ -878,13 +878,16 @@ impl Buffer {
         // Rows that still have a row `n` below them take its cells. Each reads
         // a row below it that has not been written yet.
         for row_idx in first..last.saturating_sub(n - 1).max(first) {
+            self.move_wrap_record(row_idx, Some(row_idx + n), last, (left_col, right_col));
             self.copy_margin_columns(row_idx, row_idx + n, (left_col, right_col));
         }
         // The last row loses its margin columns; the rows above it that have
         // no row `n` below them take that blank row.
         self.rows[last].erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[last] = None;
+        self.move_wrap_record(last, None, last, (left_col, right_col));
         for row_idx in last.saturating_sub(n - 1).max(first)..last {
+            self.move_wrap_record(row_idx, None, last, (left_col, right_col));
             self.copy_margin_columns(row_idx, last, (left_col, right_col));
         }
         self.apply_block_marks(first, &marks);
@@ -918,14 +921,70 @@ impl Buffer {
             IndexDirection::Down,
         );
         for row_idx in ((first + n).min(last + 1)..=last).rev() {
+            self.move_wrap_record(row_idx, Some(row_idx - n), last, (left_col, right_col));
             self.copy_margin_columns(row_idx, row_idx - n, (left_col, right_col));
         }
         self.rows[first].erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[first] = None;
+        self.move_wrap_record(first, None, last, (left_col, right_col));
         for row_idx in (first + 1..(first + n).min(last + 1)).rev() {
+            self.move_wrap_record(row_idx, None, last, (left_col, right_col));
             self.copy_margin_columns(row_idx, first, (left_col, right_col));
         }
         self.apply_block_marks(first, &marks);
+    }
+
+    /// The record row `source` wrapped with, when a scroll of the columns
+    /// `[left_col, right_col]` of the rows ending at `last` takes that text
+    /// with it: the column (as [`Buffer::last_wrap_column`] answers it) is one
+    /// of those scrolled, and the row below, also scrolled, continues it.
+    ///
+    /// A column written before the wrap must still hold a cell. One the wrap
+    /// left unused need not: the text wrapped after is to its left, and a
+    /// reader looks at the column when it needs it.
+    fn wrap_record_taken_from(
+        &self,
+        source: usize,
+        last: usize,
+        (left_col, right_col): (usize, usize),
+    ) -> Option<WrapRecord> {
+        if source >= last || self.rows[source + 1].join != RowJoin::ContinueLogicalLine {
+            return None;
+        }
+        let col = self
+            .last_wrap_column(source)
+            .filter(|col| (left_col..=right_col).contains(col))?;
+        let row = &self.rows[source];
+        if matches!(row.wrap_record(), WrapRecord::Unused(_)) {
+            Some(WrapRecord::Unused(col))
+        } else {
+            (col < row.stored_cell_count()).then_some(WrapRecord::Column(col))
+        }
+    }
+
+    /// Give row `dst` of a column-confined scroll the record of the text it
+    /// receives from row `source`, or "nothing to attach to" when no row of
+    /// the scroll (`None`) or no wrapped text comes to it. A row whose own
+    /// column is outside the scrolled ones keeps its record: that text stays.
+    ///
+    /// Must run before `source` is written, which the order of the copy
+    /// guarantees. The wrap marks (`join`) do not move in such a scroll.
+    fn move_wrap_record(
+        &mut self,
+        dst: usize,
+        source: Option<usize>,
+        last: usize,
+        (left_col, right_col): (usize, usize),
+    ) {
+        if self
+            .last_wrap_column(dst)
+            .is_some_and(|col| !(left_col..=right_col).contains(&col))
+        {
+            return;
+        }
+        let taken =
+            source.and_then(|row| self.wrap_record_taken_from(row, last, (left_col, right_col)));
+        self.rows[dst].set_wrap_record(taken.unwrap_or(WrapRecord::NoCell));
     }
 
     /// Blank, whole and with the erase tag, every wide glyph that straddles a

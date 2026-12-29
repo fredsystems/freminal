@@ -22,7 +22,7 @@ use freminal_common::buffer_states::{
     word_characters::WordCharacters,
 };
 
-use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
+use crate::row::{Row, RowBlocks, RowJoin, RowOrigin, WrapRecord, is_blank_at};
 
 use super::command_block_log::{BlockRemap, CommandBlockLog};
 use super::cursor::SavedCursorPin;
@@ -340,9 +340,12 @@ impl Buffer {
         for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
             row.set_max_width(new_width);
             row.truncate_cells_to_width(new_width);
-            // A wrap recorded at a column the screen no longer has is stale.
+            // The alternate screen does not reflow, so a wrap recorded at a
+            // column it no longer has is one whose text is cut off: the record
+            // would name a column that is gone, and working one out from the
+            // margins would give a mark to whatever text is left there.
             if row.wrap_column().is_some_and(|col| col >= new_width) {
-                row.clear_wrap_column();
+                row.set_wrap_record(WrapRecord::NoCell);
             }
             row.dirty = true;
             *entry = None;
@@ -693,6 +696,38 @@ impl Buffer {
                     Row::from_cells(new_width, origin, join, cells)
                 }
             };
+            // The offsets in the line's cells at which an old row's wrap has
+            // to be carried to a new row that wraps there, each list ascending:
+            // the old row had nothing to attach to, or it ends in the blank its
+            // own wrap left unused.
+            let mut no_cell_at: Vec<usize> = Vec::new();
+            let mut left_blank_at: Vec<usize> = Vec::new();
+            let mut old_row_end = 0;
+            for row in &line {
+                old_row_end += row.stored_cell_count();
+                match row.wrap_record() {
+                    WrapRecord::NoCell => no_cell_at.push(old_row_end),
+                    WrapRecord::Unused(col)
+                        if row.stored_cell_count() == col + 1 && is_blank_at(row.cells(), col) =>
+                    {
+                        left_blank_at.push(old_row_end);
+                    }
+                    WrapRecord::Unused(_) | WrapRecord::Column(_) | WrapRecord::Unrecorded => {}
+                }
+            }
+            // The line wrapped at the new width, after `wrapped_cells` cells,
+            // the last row holding `col` columns. Short of the width, what
+            // came next was too wide for the columns left.
+            let record_wrap = |row: &mut Row, wrapped_cells: usize, col: usize| {
+                let last = new_width.saturating_sub(1);
+                row.set_wrap_record(if no_cell_at.binary_search(&wrapped_cells).is_ok() {
+                    WrapRecord::NoCell
+                } else if col < new_width || left_blank_at.binary_search(&wrapped_cells).is_ok() {
+                    WrapRecord::Unused(last)
+                } else {
+                    WrapRecord::Column(last)
+                });
+            };
             let mut old_rows_of_line = line.into_iter();
             let mut flat_cells: Vec<crate::cell::Cell> = old_rows_of_line
                 .next()
@@ -729,6 +764,7 @@ impl Buffer {
             let mut col = 0;
             let mut cur_cells: Vec<crate::cell::Cell> = Vec::new();
             let mut is_first_row_for_line = true;
+            let mut wrapped_cells = 0;
 
             // Consume the flattened line by value so every cell is moved
             // into its new row rather than cloned.
@@ -751,10 +787,10 @@ impl Buffer {
                             RowJoin::ContinueLogicalLine
                         };
 
+                        wrapped_cells += cur_cells.len();
                         new_rows.push(new_row(origin, join, std::mem::take(&mut cur_cells)));
-                        // The line wrapped here at the new width.
                         if let Some(wrapped) = new_rows.last_mut() {
-                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                            record_wrap(wrapped, wrapped_cells, col);
                         }
 
                         col = 0;
@@ -790,10 +826,10 @@ impl Buffer {
                             RowJoin::ContinueLogicalLine
                         };
 
+                        wrapped_cells += cur_cells.len();
                         new_rows.push(new_row(origin, join, std::mem::take(&mut cur_cells)));
-                        // The line wrapped here at the new width.
                         if let Some(wrapped) = new_rows.last_mut() {
-                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                            record_wrap(wrapped, wrapped_cells, col);
                         }
 
                         col = 0;
