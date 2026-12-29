@@ -101,6 +101,18 @@ mod tests {
         rank_by_label(labels, query, |label| label)
     }
 
+    /// The user documentation gives these three as ways to reach New Tab.
+    #[test]
+    fn the_documented_queries_put_new_tab_first() {
+        use freminal_common::keybindings::KeyAction;
+        for query in ["new t", "tab new", "nt"] {
+            let best = rank_by_label(KeyAction::ALL, query, |action| action.display_label())
+                .first()
+                .map(|&index| KeyAction::ALL[index]);
+            assert_eq!(best, Some(KeyAction::NewTab), "{query}");
+        }
+    }
+
     #[test]
     fn a_label_that_starts_with_the_query_is_a_prefix_match() {
         assert_eq!(rank("Close Tab", "close t"), Some(MatchRank::Prefix));
