@@ -2288,8 +2288,8 @@ The Presets tab draws its list with one `selectable_label` per preset (`show_lis
 so passing the list by keyboard takes one Tab press for each, and egui's arrow keys can run off its end to
 another control.
 
-**This is mild.** The list holds only the presets the user made. The Theme tab had the same fault with 30
-built-in themes in each of two lists, about 60 presses, which is why it was fixed there and recorded here.
+**This is mild.** The list holds only the presets the user made. The Theme tab had the same fault with 27
+built-in themes in each of two lists, about 55 presses, which is why it was fixed there and recorded here.
 
 **Approach:** a conversion, not new capability. Task 79 built it for the Theme tab: `item_row_with_stop` in
 `chrome_paint/row.rs`, and `one_stop_list` in `settings_theme.rs`, which makes a list one Tab stop with the

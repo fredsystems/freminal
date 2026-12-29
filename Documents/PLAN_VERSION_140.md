@@ -1951,7 +1951,7 @@ also with the maintainer, with these answers in force meanwhile.
   optionally, a separate accessible name. Plain text still converts and is its own name, so no caller
   changes. `row.rs` is granted for this only. Task 83 does not need it: its rows have unique names.
 - **`R79.16` — each theme list is one Tab stop, with the arrow keys moving inside it.** `R79.7` replaced
-  a control of one stop with a list of 30, so it owes this. It is not left for the hands-on build.
+  a control of one stop with a list of 27, so it owes this. It is not left for the hands-on build.
 - **`R79.17` — `row.rs` is granted for a second function beside `item_row`** that says whether a row is a
   Tab stop. `item_row` and its callers stay as they are.
 - **`R79.18` — the Presets tab's list has the same fault and is recorded as B.124,** not fixed here.
