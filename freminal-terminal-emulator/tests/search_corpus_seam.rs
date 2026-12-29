@@ -16,8 +16,9 @@
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::SearchCorpus;
+use freminal_terminal_emulator::snapshot::OutputGeneration;
 
-/// Split a corpus into rows the same way `run_search` walks it.
+/// Split a corpus into rows the same way `SearchText::extract` walks it.
 fn corpus_rows(corpus: &SearchCorpus) -> Vec<String> {
     corpus
         .chars
@@ -158,4 +159,123 @@ fn corpus_extent_matches_the_snapshot_and_advances_at_capacity() {
     // line, and the one above it the final written line.
     let rows = corpus_rows(&next);
     assert_eq!(rows[rows.len() - 2], "one more");
+}
+
+/// A 20x5 terminal that has been fed `output`.
+fn fed(output: &[u8]) -> TerminalEmulator {
+    let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+    emu.handle_resize_event(20, 5, 8, 16);
+    emu.handle_incoming_data(output);
+    emu
+}
+
+/// The generation a corpus cut now carries, which the snapshot built now
+/// carries too.
+fn generation(emu: &mut TerminalEmulator) -> OutputGeneration {
+    let cut = emu.internal.handler.search_corpus(0).output_generation;
+    assert_eq!(emu.build_snapshot().output_generation, cut);
+    cut
+}
+
+#[test]
+fn each_batch_of_output_advances_the_generation_once() {
+    let mut emu = fed(b"needle");
+    let before = generation(&mut emu);
+
+    emu.handle_incoming_data(b"\rthread\r\nand more\x1b[1;1H");
+    assert_eq!(generation(&mut emu), before.next());
+    let extent = emu.build_snapshot().extent();
+    emu.handle_incoming_data(b"\x1b[1;1Hneedle");
+    assert_eq!(generation(&mut emu), before.next().next());
+    assert_eq!(
+        emu.build_snapshot().extent(),
+        extent,
+        "the extent says nothing of an overwrite"
+    );
+}
+
+/// The extent does not notice: the alternate screen is clipped.
+#[test]
+fn narrowing_the_alternate_screen_advances_the_generation() {
+    let mut emu = fed(b"\x1b[?1049habcdefghijklmnop");
+    let before = generation(&mut emu);
+    let snap = emu.build_snapshot();
+
+    emu.handle_resize_event(10, 5, 8, 16);
+
+    assert!(generation(&mut emu) > before);
+    let after = emu.build_snapshot();
+    assert_eq!(after.extent(), snap.extent(), "fixture");
+    assert_eq!(
+        corpus_rows(&emu.internal.handler.search_corpus(0))[0],
+        "abcdefghij",
+        "fixture: text was lost"
+    );
+}
+
+#[test]
+fn a_height_shrink_that_blanks_a_tall_block_advances_the_generation() {
+    let mut emu = fed(b"\x1b]66;s=3;Z\x07");
+    let before = generation(&mut emu);
+    assert_eq!(corpus_rows(&emu.internal.handler.search_corpus(0))[0], "Z");
+
+    emu.handle_resize_event(20, 2, 8, 16);
+
+    assert_eq!(
+        corpus_rows(&emu.internal.handler.search_corpus(0))[0],
+        "",
+        "fixture: the block is gone"
+    );
+    assert!(generation(&mut emu) > before);
+}
+
+#[test]
+fn a_resize_to_the_same_size_leaves_the_generation() {
+    let mut emu = fed(b"text");
+    let before = generation(&mut emu);
+    emu.handle_resize_event(20, 5, 8, 16);
+    let _ = emu.set_win_size(20, 5, 8, 16);
+    assert_eq!(generation(&mut emu), before);
+    let _ = emu.set_win_size(21, 5, 8, 16);
+    assert!(generation(&mut emu) > before);
+}
+
+#[test]
+fn clearing_an_empty_scrollback_advances_the_generation() {
+    let mut emu = fed(b"text");
+    let before = generation(&mut emu);
+    emu.clear_scrollback();
+    assert!(generation(&mut emu) > before);
+}
+
+/// The prompt is written after the reset's own batch has ended.
+#[test]
+fn restoring_the_prompt_after_a_reset_advances_the_generation() {
+    let mut emu = fed(b"\x1b]133;A\x07$ \x1b]133;B\x07needle");
+    let restore = emu.capture_prompt_for_reset().expect("an open prompt");
+    emu.handle_incoming_data(b"\x1bc");
+    let reset = generation(&mut emu);
+
+    emu.restore_prompt_after_reset(restore);
+
+    assert!(generation(&mut emu) > reset);
+}
+
+#[test]
+fn a_corpus_says_how_long_it_took_to_cut() {
+    let mut emu = fed(&b"a line of text\r\n".repeat(2000));
+    let cut = emu.internal.handler.search_corpus(0).cut_cost;
+    assert!(cut > std::time::Duration::ZERO);
+}
+
+/// Rows renumbered after a corpus was cut are a new reflow generation, even
+/// with no snapshot between the cut and the batch.
+#[test]
+fn a_batch_after_a_corpus_cut_starts_a_new_reflow_generation() {
+    let mut emu = fed(b"\x1b[5;1Hpinned\x1b[1;4r\x1b[4;1H\n");
+    let corpus = emu.internal.handler.search_corpus(0);
+
+    emu.handle_incoming_data(b"\n");
+
+    assert!(emu.build_snapshot().reflow_latest > corpus.reflow);
 }

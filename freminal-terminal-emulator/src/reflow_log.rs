@@ -46,6 +46,19 @@
 //! A consumer that falls further behind than the log reaches, or that sits
 //! inside a folded span, is told so ([`ReflowSince::Gap`]) and must drop its
 //! anchors rather than translate them through an incomplete chain.
+//!
+//! # The generation a search corpus was cut at
+//!
+//! A search corpus is numbered in the generation it was cut at, and its
+//! consumer needs that generation as a boundary between two entries to carry
+//! its rows forward. A flood publishes more snapshots between two frames than
+//! the log has entries, so folding would swallow it, again for every corpus
+//! cut while the flood lasts. Cutting a corpus therefore marks the generation
+//! ([`ReflowLog::mark_corpus`]), and the two entries that meet at the newest
+//! mark are never folded together. The mark changes no bound: entries past the
+//! limit are still shed, by folding another pair or else by dropping the
+//! oldest, and [`ReflowLog::prune_through`] drops acknowledged entries whether
+//! or not a mark is among them.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -95,7 +108,8 @@ impl ReflowGeneration {
     }
 }
 
-/// The newest generation that has been handed to a snapshot.
+/// The newest generation that a consumer may have seen: it has been handed to
+/// a snapshot, or a search corpus has been cut at it.
 ///
 /// It lives inside the log, behind an atomic, because the log is shared with
 /// snapshots through an `Arc` and marking a generation published must not
@@ -117,6 +131,30 @@ impl PublishedMark {
 }
 
 impl Clone for PublishedMark {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+/// The generation the newest search corpus was cut at, [`ReflowGeneration::ZERO`]
+/// before the first.
+///
+/// Behind an atomic for the same reason as [`PublishedMark`], and written and
+/// read only by the thread that owns the emulator.
+#[derive(Debug, Default)]
+struct CorpusMark(AtomicU64);
+
+impl CorpusMark {
+    fn get(&self) -> ReflowGeneration {
+        ReflowGeneration(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, generation: ReflowGeneration) {
+        self.0.store(generation.0, Ordering::Relaxed);
+    }
+}
+
+impl Clone for CorpusMark {
     fn clone(&self) -> Self {
         Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
     }
@@ -185,6 +223,7 @@ pub struct ReflowLog {
     latest: ReflowGeneration,
     entries: VecDeque<ReflowEntry>,
     published: PublishedMark,
+    corpus: CorpusMark,
 }
 
 impl ReflowLog {
@@ -213,11 +252,20 @@ impl ReflowLog {
         self.entries.iter()
     }
 
-    /// Note that the newest generation has been handed to a snapshot, so a
-    /// consumer may have applied it. Takes `&self`: the log is shared with
-    /// snapshots and must stay shared.
+    /// Note that the newest generation has been handed to a snapshot, or that
+    /// a search corpus has been cut at it, so that no later translation may
+    /// join it: a consumer may have applied it, or may hold rows numbered in
+    /// it. Takes `&self`: the log is shared with snapshots and must stay
+    /// shared.
     pub fn mark_published(&self) {
         self.published.set(self.latest);
+    }
+
+    /// Note that a search corpus has been cut at the newest generation, which
+    /// folding then keeps as a boundary between entries until a later corpus
+    /// is cut. Takes `&self`, as [`Self::mark_published`] does.
+    pub fn mark_corpus(&self) {
+        self.corpus.set(self.latest);
     }
 
     /// Record a row translation as a new generation, returning the
@@ -257,8 +305,8 @@ impl ReflowLog {
 
     /// Record a row translation that follows everything recorded so far.
     ///
-    /// If the newest entry has not been handed to a snapshot yet
-    /// ([`Self::mark_published`]), no consumer can have applied it, so the
+    /// If the newest entry has not been published yet
+    /// ([`Self::mark_published`]), no consumer can have seen it, so the
     /// translation is chained onto it and the generation does not change.
     /// This keeps a burst of translations within one batch of output to one
     /// entry. Otherwise, and when chaining would take the entry past
@@ -276,19 +324,22 @@ impl ReflowLog {
     }
 
     /// Make room by folding the oldest adjacent pair of splice-only entries
-    /// whose combined stages fit [`MAX_REFLOW_ENTRY_STAGES`], wherever the
-    /// pair sits, or by dropping the oldest entry when there is none.
+    /// whose combined stages fit [`MAX_REFLOW_ENTRY_STAGES`] and which do not
+    /// meet at the generation of the newest search corpus, wherever the pair
+    /// sits, or by dropping the oldest entry when there is none.
     ///
     /// The folded entry keeps the older one's start and the newer one's
     /// generation, so the entries stay ordered and contiguous and a consumer
     /// whose applied generation falls inside the pair gets a gap. Each side
     /// is copied only if a snapshot still shares it.
     fn shed_oldest(&mut self) {
+        let corpus = self.corpus.get();
         let pair = (0..self.entries.len().saturating_sub(1)).find(|&index| {
             matches!(
                 (self.entries.get(index), self.entries.get(index + 1)),
                 (Some(older), Some(newer))
-                    if older.remap.is_splice_only()
+                    if older.generation != corpus
+                        && older.remap.is_splice_only()
                         && newer.remap.is_splice_only()
                         && older.remap.stage_count_after_chain(&newer.remap)
                             <= MAX_REFLOW_ENTRY_STAGES
@@ -356,6 +407,7 @@ impl ReflowLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use conv2::ValueFrom;
 
     fn gen_of(n: u64) -> ReflowGeneration {
         (0..n).fold(ReflowGeneration::ZERO, |g, _| g.next())
@@ -1808,5 +1860,102 @@ mod tests {
         assert!(snapshot.reflow_log.is_none(), "nothing is stored");
         assert!(snapshot.reflow_latest > before);
         assert!(matches!(snapshot.reflow_since(before), ReflowSince::Gap));
+    }
+
+    /// A log of `count` published single-splice entries, with a corpus cut
+    /// after entry `mark`.
+    fn log_marked_after(mark: usize, count: usize) -> ReflowLog {
+        let mut log = ReflowLog::default();
+        for n in 0..count {
+            if n == mark {
+                log.mark_corpus();
+            }
+            log.push(splice_stages(1));
+        }
+        log
+    }
+
+    /// Whether a consumer at `generation` can still be carried forward.
+    fn is_boundary(log: &ReflowLog, generation: ReflowGeneration) -> bool {
+        matches!(log.since(generation), ReflowSince::Stages(_))
+    }
+
+    #[test]
+    fn folding_keeps_the_marked_generation_wherever_it_sits() {
+        // Without a mark, each of these is folded away by this many entries.
+        let count = 2 * MAX_REFLOW_LOG_ENTRIES;
+        for mark in 1..MAX_REFLOW_LOG_ENTRIES {
+            let generation = gen_of(u64::value_from(mark).unwrap_or(0));
+            assert!(
+                !is_boundary(&log_marked_after(count, count), generation),
+                "fixture: {mark} is folded when unmarked"
+            );
+            let log = log_marked_after(mark, count);
+            assert!(is_boundary(&log, generation), "mark at {mark}");
+            assert_eq!(log.entries().len(), MAX_REFLOW_LOG_ENTRIES);
+        }
+    }
+
+    #[test]
+    fn only_the_newest_mark_is_kept() {
+        let mut log = log_marked_after(1, 2);
+        log.mark_corpus();
+        for _ in 0..2 * MAX_REFLOW_LOG_ENTRIES {
+            log.push(splice_stages(1));
+        }
+        assert!(is_boundary(&log, gen_of(2)), "the newer mark");
+        assert!(!is_boundary(&log, gen_of(1)), "the replaced one");
+    }
+
+    #[test]
+    fn a_marked_log_keeps_both_bounds() {
+        // Entries too large to fold with each other, so that shedding has to
+        // drop the oldest.
+        let mut log = ReflowLog::default();
+        for _ in 0..3 * MAX_REFLOW_LOG_ENTRIES {
+            log.mark_corpus();
+            log.push(splice_stages(MAX_REFLOW_ENTRY_STAGES));
+            assert!(log.entries().len() <= MAX_REFLOW_LOG_ENTRIES);
+            assert!(
+                log.entries()
+                    .all(|entry| entry.remap().stage_count() <= MAX_REFLOW_ENTRY_STAGES)
+            );
+        }
+    }
+
+    #[test]
+    fn the_oldest_entry_is_dropped_when_only_the_marked_pair_could_fold() {
+        let mut log = ReflowLog::default();
+        // A pair that folds, behind entries that fold with nothing.
+        log.push(splice_stages(1));
+        log.mark_corpus();
+        log.push(splice_stages(1));
+        for _ in 0..MAX_REFLOW_LOG_ENTRIES - 1 {
+            log.push(splice_stages(MAX_REFLOW_ENTRY_STAGES));
+        }
+        assert_eq!(log.entries().len(), MAX_REFLOW_LOG_ENTRIES);
+        assert!(!is_boundary(&log, ReflowGeneration::ZERO), "dropped");
+        assert!(
+            is_boundary(&log, gen_of(1)),
+            "the marked generation remains"
+        );
+    }
+
+    #[test]
+    fn pruning_drops_acknowledged_entries_whether_or_not_they_are_marked() {
+        let log = log_marked_after(2, 4);
+        for through in 1..=4 {
+            let mut log = log.clone();
+            log.prune_through(gen_of(through));
+            assert!(
+                log.entries()
+                    .all(|entry| entry.generation() > gen_of(through)),
+                "through {through}"
+            );
+            assert_eq!(
+                log.entries().len(),
+                4 - usize::value_from(through).unwrap_or(0)
+            );
+        }
     }
 }

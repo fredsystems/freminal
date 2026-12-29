@@ -86,6 +86,30 @@ pub struct BufferExtent {
     pub total_rows: usize,
 }
 
+/// Counts the changes that can alter the text of a pane's buffer, so that a
+/// copy of that text can be told from the buffer it was cut from.
+///
+/// It advances once for each batch of output acted on, and for each change
+/// made outside one: a resize, clearing the scrollback, an answered consent
+/// request and a change of the image-file policy. A change that leaves the
+/// text as it was may advance it too, and how far it advances means nothing,
+/// only the order. A [`BufferExtent`] cannot stand in for it: text overwritten
+/// in place leaves the extent unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct OutputGeneration(u64);
+
+impl OutputGeneration {
+    /// Before the first change.
+    pub const ZERO: Self = Self(0);
+
+    /// The generation after this one. Saturates at the largest value, which
+    /// no real run reaches.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
 /// Names one image of a pane: the screen it lives on and its client image id.
 ///
 /// A pane's primary and alternate screens keep separate image stores, so a
@@ -760,6 +784,10 @@ pub struct TerminalSnapshot {
     /// [`InputEvent::ResolveSelectionUnit`]: crate::io::InputEvent::ResolveSelectionUnit
     pub resolved_units: ResolvedUnits,
 
+    /// The [`OutputGeneration`] of the buffer this snapshot was built from. A
+    /// search corpus with an older one may hold text that has since changed.
+    pub output_generation: OutputGeneration,
+
     /// The generation of the newest reflow (or reset of the row numbers) as
     /// of this snapshot; [`ReflowGeneration::ZERO`] if there has been none.
     ///
@@ -956,6 +984,7 @@ impl TerminalSnapshot {
             row_joins: Arc::from([]),
             join_below_window: RowJoin::NewLogicalLine,
             resolved_units: ResolvedUnits::default(),
+            output_generation: OutputGeneration::ZERO,
             reflow_latest: ReflowGeneration::ZERO,
             reflow_log: None,
             history_epoch: HistoryEpoch::default(),

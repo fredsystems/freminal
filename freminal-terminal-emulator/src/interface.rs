@@ -8,6 +8,22 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
+/// The fewest columns a terminal can be resized to (see `Buffer::MIN_COLUMNS`).
+pub const MIN_COLUMNS: usize = freminal_buffer::buffer::Buffer::MIN_COLUMNS;
+
+/// The size to start a terminal at when `size` was asked for: a width below
+/// [`MIN_COLUMNS`] becomes that many, with cells as wide as they were. A width
+/// of 0 is left alone, because it means the width is not known yet.
+const fn spawn_size(mut size: FreminalTerminalSize) -> FreminalTerminalSize {
+    if let Some(cell_width) = size.pixel_width.checked_div(size.width)
+        && size.width < MIN_COLUMNS
+    {
+        size.width = MIN_COLUMNS;
+        size.pixel_width = cell_width.saturating_mul(MIN_COLUMNS);
+    }
+    size
+}
+
 /// Cached flat representation of the visible window stored between snapshots.
 ///
 /// Two separate `Arc<Vec<T>>` fields match the types in `TerminalSnapshot`
@@ -631,6 +647,10 @@ impl TerminalEmulator {
     /// environment's `term` is set on the child's environment and reported by
     /// XTGETTCAP `TN`, so the two cannot disagree.
     ///
+    /// An `initial_size` one column wide starts the terminal, and the child, at
+    /// [`MIN_COLUMNS`]: a resize would take it there anyway, after wide
+    /// characters written before it were lost.
+    ///
     /// # Errors
     ///
     pub fn new(
@@ -649,6 +669,7 @@ impl TerminalEmulator {
             sudo_terminfo,
             term,
         } = spawn_env;
+        let initial_size = spawn_size(initial_size);
         // Two channels feed the PTY writer thread:
         // `write_tx`, unbounded, carries user input; `reply_tx`, bounded,
         // carries terminal-generated replies, so output made of queries cannot
@@ -855,13 +876,27 @@ impl TerminalEmulator {
         id: ConsentId,
         answer: ConsentAnswer,
     ) -> ConsentReceipt {
-        self.internal.deliver_consent(id, answer)
+        let receipt = self.internal.deliver_consent(id, answer);
+        // The answer may have run the command that waited for it, and with
+        // nothing held behind that command no batch ends to record the rows it
+        // renumbered. A corpus cut before they are recorded would have the new
+        // numbers under the old reflow generation.
+        self.internal.handler.record_scroll_reflow_remap();
+        receipt
     }
 
     /// The GUI has translated its row anchors through every reflow up to and
     /// including `generation`: drop those entries from the reflow log.
     pub fn acknowledge_reflow(&mut self, generation: ReflowGeneration) {
         self.internal.handler.acknowledge_reflow(generation);
+    }
+
+    /// Drop every scrollback row, for the user's "clear scrollback", and return
+    /// the view to the live bottom. The visible screen is unaffected.
+    pub fn clear_scrollback(&mut self) {
+        self.internal.handler.buffer_mut().erase_scrollback();
+        self.set_requested_scroll_offset(0);
+        self.internal.handler.advance_output_generation();
     }
 
     /// Process a chunk of raw PTY bytes.
@@ -1007,6 +1042,8 @@ impl TerminalEmulator {
     /// See [`TerminalHandler::restore_prompt_after_reset`](crate::terminal_handler::TerminalHandler::restore_prompt_after_reset).
     pub fn restore_prompt_after_reset(&mut self, restore: PromptRestore) {
         self.internal.handler.restore_prompt_after_reset(restore);
+        // Written outside the parser, after the reset's own batch ended.
+        self.internal.handler.advance_output_generation();
     }
 
     pub const fn win_size(&mut self) -> (usize, usize) {
@@ -1019,6 +1056,9 @@ impl TerminalEmulator {
     /// dimensions have changed, sends a `PtyWrite::Resize` through the write channel so that
     /// the kernel's tty layer (TIOCSWINSZ) sees the new size.
     ///
+    /// A width below [`MIN_COLUMNS`] is taken as that many, here and not only in the buffer, so
+    /// that the program is told the size the buffer has.
+    ///
     /// # Errors
     /// Returns an error if the `PtyWrite::Resize` message cannot be sent through the channel.
     pub fn set_win_size(
@@ -1028,6 +1068,7 @@ impl TerminalEmulator {
         font_pixel_width: usize,
         font_pixel_height: usize,
     ) -> Result<(), InterfaceError> {
+        let width_chars = width_chars.max(MIN_COLUMNS);
         let (old_width, old_height) = self.internal.win_size();
         self.internal.set_win_size(
             width_chars,
@@ -1037,6 +1078,8 @@ impl TerminalEmulator {
         );
 
         if old_width != width_chars || old_height != height_chars {
+            // A resize can clip or re-wrap text.
+            self.internal.handler.advance_output_generation();
             // TIOCGWINSZ expects total window pixel dimensions, not per-cell.
             // Routed through the pending-resize slot so it stays ordered with
             // DECCOLM resizes (see `route_pty_resize`).
@@ -1070,6 +1113,9 @@ impl TerminalEmulator {
     /// Unlike `set_win_size`, this method does not need to return `Result`
     /// because send failures are logged rather than propagated — the caller
     /// is on the consumer thread which has no caller to propagate to.
+    ///
+    /// A width below [`MIN_COLUMNS`] is taken as that many, as in
+    /// `set_win_size`.
     pub fn handle_resize_event(
         &mut self,
         width_chars: usize,
@@ -1077,11 +1123,18 @@ impl TerminalEmulator {
         font_pixel_width: usize,
         font_pixel_height: usize,
     ) {
+        let width_chars = width_chars.max(MIN_COLUMNS);
+
         // A scrolled-back view is an offset from the live bottom, which a
         // resize changes the meaning of: note the row at its top now, by
         // number, and find it again once the resize has been applied. A view
         // at the live bottom (and the alternate screen) has nothing to keep.
         let view_top = self.note_scrolled_view_top();
+
+        // A resize can clip or re-wrap text.
+        if self.internal.win_size() != (width_chars, height_chars) {
+            self.internal.handler.advance_output_generation();
+        }
 
         self.internal.set_win_size(
             width_chars,
@@ -1682,8 +1735,8 @@ impl TerminalEmulator {
         // new, unstable set of epochs — indefinitely, with no second search
         // required — until a genuinely dirty row drove a fresh
         // `visible_as_tchars_and_tags_extended*` call for the correct window
-        // and repaired `merge_cache`. `search_corpus` now calls
-        // `visible_as_tchars_and_tags_full_merge`, which never reads or
+        // and repaired `merge_cache`. `search_corpus` now reads
+        // the rows directly (`Buffer::search_text_corpus`) and never reads or
         // writes `merge_cache`, so it no longer participates in this hazard
         // at all. The warning still stands for any *other* future caller: a
         // per-frame (or otherwise differently-windowed) caller of the
@@ -1727,6 +1780,7 @@ impl TerminalEmulator {
             visible_tags,
             clusters,
             word_characters,
+            output_generation: self.internal.handler.output_generation(),
             scroll_offset,
             max_scroll_offset,
             window_extra_rows: extra_rows,
@@ -2775,6 +2829,146 @@ mod tests {
             !emu.has_deferred_output(),
             "{how:?}: the held output was acted on"
         );
+    }
+
+    /// Output waiting behind a consent is a batch when it is resumed, with no
+    /// answer to advance the generation for it.
+    #[test]
+    fn a_batch_resumed_after_a_hold_advances_the_output_generation() {
+        let (mut emu, _id) = emulator_holding_output_behind_a_consent(b"tail");
+        let before = emu.internal.handler.output_generation();
+        emu.finish_deferred_output();
+        assert!(emu.internal.handler.output_generation() > before);
+    }
+
+    /// A refusal writes no text of its own: what makes a corpus stale is the
+    /// output it releases.
+    #[test]
+    fn output_released_by_an_expired_consent_makes_a_corpus_stale() {
+        let (mut emu, _id) = emulator_holding_output_behind_a_consent(b"tail");
+        let corpus = emu.internal.handler.search_corpus(0);
+
+        emu.expire_image_consent_at(Instant::now() + Duration::from_secs(3600));
+
+        assert!(!emu.has_deferred_output(), "fixture: the output is applied");
+        assert!(emu.build_snapshot().output_generation > corpus.output_generation);
+    }
+
+    /// A 20x5 terminal with an image request waiting for the user, asked for
+    /// from the bottom row of a region that starts at the top, over a pinned
+    /// line, with nothing held behind it. Running it scrolls the region.
+    fn emulator_waiting_on_an_image_over_a_pinned_line() -> (
+        TerminalEmulator,
+        freminal_common::buffer_states::consent::ConsentId,
+        tempfile::TempDir,
+    ) {
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let dir = tempfile::tempdir().expect("create a temp dir");
+        let image = dir.path().join("pixel.rgba");
+        std::fs::write(&image, [255, 0, 0, 255]).expect("write the pixel file");
+
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 5, 8, 16);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+        emu.handle_incoming_data(
+            format!(
+                "\x1b[5;1Hpinned\x1b[1;4r\x1b[4;1H\x1b_Ga=T,t=f,f=32,s=1,v=1,c=1,r=3,i=7;{}\x1b\\",
+                freminal_common::base64::encode(image.to_string_lossy().as_bytes())
+            )
+            .as_bytes(),
+        );
+        assert!(!emu.has_deferred_output(), "setup: nothing waits behind");
+        let id = std::mem::take(&mut emu.internal.window_commands)
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("setup: the request is waiting for the user");
+        (emu, id, dir)
+    }
+
+    /// How the waiting image command comes to be run.
+    #[derive(Debug, Clone, Copy)]
+    enum Allow {
+        Answer,
+        PolicyChange,
+    }
+
+    /// An image request held on the bottom row of a region that starts at the
+    /// top, over a pinned line, with nothing held behind it. Running it
+    /// scrolls the region, which inserts rows above the pinned line and so
+    /// renumbers it, with no batch of output to end.
+    fn an_allowed_image_records_the_rows_it_renumbers(how: Allow) {
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let (mut emu, id, _dir) = emulator_waiting_on_an_image_over_a_pinned_line();
+        let policy = |kitty_file_transmission| HostCapabilities {
+            kitty_file_transmission,
+            ..HostCapabilities::default()
+        };
+
+        let pinned_row = |emu: &mut TerminalEmulator| {
+            let corpus = emu.internal.handler.search_corpus(0);
+            let index = corpus
+                .chars
+                .split(|c| matches!(c, TChar::NewLine))
+                .position(|row| row.starts_with(&[TChar::from('p'), TChar::from('i')]))
+                .expect("the pinned line");
+            (corpus.extent.row_base.saturating_add(index), corpus)
+        };
+        let (row_before, before) = pinned_row(&mut emu);
+
+        match how {
+            Allow::Answer => {
+                let _ = emu
+                    .receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+            }
+            Allow::PolicyChange => emu
+                .internal
+                .handler
+                .set_host_capabilities(policy(KittyFileTransmission::Allowed)),
+        }
+
+        // Cut before any snapshot, as a request handled straight after the
+        // answer is.
+        let (row, corpus) = pinned_row(&mut emu);
+        let snap = emu.build_snapshot();
+        assert!(
+            row > row_before,
+            "{how:?}: fixture: the line was renumbered"
+        );
+        assert!(snap.reflow_latest > before.reflow, "{how:?}");
+        assert_eq!(corpus.reflow, snap.reflow_latest, "{how:?}");
+        assert!(
+            corpus.output_generation > before.output_generation,
+            "{how:?}"
+        );
+
+        // Nothing is left to be recorded by the next batch, which would carry
+        // the corpus's rows a second time.
+        emu.handle_incoming_data(b"x");
+        let after = emu.build_snapshot();
+        assert_eq!(after.reflow_latest, corpus.reflow, "{how:?}");
+        assert_eq!(pinned_row(&mut emu).0, row, "{how:?}");
+    }
+
+    #[test]
+    fn an_allowed_consent_records_the_rows_its_image_renumbers() {
+        an_allowed_image_records_the_rows_it_renumbers(Allow::Answer);
+    }
+
+    #[test]
+    fn an_allowing_policy_records_the_rows_its_image_renumbers() {
+        an_allowed_image_records_the_rows_it_renumbers(Allow::PolicyChange);
     }
 
     #[test]
@@ -4600,6 +4794,71 @@ mod tests {
             (132, 43),
             "the first snapshot must carry the spawn grid, not the default one"
         );
+    }
+
+    /// The child is told the size the screen has, also when one column was asked
+    /// for: it reports its own window size here, with `stty`, which must be on
+    /// the `PATH`.
+    ///
+    /// The size reaches the child twice, when the PTY is opened and in a resize
+    /// queued right after. The resize is applied before `stty` runs, so a wrong
+    /// size in the first alone is not seen here.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_asked_to_start_one_column_wide_starts_at_two() {
+        let initial_size = FreminalTerminalSize {
+            width: 1,
+            height: 5,
+            pixel_width: 8,
+            pixel_height: 5 * 16,
+        };
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from("stty size"),
+        ];
+        let term = freminal_common::term_name::TermName::default();
+        let cwd = std::env::temp_dir();
+        let spawn_env = PaneSpawnEnv {
+            program: crate::io::PaneProgram::Command(&command),
+            cwd: Some(&cwd),
+            extra_env: None,
+            shell_override: None,
+            term_program: crate::io::TermProgramEnv::Omit,
+            sudo_terminfo: crate::io::SudoTerminfo::Unchanged,
+            term: &term,
+        };
+
+        let (mut emu, pty_rx) =
+            TerminalEmulator::new(&Args::default(), None, initial_size, 0, spawn_env)
+                .expect("spawn a PTY child");
+        assert_eq!(emu.win_size(), (2, 5));
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut told = Vec::new();
+        while !told.contains(&b'\n') {
+            let read = pty_rx.recv_deadline(deadline).expect("the child reports");
+            told.extend_from_slice(&read.buf[..read.read_amount]);
+        }
+        assert_eq!(String::from_utf8_lossy(&told).trim(), "5 2");
+    }
+
+    #[test]
+    fn a_spawn_size_keeps_its_cell_width_and_an_unknown_width() {
+        let size = |width, pixel_width| {
+            let size = spawn_size(FreminalTerminalSize {
+                width,
+                height: 5,
+                pixel_width,
+                pixel_height: 80,
+            });
+            (size.width, size.pixel_width)
+        };
+        assert_eq!(size(1, 8), (2, 16));
+        assert_eq!(size(1, 0), (2, 0));
+        assert_eq!(size(2, 16), (2, 16));
+        assert_eq!(size(80, 640), (80, 640));
+        assert_eq!(size(0, 0), (0, 0), "0 stands for the default width");
     }
 
     // ── PTY read backpressure ────────────────────────────────────────────────

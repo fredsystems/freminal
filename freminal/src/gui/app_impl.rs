@@ -3364,9 +3364,10 @@ impl freminal_windowing::App for FreminalGui {
             win.published.clear_pane_pointer_report_inputs();
             win.published.clear_pane_hover_targets();
 
-            // The history loaders wake this window through its repaint
-            // handle, cloned here because the loop below borrows `win.tabs`.
-            let history_wake_handle = Arc::clone(&win.repaint_handle);
+            // The history loaders and the search threads wake this window
+            // through its repaint handle, cloned here because the loop below
+            // borrows `win.tabs`.
+            let window_wake_handle = Arc::clone(&win.repaint_handle);
 
             // Size every pane before any is drawn: the shown tab's panes are
             // sent their live resizes, then the panes of hidden tabs are kept
@@ -3445,6 +3446,9 @@ impl freminal_windowing::App for FreminalGui {
                 #[cfg(feature = "frame-profiling")]
                 drop(snapshot_timer);
                 follow_reflow(&mut pane.view_state, &pane_snap, &pane.input_tx);
+                pane.view_state
+                    .search_state
+                    .set_repaint_handle(&window_wake_handle);
                 if pane.view_state.scroll_offset != pane_snap.scroll_offset {
                     pane.view_state.scroll_offset = pane_snap.scroll_offset;
                 }
@@ -3475,7 +3479,7 @@ impl freminal_windowing::App for FreminalGui {
                                 path,
                                 std::sync::Arc::clone(&pane.history_seed),
                                 crate::gui::shell_history::repaint_wake(Arc::clone(
-                                    &history_wake_handle,
+                                    &window_wake_handle,
                                 )),
                             );
                             pane.shell_histfile_last_seen

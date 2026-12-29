@@ -11,14 +11,22 @@
 //! was the `terminal_state` fuzz timeout committed as
 //! `fuzz/regressions/terminal_state/cht-huge-count-hang`.
 
-use freminal_common::pty_write::PtyWrite;
+use freminal_common::pty_write::{FreminalTerminalSize, PtyWrite};
 use freminal_terminal_emulator::state::internal::TerminalState;
 
+/// A terminal built at this size. It is not resized to it, because a resize
+/// stops at two columns.
 fn make_state(cols: usize, rows: usize) -> TerminalState {
     // The receiver is dropped: nothing in these streams needs a reply.
     let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
-    let mut state = TerminalState::new(tx, None);
-    state.set_win_size(cols, rows, 8, 16);
+    let size = FreminalTerminalSize {
+        width: cols,
+        height: rows,
+        pixel_width: cols * 8,
+        pixel_height: rows * 16,
+    };
+    let mut state = TerminalState::with_size(tx, None, &size);
+    assert_eq!(state.win_size(), (cols, rows));
     state
 }
 
