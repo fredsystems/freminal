@@ -9424,8 +9424,9 @@ mod hover_focus_tests {
 
 #[cfg(test)]
 mod pane_move_frame_tests {
-    //! The frame drawn after a pane move: it is presented in full, and every
-    //! pane whose character grid changed is told its new size. Each move is
+    //! The frame drawn after a pane move: the move reaches the screen, the
+    //! next frame does not repeat it, and every pane whose character grid
+    //! changed is told its new size. Each move is
     //! applied through `apply_deferred_action`, and the frame runs the layout,
     //! sizing and chrome-damage functions `update()` runs, in its order.
 
@@ -9694,6 +9695,9 @@ mod pane_move_frame_tests {
             let after = f.frame();
             assert_ne!(after.layout, before.layout, "{case:?}");
             assert!(after.signals.pane_layout_changed, "{case:?}");
+            // `Full` is what any layout change gives today, not a requirement:
+            // the area a move changes is known, so a repaint bounded to it
+            // would be right too.
             assert!(matches!(after.damage, FrameDamage::Full), "{case:?}");
 
             assert_unchanged(&f.frame(), &format!("the frame after, {case:?}"));

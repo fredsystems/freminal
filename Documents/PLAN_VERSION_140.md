@@ -4202,7 +4202,7 @@ to be nested is invisible on screen and must not change what a key does.
 | Which side of that item                     | Before it if the center is in its first half, after it otherwise                 |
 | The parent split is in the other direction  | Climb to the nearest split on the move's axis; enter the next item or land by it |
 | That split has no next item                 | Land at that end of it: `H(D,V(A,B))`, B right gives `H(D,A,B)`                  |
-| The end of an inner run                     | Keep climbing                                                                    |
+| The end of its own run, inside another      | Climb as above, once: it lands in the run it reaches                             |
 | The outer edge, already an item of that run | Nothing                                                                          |
 | The outer edge, no split on that axis       | A new root split: `V(A,B)`, B left gives `H(B,A)`                                |
 | A split left with one child                 | The child takes its slot; that ratio is dropped and the others stay              |
@@ -4230,8 +4230,11 @@ Two effects on sizes were accepted with `R265.30`:
 ### Task 265 interactions
 
 - **Damage.** A move changes the pane order or geometry, which `pane_layout_changed` already reports,
-  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the affected
-  split's rectangle), not GLOBAL; for one key press `Full` is kept.
+  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the smallest
+  split that contains everything that moved), not GLOBAL: none of the eight global categories, and not a
+  new one. The comment on `ChromeLayoutSample` already says so for a moved divider. For one key press
+  `Full` is kept. The test in 265.6 that finds `Full` records what the code does today; it does not
+  confirm that a full repaint is needed. `FUTURE_PLANS.md` B.122 says why a bound is not worth building.
 - **State keyed on panes.** Broadcast targets, the active pane and the zoomed pane are held by
   `PaneId` and survive a move. Tree order still decides broadcast send order and which pane is focused
   after a close.
@@ -4382,6 +4385,23 @@ fixing the first, also by reading.
   while reconciling this plan. _Impact:_ `FocusPane*` does nothing with a zoomed pane, but the query
   that menus and the command palette ask says it applies. _Fix:_ it does nothing when zoomed. _Tests:_
   each focus action, zoomed and not. **Fixed** in 265.4 (`R265.28`).
+- **`265.C9` — A pointer movement made before a focus change can still undo it** (`app_impl.rs`,
+  `hover_focus_this_frame`). Found by the branch review, by reading; on `main` the same happens with no
+  movement at all. Movement inside the active pane that needs no redraw waits for the next frame. If
+  focus changes on that frame before the panes are drawn, the old movement then takes it back. Two ways
+  in: a notification the user activated focuses another pane of the tab
+  (`drain_osc99_focus_requests`), or the active pane's program exits (`process_dead_panes`). So
+  `R265.26` does not cover every close. _Impact:_ rare and short, longer with a cursor that does not
+  blink. Focus, split, close and move keys are not affected. _Proposed fix:_ hovering does not take
+  focus on a frame that changed the active pane before drawing the panes. _Tests:_ both ways in, and
+  movement on the frame after still takes focus. **Open:** awaits a ruling.
+- **`265.C10` — A divider drag stops when the pane that names it exits** (`panes/mod.rs`, `SplitId`).
+  Found by the branch review, by reading; the same on `main`. Drag the outer divider of `H(H(A,B),C)`
+  while the program in A exits: the divider is still there, but it stops following the pointer until the
+  button is released and pressed again. No other divider moves. _Impact:_ low. _Proposed fix:_ when a
+  pane goes away during a drag, name the split again from the panes left on each side. _Tests:_ the
+  named pane on either side exits and the drag goes on; the whole side exits and the drag ends.
+  **Open:** awaits a ruling.
 
 ### `265.C5` design: the ways a session file is destroyed
 

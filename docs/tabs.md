@@ -65,13 +65,14 @@ running, and it keeps the focus.
 | `move_pane_right`                  | `Ctrl+Shift+Alt+L`             |
 | `stack_pane_with_neighbor`         | `Ctrl+Shift+Alt+S`             |
 
-What a move does depends on what is on that side:
+What a move does depends on what is next in that direction in the pane's own row or column:
 
 - **One pane:** the two swap places. The sizes stay where they are, so moving back undoes it.
-- **Several panes:** the pane moves in among them, next to the one level with it, and takes half of
-  that one's space.
-- **Nothing on that side of the row or column it is in:** the pane leaves that row or column. With A
-  above B in one column, moving B right makes it a column of its own.
+- **Several panes that share that place:** the pane moves in among them, next to the one level with
+  it, and takes half of that one's space.
+- **Nothing:** the pane leaves its row or column. With A above B in one column and nothing beside
+  them, moving B right makes it a column of its own. With a single pane C to their right, B lands
+  between A and C and takes half of C's space. With several panes there, B moves in among them.
 
 A pane that already fills a whole edge of the tab does not move further that way.
 

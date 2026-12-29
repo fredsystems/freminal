@@ -1980,6 +1980,44 @@ Paste from the menu of the one without focus.
 
 ---
 
+### B.122 — Why the Full Repaint After a Pane Move Is Not Worth Bounding
+
+**Severity: Low (cost only; what is drawn is right)** | **Reference: Task 265 (265.6); older than Task 265. From
+reading the code, not from measurement**
+
+**The cost.** A key press that moves a pane costs one full present for the change of layout, and nothing on the
+next frame, which a test pins. Bounding that signal alone would save little: a pane whose grid changed reports
+`PaneFrameDamage::Full` (`dims_changed`), and one such pane makes the whole window `Full` in
+`decide_frame_damage`. The moved pane really does have to be drawn again in full.
+
+**The only real saving is the panes that did not move, and the bars.** It shrinks as the split that holds the
+move grows. When the move spans the whole tab, as it always does with two panes, only the bars are left.
+
+**Why the layout signal is `Full`.** `ChromeDamage` has two values, `Changed` and `Unchanged`, and the pane
+layout is one of its inputs. `FrameDamage` does have `None` and `Partial`, but any chrome change overrides them
+(`compose_with_chrome_damage`).
+
+**All three of these are needed before a move that resizes a pane saves anything:**
+
+1. Split `pane_layout_changed` in two. It also fires when the menu bar or the tab bar moves, which is GLOBAL.
+2. Give `ChromeDamage` a value that carries rectangles, united with the panes' own. Any other signal on the same
+   frame still has to force `Full`.
+3. Have a resized pane report its own rectangle instead of `Full`.
+
+**The bound is known; the plumbing is the hard part.** It is the smallest split that contains everything that
+moved, with the borders around it, because the active-pane highlight is drawn there. The change is
+BOUNDABLE-WITH-WORK, none of the eight global categories in the `freminal-damage-model` skill. That judgement is
+older than this entry: the comment on `ChromeLayoutSample` in `chrome_damage.rs` makes it for a moved divider,
+for the same reason.
+
+**First step: a measurement, not an implementation.** A change of layout that repeats on many frames, such as
+dragging a divider, is the one to measure. If a bound is built, `the_frame_after_a_move_is_presented_in_full_once`
+may change: its `Full` records today's behaviour. That the move reaches the screen, and that the next frame does
+not repeat it, must stay.
+**Trigger:** a measurement that shows a repeating layout change costs too much. **Scope:** Medium.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

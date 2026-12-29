@@ -940,6 +940,26 @@ mod tests {
     }
 
     #[test]
+    fn a_split_that_covers_part_of_the_tab_is_entered_level_with_the_pane() {
+        moved(
+            v(leaf('X'), h(leaf('A'), v(leaf('B'), leaf('C')))),
+            'A',
+            MoveDirection::Right,
+            "V(X,B,A,C)",
+        );
+        moved(
+            h_at(
+                0.6,
+                leaf('X'),
+                v(leaf('A'), h_at(0.3, leaf('B'), leaf('C'))),
+            ),
+            'A',
+            MoveDirection::Down,
+            "H(X,B,A,C)",
+        );
+    }
+
+    #[test]
     fn a_split_is_entered_from_the_side_the_pane_comes_from() {
         moved(
             h(v(leaf('B'), leaf('C')), leaf('A')),

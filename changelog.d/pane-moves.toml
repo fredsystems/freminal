@@ -3,8 +3,8 @@ area = "tabs-and-panes"
 summary = "Panes can be moved around a tab from the keyboard, without closing them or what runs in them."
 details = """
 - Move Pane Left, Down, Up and Right are `Ctrl+Shift+Alt+H`, `J`, `K` and `L`. The focused pane swaps
-  with the pane on that side, moves in among several panes, or becomes a row or column of its own. A
-  pane that already fills that whole edge of the tab stays where it is.
+  with the next pane in its row or column, or moves in among several panes there. With nothing next,
+  it leaves its row or column. A pane that already fills that whole edge of the tab stays where it is.
 - Stack Pane with Neighbor is `Ctrl+Shift+Alt+S`. Two panes side by side end up one above the other,
   and the other way round. A pane stacked onto a space that several panes already share takes half of
   it, not an equal share.
