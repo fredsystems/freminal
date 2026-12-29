@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "tabs-and-panes"
 summary = "The command history list no longer inserts a different command than the one highlighted or clicked when it changes while open."
+prs = [756]
 details = """
 A command that finished while the list was open moved every entry down, but the highlight stayed at its
 place, so Enter could insert another command. The highlight now follows the command. The list also

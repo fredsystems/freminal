@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "tabs-and-panes"
 summary = "Escape and Enter no longer act on another pane's search bar, or on a list or search bar behind a prompt or a tab drag."
+prs = [756]
 details = """
 With search open in two panes, Escape closed both bars. The key that answered a prompt could also act on an
 open search bar. Escape that cancelled a tab drag also closed the layout picker, and Enter during a drag

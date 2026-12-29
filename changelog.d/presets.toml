@@ -1,6 +1,7 @@
 kind = "added"
 area = "tabs-and-panes"
 summary = "Presets open a tab or pane with its own theme, shell, startup command, environment variables and bell."
+prs = [756]
 details = """
 Define one under `[presets.<name>]` in `config.toml`, or on the new Presets tab of the Settings
 window.

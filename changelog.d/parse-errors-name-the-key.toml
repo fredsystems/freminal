@@ -1,6 +1,7 @@
 kind = "changed"
 area = "config"
 summary = "A value of the wrong type in a config or layout file is now reported by its key, without quoting the value."
+prs = [756]
 details = """
 Such a value can be a password or a token, and these messages reach the log and on-screen notices. The
 line and column are still given. The old wording is gone, so anything that matched on it needs

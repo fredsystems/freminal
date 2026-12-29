@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "tabs-and-panes"
 summary = "The layout picker, the Layouts menu and the menu of all tabs no longer act on a different entry when the list changes while open."
+prs = [756]
 details = """
 When a layout was added or removed, or a tab closed by itself, while one of these was open, the highlight
 stayed at its place in the list, and Enter or a click could act on another layout or tab. Now it stays with
