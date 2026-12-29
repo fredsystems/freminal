@@ -1858,6 +1858,12 @@ pub(in crate::gui) enum HoverFocus {
     /// nothing new, and following it would undo every other change of focus (a
     /// key, a split, a close, a tab switch) on the next frame drawn.
     PointerStill,
+    /// The pane that has focus is not the one the last frame left with it, so
+    /// something other than hovering moved focus: an activated notification,
+    /// the active pane closing. A motion the pointer made inside the pane that
+    /// was active, too slight to be drawn then, is still queued in this frame,
+    /// and following it would take focus straight back.
+    ActivePaneChanged,
 }
 
 impl From<TabBarPointer> for HoverFocus {

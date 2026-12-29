@@ -4174,6 +4174,9 @@ sampled starts, all with the same counts.
 - **`R265.26`** (orchestrator) — hovering takes focus only on a frame with a pointer-move event. The
   event is a fact about the frame; a remembered pointer position would go stale. It needs no stored
   state, and covers splits, closes, tab switches and closing dialogs with no extra cases.
+  **Overstated, corrected by `R265.31`:** a movement still waiting to be drawn could undo a focus change
+  made by a notification or an exiting program, so it did not cover every close, and the fix does need
+  one stored value.
 - **`R265.27`** (orchestrator) — answers `R265.15`: making an empty `PaneTree` impossible was
   considered and declined. It would change about 66 call sites for no benefit to users, and a move that
   fails puts the tree back.
@@ -4188,6 +4191,11 @@ sampled starts, all with the same counts.
   may then go the other way. Two nestings of one visible run can round differently in the same way when
   their ratios are not made by halving. If either is ever noticed, the fix is to store ratios exactly,
   not to add a tolerance.
+- **`R265.31`** (orchestrator) — `265.C9` is fixed here, and corrects `R265.26`. Hovering also takes no
+  focus on a frame whose active pane is not the one this window's last frame left active. That stores
+  one value per window. It is the reference for a question about now, not an old answer to it.
+- **`R265.32`** (orchestrator) — `265.C10` was to be deferred if `main` fails for the same reason. It
+  does so in one case of two; `R265.23` caused the other. Both are fixed here.
 
 ### Task 265 semantics
 
@@ -4388,13 +4396,14 @@ fixing the first, also by reading.
 - **`265.C9` — A pointer movement made before a focus change can still undo it** (`app_impl.rs`,
   `hover_focus_this_frame`). Found by the branch review, by reading; on `main` the same happens with no
   movement at all. Movement inside the active pane that needs no redraw waits for the next frame. If
-  focus changes on that frame before the panes are drawn, the old movement then takes it back. Two ways
-  in: a notification the user activated focuses another pane of the tab
-  (`drain_osc99_focus_requests`), or the active pane's program exits (`process_dead_panes`). So
-  `R265.26` does not cover every close. _Impact:_ rare and short, longer with a cursor that does not
-  blink. Focus, split, close and move keys are not affected. _Proposed fix:_ hovering does not take
-  focus on a frame that changed the active pane before drawing the panes. _Tests:_ both ways in, and
-  movement on the frame after still takes focus. **Open:** awaits a ruling.
+  focus moved in the meantime, that movement took it back. Two ways in: an activated notification
+  (`drain_osc99_focus_requests`, which also runs with no frame drawn and while another window draws),
+  and the active pane's program exiting. _Impact:_ rare and short, longer with a cursor that does not
+  blink. _Fix:_ `R265.31`. The value is recorded after the last step of a frame that can move focus.
+  `previous_active_pane_key` does not serve: it also differs on the frame after hovering moved focus, so
+  a fast sweep over three panes could stop on the second. _Tests:_ focus moved between frames, a pane
+  closing, a tab switch, the sweep, a change the frame made itself, a click. They repeat the pane loop's
+  step and the place of the recording. **Fixed** (`R265.31`).
 - **`265.C10` — A divider drag stops when the pane that names it exits** (`panes/mod.rs`, `SplitId`).
   Found by the branch review, by reading; the same on `main`. Drag the outer divider of `H(H(A,B),C)`
   while the program in A exits: the divider is still there, but it stops following the pointer until the
