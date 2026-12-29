@@ -23,12 +23,14 @@ mod move_pane;
 mod pane_life;
 pub(crate) mod pointer_hover;
 pub(crate) mod reflow_anchors;
+mod split_drag;
 /// For `benches/search_bench.rs`, which times following a reflow.
 #[doc(hidden)]
 pub use reflow_anchors::follow_reflow as follow_reflow_for_bench;
 
 pub use move_pane::{MoveDirection, MoveOutcome, SplitSide};
 pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
+pub use split_drag::{DragStep, SplitMembers};
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -593,7 +595,7 @@ pub struct SplitBorder {
 
     /// The split this border divides.
     ///
-    /// Passed to [`PaneTree::resize_identified_split`] on drag.
+    /// Passed to [`PaneTree::split_members`] when a drag starts.
     pub split: SplitId,
 
     /// The rectangle of the border line.
@@ -1329,7 +1331,7 @@ impl PaneTree {
     ///
     /// Returns a [`SplitBorder`] for each internal split node, with the
     /// screen-space rect of the border line and enough info to drive
-    /// [`PaneTree::resize_identified_split`] on drag.
+    /// [`PaneTree::split_members`] when a drag starts.
     ///
     /// `active_pane` is the currently focused pane; each returned
     /// [`SplitBorder`] carries an `active_subtree` field indicating

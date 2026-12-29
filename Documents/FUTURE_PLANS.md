@@ -2018,6 +2018,33 @@ not repeat it, must stay.
 
 ---
 
+### B.123 — A Divider Drag Can Stop When a Program Exits, Because Drag Sensors Are Numbered by Position
+
+**Severity: Low (rare; releasing and pressing again recovers)** | **Reference: Task 265 (`265.C10`, `R265.32`);
+the numbering is older than Task 265. From reading the code, not tried**
+
+**Identity versus position, one level down.** Task 265 made a drag name its split by the panes on each side
+(`R265.23`, `SplitMembers`), so an exiting program no longer confuses which split is resized. The invisible drag
+sensors are still numbered by their place in the list of dividers (`pane_border_sensor` with `border_idx`, in
+`app_impl.rs`), and egui knows a drag by that number. This was left out on purpose, not missed: it is the same on
+older versions, and it fails safe.
+
+**What happens.** When a program exits during a drag and takes a divider earlier in the list with it, the later
+ones move up one number. If the dragged divider was the last, its number is gone and the drag stops. If it was
+not, its number now belongs to the next divider, and the drag goes on. Either way the wrong split is never
+resized, because the split is looked up by its panes; the pointer may show the other divider's arrow.
+
+**Related:** a drag keeps the size its split had when it began (`parent_extent`). If an exit makes the split
+larger, the divider no longer keeps pace with the pointer until the next drag.
+
+**Approach:** give each sensor an id that stays with its split while panes exit. The first pane of each side is
+not enough, since it changes when that pane exits; the dragged divider can keep the id it started with, found
+through `SplitMembers`. Read the size from the current layout at each step. Tests: with real egui frames, close
+the pane that owns an earlier divider while the last one is dragged.
+**Trigger:** the next work on pane dividers. **Scope:** Small.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

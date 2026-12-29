@@ -3159,11 +3159,16 @@ impl freminal_windowing::App for FreminalGui {
 
                     // On drag start, record which border we're resizing.
                     if response.drag_started() {
-                        win.border_drag = Some(PaneBorderDrag {
-                            split: border.split,
-                            direction: border.direction,
-                            parent_extent: border.parent_extent,
-                        });
+                        win.border_drag = win
+                            .tabs
+                            .active_tab()
+                            .pane_tree
+                            .split_members(border.split)
+                            .map(|members| PaneBorderDrag {
+                                members,
+                                direction: border.direction,
+                                parent_extent: border.parent_extent,
+                            });
                     }
 
                     // While dragging, convert pixel delta to ratio delta.
@@ -3181,13 +3186,13 @@ impl freminal_windowing::App for FreminalGui {
 
                         if total_px > 0.0 {
                             let delta_ratio = delta_px / total_px;
-                            if let Err(e) = win
-                                .tabs
-                                .active_tab_mut()
-                                .pane_tree
-                                .resize_identified_split(drag.split, drag.direction, delta_ratio)
-                            {
-                                debug!("Border resize failed: {e}");
+                            let tree = &mut win.tabs.active_tab_mut().pane_tree;
+                            match drag.members.resize(tree, drag.direction, delta_ratio) {
+                                Ok(panes::DragStep::Resized) => {}
+                                Ok(panes::DragStep::SplitGone) => {
+                                    trace!("The dragged split is gone; nothing to resize");
+                                }
+                                Err(e) => debug!("Border resize failed: {e}"),
                             }
                         }
                     }
@@ -3197,8 +3202,14 @@ impl freminal_windowing::App for FreminalGui {
                         // On release, focus the pane the pointer ends in (focus
                         // was frozen during the drag). Use the
                         // release pointer position; fall back to leaving focus
-                        // unchanged if it isn't over any pane.
-                        if let Some(pos) = ui.ctx().pointer_hover_pos()
+                        // unchanged if it isn't over any pane. A drag whose
+                        // split is gone ends without focusing anything.
+                        let split_stands = win.border_drag.as_ref().is_some_and(|drag| {
+                            let tree = &win.tabs.active_tab().pane_tree;
+                            drag.members.surviving_split(tree).is_some()
+                        });
+                        if split_stands
+                            && let Some(pos) = ui.ctx().pointer_hover_pos()
                             && let Some(under_id) = panes::pane_at_pos(
                                 &pane_layout
                                     .iter()

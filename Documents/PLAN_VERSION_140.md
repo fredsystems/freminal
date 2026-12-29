@@ -4288,7 +4288,8 @@ its types have no caller and fail the dead-code lint.
 
 - **Divider drag (265.2).** No test drives a real mouse drag. Split left and right, then split the left
   pane left and right again, and drag the right-hand divider. That divider moves, and the one between
-  the two left panes keeps its share of their space.
+  the two left panes keeps its share of their space. Then run `sleep 5; exit` in the leftmost pane and
+  drag the right-hand divider while it exits: the divider goes on following the pointer.
 - **Hover focus (265.5).** The tests repeat the pane loop's step instead of running it. With
   focus-follows-mouse on, rest the pointer over a pane, split that pane from the keyboard and type. The
   text goes to the new pane, and the pointer takes focus back only when it moves.
@@ -4404,13 +4405,22 @@ fixing the first, also by reading.
   a fast sweep over three panes could stop on the second. _Tests:_ focus moved between frames, a pane
   closing, a tab switch, the sweep, a change the frame made itself, a click. They repeat the pane loop's
   step and the place of the recording. **Fixed** (`R265.31`).
-- **`265.C10` — A divider drag stops when the pane that names it exits** (`panes/mod.rs`, `SplitId`).
-  Found by the branch review, by reading; the same on `main`. Drag the outer divider of `H(H(A,B),C)`
-  while the program in A exits: the divider is still there, but it stops following the pointer until the
-  button is released and pressed again. No other divider moves. _Impact:_ low. _Proposed fix:_ when a
-  pane goes away during a drag, name the split again from the panes left on each side. _Tests:_ the
-  named pane on either side exits and the drag goes on; the whole side exits and the drag ends.
-  **Open:** awaits a ruling.
+- **`265.C10` — A divider drag stops when a pane that names it exits** (`panes/mod.rs`, `SplitId`).
+  Found by the branch review. If the program in either pane that names the dragged divider exits, the
+  divider stopped following the pointer until the button was released. No other divider moved. `main`'s
+  own resize code, run on both cases:
+
+  | Dragging the outer divider        | `main`    | `R265.23` as first built |
+  | --------------------------------- | --------- | ------------------------ |
+  | `H(H(A,B),C)`, A's program exits  | Stops     | Stops                    |
+  | `H(A,V(C,D))`, C's program exits  | Continues | Stops                    |
+
+  So the second case came from this branch. _Fix:_ a drag remembers every pane on each side and names
+  the split by a survivor of each (`panes/split_drag.rs`). It resizes until a whole side is gone; the
+  drag state is then kept until the button is released, so that the held button does nothing in a
+  terminal. _Tests:_ both cases, both sides at once, several closes in a row, a whole side closing. The
+  wiring in `app_impl.rs` is only compiled. **Fixed** (`R265.32`). What is left is `FUTURE_PLANS.md`
+  B.123: drag sensors are numbered by position.
 
 ### `265.C5` design: the ways a session file is destroyed
 
