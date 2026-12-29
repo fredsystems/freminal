@@ -19,6 +19,7 @@
 //! snapshots via `ArcSwap`.
 
 pub(crate) mod copy_request;
+mod move_pane;
 mod pane_life;
 pub(crate) mod pointer_hover;
 pub(crate) mod reflow_anchors;
@@ -26,6 +27,7 @@ pub(crate) mod reflow_anchors;
 #[doc(hidden)]
 pub use reflow_anchors::follow_reflow as follow_reflow_for_bench;
 
+pub use move_pane::{MoveDirection, MoveOutcome, SplitSide};
 pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
 
 use std::collections::HashMap;

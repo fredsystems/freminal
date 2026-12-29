@@ -4183,7 +4183,10 @@ sampled starts, all with the same counts.
   a center exactly on the edge between two items belongs to the lower or right-hand one: `H(A,V(B,C))`,
   A right gives `V(B,A,C)` at 1/2, 1/4 and 1/4. A tolerance must not decide this. It only moves the
   boundary, so there would be a new tie at each end of it, at the centers and at the edges. Positions
-  are compared exactly, in `f64`, where splits made by halving have no rounding.
+  are compared exactly, in `f64`, where splits made by halving have no rounding. The accepted cost is
+  drift: resizing a pane and resizing it back can leave its ratio off by an invisible amount, and a tie
+  may then go the other way. If that is ever noticed, the fix is to store ratios exactly, not to add a
+  tolerance.
 
 ### Task 265 semantics
 
@@ -4244,7 +4247,7 @@ its types have no caller and fail the dead-code lint.
 `265.C1` and `265.C5` to `265.C7` are merged. `265.C2` and `265.C3` were still in the code at
 `f8b0f42b`.
 
-- **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
+- **265.1 — Types. Done**, in one commit with 265.3. _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
   position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
   _Tests:_ each direction's axis and side.
 - **265.2 — Divider identity (`265.C2`). Done.** The drag wiring itself is checked only by the compiler:
@@ -4252,7 +4255,7 @@ its types have no caller and fail the dead-code lint.
   `PaneBorderDrag` in `gui/mod.rs`, `benches/pane_resolution_bench.rs`.
   A divider identifies its own split. _Tests:_ dragging the outer divider of `H(H(A,B),C)` changes the
   outer ratio only.
-- **265.3 — The tree operations.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
+- **265.3 — The tree operations. Done.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
   stack, as pure changes to the tree. _Tests:_ one for each row of the table; over every tree of four
   panes, no pane is lost or duplicated; a swap and the move back restore every ratio; a 2x2 grid is
   reached from a row.
