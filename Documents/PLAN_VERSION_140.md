@@ -3259,8 +3259,8 @@ By the orchestrator, 2026-12-29.
   asserts that one surface has the keyboard, and must not ship a counterexample. Reproduced by test for the palette,
   the preset and layout lists, the Save Layout prompt and the tab rename editor (the group editor never leaked: the tab
   bar reports it as an open popup in the frame it closes, which holds the terminals by itself), and fixed for every
-  window overlay by one rule (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears to have the fault too:
-  read in that release's code, not run.
+  window overlay by one rule (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears
+  to have the fault too: read in that release's code, not run.
   - The closing frame is presented in full.
 - **`R83.20`** — only the closing frame is held. As first written, the rule held the frame after it as well, and a
   letter typed in that frame was lost: Escape, then `ab`, gave `b`, where `main` gives `ab`. It had been recorded
@@ -3285,7 +3285,7 @@ By the orchestrator, 2026-12-29.
 - **`R83.25`** — a tab left with a list open can lose the first letter typed on return: `FUTURE_PLANS.md` B.127.
 - **`R83.26`** — the Save Layout prompt lost what was typed after Enter with no name, Tab, or a click elsewhere. Found
   by CodeRabbit on PR #759, reproduced by test (`dev` typed, the name still empty), and fixed: the field takes the
-  focus back in every frame, unless an overlay of higher priority is open.
+  focus back in every frame, before it reads that frame's text, unless an overlay of higher priority is open.
   - **Not a fault of `KeyboardOwner`.** It held the terminal back, and nothing reached the shell. It settles which
     surface has the keyboard, not whether the text field inside a dialog has egui's focus, so a dialog with a field
     must see to that itself.

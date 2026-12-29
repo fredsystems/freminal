@@ -1461,6 +1461,57 @@ mod tests {
         types_the_name(&mut live);
     }
 
+    #[test]
+    fn the_name_can_be_typed_from_the_first_frame_of_the_save_layout_prompt() {
+        let mut live = Live::new(1);
+        open_unsettled(&mut live, KeyAction::SaveLayout);
+        types_the_name(&mut live);
+    }
+
+    #[test]
+    fn the_name_can_be_typed_from_the_frame_after_a_paste_prompt_on_top_is_confirmed() {
+        let mut live = with_save_prompt();
+        let analysis = PasteAnalysis::Multiline {
+            line_count: 2,
+            byte_count: 7,
+        };
+        let target = PasteTarget {
+            tab_id: live.win.tabs.active_tab().id,
+            pane_id: live.focused(),
+        };
+        live.win
+            .consent
+            .open_paste(PastePrompt::new("one\ntwo".to_owned(), analysis, target));
+        let shown = live.settle();
+        live.click(shown.at("Edit and Paste"));
+        live.settle();
+
+        let confirm = Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let answered = live.frame(vec![confirm]).consent;
+        assert!(
+            matches!(
+                answered,
+                ConsentOutcome::Confirmed(ConsentRequest::Paste(_))
+            ),
+            "setup: {answered:?}"
+        );
+        types_the_name(&mut live);
+    }
+
+    #[test]
+    fn the_name_can_be_typed_from_the_frame_after_enter_with_no_name_and_tab() {
+        let mut live = with_save_prompt();
+        live.frame(tap(Key::Enter));
+        live.frame(tap(Key::Tab));
+        types_the_name(&mut live);
+    }
+
     // ── losing the keyboard ─────────────────────────────────────────
 
     /// What takes the keyboard from the palette.

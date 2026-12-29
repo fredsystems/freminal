@@ -2002,7 +2002,8 @@ prompt shown it does nothing.
 **Severity: Low to Medium** | **Reference: Task 83; older than Task 83, found by reading, not tried**
 
 `pending_save_layout` is a field of `FreminalGui`, and every window draws the prompt while it is set. With two windows
-open, asking for it in one opens it in both, and each holds its terminals back. It has been so since the prompt was added (`293f5a8d`, 2026-04-20).
+open, asking for it in one opens it in both, and each holds its terminals back. It has been so since the prompt was
+added (`293f5a8d`, 2026-04-20).
 
 About and Welcome are application state too (`about_window_open`, `welcome`). Closing any of the three in one window
 closes it in the others, which then hold their terminals back for the frame that finds it gone, so text typed there in

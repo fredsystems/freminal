@@ -30,6 +30,7 @@ use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::program_status_badge::ProgramStatusBadge;
 use super::program_status_watch::ProgramStatusLook;
+use super::select_list::{ListInput, focus_before_field};
 use super::tab_drag::{
     CancelledPress, ChipGrab, DragDrop, DragGeometry, DragPlacement, EntryLefts, Slots,
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
@@ -3485,20 +3486,23 @@ impl super::FreminalGui {
                 ui.label("Enter a name for this layout:");
                 ui.add_space(4.0);
 
+                // The field is all there is to type into, so it takes the
+                // focus back from whatever took it: `Enter` with no name, or a
+                // click elsewhere. Before it is added, or it would not read
+                // that frame's text. Not from an overlay above the prompt,
+                // whose own field asks every frame too.
+                let name_field = egui::Id::unique("save_layout_name");
+                if !covered {
+                    focus_before_field(ui, name_field, ListInput::Takes);
+                }
                 let mut name_buf = self.pending_save_layout.clone().unwrap_or_default();
-                let response = ui.add(
+                ui.add(
                     egui::TextEdit::singleline(&mut name_buf)
+                        .id(name_field)
                         .hint_text("e.g. dev, work, personal")
                         .desired_width(240.0)
                         .lock_focus(true),
                 );
-                // The field is all there is to type into, so it takes the
-                // focus back from whatever took it: `Enter` with no name, or a
-                // click elsewhere. Not from an overlay above the prompt, whose
-                // own field asks every frame too.
-                if !covered && !response.has_focus() {
-                    response.request_focus();
-                }
                 self.pending_save_layout = Some(name_buf.clone());
 
                 let can_save = !name_buf.is_empty();
