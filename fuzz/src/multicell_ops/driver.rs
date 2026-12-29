@@ -29,7 +29,7 @@ use freminal_common::buffer_states::{
     },
     tchar::TChar,
     text_sizing::{TextScale, TextSizing},
-    unicode_cells::{self, Cluster, PrevCell, Segmented, Segmenter},
+    unicode_cells::{self, PrevCell, Segmented, Segmenter},
 };
 
 use super::{
@@ -741,7 +741,8 @@ impl Session {
             let segmented =
                 Segmenter::segment_scaled(None, sizing.scale, &decoded, self.buffer.clusters_mut());
             if !segmented.clusters.is_empty() {
-                self.insert_clusters(&segmented.clusters);
+                self.buffer
+                    .insert_clusters_in_mode(&segmented.clusters, self.insert_mode);
             }
         }
     }
@@ -761,7 +762,8 @@ impl Session {
             let _outcome: AttachOutcome = self.buffer.apply_attach(previous, attach);
         }
         if !segmented.clusters.is_empty() {
-            self.insert_clusters(&segmented.clusters);
+            self.buffer
+                .insert_clusters_in_mode(&segmented.clusters, self.insert_mode);
         }
     }
 
@@ -791,19 +793,6 @@ impl Session {
         });
         let segmented = Segmenter::segment(prev, decoded, self.buffer.clusters_mut());
         (segmented, Some(cell))
-    }
-
-    /// Insert cells, honouring insert mode as the handler does: each cell is
-    /// preceded by as many blank cells as it is wide.
-    fn insert_clusters(&mut self, clusters: &[Cluster]) {
-        if self.insert_mode == Irm::Insert {
-            for cluster in clusters {
-                self.buffer.insert_spaces(cluster.width.columns());
-                self.buffer.insert_clusters(std::slice::from_ref(cluster));
-            }
-        } else {
-            self.buffer.insert_clusters(clusters);
-        }
     }
 }
 

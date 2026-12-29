@@ -13,7 +13,7 @@ use freminal_common::buffer_states::{
     cluster_table::{ClusterMarks, ClusterTable},
     cursor::CursorState,
     format_tag::FormatTag,
-    modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
+    modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, irm::Irm, lnm::Lnm},
     row_number::RowNumber,
     tchar::TChar,
     unicode_cells::Cluster,
@@ -1175,7 +1175,30 @@ impl Buffer {
     ///
     /// Advances the cursor to the column after the last cell written, and
     /// behaves like [`Buffer::insert_text`] for wrapping, margins and `DECAWM`.
+    /// The text overwrites what it lands on; see
+    /// [`Buffer::insert_clusters_in_mode`] for insert mode.
     pub fn insert_clusters(&mut self, text: &[Cluster]) {
+        self.write_clusters(text, Irm::Replace);
+    }
+
+    /// [`Buffer::insert_clusters`] under the insertion-replacement mode `irm`.
+    ///
+    /// In insert mode each cluster wraps as in replace mode, and then opens as
+    /// many columns as it is wide on the row it lands on, as `ICH` does there
+    /// (xterm's `WriteText` calls `InsertChar` after `dotext` has wrapped).
+    pub fn insert_clusters_in_mode(&mut self, text: &[Cluster], irm: Irm) {
+        if irm.is_insert() {
+            for cluster in text {
+                self.write_clusters(std::slice::from_ref(cluster), irm);
+            }
+        } else {
+            self.write_clusters(text, irm);
+        }
+    }
+
+    /// The write loop behind [`Buffer::insert_clusters_in_mode`]. In insert
+    /// mode `text` is a single cluster, since each one opens its own columns.
+    fn write_clusters(&mut self, text: &[Cluster], irm: Irm) {
         // `start` is an index cursor into the original `text` slice.
         // We never clone the slice — `InsertResponse::Leftover` now returns
         // the index at which the un-inserted portion begins, so we just
@@ -1280,6 +1303,10 @@ impl Buffer {
             // Ensure the target row exists (see `push_missing_insert_row`).
             self.push_missing_insert_row(row_idx, col, wrap_start_col);
 
+            if irm.is_insert() {
+                self.open_insert_columns((col, row_idx), wrap_col, text[start]);
+            }
+
             // clone tag here to avoid long-lived borrows of &self
             let tag = self.current_tag.clone();
 
@@ -1365,6 +1392,26 @@ impl Buffer {
                     line_col = margin_left;
                 }
             }
+        }
+    }
+
+    /// Open the columns insert mode needs for `cluster`, about to be written
+    /// at `(col, row_idx)`, with `ICH`'s handling of margins, blocks and
+    /// images.
+    ///
+    /// With `DECAWM` on, a cluster that does not fit before `wrap_col` opens
+    /// nothing: it wraps, and the columns open on the row it lands on.
+    fn open_insert_columns(
+        &mut self,
+        (col, row_idx): (usize, usize),
+        wrap_col: usize,
+        cluster: Cluster,
+    ) {
+        let width = cluster.width.columns();
+        if col + width <= wrap_col || self.wrap_enabled == Decawm::NoAutoWrap {
+            self.cursor.pos.x = col;
+            self.cursor.pos.y = row_idx;
+            self.insert_spaces(width);
         }
     }
 
@@ -9679,11 +9726,9 @@ mod resize_and_insert_tests {
 
     // ── wide glyphs are stored whole ──
 
-    /// Write `cluster` as insert mode does: blanks as wide as the cluster
-    /// first, then the cluster itself.
+    /// Write `cluster` in insert mode.
     fn insert_mode_write(buf: &mut Buffer, cluster: Cluster) {
-        buf.insert_spaces(cluster.width.columns());
-        buf.insert_clusters(std::slice::from_ref(&cluster));
+        buf.insert_clusters_in_mode(std::slice::from_ref(&cluster), Irm::Insert);
     }
 
     #[test]

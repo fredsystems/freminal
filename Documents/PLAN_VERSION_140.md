@@ -3397,7 +3397,13 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   before and after the fix. Lands before 264.2, which needs the baseline. **Done;** baselines are below.
 - **264.2 — The fix.** Insert mode moves into the buffer's write loop: take the wrap, open the columns, write. ICH keeps
   `settle_wrap`. The fuzz driver's copy of the old loop goes. Tests: the reproduction, wide characters, DECAWM off,
-  margins, double-width rows. Callgrind on insert and replace. **Waits** (`R264.1`).
+  margins, double-width rows. Callgrind on insert and replace. **Done.** Three more cases changed, with autowrap on or off, each
+  with a test that fails on the old code; none changes which blocks are erased:
+  - Text that skips past a tall block from left of the left margin opens columns where it lands, inside the margins. A block
+    drawn there already did.
+  - Text with no room on a double-width row is dropped and shifts nothing (`R264.10`).
+  - A wide character that can never fit its line is dropped and shifts nothing. Only a double-width row on a two-column
+    screen is that narrow; the old code blanked the row.
 - **264.3 — REP honours insert mode** (264.C1). **Waits** (`R264.1`).
 - **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Waits** (`R264.1`).
 - **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
@@ -3421,20 +3427,21 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 
 ### Task 264 measurements
 
-Callgrind, instructions of the timed `handle_incoming_data` calls only, one iteration. They are read from the benchmark's own call
-edge: other groups' setup calls the same function, and its cost varies by tens of millions between runs. Two runs of
-the baseline (`d4684a2e`) agree exactly.
+**Do not compare these with a raw Callgrind total.** They count only the `handle_incoming_data` calls each benchmark itself times, one
+iteration, read from the benchmark's own call edge. Other groups' setup calls the same function, which adds about 5.4 billion
+instructions that vary by tens of millions between runs. Counted this way, two runs of the baseline (`d4684a2e`) agree exactly.
 
-| Benchmark (`bench_parse_insert_mode`) | Before    |
-| ------------------------------------- | --------- |
-| `mid_row_ascii`                       | 1,206,787 |
-| `mid_row_wide`                        | 985,444   |
-| `keystrokes_ascii`                    | 1,879,080 |
-| `wrapping_ascii`                      | 1,972,654 |
-| `wrapping_wide`                       | 2,199,467 |
-| `replace_mid_row_ascii`               | 195,093   |
+| Benchmark (`bench_parse_insert_mode`) | Before    | After     | Change |
+| ------------------------------------- | --------- | --------- | ------ |
+| `mid_row_ascii`                       | 1,206,787 | 1,213,075 | +0.52% |
+| `mid_row_wide`                        | 985,444   | 988,732   | +0.33% |
+| `keystrokes_ascii`                    | 1,879,080 | 1,886,280 | +0.38% |
+| `wrapping_ascii`                      | 1,972,654 | 2,017,037 | n/a    |
+| `wrapping_wide`                       | 2,199,467 | 2,203,470 | n/a    |
+| `replace_mid_row_ascii`               | 195,093   | 195,285   | +0.10% |
 
-The two `wrapping` rows do different work before and after the fix, so their change is not a regression figure.
+The two `wrapping` rows do different work before and after the fix, so their change is not a regression figure. Ordinary text
+(`bench_handle_incoming_data`, all five) moves by +0.03% to +0.06%.
 
 ### Task 264: copying what is left of a tall block
 
