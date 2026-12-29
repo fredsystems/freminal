@@ -1999,10 +1999,10 @@ pub struct PaneRenderCache {
     /// Whether terminal input was held back on the most recent frame `show`
     /// ran, as `show` decided it (including the one-frame tail).
     ///
-    /// Written only by [`Self::advance_input_suppression`]. The raw-key drain
-    /// runs after `show`, by which point the latch above already describes
-    /// the current frame, so it reads this instead of recomputing the
-    /// decision.
+    /// Written only by [`Self::advance_input_suppression`] and
+    /// [`Self::hold_input_for_this_frame`]. The raw-key drain runs after
+    /// `show`, by which point the latch above already describes the current
+    /// frame, so it reads this instead of recomputing the decision.
     input_suppression: InputSuppression,
     /// Fingerprint of the search-highlight state from the most recently
     /// rendered frame (see `SearchState::render_epoch`).
@@ -4046,10 +4046,10 @@ impl FreminalTerminalWidget {
         }
 
         // When a modal dialog (e.g. the settings window) or the right-click
-        // context menu is open — or the modal was open last frame — do NOT
-        // forward keyboard/mouse events to the PTY.  For modals, the one-frame
-        // delay prevents the dismiss-click from leaking through as a pointer
-        // event.  For the context menu, suppression ensures that clicking a
+        // context menu is open, or the modal closed in this frame, or a menu
+        // or a border drag ended in the last one, do NOT forward
+        // keyboard/mouse events to the PTY.
+        // For the context menu, suppression ensures that clicking a
         // menu button (e.g. Copy) is delivered to egui's Area widget instead
         // of being consumed by `write_input_to_terminal` as a terminal click.
         let mut deferred_actions = Vec::new();
@@ -11235,12 +11235,12 @@ mod overlay_suppress_input_tests {
     }
 
     #[test]
-    fn raw_keys_are_held_back_on_the_frame_a_dialog_closes_and_flow_after() {
+    fn raw_keys_are_held_back_in_the_frame_after_a_menu_closes_and_flow_after() {
         let mut cache = PaneRenderCache::new();
         assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
         assert_eq!(frame(&mut cache, LIVE), InputSuppression::Suppressed);
-        // The frame the dialog closes itself: the overlay is already gone,
-        // but the dismissing click is still settling.
+        // The menu is already gone, but the dismissing click is still
+        // settling.
         assert_eq!(frame(&mut cache, IDLE), InputSuppression::Suppressed);
         assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
     }

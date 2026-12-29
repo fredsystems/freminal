@@ -1197,6 +1197,10 @@ mod tests {
     }
 
     // ── the click that dismisses ────────────────────────────────────
+    //
+    // These show that what is open takes the press. They pass with the hold
+    // of the closing frame removed: a pane reports a release only for a press
+    // it reported, so the release is not what that hold keeps back.
 
     /// Everything every pane's program has been sent since the last call.
     fn sent_to_panes(live: &Live) -> Vec<u8> {

@@ -158,8 +158,8 @@ the first letters: `new t`, `tab new` and `nt` all put New Tab first.
 
 Many actions that would do nothing at the moment are greyed out and cannot be chosen, such as Close
 Tab when there is only one tab. Freminal cannot always tell, so an action that is not greyed out may
-still have nothing to do, such as Paste with an empty clipboard. If the best match is greyed out, Enter does nothing rather than run the
-next one in the list.
+still have nothing to do, such as Paste with an empty clipboard. If the best match is greyed out,
+Enter does nothing rather than run the next one in the list.
 
 The palette acts on the pane that had focus when you opened it. Clicking another pane does not close
 it; press Escape for that. It closes by itself if you click another tab or open a menu, if a dialog

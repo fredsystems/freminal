@@ -3819,13 +3819,13 @@ mod raw_key_tests {
     }
 
     #[test]
-    fn a_raw_key_queued_on_the_frame_a_dialog_closes_is_dropped_and_the_next_is_sent() {
+    fn a_raw_key_queued_in_the_frame_after_a_menu_closes_is_dropped_and_the_next_is_sent() {
         use crate::gui::terminal::widget::InputSuppression;
         let mut harness = crate::gui::test_support::ShowHarness::new();
         let snap = harness.feed(b"");
 
-        // A dialog is open, then closes itself: `ui_overlay_open` is false on
-        // the next frame while the widget still holds input back.
+        // A menu is open, then closes: nothing holds the next frame, but the
+        // widget still holds input back in it.
         harness.show_frame_with_overlay(&snap, InputSuppression::Suppressed);
         harness.show_frame_with_overlay(&snap, InputSuppression::Accepting);
         let mut pending = queued_media_key();

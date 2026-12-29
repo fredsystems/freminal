@@ -3196,7 +3196,7 @@ By the orchestrator, 2026-12-29.
   improvement:** Close Pane would then act on a pane the user did not choose.
 - **`R83.7`** — a repeat of a held Enter chooses nothing, in every `select_list` list and in the
   broadcast prompt. Holding Enter on "Load Layout" could otherwise load the first layout and replace
-  every tab. It has its own changelog entry.
+  every tab. It has no changelog entry (`R83.21`).
 - **`R83.8`** — whether there is a menu entry follows the comparable overlays. **It came out as
   yes:** Search ("Find...") and both preset lists have one. The layout picker has none, but the
   Layouts menu lists every layout, so what it offers can be found there too.
@@ -3258,14 +3258,18 @@ By the orchestrator, 2026-12-29.
   Enter also went to the shell. Only the dialogs were sampled as the frame began. It is in scope because this branch
   asserts that one surface has the keyboard, and must not ship a counterexample. Reproduced by test for the palette,
   the preset and layout lists, the Save Layout prompt and the tab rename editor (the group editor never leaked: the tab
-  bar reports it as an open popup in the frame it closes, which holds the terminals by itself), and fixed for every window overlay by one rule
-  (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears to have the fault too:
+  bar reports it as an open popup in the frame it closes, which holds the terminals by itself), and fixed for every
+  window overlay by one rule (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears to have the fault too:
   read in that release's code, not run.
   - The closing frame is presented in full.
 - **`R83.20`** — only the closing frame is held. As first written, the rule held the frame after it as well, and a
   letter typed in that frame was lost: Escape, then `ab`, gave `b`, where `main` gives `ab`. It had been recorded
   as a cost, "typing arrives in the second frame", which is true for one letter and hides the loss of another. The
-  widget's own frame of delay after a menu, a tab drag or a pane-border drag is not changed.
+  widget's own frame of delay after a menu, a tab bar popup, a tab drag or a pane-border drag is not changed.
+  - **The exception is the tab group editor.** It counts as a tab bar popup in the frame it closes, so it keeps the
+    delay: close it with a key, then `abc` gives `bc`. Measured, and `main` does the same.
+  - Six older tests fail without that delay, and none was edited. The commit message says eight, which is wrong:
+    the other two expect nothing to be sent and pass either way.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
   no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they
