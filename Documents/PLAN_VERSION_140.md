@@ -1825,7 +1825,7 @@ Read against `f8b0f42b` on 2026-12-29. Line numbers are as of that commit.
 
 ### Task 79 subtasks
 
-Serial, in this order: **79.1, 79.2, 79.4, then 79.3, then 79.5 to 79.9.** 79.3 and 79.5 wait for
+Serial, in this order: **79.1, 79.1b, 79.1c, 79.2, 79.4, then 79.3, then 79.5 to 79.9.** 79.3 and 79.5 wait for
 Task 83 to merge, and the orchestrator is told before either starts (`R79.11`).
 
 Every subtask is IMPLEMENTATION and passes `cargo xtask ci`, `cargo xtask changelog check`,
@@ -1839,13 +1839,28 @@ if a test needs loosening, or if a paired preview and revert action appears.
   and Page Up and Page Down scroll the tab when the config is read-only (`79.C4`). `79.C1` is fixed
   here. _Tests:_ choosing by click and by key; the focused row is visible; a read-only config cannot
   be changed. _Stop:_ `item_row` would need changing, or an existing Presets tab test would need
-  editing (`R79.13`).
+  editing (`R79.13`). **Done 2026-12-29.** No Presets tab test was edited. Undoing the `79.C1` fix fails
+  two tests.
+- **79.1b — A row's own accessible name (`R79.15`).** _Files:_ `chrome_paint/row.rs` and its module's
+  exports; `settings_theme.rs`. A commit of its own after 79.1. The theme rows are named by theme and
+  list (`R79.14`). _Tests:_ a row with its own name; a row without one is named by its visible text;
+  the two lists' rows for one theme have different names. _Stop:_ an existing `row.rs` test or
+  `chrome_preview.rs` would need editing.
+- **79.1c — Each list is one Tab stop (`R79.16`, `R79.17`).** _Files:_ `chrome_paint/row.rs` and its
+  module's exports; `settings_theme.rs`. A second function beside `item_row` says whether a row is a
+  Tab stop and shares its drawing code. Tab enters a list at the chosen theme and the next Tab leaves
+  it. Up, Down, Home and End move the focus within the list and stop at its ends. Moving does not
+  choose; Enter or Space does. _Tests:_ the number of Tab presses past each list; both ends of each
+  list, where egui's own arrow keys would move on to another control; moving alone changes nothing.
+  _Stop:_ an existing `row.rs` test, `chrome_preview.rs` or a caller of `item_row` would need editing.
 - **79.2 — Preview on hover and focus.** _Files:_ `settings_theme.rs`, `settings.rs`,
   `visual_preview.rs`, `settings_dispatch.rs`, `changelog.d/`. The theme pointed at stands in for the
   drafted one in the snapshot. `79.C2` is fixed here. _Tests:_ leaving the list restores the draft;
   Cancel and closing restore the committed theme; pointing never makes Settings unsaved or saves
   anything; a pane whose preset sets the theme does not change. _Stop:_ a theme only pointed at can
-  reach the saved config. **First hands-on build.**
+  reach the saved config. The changelog sentence says that the arrow keys now preview a theme and
+  Enter chooses it, where the dropdowns chose as they moved. The scrolling hint, now shared, says
+  "this tab", since the Theme tab holds two lists. **First hands-on build.**
 - **79.3 — `SharedTheme`.** _Files:_ `themes.rs`; the emulator's `io/mod.rs`, `snapshot.rs`,
   `terminal_handler/mod.rs` and `color_state.rs`; the GUI's `app_impl.rs`, `window.rs`, `menu.rs`,
   `mod.rs`, `pty.rs`, `pane_preset.rs`, `effective_theme.rs`, `tab_strip_entries.rs`,
@@ -1911,24 +1926,42 @@ also with the maintainer, with these answers in force meanwhile.
   79.5 waits for Task 83, so a copy would have no fixed end. `settings_presets.rs` is granted for those
   helpers only. The Presets tab's existing tests are not edited: if one has to change, the move altered
   behaviour, and the work stops.
+- **`R79.14` — a theme row's accessible name says which list it is in; its visible label does not.**
+  Every theme is in both lists, so a screen reader would announce two identical "Dracula" rows. The
+  accessible names are "Dracula, dark theme" and "Dracula, light theme". On screen the row still reads
+  "Dracula", because the list's heading already says which it is. `item_row` could not give a row a name of
+  its own, which `R79.15` settles.
+- **`R79.15` — `item_row` takes `label: impl Into<RowLabel>`,** which holds the visible text and,
+  optionally, a separate accessible name. Plain text still converts and is its own name, so no caller
+  changes. `row.rs` is granted for this only. Task 83 does not need it: its rows have unique names.
+- **`R79.16` — each theme list is one Tab stop, with the arrow keys moving inside it.** `R79.7` replaced
+  a control of one stop with a list of 30, so it owes this. It is not left for the hands-on build.
+- **`R79.17` — `row.rs` is granted for a second function beside `item_row`** that says whether a row is a
+  Tab stop. `item_row` and its callers stay as they are.
+- **`R79.18` — the Presets tab's list has the same fault and is recorded as B.124,** not fixed here.
+
+**A dependency on egui 0.38.1.** The colour sample is drawn before its list, so it shows a new choice one
+frame late. That is never seen, because egui asks for another frame at once after any frame with input
+events (`InputState::wants_repaint_after`). Only appearance rests on it. If anything that must be correct
+comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
 
 ### Task 79 cleanup entries
 
 - **`79.C1` — With the old `[theme] name` key set, Settings shows the wrong dark theme** (`settings.rs`,
   `show_theme_tab`). It shows `dark_name`, not the theme in use, and choosing Catppuccin Mocha has no
   effect, because `name` wins while `dark_name` is that default. _Fix:_ show the theme in use, and clear
-  `name` when a dark theme is chosen. _Home:_ 79.1.
+  `name` when a dark theme is chosen. _Fixed in 79.1._
 - **`79.C2` — Previewing a theme and going back leaves every window on one theme**
   (`settings_dispatch.rs`, `change_preview_theme`). In `auto` mode, windows whose light or dark
   preference differs stay on the wrong theme until Settings closes. Rare on `main`; hovering makes it
   common. _Fix:_ going back to the committed theme ends the preview, as Cancel does. _Home:_ 79.2.
 - **`79.C3` — `SettingsModal::show` has no callers** (`settings.rs`). It drew Settings inside a terminal
-  window. _Home:_ this task (`R79.10`).
+  window. _Deleted in its own commit_ (`R79.10`).
 - **`79.C4` — The Theme tab needs the keyboard scrolling the Presets tab has** (`settings_theme.rs`).
   This follows directly from `R79.7`: inline lists make the tab taller than its window, so a focused row
   can be out of sight, and with a read-only config the keyboard cannot reach what is below. The same
   is due for any tab that gains a list. _Fix:_ move the helpers out of `settings_presets.rs` into one
-  shared place that both tabs use (`R79.13`). _Home:_ 79.1.
+  shared place that both tabs use (`R79.13`). _Fixed in 79.1._
 
 ---
 
