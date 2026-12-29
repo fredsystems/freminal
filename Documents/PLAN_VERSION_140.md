@@ -1230,6 +1230,1214 @@ this task touches the corpus.
 Explicitly out of scope unless the maintainer rules otherwise: multi-line matching across wrapped
 or logical lines, and tab- or window-wide search. Both were offered and declined at activation.
 
+### Task 81 activation pass: corrections to the recon
+
+**Status: every question is ruled (2026-12-27). 81.1 to 81.3 run first, then a report on the
+baseline before 81.4 starts.** Line numbers are against `f706e1e2`.
+
+- **Matching does not run per frame.** `widget.rs:4274` runs it only when `needs_refresh()` holds:
+  the query, a toggle or the corpus changed. The cost is per keystroke, and up to four times a
+  second while output arrives. It is still on the GUI thread and unbounded.
+- **`matches_to_highlights` does not run per frame either.** Its one call (`widget.rs:4803`) is in
+  the full-rebuild branch. It does walk every match there: 0.4 ms over 904,379 matches.
+- **There are caps, but none that search chose.** `Regex::new` applies the crate's defaults: 10 MiB
+  for the compiled program and 2 MiB for the lazy DFA cache. `SEARCH_TRANSLATION_BUDGET` (250,000,
+  `reflow_anchors.rs:67`) also bounds how many matches a splice may translate. Match count and query
+  length are unbounded.
+- **The OSC 99 limit is the wrong value to copy.** At 1 MiB, `(?i)\w{0,60}zq` stops compiling; it
+  works today. See `Q81.3`.
+- **The error label is shown for one frame only.** See `81.C2`.
+- **Recompiling is not the cost.** An ordinary pattern compiles in 0.1 to 1.2 ms. Building each
+  row's text and its two column maps is nearly all of a search.
+- **Decompression is not the main cost of the corpus.** At 10,000 rows, cutting a corpus from
+  compressed scrollback takes 32 ms, and 26 ms when the rows are already decompressed. The rest is
+  rebuilding cells, format tags and URL matches that `search_corpus` throws away.
+- **One benchmark does time part of the path.** `bench_scrollback_flatten` times the scrollback
+  flatten, over 1,024 live rows. Nothing times a compressed corpus, `search_corpus` or `run_search`.
+- **The corpus becomes an `Arc` only on the GUI side** (`view_state.rs:977`); the reply carries plain
+  `Vec`s. Handing it to a worker is still cheap.
+
+### Task 81 measurements
+
+Medians from a throwaway release build in `/tmp`, on a 124-column grid of coloured log text. They
+show scale only: the machine was shared, and 100,000-row figures varied by up to 2x between runs.
+**The baseline below replaces them wherever both have a figure.** 10,000 rows is the default scrollback limit and 100,000 the maximum.
+
+| Work                                                    | Thread | 10,000 rows | 100,000 rows |
+| ------------------------------------------------------- | ------ | ----------- | ------------ |
+| Cut a corpus, scrollback compressed                     | PTY    | 32 ms       | 357 ms       |
+| Prototype: read rows in place, scrollback compressed    | PTY    | 4.8 ms      | 72 ms        |
+| Search `needle`                                         | GUI    | 8.2 ms      | 83 ms        |
+| Search with no match                                    | GUI    | 8.0 ms      | 77 ms        |
+| Regex `.` (904,379 and 9,002,189 matches)               | GUI    | 32 ms       | 351 ms       |
+| Regex `(\w{1,20} ){1,8}zq`, no match                    | GUI    | 105 ms      | not run      |
+| Regex `[\w\s]{200}zq\|.`                                | GUI    | 384 ms      | not run      |
+| Prototype: `needle` over row text extracted once        | n/a    | 0.7 ms      | 6.4 ms       |
+
+Three conclusions shape the plan:
+
+1. A match cap alone does not help: a search that finds nothing costs as much as one that does.
+2. The corpus holds 16 bytes per character (about 15 MB and 150 MB) for as long as search is open.
+   The same text needs about one byte per character.
+3. The prototype in-place reader returned exactly the current corpus on this narrow-text fixture. It
+   did not cover wide cells inside blocks, so 81.4 must prove equality there.
+
+### Task 81 baseline
+
+Captured 2026-12-27 at `78ef6d72` with release benchmark binaries, before 81.4. Medians of two passes
+over every group. A run counted only if CPU pressure (PSI `some`) was under 2% and idle at least 90%
+when it started, and pressure averaged under 2% while it ran. The accepted runs started at 0.01 to
+0.44% pressure and 90 to 98% idle, and averaged 0.37 to 1.08% while running. One run was discarded at
+2.78%.
+
+| ID                      | Thread | 10,000 rows, pass 1 / 2 | 100,000 rows, pass 1 / 2 |
+| ----------------------- | ------ | ----------------------- | ------------------------ |
+| corpus `live`           | PTY    | 3.92 / 3.43 ms          | 48.2 / 52.4 ms           |
+| corpus `compacted`      | PTY    | 16.4 / 14.6 ms          | 179 / 205 ms             |
+| corpus `compressed`     | PTY    | 19.8 / 15.8 ms          | 201 / 229 ms             |
+| search `literal_hit`    | GUI    | 7.84 / 7.71 ms          | 76.9 / 77.2 ms           |
+| search `literal_miss`   | GUI    | 8.28 / 8.22 ms          | 80.6 / 84.3 ms           |
+| `regex_every_char`      | GUI    | 32.3 / 32.1 ms          | 321 / 332 ms             |
+| `regex_heavy`           | GUI    | 85.6 / 85.8 ms          | 675 / 680 ms             |
+| `highlights`            | GUI    | 0.369 / 0.383 ms        | 5.02 / 4.82 ms           |
+
+**Is the PTY thread's share the larger one? For an ordinary search of settled scrollback, yes; not
+always.**
+
+- **Confirmed:** cutting a corpus from compressed scrollback costs 1.9 to 2.4 times a search that
+  finds nothing at 10,000 rows, and 2.5 to 2.7 times at 100,000. That is the comparison `R81.2` rests
+  on. The scratch figures below overstated it: 357 ms against 77 ms was 4.6 times.
+- **Not so for live rows.** Scrollback that has not been through an idle pass yet cuts in under half
+  or two thirds of the time of the search. Output that never pauses leaves rows in that state, so the
+  repeated refresh while output streams is cheaper than `Q81.2` assumed.
+- **Not so for a costly pattern.** `regex_heavy` holds the GUI thread for 0.68 s at 100,000 rows, the
+  longest stall measured, against 0.2 s for the corpus. Only 81.6 removes it.
+
+**Do not compare corpus work against this table.** The two passes differ by up to 25% on the corpus
+rows and by less than 5% on the search rows, so a 15% regression in the corpus would not show. Corpus
+changes are judged by interleaved runs of the before and after binaries on a quiet machine.
+
+The cause of that spread is not established. What the runs do show: the text is generated from the row
+number, so its content and compression ratio are the same every time. At 100,000 rows the spread is
+between processes (201 ms with a 1 ms interval in one, 229 ms with a 14 ms interval in the other), and
+the 10,000-row IDs moved the opposite way. Each cut allocates and frees megabytes of cells, tags and
+output, so allocation and page faults are the first suspect; it has not been tested. Movement
+in opposite directions is also what a cause outside the code under test would look like.
+
+**Prediction, written before 81.4 is measured.** 81.4 allocates far less. If allocation is the cause,
+the spread between interleaved runs, as a share of the time, shrinks along with the time, and that is
+a finding about the old code. If the time drops and the relative spread does not, the spread is
+measurement noise and says nothing about the code.
+
+### Task 81 subtasks
+
+**81.4 and 81.6 carry the task equally, for different workloads.** 81.4 shortens the wait on the PTY
+thread, the larger half of an ordinary search once scrollback is compacted or compressed. 81.6 takes
+matching off the GUI thread, where a costly pattern causes the longest stall of all. 81.4 comes first
+because it is self-contained, not because the GUI side matters less.
+
+**All serial, in numeric order.** 81.1 comes first because every later claim is measured against
+it. 81.2 and 81.3 fix live bugs in the code 81.6 replaces, and must be separately revertible. 81.6
+needs the types from 81.5. 81.4 touches only the buffer and emulator crates and could run beside
+81.2 and 81.3, but one worktree and one benchmark machine make that not worth it.
+
+Every subtask ends with the suite green and runs:
+
+```text
+cargo xtask test
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo machete
+```
+
+Common prohibitions: no file outside the subtask's list; no multi-line or cross-pane search; no
+query, pattern error or corpus text in any log or `Debug` output; no `bool` parameter; no raw `as`
+between numeric types; no plan or task number in source. Common stop conditions: a file outside the
+list is needed; a benchmark row regresses over 5% on two interleaved passes, or callgrind passes
+this plan's limits; a test's tolerance would have to be loosened. Each implementer reports the files
+changed and the results, then waits for review.
+
+#### 81.1 — Benchmarks first
+
+- **Scope:** `freminal-terminal-emulator/benches/buffer_benches.rs`; new
+  `freminal/benches/search_bench.rs`; the `[[bench]]` entry in `freminal/Cargo.toml`; the search rows
+  of `.opencode/skills/freminal-bench-table/SKILL.md`.
+- **Deliverable:** group `bench_search_corpus` with IDs `live/10000`, `compacted/10000` and
+  `compressed/10000`, timing `TerminalHandler::search_corpus(0)`. Cutting a corpus decompresses the
+  rows, so the untimed setup restores the storage state before every sample. Group `search` with IDs
+  `literal_hit/10000`, `literal_miss/10000`, `regex_every_char/10000`, `regex_heavy/10000` (the
+  pattern `(\w{1,20} ){1,8}zq`) and `highlights/10000`. 100,000-row variants run only when the
+  filter names `100k`, as `reflow_full_depth_100k` does. Baseline numbers go in this section.
+- **Prohibitions:** no production change; no new public API for the bench's sake.
+- **Stop:** a scenario cannot be reached through existing public API.
+
+**Done**, baseline below. `live` rebuilds the emulator before every sample, because one cut leaves a flatten
+cache on each live row and would make every later sample cheaper than a real first cut.
+
+#### 81.2 — A search reply never blocks the PTY thread (`81.C1`)
+
+- **Scope:** `pty.rs`, `terminal/widget.rs`; new `gui/search_reply.rs`; its `mod` line in
+  `gui/mod.rs`.
+- **Deliverable:** `SearchReplySender` replaces the raw sender of the one-slot channel. It never
+  blocks: an unread reply is removed and the newest one takes its place. The receiving side keeps its
+  type, so the pane fixtures do not change. The GUI takes the reply while search is open, and
+  discards it while search is closed, so a closed search on a drawn pane keeps no corpus.
+- **Tests:** two replies stored with no reader return at once and leave the newer; a reply arriving
+  after close is discarded on the next drawn frame; one end-to-end test through the real consumer
+  thread sends two requests with no reader, then shows child output still reaching a snapshot.
+- **Prohibitions:** no change to `step_corpus` rules or to `input_event_needs_repaint`.
+- **Stop:** the end-to-end test cannot be made deterministic without a sleep.
+
+**Done.** The freeze reproduced: `unread_search_replies_do_not_stop_the_pane` drives the real consumer
+thread, timed out at its 30-second hang guard before the fix, and passes in 10 ms after it. It needs
+search closed (or the pane hidden) with two replies unread, so opening and closing search twice
+before the first reply is enough.
+
+#### 81.3 — Lasting search errors, and highlights that follow new results (`81.C2`, `81.C3`)
+
+- **Scope:** `view_state.rs`, `search.rs`, `terminal/widget.rs`.
+- **Deliverable:** `SearchState` holds a `SearchStatus` (`Idle`, `Complete`, `Rejected(QueryError)`)
+  that the bar reads every frame, replacing the per-frame `search_error` local. `QueryError` is
+  `InvalidPattern { reason }` or `PatternTooLarge`. The label is one line: "Invalid pattern: unclosed
+  group", or "Pattern too large". `render_epoch` hashes a counter that `replace_matches`,
+  `translate_matches`, `invalidate_for_reflow` and `close` advance, instead of the match count.
+- **Tests:** a rejected pattern is still reported after a second frame and clears when the query
+  changes; two result sets of equal size on different rows give different epochs.
+- **Prohibitions:** no layout change to the bar beyond the label text.
+- **Stop:** the label needs more than one line.
+
+**Done.** "No matches" now appears only after a search that ran, so a rejected or untried pattern leaves
+the counter blank. The error stays until another search has run rather than clearing at the edit,
+which would make it blink on every key of an unfinished pattern. An equal result does not advance the counter behind `render_epoch`, so a refresh that finds nothing new does
+not redraw.
+
+#### 81.4 — Read the corpus in place
+
+- **Scope:** new `freminal-buffer/src/buffer/search_corpus.rs` and its `mod` line;
+  `freminal-buffer/src/buffer/selection_unit.rs` (visibility of its entry walk only);
+  `freminal-terminal-emulator/src/terminal_handler/mod.rs` (`search_corpus`).
+- **Deliverable:** `Buffer::search_text_corpus(&self)` returns the same characters and widths as
+  today, row for row, in one walk. It reads live, compacted and compressed rows without
+  decompressing them in the buffer, keeps one decoded block at a time, and builds no cells, tags or
+  URLs. It reuses the entry rule in `selection_unit.rs` (`row_entry`, `try_for_each_entry`) rather
+  than copying it. `search_corpus` calls it.
+- **Tests:** equality with the full flatten in all three storage forms, over wide cells, clusters,
+  text-sizing blocks (including one torn at the scrollback seam), blank rows, soft wraps and the
+  alternate screen; compressed rows stay compressed afterwards. Every test in
+  `tests/search_corpus_seam.rs` passes unchanged.
+- **Prohibitions:** no change to flatten, compression or `ensure_decompressed`.
+- **Stop:** any difference from the current corpus.
+
+**Done.** The output equals the full flattens' in every test, including
+50,000 random cases over all storage forms, and a wrong width or a missing separator fails them.
+`RowReader` decodes the next block before it drops the last, so
+two decoded blocks exist for a moment. That is accepted: avoiding it means changing the compression
+code, a far larger blast radius than a bounded transient. The bound is 512 rows whatever the
+scrollback limit. Their text takes 16 bytes per stored cell, so about 1 MB at 124 columns, plus one
+format run per colour change; a wider grid scales it in proportion.
+
+- **Gate:** `bench_search_corpus`; also `bench_scrollback_flatten`, `bench_build_snapshot` and
+  `flood_pipeline`, which must not move.
+
+**Gate passed (2026-12-27).** Before is `7f8d8859`, after is `30683999`. The two binaries ran
+alternately with the order flipped each round: six rounds of the corpus IDs, four of the others. All 40
+runs started at 90 to 99% idle, averaged under 1% CPU pressure, and none was discarded. Medians of the
+per-run medians; the spread is (slowest - fastest) / median over the rounds.
+
+| ID                    | Before   | After    | Change | Spread before | Spread after |
+| --------------------- | -------- | -------- | ------ | ------------- | ------------ |
+| `live/10000`          | 3.37 ms  | 2.15 ms  | -36%   | 15.7%         | 16.2%        |
+| `compacted/10000`     | 14.6 ms  | 0.637 ms | -96%   | 16.7%         | 38.6%        |
+| `compressed/10000`    | 15.9 ms  | 2.09 ms  | -87%   | 13.9%         | 6.3%         |
+| `live/100000`         | 49.7 ms  | 31.0 ms  | -38%   | 7.7%          | 4.5%         |
+| `compacted/100000`    | 180 ms   | 28.3 ms  | -84%   | 3.1%          | 13.8%        |
+| `compressed/100000`   | 208 ms   | 34.7 ms  | -83%   | 5.2%          | 13.8%        |
+
+- **What must not move did not.** `flood_pipeline` changed by +0.5% and 0.0%, `bench_scrollback_flatten`
+  by +0.5% (rounds +6.6, +0.4, -2.0, +2.6%), and the `bench_build_snapshot` IDs by -1.5 to +2.8%. The
+  +2.8% is `partial_dirty`, slower in all four rounds, so it was checked with callgrind:
+  `build_snapshot` executes 361.65 million instructions before and 361.66 million after (counted over
+  the bench's setup as well as the timed call). It is not extra work.
+- **The prediction: the time dropped, and the relative spread did not shrink with it.** It fell for two
+  IDs, rose for three and held for one. In the terms recorded beforehand, allocation in the old code is
+  not shown to be the cause, and the baseline table's warning stands. Two limits on that verdict. The
+  test was weaker than claimed, because the new reader still allocates its whole output, 17 bytes per
+  character. And the spread is not plain random noise either: the 100,000-row after runs of `compacted`
+  fall into two groups, near 25 ms and near 28.5 ms, with `compressed` split the same way in the same
+  rounds. This is unexplained, so do not read those two medians as the centre of a clean distribution.
+  Both IDs of a round ran in one process, so the shared split does not tell a per-process cause from
+  one in the machine's state. Recorded and deliberately not pursued.
+- **Ten times the rows cost more than ten times as much** (`compacted`: 0.64 ms to 28.3 ms, 44 times).
+  The output is then about 150 MB. Growing and first touching it is the likely cost, not measured.
+
+#### 81.5 — A bounded search engine over text extracted once
+
+- **Scope:** new `gui/search_engine.rs` and its `mod` line; `search.rs`; `view_state.rs`;
+  `terminal/widget.rs`; `benches/search_bench.rs`; call sites in `panes/reflow_anchors.rs` tests.
+- **Deliverable:** `SearchText` holds the rows' text and row starts, plus column data only for rows
+  that are not plain one-column ASCII. `SearchQuery { text, syntax: QuerySyntax, case: CaseMatching }`
+  replaces the two `bool` parameters. `CompiledQuery` is reused until the query changes. A literal
+  query is an escaped pattern, so both modes share one matcher (`Q81.5`). The scan visits rows from
+  newest to oldest, checks a `ScanControl` between rows, stops at the match cap, and returns matches
+  in document order with a `MatchTotal` of `Exact` or `Capped`. Matching still runs on the GUI thread
+  here. The caps of `Q81.3` are named constants whose comments give the reason for each value.
+- **Tests:** each cap one below, at and one above its limit; the cap keeps the newest matches; the
+  counter shows `1/100000+`; pasting an over-long query truncates it. Existing `run_search` tests
+  keep their expected results. A property test compares columns with the current per-byte maps.
+- **Prohibitions:** no thread; no change to which match is focused first.
+- **Stop:** an existing expected result would change, other than under `Q81.5`.
+- **Gate:** every `search` ID.
+
+**Done.** No existing expected result changed. Eleven deliberate faults
+(among them keeping the oldest matches, a wrong total on either side of the cap, a query limit in bytes,
+an ignored cancel and a 1 MiB pattern limit) each fail at least one test. For whoever reads the figures:
+
+- **The IDs are not like for like with the baseline.** Building the text left the query IDs for the new
+  `extract` IDs, so a first search costs `extract` plus the query. `regex_every_char` stops at the cap,
+  and `highlights` walks 100,000 matches where the baseline walked every match there was.
+- **Memory.** A plain ASCII row costs one byte per cell plus 16 per row. Any other row also keeps 16
+  bytes per cell, so a scrollback made only of such rows takes about what the raw corpus did (17 bytes
+  per cell). That is the worst case, not a regression over it.
+
+**Gate passed (2026-12-27).** Both binaries were built from the merged tree `607e1b23` in one dev shell;
+"before" has only the Rust changes of `32c7c6c7` taken out. Six alternating rounds, 24 runs, none
+discarded. A **first search** is `extract` (4.34 ms and 43.2 ms) plus the query: what a newly arrived
+corpus costs. A **repeat search** is the query alone: what a changed query costs on a corpus already
+extracted. Before, both cost the same.
+
+| ID                        | Before  | First search | Change | Repeat search | Change |
+| ------------------------- | ------- | ------------ | ------ | ------------- | ------ |
+| `literal_hit/10000`       | 7.65 ms | 5.22 ms      | -32%   | 0.872 ms      | -89%   |
+| `literal_miss/10000`      | 8.14 ms | 4.59 ms      | -44%   | 0.250 ms      | -97%   |
+| `regex_every_char/10000`  | 30.6 ms | 7.21 ms      | -76%   | 2.89 ms       | -91%   |
+| `regex_heavy/10000`       | 83.8 ms | 82.9 ms      | -1%    | 78.6 ms       | -6%    |
+| `literal_hit/100000`      | 75.4 ms | 51.5 ms      | -32%   | 8.34 ms       | -89%   |
+| `literal_miss/100000`     | 79.2 ms | 45.5 ms      | -43%   | 2.28 ms       | -97%   |
+| `regex_every_char/100000` | 299 ms  | 46.0 ms      | -85%   | 2.82 ms       | -99%   |
+| `regex_heavy/100000`      | 648 ms  | 620 ms       | -4%    | 577 ms        | -11%   |
+
+- **An ordinary first search is a third to under a half cheaper.** The large figures belong to a repeat
+  search only and must not be quoted as the speed-up. `regex_every_char` also gains from stopping at the
+  cap, so it finds less than before.
+- **`regex_heavy` is still a stall.** The regex engine is the whole cost, and no change here could reduce
+  it: 0.58 to 0.62 s on the GUI thread at 100,000 rows until 81.6.
+- **`highlights`** went from 0.343 ms to 0.042 ms and from 4.66 ms to 0.042 ms. That is the cap giving it
+  fewer matches to walk, not faster code; 81.7 changes the code.
+
+#### 81.6 — Move matching to a worker
+
+- **Scope:** new `gui/search_worker.rs` and its `mod` line; `view_state.rs`; `search.rs`;
+  `terminal/widget.rs`; `app_impl.rs` (passing the window's repaint handle).
+- **Deliverable:** one `freminal-search` thread per pane with search open, started by the first search
+  and ended by close or pane drop. It owns the `SearchText`, so the 16-byte corpus is dropped once
+  extracted. Jobs carry an increasing id. The worker takes only the newest job and abandons a scan at
+  the next row when a newer one exists or the search closes. A finished job wakes the window through
+  its repaint handle, as `shell_history::repaint_wake` does. The GUI accepts only the newest id, and
+  only if the result's reflow generation is not older than the pane's. `SearchStatus` gains
+  `Searching`. Old matches stay until the new ones arrive, and the red "no matches" tint waits for a
+  finished search. If the thread cannot start, the bar reports that search is unavailable.
+- **Tests:** a superseded result is ignored; closing ends the thread; a result older than the pane's
+  reflow generation is dropped; a burst of queries finishes only the last (counted, not timed); a
+  pending search does not show "No matches"; the GUI thread extracts no text. (81.5 extracts there as
+  soon as a corpus arrives, even with an empty query, which did no work before. It must not outlive
+  this subtask.)
+- **Corrections made before implementing (2026-12-27).** They keep the intent and change the mechanism:
+  - **Only a query change, a renumbering, or closing abandons a scan; a newer corpus does not.** While
+    output streams, a corpus arrives up to four times a second. If each one abandoned the scan before
+    it, a scan longer than 250 ms (`regex_heavy` at 100,000 rows takes 577 ms) would never finish. A
+    corpus that arrives during a scan waits, replacing any other that waits, and is searched next. A
+    result is accepted by its query, not by being the newest job; row numbers are stable, so a result
+    from a slightly older corpus is right for the rows it holds.
+  - **A new query never discards a corpus that has not been extracted yet.**
+  - **Superseded in part by 81.6b:** a splice no longer abandons a scan, and a result older than the pane's
+    reflow generation is translated and not dropped. See `R81.13` for the rule now.
+- **The deliverable is what the frames do, not that a worker exists.** What is tested: frames drawn while
+  the worker is held in the middle of a scan return. That covers typing another query, a corpus arriving,
+  closing, reopening and dropping the pane. It does not show that no frame can ever wait for anything to do
+  with search.
+- **Prohibitions:** no lock shared with the PTY thread; no blocking receive or join on the GUI
+  thread; no wall-clock assertion.
+- **Stop:** the wake cannot reach a window without a new `freminal-windowing` API.
+
+**Done.** Three atomically swapped slots (newest query, newest unextracted corpus, newest unread
+answer) and a one-slot doorbell rung only with `try_send`; no lock, and the thread is never joined.
+Frames return while the worker is held mid-scan through typing, a new corpus, closing, reopening and
+dropping the pane. A blocking send and a join on close each fail tests, as do seven other deliberate
+faults. No extraction, compilation or scan happens on the GUI thread. Not released by itself: `81.C9`.
+
+#### 81.6b — Searches survive output that renumbers rows (`81.C9`, `R81.15`)
+
+> **81.6 must not ship without 81.6b.** Without it, output that keeps renumbering rows can stop a search
+> from ever finishing. Neither can be cut alone.
+
+- **Scope:** `gui/search_worker.rs`; `view_state.rs`; `search.rs`; `panes/reflow_anchors.rs`. Tests
+  also in the files of `R81.14`.
+- **Deliverable:** while a corpus request or a search is outstanding, the pane keeps the splices it has
+  followed since that request, and late corpora and results are brought up to date through them. Work
+  that grows with matches times splices is done on the worker. The GUI thread translates only what it
+  followed after the worker finished, within the existing `SEARCH_TRANSLATION_BUDGET`. A re-wrap still
+  drops the search, as today.
+- **What the code showed.** Consecutive scrolls above a pinned line merge into one stage
+  (`SpliceStage::merged_with`), however many lines they moved, so an ordinary stream costs one stage.
+  Only a program that alternates scrolling and unscrolling adds stages.
+- **Design.** The pane keeps the `ReflowEntry`s it follows while a request or search is outstanding, and
+  folds them together where no outstanding corpus can start between them. It hands the chain to the
+  worker with the order. A splice no longer drops the worker's text or stops a scan. The worker
+  translates a finished search through the chain and stamps the answer with the generation it reached;
+  the pane translates only from there. An answer newer than the pane's generation waits until the pane
+  has followed that far, so matches are never translated twice (`81.C10`).
+- **The gap in the log (`R81.18`).** The log holds eight entries, and past that it folds the oldest
+  splices together. When the PTY thread publishes more than eight times between two frames, the fold can
+  swallow the generation a corpus was cut at. That corpus can then not be brought up to date, and under
+  a flood this can repeat. The remedy is for `search_corpus` to mark its generation, and for the log not
+  to fold across the newest mark. **The log does not grow:** it still holds
+  at most eight entries of 256 stages, and still drops every entry the pane has acknowledged, marked or
+  not. That is what makes this safe on a hot path. **Reproduced** by a
+  test that fails without the fix: one batch of output between the pane's last update and the cut, then
+  more than eight snapshots before the next frame. Without that first batch nothing is lost. The test
+  forces this order. It shows that the loss is possible, not how often it happens.
+- **The bar (`81.C13`, `R81.19`).** For 0.2 s after an edit the bar keeps what it showed, then says
+  "Searching…". The clock starts at the first unanswered edit and later keys do not restart it. Holding
+  only continues what was on the bar: once it has moved on, no old count, "No matches" or tint returns,
+  so 81.3's rule stands. A test holds the worker forever and sees the old state released.
+  **Known and accepted:** pressing Enter during the hold moves the focused match at once, but the counter
+  keeps the old position until the hold ends, at most 0.2 s later.
+- **The bound** is a named constant, recorded here in splices, in the scrolled rows it covers, and in
+  approximate bytes per pane.
+- **Past the bound** the search is dropped and run again. Show that this cannot starve it, or record
+  what remains as a numbered cleanup entry with a home.
+- **Tests:** the real scenario through a real emulator: output scrolling above a pinned last line, a
+  search pending across many of those lines, and a result that arrives, is accepted, and names the rows
+  that hold its text. The same with a splice followed on every frame. The bound one below, at and one
+  above. A match on a removed row is dropped. A re-wrap in between drops the result.
+- **Prohibitions:** those of 81.6; no change to `freminal-terminal-emulator` or `freminal-buffer`.
+- **Stop:** the GUI thread would have to do unbounded work, or the reflow log would have to keep entries
+  the pane has acknowledged.
+
+**Done.** The bound is `SEARCH_CHAIN_STAGE_LIMIT`, 2,048 stages of 88 bytes: about 180 KiB per searching
+pane, under 400 KiB with each stage in a link of its own. A run of scrolls merges into one stage, however
+many rows it moves, once no request is in flight; while one is, each followed entry is kept apart. The
+review found that matches already shown were not merged before their budget check, so a flood dropped
+more than about 31,000 of them on every frame. Fixed here, with a test that failed first (0 of 100,000
+matches kept). `81.C9`, `81.C10` and `81.C13` are fixed; `81.C14` is what remains.
+
+**Figures** (2026-12-27, six rounds, order swapped each round; medians; before is `2df03ad3`, after is
+`056389d5`, which also contains Task 261's GUI changes). One run was discarded as disturbed and repeated.
+
+| Benchmark                              | Before   | After    | Change  | Expected       |
+| -------------------------------------- | -------- | -------- | ------- | -------------- |
+| `refresh/literal_hit/10k`              | 5.165 ms | 1.3 µs   | -99.98% | large drop     |
+| `refresh/literal_hit/100k`             | 51.35 ms | 3.4 µs   | -99.99% | large drop     |
+| `refresh/regex_heavy/10k`              | 60.25 ms | 1.9 µs   | -99.99% | large drop     |
+| `refresh/regex_heavy/100k`             | 591.4 ms | 5.2 µs   | -99.99% | large drop     |
+| `flood_pipeline/seq_pinned_batch1`     | 125.1 µs | 124.4 µs | -0.5%   | little or none |
+| `splice_closed`                        | 49.7 ns  | 48.5 ns  | -2.4%   | little or none |
+| `flood_pipeline/seq_batch1` (control)  | 80.42 µs | 81.01 µs | +0.7%   | none           |
+
+- **The control leaned.** Five of six rounds were slower by 0.5 to 0.9% and one was faster by 1.7%. Task
+  261 is excluded by reading: the benchmark runs only the emulator and the buffer, and in the crates they
+  use 261 added new functions and types that neither calls. The cause is unknown and below what this run
+  resolves. Differences of about 1% are therefore not resolved by this run, and the two "little
+  or none" rows say only that nothing larger was seen. `splice_closed` had one round at +11.9%.
+- **New code only, against 1 ms:** idle 34.5 ns; one scroll with 1,000 matches 6.7 µs and with 100,000
+  0.644 ms; three stages that do not merge 8.3 µs at 1,000, and 0.57 µs at 100,000, where the matches are
+  dropped; taking in an answer 5.9 µs and 0.585 ms. `refresh` leaves out the taking in.
+- **What `splice` times:** carrying every shown match through the scroll. In that benchmark all of them are
+  in scrollback, where rows keep their numbers, so each is checked and none changes row. That is the usual
+  case, since only rows below the scrolled region are renumbered. `splice_and_accept` (81.7) has matches
+  that do change row.
+
+#### 81.7 — Highlights cost what is visible
+
+- **Scope:** `search.rs`; `benches/search_bench.rs`; for `81.C16` only, `view_state.rs`,
+  `search_worker.rs` and the production part of `reflow_anchors.rs` (`R81.25`).
+- **`81.C16`, in this order:** time the frame that both moves 100,000 matches and takes in an answer. Only
+  if it passes 1 ms, try to bring it under.
+- **If moving the old matches is skipped,** the answer that replaces them must already be in hand, for the
+  current query, and certain to be used in the same frame. An expected answer is not enough: it can be
+  dropped (`81.C14`, or the work limit), and the highlights would then stay on the wrong rows. A test must
+  show that a dropped or late answer leaves the highlights moved.
+- **Deliverable:** `matches_to_highlights` finds the visible matches by binary search, relying on the
+  document order that 81.5 guarantees and debug-asserts.
+- **Tests:** the existing highlight tests unchanged, plus equality with a full walk over random spans.
+  The full walk stays as a test-only function: it is the oracle for the fast path.
+- **Prohibitions:** no change to the returned highlights.
+- **Stop:** translation after a splice can leave matches out of order.
+- **Gate:** `highlights/10000`.
+
+The search for visible matches needs them in row order. A splice cannot break it:
+rows above it stay, removed rows are dropped, and all rows below move by the same amount; a random test
+covers 5,000 chains, merged and unmerged, on both screens. The debug assertion checks only the matches
+visited and their neighbours. 20,000 random cases agree with the full walk.
+
+**Figures** (2026-12-27, six rounds, order swapped each round, 42 runs, none discarded; medians; before is
+`056389d5`, after is `61383fc6`):
+
+| Benchmark                                | Before   | After    | Change | Expected          |
+| ---------------------------------------- | -------- | -------- | ------ | ----------------- |
+| `search_frame/accept/100000` (control)   | 0.581 ms | 0.582 ms | +0.1%  | none              |
+| `search_frame/splice/100000` (control)   | 0.643 ms | 0.642 ms | -0.1%  | none              |
+| `search/highlights/10000`                | 39.33 µs | 4.68 µs  | -88.1% | large drop        |
+| `search_100k/highlights/100000`          | 39.29 µs | 4.69 µs  | -88.1% | large drop        |
+| `search_frame/splice_and_accept/1000`    | new      | 12.6 µs  | -      | well under 1 ms   |
+| `search_frame/splice_and_accept/100000`  | new      | 1.223 ms | -      | about 1.2 ms      |
+
+- **The highlight IDs count rows of scrollback, not matches.** Both hold 100,000 matches, the cap, so they
+  are one measurement made twice. It was also predicted that the cost would be nearly the same at both
+  sizes; these IDs cannot test that. That it hardly depends on the number of matches follows from the
+  binary search and is not measured.
+- **`81.C16` is confirmed: 1.223 ms** (1.217 to 1.236), 22% over the 1 ms bar, which stays. It equals the
+  sum of its two halves. It was first called close to a worst case, because looking for the focused match was
+  said to walk the whole answer. **That was wrong:** see the figures after the fix.
+
+**Figures after the fix** (2026-12-27, six rounds, order swapped each round, 36 runs, none discarded;
+medians; before is `61383fc6`, after is `291de42b`):
+
+| Benchmark                               | Before   | After    | Change | Expected                 |
+| --------------------------------------- | -------- | -------- | ------ | ------------------------ |
+| `search_100k/highlights` (control)      | 4.685 µs | 4.683 µs | -0.0%  | none                     |
+| `search_frame/splice_closed` (control)  | 48.6 ns  | 48.1 ns  | -1.0%  | none                     |
+| `search_frame/splice/1000`              | 6.67 µs  | 0.27 µs  | -96.0% | almost all gone          |
+| `search_frame/splice/100000`            | 641 µs   | 0.43 µs  | -99.9% | almost all gone          |
+| `search_frame/splice_unmerged/1000`     | 8.23 µs  | 0.37 µs  | -95.5% | not predicted            |
+| `search_frame/splice_unmerged/100000`   | 0.53 µs  | 0.52 µs  | -1.5%  | none                     |
+| `search_frame/accept/1000`              | 5.92 µs  | 0.12 µs  | -97.9% | lower                    |
+| `search_frame/accept/100000`            | 582 µs   | 0.24 µs  | -100%  | lower                    |
+| `search_frame/splice_and_accept/1000`   | 12.6 µs  | 1.43 µs  | -88.7% | not predicted            |
+| `search_frame/splice_and_accept/100000` | 1.218 ms | 1.83 µs  | -99.8% | 0.6 ms, then below that  |
+
+- **`splice_closed` leaned:** no round was slower, and five were faster by 0.4 to 3.4%. It is half a
+  nanosecond, on a path the fix does not touch; the cause is not known.
+- **`accept` and `splice_and_accept` leave out two walks of the list.** The old matches were made by
+  shifting the answer's one column. The fixture has 100 matches side by side on a row, so the first old
+  match equals the second new one: the focused match is found at once, and comparing the lists stops at the
+  first element. A focused match late in the list or gone, and an answer that is the same as what is shown,
+  each walk all of it. What the figures do show is that translating costs next to nothing.
+- **`81.C16` therefore stayed open** until the frame was timed with both walks in it, below.
+- **`splice` is the usual case only:** every match is above the scroll, so nothing is carried. A scroll
+  that affects every match still carries them all; see `splice_all` below.
+
+**Corrected before the next run:** in `accept` and `splice_and_accept` the shown matches are now the answer
+but for the last, which is focused and is not in the answer, so both walks run in full; each benchmark
+checks that they do. `splice_all` is new: every match is pinned below the scroll, so all are carried. A
+scroll renumbers rows of the window only, so 124 by 50 cells allow at most 5,952 such matches. The 100,000
+ID needs a window 1,002 rows tall, which no display has; it bounds the cost and is not a case to expect.
+
+**Found later: `splice`, `splice_unmerged` and `splice_all` also timed a debug print**, in both trees and in
+both tables here. It is 372 instructions beside 2,053 and 2,860 for `splice`, 3,667 and 4,191 for
+`splice_unmerged`, and 196,188 and more for `splice_all`. So the "after" figures of the first two are too high
+by 8 to 15% (by instruction count), and nothing to speak of for the third. The gains are not overstated. The
+print is out of the timing now; the figures were not measured again.
+
+**Final figures** (2026-12-27, 13:10 to 13:20, six rounds, order swapped each round, 42 runs, none
+discarded by the script; medians; before is `61383fc6` with the corrected benchmark, after is `d326cfb9`):
+
+| Benchmark                                  | Before   | After    | Change | Expected            |
+| ------------------------------------------ | -------- | -------- | ------ | ------------------- |
+| `search_100k/highlights` (control)         | 4.704 µs | 4.798 µs | +2.0%  | none                |
+| `search_frame/splice_closed` (control)     | 48.8 ns  | 48.8 ns  | -0.0%  | none                |
+| `splice/1000`                              | 6.65 µs  | 0.27 µs  | -96.0% | as before           |
+| `splice/100000`                            | 642 µs   | 0.44 µs  | -99.9% | about 0.4 µs        |
+| `splice_all/1000` (124 by 50)              | 6.66 µs  | 5.07 µs  | -23.9% | little better       |
+| `splice_all/100000` (1,002 rows tall)      | 651 µs   | 483 µs   | -25.8% | little better       |
+| `accept/1000`                              | 6.49 µs  | 0.70 µs  | -89.2% | much lower          |
+| `accept/100000`                            | 644 µs   | 59.7 µs  | -90.7% | much lower          |
+| `splice_and_accept/1000`                   | 13.2 µs  | 1.96 µs  | -85.2% | -                   |
+| `splice_and_accept/100000`                 | 1.286 ms | 0.061 ms | -95.2% | 0.1 to 0.3 (guess)  |
+
+- **The control that moved is explained by the build, not by the fix.** The previous build of the "after"
+  side, whose product code is identical (only the benchmark file changed since), was timed in the same
+  rounds and gave 4.696 µs, level with "before". Why the newer build is 2% slower on this path is not
+  known; where the code lands in the binary is a guess. Differences of about 2% are below what comparing
+  two builds can resolve.
+- **A run before this one was thrown away whole.** A search in another lane overlapped its first three
+  rounds and the script's check on CPU pressure did not notice. The figures it gave were nearly the same.
+- **Some background activity appears from round 3 on** (idle 93 to 96% before several runs, and a little
+  memory pressure). No figure stands out in those rounds.
+
+#### 81.7b — The work limit counts what is carried (`R81.28`)
+
+- **Scope:** `reflow_anchors.rs`, `view_state.rs`, `benches/search_bench.rs`.
+- **Deliverable:** `SEARCH_TRANSLATION_BUDGET` is spent by the matches on and after the first affected row,
+  times the merged stages, for the shown matches and for an arriving answer. The value stays 250,000.
+- **Tests:** results above alternating scrolls and unscrolls stay at the match cap, through the emulator;
+  the limit still drops them when the matches that must be carried exceed it, for both users of the limit;
+  both sides of the boundary.
+- **Prohibitions:** no change to `SEARCH_CHAIN_STAGE_LIMIT` or to the search thread.
+
+**Built.** 100,000 matches and five stages that do not merge: 0 were left before, all are now. The scope
+gained the tests of `search_worker.rs` (granted for 81.7 by `R81.25`): one of them made its matches drop by
+counting rows that are not renumbered, and now does it with rows that are. `splice_unmerged/100000` used to
+time the drop and now times keeping the matches, so its figures cannot be compared across this commit, and
+no benchmark times the drop any more.
+
+#### 81.8 — Refresh after in-place edits, at a bounded share of the PTY thread (`Q81.4`)
+
+- **Scope** (widened by `R81.30`): `freminal-terminal-emulator/src/interface.rs`, `src/snapshot.rs`, `src/io/mod.rs`,
+  `src/terminal_handler/mod.rs`; `pty.rs`; `view_state.rs`; `freminal-buffer/src/buffer/flatten.rs`
+  (comments only, `R81.9`).
+- **Deliverable, first part (`81.C8`):** decide what the two full flattens are now that no production
+  code calls them, and say so in their doc comments and here: API that something will call again (name
+  it), a reference implementation kept only to validate the fast path, or dead and removable. List
+  the callers of each wrapper as well, since they may not all have the same answer.
+- **Deliverable, second part:** an `OutputGeneration` counter advanced once per processed output batch and by the
+  GUI's clear and reset. The snapshot and the corpus both carry it, and a corpus is stale when it
+  differs. The reply also carries how long it took to cut, and the next request waits for the larger
+  of 0.25 s and ten times that, which holds search under about a tenth of the PTY thread.
+- **Deliverable, third part (`81.C11`, `81.C12`):** no request while a corpus waits to be searched; and the
+  bound on what a hidden pane keeps, one unread corpus, stated in the code and here with its size.
+- **Tests:** a hidden pane can never hold two unread corpora; overwriting a match in place makes the corpus stale and removes the match; an idle
+  terminal asks for nothing; the wait is checked as a pure function of the reported cost.
+- **Prohibitions:** no per-row or per-cell work on the output path.
+- **Stop:** the counter shows in `flood_pipeline` or `bench_build_snapshot`.
+
+**First part done (`81.C8`).** The two full flattens are reference implementations, kept to check the fast
+paths. Nothing in production calls any of the four methods:
+
+| Method (`Buffer`)                          | Called by                                                       |
+| ------------------------------------------ | --------------------------------------------------------------- |
+| `visible_as_tchars_and_tags_full_merge`    | tests, among them the incremental flatten's oracle              |
+| `visible_as_tchars_tags_widths_full_merge` | the one above; tests; the `multicell_ops` fuzz oracle           |
+| `scrollback_as_tchars_and_tags`            | `data_and_format_data_for_gui`; tests, benches, one fuzz target |
+| `scrollback_as_tchars_tags_widths`         | the one above; tests; `multicell_ops`                           |
+
+`data_and_format_data_for_gui` said that the GUI should call it; only tests and benchmarks do. A search
+request no longer arms the idle tick, because cutting a corpus restores no row; a test runs the real idle
+pass after one and finds nothing to do.
+
+**Second and third parts done.** Decided while building:
+
+- A corpus is stale when it is _older_ than the snapshot, not when it differs: one cut after the snapshot
+  being drawn holds everything that snapshot does.
+- The wait is the larger of 0.25 s and ten times the last cut. After a re-wrap the 0.25 s is waived and the
+  ten times is not, or a window being dragged would escape the limit.
+- No request goes out while a posted corpus waits. The search thread says when it takes one, and wakes the
+  window if a request is held for it. If the thread dies instead, its last wake reports search unavailable.
+  A corpus posted before a renumbering does not count as waiting.
+- Cutting a corpus also closes the current entry of the reflow log. Without that a later renumbering could
+  join a generation the corpus already claims.
+- **The bound for `81.C11`:** one unread reply per hidden pane, about 21 MB and 211 MB, for as long as it is
+  hidden. Until the search thread finishes there can be two corpora, or three after a renumbering (about
+  63 MB and 633 MB), plus the extracted text and the matches. `search_reply.rs` lists every holder.
+- **The blind enumeration** found 12 ways text changes without a new output batch. All reach the counter;
+  one was handled wrongly (`81.C19`). It also found `81.C17` and `81.C18`.
+- **Deliberate breakages:** 23 of 24 were caught. The one that was not removed the recording step on an
+  expired consent. A refusal writes no text and renumbers no rows, so the step was dead code and is gone.
+
+**The stop condition is not met.** Callgrind, before `1cf3ae64`, two runs of each of four benchmarks
+(`seq_batch64`, `seq_batch1`, `build_snapshot_80x24_dirty` and `_clean`), instructions per call:
+
+| Function                       | Before             | After              |
+| ------------------------------ | ------------------ | ------------------ |
+| `record_scroll_reflow_remap`   | 30.3 to 30.4       | 35.3 to 35.5       |
+| `process_outputs`              | same as after      | same as before     |
+| `build_snapshot`               | 254,714 to 255,038 | 254,837 to 255,071 |
+
+- That is 5 instructions for each batch. `build_snapshot` differs by under 0.07% in every pairing of one
+  benchmark's runs, and two runs of one build differ by up to 0.02%.
+- Only counts per function can be used. The whole process counts about 6.6 billion whichever benchmark is
+  named, because all the fixtures are built, and it moves by up to 1% between two runs.
+- Nothing was timed, so this is a count of work and not a time.
+
+#### 81.9 — Fuzz the corpus reader
+
+- **Scope:** `fuzz/src/multicell_ops/`, `fuzz/seeds/multicell_ops/`.
+- **Deliverable:** one appended extended operation that cuts the in-place corpus, checks that no
+  compressed row was decompressed, then compares it with the full flatten. Seeds cover compacted,
+  compressed and torn-block states. A hand-made violation proves the oracle fires.
+- **Prohibitions:** existing operation numbers do not move; the oracle is not weakened for a finding.
+- **Stop:** a finding outside the new reader (record it as a cleanup entry).
+
+**Done.** No finding. Each cut is checked twice: on the run's buffer, and on a replay that nothing has read,
+because on the run's buffer earlier oracles have already read the rows and would hide a reader that restores
+them. Four faults were put into the reader or its call one at a time, and each was reported.
+
+- **Why `multicell_ops`.** The reader is `Buffer::search_text_corpus`. This target drives a buffer directly and
+  already makes compacted, compressed and torn-block rows, with no policy or capability gate in between.
+- **The run reaches it.** Five minutes made 143,068 executions. Of the 6,032 inputs it saved, 673 cut a corpus,
+  750 times: 143 cuts over compacted rows, 165 over compressed ones, 469 with scrollback, 121 on the alternate
+  screen, and at least 64 with a block whose top row was gone. This counts saved inputs, not executions.
+- **How to add an operation** is set out beside `EXTENDED_PREFIX` in `ops.rs`: append an extended one and raise
+  `EXTENDED_FAMILIES`. **The main space has no safe free slot.** The byte just below its reserved top values is
+  the extended prefix, so `OP_FAMILIES = 42` would take that byte and break every extended input.
+- **The cost (`R81.38`).** Selector bytes of 10 and above wrap by 11 now, so inputs in the saved corpus that use
+  them mostly run another operation. They still decode and run, and nightly fuzzing builds the lost targeting up
+  again. Committed inputs are safe: a test fails if one uses an out-of-range selector.
+
+#### 81.10 — Record results
+
+- **Scope:** this section; `Documents/DESIGN_DECISIONS.md`; `Documents/FUTURE_PLANS.md`; the
+  `changelog.d/` fragments still missing. (The `freminal-bench-table` rows land with 81.1, `R81.7`.)
+- **Deliverable:** before and after figures for every 81.1 ID, the thread and cap decisions, the new
+  bench IDs, B.74 marked done and B.66 corrected.
+- **Prohibitions:** no number that was not measured on a quiet machine.
+- **Stop:** a gate is unresolved.
+
+**Done.** The figures stand in each subtask above. No gate is unresolved: 81.8's was settled by instruction
+count. `DESIGN_DECISIONS.md` has "Scrollback Search Runs Off the GUI Thread"; B.74 is marked done and B.66
+rewritten with its history; the bench-table skill gained the `search_frame` IDs, which it lacked.
+
+### Task 81 fuzz decision
+
+**Yes for the corpus reader, no for the regex engine.**
+
+- 81.4 adds a second reader over data that terminal output shapes, and its oracle is exact: it must
+  equal the full flatten. `multicell_ops` already drives edits, reflow, compaction and compression on
+  a `Buffer`, so it is extended. No new target and no change to the nightly minutes are proposed.
+- The query comes from the person at the keyboard, not from the stream, and the `regex` crate is
+  fuzzed upstream. The fuzz crate does not link `freminal`, and linking the GUI stack to reach a
+  small pure module is a poor trade. Property tests in 81.5 cover the column arithmetic, and work is
+  bounded by a match counter and a between-rows cancel check rather than by time.
+
+### Task 81 working note: breaking code on purpose
+
+Stage or commit the work before breaking it to test the tests, and run one fault at a time. In 81.5 two
+fault runs shared a backup and overwrote `search_engine.rs`, which git did not hold yet. It was recovered
+from generated documentation. With the work staged, undoing a fault is `git restore`.
+
+### Task 81 cleanup entries
+
+- **`81.C1` — a search reply can stop a pane** (`pty.rs:2843`, channel at `pty.rs:2364`). The PTY
+  thread does a blocking send on a one-slot channel that the GUI drains only while search is open and
+  the pane is drawn. Opening, closing, reopening and closing search before the first reply lands
+  leaves two requests outstanding: the first reply fills the slot and the second blocks. The pane then
+  handles no output or input until search is reopened there. Reproduced
+  through the real consumer thread in 81.2. A reply left in the slot also kept the whole corpus in
+  memory. **Fixed in 81.2.**
+- **`81.C2` — the pattern error lasts one frame** (`widget.rs:4243`, `:6198`). The message is a local
+  set only on the frame that searches, and the search marks itself fresh, so the next frame shows "No
+  matches". A scratch test confirmed the state change. The text is also the crate's multi-line
+  message. **Fixed in 81.3.**
+- **`81.C3` — highlights can stay on old rows** (`view_state.rs`, `render_epoch`). The fingerprint
+  uses the match count, assuming the snapshot covers corpus changes. The corpus arrives on a later
+  frame, so a result of equal size on different rows does not trigger a rebuild. A scratch test
+  confirmed equal fingerprints. **Fixed in 81.3**; 81.6 depends on it.
+- **`81.C4` — decompression is rows times blocks** (`compression.rs:356-398`). `ensure_decompressed`
+  scans every row once per block, about 39 million steps at 100,000 rows. Search stops using it in
+  81.4, but a full reflow still does. Fix: visit each row once, using its block reference. **Home:
+  `FUTURE_PLANS.md` B.85.**
+- **`81.C5` — "match case off" differs between modes** (`search.rs:255-279`). Literal search folds
+  ASCII only and regex search folds Unicode: `é` finds `É` only with Regex ticked. The comment there
+  says the regex side is ASCII-only, which is wrong. **Home: 81.5** (`R81.6`).
+- **`81.C6` — paste-guard patterns rely on the crate's default limits, and Settings compiles each one
+  every frame it is shown** (`paste_guard.rs:191`, `settings.rs:2979`). These are the user's own
+  configuration, so this is waste rather than a hole. **Home: `FUTURE_PLANS.md`
+  B.86.** Task 79 owns the Theme tab of `settings.rs`, not this one.
+- **`81.C7` — nothing tested the widget's own handling of a late reply.** `take_reply` was tested by
+  itself, but moving its call back inside the open-search branch of `widget.rs` would have passed
+  every test and left the corpus in memory again. `ShowHarness` now keeps its reply sender (`R81.8`),
+  and a whole-frame test covers it. **Fixed.** Still uncovered: a pane that is hidden when the reply
+  arrives keeps that one corpus until it is next drawn, because only a drawn frame reads the channel.
+  81.6 decides where the text lives and settles that.
+- **`81.C8` — text and code left behind by 81.4.** Search no longer goes through the full flattens, but
+  comments in `flatten.rs` (about lines 1311 and 2066) still name it as their caller, and the idle tick
+  in `pty.rs` (`ScrollbackTouch`) still counts a search request as a scrollback read that leaves caches
+  to release. The first misleads a reader; the second costs one needless idle scan per request. The
+  full flattens also have no production caller left: they stay, as the oracle the tests and fuzz
+  targets compare against, unless 81.8 finds otherwise. They cannot be gated behind `cfg(test)`, since
+  benchmarks and fuzz targets are separate builds. **Fixed in 81.8**, which states their status.
+
+- **`81.C9` — results can be dropped for as long as output keeps renumbering rows.** Since 81.6 a result
+  lands at least one frame after its search was submitted. The affected case is output scrolling above a
+  pinned last line, with a scroll region that starts at the first row and stops short of the last: a
+  package manager's pinned progress bar, or a status line kept that way. Each scrolled line there
+  inserts a row, renumbers those below it and, once followed, makes any result still in flight too old.
+  Ordinary scrolling, a progress bar redrawn in place, and full-screen programs such as `top` do not
+  renumber rows. Before 81.6 the search ran in the frame that accepted its corpus, so only the corpus
+  could be overtaken (B.66). Nothing bounds this: while such output lasts, search can be starved and not
+  merely delayed. **The branch must not ship with it.** 81.8 as written does not fix it: B.74 is about
+  refreshing after in-place edits. **Home: 81.6b (`R81.15`).**
+
+- **`81.C10` — matches can be translated twice. Older than this task, not caused by 81.6.** The pane accepts a corpus cut at a newer reflow
+  generation than it has followed. Matches found in it are numbered the new way, and when the pane then
+  follows that reflow `translate_matches` moves them again. They sit on wrong rows until the next search
+  replaces them. Found by reading in 81.6, older than this task, not reproduced. **Home: 81.6b**, with a
+  test: matches must carry the generation they are numbered in.
+- **`81.C11` — a hidden pane keeps an unread corpus** (left open by `81.C7`). Only a drawn frame reads
+  the reply, so a pane hidden with a request in flight holds one corpus, 17 bytes per cell, until it is shown:
+  about 21 MB for each such pane at 10,000 full rows of 124 columns, and about 211 MB at the
+  100,000-row maximum. 81.6 did not settle it. **Closed in 81.8**, which states the bound.
+- **`81.C12` — corpora are cut that nobody will read.** During a scan longer than 0.25 s the pane keeps
+  requesting, and each new corpus replaces one never searched, at the PTY thread's cost. A request
+  should wait while a corpus is still waiting. **Fixed in 81.8.**
+- **`81.C13` — the bar changes for a frame on every key.** A search now finishes a frame or more after
+  the edit, so an ordinary one shows "Searching…", and drops the red tint, for a moment per key typed.
+  **Home: 81.6b (`R81.19`).**
+- **`81.C14` — one kind of output can still starve a search. This is a new failure mode**: before 81.6 a
+  search blocked its frame and so could not starve. The trade is that of `81.C9`: the block was about
+  0.6 s for everyone at the worst, and this needs a program that alternates scrolling above a pinned line
+  with kitty's unscroll faster than frames arrive. Those steps do not merge, so results are dropped when
+  matches times steps since the last frame pass 250,000 (3 steps at 100,000 matches, 26 at 10,000), or
+  when more than 2,048 steps build up during one search. **Recovery:** the search comes back by itself once the
+  output stops, with no key or other input, on both routes, and tests confirm it. After dropped results
+  the pane asks again within the 0.25 s throttle; past the step limit it asks at once. Then it takes one
+  search. **While the output lasts,** results that land between two batches show until the next one, so a
+  user can see them flash, and will report flickering search results rather than starvation. The tests play the PTY thread's wake and the window's wake themselves.
+  **Home: B.66**, rewritten in 81.10 to show that it was
+  once broader, that its first method could not be built (`R81.4`), what 81.6b shipped, and what is left.
+  **Narrowed by 81.7b, and still open.** Only matches on and after the first renumbered row count now, so
+  matches in scrollback no longer cause a drop: three unmerged steps at 100,000 matches used to, and now
+  cost nothing. What is left needs one of two things, by the limits in the code: unmerged steps between two
+  frames, times the matches in the rows they renumber, past 250,000 (43 steps when a 124 by 50 window is
+  full of 5,952 pinned matches, 2,017 with one full pinned line of 124); or more than 2,048 unmerged steps
+  during one search.
+  **Which output does this** (the second kind is
+  read from the code, not reproduced): unscroll is the only operation that takes rows out,
+  so a scroll and an unscroll in turn never merge; and two scrolls merge only where the second carries on
+  from the first, so scrolls of regions with different bottom lines do not merge either. That second kind
+  needs no kitty sequence. 43 such steps in a frame is a number a program can reach, not an extreme one;
+  whether real programs do it with that many matches pinned is not known.
+
+- **`81.C15` — each refreshed text leaves a marker behind.** `SpliceHistory::boundary` keeps one for every
+  text the pane accepts, and dead ones were cleared only when the pane followed a row change. With search
+  open over ordinary output they pile up, up to four a second, until search closes or the pane resizes.
+  Introduced by 81.6b and found while writing its benchmark, before any timing. The review of 81.6b missed it.
+  **Measured** at `e3fffbe4`: 81,512 KiB for 2,000,000 texts accepted, growing in a straight line, so
+  about 42 bytes each. At the highest rate the pane asks for, four a second, that extrapolates to about
+  0.6 MB an hour for each searching pane. **What ends it:** nothing limited it while search stayed open.
+  Closing search drops every marker. The process keeps the freed memory for reuse, and three further
+  sessions of the same size did not raise it (78,988 KiB each time). **81.6 is not affected:** the
+  markers do not exist before 81.6b. **Fixed:** dead markers
+  are dropped as each text arrives, so at most eight are kept, one for each thing that can still need
+  one. The same 2,000,000 texts now add 4 KiB. Tests prove that closing search and a re-wrap leave none
+  alive, and that a pane with search closed gains none.
+- **`81.C16` — at the match cap, one frame can pass 1 ms.** A frame can both carry the shown matches through
+  a scroll (0.644 ms at 100,000) and take in an answer (0.585 ms). Timed as one frame in 81.7 it is
+  1.223 ms, over the 1 ms bar: 7% of a 60 Hz frame and 18% of a 144 Hz frame. It needs
+  output above a pinned line, about 80,000 matches or more, and an answer landing in that frame. All three
+  must hold at once. **For scale:** with the same 100,000 matches, the frame in which text arrived took 51 ms
+  before 81.6, so this is about 40 times less. The 591 ms figure is not the one to compare with: the
+  heavy regex finds nothing, so that frame never held matches to move. **Home: 81.7** (`R81.24`): measure
+  the combined frame first, then bring it under 1 ms, or report that it cannot be and leave the bar.
+  **Closed in 81.7:** 0.061 ms with 100,000 matches and both walks of the list run in full, down from
+  1.286 ms and under the 1 ms bar. The first prediction, 0.6 ms, and the guess of 0.1 to 0.3 ms were both
+  too high.
+  **Fix (`R81.26`):** matches stay in row order and rows above a splice keep their numbers, so a binary
+  search finds the first match that can change and only the rest are carried. **Predicted before
+  measuring:** most of the 0.64 ms goes, leaving the frame at about 0.6 ms.
+  **Added after the code review, still before measuring:** the fix also carries less of the arriving
+  answer, which that prediction left out, so `accept` should fall too and the frame should land below
+  0.6 ms, at about the new `accept` figure. `accept` is therefore no control for this run; the controls
+  are `highlights` and `splice_closed`. Taking in an answer still compares both lists and looks for the
+  focused match.
+
+- **`81.C17` — a pane 0 columns wide loses its whole history. Older than this task.** Found by the 81.8
+  enumeration.
+  - **Reproduced in the emulator:** 100 lines of text, a resize to 0 columns, and nothing is left after
+    returning to 80; going through 1 column loses nothing of that sample (see `81.C26`). The reflow does nothing at width 0 and the
+    clipping that follows empties every row, scrollback included.
+  - **Read from the code, not reproduced in a window:** that a pane reaches 0 columns. `pane_grid` keeps at
+    least 1 row and not at least 1 column, and nothing records why. A split may take 10% of its parent, with
+    no least width in cells, so in an 800-pixel window two nested ones leave about 8 pixels.
+  - **Shown by a test of the layout code:** in a window of 800 pixels or more, two nested splits at 10% leave
+    a pane narrower than one cell. Still not reproduced in a window.
+  - **Fixed (`R81.33`)** in its own commit: at least 1 column in `pane_grid`, which every resize goes
+    through. Three older tests expected 0 columns; they date from when the function was moved and gave no
+    reason. The text loss is tested in the buffer, with `81.C17b`.
+- **`81.C17b` — `Buffer::set_size` itself accepts a width of 0.** The guard behind `81.C17`, for any other
+  caller. **Fixed (`R81.41`)** once Task 263 was merged: a width of 0 was taken as 1 (2 since `81.C26`), so it goes through the
+  same reflow and clip as any other narrowing, and nothing 263 verified changes. The new tests fail without it.
+  The emulator compared the size asked for with the buffer's, so each repeated request below the floor counted
+  as a change and told the program a width the screen did not have. **Fixed with `81.C26`.**
+- **`81.C18` — output can stall after a dropped consent request. Older than this task.** Read from the
+  code, not reproduced. **Home: `FUTURE_PLANS.md` B.96** (`R81.34`, `R81.44`).
+- **`81.C19` — an allowed image can renumber rows without recording it.** Same enumeration. With a scroll
+  region from the first row, an image command run by a consent answer or a policy change splices rows in,
+  and with no output waiting the translation is recorded only at the next event. A corpus cut in between
+  has new row numbers under the old generation, so its matches are moved twice. **Fixed in 81.8**, with
+  a test for each of the two routes.
+- **`81.C20` — a doc comment in `reflow_log.rs` is out of date.** It says a generation is published when it
+  is handed to a snapshot; since 81.8 cutting a corpus publishes it too. Comment only. **Fixed**
+  with 81.8's first part (`R81.36`).
+- **`81.C21` — a corpus newer than the drawn snapshot could still be called stale** when its size differed,
+  which cut one more corpus for nothing. **Fixed in 81.8.**
+- **`81.C23` — findings of the whole-branch review.** Nothing blocking; nine findings, all fixed in the commit
+  that adds this entry. Grouped by what shows each one:
+  - Wrong behaviour seen in a failing test. **R1:** the counter was empty while dropped matches were searched
+    for again; it says "Searching…" now. **R5:** closing forgot what the last cut cost, so a minute of
+    toggling made 60 one-second cuts; the test allows 4 to 7.
+  - No fault in the product or the figures; the check catches one put in on purpose. **R7:** the fuzz
+    check now compares the corpus cut from unread rows too. **R8:** the corpus benchmark stops if its rows
+    are not stored as its name says. All six IDs passed, at 10,000 and 100,000 rows, so 81.4's figures
+    stand.
+  - Found by reading, the fix argued from the mechanism and not shown by a failing test. **R9:** a test
+    helper took 200 ms without a wake as idle and could pass over a later one. It asks the thread now.
+  - Wrong text, checked against the code: **R2**, **R3**, **R4**, **R6**.
+
+  Two follow-ups are in the same commit. A cut that finishes after search is closed counts toward the next
+  open. The bar asks for the end of its hold through the pane's cache, so ignored pointer motion cannot
+  delay it (from 81.6b). **What is left of R5:** until a pane's first reply its cost is unknown, so toggling
+  can ask four times a second, and cuts slower than that can queue.
+- **`81.C24` — the branch did not compile once merged with `main`.** The test of `81.C17` called
+  `PaneTree::set_split_ratio`, which Task 265 had removed on `main`. Text merges cleanly, so only CI, which
+  builds the merge, could fail, and it failed on every platform. The branch alone compiles with 1.96.0 and on
+  ARM Linux and macOS. **Fixed:** the test sets its ratios with `resize_split`, which both sides have. The
+  gaps in the local checks are B.98. **Merging Tasks 263 and 265 broke it twice more:** `PaneDeath::Held` had
+  gained a value (`ChildInput::Never` here, since a search request is not input), and the fuzz driver's `run`,
+  which both sides had lengthened, passed the line limit and got a helper. Both are fixed in the merge commit.
+- **`81.C25` — the check in the `refresh` benchmarks could fail on correct code** (CodeRabbit). It required
+  that the search was unanswered after a frame, but the thread may answer before the frame ends. Shown by
+  delaying that point: it panics. **Fixed** by checking between the frame's two halves, where no answer can
+  have been taken, so timing cannot matter. Deleting it, as suggested, or accepting either state would have
+  checked nothing. No longer checked there: that the second half does not search on the GUI thread, which
+  the frame tests prove by holding the thread. Same family as R9 in `81.C23`: there a check could pass over
+  a fault, here it could fail without one.
+- **`81.C26` — a very narrow pane still loses text for good. Older than this task.** Two separate losses.
+  **History:** each long line becomes many rows, and rows over the scrollback limit are dropped, oldest first.
+  Of 5,000 lines of 44 characters at the default limit, 228 are left after 1 column, 456 after 2 and 2,005
+  after 10 (measured by the reviewer). No floor of a few columns prevents that. **Wide characters:**
+  Found by the tests of `81.C17b` and reproduced in the buffer: "ab 世界 cd" taken to 1 column and back to 80
+  comes back without the two characters; through 2 columns it is whole. The reflow keeps a wide character
+  whole on a row too short for it, and the clip after it blanks the character. Discarding one as it is
+  _written_ is decided (kitty does the same); losing stored ones is not. **Fixed (`R81.46`):** the
+  floor is 2 columns in `Buffer::set_size`, in both resize calls of the emulator and in `pane_grid`, from one
+  constant. Removing any one of them fails tests. A text sizing block wider than 2 columns, such as text at
+  three times the size, is still lost in a pane that narrow. **That and the history loss are `FUTURE_PLANS.md`
+  B.100** (`R81.47`, `R81.48`). One column is no longer reachable through a resize, so three saved fuzz inputs
+  of `terminal_state` now run at 2 and no longer reproduce their bugs: `wide-glyph-one-column-primary-oom`,
+  `wide-glyph-one-column-alternate-hang` and `bs-one-column-underflow`. They stay. Those states are tested on
+  one-column buffers in `freminal-buffer`, `wide_glyph_one_column.rs` still tests the hang through an emulator
+  built at one column, and `multicell_ops` can still start at one. Six `terminal_state` seeds that ask for one
+  column also run at 2 now; they guard no recorded bug.
+  **Review of the fix** found that a pane could still _start_ at 1 column, by splitting one 2 or 3 columns
+  wide, and lose wide characters before the first resize. With column switching (DECCOLM) in that moment the
+  program could also be left with the wrong width. **Fixed** in `TerminalEmulator::new`, which every pane goes
+  through. The review also found that the 1-column figure above belongs to lines of 44 characters, not 43.
+- **`81.C27` — two places still work out or store a width without the minimum of `81.C26`.** Review of that fix,
+  by reading. (1) The resize readout (`app_impl.rs`, `start_resize_overlay`) keeps its own minimum of 1, so a
+  window under two cells wide shows 1 column while the screen has 2. (2) A recording takes the width before
+  `handle_resize_event` raises it (`pty.rs`); nothing sends less than 2 today. **Fix:** use `MIN_COLUMNS` in
+  both. **Home: `FUTURE_PLANS.md` B.101** (`R81.49`); Task 259 takes the recording half.
+  A second review added two comments in `pty.rs` to it, about the size a pane is recorded as starting at.
+- **`81.C28` — twelve tests depended on how long a real copy of the text took.** One failed on the macOS CI
+  runner (`a_resize_still_invalidates_the_search_and_resets_the_focus`). The next request waits ten times as
+  long as the last copy took, and the test expects it 0.01 s later, so a copy slower than 1 ms fails it.
+  **Reproduced on Linux** by fixing the cost: at 0.9 ms every test passes, at 1.1 ms only this one fails, on the
+  same line. At 1 s eleven more fail. The CI log agrees: 2.08 ms of the wait was left after 10 ms, so that copy
+  took 1.208 ms. It is a matter of machine speed, not of macOS: a loaded Linux machine would fail it too. Not a
+  race and not a product fault. **Fixed:** the tests cut their text
+  through one helper that sets the cost to zero, and all pass with the real cost forced to 1 s.
+- **`81.C29` — one row could hold far more matches than the cap before it was applied.** Found by CodeRabbit.
+  A text sizing block holds up to 4,096 characters in one column; a 200-column row of them gave 819,200
+  matches for `.` (measured). **Fixed:** a row never holds more than there is room for. The matches kept are the
+  same as before, the rightmost of the row. Instruction counts of a scan are within 1.5% of before.
+- **`81.C30` — the text a search holds is not bounded by the size of the screen or the scrollback.** Found while
+  checking `81.C29`; new with this task. The buffer stores a repeated block text once, but
+  `SearchText::extract` writes it out for every cell: 8,000 blocks (32.9 MB sent) became 32.8 MB of text from
+  a corpus of 8,039 entries. A full default scrollback at 200 columns would come to about 8 GB (calculated), held
+  while search is open. **Little has to be sent:** `CSI b` repeats a character with 120 combining marks, so 3,441
+  bytes of output wrote out to 484 MB (measured by running it; the limit now holds it at 256 MiB). The user has
+  to open search. Before this task one
+  row at a time was written out. **Fixed (`R81.51`):** `SEARCH_TEXT_LIMIT`, 256 MiB of text, from the newest
+  rows, whole rows only. No text past the limit is ever written out; the buffer can still grow to at most twice
+  the text while it fills. The bar adds "Older rows not
+  searched" under the counter, whether that says "No matches", a count, or a capped count such as `1/100000+`. Only text counts. Where each cell starts is held as well, 16 bytes for each cell of a row that is
+  not plain ASCII; the scrollback bounds that, and counting it would let ordinary text reach the limit.
+  **How far ordinary text is from it:** 100,000 full rows of 200 columns, the largest scrollback allowed, are
+  20 MB of ASCII, 60 MB of box drawing and 80 MB of four-byte characters. Combining marks take more: it is
+  reached there at over 13 bytes a column. The cost is in `81.C32`.
+- **`81.C31` — an answer could be shown for a query it did not answer.** Found by CodeRabbit; seen in a failing
+  test. An answer can wait for the pane to follow a renumbering. If the search thread dies meanwhile and the query is
+  edited, the answer was used for the new query and shown as complete. **Two causes.** The query was not checked where an
+  answer is used, only in a step that a dead thread skips. And a failed search kept its waiting answer: even for the
+  same query, using it took back "Search unavailable", and the next edit would have said "Searching…" for good.
+  Discarding answers for other queries, as suggested, fixes only the first. **Fixed:** the check is where the answer is
+  used, and a failed search drops its answer. A test runs all 161,051 sequences of five events (edits, toggles, answers,
+  refusals, deaths, follows, frames, closing) and checks after each event that matches and errors belong to the query
+  they are recorded for, and that a failed search says so and keeps no answer. It does not carry matches through a
+  renumbering; `reflow_anchors.rs` tests that.
+- **`81.C32` — the text limit cost more than this plan's +5% allows, and no decision was recorded.** Found by
+  CodeRabbit. `5e15e9c5` measured the text before writing it. The cost was given as +14% for text with a long
+  cluster; that was for one cluster in 10,000 rows. **For text made only of long clusters it was +82%**, which had not
+  been measured. **Fixed, so no ruling is needed:** the text is written at once and measured only if it does
+  not fit, plain ASCII is not decoded, and neither is cluster text, which is already text. Instructions of the
+  extraction against `67c697ff`, before the limit:
+
+  | Text                                      | `5e15e9c5` | Now    |
+  | ----------------------------------------- | ---------- | ------ |
+  | Plain ASCII                               | +4.6%      | -54.7% |
+  | ASCII with one long cluster in it         | +13.9%     | -54.7% |
+  | Only long clusters                        | +81.5%     | -65.7% |
+  | Only box drawing                          | +3.4%      | +4.9%  |
+  | A symbol, then ASCII, on every row        | not taken  | +1.1%  |
+
+  Of text that fits, box drawing is the worst case measured, just inside the 5%: its cells still have to be decoded, and each is checked
+  against the text limit. Text past the limit is written until it is full, thrown away, measured, and the
+  rows kept are written again: up to 256 MiB is written for nothing. With 279 MB of repeated blocks that is still
+  53% fewer instructions than writing all of it before the limit. Instructions do not show the cost of moving
+  that much memory, which was not timed.
+- **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
+  scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
+
+### Task 81 rulings
+
+Taken by the orchestrator on 2026-12-27.
+
+- **`R81.1` (`Q81.1`)** — one worker per searching pane; the newest query replaces older ones.
+  Cancellation takes the place of a time limit. The deciding case is a search that finds nothing,
+  such as `(\w{1,20} ){1,8}zq` at 105 ms, where no match cap can ever fire.
+- **`R81.2` (`Q81.2`)** — the PTY thread's corpus cost is in scope. Confirmed after the baseline. The measurements moved the task's
+  emphasis: it was planned as a GUI-thread problem, and cutting the corpus turned out to be the
+  larger stall. 81.1's baseline confirms that for an ordinary search of settled scrollback, and shows
+  two cases where it does not hold: live rows, and costly patterns.
+- **`R81.3` (`Q81.3`)** — the caps as recommended, each a named constant with boundary tests,
+  including the two limits that are only inherited from the `regex` crate today. **Do not lower the
+  compiled-size limit to the OSC 99 filter's 1 MiB for consistency.** At that value
+  `(?i)\w{0,60}zq`, an ordinary pattern that works today, is refused, because a Unicode `\w` is
+  large and a counted repetition copies it.
+- **`R81.4` (`Q81.4`)** — B.74 is in, as 81.8. B.66 is out, and its entry now records why the
+  mechanism it proposed cannot work.
+  **Superseded in part by `R81.15`.**
+- **`R81.5` (`Q81.6`, files)** — the files listed per subtask are granted, and Task 261's tab-bar
+  code in `menu.rs` stays off limits.
+- **`R81.6` (`Q81.5`, maintainer)** — literal search with match case off folds Unicode, exactly as
+  regex search does. It gets its own changelog fragment, worded as what now matches. **The decision is
+  that the two modes agree, not that either does full case folding.** The `regex` crate folds one
+  character to one character, so `straße` does not match `STRASSE` in either mode. That is the
+  intended limit, not a bug. The
+  query limit counts characters, not bytes, and its boundary tests include multi-byte text.
+- **`R81.7` (`Q81.6`, skill part, maintainer)** — this task adds the `bench_search_corpus` and
+  `search` rows to the `freminal-bench-table` skill itself, reviewed on the pull request.
+- **`R81.8`** — `gui/test_support.rs` is granted, for what `81.C7` needs and no more.
+- **`R81.9`** — `flatten.rs` is granted for comments only. 81.8 must state the status of the full
+  flattens rather than leave it to be inferred: "no production callers but still `pub`" is how dead
+  code survives audits.
+- **`R81.10`** — the 100,000-match cap stands, on corrected reasoning. No one steps through that many
+  matches, the newest are kept, and dropping the matches to search again is what happened before there
+  was any cap. That fallback is also getting cheaper: 81.4 cut the corpus cost by 83 to 96% for
+  compacted and compressed scrollback (36 to 38% for live rows), and 81.6 takes the search off the GUI
+  thread. With a cheap fallback the better cap is the one that truncates fewest real results. A lower
+  one would trade a rare repeat search for routine truncation.
+- **`R81.11`** — `reflow_anchors.rs` (the `MatchSpan` import) and `search_corpus_seam.rs` (one comment)
+  are granted, and are part of 81.5.
+- **`R81.12`** — one test path in `terminal/input.rs` is granted for the same move. Task 260 owned that
+  file and has merged.
+- **`R81.13`** — only a changed query, renumbered rows, or closing search cancels a scan; newer text
+  waits. This **refines** `R81.1` and does not override it: "newest query wins" was always about
+  queries. A result is accepted when its query is the current one **and** its reflow generation is not
+  older than the pane's. Both checks are needed. Cancelling on a renumbering stops a running scan, but a
+  result may already be finished and unread when the pane follows one. Eviction needs neither: row
+  numbers are never reused, so a match on an evicted row names nothing rather than the wrong row.
+  **Superseded in part by 81.6b (`R81.15`):** a renumbering that can be followed (a splice) no longer
+  cancels a scan, and an older result is no longer rejected for its age. **The rule now:** a result is
+  used when its query is the current one and its rows can be brought to the pane's generation. An older
+  one is translated through the splices followed since, and dropped only if it cannot be. A newer one
+  waits until the pane has followed that far. A re-wrap, a changed query or closing still ends a scan.
+- **`R81.14`** — granted for tests only: the test modules of `reflow_anchors.rs` and
+  `terminal/input.rs`, `search_frame_tests.rs`, and `test_support.rs` for helpers several tests share.
+- **`R81.15`** — `81.C9` is fixed here, in 81.6b, before the branch ships. A task fixes the defects it
+  introduces: the starvation comes from 81.6, so removing it completes 81.6 and does not widen the task.
+  Accepting it is not an option, because a stall ends and starvation does not. **This supersedes
+  `R81.4` in part:** B.66's goal is back in scope by a different method, and the method `R81.4` rejected
+  stays rejected. "Cannot be built as written" had been carried forward as "not needed".
+- **`R81.16`** — `view_state.rs`, `search_worker.rs` and the production part of `reflow_anchors.rs` are
+  granted for 81.6b.
+- **`R81.17`** — one benchmark window covers 81.6 and 81.6b together. If the combined figures regress or
+  surprise, 81.6 is measured alone to attribute the cost. That the stall leaves the GUI thread is proved
+  by the frame tests (frames return while the worker is held mid-scan), never by a table of times; the
+  pull request must rest that claim on the tests and use the benchmarks for cost only.
+  **Superseded in part by `R81.21`:** the search benchmark cannot show this cost.
+- **`R81.18`** — `reflow_log.rs` and `search_corpus` in `terminal_handler/mod.rs` are granted for 81.6b:
+  a fix that fails under a flood fails when it matters most. The claim must be reproduced, or recorded as
+  unreproduced; the test that fails without the fix is the deliverable; the log must not grow.
+- **`R81.19`** — the bar holds its previous state for a named time, in 81.6b. It must not undo 81.3, must
+  not pass off an old count as the current answer, and a test must show that the hold is released.
+- **`R81.20`** — `81.C14` may wait in B.66. The pull request must call it a new failure mode and give the
+  trade in the same place; the entry must say whether a starved search recovers without the user; and
+  B.66's rewrite must keep its history. In the pull request, keep "the loss is possible" (`R81.18`) apart
+  from any claim about how often it happens.
+- **`R81.21`** — supersedes `R81.17` in part. `search_bench` times the search engine, whose production
+  scanning code 81.6 and 81.6b did not change, so a flat result would have looked like "no cost" while
+  measuring nothing. A measurement that never reaches the change is worse than none, because it reads as
+  evidence. A `search_frame` group times the GUI thread's work instead.
+  - **Before and after exists** for the frame in which fresh text arrives. Before 81.6 that frame
+    extracted and searched the whole text; now it hands it over, and a later frame takes in the answer.
+    The frame that scrolled never searched, in either version: it only moved the matches. The pull
+    request must describe it that way and give both new costs, the hand-over and the taking in.
+  - **The other figures have no baseline** and are judged against 1 ms, this repository's frame target:
+    6% of a 60 Hz frame (16.7 ms) and 14% of a 144 Hz frame (6.9 ms). If 100,000 matches exceed it, that
+    is a finding, and the bar stays.
+- **`R81.22`** — `81.C15` is fixed before anything is timed, with its growth measured, what ends it
+  stated, and 81.6 and 81.6b told apart. The pull request should also recommend the pattern of
+  `search_frame`: a benchmark that asserts, outside the timing, that it reaches the path it names.
+- **For the pull request, on the benchmarks:**
+  - Two of the three comparisons first planned as guards never reached the change. Whole-screen scrolling
+    renumbers no rows, so the log stayed empty; the other timed the case where nothing had changed. Both
+    would probably have come back flat and been reported as "no regression". A flat figure from a
+    benchmark that misses the change is false evidence, not weak evidence, because it closes the question.
+  - `flood_pipeline/seq_batch1` is a **negative control**: it was predicted not to move, before it was
+    measured. Label it so.
+  - Each new benchmark asserts that it reaches its path, and each path was broken once to show that the
+    assertion fires.
+- **`R81.23`** — the control's lean is accepted, with the run's resolution of about 1% stated beside the
+  two guards it limits.
+  **The figure is superseded by `R81.35`.**
+- **`R81.24`** — `81.C16` goes to 81.7: measured as one frame, never shipped as a sum, and the bar stays.
+- **Also for the pull request:** put the hand-over figure and the taking-in figure side by side; mention
+  the one run in 55 that the script discarded and repeated; and state the idle frame, 34.5 ns, since
+  search open with nothing happening is the common case.
+- **`R81.25`** — the files above are granted for 81.7 only. In the pull request, compare `81.C16`'s frame
+  with 51 ms (about 40 times less), and keep that apart from the heavy regex's 591 ms to 5.2 µs.
+- **`R81.26`** — build the first-affected-row fix, not the skipped move. The full carry stays as the test
+  oracle over random chains. One attempt: if the frame stays over 1 ms, `81.C16` closes as a measured miss
+  with its three conditions.
+- **`R81.27`** — `freminal-buffer/src/buffer/reflow_remap.rs` granted for one read-only method giving the
+  first row a change can affect.
+- **For the pull request:** the highlight result is one measurement, -88%. That the cost does not depend on
+  the number of matches is reasoning, not evidence. Of two runs of the same protocol, the control leaned
+  0.7% in one and not at all in the other; state both.
+- **`R81.26`, clarified:** its limit of one attempt covers the optimisation. Correcting the `accept`
+  benchmarks is not an attempt; if the corrected frame is over 1 ms, `81.C16` closes as a measured miss.
+- **For the pull request, on the fix to 81.7:**
+  - Lead with the scroll: 100,000 matches shown, 641 µs to 0.43 µs, the usual case. Beside it, say what a
+    scroll that affects every match costs, or why a real terminal cannot produce one.
+  - Never call the 1.223 ms frame a worst case: it left out two walks of the list. With them it was 1.286 ms.
+  - `splice_all` always carries its window size. Its gain is about a quarter, so "almost all gone" is true
+    only of the usual scroll, below the matches.
+  - Say that `highlights` read 2% slower as a control in the last run, and that an older build of the same
+    product code did not.
+  - Report the 1.0% lean of `splice_closed` as the 0.7% one was: below what the protocol resolves, on a path
+    the fix does not touch.
+  - Three times a benchmark here turned out not to reach what it named: the one first chosen to judge 81.6b,
+    two planned comparisons, and `accept`. Each was found by asking what is timed, and the figures reported
+    are the ones that survived that question.
+- **`R81.28`** — the work limit counts only the matches that need carrying, as its own commit before 81.8
+  (81.7b). A limit bounds work done, not work considered. A test must show it still fires when much is
+  carried, and another that results stay where they flashed. `81.C14` stays open, narrowed.
+- **`R81.29`** — 81.8 may start. State a bound for `81.C11`; check in before the first build.
+- **For the pull request, on what the build alone can move:** the bound belongs to a benchmark, not to the
+  repository. Two builds of the same product code differed by 2.0% here (`search_100k/highlights`). Task 263
+  measured 5.7% on a snapshot benchmark, faster in every round, with identical instruction counts. So it is
+  at least 6% in some families, and the only way to know it for one benchmark is to time two builds with
+  identical product code.
+- **For the pull request:** the run discarded for the broken hold gave nearly the same figures as the clean
+  one, and discarding it was still right: that could not be known beforehand, and a set kept because its
+  numbers look plausible is not a measurement.
+- **`R81.35`** — figures inside 6% cannot be told from the build, so claim nothing from them:
+  - `regex_heavy` in 81.5: first search -1% and -4%, repeat -6%. Its -11% repeat at 100,000 rows is above
+    the largest shift measured so far, but this benchmark's own was never measured.
+  - `splice_unmerged/100000` at -1.5%, and the guards that were not to move: `seq_pinned_batch1` -0.5%,
+    `splice_closed` -2.4%, and 81.4's flood, flatten and snapshot IDs, -1.5 to +2.8%. They show that nothing
+    larger happened. Only `partial_dirty` was also settled by instruction count.
+  - The controls: they show no more than that either. This replaces the "about 1%" of `R81.23`.
+  - Every gain reported as a gain is 23.9% or more.
+- **For the pull request, on spread:** `splice_closed` had single rounds at +11.9% and -6.8% on about 48 ns.
+  It says "no large change seen" and no more.
+- **For the pull request, on destructors:** no figure needs measuring again. The panes outlive the timing.
+  What is freed inside it is what the real frame frees, and in 81.5 the result list on both sides, longer
+  before the cap than after. How much of the combined frame's drop is freeing lists was not measured.
+- **`R81.30`** — granted for 81.8: `terminal/widget.rs`, `search_worker.rs`, `search_reply.rs`, `search.rs`,
+  `reflow_anchors.rs`, `test_support.rs`, `tests/search_corpus_seam.rs`, `search_bench.rs` and
+  `buffer_benches.rs`. The stop condition is checked with Callgrind if it can run those benchmarks.
+- **`R81.31`** — no new benchmark for dropping the matches: it is the give-up path, and tests cover it.
+- **`R81.32`** — `terminal_handler/reset.rs` granted for the line that classifies the counter, which stays in
+  the handler so that a corpus is stamped where it is cut. A reset must not rewind it: an old corpus would
+  look current and stale matches would stay. Before the commit, a reviewer lists from the source, without
+  being shown the known ones, every way displayed text can change without a new output batch.
+- **`R81.33`** — `pane_grid.rs` granted for `81.C17`, with a test over split ratios and window widths. An
+  emulator test of the text loss goes in a new file. The buffer guard is `81.C17b`, after 263 merges.
+  **The floor of 1 is superseded by `R81.46`.**
+- **`R81.34`** — `81.C18` becomes a `FUTURE_PLANS.md` entry (now B.96), reproduction first.
+- **`R81.36`** — `reflow_log.rs` granted for the comment of `81.C20`, in the commit for 81.8's first part.
+- **`R81.37`, withdrawn** — it asked for `f2ed2b57` to be split or retitled because a report called it a
+  comments commit. Its title names the behaviour change, so the report was wrong and the commit stands.
+- **`R81.38`** — the extended operation count in `multicell_ops` grows to 11. Appending is the documented way to
+  extend the target; only committed inputs must keep their meaning, and they do.
+- **For the pull request, on 81.8:** two different faults in comments. Three were true when written and became
+  false: `reflow_log.rs`, `interface.rs` and `data_and_format_data_for_gui`. No production code calls the full
+  flattens now; they stay as the reference for the fast paths. The fourth, `81.C21`, came in with 81.8 and was
+  wrong from the start, which is a review miss. For memory, give the lasting bound and the peak together.
+- **`R81.39`** — `fuzz/README.md` granted for `81.C22`, after `main` with Task 263 is merged.
+- **`R81.40`** — the check of R8 in `81.C23` stays in the benchmark: it protects whoever records a figure, and
+  that person is running the benchmark. CI records none. No entry to run these benchmarks there.
+- **`R81.41`** — `81.C17b` granted, only after `main` with Task 263 is merged: 263 changes
+  `resize_and_alt.rs` and `row.rs`. The new test file is not contended.
+- **`R81.42`** — Task 81 started on 2026-12-27, the date of its first commit.
+- **`R81.43`** — no new measurement for the frame figures, which were taken at `d326cfb9` or earlier, before
+  81.7b, 81.8 and `81.C23`. The frame tests show that frames return while the worker is held mid-scan, and
+  the figures only say how large the benefit is. All three changes touch code that runs in a frame, and their cost there was
+  neither counted nor timed: 81.8's 5 instructions are on the PTY thread. Most exposed are the two scrolls that
+  move every match (-23.9% and -25.8%), since the work limit is checked on that path.
+- **`R81.44`** — B.92 belongs to Task 265, which merges first; `81.C18`'s entry is B.96.
+- **`R81.45`** — B.97 belongs to Task 78. The gaps in the local checks are B.98, and the check for repeated
+  entry numbers is B.99.
+- **`R81.46`** — the floor is 2 columns, in this pull request; replaces the 1 of `R81.33`. `pane_grid.rs`,
+  `resize_and_alt.rs` and `interface.rs` granted, with the emulator test.
+- **`R81.47`** — the history loss is `FUTURE_PLANS.md` B.100.
+- **`R81.48`** — `wide_glyph_one_column.rs`, `cursor_tab_count_bounds.rs`, `fuzz/src/lib.rs` and
+  `terminal_state.rs` granted. Each changed test names where the one-column case is covered, the saved inputs
+  and the size table stay, and the enlarged-text loss goes into B.100.
+  **The test changes were not used:** a reviewer pointed out that a terminal can still be built at one column,
+  so the four tests kept their names and checks.
+- **`R81.49`** — `81.C27` is B.101, and not work for this pull request.
+- **`R81.51`** — `81.C30` gets a named limit of 256 MiB, with tests at it, a row under and a row over. The bar
+  must tell "nothing matched" from "older rows were not searched", and be able to show both limits at once.
+  `search_engine.rs`, `search_worker.rs`, `view_state.rs` and `search.rs` granted.
+- **`R81.52`** — writing out long rows only while they are scanned is `FUTURE_PLANS.md` B.105. The ruling was
+  given on the lead's statement that a program has to send all of the text. That was wrong (see `81.C30`); a
+  review found it afterwards. **Confirmed on the right premise:** that the limit is cheap to reach makes it more
+  necessary. The margin is 20 MB of ASCII or 80 MB of four-byte characters against 256 MiB, for the largest
+  scrollback allowed at 200 columns. The ruling had said three orders of magnitude.
+- **`R81.53`** — a five-minute fuzz run after the two-column minimum, before the merge. **Done on `5e15e9c5`, no
+  finding.** `multicell_ops`: 69,073 executions, 1,029 new saved inputs. 172 of them cut the search text 213
+  times: 21 over compacted rows, 45 over compressed ones, 123 with scrollback, 45 on the alternate screen, 9 with
+  a first row whose block had lost its top, and 39 at one or two columns. 67 asked for one column in a resize, 94
+  times (41 with scrollback, 24 on the alternate screen), and got two each time; 31 started at one. That target
+  drives a buffer and not the emulator, so `terminal_state` ran for five minutes as well: 72,097 executions from
+  the committed seeds. Of 7,735 saved inputs, 175 asked for one column at the start and 183 in the resize. These
+  count saved inputs, not executions. **Not fuzzed:** the minimum in `TerminalEmulator::new`, which starts a
+  shell, and the one in `pane_grid`. Tests cover both.
+- **Pull request #753** opened at `2b1a3928`. `81.C17b` and `81.C22` followed once 263 was
+  merged in. So did a second five-minute fuzz run, the first with the stricter check of R7 (`81.C23`) and with
+  263's buffer: 72,613 executions, no finding. Of its 1,408 new saved inputs, 213 cut the search text 245 times:
+  32 times over compacted rows, 53 over compressed ones, 149 with scrollback, 49 on the alternate screen and 14
+  with a first row whose block had lost its top. This counts saved inputs, not executions.
+- **For the pull request, on the review (`81.C23`):** keep its four groups apart. Say of R8 that nobody can
+  record a figure from the wrong row state, but CI, which only compiles benchmarks, would not notice if the
+  setup broke. Say of R9 that the test could pass over a real fault, not that it was flaky. Say of R1: for up
+  to 0.2 s after results are dropped the bar can still show its previous text, an old count or "No matches",
+  which may be wrong at that moment. This is a deliberate trade against flicker (`R81.19`). Give what is left
+  of R5.
+- **`81.C1` needs a test that fails before the fix and passes after it.**
+
+### Task 81 questions
+
+- **`Q81.1` — Which thread does matching run on?** Recommended: **a worker per searching pane**, with
+  the newest query replacing older ones. A cap cannot help a search that finds nothing. Time slicing
+  on the GUI thread would stretch a heavy pattern over many frames and cannot slice compilation,
+  which reached 21 ms. Waiting for typing to pause only delays the stall. Extracting the text once
+  (81.5) makes ordinary searches fast; the worker covers heavy patterns and large scrollback.
+- **`Q81.2` — Should the PTY thread's cost be in scope?** Recommended: **yes** (81.4). It is the
+  larger half of an ordinary search once rows are compacted or compressed. (Corrected after the
+  baseline: this first claimed it without that condition, and said it repeats while output streams.
+  Rows that have not been compacted are cheaper to cut than to search.)
+- **`Q81.3` — Cap values, and what the user sees.** Recommended:
+  - **100,000 matches.** At the cap the counter reads `1/100000+`, and the newest matches are kept
+    because they are nearest the live screen. (Corrected in 81.5: this first gave staying under the
+    250,000 translation budget as a reason. That budget counts matches times missed scroll stages, so
+    a full result fits it for two stages and not for three. Past it the matches are dropped and
+    searched for again, as happened before with no cap.)
+  - **1,024 characters of query.** The field stops accepting more.
+  - **10 MiB compiled size and 2 MiB DFA cache**, today's values written down as named constants. A
+    1 MiB limit would reject patterns that work now, and a cancellable worker removes the reason to be
+    stricter. Over the limit the bar reads "Pattern too large".
+  - **No time limit.** A heavy search shows "Searching…" and ends when the query changes or search
+    closes.
+- **`Q81.4` — Pull in B.74 and B.66?** Recommended: **B.74 yes, B.66 no.**
+  - B.74 becomes small once a corpus is cheap, and 81.8 is all of it. Any output marks the corpus
+    stale, which over-reports but adds no work per row.
+  - B.66 cannot work as written. The GUI acknowledges a reflow in the frame it applies it, and the
+    emulator then drops those log entries, so `reflow_since` on an older reply normally reports a gap.
+    Doing it needs a different design. 81.4 narrows the window by making replies faster, while 81.6
+    widens it by the time a search takes. Correct the entry and leave it there.
+- **`Q81.5` — Make literal search ignore case for all of Unicode, as regex does?** Recommended:
+  **yes**. It is a small visible change and needs a line in the changelog fragment.
+- **`Q81.6` — May this task edit files beyond `search.rs`?** Recommended: **yes, as listed per
+  subtask.** None is the tab-bar code Task 261 owns. `app_impl.rs` and `gui/mod.rs` get small edits
+  that another lane may also touch. The bench-table skill is outside the crates and needs explicit
+  permission.
+
+Neither excluded feature is needed: rows are still searched one at a time, in one pane.
+
 ---
 
 ## Task 82 — Quick-Select / Hints Mode

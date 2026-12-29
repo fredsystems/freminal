@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "tabs-and-panes"
+prs = [753]
+summary = "Squeezing a pane narrower than two columns no longer erases its text."
+details = """
+Making a pane very narrow can still lose text. Long lines wrap into many rows, and rows over the scrollback
+limit are dropped, oldest first. Enlarged text that is wider than the pane is lost too.
+"""

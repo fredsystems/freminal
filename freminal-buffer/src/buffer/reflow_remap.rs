@@ -428,6 +428,27 @@ impl RemapStage {
         }
     }
 
+    /// No row ordered before the returned one is moved or dropped by this
+    /// stage.
+    ///
+    /// A splice answers with where it was made, even one that removes and
+    /// inserts nothing: the `map_*` methods still have no translation for a row
+    /// past its old end. A reflow renumbers every row, and a cut drops any row
+    /// numbered before its base, which was evicted, so both answer with the
+    /// first number of their namespace.
+    const fn first_affected_row(&self) -> RowNumber {
+        match self {
+            Self::Splice(stage) => stage.at,
+            Self::Reflow(_) | Self::Cut(_) => {
+                if self.old_base().is_alternate() {
+                    RowNumber::ALTERNATE_BASE
+                } else {
+                    RowNumber::ZERO
+                }
+            }
+        }
+    }
+
     /// `true` if `row` is in the namespace this stage renumbers.
     const fn covers_namespace(&self, row: RowNumber) -> bool {
         row.is_alternate() == self.old_base().is_alternate()
@@ -578,6 +599,28 @@ impl ReflowRemap {
             };
         }
         count
+    }
+
+    /// A bound on what the remap touches: every row ordered before the
+    /// returned one maps to itself, column included, through all the stages.
+    /// `None` when every row does, as for an empty remap.
+    ///
+    /// A consumer holding references in row order can leave everything before
+    /// this row alone. It is a lower bound: the returned row, and rows after
+    /// it, may also map to themselves.
+    ///
+    /// It is the least of the stages' own first rows. That covers a chain,
+    /// although each stage numbers rows as the ones before it left them: a row
+    /// before the least of them passes the first stage unchanged, so it is
+    /// still before the next stage's first row, and so on.
+    ///
+    /// Alternate-screen numbers order after all primary ones. A bound on the
+    /// alternate screen therefore leaves every primary row before it, which is
+    /// right, as an alternate-screen stage does not touch them. A bound on the
+    /// primary screen leaves no alternate row before it, which only claims less.
+    #[must_use]
+    pub fn first_affected_row(&self) -> Option<RowNumber> {
+        self.stages.iter().map(RemapStage::first_affected_row).min()
     }
 
     /// Translate a "start" row reference (anchored to the first cell of the
@@ -1552,5 +1595,109 @@ mod tests {
             assert_eq!(mapped(&merged, alternate), mapped(&unmerged, alternate));
         }
         assert!(merged_somewhere, "no generated sequence exercised a merge");
+    }
+
+    /// A random remap of splices, cuts and reflows on both screens.
+    fn random_remap(rng: &mut Lcg) -> ReflowRemap {
+        let mut remap = ReflowRemap::default();
+        for _ in 0..rng.below(5) {
+            let base = if rng.below(4) == 0 {
+                RowNumber::ALTERNATE_BASE
+            } else {
+                RowNumber::ZERO
+            };
+            let at = base.saturating_add(usize::try_from(rng.below(40)).unwrap());
+            let count = |rng: &mut Lcg| usize::try_from(rng.below(4)).unwrap();
+            let later = match rng.below(12) {
+                0 => ReflowRemap::cut(at, count(rng), count(rng)),
+                1 => ReflowRemap::single(
+                    at,
+                    base.saturating_add(100),
+                    vec![OldRowMeta {
+                        line: 0,
+                        flat_start: 0,
+                        cells: 4,
+                    }],
+                    vec![0],
+                    vec![4],
+                ),
+                _ => ReflowRemap::splice(
+                    at,
+                    count(rng),
+                    count(rng),
+                    at.saturating_add(count(rng) * 8),
+                ),
+            };
+            remap.chain(later);
+        }
+        remap
+    }
+
+    #[test]
+    fn rows_before_the_first_affected_row_map_to_themselves() {
+        let rows: Vec<_> = (0..160_usize)
+            .flat_map(|row| {
+                [RowNumber::ZERO, RowNumber::ALTERNATE_BASE].map(|base| base.saturating_add(row))
+            })
+            .collect();
+        let (mut bounded, mut unaffected, mut chained) = (0, 0, 0);
+        for seed in 0..4_000u64 {
+            let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xFEED_FACE);
+            let remap = random_remap(&mut rng);
+            let first = remap.first_affected_row();
+            chained += usize::from(remap.stage_count() > 1);
+            unaffected += usize::from(first.is_none());
+            for &row in &rows {
+                if first.is_some_and(|first| row >= first) {
+                    continue;
+                }
+                bounded += 1;
+                assert_eq!(
+                    remap.follow_cell(row, 3),
+                    MappedCell::At(row, 3),
+                    "seed {seed} {row:?} {remap:?}"
+                );
+                assert_eq!(remap.map_cell(row, 3), Some((row, 3)), "seed {seed}");
+                assert_eq!(mapped(&remap, row), mapped(&ReflowRemap::default(), row));
+            }
+        }
+        assert!(bounded > 1_000 && unaffected > 100 && chained > 1_000);
+    }
+
+    #[test]
+    fn the_first_affected_row_of_one_splice_is_affected() {
+        for base in [RowNumber::ZERO, RowNumber::ALTERNATE_BASE] {
+            for (at, removed, inserted) in
+                (0..6).flat_map(|at| (0..4).flat_map(move |r| (0..4).map(move |i| (at, r, i))))
+            {
+                let at = base.saturating_add(at);
+                let remap = ReflowRemap::splice(at, removed, inserted, base.saturating_add(10));
+                assert_eq!(remap.first_affected_row(), Some(at));
+                // Nothing moves when nothing is removed or inserted.
+                if removed > 0 || inserted > 0 {
+                    assert_ne!(remap.follow_cell(at, 0), MappedCell::At(at, 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_is_bounded_by_its_earliest_stage_on_either_screen() {
+        let splice = |at: RowNumber| ReflowRemap::splice(at, 1, 0, at.saturating_add(5));
+        let alternate = RowNumber::ALTERNATE_BASE.saturating_add(2);
+        assert_eq!(ReflowRemap::default().first_affected_row(), None);
+
+        let mut remap = splice(alternate);
+        assert_eq!(remap.first_affected_row(), Some(alternate));
+        remap.chain(splice(rn(30)));
+        remap.chain(splice(rn(7)));
+        assert_eq!(remap.first_affected_row(), Some(rn(7)));
+
+        remap.chain(ReflowRemap::cut(rn(3), 4, 1));
+        assert_eq!(remap.first_affected_row(), Some(RowNumber::ZERO));
+        assert_eq!(
+            ReflowRemap::cut(RowNumber::ALTERNATE_BASE, 4, 1).first_affected_row(),
+            Some(RowNumber::ALTERNATE_BASE)
+        );
     }
 }

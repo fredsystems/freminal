@@ -128,6 +128,8 @@ Group IDs in this file match their defining function names 1:1, except
 | Sustained output at default 10,000-row capacity (`seq 1 200` burst through `handle_incoming_data`, Task 125.12)                                                                      | `bench_sustained_output_at_capacity` (ID `seq_200_burst`)                                                                                                       |
 | Flood pipeline: parse + buffer work + one `build_snapshot()` per drain, 124x31, full scrollback (gate on both IDs; see below)                                                        | `bench_flood_pipeline` (IDs `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`)                                                                          |
 | The same flood drain while the view is scrolled back 200 rows into history (the offset is requested before every drain)                                                              | `scrolled_back_output` (IDs `seq_batch64`, `seq_batch1`; defining function `bench_scrolled_back_output`)                                                        |
+| Cutting the search corpus on the PTY thread (`TerminalHandler::search_corpus`, `SearchCorpus`, the full flatten under it), 124x50, full scrollback, by storage state                 | `bench_search_corpus` (IDs `live/10000`, `compacted/10000`, `compressed/10000`)                                                                                 |
+| The same at the 100,000-row maximum (opt-in: runs only when the filter names `100k`)                                                                                                 | `bench_search_corpus_100k` (IDs `live/100000`, `compacted/100000`, `compressed/100000`)                                                                         |
 | Cluster-table interning and the post-call backstop (`cluster_table.rs`, `TerminalState::handle_incoming_data`), plus the write-path benches above                                    | `bench_cluster_text` (IDs `distinct_clusters_4096`, `repeated_cluster_4096`, `text_sizing_clock_1000`)                                                          |
 | Cluster-table memory under a 20,000-redraw text-sizing clock: prints entries, bytes and RSS (a probe, not a timing; runs when the filter is empty or names it)                       | `cluster_clock_probe` (bare function, no group)                                                                                                                 |
 
@@ -310,6 +312,42 @@ configuration is the default. Group and IDs:
 A base that predates a feature needs only the seam applied to compile this bench: the seam
 documents exactly what it calls (`show_tab_bar`'s signature, `dragging_tab`, and the window
 construction calls), and drops the bar's return value.
+
+## freminal/benches/search_bench.rs
+
+Extracting the text of a whole search corpus and matching a query against it. Run this for any change
+to `gui/search_engine.rs` (`SearchText`, `CompiledQuery`), to `matches_to_highlights` in
+`gui/search.rs`, or to how `SearchState` stores its matches. Run `search_frame` for a change to
+`SearchState::step_corpus` / `advance_search`, `gui/search_worker.rs` or `gui/panes/reflow_anchors.rs`. The query IDs compile and scan text that is
+already extracted, so a first search costs `extract` plus the query. The corpus comes from a real emulator with a full scrollback of colored log text at 124
+columns, and is built outside the timed code: a change to how the corpus is **cut** is measured by
+`bench_search_corpus` in `buffer_benches.rs`, and a change to the `SearchCorpus` layout needs both.
+Run it with `cargo bench -p freminal --bench search_bench`.
+
+| Group ID      | ID                       | What it isolates                                                                                   |
+| ------------- | ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `search`      | `extract/10000`          | Turning the corpus into the text that searches scan, once per corpus                               |
+| `search`      | `literal_hit/10000`      | A word on every row: the usual search                                                              |
+| `search`      | `literal_miss/10000`     | A word on no row: the floor every search pays, since nothing is collected                          |
+| `search`      | `regex_every_char/10000` | The pattern `.`: collecting matches up to the cap, where the scan stops                            |
+| `search`      | `regex_heavy/10000`      | A counted repetition that matches nothing: the regex engine itself, which no match cap can shorten |
+| `search`      | `highlights/10000`       | `matches_to_highlights` for the last screen over the matches of `.` (100,000, the cap)             |
+| `search_100k` | the same six, `/100000`  | The 100,000-row maximum (opt-in: runs only when the filter names `100k`)                           |
+
+`search_frame` times what search leaves on the GUI thread, one frame at a time. Its numbers count
+**matches**, except `refresh`, which counts rows. Each ID asserts, outside the timing, that it reaches the
+path it names.
+
+| ID                                             | What it isolates                                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `idle`                                         | A frame with search open and nothing new: the common case                              |
+| `splice_closed`                                | Following a scroll with search closed: a control                                       |
+| `splice/{1000,100000}`                         | A scroll below every match, the usual case: nothing is carried                         |
+| `splice_all/{1000,100000}`                     | A scroll above every match, so all are carried. 100,000 needs a window 1,002 rows tall |
+| `splice_unmerged/{1000,100000}`                | Three steps that do not merge                                                          |
+| `accept/{1000,100000}`                         | Taking in an answer, with both walks of the match list run in full                     |
+| `splice_and_accept/{1000,100000}`              | Both in one frame                                                                      |
+| `refresh/{literal_hit,regex_heavy}/{10k,100k}` | Handing a new corpus to the search thread; 100k only when the filter names it          |
 
 ## freminal-windowing/benches/clipboard_routing_bench.rs
 

@@ -13,6 +13,7 @@
 //! None of it spawns a PTY or a notification service.
 
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use clap::Parser;
 use conv2::ConvUtil;
@@ -23,6 +24,7 @@ use freminal_common::buffer_states::fonts::{
 };
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
+use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, SelectionShape, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
@@ -358,6 +360,17 @@ fn pixels_f32(pixels: u32) -> f32 {
 /// pixel, so the pane's physical-pixel rects and its logical ones coincide.
 pub(super) const HARNESS_PIXELS_PER_POINT: f32 = 1.0;
 
+/// Cut a search corpus from `emulator` that says it took no time to cut.
+///
+/// The next request waits ten times as long as the last cut took. Left as
+/// measured, how busy the machine is would decide whether a test's request goes
+/// out. A test about that wait sets the cost itself.
+pub(super) fn cut_search_corpus(emulator: &mut TerminalEmulator) -> SearchCorpus {
+    let mut corpus = emulator.internal.handler.search_corpus(0);
+    corpus.cut_cost = Duration::ZERO;
+    corpus
+}
+
 /// A terminal widget that [`FreminalTerminalWidget::show`] can be driven
 /// through, frame by frame, without a window or a GL context.
 ///
@@ -400,6 +413,7 @@ pub(super) struct ShowHarness {
     /// Receives what the pane's input path sends to the PTY.
     pub(super) input_rx: Receiver<InputEvent>,
     input_tx: crossbeam_channel::Sender<InputEvent>,
+    search_reply_tx: super::search_reply::SearchReplySender,
     search_buffer_rx: Receiver<SearchCorpus>,
     present_region: Arc<Mutex<freminal_windowing::PresentRegion>>,
     binding_map: freminal_common::keybindings::BindingMap,
@@ -408,6 +422,9 @@ pub(super) struct ShowHarness {
     /// Keeps the emulator's reply channel open and drained.
     _pty_write_rx: Receiver<freminal_terminal_emulator::io::PtyWrite>,
     screen_rect: egui::Rect,
+    /// The frame time of the passes to come, in seconds; `None` lets egui
+    /// advance it.
+    pub(super) frame_time: Option<f64>,
 }
 
 impl ShowHarness {
@@ -447,7 +464,7 @@ impl ShowHarness {
         );
 
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded(1);
+        let (search_reply_tx, search_buffer_rx) = super::search_reply::search_reply_channel();
         let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
 
         Self {
@@ -464,6 +481,7 @@ impl ShowHarness {
             text_paints: Vec::new(),
             input_rx,
             input_tx,
+            search_reply_tx,
             search_buffer_rx,
             present_region: Arc::new(Mutex::new(freminal_windowing::PresentRegion::Full)),
             binding_map: freminal_common::keybindings::BindingMap::default(),
@@ -471,7 +489,17 @@ impl ShowHarness {
             emulator,
             _pty_write_rx: pty_write_rx,
             screen_rect,
+            frame_time: None,
         }
+    }
+
+    /// Take the pane's acknowledgement of a followed reflow, as the PTY thread
+    /// does.
+    pub(super) fn acknowledge_reflow(
+        &mut self,
+        generation: freminal_terminal_emulator::ReflowGeneration,
+    ) {
+        self.emulator.acknowledge_reflow(generation);
     }
 
     /// Which rebuild branch the last frame took: what the paint callback
@@ -487,9 +515,43 @@ impl ShowHarness {
         self.emulator.build_snapshot()
     }
 
+    /// Answer a search request from the harness's buffer, as the PTY thread
+    /// does.
+    pub(super) fn send_search_reply(&mut self) {
+        let corpus = self.emulator_search_corpus();
+        self.send_corpus(corpus);
+    }
+
+    /// Cut a corpus from the harness's buffer without delivering it yet.
+    pub(super) fn emulator_search_corpus(&mut self) -> SearchCorpus {
+        cut_search_corpus(&mut self.emulator)
+    }
+
+    /// Deliver a corpus to the pane.
+    pub(super) fn send_corpus(&self, corpus: SearchCorpus) {
+        self.search_reply_tx.send(corpus);
+    }
+
+    /// Wait for the pane's search thread to finish what it has been given,
+    /// and take in what it found, as a later frame does.
+    pub(super) fn settle_search(&mut self) {
+        self.view_state
+            .search_state
+            .settle(self.view_state.applied_reflow);
+    }
+
+    /// How many search replies the pane has not taken yet.
+    pub(super) fn unread_search_replies(&self) -> usize {
+        self.search_buffer_rx.len()
+    }
+
     /// Feed `bytes` to the harness's emulator and snapshot the result.
     pub(super) fn feed(&mut self, bytes: &[u8]) -> TerminalSnapshot {
-        self.emulator.handle_incoming_data(bytes);
+        // Nothing is read for nothing: a batch, even an empty one, would mark
+        // every search corpus stale.
+        if !bytes.is_empty() {
+            self.emulator.handle_incoming_data(bytes);
+        }
         self.emulator.build_snapshot()
     }
 
@@ -613,6 +675,7 @@ impl ShowHarness {
     ) {
         let raw_input = egui::RawInput {
             screen_rect: Some(self.screen_rect),
+            time: self.frame_time,
             events,
             ..egui::RawInput::default()
         };
