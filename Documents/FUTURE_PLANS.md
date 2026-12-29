@@ -1850,6 +1850,60 @@ for each.
 
 ---
 
+### B.111 — `portable-pty` Writes the User's Environment Values to the Log
+
+**Severity: High (secrets in a log)** | **Reference: `78.C20`; found by reading, not run on Windows**
+
+**On Windows, with the log at trace level, `get_base_env` (`portable-pty/src/cmdbuilder.rs`) logs the name and
+the value of nearly every environment variable in the system's and the user's Windows settings** (`adding SYS
+env`, `adding USER env`; only `Path` and the system's `USERNAME` are skipped). People keep access tokens and
+passwords there. A log at that level is what a user turns on to report a bug and then attaches to a public
+issue. None of these variables needs to have anything to do with freminal.
+
+The same file has a smaller case on Linux and macOS: `CommandBuilder::get_shell` warns with the value of `SHELL`,
+which a pane's `env` can set, when it is not executable. That is the path of a program, and rarely more.
+
+**Approach:** log the names only, never a value, which is the rule everywhere else in freminal. For `SHELL`, say
+that it does not name an executable file. Look through the rest of the crate, and `filedescriptor`, for other
+values while there. The crate is vendored, so `freminal-vendored-crates` applies: a version bump, a numbered
+`vendored.md` entry, and the workspace lints with no `#[allow]`. The change needs a changelog fragment for
+Windows. Tests: capture the log with a marker value and assert that it is absent; the Windows half needs the
+registry reading apart from what is logged, or a test on the Windows CI job.
+**Trigger:** soon, as a task of its own. **Scope:** Small.
+
+---
+
+### B.112 — An Empty `directory` or `title` in a Layout Pane Is Not Treated as Unset
+
+**Severity: Low** | **Reference: `78.C20`, `R78.38`**
+
+In a layout pane, `directory = ""` logs a warning and also stops `--working-directory` from applying to the
+pane, and `title = ""` gives a blank title in place of "Terminal". Both are older than Task 78. Task 78 made an
+empty `shell`, `TERM` and `preset` count as not set. (`preset` had the same fault, and was fixed there because
+Task 78 had introduced it.) An empty `command` is a separate question, see `R78.31`.
+
+**Approach:** treat both as not set, and say so in `docs/layouts.md` and `Documents/LAYOUT_FORMAT.md`. Decide it
+where the leaf is resolved, so that a variable that turns out empty is covered too.
+**Trigger:** the next work on layouts. **Scope:** Small.
+
+---
+
+### B.114 — With Two Dialogs Open, One Key Acts in Both
+
+**Severity: Low to Medium** | **Reference: `78.C21`, `R78.39`**
+
+Dialogs and in-window editors read keys whenever they are open and do not ask
+`FreminalGui::keyboard_owner` (`window_overlay.rs`), so two of them cannot settle between themselves whose key it
+is. When a program's permission request arrives while the Save Layout prompt is open, Escape cancels both. Older
+than Task 78.
+
+**This is a symptom, not a piece of work of its own:** whoever makes the dialogs ask `keyboard_owner` fixes it as
+a consequence. The evidence is written already: `what_the_dialogs_do_with_a_key_agrees_with_the_owner` lists the
+seven cases of a pair, a key and the dialog that should not have acted, and its expected list becomes empty.
+**Trigger:** the next change to how a dialog reads keys, or a new dialog. **Scope:** Small to medium.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

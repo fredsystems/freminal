@@ -258,11 +258,15 @@ pub(super) struct PresetForPane<'a> {
 impl<'a> PresetForPane<'a> {
     /// The preset called `name`, if a pane is to have one, under `leaf`'s own
     /// values (see [`PaneLaunch::new`]).
+    ///
+    /// An empty name is the same as none. No preset can be called that, as the
+    /// config refuses a blank name.
     pub(super) fn look_up(
         name: Option<&'a str>,
         presets: &PresetsConfig,
         leaf: Option<&ResolvedLeaf>,
     ) -> Self {
+        let name = name.filter(|name| !name.is_empty());
         let configured = name.and_then(|name| presets.get(name));
         Self {
             preset: name.map_or_else(PanePreset::default, |name| PanePreset::named(name, presets)),

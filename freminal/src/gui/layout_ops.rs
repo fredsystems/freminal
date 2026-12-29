@@ -2743,6 +2743,26 @@ mod spawn_site_tests {
     }
 
     #[test]
+    fn an_empty_preset_name_on_a_leaf_is_no_preset() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let leaf = ResolvedLeaf {
+            preset: Some(String::new()),
+            ..leaf("main")
+        };
+
+        let commands = load(&mut gui, leaf, LayoutOpening::Requested);
+
+        assert_eq!(commands, Vec::<String>::new());
+        assert_eq!(loaded_pane(&gui).preset.name(), None);
+        assert_eq!(gui.toasts.borrow().len(), 0);
+        let saved = gui
+            .build_layout("saved", None)
+            .to_toml_string()
+            .expect("serialize");
+        assert!(!saved.contains("preset"), "{saved}");
+    }
+
+    #[test]
     fn a_restored_session_types_the_command_of_a_leaf_but_no_preset_command() {
         let (_dir, shell) = private_shell();
         let mut gui = gui_with_work_preset(&shell);

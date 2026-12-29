@@ -1471,6 +1471,17 @@ An implementer that needs a file outside its list stops and reports.
 - **Dialogs are outside `KeyboardOwner`** (orchestrator, 2026-12-29). They read keys whenever they are open and
   do not ask it; it is worked out to agree with them. The type says so, and a test compares the two if that is
   cheap.
+- **`R78.38` (orchestrator, 2026-12-29) — an empty `preset` in a layout pane counts as not set,** and is fixed
+  in this task because this task introduced the field. The older `directory` and `title` are B.112.
+  `portable-pty` logging environment values is B.111.
+- **`R78.39` (orchestrator, 2026-12-29) — two faults against `R78.37` are fixed in this task.** A search bar or
+  command history list was drawn over a dialog that had the keyboard, so Enter could answer a consent prompt the
+  user could not see: older than this task, but it breaks the new rule where it matters most. And a click on a
+  toast went to the picker under it, which this task caused. Two dialogs acting on one key is B.114.
+  **Raising the owner moves three things, not one: what gets the keys, what is painted on top, and what a click
+  hits.** Whoever uses the rule next has to check all three.
+  _Accepted limit:_ in the one frame where the keyboard has passed to a picker that is not on screen yet, a click
+  goes to the old surface, which is the one the user sees.
 - **One rule for logs and debug output: names yes, values no** (orchestrator, 2026-12-29). A preset's or
   pane's `env` values and its `command` can hold a secret, whether or not today's examples do. Debug output
   says that one is set, and never what it is.

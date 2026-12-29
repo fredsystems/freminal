@@ -318,6 +318,7 @@ under the leaf's own values:
 - the leaf's `env` is merged over the preset's by name;
 - an empty `shell`, in the leaf or the preset, counts as unset, and so does an
   empty `command` in the preset;
+- an empty `preset` name in the leaf counts as unset, and is not saved;
 - an empty `command` in the leaf is a value: it replaces the preset's command,
   and only Enter is typed.
 
