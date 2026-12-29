@@ -4197,8 +4197,8 @@ sampled starts, all with the same counts.
 - **`R265.32`** (orchestrator) — `265.C10` was to be deferred if `main` fails for the same reason. It
   does so in one case of two; `R265.23` caused the other. Both are fixed here.
 - **`R265.33`** (orchestrator) — hovering also takes no focus on a frame whose panes are laid out
-  differently from the last frame's. A split, move or resize can make it ignore one real movement; the
-  next one works.
+  differently from the last frame's. Any change of layout can make it ignore one real movement: a split, a
+  close, a move, a resize, zooming, or a menu or tab bar appearing. The next one works.
 - **The conditions on hovering, considered together.** They are two questions, not three conditions.
   _Is there a movement this frame?_ stands alone: without one there is no position to judge. _Was it
   made over the panes as they are now?_ covers the active pane and the layout, which matter for the same
@@ -4269,7 +4269,8 @@ its types have no caller and fail the dead-code lint.
 `265.C1` and `265.C5` to `265.C7` are merged. `265.C2` and `265.C3` were still in the code at
 `f8b0f42b`.
 
-- **265.1 — Types. Done**, in one commit with 265.3. _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
+- **265.1 — Types. Done**, in one commit with 265.3. _Files:_ new `freminal/src/gui/panes/move_pane.rs`.
+The direction of a move, a
   position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
   _Tests:_ each direction's axis and side.
 - **265.2 — Divider identity (`265.C2`). Done.** The drag wiring itself is checked only by the compiler:
@@ -4300,15 +4301,21 @@ its types have no caller and fail the dead-code lint.
   pane left and right again, and drag the right-hand divider. That divider moves, and the one between
   the two left panes keeps its share of their space. Then run `sleep 5; exit` in the leftmost pane and
   drag the right-hand divider while it exits: the divider goes on following the pointer.
-  Do it once more with `sleep 5; exit` in the right-hand pane and hold the button down past the exit: the
-  divider goes away, and neither moving nor releasing changes the focus.
+  Do it once more with focus-follows-mouse off, `sleep 5; exit` in the right-hand pane, and the button held
+  down past the exit: the divider goes away, and neither moving nor releasing changes the focus.
 - **Hover focus (265.5).** The tests repeat the pane loop's step instead of running it. With
   focus-follows-mouse on, rest the pointer over a pane, split that pane from the keyboard and type. The
   text goes to the new pane, and the pointer takes focus back only when it moves.
-- **A notification against an old movement (`265.C9`).** With notifications and focus-follows-mouse on and
-  a steady cursor, run `sleep 5; printf '\033]99;;Done\033\\'` in one of two panes and focus the other.
-  When the notification appears on the desktop, activate it from the keyboard with the pointer resting
-  over the other pane. The pane that sent it gets the focus and keeps it.
+- **A notification against an old movement (`265.C9`).** Needs Linux or BSD with a notification daemon that
+  supports actions. Turn on focus-follows-mouse, a steady cursor and notifications, and set
+  `routing_osc99 = "system"`, because the animation of freminal's own toast draws frames that use up the
+  movement. Run `sleep 5; printf '\033]99;;Done\033\\'` in one of two panes and focus the other. Once the
+  notification has appeared, move the pointer slightly inside the focused pane, and within a few seconds
+  activate the notification from the keyboard. The pane that sent it gets the focus and keeps it.
+- **A pane closing beside the pointer (`265.C9`).** With focus-follows-mouse and a steady cursor, split pane
+  A left and right, then split the new pane B the same way to make C. Run `sleep 5; exit` in A, focus B, and
+  move the pointer slightly in the middle of B just before A exits. B and C are now half the tab each and
+  the pointer is over C, but B keeps the focus until the pointer moves again.
 - **Pane moves (265.3, 265.4).** In a row of four panes A, B, C and D, focus C and press
   `Ctrl+Shift+Alt+S`, then focus A and press it again. The result is a 2x2 grid, every program is still
   running, and A still has focus.
@@ -4414,16 +4421,16 @@ fixing the first, also by reading.
   `hover_focus_this_frame`). Found by the branch review, by reading; on `main` the same happens with no
   movement at all. Movement inside the active pane that needs no redraw waits for the next frame. If
   focus moved in the meantime, that movement took it back. Two ways in: an activated notification
-  (`drain_osc99_focus_requests`, which also runs with no frame drawn and while another window draws),
-  and the active pane's program exiting. The second review found a third, by running the
-  decision code: the active pane stays, but another pane closes, moves or is resized, and a different
-  one is then under the pointer. Pane moves are a new way to cause it. _Impact:_ rare and short, longer with a cursor that does not
-  blink. _Fix:_ `R265.31` and `R265.33`. The layout compared with is the one the last frame drew, already
-  kept for chrome damage. The active pane is recorded after the last step of a frame that can move focus.
-  `previous_active_pane_key` does not serve: it also differs on the frame after hovering moved focus, so
-  a fast sweep over three panes could stop on the second. _Tests:_ focus moved between frames, a pane
-  closing, a tab switch, the sweep, a change the frame made itself, a click, and for the layout another
-  pane closing, a move, an equal swap and a window resize. They repeat the pane loop's
+  (`drain_osc99_focus_requests`, which also runs with no frame drawn and while another window draws), and
+  the active pane's program exiting. The second review found a third, by running the decision code: the
+  active pane stays, but another pane closes, moves or is resized, and a different one is then under the
+  pointer. Pane moves are a new way to cause it. _Impact:_ rare and short, longer with a cursor that does
+  not blink. _Fix:_ `R265.31` and `R265.33`. The layout compared with is the one the last frame drew,
+  already kept for chrome damage. The active pane is recorded after the last step of a frame that can
+  move focus. `previous_active_pane_key` does not serve: it also differs on the frame after hovering
+  moved focus, so a fast sweep over three panes could stop on the second. _Tests:_ focus moved between
+  frames, a pane closing, a tab switch, the sweep, a change the frame made itself, a click, and for the
+  layout another pane closing, a move, an equal swap and a window resize. They repeat the pane loop's
   step and the place of the recording. **Fixed** (`R265.31`, `R265.33`).
 - **`265.C10` — A divider drag stops when a pane that names it exits** (`panes/mod.rs`, `SplitId`).
   Found by the branch review. If the program in either pane that names the dragged divider exits, the
@@ -4437,7 +4444,8 @@ fixing the first, also by reading.
 
   So the second case came from this branch. _Fix:_ a drag remembers every pane on each side and names
   the split by a survivor of each (`panes/split_drag.rs`). It resizes until a whole side is gone; the
-  split going away does not clear the drag state, so that the held button does nothing in a terminal. _Tests:_ both cases, both sides at once, several closes in a row, a whole side closing. The
+  split going away does not clear the drag state, so that the held button does nothing in a terminal.
+  _Tests:_ both cases, both sides at once, several closes in a row, a whole side closing. The
   wiring in `app_impl.rs` is only compiled. **Fixed** (`R265.32`). What is left is `FUTURE_PLANS.md`
   B.123: drag sensors are numbered by position.
 
