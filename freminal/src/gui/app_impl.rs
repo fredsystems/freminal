@@ -2878,13 +2878,10 @@ impl freminal_windowing::App for FreminalGui {
             // These are all cached TAIL chrome (each uses its own
             // `egui::Window`/`Area`, a distinct layer from the terminal
             // band's `LayerId::background()`).
-            // Floating "Save Layout" name-entry prompt.  Shown whenever the
-            // user clicked "Save Layout" in the Layouts menu.  Returns true
-            // exactly once (the frame the user confirms), at which point we
-            // enqueue the SaveLayout action for dispatch.
-            if self.show_save_layout_prompt(ctx) {
-                all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
-            }
+            // Floating "Save Layout" name-entry prompt, opened from the Layouts
+            // menu or by the Save Layout action. A name confirmed here is saved
+            // with the deferred actions, after the panes have been drawn.
+            let confirmed_layout_name = self.show_save_layout_prompt(ctx);
 
             // A tab drag covers the two filterable lists, for the frame that
             // ends it as well.
@@ -4403,6 +4400,9 @@ impl freminal_windowing::App for FreminalGui {
             });
             win.pending_terminal_band_range = band_shape_start..band_shape_end;
 
+            if let Some(name) = confirmed_layout_name {
+                self.save_layout_to_library(&name, &mut win);
+            }
             // Handle key actions that couldn't be dispatched at the input
             // layer because they require full GUI state.
             for action in all_deferred_actions {

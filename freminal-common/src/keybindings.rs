@@ -948,7 +948,11 @@ pub enum KeyAction {
     ///
     /// No default binding.
     LoadLayout,
-    /// Save the current session topology as a layout file.
+    /// Save every open window as a layout.
+    ///
+    /// Asks for a name first, as Save Layout in the Layouts menu does.
+    ///
+    /// No default binding.
     SaveLayout,
 
     // -- Configuration ---------------------------------------------------

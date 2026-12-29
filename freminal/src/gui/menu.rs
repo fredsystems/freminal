@@ -636,10 +636,7 @@ impl super::FreminalGui {
             .add(self.menu_button_for("Save Layout", KeyAction::SaveLayout))
             .clicked()
         {
-            // Open the floating name-entry prompt (rendered in update() via
-            // show_save_layout_prompt) and close the dropdown.
-            self.pending_save_layout = Some(String::new());
-            self.save_layout_prompt_just_opened = true;
+            self.open_save_layout_prompt();
             ui.close();
         }
 
@@ -3441,18 +3438,22 @@ impl super::FreminalGui {
         .inner
     }
 
+    /// Ask for the name to save the layout under.
+    ///
+    /// A prompt that is already open keeps what has been typed into it, and
+    /// its name field takes the focus again.
+    pub(super) fn open_save_layout_prompt(&mut self) {
+        self.pending_save_layout.get_or_insert_with(String::new);
+        self.save_layout_prompt_just_opened = true;
+    }
+
     /// Show the floating "Save Layout" name-entry prompt.
     ///
-    /// Rendered every frame when `pending_save_layout` is `Some`.  Returns
-    /// `true` exactly once — on the frame when the user confirms the save —
-    /// which the caller should use to dispatch `KeyAction::SaveLayout`.
-    ///
-    /// The prompt is dismissed (setting `pending_save_layout` back to `None`)
-    /// on both Save and Cancel.
-    pub(super) fn show_save_layout_prompt(&mut self, ctx: &egui::Context) -> bool {
-        if self.pending_save_layout.is_none() {
-            return false;
-        }
+    /// Call every frame: it draws while `pending_save_layout` is `Some`.
+    /// Returns the name on the frame the user confirms it, for the caller to
+    /// save the layout under. Both Save and Cancel close the prompt.
+    pub(super) fn show_save_layout_prompt(&mut self, ctx: &egui::Context) -> Option<String> {
+        self.pending_save_layout.as_ref()?;
 
         let mut confirmed = false;
         let mut cancelled = false;
@@ -3504,17 +3505,13 @@ impl super::FreminalGui {
                 });
             });
 
-        if confirmed || cancelled {
-            self.pending_save_layout = if confirmed {
-                // Leave the name in place so `dispatch_deferred_action` can
-                // read it via `pending_save_layout.take()`.
-                self.pending_save_layout.clone()
-            } else {
-                None
-            };
+        if confirmed {
+            return self.pending_save_layout.take();
         }
-
-        confirmed
+        if cancelled {
+            self.pending_save_layout = None;
+        }
+        None
     }
 }
 
@@ -9886,6 +9883,105 @@ mod tests {
         layouts_frame(&ctx, &mut gui, &mut win, vec![key(egui::Key::Enter)]);
 
         assert_eq!(queued_file(&gui), None, "Enter loaded a neighbour");
+        assert_eq!(gui.pending_save_layout, None);
+    }
+
+    // ---- the Save Layout prompt ----
+
+    #[test]
+    fn the_save_layout_menu_entry_and_action_open_the_same_prompt() {
+        let (mut by_menu, mut menu_win) = app_with_window();
+        let ctx = egui::Context::default();
+        let texts = layouts_frame(&ctx, &mut by_menu, &mut menu_win, Vec::new());
+        let pos = texts
+            .iter()
+            .find_map(|(text, rect)| (text == "Save Layout").then(|| rect.center()))
+            .expect("the Save Layout entry");
+        layouts_frame(
+            &ctx,
+            &mut by_menu,
+            &mut menu_win,
+            vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
+        );
+        layouts_frame(
+            &ctx,
+            &mut by_menu,
+            &mut menu_win,
+            vec![pointer_button(pos, false)],
+        );
+
+        let (mut by_action, mut action_win) = app_with_window();
+        by_action.apply_deferred_action(KeyAction::SaveLayout, &mut action_win, window_id());
+
+        assert_eq!(by_menu.pending_save_layout.as_deref(), Some(""));
+        assert_eq!(by_action.pending_save_layout, by_menu.pending_save_layout);
+        assert_eq!(
+            by_action.save_layout_prompt_just_opened,
+            by_menu.save_layout_prompt_just_opened
+        );
+    }
+
+    /// Draw the Save Layout prompt for one frame under `events`.
+    fn save_prompt_frame(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        events: Vec<egui::Event>,
+    ) -> Option<String> {
+        let raw_input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut confirmed = None;
+        let output = ctx.run_ui(raw_input, |ui| {
+            confirmed = gui.show_save_layout_prompt(ui.ctx());
+        });
+        output.drop_without_applying_deltas();
+        confirmed
+    }
+
+    /// A prompt that has been on screen long enough for its field to have the
+    /// focus, with `typed` entered into it.
+    fn save_prompt_with(typed: &str) -> (FreminalGui, egui::Context) {
+        let (mut gui, _win) = app_with_window();
+        let ctx = egui::Context::default();
+        gui.open_save_layout_prompt();
+        for _ in 0..2 {
+            save_prompt_frame(&ctx, &mut gui, Vec::new());
+        }
+        if !typed.is_empty() {
+            let text = egui::Event::Text(typed.to_owned());
+            save_prompt_frame(&ctx, &mut gui, vec![text]);
+        }
+        (gui, ctx)
+    }
+
+    #[test]
+    fn enter_in_the_save_layout_prompt_returns_the_name_and_closes_it() {
+        let (mut gui, ctx) = save_prompt_with("work");
+
+        let confirmed = save_prompt_frame(&ctx, &mut gui, vec![key(egui::Key::Enter)]);
+
+        assert_eq!(confirmed.as_deref(), Some("work"));
+        assert_eq!(gui.pending_save_layout, None);
+    }
+
+    #[test]
+    fn enter_in_the_save_layout_prompt_does_nothing_without_a_name() {
+        let (mut gui, ctx) = save_prompt_with("");
+
+        let confirmed = save_prompt_frame(&ctx, &mut gui, vec![key(egui::Key::Enter)]);
+
+        assert_eq!(confirmed, None);
+        assert_eq!(gui.pending_save_layout.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn escape_closes_the_save_layout_prompt_without_a_name() {
+        let (mut gui, ctx) = save_prompt_with("work");
+
+        let confirmed = save_prompt_frame(&ctx, &mut gui, vec![key(egui::Key::Escape)]);
+
+        assert_eq!(confirmed, None);
         assert_eq!(gui.pending_save_layout, None);
     }
 
