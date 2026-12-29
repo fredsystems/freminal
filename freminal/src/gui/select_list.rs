@@ -26,6 +26,7 @@ use std::ffi::OsString;
 use egui::{Align2, Color32, Frame, Key};
 
 use super::hover_cursor::HoverAffordance;
+use super::window_overlay::window_layer;
 
 /// Whether the keyboard moved the selection this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,12 +311,10 @@ pub(super) struct ListWindow {
 }
 
 impl ListWindow {
-    /// The egui layer [`show_list_window`] draws this window in.
-    ///
-    /// `Foreground` is the order of the panes' search bars and history lists,
-    /// so that whichever of them has the keyboard can be drawn above the rest.
+    /// The egui layer [`show_list_window`] draws this window in (see
+    /// [`window_layer`]).
     pub(super) fn layer(self) -> egui::LayerId {
-        egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(Some(self.title)))
+        window_layer(self.title)
     }
 }
 

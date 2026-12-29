@@ -36,6 +36,7 @@ mod paste;
 mod protocol;
 mod wire;
 
+use crate::gui::window_overlay::window_layer;
 use std::collections::VecDeque;
 
 use freminal_common::buffer_states::consent::{ConsentId, ConsentNotAsked};
@@ -395,6 +396,12 @@ pub(in crate::gui) struct ConsentQueue {
     /// The prompt drawn as the head on the last frame. A head that differs
     /// from it is on screen for the first time and cannot be answered yet.
     drawn_head: Option<ConsentPromptId>,
+    /// The head that is owed one more frame before it can be answered,
+    /// because something else was in the foreground when it first appeared.
+    owed_a_frame: Option<ConsentPromptId>,
+    /// The layer the last head was drawn in. It is still counted as on screen
+    /// for the frame after that prompt leaves, and is not something else.
+    drawn_layer: Option<egui::LayerId>,
     /// The raw value of the next [`ConsentPromptId`].
     next_id: u64,
 }
@@ -537,7 +544,7 @@ impl ConsentQueue {
     /// the one on screen and has been drawn. `None` otherwise: a close prompt
     /// that is not shown is never answered by a key.
     pub(in crate::gui) fn take_shown_close(&mut self) -> Option<ConsentRequest> {
-        let drawn = self.drawn_head;
+        let drawn = self.drawn_head.filter(|&id| self.owed_a_frame != Some(id));
         let shown_is_close = self.entries.front().is_some_and(|entry| {
             entry.request.kind() == RequestKind::Close && drawn == Some(entry.id)
         });
@@ -583,6 +590,13 @@ impl ConsentQueue {
         id
     }
 
+    /// The egui layer the head prompt is drawn in.
+    pub(in crate::gui) fn layer(&self) -> Option<egui::LayerId> {
+        self.entries
+            .front()
+            .map(|head| window_layer(head.request.title()))
+    }
+
     /// Render the head prompt for one frame and return what the user did.
     ///
     /// Only the head is drawn. When the user resolves it, it leaves the queue
@@ -596,8 +610,27 @@ impl ConsentQueue {
         // A prompt that has just become the head, however it got there, is
         // shown but not answerable until it has been on screen for a frame: the
         // keys and clicks of this frame were meant for whatever came before.
-        let first_draw = self.drawn_head != Some(head.id);
+        //
+        // With something else in the foreground, one frame is not enough.
+        // egui measures a window it has not shown before in a pass that paints
+        // nothing, and a window it has shown before stays below what was
+        // pressed as it arrived, so the first frame may show the other thing
+        // on top.
+        let layer = window_layer(head.request.title());
+        let first_draw = if self.drawn_head == Some(head.id) {
+            self.owed_a_frame.take() == Some(head.id)
+        } else {
+            let before = self.drawn_layer;
+            let company = ctx.memory(|memory| {
+                memory.areas().visible_layer_ids().iter().any(|&other| {
+                    other.order == layer.order && other != layer && Some(other) != before
+                })
+            });
+            self.owed_a_frame = company.then_some(head.id);
+            true
+        };
         self.drawn_head = Some(head.id);
+        self.drawn_layer = Some(layer);
 
         let repeat = head.request.key_repeat();
         let escape = key_state(ctx, egui::Key::Escape, repeat);
@@ -633,6 +666,8 @@ impl ConsentQueue {
         let confirm_label = head.request.confirm_label();
         let cancel_label = head.request.cancel_label();
         egui::Window::new(title)
+            .id(layer.id)
+            .order(layer.order)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])

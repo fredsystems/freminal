@@ -226,8 +226,9 @@ impl ToastStack {
         for (i, out) in outputs.iter().enumerate() {
             let [min_x, min_y, max_x, max_y] = out.hit_rect_logical;
             let rect = egui::Rect::from_min_max(egui::pos2(min_x, min_y), egui::pos2(max_x, max_y));
-            let clicked = egui::Area::new(egui::Id::unique(("toast_interaction", i)))
-                .order(egui::Order::Foreground)
+            let layer = click_area_layer(i);
+            let clicked = egui::Area::new(layer.id)
+                .order(layer.order)
                 .interactable(true)
                 .fixed_pos(rect.min)
                 .show(ctx, |ui| {
@@ -263,6 +264,16 @@ impl ToastStack {
             self.press = None;
         }
     }
+}
+
+/// The egui layer of the click area of the `index`th toast shown. A toast is
+/// painted above every area, so this is raised above whatever it overlaps
+/// (see `FreminalGui::raise_keyboard_owner`).
+pub(in crate::gui) fn click_area_layer(index: usize) -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique(("toast_interaction", index)),
+    )
 }
 
 /// How button `n` of toast `id` looks, given what is under the pointer

@@ -1801,24 +1801,43 @@ not a side fix. **Scope:** Small to Medium.
 
 ### B.109 — The Close Prompt Outlives What It Asks About
 
-**Severity: Low** | **Reference: `78.C16`, `R78.27`, `R78.28`**
+**Severity: Low to Medium (a key can answer a prompt before it is visible)** | **Reference: `78.C16`, `R78.27`,
+`R78.28`, `R78.40`**
 
 **This is an old fault that a louder one used to hide.** The prompt that asks before closing a tab or pane
 with a running command has always stayed open when that tab or pane closed by itself. Confirming then used to
-close a different one; since `R78.27` it does nothing, so only the lingering is left. So the user is asked about something that no longer exists, and
-answering has no effect.
+close a different one; since `R78.27` it does nothing, so only the lingering is left: the user is asked about
+something that no longer exists, and answering has no effect.
 
 **Two related cases,** found by reading, both older than Task 78, and both when the target has become the last
 one in the window while the prompt was open. Confirming the close of a **tab** does nothing, because
 `close_tabs_by_id` refuses to close every tab. Confirming the close of a **pane** asks a second time, because
 closing the window goes through its own check. Treat both as a window close the user has confirmed.
 
+**A key already on its way can answer a prompt before it has ever been visible,** once for each kind of prompt
+in a session. Which key matters: plain Enter confirms only the broadcast prompt, and then what is typed next goes
+to every pane of the tab. A close prompt is confirmed by Ctrl+Enter or by the force-close key, and a paste by
+Ctrl+Enter (Cmd+Enter on macOS), which are seldom pressed by chance; if one is, a running command ends and the
+user never saw the question. Escape cancels any of them unseen, which is harmless.
+It is the fault Task 78's work on the close prompt began with, answering something other than what was shown,
+narrowed to a single frame and a first appearance. Older than Task 78 (`R78.40`).
+
+- _Cause:_ the first time a window of a given title is shown, egui measures it in a frame that paints nothing,
+  and `ConsentQueue::show` counts that frame as the one the prompt was on screen for.
+- _Affected:_ paste, broadcast and close prompts. **Not permission requests from programs:** they wait for their
+  arming delay, so there is nothing to fix there.
+- _Partly closed:_ Task 78 added a second frame when anything else is in the foreground (`owed_a_frame`).
+- _Cost:_ **45 existing tests answer a prompt on its second frame,** and always waiting for the extra one
+  changes them all. That is what makes this a task and not a fix, and 45 mechanical edits are 45 chances to hide
+  a real change: read each, do not replace them in bulk.
+
 **Approach:** the prompt closes itself when its target goes, as `ConsentQueue::drop_closed_pane_prompts` does
 for protocol prompts, which leaves close prompts alone today: a pane by its id, a tab by its id, a group when
 the last of the tabs it named has gone. The list of running commands it shows can be out of date for the same
 reason; decide whether it follows. Tests: each kind of target goes while the prompt is open; another tab or
 pane going leaves it open.
-**Trigger:** the next work on the consent prompts; B.107 uses the same prompt. **Scope:** Small.
+**Trigger:** the next work on the consent prompts; B.107 uses the same prompt. **Scope:** Small, except the early
+key: medium, for its tests.
 
 ---
 

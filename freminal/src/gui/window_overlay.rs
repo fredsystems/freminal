@@ -35,9 +35,13 @@
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
+use super::group_editor::editor_layer;
+use super::menu::{ABOUT_TITLE, SAVE_LAYOUT_TITLE};
 use super::panes::PaneId;
 use super::select_list::ListInput;
+use super::toast::click_area_layer;
 use super::view_state::ViewState;
+use super::welcome::WINDOW_TITLE as WELCOME_TITLE;
 use super::window::PerWindowState;
 
 /// Declare an enum from one list, so that a variant
@@ -249,6 +253,16 @@ pub(super) fn pointer_reach(
     } else {
         PointerReach::Covered
     }
+}
+
+/// The egui layer of a window titled `title` that takes the keyboard. Its
+/// drawing code and [`FreminalGui::raise_keyboard_owner`] both use it.
+///
+/// `Foreground` is the order of the panes' search bars and history lists, so
+/// that whatever has the keyboard can be drawn above them. The identity is
+/// the one egui gives a window of that title.
+pub(super) fn window_layer(title: &str) -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(Some(title)))
 }
 
 /// Whether an overlay is open.
@@ -509,18 +523,15 @@ impl FreminalGui {
         KeyboardOwner::Terminal(win.tabs.active_tab().active_pane)
     }
 
-    /// Draw whatever has the keyboard above what it overlaps: a pane's search
-    /// bar or history list, or a filterable list. What is seen on top is then
-    /// what gets the keys and the clicks.
+    /// Draw whatever has the keyboard above what it overlaps: a dialog or
+    /// editor, a filterable list, or a pane's search bar or history list. What
+    /// is seen on top is then what gets the keys and the clicks. A toast is
+    /// painted above all of them, so its click area goes above them too.
     ///
-    /// Call once, at the **end** of the frame, after every change of focus.
-    /// egui resolves a frame's clicks against the order the previous frame
-    /// ended with, so a change of owner raised here gets the next click.
-    ///
-    /// Dialogs are not raised: egui draws their windows below the panes'
-    /// surfaces whatever is done here. Nothing is raised while a right-click
-    /// menu is open, which has to stay on top. A toast is painted above every
-    /// area, but a click where one overlaps the owner goes to the owner.
+    /// Call once, at the **end** of the frame, after every change of focus
+    /// and after the toasts are drawn. egui resolves a frame's clicks against
+    /// the order the previous frame ended with, so a change of owner raised
+    /// here gets the next click.
     pub(super) fn raise_keyboard_owner(
         &self,
         ctx: &egui::Context,
@@ -529,6 +540,39 @@ impl FreminalGui {
         tab_popup: TabBarPopup,
         drag: TabBarDragState,
     ) {
+        // Only what is on screen: raising a layer that is not drawn would
+        // leave an invisible area in the pointer's way for a frame. egui
+        // puts an area on top by itself in the frame it first appears.
+        let on_screen = |layer: &egui::LayerId| ctx.memory(|m| m.areas().is_visible(layer));
+        let owner = self
+            .owner_layer_to_raise(ctx, win, menu, tab_popup, drag)
+            .filter(on_screen);
+        if let Some(owner) = owner {
+            ctx.move_to_top(owner);
+        }
+        for index in 0..win.published.chrome_toast_rects().len() {
+            let toast = click_area_layer(index);
+            ctx.move_to_top(toast);
+            // Layers raised in one frame keep the order they had, so raising
+            // the toast after the owner does not put it above the owner.
+            // Making it the owner's sublayer does.
+            if let Some(owner) = owner {
+                ctx.set_sublayer(owner, toast);
+            }
+        }
+    }
+
+    /// The layer of what has the keyboard, if it has one and nothing it must
+    /// stay under is open: a right-click menu, or a popup such as the list of
+    /// a combo box.
+    fn owner_layer_to_raise(
+        &self,
+        ctx: &egui::Context,
+        win: &PerWindowState,
+        menu: MenuDropdown,
+        tab_popup: TabBarPopup,
+        drag: TabBarDragState,
+    ) -> Option<egui::LayerId> {
         let context_menu_open = win
             .tabs
             .active_tab()
@@ -539,8 +583,8 @@ impl FreminalGui {
                     .iter()
                     .any(|pane| pane.view_state.context_menu_pos.is_some())
             });
-        if context_menu_open {
-            return;
+        if context_menu_open || egui::Popup::is_any_open(ctx) {
+            return None;
         }
         let samples = KeyboardSamples {
             held: None,
@@ -551,32 +595,37 @@ impl FreminalGui {
                 drawn: drag,
             },
         };
-        let layer = match self.keyboard_owner(win, samples) {
+        match self.keyboard_owner(win, samples) {
             KeyboardOwner::Pane(pane, surface) => Some(surface.layer(pane)),
-            KeyboardOwner::Overlay(overlay) => match overlay {
-                WindowOverlay::PresetPicker => win.preset_picker.layer(),
-                WindowOverlay::LayoutPicker => win.layout_picker.layer(),
-                WindowOverlay::ConsentPrompt
-                | WindowOverlay::TabRenameEditor
-                | WindowOverlay::TabGroupEditor
-                | WindowOverlay::SaveLayoutPrompt
-                | WindowOverlay::About
-                | WindowOverlay::Welcome => None,
-            },
+            KeyboardOwner::Overlay(overlay) => self.overlay_layer(win, overlay),
             KeyboardOwner::Menu
             | KeyboardOwner::TabBarPopup
             | KeyboardOwner::TabDrag
             | KeyboardOwner::ClosingOverlay(_)
             | KeyboardOwner::EndingTabDrag
             | KeyboardOwner::Terminal(_) => None,
-        };
-        // Only what is on screen: raising a layer that is not drawn would
-        // leave an invisible area in the pointer's way for a frame. egui
-        // puts an area on top by itself in the frame it first appears.
-        if let Some(layer) = layer
-            && ctx.memory(|memory| memory.areas().is_visible(&layer))
-        {
-            ctx.move_to_top(layer);
+        }
+    }
+
+    /// The layer `overlay` is drawn in, if it is open and has one of its own.
+    fn overlay_layer(&self, win: &PerWindowState, overlay: WindowOverlay) -> Option<egui::LayerId> {
+        if self.overlay_state(win, overlay) == OverlayState::Closed {
+            return None;
+        }
+        match overlay {
+            WindowOverlay::ConsentPrompt => win.consent.layer(),
+            // A text field inside the tab bar's own layer, which the panes'
+            // surfaces do not share: there is no window of its own to raise.
+            WindowOverlay::TabRenameEditor => None,
+            WindowOverlay::TabGroupEditor => win
+                .group_editor
+                .as_ref()
+                .map(|editor| editor_layer(editor.group)),
+            WindowOverlay::SaveLayoutPrompt => Some(window_layer(SAVE_LAYOUT_TITLE)),
+            WindowOverlay::About => Some(window_layer(ABOUT_TITLE)),
+            WindowOverlay::Welcome => Some(window_layer(WELCOME_TITLE)),
+            WindowOverlay::PresetPicker => win.preset_picker.layer(),
+            WindowOverlay::LayoutPicker => win.layout_picker.layer(),
         }
     }
 
@@ -816,6 +865,10 @@ mod tests {
         /// A pane to give the focus once this frame has drawn, as hovering
         /// one does.
         focus_at_end: Option<PaneId>,
+        /// Where the panes start.
+        panes_top: f32,
+        /// Where to draw a popup, as a combo box in a dialog opens one.
+        popup: Option<Pos2>,
     }
 
     /// What one frame decided and painted.
@@ -914,6 +967,8 @@ mod tests {
             win,
             divider: 400.0,
             focus_at_end: None,
+            panes_top: PANES_TOP,
+            popup: None,
         }
     }
 
@@ -927,12 +982,46 @@ mod tests {
         (app, ids[0], ids[1])
     }
 
+    /// The toast stack, as `App::update` draws it after the panes.
+    fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState) {
+        win.published.clear_chrome_toast_rects();
+        let mut stack = gui.toasts.borrow_mut();
+        if stack.is_empty() {
+            return;
+        }
+        let resources = crate::gui::toast::ToastFrameResources {
+            render_state: &win.toast_render_state,
+            font_manager: win.terminal_widget.font_manager_mut(),
+        };
+        let outcome = stack.show(ctx, SCREEN, WindowId::for_test(1), |_| None, resources, 1.0);
+        win.published.publish_chrome_toast_rects(outcome.rects);
+    }
+
+    const POPUP_SIZE: egui::Vec2 = egui::vec2(60.0, 20.0);
+
+    fn popup_id() -> egui::Id {
+        egui::Id::unique("test_popup")
+    }
+
+    fn draw_popup(ui: &egui::Ui, at: Pos2) {
+        egui::Popup::new(popup_id(), ui.ctx().clone(), at, ui.layer_id())
+            .open_memory(egui::SetOpenCommand::Bool(true))
+            .show(|ui| {
+                ui.allocate_exact_size(POPUP_SIZE, egui::Sense::click());
+            });
+    }
+
     /// Each drawn pane's search bar and history list, as `frame.owner` says.
-    fn draw_panes(ui: &mut egui::Ui, win: &mut PerWindowState, divider: f32, frame: &mut AppFrame) {
+    fn draw_panes(
+        ui: &mut egui::Ui,
+        win: &mut PerWindowState,
+        (divider, panes_top): (f32, f32),
+        frame: &mut AppFrame,
+    ) {
         let seed = vec!["ls".to_owned()];
         let (recent, texts) = (VecDeque::new(), HashMap::new());
         let zoomed = win.tabs.active_tab().zoomed_pane;
-        let area = SCREEN.with_min_y(PANES_TOP);
+        let area = SCREEN.with_min_y(panes_top);
         for (index, pane) in panes(win).into_iter().enumerate() {
             if zoomed.is_some_and(|zoomed| zoomed != pane) {
                 continue;
@@ -989,6 +1078,8 @@ mod tests {
                 win,
                 divider,
                 focus_at_end,
+                panes_top,
+                popup: popup_at,
             } = self;
             let raw = egui::RawInput {
                 screen_rect: Some(SCREEN),
@@ -1041,10 +1132,14 @@ mod tests {
                         drag,
                     },
                 );
-                draw_panes(ui, win, *divider, &mut frame);
+                draw_panes(ui, win, (*divider, *panes_top), &mut frame);
+                if let Some(at) = *popup_at {
+                    draw_popup(ui, at);
+                }
                 if let Some(pane) = focus_at_end.take() {
                     win.tabs.active_tab_mut().active_pane = pane;
                 }
+                draw_toasts(ui.ctx(), gui, win);
                 gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
             });
             frame.labels = output
@@ -1971,5 +2066,369 @@ mod tests {
                 pair(escape, TabGroupEditor, SaveLayoutPrompt),
             ]
         );
+    }
+
+    // ── dialogs over a pane's surfaces ──────────────────────────────
+
+    /// The egui area `overlay` is drawn in, if it has one of its own.
+    fn overlay_area(win: &PerWindowState, overlay: WindowOverlay) -> Option<egui::Id> {
+        let window = |title: &str| egui::Id::unique(Some(title));
+        match overlay {
+            // What `open` asks: to close a pane.
+            WindowOverlay::ConsentPrompt => Some(window("Close \u{2014} Running Commands")),
+            // A text field inside the tab bar.
+            WindowOverlay::TabRenameEditor => None,
+            WindowOverlay::TabGroupEditor => win
+                .group_editor
+                .as_ref()
+                .map(|editor| egui::Id::unique(("group_editor", editor.group))),
+            WindowOverlay::SaveLayoutPrompt => Some(window("Save Layout")),
+            WindowOverlay::About => Some(window("About Freminal")),
+            WindowOverlay::Welcome => Some(window("Welcome to Freminal")),
+            WindowOverlay::PresetPicker => Some(window("New Tab with Preset")),
+            WindowOverlay::LayoutPicker => Some(window("Load Layout")),
+        }
+    }
+
+    /// Which pane has a surface open, relative to the focus.
+    #[derive(Debug, Clone, Copy)]
+    enum Where {
+        Focused,
+        Other,
+    }
+
+    /// `surface` open in the left pane, then `overlay`, placed so that they
+    /// overlap. Returns the app, the left pane, the overlay's area and a
+    /// point both cover.
+    fn dialog_over(
+        overlay: WindowOverlay,
+        surface: PaneSurface,
+        place: Where,
+    ) -> Option<(App, PaneId, egui::Id, Pos2)> {
+        for panes_top in [200.0, 40.0, 260.0] {
+            for divider in [400.0, 600.0, 200.0] {
+                let (mut app, left, right) = split_app();
+                (app.panes_top, app.divider) = (panes_top, divider);
+                surface.open(view(&mut app.win, left));
+                app.settle();
+                if matches!(place, Where::Other) {
+                    focus(&mut app, right);
+                }
+                open(&mut app.gui, &mut app.win, overlay);
+                app.settle();
+                app.settle();
+                let area = overlay_area(&app.win, overlay)?;
+                let drawn = app.ctx.memory(|memory| memory.area_rect(area))?;
+                let both = drawn.intersect(surface_rect(&app, surface, left));
+                if both.is_positive() {
+                    return Some((app, left, area, both.center()));
+                }
+            }
+        }
+        panic!("{overlay:?} never overlaps {surface:?}");
+    }
+
+    #[test]
+    fn every_dialog_is_drawn_above_a_panes_surfaces_and_takes_their_clicks() {
+        for overlay in WindowOverlay::ALL {
+            for surface in PaneSurface::ALL {
+                for place in [Where::Focused, Where::Other] {
+                    // A filterable list is hidden while the focused pane has a
+                    // surface open, and the rename editor is in the tab bar.
+                    let hidden = matches!(
+                        (overlay.pane_list_precedence(), place),
+                        (PaneListPrecedence::PaneList, Where::Focused)
+                    ) || overlay == WindowOverlay::TabRenameEditor;
+                    if hidden {
+                        continue;
+                    }
+                    let what = format!("{overlay:?} over {surface:?}, {place:?}");
+                    let (mut app, _left, area, at) =
+                        dialog_over(overlay, surface, place).expect("it has an area");
+                    assert_eq!(top_at(&app, at), Some(area), "{what}");
+                    app.frame(vec![egui::Event::PointerMoved(at)]);
+                    for pressed in [true, false] {
+                        let got = app.frame(vec![button(at, pressed)]);
+                        assert_eq!(got.list_actions(), [], "{what}");
+                        assert_eq!(got.bar_actions(), [], "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn of_two_dialogs_the_owner_is_on_top() {
+        let mut compared = 0;
+        let dialogs: Vec<_> = WindowOverlay::ALL
+            .into_iter()
+            .filter(|overlay| overlay.pane_list_precedence() == PaneListPrecedence::Overlay)
+            .collect();
+        for (index, &first) in dialogs.iter().enumerate() {
+            for &second in dialogs.iter().skip(index + 1) {
+                let mut app = app(1);
+                // The owner first, so that the other is the newer window.
+                open(&mut app.gui, &mut app.win, first);
+                app.settle();
+                open(&mut app.gui, &mut app.win, second);
+                app.settle();
+                app.settle();
+                let (Some(owner), Some(other)) = (
+                    overlay_area(&app.win, first),
+                    overlay_area(&app.win, second),
+                ) else {
+                    continue;
+                };
+                let both = area_rect(&app, owner).intersect(area_rect(&app, other));
+                if both.is_positive() {
+                    assert_eq!(
+                        top_at(&app, both.center()),
+                        Some(owner),
+                        "{first:?} {second:?}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        // The four centred windows overlap each other. The group editor hangs
+        // under the tab bar and reaches only one of them.
+        assert_eq!(compared, 7);
+    }
+
+    fn broadcast(app: &mut App) {
+        let prompt = crate::gui::consent::BroadcastPrompt {
+            tab_id: app.win.tabs.active_tab().id,
+            pane_count: 2,
+        };
+        app.win.consent.open_broadcast(prompt);
+    }
+
+    /// Press Enter in every frame from the prompt's arrival. When one answers
+    /// it, the frame before must have painted it on top of the list.
+    fn assert_answered_only_on_top(app: &mut App, pane: PaneId, arriving: Vec<egui::Event>) {
+        const TITLE: &str = "Enable Broadcast Input";
+        let area = egui::Id::unique(Some(TITLE));
+        let list = surface_rect(app, PaneSurface::CommandHistory, pane);
+        broadcast(app);
+        let mut events = arriving;
+        let mut seen_on_top = false;
+        for frame in 0..8 {
+            events.extend(key(egui::Key::Enter));
+            let got = app.frame(std::mem::take(&mut events));
+            if got.prompt != ConsentOutcome::Idle {
+                assert!(seen_on_top, "frame {frame} answered a prompt not on top");
+                return;
+            }
+            let drawn = area_rect(app, area);
+            let both = drawn.intersect(list);
+            assert!(both.is_positive(), "setup: {drawn:?} {list:?}");
+            seen_on_top = got.labels.iter().any(|(text, _)| text == TITLE)
+                && top_at(app, both.center()) == Some(area);
+        }
+        panic!("the prompt was never answered");
+    }
+
+    #[test]
+    fn a_prompt_arriving_over_a_list_is_answered_only_once_it_is_on_top() {
+        let (mut app, pane) = list_app(1);
+        assert_answered_only_on_top(&mut app, pane, Vec::new());
+    }
+
+    /// Its window has been shown before, so egui still has its place in the
+    /// order, below the list, and the list is pressed as it arrives.
+    #[test]
+    fn a_prompt_arriving_while_the_list_is_pressed_is_answered_only_once_on_top() {
+        let mut app = app(1);
+        let pane = app.active();
+        broadcast(&mut app);
+        app.settle();
+        app.frame(key(egui::Key::Escape));
+        app.settle();
+        PaneSurface::CommandHistory.open(view(&mut app.win, pane));
+        app.settle();
+        // Above the dialog's place, on the list's title.
+        let title = app.settle().label("Command history");
+        app.frame(vec![egui::Event::PointerMoved(title)]);
+        assert_answered_only_on_top(&mut app, pane, vec![button(title, true)]);
+    }
+
+    #[test]
+    fn a_force_close_waits_for_the_prompt_to_be_on_top() {
+        let (mut app, pane) = list_app(1);
+        app.win
+            .consent
+            .open_close(crate::gui::consent::ClosePrompt {
+                scope: crate::gui::close_guard::CloseScope::Pane(pane),
+                running: Vec::new(),
+            });
+        app.frame(Vec::new());
+        assert!(app.win.consent.take_shown_close().is_none(), "one frame in");
+        app.frame(Vec::new());
+        assert!(app.win.consent.take_shown_close().is_some());
+    }
+
+    #[test]
+    fn a_popup_opened_over_a_dialog_stays_above_it() {
+        let mut app = app(1);
+        app.win
+            .consent
+            .open_close(crate::gui::consent::ClosePrompt {
+                scope: crate::gui::close_guard::CloseScope::Pane(app.active()),
+                running: Vec::new(),
+            });
+        app.settle();
+        let area = overlay_area(&app.win, WindowOverlay::ConsentPrompt).expect("an area");
+        let at = area_rect(&app, area).center();
+        app.popup = Some(at);
+        app.settle();
+        app.settle();
+        let inside = at + egui::vec2(20.0, 15.0);
+        assert_eq!(top_at(&app, inside), Some(popup_id()));
+    }
+
+    // ── toasts ──────────────────────────────────────────────────────
+
+    /// Show a toast that has already arrived in the middle of the window.
+    fn toast(app: &mut App) -> Rect {
+        app.gui.toasts.borrow_mut().push_arrived(
+            "toasted",
+            crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+        );
+        app.settle();
+        app.win.published.chrome_toast_rects()[0]
+    }
+
+    fn toasts(app: &App) -> usize {
+        app.gui.toasts.borrow().len()
+    }
+
+    /// Which of the toast and what it overlaps came first. egui puts whatever
+    /// appears on top, so only one already covered shows that the toast is
+    /// held above.
+    #[derive(Debug, Clone, Copy)]
+    enum Arrives {
+        ToastLast,
+        ToastFirst,
+    }
+
+    const ARRIVALS: [Arrives; 2] = [Arrives::ToastLast, Arrives::ToastFirst];
+
+    /// Run `open` and push a toast, in the order `arrives` says.
+    fn open_with_toast(app: &mut App, arrives: Arrives, open: impl FnOnce(&mut App)) -> Rect {
+        match arrives {
+            Arrives::ToastLast => {
+                open(app);
+                app.settle();
+                toast(app)
+            }
+            Arrives::ToastFirst => {
+                let rect = toast(app);
+                open(app);
+                app.settle();
+                app.settle();
+                rect
+            }
+        }
+    }
+
+    /// A picker with rows above, under and below where a toast appears.
+    fn long_picker(arrives: Arrives) -> (App, Rect) {
+        let mut app = app(1);
+        let template = app.gui.discovered_layouts[0].clone();
+        app.gui.discovered_layouts = (0..9)
+            .map(|i| {
+                let mut layout = template.clone();
+                layout.name = format!("layout-{i}");
+                layout.path = format!("/nonexistent/layout-{i}.toml").into();
+                layout
+            })
+            .collect();
+        let rect = open_with_toast(&mut app, arrives, |app| app.win.layout_picker.open());
+        (app, rect)
+    }
+
+    #[test]
+    fn a_toast_over_a_picker_takes_the_click() {
+        for arrives in ARRIVALS {
+            let (mut app, rect) = long_picker(arrives);
+            let rows = app.settle().labels;
+            let under = rows
+                .iter()
+                .find(|(text, at)| text.starts_with("layout-") && rect.y_range().contains(at.y))
+                .map(|(_, at)| Pos2::new(rect.center().x, at.y))
+                .expect("a row under the toast");
+
+            app.click(under);
+
+            assert_eq!(toasts(&app), 0, "the toast was clicked");
+            assert!(app.win.layout_picker.is_open());
+            assert!(app.gui.pending_load_layout.is_none());
+        }
+    }
+
+    #[test]
+    fn next_to_a_toast_the_owner_still_gets_the_click() {
+        for arrives in ARRIVALS {
+            let (mut app, rect) = long_picker(arrives);
+            let clear = app
+                .settle()
+                .labels
+                .iter()
+                .find(|(text, at)| text.starts_with("layout-") && !rect.y_range().contains(at.y))
+                .map(|&(_, at)| at)
+                .expect("a row clear of the toast");
+
+            app.click(clear);
+
+            assert!(!app.win.layout_picker.is_open(), "the row was chosen");
+            assert!(app.gui.toasts.borrow().holds("toasted"));
+        }
+    }
+
+    #[test]
+    fn a_toast_over_a_history_list_takes_the_click() {
+        for arrives in ARRIVALS {
+            let mut app = app(1);
+            let pane = app.active();
+            app.panes_top = 260.0;
+            let rect = open_with_toast(&mut app, arrives, |app| {
+                PaneSurface::CommandHistory.open(view(&mut app.win, pane));
+            });
+            let both = rect.intersect(surface_rect(&app, PaneSurface::CommandHistory, pane));
+            assert!(both.is_positive(), "setup: {rect:?}");
+
+            app.frame(vec![egui::Event::PointerMoved(both.center())]);
+            for pressed in [true, false] {
+                let got = app.frame(vec![button(both.center(), pressed)]);
+                assert_eq!(got.list_actions(), []);
+            }
+
+            assert_eq!(toasts(&app), 0, "the toast was clicked");
+            app.settle();
+            // With no toast shown the list is what is there again.
+            assert_eq!(
+                top_at(&app, both.center()),
+                Some(PaneSurface::CommandHistory.area_id(pane))
+            );
+        }
+    }
+
+    #[test]
+    fn a_toast_over_a_dialog_takes_the_click() {
+        for arrives in ARRIVALS {
+            let mut app = app(1);
+            let rect = open_with_toast(&mut app, arrives, |app| {
+                app.gui.about_window_open = true;
+            });
+            let area = overlay_area(&app.win, WindowOverlay::About).expect("an area");
+            let both = rect.intersect(area_rect(&app, area));
+            assert!(both.is_positive(), "setup: {rect:?}");
+            assert_ne!(top_at(&app, both.center()), Some(area));
+
+            app.click(both.center());
+
+            assert_eq!(toasts(&app), 0, "the toast was clicked");
+            assert!(app.gui.about_window_open);
+        }
     }
 }

@@ -1475,13 +1475,26 @@ An implementer that needs a file outside its list stops and reports.
   in this task because this task introduced the field. The older `directory` and `title` are B.112.
   `portable-pty` logging environment values is B.111.
 - **`R78.39` (orchestrator, 2026-12-29) — two faults against `R78.37` are fixed in this task.** A search bar or
-  command history list was drawn over a dialog that had the keyboard, so Enter could answer a consent prompt the
-  user could not see: older than this task, but it breaks the new rule where it matters most. And a click on a
+  command history list was drawn over a dialog that had the keyboard, so a key could answer a consent prompt the
+  user could not see (plain Enter for the broadcast prompt, Ctrl+Enter for the others): older than this task,
+  but it breaks the new rule where it matters most. And a click on a
   toast went to the picker under it, which this task caused. Two dialogs acting on one key is B.114.
   **Raising the owner moves three things, not one: what gets the keys, what is painted on top, and what a click
   hits.** Whoever uses the rule next has to check all three.
+  Because of the first fault, a consent prompt that arrives while anything else is in the foreground now waits
+  one more frame before it can be answered; the frame that is left is in B.109.
   _Accepted limit:_ in the one frame where the keyboard has passed to a picker that is not on screen yet, a click
   goes to the old surface, which is the one the user sees.
+  _Accepted limit, established by reading and not tried:_ a toast can cover a dialog's buttons, in a small window
+  perhaps all of them, and then takes the click. **How long is up to the program in the terminal, with no upper
+  bound:** its notification can ask to stay until it is dismissed (freminal's own leave after 6 to 15 seconds).
+  One click on the toast closes it, and the keyboard goes on working. So terminal output can decide which part of
+  freminal's own interface can be clicked, which is a trust question and not one of layers. Whether dialogs
+  should be drawn above toasts, hiding a toast that arrives meanwhile, is with the maintainer. Nothing changes
+  here.
+- **`R78.40` (orchestrator, 2026-12-29) — a key can still answer a prompt one frame before it is first visible,**
+  where nothing else is in the foreground. Deferred to B.109: it was on `main` before this task, which neither
+  spread nor caused it, and it is a fault of timing and not against `R78.37`.
 - **One rule for logs and debug output: names yes, values no** (orchestrator, 2026-12-29). A preset's or
   pane's `env` values and its `command` can hold a secret, whether or not today's examples do. Debug output
   says that one is set, and never what it is.

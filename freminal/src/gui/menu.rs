@@ -3,6 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use super::window_overlay::window_layer;
 use egui;
 use freminal_common::config::TabTitlePolicy;
 use freminal_common::keybindings::KeyAction;
@@ -46,6 +47,12 @@ use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
 use super::{TabBarAction, TabBarOutput};
 use freminal_common::tab_group::GroupCollapse;
+
+/// The title of the "About" dialog.
+pub(super) const ABOUT_TITLE: &str = "About Freminal";
+
+/// The title of the prompt for a new layout's name.
+pub(super) const SAVE_LAYOUT_TITLE: &str = "Save Layout";
 
 /// How the overflow menu resolves a tab's name.
 #[derive(Clone, Copy)]
@@ -844,7 +851,10 @@ impl super::FreminalGui {
         }
 
         let mut open = true;
-        egui::Window::new("About Freminal")
+        let layer = window_layer(ABOUT_TITLE);
+        egui::Window::new(ABOUT_TITLE)
+            .id(layer.id)
+            .order(layer.order)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -3447,7 +3457,10 @@ impl super::FreminalGui {
         let mut confirmed = false;
         let mut cancelled = false;
 
-        egui::Window::new("Save Layout")
+        let layer = window_layer(SAVE_LAYOUT_TITLE);
+        egui::Window::new(SAVE_LAYOUT_TITLE)
+            .id(layer.id)
+            .order(layer.order)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
