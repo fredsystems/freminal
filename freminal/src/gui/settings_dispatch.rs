@@ -1800,6 +1800,7 @@ mod tests {
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
+    use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
     use crate::gui::test_support::RecordingSink;
     use freminal_common::config::CursorShapeConfig;
     use freminal_common::config::ThemeMode;
@@ -2173,6 +2174,147 @@ mod tests {
             seen(&panes),
             [vec![], vec!["theme Nord".to_owned()], vec![]]
         );
+    }
+
+    /// Draw the Settings window of `gui`, which prefers light, for one frame
+    /// holding `events`, and carry out what it asks for as the app does.
+    fn settings_frame(
+        gui: &mut crate::gui::FreminalGui,
+        ctx: &egui::Context,
+        clock: &mut f64,
+        events: Vec<egui::Event>,
+    ) -> Option<egui::accesskit::TreeUpdate> {
+        *clock += 0.1;
+        let input = egui::RawInput {
+            time: Some(*clock),
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 4000.0),
+            )),
+            ..Default::default()
+        };
+        let mut action = SettingsAction::None;
+        let mut output = ctx.run_ui(input, |ui| {
+            action = gui
+                .settings_modal
+                .show_standalone(ui.ctx(), ColorScheme::Light);
+        });
+        let tree = output.platform_output.accesskit_update.take();
+        output.drop_without_applying_deltas();
+        match action {
+            SettingsAction::Preview(next, trigger) => {
+                gui.apply_visual_preview(&next, trigger, &RecordingSink::default(), None);
+            }
+            SettingsAction::Applied => {
+                let applied = gui.settings_modal.applied_config().clone();
+                gui.apply_config_state(applied, None);
+            }
+            _ => {}
+        }
+        tree
+    }
+
+    /// The theme each window draws its chrome with.
+    fn chrome(gui: &crate::gui::FreminalGui) -> [&'static str; 2] {
+        [1, 2].map(|n| {
+            gui.chrome_palette(&gui.windows[&WindowId::for_test(n)])
+                .name
+        })
+    }
+
+    #[test]
+    fn pointing_in_settings_reaches_every_pane_and_window_and_leaving_undoes_it() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let config = preset_config(ThemeMode::Auto, &[]);
+        let (mut gui, windows) = gui_with_windows(&config, &[1, 1]);
+        if let Some(win) = gui.windows.get_mut(&WindowId::for_test(2)) {
+            win.os_color_scheme = ColorScheme::Dark;
+        }
+        let panes: Vec<_> = windows.into_iter().flatten().map(|(_, rx)| rx).collect();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut clock = 0.0;
+        gui.settings_modal = SettingsModal::new(Some(dir.path().join("config.toml")));
+        gui.settings_modal
+            .open(&config, Vec::new(), ColorScheme::Light);
+        gui.settings_modal.set_active_tab(SettingsTab::Theme);
+        gui.applied_preview = gui.settings_modal.committed_preview().clone();
+
+        let mut tree = None;
+        for _ in 0..3 {
+            tree = settings_frame(&mut gui, &ctx, &mut clock, Vec::new()).or(tree);
+        }
+        let tree = tree.expect("an accessibility tree");
+        let center = |label: &str| {
+            use conv2::ConvUtil;
+            let bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| (node.label() == Some(label)).then(|| node.bounds()))
+                .flatten()
+                .expect("the row has bounds");
+            let mid = |a: f64, b: f64| a.midpoint(b).approx_as::<f32>().expect("finite");
+            egui::pos2(mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1))
+        };
+        let nord = center("Nord, dark theme");
+        let outside = egui::pos2(1.0, 1.0);
+        let mut hover = |gui: &mut crate::gui::FreminalGui, at: egui::Pos2| {
+            for events in [
+                vec![egui::Event::PointerMoved(at - egui::vec2(1.0, 0.0))],
+                vec![egui::Event::PointerMoved(at)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ] {
+                let _ = settings_frame(gui, &ctx, &mut clock, events);
+            }
+        };
+        let both = |name: &str| vec![vec![format!("theme {name}")]; 2];
+        let own = vec![
+            vec!["theme Catppuccin Latte".to_owned()],
+            vec!["theme Catppuccin Mocha".to_owned()],
+        ];
+        assert_eq!(seen(&panes), vec![Vec::<String>::new(); 2]);
+
+        hover(&mut gui, nord);
+        assert_eq!(seen(&panes), both("Nord"));
+        assert_eq!(chrome(&gui), ["Nord", "Nord"]);
+
+        hover(&mut gui, outside);
+        assert_eq!(seen(&panes), own);
+        assert_eq!(chrome(&gui), ["Catppuccin Latte", "Catppuccin Mocha"]);
+
+        hover(&mut gui, nord);
+        assert_eq!(seen(&panes), both("Nord"));
+        // Apply, without moving the pointer from the row.
+        let apply = tree
+            .nodes
+            .iter()
+            .find_map(|(id, node)| (node.label() == Some("Apply")).then_some(*id))
+            .expect("an Apply button");
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: apply,
+            data: None,
+        };
+        let _ = settings_frame(
+            &mut gui,
+            &ctx,
+            &mut clock,
+            vec![egui::Event::AccessKitActionRequest(request)],
+        );
+        // Applying gives each pane its own theme.
+        let applied: Vec<Vec<String>> = panes.iter().map(theme_events).collect();
+        for (pane, own) in applied.iter().zip(&own) {
+            assert_eq!(pane.first(), own.first());
+        }
+        assert_eq!(chrome(&gui), ["Catppuccin Latte", "Catppuccin Mocha"]);
+        // The row is still pointed at.
+        let _ = settings_frame(&mut gui, &ctx, &mut clock, Vec::new());
+        assert_eq!(seen(&panes), both("Nord"));
+        assert_eq!(chrome(&gui), ["Nord", "Nord"]);
     }
 
     #[test]
@@ -2610,7 +2752,6 @@ mod tests {
     // ── Session-only menu bar override across a config commit ──────
 
     use crate::gui::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
-    use crate::gui::settings::SettingsModal;
 
     fn config_hiding_menu_bar(hidden: bool) -> Config {
         let mut config = Config::default();

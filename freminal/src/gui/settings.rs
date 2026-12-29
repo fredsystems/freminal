@@ -4082,11 +4082,16 @@ mod tests {
     }
 
     #[test]
-    fn show_returns_none_when_closed() {
-        let modal = SettingsModal::new(None);
+    fn show_standalone_returns_none_when_closed() {
+        let mut modal = SettingsModal::new(None);
         assert!(!modal.is_open);
-        // When closed, show_standalone() returns None — we can't test this without egui
-        // context, but the logic is trivially verified by code inspection.
+        let mut action = None;
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                action = Some(modal.show_standalone(ui.ctx(), ColorScheme::Light));
+            })
+            .drop_without_applying_deltas();
+        assert_eq!(action, Some(SettingsAction::None));
     }
 
     #[test]
@@ -4696,10 +4701,11 @@ mod tests {
         assert!(!modal.pending_test_notification);
         // Simulate the button click side-effect.
         modal.pending_test_notification = true;
-        // The drain in `show_standalone` takes the flag and returns the
-        // action; emulate that here.
-        let drained = std::mem::take(&mut modal.pending_test_notification);
-        assert!(drained);
+        let preview_before = modal.visual_preview();
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::TestNotification
+        );
         assert!(!modal.pending_test_notification);
     }
 
@@ -4872,10 +4878,11 @@ mod tests {
         assert!(!modal.pending_test_paste);
         // Simulate the button click side-effect.
         modal.pending_test_paste = true;
-        // The drain in `show_standalone` takes the flag and returns
-        // `SettingsAction::TestPaste`; emulate that here.
-        let drained = std::mem::take(&mut modal.pending_test_paste);
-        assert!(drained);
+        let preview_before = modal.visual_preview();
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::TestPaste
+        );
         assert!(!modal.pending_test_paste);
     }
 

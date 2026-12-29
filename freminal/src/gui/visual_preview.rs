@@ -759,6 +759,13 @@ impl<T> DebouncedPreview<T> {
         self.pending.is_some()
     }
 
+    /// How long after `now` the pending value is due, or `None` while nothing
+    /// is pending.
+    pub(super) fn due_in(&self, now: Instant, interval: Duration) -> Option<Duration> {
+        self.since
+            .map(|since| interval.saturating_sub(now.saturating_duration_since(since)))
+    }
+
     /// Record `value` as immediately and unconditionally applied, discarding
     /// any pending stash without ever applying it.
     ///
@@ -1736,20 +1743,13 @@ mod tests {
 
     // ── Close-path revert correctness ──────
     //
-    // The settings.rs-level gate
-    // (`committed_preview != preview_before`) is untestable in isolation
-    // because it lives inside `show_standalone()`, which needs a
-    // live `egui::Context` to exercise at all -- no existing test in this
-    // module or `settings.rs` renders that function. The two blockers it
-    // caused are pinned here instead, at the pure-function level Fix 2 and
-    // Fix 3 pushed the actual decisions down to:
-    // `debounced_revert_needs_push` (used by the three
+    // Closing the Settings window always emits a revert, whether or not the
+    // draft still differs from the committed preview (see
+    // `SettingsModal::resolve_frame_action`). These pin the two decisions the
+    // revert relies on: `debounced_revert_needs_push` (used by the three
     // `apply_preview_*_immediate` helpers in `settings_dispatch.rs`) and
-    // `shader_error_route_on_settings_close` (used by the `app_impl.rs`
-    // settings-window cleanup site). `FreminalGui` itself cannot be
-    // constructed headlessly (no test anywhere in `app_impl.rs` or
-    // `settings_dispatch.rs` instantiates one; its own test module only
-    // tests free functions), so this is the right level.
+    // `shader_error_route_on_settings_close` (used when the settings window
+    // is cleaned up).
 
     #[test]
     fn debounced_revert_needs_push_true_when_baseline_diverged_even_if_committed_matches_draft() {

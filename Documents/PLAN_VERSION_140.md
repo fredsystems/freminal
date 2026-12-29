@@ -1855,15 +1855,15 @@ if a test needs loosening, or if a paired preview and revert action appears.
   _Stop:_ an existing `row.rs` test, `chrome_preview.rs` or a caller of `item_row` would need editing.
   **Done 2026-12-29.** None was. Left and Right do nothing in a list, since egui would take the focus out
   of it. egui's own arrow move is cancelled rather than claimed with an event filter, which is not yet in
-  force for an arrow pressed in the frame after a row gains the focus. A Tab followed by an arrow in the
-  same frame is lost; an arrow followed by a Tab is not.
+  force for an arrow pressed in the frame after a row gains the focus. Keys that share a frame are acted on
+  in order, and a Tab ends the list's part in it (`79.C5`).
 - **79.2 — Preview on hover and focus.** _Files:_ `settings_theme.rs`, `settings.rs`,
   `visual_preview.rs`, `settings_dispatch.rs`, `changelog.d/`. The theme pointed at stands in for the
   drafted one in the snapshot. `79.C2` is fixed here. _Tests:_ leaving the list restores the draft;
   Cancel and closing restore the committed theme; pointing never makes Settings unsaved or saves
   anything; a pane whose preset sets the theme does not change. _Stop:_ a theme only pointed at can
-  reach the saved config. The changelog sentence says that the arrow keys now preview a theme and
-  Enter chooses it, where the dropdowns chose as they moved. The scrolling hint, now shared, says
+  reach the saved config. The changelog does not say the dropdowns chose as they
+  moved, as first planned: their arrow keys only moved the focus. The scrolling hint, now shared, says
   "this tab", since the Theme tab holds two lists. **First hands-on build.** Three rules:
   - _Pointer or keyboard:_ the one used last decides. A row that scrolls under a resting pointer while
     the arrows are used does not take the preview. When the pointer leaves the lists, a row that has the
@@ -1876,7 +1876,8 @@ if a test needs loosening, or if a paired preview and revert action appears.
 
   **Done 2026-12-29.** One existing test changed: it expected windows to keep the wrong theme until
   Cancel, which is `79.C2` itself. A pointer that enters the Settings window straight onto a row previews
-  from its next movement, because egui reports no movement for the first event.
+  from its next movement: egui reports no movement in the frame of entry, which a test shows. That a
+  mouse sends another movement at once is expected, not measured.
 - **79.3 — `SharedTheme`.** _Files:_ `themes.rs`; the emulator's `io/mod.rs`, `snapshot.rs`,
   `terminal_handler/mod.rs` and `color_state.rs`; the GUI's `app_impl.rs`, `window.rs`, `menu.rs`,
   `mod.rs`, `pty.rs`, `pane_preset.rs`, `effective_theme.rs`, `tab_strip_entries.rs`,
@@ -1897,7 +1898,7 @@ if a test needs loosening, or if a paired preview and revert action appears.
   `settings_theme.rs`, `settings_presets.rs`, `settings_dispatch.rs`, `app_impl.rs`. Themes are looked
   up through the config, and `VisualPreview::theme_slug` becomes the resolved theme, so an edited
   colour previews and reverts. A custom theme with a built-in name loads with a warning and wins
-  (`R79.19`). _Tests:_ new colours under the same name reach every pane on Apply and
+  (`R79.19`). Also `79.C10`. _Tests:_ new colours under the same name reach every pane on Apply and
   Reload, those with a preset included; Cancel restores the old ones. _Stop:_ a lookup cannot reach the
   config.
 - **79.6 — The rest of the config checklist.** _Files:_ `config_example.toml`,
@@ -1906,7 +1907,7 @@ if a test needs loosening, or if a paired preview and revert action appears.
   evaluation of the module. _Stop:_ the bundle's schema version must change.
 - **79.7 — Editor logic.** _Files:_ new `theme_editor.rs`; one `mod` line. Hex parsing, a colour
   conversion that keeps the hue of a grey, duplicate, rename, delete, and refusing to save invalid text
-  (`R78.16`). No drawing. It shares a commit with 79.8 if the lints refuse uncalled code. _Tests:_ each
+  (`R78.16`), and `79.C11`. No drawing. It shares a commit with 79.8 if the lints refuse uncalled code. _Tests:_ each
   rule from both sides. _Stop:_ a rule has no ruling.
 - **79.8 — The editor panel.** _Files:_ `settings_theme.rs`, `theme_editor.rs`, `settings.rs`,
   `config_reference.rs`. Duplicate a built-in theme, edit it live and save it, with a sample that shows
@@ -1951,7 +1952,8 @@ also with the maintainer, with these answers in force meanwhile.
   Every theme is in both lists, so a screen reader would announce two identical "Dracula" rows. The
   accessible names are "Dracula, dark theme" and "Dracula, light theme". On screen the row still reads
   "Dracula", because the list's heading already says which it is. `item_row` could not give a row a name of
-  its own, which `R79.15` settles.
+  its own, which `R79.15` settles. No screen reader sees this yet: freminal does not connect egui's
+  accessibility tree to the platform until Task 89. The tests read that tree.
 - **`R79.15` — `item_row` takes `label: impl Into<RowLabel>`,** which holds the visible text and,
   optionally, a separate accessible name. Plain text still converts and is its own name, so no caller
   changes. `row.rs` is granted for this only. Task 83 does not need it: its rows have unique names.
@@ -1990,6 +1992,34 @@ comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
   can be out of sight, and with a read-only config the keyboard cannot reach what is below. The same
   is due for any tab that gains a list. _Fix:_ move the helpers out of `settings_presets.rs` into one
   shared place that both tabs use (`R79.13`). _Fixed in 79.1._
+
+From the review of 79.1 to 79.4 (2026-12-29):
+
+- **`79.C5` — Keys sharing one frame could choose the wrong theme** (`settings_theme.rs`). Enter then an
+  arrow chose the row the arrow moved to, and a Tab then an arrow lost the Tab and moved in the list
+  being left. _Fixed:_ the list acts on the keys in order.
+- **`79.C6` — Moving across the lists flashed every terminal** (`settings_theme.rs`). Each row crossed sent
+  its theme to every pane, and the lists alternate dark and light themes, a photosensitivity risk.
+  _Fixed:_ what is pointed at is previewed after staying the same for 200 ms, which allows at most five
+  changes a second. Choosing still shows at once.
+- **`79.C7` — A focus request on a row Tab skips did nothing** (`row.rs`, `settings_theme.rs`). It would
+  have met Task 89's screen reader users. _Fixed:_ each row offers the focus and the list obeys.
+- **`79.C8` — Choosing the theme already in use made Settings look unsaved** with the old `[theme] name`
+  key set (`settings_theme.rs`). _Fixed:_ it writes nothing.
+- **`79.C9` — Three older tests could not fail for what they claim** (`settings.rs`), and a comment said
+  the Settings window cannot be tested (`visual_preview.rs`). _Fixed:_ they run the production code. A
+  new test follows a pointed theme from the Settings window to each window and pane.
+- **`79.C10` — In `auto` mode, windows of the other preference ignore the draft**
+  (`settings_dispatch.rs`, `window.rs`). The preview holds one theme, that of the Settings window's
+  preference. So a theme drafted for the other one is not shown in the windows that would use it, and
+  after an OS switch during a preview they keep the old preview. Also on `main`. _Fix:_ preview each
+  window's own drafted theme. _Verified by_ `two_schemes` tests of both cases. _Home:_ 79.5, which
+  replaces that field.
+- **`79.C11` — Two custom themes can differ only by spaces around their names** (`custom_theme.rs`), and
+  look the same in a list. _Fix:_ the editor trims a new name and refuses one that then matches another;
+  a config that already holds both still loads. _Home:_ 79.7.
+
+Accepted from the same review: a misspelled optional key in a theme is ignored, as in presets.
 
 ---
 

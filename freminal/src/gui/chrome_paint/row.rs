@@ -96,6 +96,9 @@ pub(in crate::gui) fn item_row(
 }
 
 /// [`item_row`] for a list that says which of its rows Tab reaches.
+///
+/// A skipped row still offers assistive technology the focus, and the list has
+/// to give it on request.
 pub(in crate::gui) fn item_row_with_stop(
     ui: &mut egui::Ui,
     shape: ChromeShape,
@@ -137,6 +140,13 @@ fn draw_row(
                 name.as_deref().unwrap_or_else(|| label.text()),
             )
         });
+        // egui offers this only for what it can focus itself. The list obeys
+        // the request for a row Tab skips.
+        if stop == TabStop::Skipped && ui.is_enabled() {
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.add_action(egui::accesskit::Action::Focus);
+            });
+        }
         if !ui.is_rect_visible(rect) {
             return response.clickable_when(enabled);
         }

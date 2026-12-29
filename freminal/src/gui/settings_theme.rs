@@ -6,6 +6,9 @@
 //! The Theme tab of the Settings window: the light or dark mode, and the theme
 //! used in each.
 
+use std::time::{Duration, Instant};
+
+use egui::accesskit::Action;
 use egui::{Event, FocusDirection, Id, Key, Response, Ui};
 use freminal_common::config::{ThemeConfig, ThemeMode};
 use freminal_common::themes::{self, ThemePalette};
@@ -14,6 +17,14 @@ use super::chrome_paint::row::{RowLabel, RowState, TabStop, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
 use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
+use super::visual_preview::DebouncedPreview;
+
+/// How long what is pointed at has to stay the same before it is previewed.
+///
+/// A preview repaints whole terminals, and the two lists alternate dark and
+/// light themes. This allows at most five changes a second, which is under the
+/// usual limit of three flashes (pairs of opposite changes) a second.
+const POINTING_SETTLE: Duration = Duration::from_millis(200);
 
 /// Whether the theme may be changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,29 +77,69 @@ enum Follows {
     Keyboard,
 }
 
+/// When the next frame of the tab previews what it finds pointed at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Timing {
+    #[default]
+    WhenSettled,
+    AtOnce,
+}
+
+/// What the user chose in this frame. A choice is shown at once, and ends any
+/// wait for what is pointed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chosen {
+    Nothing,
+    Mode,
+    Theme(&'static str),
+}
+
 /// What the Theme tab is pointed at, by the pointer or the keyboard. That theme
-/// is previewed, and is never part of the draft.
-#[derive(Debug, Default)]
+/// is previewed once it settles, and is never part of the draft.
+#[derive(Debug)]
 pub(super) struct ThemePointing {
     follows: Follows,
     /// The row that had the keyboard focus on the last frame.
     focused_row: Option<Id>,
-    theme: Option<&'static str>,
+    /// The pointed theme that is previewed, and the one waiting to be.
+    preview: DebouncedPreview<Option<&'static str>>,
+    timing: Timing,
+    /// Where the seconds of egui's clock are counted from.
+    epoch: Instant,
+}
+
+impl Default for ThemePointing {
+    fn default() -> Self {
+        Self {
+            follows: Follows::default(),
+            focused_row: None,
+            preview: DebouncedPreview::new(None),
+            timing: Timing::default(),
+            epoch: Instant::now(),
+        }
+    }
 }
 
 impl ThemePointing {
-    /// The slug of the theme pointed at.
+    /// The slug of the pointed theme to preview.
     pub(super) const fn theme(&self) -> Option<&'static str> {
-        self.theme
+        *self.preview.applied()
     }
 
     /// Stop previewing until the next frame of the tab, which previews again
-    /// whatever is still pointed at. For when what is previewed was replaced.
-    pub(super) const fn withdraw(&mut self) {
-        self.theme = None;
+    /// at once whatever is still pointed at. For when what is previewed was
+    /// replaced.
+    pub(super) fn withdraw(&mut self) {
+        self.preview.apply_immediately(None);
+        self.timing = Timing::AtOnce;
     }
 
-    fn update(&mut self, ui: &Ui, lists: [&ListUse<'static, &'static ThemePalette>; 2]) {
+    fn update(
+        &mut self,
+        ui: &Ui,
+        lists: [&ListUse<'static, &'static ThemePalette>; 2],
+        chosen: Chosen,
+    ) {
         let focused = lists.iter().find_map(|list| list.focused);
         let hovered = lists.iter().find_map(|list| list.hovered);
         let focused_row = focused.map(|(id, _)| id);
@@ -103,12 +154,39 @@ impl ThemePointing {
         if hovered.is_some() && pointer_used(ui) {
             self.follows = Follows::Pointer;
         }
+        if lists.iter().any(|list| list.keyed.is_some()) {
+            self.follows = Follows::Keyboard;
+        }
         let focused = focused.map(|(_, theme)| theme.slug);
-        self.theme = match self.follows {
+        let target = match self.follows {
             Follows::Neither => None,
             Follows::Pointer => hovered.map(|theme| theme.slug).or(focused),
             Follows::Keyboard => focused,
         };
+        self.preview_target(ui, target, chosen);
+    }
+
+    fn preview_target(&mut self, ui: &Ui, target: Option<&'static str>, chosen: Chosen) {
+        match chosen {
+            Chosen::Nothing => {}
+            Chosen::Mode => self.preview.apply_immediately(None),
+            // The draft holds the choice, so it shows unless it is also what
+            // is pointed at.
+            Chosen::Theme(slug) => self
+                .preview
+                .apply_immediately(target.filter(|&target| target == slug)),
+        }
+        if std::mem::take(&mut self.timing) == Timing::AtOnce || target == *self.preview.applied() {
+            self.preview.apply_immediately(target);
+            return;
+        }
+        let seconds = ui.input(|input| input.time);
+        let now = self.epoch + Duration::try_from_secs_f64(seconds).unwrap_or_default();
+        // What it returns is read back through `theme`.
+        let _ = self.preview.note(target, now, POINTING_SETTLE);
+        if let Some(wait) = self.preview.due_in(now, POINTING_SETTLE) {
+            ui.ctx().request_repaint_after(wait);
+        }
     }
 }
 
@@ -134,29 +212,42 @@ pub(super) fn show(
         scroll_by_keys(ui);
     }
 
+    let mode = theme.mode;
     show_mode_selector(ui, &mut theme.mode);
+    let mut chosen = if theme.mode == mode {
+        Chosen::Nothing
+    } else {
+        Chosen::Mode
+    };
     ui.add_space(8.0);
 
     // Not `dark_name`: the deprecated `name` key wins over its default.
     let dark = themes::by_slug(theme.effective_dark_name());
     let sample = dark.filter(|_| theme.mode != ThemeMode::Light);
     let dark_list = show_list(ui, shape, ThemeList::Dark, dark, sample);
-    if let Some(picked) = dark_list.picked {
-        picked.slug.clone_into(&mut theme.dark_name);
-        // Left set, `name` would override a choice of the default theme.
-        theme.name = None;
+    if let Some(picked) = dark_list.picked() {
+        chosen = Chosen::Theme(picked.slug);
+        // Choosing the theme in use changes nothing, however it is named.
+        if dark.is_none_or(|dark| dark.slug != picked.slug) {
+            picked.slug.clone_into(&mut theme.dark_name);
+            // Left set, `name` would override a choice of the default theme.
+            theme.name = None;
+        }
     }
     ui.add_space(8.0);
 
     let light = themes::by_slug(&theme.light_name);
     let sample = light.filter(|_| theme.mode == ThemeMode::Light);
     let light_list = show_list(ui, shape, ThemeList::Light, light, sample);
-    if let Some(picked) = light_list.picked {
-        picked.slug.clone_into(&mut theme.light_name);
+    if let Some(picked) = light_list.picked() {
+        chosen = Chosen::Theme(picked.slug);
+        if light.is_none_or(|light| light.slug != picked.slug) {
+            picked.slug.clone_into(&mut theme.light_name);
+        }
     }
 
     // Read-only rows are disabled, so none is hovered or focused.
-    pointing.update(ui, [&dark_list, &light_list]);
+    pointing.update(ui, [&dark_list, &light_list], chosen);
 }
 
 fn show_mode_selector(ui: &mut Ui, mode: &mut ThemeMode) {
@@ -213,19 +304,30 @@ fn show_list(
 
 /// What one frame of a list was used for.
 struct ListUse<'a, T> {
-    /// The item whose row was clicked.
-    picked: Option<&'a T>,
+    /// The item whose row was clicked, by the pointer or by a key left to
+    /// egui.
+    clicked: Option<&'a T>,
+    /// The item whose row had the focus at an Enter or Space handled here.
+    keyed: Option<&'a T>,
     /// The row that has the keyboard focus, and its item.
     focused: Option<(Id, &'a T)>,
     /// The item whose row the pointer is over.
     hovered: Option<&'a T>,
 }
 
+impl<'a, T> ListUse<'a, T> {
+    /// The item chosen in this frame.
+    fn picked(&self) -> Option<&'a T> {
+        self.clicked.or(self.keyed)
+    }
+}
+
 /// Draw a list that Tab enters and leaves in one press each way.
 ///
 /// Tab reaches the row that has the focus, or else the one at `chosen`. Up,
 /// Down, Home and End move the focus within the list and choose nothing, and
-/// no arrow takes it out of the list.
+/// no arrow takes it out of the list. Enter and Space choose. A request from
+/// assistive technology to focus any row moves the focus there.
 /// `row` draws the row of one item, given its position.
 fn one_stop_list<'a, T>(
     ui: &mut Ui,
@@ -239,16 +341,38 @@ fn one_stop_list<'a, T>(
     let focused = ui
         .memory(egui::Memory::focused)
         .and_then(|focused| ids.iter().position(|id| *id == focused));
+    let requested = if ui.is_enabled() {
+        ui.input(|input| {
+            ids.iter()
+                .position(|id| input.has_accesskit_action_request(*id, Action::Focus))
+        })
+    } else {
+        None
+    };
     // Moved before the rows are drawn: the row given the focus must be the
     // stop when it is next drawn, or it gives the focus up.
-    let stop = focused.map_or(chosen, |from| move_in_list(ui, &ids, from));
+    let mut keyed = None;
+    if let Some(&id) = requested.and_then(|at| ids.get(at)) {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
+    let stop = requested
+        .or_else(|| {
+            focused.map(|from| {
+                let keys = keys_in_list(ui, &ids, from);
+                keyed = keys.chose.and_then(|at| items.get(at));
+                keys.to
+            })
+        })
+        .unwrap_or(chosen);
 
     let mut drawn = Vec::with_capacity(items.len());
-    let mut picked = None;
+    let mut clicked = None;
     let mut hovered = None;
     let mut focus_next = None;
     for (at, item) in items.iter().enumerate() {
-        let tab_stop = if at == stop {
+        // A disabled list has no stop: egui would offer assistive technology
+        // the focus on one.
+        let tab_stop = if at == stop && ui.is_enabled() {
             TabStop::Stop
         } else {
             TabStop::Skipped
@@ -259,7 +383,7 @@ fn one_stop_list<'a, T>(
             hovered = Some(item);
         }
         if response.clicked() {
-            picked = Some(item);
+            clicked = Some(item);
             // egui leaves the focus on no row: the click takes it from the
             // one that had it, and does not give it to the one clicked.
             if focused.is_some() {
@@ -276,21 +400,35 @@ fn one_stop_list<'a, T>(
     });
     ui.data_mut(|data| data.insert_temp(memory, drawn));
     ListUse {
-        picked,
+        clicked,
+        keyed,
         focused,
         hovered,
     }
 }
 
-/// Act on the arrows, Home and End while the row at `from` has the focus, and
-/// return the position of the row that has it afterwards.
-fn move_in_list(ui: &Ui, ids: &[Id], from: usize) -> usize {
+/// What the keys of one frame did to a focused list.
+struct ListKeys {
+    /// The position of the row that has the focus afterwards.
+    to: usize,
+    /// The position of the row that had it at the last Enter or Space.
+    chose: Option<usize>,
+}
+
+/// Act in order on the keys of a frame that began with the focus on the row at
+/// `from`. A Tab ends it: what follows is not for this list.
+fn keys_in_list(ui: &Ui, ids: &[Id], from: usize) -> ListKeys {
     let last = ids.len().saturating_sub(1);
-    let (to, arrow_is_last) = ui.input(|input| {
-        let mut to = from;
-        // egui acts on the last arrow or Tab of a frame, and on no other.
-        let mut arrow_is_last = false;
-        for event in &input.events {
+    let mut keys = ListKeys {
+        to: from,
+        chose: None,
+    };
+    let mut handled = Vec::new();
+    let mut tab = None;
+    // egui acts on the last arrow or Tab of a frame, and on no other.
+    let mut arrow_is_last = false;
+    ui.input(|input| {
+        for (index, event) in input.events.iter().enumerate() {
             let Event::Key {
                 key,
                 pressed: true,
@@ -300,40 +438,68 @@ fn move_in_list(ui: &Ui, ids: &[Id], from: usize) -> usize {
             else {
                 continue;
             };
-            if *key == Key::Tab && (!modifiers.any() || modifiers.shift_only()) {
-                arrow_is_last = false;
-            }
-            if modifiers.any() {
-                continue;
-            }
             match key {
-                Key::ArrowUp => to = to.saturating_sub(1),
-                Key::ArrowDown => to = to.saturating_add(1).min(last),
-                Key::Home => to = 0,
-                Key::End => to = last,
+                Key::Tab if !modifiers.any() || modifiers.shift_only() => {
+                    tab = Some(if modifiers.shift {
+                        FocusDirection::Previous
+                    } else {
+                        FocusDirection::Next
+                    });
+                    arrow_is_last = false;
+                }
+                // Whatever the modifiers, as egui's own click from a key.
+                Key::Enter | Key::Space if tab.is_none() => {
+                    keys.chose = Some(keys.to);
+                    handled.push(index);
+                }
+                Key::ArrowUp
+                | Key::ArrowDown
+                | Key::ArrowLeft
+                | Key::ArrowRight
+                | Key::Home
+                | Key::End
+                    if !modifiers.any() =>
+                {
+                    arrow_is_last |= !matches!(key, Key::Home | Key::End);
+                    if tab.is_none() {
+                        keys.to = match key {
+                            Key::ArrowUp => keys.to.saturating_sub(1),
+                            Key::ArrowDown => keys.to.saturating_add(1).min(last),
+                            Key::Home => 0,
+                            Key::End => last,
+                            _ => keys.to,
+                        };
+                    }
+                }
                 _ => {}
             }
-            arrow_is_last |= matches!(
-                key,
-                Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
-            );
         }
-        (to, arrow_is_last)
     });
-    if to != from
-        && let Some(&id) = ids.get(to)
+    // A press handled here must not also click the row the focus moves to.
+    if !handled.is_empty() {
+        ui.input_mut(|input| {
+            let mut index = 0;
+            input.events.retain(|_| {
+                let keep = !handled.contains(&index);
+                index += 1;
+                keep
+            });
+        });
+    }
+    if keys.to != from
+        && let Some(&id) = ids.get(keys.to)
     {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
     // egui also moves the focus on an arrow, which would take it out of the
     // list. A widget's event filter cannot prevent that for an arrow pressed
     // in the frame after it gains the focus, because the filter is not in
-    // force yet, so the move is cancelled instead. A Tab pressed after the
-    // arrow is left to egui.
+    // force yet, so the move is replaced instead: by none, or by that of a Tab
+    // the arrow came after.
     if arrow_is_last {
-        ui.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+        ui.memory_mut(|memory| memory.move_focus(tab.unwrap_or(FocusDirection::None)));
     }
-    to
+    keys
 }
 
 /// Paint a small colored rectangle as an inline swatch.
@@ -414,6 +580,10 @@ mod tests {
         size: egui::Vec2,
         /// Everything the window has asked of its caller.
         actions: Vec<SettingsAction>,
+        /// egui's clock, in seconds.
+        clock: f64,
+        /// How soon the last frame asked to be followed by another.
+        repaint: Duration,
         path: PathBuf,
         _dir: tempfile::TempDir,
     }
@@ -455,6 +625,8 @@ mod tests {
                 fills: Vec::new(),
                 size: TALL,
                 actions: Vec::new(),
+                clock: 0.0,
+                repaint: Duration::MAX,
                 path,
                 _dir: dir,
             };
@@ -462,8 +634,11 @@ mod tests {
             window
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        /// One frame, `seconds` after the last.
+        fn frame_after(&mut self, seconds: f64, events: Vec<Event>) {
+            self.clock += seconds;
             let input = egui::RawInput {
+                time: Some(self.clock),
                 events,
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 ..Default::default()
@@ -484,7 +659,15 @@ mod tests {
             if let Some(tree) = output.platform_output.accesskit_update.take() {
                 self.tree = Some(tree);
             }
+            self.repaint = output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
             output.drop_without_applying_deltas();
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.frame_after(1.0 / 60.0, events);
         }
 
         /// Long enough for a scroll animation to finish.
@@ -958,6 +1141,377 @@ mod tests {
         assert_eq!(trigger, PreviewTrigger::Edit);
         assert_eq!(preview.theme_mode, ThemeMode::Dark);
         assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+    }
+
+    /// Every theme previewed, in order, that was pointed at.
+    fn pointed_previews(window: &Window) -> Vec<&str> {
+        window
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                SettingsAction::Preview(preview, _)
+                    if preview.theme_source == ThemeSource::Pointed =>
+                {
+                    Some(preview.theme_slug.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn moved(window: &Window, list: usize, at: usize) -> Vec<Event> {
+        let row = window.row(list, themes::all_themes()[at].name);
+        vec![Event::PointerMoved(window.bounds(row).center())]
+    }
+
+    fn pressed(key: Key, repeat: bool) -> Vec<Event> {
+        vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn a_sweep_of_the_pointer_previews_only_the_row_it_stops_on() {
+        let mut window = Window::open("");
+        for list in [DARK, LIGHT] {
+            window.leave();
+            window.actions.clear();
+            for at in 0..10 {
+                window.frame_after(0.05, moved(&window, list, at));
+            }
+            assert_eq!(window.actions, [], "while it moves");
+            window.settle();
+            assert_eq!(pointed_previews(&window), [themes::all_themes()[9].slug]);
+            assert_eq!(window.actions.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_held_arrow_previews_only_the_row_it_stops_on() {
+        let mut window = Window::open("");
+        let rows = window.rows(DARK);
+        window.focus_row(DARK, rows[0]);
+        window.actions.clear();
+
+        window.frame_after(0.05, pressed(Key::ArrowDown, false));
+        for _ in 0..9 {
+            window.frame_after(0.033, pressed(Key::ArrowDown, true));
+        }
+        assert_eq!(window.focus(), rows[10], "setup");
+        assert_eq!(window.actions, [], "while it is held");
+
+        window.settle();
+        assert_eq!(pointed_previews(&window), [themes::all_themes()[10].slug]);
+        assert_eq!(window.actions.len(), 1);
+    }
+
+    #[test]
+    fn a_pointed_theme_is_previewed_once_after_two_hundred_milliseconds() {
+        let mut window = Window::open("");
+        let themes = themes::all_themes();
+        let rows = window.rows(DARK);
+        window.focus_row(DARK, rows[3]);
+        window.actions.clear();
+
+        window.frame(pressed(Key::ArrowDown, false));
+        for _ in 0..8 {
+            window.frame(Vec::new());
+        }
+        assert!(
+            window.repaint > Duration::ZERO && window.repaint <= Duration::from_millis(200),
+            "a frame is asked for when it is due: {:?}",
+            window.repaint
+        );
+        window.frame_after(0.05, Vec::new());
+        assert_eq!(window.actions, [], "under 200 ms");
+        window.frame_after(0.025, Vec::new());
+        assert_eq!(pointed_previews(&window), [themes[4].slug]);
+
+        window.settle();
+        assert_eq!(window.actions.len(), 1);
+        assert_eq!(window.repaint, Duration::MAX, "nothing waits");
+
+        // Moving within one row sends nothing more.
+        window.hover_row(DARK, themes[6].name);
+        let row = window.row(DARK, themes[6].name);
+        let within = window.bounds(row).center() + egui::vec2(20.0, 1.0);
+        window.frame_after(0.3, vec![Event::PointerMoved(within)]);
+        window.settle();
+        assert_eq!(pointed_previews(&window), [themes[4].slug, themes[6].slug]);
+    }
+
+    #[test]
+    fn leaving_before_the_pointed_theme_settles_previews_nothing() {
+        let mut window = Window::open("");
+        let events = moved(&window, DARK, 3);
+        window.frame(vec![Event::PointerMoved(egui::pos2(1.0, 1.0))]);
+        window.frame(events);
+        let label = window.painted("Theme Mode:", 0).place.center();
+        window.frame_after(0.05, vec![Event::PointerMoved(label)]);
+        window.settle();
+
+        assert_eq!(window.actions, []);
+        assert_eq!(window.repaint, Duration::MAX);
+    }
+
+    #[test]
+    fn choosing_shows_the_theme_at_once() {
+        // By Enter, in the frame after the arrow that reached the row.
+        let mut window = Window::open("");
+        let rows = window.rows(DARK);
+        window.focus_row(DARK, rows[0]);
+        window.actions.clear();
+        window.frame(pressed(Key::ArrowDown, false));
+        assert_eq!(window.actions, []);
+        window.frame(pressed(Key::Enter, false));
+        assert_eq!(
+            window.previewed(),
+            Some(pointed(themes::all_themes()[1].slug))
+        );
+
+        // By a click, in the frame it is released.
+        let mut window = Window::open("");
+        let row = window.row(DARK, "Nord");
+        let at = window.bounds(row).center();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(vec![Event::PointerMoved(at), button(true)]);
+        assert_eq!(window.actions, []);
+        window.frame(vec![button(false)]);
+        assert_eq!(window.previewed(), Some(pointed("nord")));
+    }
+
+    #[test]
+    fn a_mode_change_takes_effect_without_waiting_for_the_pointer() {
+        let mut window = Window::open("");
+        window.hover_row(DARK, "Nord");
+        window.actions.clear();
+
+        // Reaching the button takes less than the wait.
+        window.click(window.painted("Light", 0).place.center());
+
+        assert_eq!(pointed_previews(&window), Vec::<&str>::new());
+        assert_eq!(window.previewed(), Some(drafted("catppuccin-latte")));
+    }
+
+    #[test]
+    fn leaving_the_tab_or_cancelling_drops_what_is_waiting() {
+        for cancel in [false, true] {
+            let mut window = Window::open("");
+            let events = moved(&window, DARK, 3);
+            window.frame(vec![Event::PointerMoved(egui::pos2(1.0, 1.0))]);
+            window.frame(events);
+            if cancel {
+                assert!(window.modal.request_close());
+            } else {
+                window.modal.set_active_tab(SettingsTab::Cursor);
+            }
+            window.settle();
+
+            assert_eq!(pointed_previews(&window), Vec::<&str>::new(), "{cancel}");
+        }
+    }
+
+    /// The position of the focused row in `rows`.
+    fn focused_at(window: &Window, rows: &[NodeId]) -> Option<usize> {
+        rows.iter().position(|row| *row == window.focus())
+    }
+
+    #[test]
+    fn the_keys_of_one_frame_are_acted_on_in_order() {
+        const ENTER: Key = Key::Enter;
+        const SPACE: Key = Key::Space;
+        const DOWN: Key = Key::ArrowDown;
+        const END: Key = Key::End;
+        let themes = themes::all_themes();
+        let last = themes.len() - 1;
+        // Keys, the row chosen and the row focused, from row 3.
+        let cases: [(&[Key], usize, usize); 4] = [
+            (&[ENTER, DOWN], 3, 4),
+            (&[SPACE, END], 3, last),
+            (&[DOWN, ENTER], 4, 4),
+            (&[ENTER, DOWN, ENTER], 4, 4),
+        ];
+        for list in [DARK, LIGHT] {
+            for (keys, chosen, focused) in cases {
+                let mut window = Window::open("");
+                let rows = window.rows(list);
+                window.focus_row(list, rows[3]);
+
+                let keys: Vec<_> = keys.iter().map(|&key| (key, Modifiers::NONE)).collect();
+                window.press(&keys);
+                window.settle();
+
+                let slug = match list {
+                    DARK => &window.theme().dark_name,
+                    _ => &window.theme().light_name,
+                };
+                assert_eq!(slug, themes[chosen].slug, "list {list} {keys:?}");
+                assert_eq!(focused_at(&window, &rows), Some(focused), "{keys:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_choice_then_tab_in_one_frame_chooses_and_leaves() {
+        let mut window = Window::open("");
+        let rows = window.rows(DARK);
+        window.focus_row(DARK, rows[3]);
+
+        window.press(&[(Key::Enter, Modifiers::NONE), (Key::Tab, Modifiers::NONE)]);
+        window.settle();
+
+        assert_eq!(window.theme().dark_name, themes::all_themes()[3].slug);
+        assert_eq!(window.theme().light_name, "catppuccin-latte");
+        assert_eq!(window.focus(), window.row(LIGHT, "Catppuccin Latte"));
+    }
+
+    #[test]
+    fn keys_after_a_tab_in_one_frame_do_not_move_in_the_list_left() {
+        const NONE: Modifiers = Modifiers::NONE;
+        let mut window = Window::open(CHOSEN);
+        let auto = window.control("Auto (follow OS)");
+        let dark = window.row(DARK, "Nord");
+        let light = window.row(LIGHT, "Gruvbox Light");
+
+        for key in [Key::ArrowDown, Key::End] {
+            window.focus_row(DARK, dark);
+            window.press(&[(Key::Tab, NONE), (key, NONE)]);
+            window.settle();
+            assert_eq!(window.focus(), light, "forwards, {key:?}");
+            // The dark list was not moved in: Shift+Tab goes back to its
+            // chosen row.
+            window.key_with(Key::Tab, Modifiers::SHIFT);
+            assert_eq!(window.focus(), dark, "{key:?}");
+        }
+
+        window.press(&[(Key::Tab, Modifiers::SHIFT), (Key::ArrowUp, NONE)]);
+        window.settle();
+        assert_eq!(window.focus(), auto, "backwards");
+
+        window.focus_row(LIGHT, light);
+        window.press(&[(Key::Tab, Modifiers::SHIFT), (Key::ArrowUp, NONE)]);
+        window.settle();
+        assert_eq!(window.focus(), dark, "light list backwards");
+    }
+
+    fn request(window: &mut Window, action: egui::accesskit::Action, node: NodeId) {
+        let request = egui::accesskit::ActionRequest {
+            action,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: node,
+            data: None,
+        };
+        window.frame(vec![Event::AccessKitActionRequest(request)]);
+        window.settle();
+    }
+
+    #[test]
+    fn every_row_is_a_button_assistive_technology_can_focus_and_click() {
+        use egui::accesskit::{Action, Role};
+        let mut window = Window::open("");
+        window.size = SHORT;
+        window.settle();
+        let tree = window.tree.as_ref().expect("an accessibility tree");
+
+        for suffix in ["dark theme", "light theme"] {
+            for theme in themes::all_themes() {
+                let name = format!("{}, {suffix}", theme.name);
+                let (_, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(name.as_str()))
+                    .unwrap_or_else(|| panic!("{name} is not in the tree"));
+                assert!(node.supports_action(Action::Focus), "{name}");
+                assert!(node.supports_action(Action::Click), "{name}");
+                assert_eq!(node.role(), Role::Button, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_focus_request_moves_the_focus_to_a_row_tab_skips() {
+        use egui::accesskit::Action;
+        let mut window = Window::open(CHOSEN);
+        let chosen = window.row(DARK, "Nord");
+        let other = window.row(DARK, "Dracula");
+        let light = window.row(LIGHT, "Nord");
+
+        for row in [other, light, other] {
+            request(&mut window, Action::Focus, row);
+            assert_eq!(window.focus(), row);
+        }
+        // It is the list's one stop: a press leaves the list from it, and the
+        // list is entered again at the chosen row.
+        window.key(Key::Tab);
+        assert_eq!(window.focus(), window.row(LIGHT, "Gruvbox Light"));
+        window.key_with(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(window.focus(), chosen);
+        assert!(!window.modal.has_unsaved_changes());
+    }
+
+    #[test]
+    fn a_disabled_row_neither_offers_nor_takes_the_focus() {
+        use egui::accesskit::Action;
+        let mut window = Window::open("managed_by = \"Home Manager\"\n");
+        let rows = [window.rows(DARK), window.rows(LIGHT)].concat();
+
+        assert!(
+            rows.iter()
+                .all(|row| !window.node(*row).supports_action(Action::Focus))
+        );
+        request(&mut window, Action::Focus, rows[1]);
+        assert!(!rows.contains(&window.focus()));
+    }
+
+    #[test]
+    fn choosing_the_theme_in_use_writes_nothing() {
+        let toml = "[theme]\nname = \"gruvbox-dark\"\n";
+        let mut window = Window::open(toml);
+        let row = window.row(DARK, "Gruvbox Dark");
+
+        window.click(window.painted("Gruvbox Dark", DARK).place.center());
+        window.click(window.painted("Catppuccin Latte", LIGHT).place.center());
+        window.focus_row(DARK, row);
+        window.key(Key::Enter);
+
+        assert_eq!(window.theme().name.as_deref(), Some("gruvbox-dark"));
+        assert_eq!(window.theme().dark_name, DEFAULT);
+        assert!(!window.modal.has_unsaved_changes());
+    }
+
+    #[test]
+    fn the_first_event_of_the_pointer_over_a_row_previews_nothing_until_it_moves() {
+        let mut window = Window::open("");
+        let events = moved(&window, DARK, 3);
+        window.frame(events);
+        window.settle();
+        assert_eq!(window.actions, []);
+
+        let row = window.row(DARK, themes::all_themes()[3].name);
+        let nudged = window.bounds(row).center() + egui::vec2(1.0, 0.0);
+        window.frame(vec![Event::PointerMoved(nudged)]);
+        window.settle();
+        assert_eq!(pointed_previews(&window), [themes::all_themes()[3].slug]);
+
+        // The pointer was used last, so its return needs no movement.
+        window.frame(vec![Event::PointerGone]);
+        window.settle();
+        let events = moved(&window, DARK, 5);
+        window.frame(events);
+        window.settle();
+        assert_eq!(
+            window.previewed(),
+            Some(pointed(themes::all_themes()[5].slug))
+        );
     }
 
     #[test]
