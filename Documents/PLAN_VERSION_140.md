@@ -3253,13 +3253,21 @@ By the orchestrator, 2026-12-29.
   Enter also went to the shell. Only the dialogs were sampled as the frame began. It is in scope because this branch
   asserts that one surface has the keyboard, and must not ship a counterexample. Reproduced by test for the palette,
   the preset and layout lists and the Save Layout prompt, and fixed for every window overlay by one rule
-  (`FreminalGui::hold_terminals`) that the app and the test harness share. The same code is in v0.13.4.
+  (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears to have the fault too:
+  read in that release's code, not run.
   - _A cost:_ after any overlay closes, typing reaches the terminal in the second frame, not the first as before.
     The rule asks for the frame between, so no key press has to cause it.
   - The closing frame is presented in full.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
-  no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell.
+  no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they
+  see a third state beside having the keyboard and not having it: **the terminal has the keyboard, though its input
+  is blocked.** With a pane's right-click menu open, or a pane border being dragged, `keyboard_owner` names the
+  terminal, and it is the pane's own gate in the widget that holds its input back.
+- **`R83.17`** — the surfaces `R83.15` does not cover, measured with text and a closing key or click in the first
+  frame and once settled. **None has that leak:** the search bar, command history, the right-click menu, the menus,
+  the tab bar's popup and a tab drag. For a pane-border drag only the terminal's side was measured, with the
+  dragging flag set by hand; no real mouse drag was made.
 - **`R83.16`** — **not** fixed here: a key held when a list closes goes on repeating into the shell. Split off as
   **Task 266**, in v0.14.0, because it is on `main`, and its fix changes key handling for every terminal.
   - _Reproduced by test,_ four repeats after the choice: the palette (running Toggle Menu Bar) and the preset list
