@@ -9,7 +9,7 @@ use egui::style::ScrollAnimation;
 use egui::{Key, Response, Ui};
 
 /// How to scroll a tab where nothing in it can take the focus.
-pub(super) const SCROLL_HINT: &str = "PageUp and PageDown scroll this list.";
+pub(super) const SCROLL_HINT: &str = "PageUp and PageDown scroll this tab.";
 
 /// Scroll a widget into view when the keyboard reaches it: egui does not.
 pub(super) fn keep_in_view(response: Response) -> Response {

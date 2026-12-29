@@ -9,7 +9,7 @@ use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
-use super::settings_theme::{self, ThemeAccess};
+use super::settings_theme::{self, ThemeAccess, ThemePointing};
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
@@ -323,6 +323,10 @@ pub struct SettingsModal {
     /// The state of the Presets tab. It edits `draft.presets`, and is made to
     /// forget its boxes whenever the draft is replaced.
     presets_editor: PresetsEditor,
+
+    /// The theme pointed at on the Theme tab. It is previewed in place of the
+    /// drafted one, and is never saved or committed.
+    theme_pointing: ThemePointing,
 }
 
 impl SettingsModal {
@@ -360,6 +364,7 @@ impl SettingsModal {
             word_characters_forward_dropped: 0,
             pending_test_paste: false,
             presets_editor: PresetsEditor::new(),
+            theme_pointing: ThemePointing::default(),
         }
     }
 
@@ -371,6 +376,8 @@ impl SettingsModal {
     /// Preserves the currently-selected tab and other transient UI state.
     pub(super) fn sync_from_config(&mut self, live_config: &Config) {
         self.draft = live_config.clone();
+        // The reload replaced what was previewed.
+        self.theme_pointing.withdraw();
         self.committed_preview = VisualPreview::from_config(live_config, self.os_color_scheme);
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
@@ -539,6 +546,7 @@ impl SettingsModal {
         self.presets_editor.forget(&mut self.status_message);
         // A click held back for a later frame must not outlive its session.
         self.clear_pending_clicks();
+        self.theme_pointing = ThemePointing::default();
         self.is_open = true;
     }
 
@@ -587,7 +595,7 @@ impl SettingsModal {
 
         let mut action = SettingsAction::None;
 
-        let preview_before = VisualPreview::from_config(&self.draft, self.os_color_scheme);
+        let preview_before = self.visual_preview();
 
         let mut root_ui = egui::Ui::new(
             ctx.clone(),
@@ -642,7 +650,15 @@ impl SettingsModal {
             action = prompt_action;
         }
 
+        if self.active_tab != SettingsTab::Theme {
+            self.theme_pointing = ThemePointing::default();
+        }
+
         let result = self.resolve_frame_action(action, &preview_before);
+        if result == SettingsAction::Applied && self.is_open {
+            // The next frame previews again what is still pointed at.
+            ctx.request_repaint();
+        }
         if self.has_pending_click() {
             // A click was held back so this frame's edit could be previewed
             // first; schedule the frame that delivers it.
@@ -666,9 +682,19 @@ impl SettingsModal {
         self.pending_test_paste = false;
     }
 
+    /// What to preview: the draft, with the theme pointed at standing in for
+    /// the drafted one.
+    fn visual_preview(&self) -> VisualPreview {
+        let draft = VisualPreview::from_config(&self.draft, self.os_color_scheme);
+        match self.theme_pointing.theme() {
+            Some(slug) => draft.with_pointed_theme(slug),
+            None => draft,
+        }
+    }
+
     /// Decide the single [`SettingsAction`] a settings frame returns.
     ///
-    /// `preview_before` is the draft's [`VisualPreview`] sampled before the
+    /// `preview_before` is [`Self::visual_preview`] sampled before the
     /// frame was drawn. A frame returns exactly one action, and the next
     /// frame samples a new `preview_before` from the already-edited draft,
     /// so an edit that is not reported this frame is never previewed. When a
@@ -690,13 +716,17 @@ impl SettingsModal {
         preview_before: &VisualPreview,
     ) -> SettingsAction {
         if action == SettingsAction::Applied {
-            if !self.is_open {
+            if self.is_open {
+                // Applying replaced what was previewed.
+                self.theme_pointing.withdraw();
+            } else {
                 self.clear_pending_clicks();
+                self.theme_pointing = ThemePointing::default();
             }
             return action;
         }
 
-        let preview_after = VisualPreview::from_config(&self.draft, self.os_color_scheme);
+        let preview_after = self.visual_preview();
         let edit_to_preview = (preview_after != *preview_before).then_some(preview_after);
 
         if edit_to_preview.is_none() || !self.has_pending_click() {
@@ -737,6 +767,7 @@ impl SettingsModal {
         // again), so losing it leaves nothing behind.
         if !self.is_open {
             self.clear_pending_clicks();
+            self.theme_pointing = ThemePointing::default();
             return SettingsAction::Preview(self.committed_preview.clone(), PreviewTrigger::Revert);
         }
 
@@ -807,7 +838,13 @@ impl SettingsModal {
                     ThemeAccess::Editable
                 };
                 let shape = ChromeShape::of(self.draft.chrome.profile);
-                settings_theme::show(ui, &mut self.draft.theme, shape, access);
+                settings_theme::show(
+                    ui,
+                    &mut self.draft.theme,
+                    &mut self.theme_pointing,
+                    shape,
+                    access,
+                );
             }
             SettingsTab::Shell => self.show_shell_tab(ui),
             SettingsTab::Presets => {

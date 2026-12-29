@@ -57,7 +57,7 @@
 use super::ligature_shaping::LigatureShaping;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::{
-    BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition,
+    BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition, ThemeMode,
     UnfocusedCursorStyle,
 };
 use freminal_common::gui_theme::StyleProfile;
@@ -228,6 +228,15 @@ impl ShaderPathChange {
     }
 }
 
+/// Where the theme of a [`VisualPreview`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThemeSource {
+    /// The config, committed or drafted.
+    Config,
+    /// A row of the Theme tab that is pointed at and not chosen.
+    Pointed,
+}
+
 /// The subset of [`Config`] that can be reflected live in the running app
 /// while the Settings window is open, before the user applies.
 ///
@@ -248,6 +257,15 @@ pub struct VisualPreview {
     /// The resolved active theme slug (`ThemeConfig::active_slug`), already
     /// resolved against the OS dark/light preference for `ThemeMode::Auto`.
     pub(super) theme_slug: String,
+
+    /// Where [`Self::theme_slug`] came from. A theme pointed at is previewed in
+    /// every window even when it is the committed one.
+    pub(super) theme_source: ThemeSource,
+
+    /// The theme mode (`ThemeConfig::mode`). Another mode is another theme
+    /// preview even when it resolves to the same slug: the windows with the
+    /// other OS preference may not.
+    pub(super) theme_mode: ThemeMode,
 
     /// Background opacity (`UiConfig::background_opacity`).
     pub(super) background_opacity: f32,
@@ -315,6 +333,8 @@ impl PartialEq for VisualPreview {
     /// reason.
     fn eq(&self, other: &Self) -> bool {
         self.theme_slug == other.theme_slug
+            && self.theme_source == other.theme_source
+            && self.theme_mode == other.theme_mode
             && (self.background_opacity - other.background_opacity).abs() < f32::EPSILON
             && self.transparent_background_colors == other.transparent_background_colors
             && self.profile == other.profile
@@ -338,6 +358,8 @@ impl VisualPreview {
     pub(super) fn from_config(config: &Config, os_preference: ColorScheme) -> Self {
         Self {
             theme_slug: config.theme.active_slug(os_preference).to_string(),
+            theme_source: ThemeSource::Config,
+            theme_mode: config.theme.mode,
             background_opacity: config.ui.background_opacity,
             transparent_background_colors: config.ui.transparent_background_colors.clone(),
             profile: config.chrome.profile,
@@ -361,6 +383,15 @@ impl VisualPreview {
         }
     }
 
+    /// This preview with the theme at `slug`, pointed at, in place of its own.
+    pub(super) fn with_pointed_theme(self, slug: &str) -> Self {
+        Self {
+            theme_slug: slug.to_owned(),
+            theme_source: ThemeSource::Pointed,
+            ..self
+        }
+    }
+
     /// Compute what changed moving from `previous` to `self`, field by
     /// field. Each `Some(_)` is the new value that field should take on;
     /// `None` means that field is unchanged and needs no work.
@@ -373,7 +404,12 @@ impl VisualPreview {
     /// `settings_dispatch.rs`).
     pub(super) fn diff_from(&self, previous: &Self) -> VisualPreviewDiff {
         VisualPreviewDiff {
-            theme_slug: (self.theme_slug != previous.theme_slug).then(|| self.theme_slug.clone()),
+            theme_slug: (self.theme_slug != previous.theme_slug
+                || self.theme_source != previous.theme_source
+                || self.theme_mode != previous.theme_mode)
+                .then(|| self.theme_slug.clone()),
+            theme_source: self.theme_source,
+            theme_mode: self.theme_mode,
             background_opacity: ((self.background_opacity - previous.background_opacity).abs()
                 > f32::EPSILON)
                 .then_some(self.background_opacity),
@@ -427,8 +463,13 @@ impl VisualPreview {
 /// two snapshots, and the new value each one should take on.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct VisualPreviewDiff {
-    /// `Some(new_slug)` if the active theme changed.
+    /// `Some(new_slug)` if the active theme, where it came from, or the theme
+    /// mode changed.
     pub(super) theme_slug: Option<String>,
+    /// Where the new theme came from.
+    pub(super) theme_source: ThemeSource,
+    /// The theme mode of the new preview.
+    pub(super) theme_mode: ThemeMode,
     /// `Some(new_opacity)` if the background opacity changed.
     pub(super) background_opacity: Option<f32>,
     /// `Some(new_list)` if the configured transparent background colours

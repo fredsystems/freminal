@@ -1,0 +1,8 @@
+kind = "changed"
+area = "themes"
+summary = "Pointing at a theme in Settings, or moving to it with the arrow keys, previews it in your open terminals before you choose it."
+details = """
+The Theme tab of the Settings window now lists the themes, in place of the two dropdowns. Enter,
+Space or a click chooses one. The dropdowns chose a theme as you moved through them with the arrow
+keys; the lists only preview it until you choose.
+"""

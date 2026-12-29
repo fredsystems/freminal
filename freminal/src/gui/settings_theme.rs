@@ -57,8 +57,78 @@ impl ThemeList {
     }
 }
 
+/// Which device the preview follows: the one used last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Follows {
+    #[default]
+    Neither,
+    Pointer,
+    Keyboard,
+}
+
+/// What the Theme tab is pointed at, by the pointer or the keyboard. That theme
+/// is previewed, and is never part of the draft.
+#[derive(Debug, Default)]
+pub(super) struct ThemePointing {
+    follows: Follows,
+    /// The row that had the keyboard focus on the last frame.
+    focused_row: Option<Id>,
+    theme: Option<&'static str>,
+}
+
+impl ThemePointing {
+    /// The slug of the theme pointed at.
+    pub(super) const fn theme(&self) -> Option<&'static str> {
+        self.theme
+    }
+
+    /// Stop previewing until the next frame of the tab, which previews again
+    /// whatever is still pointed at. For when what is previewed was replaced.
+    pub(super) const fn withdraw(&mut self) {
+        self.theme = None;
+    }
+
+    fn update(&mut self, ui: &Ui, lists: [&ListUse<'static, &'static ThemePalette>; 2]) {
+        let focused = lists.iter().find_map(|list| list.focused);
+        let hovered = lists.iter().find_map(|list| list.hovered);
+        let focused_row = focused.map(|(id, _)| id);
+        if focused_row != self.focused_row {
+            self.focused_row = focused_row;
+            self.follows = if focused_row.is_some() {
+                Follows::Keyboard
+            } else {
+                Follows::Neither
+            };
+        }
+        if hovered.is_some() && pointer_used(ui) {
+            self.follows = Follows::Pointer;
+        }
+        let focused = focused.map(|(_, theme)| theme.slug);
+        self.theme = match self.follows {
+            Follows::Neither => None,
+            Follows::Pointer => hovered.map(|theme| theme.slug).or(focused),
+            Follows::Keyboard => focused,
+        };
+    }
+}
+
+/// Whether the pointer moved, was pressed or scrolled in this frame.
+fn pointer_used(ui: &Ui) -> bool {
+    ui.input(|input| {
+        input.pointer.delta() != egui::Vec2::ZERO
+            || input.pointer.any_pressed()
+            || input.smooth_scroll_delta() != egui::Vec2::ZERO
+    })
+}
+
 /// Draw the tab.
-pub(super) fn show(ui: &mut Ui, theme: &mut ThemeConfig, shape: ChromeShape, access: ThemeAccess) {
+pub(super) fn show(
+    ui: &mut Ui,
+    theme: &mut ThemeConfig,
+    pointing: &mut ThemePointing,
+    shape: ChromeShape,
+    access: ThemeAccess,
+) {
     if access == ThemeAccess::ReadOnly {
         ui.label(SCROLL_HINT);
         scroll_by_keys(ui);
@@ -70,8 +140,9 @@ pub(super) fn show(ui: &mut Ui, theme: &mut ThemeConfig, shape: ChromeShape, acc
     // Not `dark_name`: the deprecated `name` key wins over its default.
     let dark = themes::by_slug(theme.effective_dark_name());
     let sample = dark.filter(|_| theme.mode != ThemeMode::Light);
-    if let Some(slug) = show_list(ui, shape, ThemeList::Dark, dark, sample) {
-        slug.clone_into(&mut theme.dark_name);
+    let dark_list = show_list(ui, shape, ThemeList::Dark, dark, sample);
+    if let Some(picked) = dark_list.picked {
+        picked.slug.clone_into(&mut theme.dark_name);
         // Left set, `name` would override a choice of the default theme.
         theme.name = None;
     }
@@ -79,9 +150,13 @@ pub(super) fn show(ui: &mut Ui, theme: &mut ThemeConfig, shape: ChromeShape, acc
 
     let light = themes::by_slug(&theme.light_name);
     let sample = light.filter(|_| theme.mode == ThemeMode::Light);
-    if let Some(slug) = show_list(ui, shape, ThemeList::Light, light, sample) {
-        slug.clone_into(&mut theme.light_name);
+    let light_list = show_list(ui, shape, ThemeList::Light, light, sample);
+    if let Some(picked) = light_list.picked {
+        picked.slug.clone_into(&mut theme.light_name);
     }
+
+    // Read-only rows are disabled, so none is hovered or focused.
+    pointing.update(ui, [&dark_list, &light_list]);
 }
 
 fn show_mode_selector(ui: &mut Ui, mode: &mut ThemeMode) {
@@ -105,14 +180,14 @@ fn show_mode_selector(ui: &mut Ui, mode: &mut ThemeMode) {
 }
 
 /// One list of every theme under its label, with the colour `sample` between
-/// them. Returns the slug of the theme chosen this frame.
+/// them.
 fn show_list(
     ui: &mut Ui,
     shape: ChromeShape,
     list: ThemeList,
     chosen: Option<&ThemePalette>,
     sample: Option<&ThemePalette>,
-) -> Option<&'static str> {
+) -> ListUse<'static, &'static ThemePalette> {
     ui.label(list.label());
     ui.add_space(4.0);
     if let Some(theme) = sample {
@@ -132,13 +207,21 @@ fn show_list(
             let label = RowLabel::named(theme.name, list.row_name(theme.name));
             item_row_with_stop(ui, shape, state, stop, label, |_| {})
         })
-        .map(|theme| theme.slug)
     })
     .inner
 }
 
-/// Draw a list that Tab enters and leaves in one press each way, and return
-/// the item whose row was clicked.
+/// What one frame of a list was used for.
+struct ListUse<'a, T> {
+    /// The item whose row was clicked.
+    picked: Option<&'a T>,
+    /// The row that has the keyboard focus, and its item.
+    focused: Option<(Id, &'a T)>,
+    /// The item whose row the pointer is over.
+    hovered: Option<&'a T>,
+}
+
+/// Draw a list that Tab enters and leaves in one press each way.
 ///
 /// Tab reaches the row that has the focus, or else the one at `chosen`. Up,
 /// Down, Home and End move the focus within the list and choose nothing, and
@@ -149,7 +232,7 @@ fn one_stop_list<'a, T>(
     items: &'a [T],
     chosen: usize,
     mut row: impl FnMut(&mut Ui, usize, &'a T, TabStop) -> Response,
-) -> Option<&'a T> {
+) -> ListUse<'a, T> {
     // A row's id is known once it is drawn, so the last frame's are kept.
     let memory = ui.scope_id().with("one_stop_list");
     let ids: Vec<Id> = ui.data(|data| data.get_temp(memory)).unwrap_or_default();
@@ -162,6 +245,7 @@ fn one_stop_list<'a, T>(
 
     let mut drawn = Vec::with_capacity(items.len());
     let mut picked = None;
+    let mut hovered = None;
     let mut focus_next = None;
     for (at, item) in items.iter().enumerate() {
         let tab_stop = if at == stop {
@@ -171,6 +255,9 @@ fn one_stop_list<'a, T>(
         };
         let response = keep_in_view(row(ui, at, item, tab_stop));
         drawn.push(response.id);
+        if response.hovered() {
+            hovered = Some(item);
+        }
         if response.clicked() {
             picked = Some(item);
             // egui leaves the focus on no row: the click takes it from the
@@ -183,8 +270,16 @@ fn one_stop_list<'a, T>(
     if let Some(id) = focus_next {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
+    let focused = ui.memory(egui::Memory::focused).and_then(|focused| {
+        let at = drawn.iter().position(|id| *id == focused)?;
+        items.get(at).map(|item| (focused, item))
+    });
     ui.data_mut(|data| data.insert_temp(memory, drawn));
-    picked
+    ListUse {
+        picked,
+        focused,
+        hovered,
+    }
 }
 
 /// Act on the arrows, Home and End while the row at `from` has the focus, and
@@ -293,7 +388,8 @@ mod tests {
     use freminal_common::config::{self, Config};
 
     use super::*;
-    use crate::gui::settings::{SettingsModal, SettingsTab};
+    use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
+    use crate::gui::visual_preview::{PreviewTrigger, ThemeSource, VisualPreview};
 
     /// A window tall enough for both lists, and one that is not.
     const TALL: egui::Vec2 = egui::vec2(900.0, 4000.0);
@@ -316,7 +412,9 @@ mod tests {
         painted: Vec<Painted>,
         fills: Vec<egui::Color32>,
         size: egui::Vec2,
-        _path: PathBuf,
+        /// Everything the window has asked of its caller.
+        actions: Vec<SettingsAction>,
+        path: PathBuf,
         _dir: tempfile::TempDir,
     }
 
@@ -356,7 +454,8 @@ mod tests {
                 painted: Vec::new(),
                 fills: Vec::new(),
                 size: TALL,
-                _path: path,
+                actions: Vec::new(),
+                path,
                 _dir: dir,
             };
             window.settle();
@@ -370,8 +469,12 @@ mod tests {
                 ..Default::default()
             };
             let modal = &mut self.modal;
+            let actions = &mut self.actions;
             let mut output = self.ctx.run_ui(input, |ui| {
-                let _ = modal.show_standalone(ui.ctx(), ColorScheme::Dark);
+                let action = modal.show_standalone(ui.ctx(), ColorScheme::Dark);
+                if action != SettingsAction::None {
+                    actions.push(action);
+                }
             });
             self.painted.clear();
             self.fills.clear();
@@ -508,6 +611,15 @@ mod tests {
             panic!("the arrows never reached the row");
         }
 
+        /// Tab to the dark list and go to its first row, `first`. Unlike
+        /// [`Self::focus_row`], this needs no row to be painted beforehand.
+        fn enter_dark_list_at_the_top(&mut self, first: NodeId) {
+            self.tab_to(self.control("Auto (follow OS)"));
+            self.key(Key::Tab);
+            self.key(Key::Home);
+            assert_eq!(self.focus(), first);
+        }
+
         /// Every row of `list`, top to bottom. The window must be showing both.
         fn rows(&self, list: usize) -> Vec<NodeId> {
             themes::all_themes()
@@ -556,6 +668,340 @@ mod tests {
         fn theme(&self) -> &ThemeConfig {
             &self.modal.applied_config().theme
         }
+
+        /// Move the pointer onto `pos`.
+        fn hover(&mut self, pos: egui::Pos2) {
+            self.frame(vec![Event::PointerMoved(pos - egui::vec2(1.0, 0.0))]);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.settle();
+        }
+
+        fn hover_row(&mut self, list: usize, name: &str) {
+            self.hover(self.bounds(self.row(list, name)).center());
+        }
+
+        /// Move the pointer off both lists, onto the mode's label.
+        fn leave(&mut self) {
+            self.hover(self.painted("Theme Mode:", 0).place.center());
+        }
+
+        /// Press `control` without moving the pointer or the focus.
+        fn activate(&mut self, control: &str) {
+            let request = egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: self.control(control),
+                data: None,
+            };
+            self.frame(vec![Event::AccessKitActionRequest(request)]);
+            self.settle();
+        }
+
+        /// The last preview asked for.
+        fn preview(&self) -> Option<(&VisualPreview, PreviewTrigger)> {
+            self.actions.iter().rev().find_map(|action| match action {
+                SettingsAction::Preview(preview, trigger) => Some((preview, *trigger)),
+                _ => None,
+            })
+        }
+
+        /// The theme last previewed, and where it came from.
+        fn previewed(&self) -> Option<(&str, ThemeSource)> {
+            self.preview()
+                .map(|(preview, _)| (preview.theme_slug.as_str(), preview.theme_source))
+        }
+
+        fn saved(&self) -> String {
+            std::fs::read_to_string(&self.path).expect("read the config")
+        }
+    }
+
+    /// What is previewed while the theme at `slug` is pointed at.
+    fn pointed(slug: &str) -> (&str, ThemeSource) {
+        (slug, ThemeSource::Pointed)
+    }
+
+    /// What is previewed when the draft is shown again.
+    fn drafted(slug: &str) -> (&str, ThemeSource) {
+        (slug, ThemeSource::Config)
+    }
+
+    /// The default dark theme, which [`Window::open`] with no config shows.
+    const DEFAULT: &str = "catppuccin-mocha";
+
+    #[test]
+    fn pointing_at_a_theme_previews_it_and_leaving_the_lists_ends_that() {
+        let mut window = Window::open("");
+        assert_eq!(window.previewed(), None);
+
+        window.hover_row(DARK, "Dracula");
+        assert_eq!(window.previewed(), Some(pointed("dracula")));
+        // A light theme, though the window is in dark mode.
+        window.hover_row(LIGHT, "Nord");
+        assert_eq!(window.previewed(), Some(pointed("nord")));
+        // The committed theme is pointed at like any other.
+        window.hover_row(DARK, "Catppuccin Mocha");
+        assert_eq!(window.previewed(), Some(pointed(DEFAULT)));
+        assert!(!window.modal.has_unsaved_changes());
+        assert_eq!(window.theme().dark_name, DEFAULT);
+        assert_eq!(window.theme().light_name, "catppuccin-latte");
+
+        window.leave();
+        assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+        assert_eq!(window.saved(), "", "pointing saved nothing");
+    }
+
+    #[test]
+    fn leaving_the_lists_goes_back_to_the_draft_not_to_the_committed_theme() {
+        let mut window = Window::open("");
+        window.click(window.painted("Dracula", DARK).place.center());
+        window.hover_row(DARK, "Nord");
+        assert_eq!(window.previewed(), Some(pointed("nord")));
+
+        window.leave();
+
+        assert_eq!(window.previewed(), Some(drafted("dracula")));
+    }
+
+    #[test]
+    fn the_gap_between_two_rows_is_still_the_list() {
+        let mut window = Window::open("");
+        let rows = window.rows(DARK);
+        let (above, below) = (window.bounds(rows[3]), window.bounds(rows[4]));
+        let gap = egui::pos2(above.center().x, above.bottom().midpoint(below.top()));
+        assert!(!above.contains(gap) && !below.contains(gap), "setup: a gap");
+        window.hover(above.center());
+
+        window.hover(gap);
+
+        assert!(matches!(
+            window.previewed(),
+            Some((_, ThemeSource::Pointed))
+        ));
+    }
+
+    #[test]
+    fn moving_to_a_theme_with_the_keyboard_previews_it() {
+        let mut window = Window::open("");
+        let auto = window.control("Auto (follow OS)");
+        let themes = themes::all_themes();
+        window.tab_to(auto);
+
+        window.key(Key::Tab);
+        assert_eq!(window.previewed(), Some(pointed(DEFAULT)));
+        window.key(Key::Home);
+        assert_eq!(window.previewed(), Some(pointed(themes[0].slug)));
+        window.key(Key::ArrowDown);
+        assert_eq!(window.previewed(), Some(pointed(themes[1].slug)));
+        window.key(Key::Tab);
+        assert_eq!(window.previewed(), Some(pointed("catppuccin-latte")));
+        assert!(!window.modal.has_unsaved_changes());
+
+        window.key(Key::Tab);
+        assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+    }
+
+    #[test]
+    fn the_device_used_last_decides_what_is_previewed() {
+        let mut window = Window::open("");
+        let themes = themes::all_themes();
+        let rows = window.rows(DARK);
+        window.focus_row(DARK, rows[1]);
+
+        window.hover_row(DARK, "Nord");
+        assert_eq!(window.previewed(), Some(pointed("nord")));
+        // The pointer rests on its row.
+        window.key(Key::ArrowDown);
+        assert_eq!(window.previewed(), Some(pointed(themes[2].slug)));
+        window.hover_row(DARK, "Dracula");
+        assert_eq!(window.previewed(), Some(pointed("dracula")));
+        // Off the lists, the row with the keyboard focus is previewed.
+        window.leave();
+        assert_eq!(window.previewed(), Some(pointed(themes[2].slug)));
+    }
+
+    #[test]
+    fn a_row_that_scrolls_under_a_resting_pointer_is_not_previewed() {
+        let mut window = Window::open("");
+        let rows = window.rows(DARK);
+        window.size = SHORT;
+        window.settle();
+        window.enter_dark_list_at_the_top(rows[0]);
+        let resting = window.bounds(rows[2]).center();
+        window.hover(resting);
+        assert_eq!(
+            window.previewed(),
+            Some(pointed(themes::all_themes()[2].slug))
+        );
+
+        window.key(Key::End);
+
+        let under = rows
+            .iter()
+            .position(|row| window.bounds(*row).contains(resting));
+        assert!(under.is_some_and(|at| at > 2), "setup: {under:?}");
+        let last = themes::all_themes().last().expect("there are themes");
+        assert_eq!(window.previewed(), Some(pointed(last.slug)));
+    }
+
+    #[test]
+    fn scrolling_the_wheel_over_a_row_gives_the_preview_to_the_pointer() {
+        let mut window = Window::open("");
+        let rows = window.rows(DARK);
+        window.size = SHORT;
+        window.settle();
+        window.enter_dark_list_at_the_top(rows[0]);
+        window.hover(window.bounds(rows[2]).center());
+        window.key(Key::ArrowDown);
+        let keyboard = themes::all_themes()[1].slug;
+        assert_eq!(window.previewed(), Some(pointed(keyboard)));
+
+        window.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }]);
+        window.settle();
+
+        assert_ne!(window.previewed(), Some(pointed(keyboard)));
+        assert!(matches!(
+            window.previewed(),
+            Some((_, ThemeSource::Pointed))
+        ));
+    }
+
+    #[test]
+    fn focus_leaving_the_lists_ends_the_preview_until_the_pointer_moves() {
+        let mut window = Window::open("");
+        let auto = window.control("Auto (follow OS)");
+        window.hover_row(DARK, "Nord");
+        window.tab_to(auto);
+        window.key(Key::Tab);
+        assert_eq!(window.previewed(), Some(pointed(DEFAULT)));
+
+        window.key_with(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+
+        window.hover_row(DARK, "Dracula");
+        assert_eq!(window.previewed(), Some(pointed("dracula")));
+    }
+
+    #[test]
+    fn cancel_and_close_with_a_row_pointed_at_preview_the_committed_theme() {
+        for close in [false, true] {
+            let mut window = Window::open("");
+            window.click(window.painted("Dracula", DARK).place.center());
+            window.hover_row(DARK, "Nord");
+
+            if close {
+                assert!(!window.modal.request_close(), "there is an edit");
+                window.settle();
+            } else {
+                window.activate("Cancel");
+            }
+            window.activate("Discard");
+
+            assert!(!window.modal.is_open);
+            let (preview, trigger) = window.preview().expect("a preview");
+            assert_eq!(trigger, PreviewTrigger::Revert);
+            assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+            assert_eq!(preview, window.modal.committed_preview());
+            assert_eq!(window.saved(), "");
+        }
+    }
+
+    #[test]
+    fn closing_an_unedited_window_with_a_row_pointed_at_ends_the_preview() {
+        let mut window = Window::open("");
+        window.hover_row(DARK, "Nord");
+
+        window.activate("Cancel");
+
+        assert!(!window.modal.is_open);
+        assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+        window
+            .modal
+            .open(&Config::default(), Vec::new(), ColorScheme::Dark);
+        window.modal.set_active_tab(SettingsTab::Theme);
+        window.actions.clear();
+        window.frame(Vec::new());
+        assert_eq!(window.previewed(), None);
+    }
+
+    #[test]
+    fn apply_saves_the_drafted_theme_and_then_previews_the_pointed_one_again() {
+        let mut window = Window::open("");
+        window.click(window.painted("Dracula", DARK).place.center());
+        window.hover_row(DARK, "Nord");
+        window.actions.clear();
+
+        window.activate("Apply");
+
+        assert_eq!(window.actions.first(), Some(&SettingsAction::Applied));
+        assert!(window.saved().contains("dracula"), "{}", window.saved());
+        assert!(!window.saved().contains("nord"), "{}", window.saved());
+        let committed = window.modal.committed_preview();
+        assert_eq!(committed.theme_slug, "dracula");
+        assert_eq!(committed.theme_source, ThemeSource::Config);
+        assert_eq!(window.previewed(), Some(pointed("nord")));
+    }
+
+    #[test]
+    fn a_mode_that_resolves_to_the_same_theme_is_previewed() {
+        let mut window = Window::open("[theme]\nmode = \"auto\"\n");
+
+        window.click(window.painted("Dark", 0).place.center());
+
+        let (preview, trigger) = window.preview().expect("a preview");
+        assert_eq!(trigger, PreviewTrigger::Edit);
+        assert_eq!(preview.theme_mode, ThemeMode::Dark);
+        assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+    }
+
+    #[test]
+    fn a_reload_previews_again_only_what_is_still_pointed_at() {
+        let mut window = Window::open("");
+        window.modal.sync_from_config(&Config::default());
+        window.actions.clear();
+        window.frame(Vec::new());
+        assert_eq!(window.actions, [], "nothing is pointed at");
+
+        window.hover_row(DARK, "Nord");
+        window.modal.sync_from_config(&Config::default());
+        window.actions.clear();
+        window.frame(Vec::new());
+
+        let (_, trigger) = window.preview().expect("a preview");
+        assert_eq!(trigger, PreviewTrigger::Edit);
+        assert_eq!(window.previewed(), Some(pointed("nord")));
+    }
+
+    #[test]
+    fn showing_another_tab_ends_the_preview() {
+        let mut window = Window::open("");
+        window.hover_row(DARK, "Nord");
+
+        window.modal.set_active_tab(SettingsTab::Cursor);
+        window.settle();
+
+        assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
+        assert!(!window.modal.has_unsaved_changes());
+    }
+
+    #[test]
+    fn a_managed_config_previews_nothing() {
+        let mut window = Window::open("managed_by = \"Home Manager\"\n");
+
+        window.hover_row(DARK, "Nord");
+        for _ in 0..10 {
+            window.key(Key::Tab);
+            window.key(Key::ArrowDown);
+        }
+        window.hover_row(LIGHT, "Dracula");
+
+        assert_eq!(window.previewed(), None);
     }
 
     fn color((r, g, b): (u8, u8, u8)) -> egui::Color32 {

@@ -22,8 +22,8 @@ use super::osc99::{Osc99Filter, Osc99Registry};
 use super::pane_preset::ThemePush;
 use super::settings::SettingsAction;
 use super::visual_preview::{
-    self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger, VisualPreview,
-    VisualPreviewDiff,
+    self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger, ThemeSource,
+    VisualPreview, VisualPreviewDiff,
 };
 use super::window::PerWindowState;
 
@@ -724,6 +724,9 @@ impl FreminalGui {
     ///
     /// An edit drives chrome styling immediately via `preview_theme` and
     /// sends the theme to the panes, so the terminal buffer re-themes too.
+    /// An edit that goes back to the committed theme and theme mode, with
+    /// nothing pointed at, is a revert. Any other edit is previewed in every
+    /// window.
     ///
     /// A revert gives each window back its own effective theme: in `auto`
     /// mode windows with different OS preferences have different committed
@@ -737,6 +740,18 @@ impl FreminalGui {
         trigger: PreviewTrigger,
         current: Option<&mut PerWindowState>,
     ) -> ThemePanes {
+        let committed = self
+            .config
+            .theme
+            .active_slug(self.settings_modal.os_color_scheme());
+        let trigger = match (diff.theme_source, &diff.theme_slug) {
+            (ThemeSource::Config, Some(slug))
+                if slug == committed && diff.theme_mode == self.config.theme.mode =>
+            {
+                PreviewTrigger::Revert
+            }
+            _ => trigger,
+        };
         match trigger {
             PreviewTrigger::Edit => {
                 let Some(slug) = &diff.theme_slug else {
@@ -1977,15 +1992,134 @@ mod tests {
         }
     }
 
-    /// Previewing the committed theme again leaves Cancel nothing to diff,
-    /// while the window with the other preference still shows it.
+    fn point_at(gui: &mut crate::gui::FreminalGui, slug: &str) -> ThemePanes {
+        let next = gui.applied_preview.clone().with_pointed_theme(slug);
+        change_theme(gui, next, PreviewTrigger::Edit)
+    }
+
+    #[test]
+    fn going_back_to_the_committed_theme_gives_each_window_its_own_at_once() {
+        let (mut gui, committed, panes) = two_schemes();
+        let _ = preview(&mut gui, "nord");
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        assert_eq!(preview(&mut gui, &committed.theme_slug), ThemePanes::Sent);
+
+        assert!(gui.preview_theme.is_none());
+        for (window, expected) in panes.iter().zip(OWN_THEMES) {
+            assert_eq!(seen(window), expected);
+        }
+        // Nothing is left for Cancel to restore.
+        assert_eq!(cancel(&mut gui, &committed), ThemePanes::Untouched);
+    }
+
+    /// Draft the mode `mode`, as the Settings window of [`two_schemes`], which
+    /// prefers light, would preview it.
+    fn draft_mode(gui: &mut crate::gui::FreminalGui, mode: ThemeMode) -> ThemePanes {
+        let mut draft = gui.config.clone();
+        draft.theme.mode = mode;
+        let next = VisualPreview::from_config(&draft, ColorScheme::Light);
+        change_theme(gui, next, PreviewTrigger::Edit)
+    }
+
+    /// What the light theme, previewed, sends the panes of one window of
+    /// [`two_schemes`].
+    fn light_preview() -> [Vec<String>; 2] {
+        [vec!["theme Catppuccin Latte".to_owned()], vec![]]
+    }
+
+    #[test]
+    fn choosing_the_mode_that_resolves_to_the_committed_theme_shows_it_in_every_window() {
+        let (mut gui, _, panes) = two_schemes();
+
+        assert_eq!(draft_mode(&mut gui, ThemeMode::Light), ThemePanes::Sent);
+
+        for window in &panes {
+            assert_eq!(seen(window), light_preview());
+        }
+    }
+
+    #[test]
+    fn choosing_dark_then_light_shows_the_light_theme_in_every_window() {
+        let (mut gui, _, panes) = two_schemes();
+        let _ = draft_mode(&mut gui, ThemeMode::Dark);
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        assert_eq!(draft_mode(&mut gui, ThemeMode::Light), ThemePanes::Sent);
+
+        for window in &panes {
+            assert_eq!(seen(window), light_preview());
+        }
+    }
+
+    #[test]
+    fn going_back_to_the_committed_mode_gives_each_window_its_own_theme() {
+        let (mut gui, _, panes) = two_schemes();
+        let _ = draft_mode(&mut gui, ThemeMode::Light);
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        assert_eq!(draft_mode(&mut gui, ThemeMode::Auto), ThemePanes::Sent);
+
+        assert!(gui.preview_theme.is_none());
+        for (window, expected) in panes.iter().zip(OWN_THEMES) {
+            assert_eq!(seen(window), expected);
+        }
+    }
+
+    #[test]
+    fn leaving_a_pointed_theme_goes_back_to_the_drafted_mode() {
+        let (mut gui, _, panes) = two_schemes();
+        let _ = draft_mode(&mut gui, ThemeMode::Light);
+        let drafted = gui.applied_preview.clone();
+        let _ = point_at(&mut gui, "nord");
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        let _ = change_theme(&mut gui, drafted, PreviewTrigger::Edit);
+
+        for window in &panes {
+            assert_eq!(seen(window), light_preview());
+        }
+    }
+
+    #[test]
+    fn leaving_a_row_of_the_committed_theme_gives_each_window_its_own() {
+        let (mut gui, committed, panes) = two_schemes();
+        let _ = point_at(&mut gui, &committed.theme_slug);
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        // Only where the theme came from changes.
+        let _ = change_theme(&mut gui, committed, PreviewTrigger::Edit);
+
+        for (window, expected) in panes.iter().zip(OWN_THEMES) {
+            assert_eq!(seen(window), expected);
+        }
+    }
+
+    /// Pointing shows the committed theme in every window, the one with the
+    /// other preference too, so Cancel has each to restore.
     #[test]
     fn cancel_after_previewing_the_committed_theme_still_restores_each_window() {
         let (mut gui, committed, panes) = two_schemes();
         let _ = preview(&mut gui, "nord");
-        let _ = preview(&mut gui, &committed.theme_slug);
         for window in &panes {
             drop(seen(window));
+        }
+        assert_eq!(point_at(&mut gui, &committed.theme_slug), ThemePanes::Sent);
+        for window in &panes {
+            assert_eq!(
+                seen(window),
+                [vec!["theme Catppuccin Latte".to_owned()], vec![]]
+            );
         }
 
         assert_eq!(cancel(&mut gui, &committed), ThemePanes::Sent);
@@ -2026,6 +2160,18 @@ mod tests {
                 ["theme Catppuccin Mocha"],
                 ["theme Dracula"]
             ]
+        );
+    }
+
+    #[test]
+    fn a_theme_pointed_at_is_not_sent_to_a_pane_whose_preset_sets_the_theme() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+
+        let _ = point_at(&mut gui, "nord");
+
+        assert_eq!(
+            seen(&panes),
+            [vec![], vec!["theme Nord".to_owned()], vec![]]
         );
     }
 

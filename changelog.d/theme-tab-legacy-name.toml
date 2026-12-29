@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "themes"
+summary = "Settings shows a theme set with the old `[theme] name` key, and another dark theme can be chosen over it."

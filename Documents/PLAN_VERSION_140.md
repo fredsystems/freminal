@@ -1870,8 +1870,13 @@ if a test needs loosening, or if a paired preview and revert action appears.
     keyboard focus is previewed, and otherwise the draft.
   - _Pointing at the committed theme is not going back to it._ Pointing shows it in every window
     (`R79.1`). Going back to it with nothing pointed at ends the preview, so each window has its own
-    theme again (`79.C2`).
+    theme again (`79.C2`). Going back means the committed theme mode as well as the theme: with `auto`
+    committed, a drafted `light` shows the light theme in every window.
   - _Only the preview knows what is pointed at._ The draft and the committed preview never do.
+
+  **Done 2026-12-29.** One existing test changed: it expected windows to keep the wrong theme until
+  Cancel, which is `79.C2` itself. A pointer that enters the Settings window straight onto a row previews
+  from its next movement, because egui reports no movement for the first event.
 - **79.3 — `SharedTheme`.** _Files:_ `themes.rs`; the emulator's `io/mod.rs`, `snapshot.rs`,
   `terminal_handler/mod.rs` and `color_state.rs`; the GUI's `app_impl.rs`, `window.rs`, `menu.rs`,
   `mod.rs`, `pty.rs`, `pane_preset.rs`, `effective_theme.rs`, `tab_strip_entries.rs`,
@@ -1965,7 +1970,7 @@ comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
 - **`79.C2` — Previewing a theme and going back leaves every window on one theme**
   (`settings_dispatch.rs`, `change_preview_theme`). In `auto` mode, windows whose light or dark
   preference differs stay on the wrong theme until Settings closes. Rare on `main`; hovering makes it
-  common. _Fix:_ going back to the committed theme ends the preview, as Cancel does. _Home:_ 79.2.
+  common. _Fix:_ going back to the committed theme ends the preview, as Cancel does. _Fixed in 79.2._
 - **`79.C3` — `SettingsModal::show` has no callers** (`settings.rs`). It drew Settings inside a terminal
   window. _Deleted in its own commit_ (`R79.10`).
 - **`79.C4` — The Theme tab needs the keyboard scrolling the Presets tab has** (`settings_theme.rs`).
