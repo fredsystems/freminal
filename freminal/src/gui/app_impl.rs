@@ -3070,7 +3070,7 @@ impl freminal_windowing::App for FreminalGui {
                     // `dragged()` matters as much as `hovered()`: the sensor
                     // rects are built from `borders`, computed at the top of
                     // this frame and therefore one frame behind the divider
-                    // that `resize_split` is currently moving. During a drag
+                    // that the drag is currently moving. During a drag
                     // the pointer routinely runs ahead of the stale rect, so
                     // a hover-only test would drop out intermittently and let
                     // the pane underneath reclaim the icon -- the cursor
@@ -3088,7 +3088,7 @@ impl freminal_windowing::App for FreminalGui {
                     // On drag start, record which border we're resizing.
                     if response.drag_started() {
                         win.border_drag = Some(PaneBorderDrag {
-                            target_pane: border.first_child_pane,
+                            split: border.split,
                             direction: border.direction,
                             parent_extent: border.parent_extent,
                         });
@@ -3109,11 +3109,12 @@ impl freminal_windowing::App for FreminalGui {
 
                         if total_px > 0.0 {
                             let delta_ratio = delta_px / total_px;
-                            if let Err(e) = win.tabs.active_tab_mut().pane_tree.resize_split(
-                                drag.target_pane,
-                                drag.direction,
-                                delta_ratio,
-                            ) {
+                            if let Err(e) = win
+                                .tabs
+                                .active_tab_mut()
+                                .pane_tree
+                                .resize_identified_split(drag.split, drag.direction, delta_ratio)
+                            {
                                 debug!("Border resize failed: {e}");
                             }
                         }

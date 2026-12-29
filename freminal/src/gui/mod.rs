@@ -214,12 +214,12 @@ struct TabBarOutput {
 ///
 /// Created when the user starts dragging a border sensor rect and
 /// cleared when the drag ends. While active, mouse movement deltas
-/// are converted to ratio deltas and fed to [`panes::PaneTree::resize_split`].
+/// are converted to ratio deltas and fed to
+/// [`panes::PaneTree::resize_identified_split`].
 #[derive(Debug, Clone, Copy)]
 struct PaneBorderDrag {
-    /// A pane id in the first child of the split being resized.
-    /// Used as `target_id` for `resize_split()`.
-    target_pane: panes::PaneId,
+    /// The split being resized.
+    split: panes::SplitId,
 
     /// The direction of the split being resized.
     direction: panes::SplitDirection,

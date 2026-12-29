@@ -563,6 +563,19 @@ pub enum ActiveSubtree {
     Neither,
 }
 
+/// Names one split of a [`PaneTree`] by one pane from each of its sides.
+///
+/// The split meant is the lowest one that holds both panes. One pane alone
+/// cannot name a split: in `H(H(A, B), C)` the pane `A` is on the first side of
+/// both dividers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitId {
+    /// The first leaf of the split's first (left or top) side.
+    pub first: PaneId,
+    /// The first leaf of the split's second (right or bottom) side.
+    pub second: PaneId,
+}
+
 /// Describes a single split border between adjacent panes.
 ///
 /// Used by the GUI to create invisible drag sensor rects on the border,
@@ -576,13 +589,10 @@ pub struct SplitBorder {
     /// - `Vertical`: a horizontal dividing line (drag up/down).
     pub direction: SplitDirection,
 
-    /// A pane id from the **first** child of the split node.
+    /// The split this border divides.
     ///
-    /// Passed to [`PaneTree::resize_split`] to identify which split to
-    /// adjust. The `resize_split` algorithm searches for the nearest
-    /// ancestor split matching `direction`, so any leaf in the first
-    /// subtree will find the correct node.
-    pub first_child_pane: PaneId,
+    /// Passed to [`PaneTree::resize_identified_split`] on drag.
+    pub split: SplitId,
 
     /// The rectangle of the border line.
     ///
@@ -906,13 +916,16 @@ impl PaneNode {
                     ActiveSubtree::Neither
                 };
 
-                // Find any leaf pane in the first subtree to use as the
-                // target_id for resize_split. The leftmost/topmost leaf
-                // is always reachable and will find this split node.
-                if let Some(first_leaf_id) = first.first_leaf_id() {
+                // A leaf from each side names this split and no other.
+                if let (Some(first_leaf), Some(second_leaf)) =
+                    (first.first_leaf_id(), second.first_leaf_id())
+                {
                     out.push(SplitBorder {
                         direction: *direction,
-                        first_child_pane: first_leaf_id,
+                        split: SplitId {
+                            first: first_leaf,
+                            second: second_leaf,
+                        },
                         rect: border_rect,
                         parent_extent: match direction {
                             SplitDirection::Horizontal => rect.width(),
@@ -1108,6 +1121,33 @@ impl PaneNode {
             }
         }
     }
+
+    /// The direction and ratio of the lowest split holding both panes of
+    /// `split`, or `None` if no split in this subtree holds both.
+    fn lowest_split_holding(&mut self, split: SplitId) -> Option<(SplitDirection, &mut f32)> {
+        match self {
+            Self::Leaf(_) => None,
+            Self::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let in_first = (first.contains(split.first), first.contains(split.second));
+                let in_second = (second.contains(split.first), second.contains(split.second));
+
+                if in_first == (true, true) {
+                    first.lowest_split_holding(split)
+                } else if in_second == (true, true) {
+                    second.lowest_split_holding(split)
+                } else if (in_first.0 || in_second.0) && (in_first.1 || in_second.1) {
+                    Some((*direction, ratio))
+                } else {
+                    None
+                }
+            }
+        }
+    }
 }
 
 // ── PaneTree (public wrapper) ────────────────────────────────────────
@@ -1287,7 +1327,7 @@ impl PaneTree {
     ///
     /// Returns a [`SplitBorder`] for each internal split node, with the
     /// screen-space rect of the border line and enough info to drive
-    /// [`PaneTree::resize_split`] on drag.
+    /// [`PaneTree::resize_identified_split`] on drag.
     ///
     /// `active_pane` is the currently focused pane; each returned
     /// [`SplitBorder`] carries an `active_subtree` field indicating
@@ -1478,6 +1518,54 @@ impl PaneTree {
                 pane: target_id,
                 direction,
             })
+        }
+    }
+
+    /// Adjust the ratio of the one split that `split` names: the lowest split
+    /// holding both of its panes. This is what dragging a divider does.
+    /// [`Self::resize_split`] instead picks a split from a single pane, which
+    /// cannot reach an outer split when an inner one has the same direction.
+    ///
+    /// `delta` is added to the current ratio and clamped to
+    /// `0.1..=0.9`. Nothing is allocated here.
+    ///
+    /// # Errors
+    ///
+    /// The tree is unchanged in every error case.
+    ///
+    /// - [`PaneError::NotFound`] if either pane does not exist.
+    /// - [`PaneError::NoSplitInDirection`] if both panes are the same one, or
+    ///   the split holding them does not run in `direction` (the tree was
+    ///   rearranged since the split was named).
+    /// - [`PaneError::InvalidState`] if the tree is empty (bug).
+    pub fn resize_identified_split(
+        &mut self,
+        split: SplitId,
+        direction: SplitDirection,
+        delta: f32,
+    ) -> Result<(), PaneError> {
+        let root = self.root_mut()?;
+
+        for pane in [split.first, split.second] {
+            if !root.contains(pane) {
+                return Err(PaneError::NotFound(pane));
+            }
+        }
+
+        let no_split = PaneError::NoSplitInDirection {
+            pane: split.first,
+            direction,
+        };
+        if split.first == split.second {
+            return Err(no_split);
+        }
+
+        match root.lowest_split_holding(split) {
+            Some((found, ratio)) if found == direction => {
+                *ratio = (*ratio + delta).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                Ok(())
+            }
+            _ => Err(no_split),
         }
     }
 
@@ -3094,6 +3182,221 @@ mod tests {
         );
     }
 
+    // ── PaneTree: resize_identified_split ────────────────────────────
+
+    /// A tree built by splitting pane 0 and then each `(target, direction)`
+    /// in turn; the new panes are numbered 1, 2, 3 in that order.
+    fn tree_of(splits: &[(u64, SplitDirection)]) -> PaneTree {
+        let mut tree = PaneTree::new(make_dummy(PaneId(0)));
+        let mut id_gen = PaneIdGenerator::new(1);
+        for &(target, direction) in splits {
+            tree.split(PaneId(target), direction, &mut id_gen, make_dummy)
+                .unwrap();
+        }
+        tree
+    }
+
+    /// Every split ratio, in the order `split_borders` lists the dividers.
+    fn ratios(tree: &PaneTree) -> Vec<f32> {
+        fn walk(node: &PaneNode, out: &mut Vec<f32>) {
+            if let PaneNode::Split {
+                ratio,
+                first,
+                second,
+                ..
+            } = node
+            {
+                out.push(*ratio);
+                walk(first, out);
+                walk(second, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(tree.root().unwrap(), &mut out);
+        out
+    }
+
+    fn assert_ratios(tree: &PaneTree, expected: &[f32]) {
+        let actual = ratios(tree);
+        assert_eq!(actual.len(), expected.len(), "{actual:?}");
+        for (got, want) in actual.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-5, "{actual:?} != {expected:?}");
+        }
+    }
+
+    fn border_rect() -> Rect {
+        Rect::from_min_max(point(0.0, 0.0), point(800.0, 600.0))
+    }
+
+    /// Where the divider line is along the axis it is dragged on.
+    fn line_position(border: &SplitBorder) -> f32 {
+        match border.direction {
+            SplitDirection::Horizontal => border.rect.center().x,
+            SplitDirection::Vertical => border.rect.center().y,
+        }
+    }
+
+    /// Drag each divider of the tree built by `splits` on its own, and check
+    /// that the dragged one moved by the distance asked and that no other
+    /// split's ratio changed.
+    fn assert_each_divider_resizes_its_own_split(splits: &[(u64, SplitDirection)]) {
+        let count = splits.len();
+        for index in 0..count {
+            let mut tree = tree_of(splits);
+            let before = tree.split_borders(border_rect(), PaneId(0)).unwrap();
+            assert_eq!(before.len(), count);
+            let border = &before[index];
+
+            tree.resize_identified_split(border.split, border.direction, 0.1)
+                .unwrap();
+
+            let mut expected = vec![0.5; count];
+            expected[index] = 0.6;
+            assert_ratios(&tree, &expected);
+            let after = tree.split_borders(border_rect(), PaneId(0)).unwrap();
+            let moved = line_position(&after[index]) - line_position(border);
+            let wanted = 0.1 * border.parent_extent;
+            assert!(
+                (moved - wanted).abs() < 0.01,
+                "divider {index} of {splits:?} moved {moved}, not {wanted}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_horizontal_dividers_each_resize_their_own_split() {
+        // H(H(A, B), C)
+        assert_each_divider_resizes_its_own_split(&[
+            (0, SplitDirection::Horizontal),
+            (0, SplitDirection::Horizontal),
+        ]);
+    }
+
+    #[test]
+    fn nested_vertical_dividers_each_resize_their_own_split() {
+        // V(V(A, B), C)
+        assert_each_divider_resizes_its_own_split(&[
+            (0, SplitDirection::Vertical),
+            (0, SplitDirection::Vertical),
+        ]);
+    }
+
+    #[test]
+    fn dividers_of_a_mixed_tree_each_resize_their_own_split() {
+        // H(V(H(A, B), C), D): the outer and innermost dividers share an axis.
+        assert_each_divider_resizes_its_own_split(&[
+            (0, SplitDirection::Horizontal),
+            (0, SplitDirection::Vertical),
+            (0, SplitDirection::Horizontal),
+        ]);
+    }
+
+    #[test]
+    fn every_divider_of_four_panes_resizes_its_own_split() {
+        for splits in [
+            // H(H(H(A, B), C), D)
+            [
+                (0, SplitDirection::Horizontal),
+                (0, SplitDirection::Horizontal),
+                (0, SplitDirection::Horizontal),
+            ],
+            // V(V(A, B), V(C, D))
+            [
+                (0, SplitDirection::Vertical),
+                (0, SplitDirection::Vertical),
+                (1, SplitDirection::Vertical),
+            ],
+            // H(V(A, B), V(C, D))
+            [
+                (0, SplitDirection::Horizontal),
+                (0, SplitDirection::Vertical),
+                (1, SplitDirection::Vertical),
+            ],
+            // H(A, H(B, H(C, D)))
+            [
+                (0, SplitDirection::Horizontal),
+                (1, SplitDirection::Horizontal),
+                (2, SplitDirection::Horizontal),
+            ],
+        ] {
+            assert_each_divider_resizes_its_own_split(&splits);
+        }
+    }
+
+    #[test]
+    fn resizing_an_identified_split_that_cannot_be_found_changes_nothing() {
+        // H(H(0, 2), 1)
+        let mut tree = tree_of(&[
+            (0, SplitDirection::Horizontal),
+            (0, SplitDirection::Horizontal),
+        ]);
+        let split = |first, second| SplitId {
+            first: PaneId(first),
+            second: PaneId(second),
+        };
+
+        for missing in [split(99, 1), split(0, 99)] {
+            let err = tree
+                .resize_identified_split(missing, SplitDirection::Horizontal, 0.1)
+                .unwrap_err();
+            assert!(
+                matches!(err, PaneError::NotFound(PaneId(99))),
+                "{missing:?}: {err:?}"
+            );
+        }
+        for (named, direction) in [
+            (split(0, 0), SplitDirection::Horizontal),
+            (split(0, 1), SplitDirection::Vertical),
+        ] {
+            let err = tree
+                .resize_identified_split(named, direction, 0.1)
+                .unwrap_err();
+            assert!(
+                matches!(err, PaneError::NoSplitInDirection { .. }),
+                "{named:?}: {err:?}"
+            );
+        }
+        assert_ratios(&tree, &[0.5, 0.5]);
+    }
+
+    #[test]
+    fn a_split_on_the_other_axis_is_not_resized_in_place_of_an_outer_one() {
+        // H(V(0, 2), 1): the split holding 0 and 2 is vertical. Asking for a
+        // horizontal resize of it must not fall through to the outer split.
+        let mut tree = tree_of(&[
+            (0, SplitDirection::Horizontal),
+            (0, SplitDirection::Vertical),
+        ]);
+        let inner = SplitId {
+            first: PaneId(0),
+            second: PaneId(2),
+        };
+        let err = tree
+            .resize_identified_split(inner, SplitDirection::Horizontal, 0.1)
+            .unwrap_err();
+        assert!(
+            matches!(err, PaneError::NoSplitInDirection { .. }),
+            "{err:?}"
+        );
+        assert_ratios(&tree, &[0.5, 0.5]);
+    }
+
+    #[test]
+    fn resizing_an_identified_split_clamps_at_both_ends() {
+        let mut tree = tree_of(&[
+            (0, SplitDirection::Horizontal),
+            (0, SplitDirection::Horizontal),
+        ]);
+        let outer = tree.split_borders(border_rect(), PaneId(0)).unwrap()[0].split;
+
+        tree.resize_identified_split(outer, SplitDirection::Horizontal, 5.0)
+            .unwrap();
+        assert_ratios(&tree, &[MAX_SPLIT_RATIO, 0.5]);
+        tree.resize_identified_split(outer, SplitDirection::Horizontal, -5.0)
+            .unwrap();
+        assert_ratios(&tree, &[MIN_SPLIT_RATIO, 0.5]);
+    }
+
     // ── PaneTree: iter_panes_mut ─────────────────────────────────────
 
     #[test]
@@ -3246,7 +3549,13 @@ mod tests {
         assert_eq!(borders.len(), 1);
         let border = &borders[0];
         assert_eq!(border.direction, SplitDirection::Horizontal);
-        assert_eq!(border.first_child_pane, PaneId(0));
+        assert_eq!(
+            border.split,
+            SplitId {
+                first: PaneId(0),
+                second: PaneId(1),
+            }
+        );
         assert_eq!(border.active_subtree, ActiveSubtree::First);
 
         // The split should be at x=400 (50% of 800) ± 0.5
@@ -3440,7 +3749,10 @@ mod tests {
     fn h_divider() -> SplitBorder {
         SplitBorder {
             direction: SplitDirection::Vertical,
-            first_child_pane: PaneId(1),
+            split: SplitId {
+                first: PaneId(1),
+                second: PaneId(2),
+            },
             rect: Rect::from_min_max(point(0.0, 299.5), point(800.0, 300.5)),
             parent_extent: 600.0,
             active_subtree: ActiveSubtree::Neither,
@@ -3450,7 +3762,10 @@ mod tests {
     fn v_divider() -> SplitBorder {
         SplitBorder {
             direction: SplitDirection::Horizontal,
-            first_child_pane: PaneId(2),
+            split: SplitId {
+                first: PaneId(2),
+                second: PaneId(3),
+            },
             rect: Rect::from_min_max(point(399.5, 300.0), point(400.5, 600.0)),
             parent_extent: 800.0,
             active_subtree: ActiveSubtree::Neither,
@@ -3525,14 +3840,20 @@ mod tests {
     fn three_stacked() -> (SplitBorder, SplitBorder, Rect, Rect, Rect) {
         let upper = SplitBorder {
             direction: SplitDirection::Vertical,
-            first_child_pane: PaneId(0),
+            split: SplitId {
+                first: PaneId(0),
+                second: PaneId(1),
+            },
             rect: Rect::from_min_max(point(0.0, 199.5), point(800.0, 200.5)),
             parent_extent: 600.0,
             active_subtree: ActiveSubtree::Neither,
         };
         let lower = SplitBorder {
             direction: SplitDirection::Vertical,
-            first_child_pane: PaneId(1),
+            split: SplitId {
+                first: PaneId(1),
+                second: PaneId(2),
+            },
             rect: Rect::from_min_max(point(0.0, 399.5), point(800.0, 400.5)),
             parent_extent: 600.0,
             active_subtree: ActiveSubtree::Neither,

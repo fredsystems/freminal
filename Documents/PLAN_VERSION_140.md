@@ -4235,7 +4235,8 @@ its types have no caller and fail the dead-code lint.
 - **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
   position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
   _Tests:_ each direction's axis and side.
-- **265.2 — Divider identity (`265.C2`).** _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`,
+- **265.2 — Divider identity (`265.C2`). Done.** The drag wiring itself is checked only by the compiler:
+  no test harness can run the real frame. _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`,
   `PaneBorderDrag` in `gui/mod.rs`, `benches/pane_resolution_bench.rs`.
   A divider identifies its own split. _Tests:_ dragging the outer divider of `H(H(A,B),C)` changes the
   outer ratio only.
@@ -4275,7 +4276,7 @@ fixing the first, also by reading.
 - **`265.C2` — Dragging a divider can resize the wrong split** (`panes/mod.rs`, `SplitBorder`).
   _Impact:_ a divider is identified by the first pane of its first side, and the resize picks the
   nearest split in that direction above that pane, so the outer divider of `H(H(A,B),C)` moves the
-  inner one. _Home:_ 265.2.
+  inner one. **Fixed** in 265.2.
 - **`265.C3` — Hover focus undoes keyboard focus** (`app_impl.rs`, `should_focus_inactive_pane`).
   _Impact:_ with `focus_follows_mouse`, on by default, the pane under the pointer takes focus on every
   drawn frame, even if the pointer has not moved. After a keyboard focus change or move, the next key

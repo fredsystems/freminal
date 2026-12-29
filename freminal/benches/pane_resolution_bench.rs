@@ -86,7 +86,7 @@ use std::time::Duration;
 use conv2::ApproxFrom;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use freminal::gui::panes::{
-    ActiveSubtree, Pane, PaneId, PaneIdGenerator, PaneTree, SplitBorder, SplitDirection,
+    ActiveSubtree, Pane, PaneId, PaneIdGenerator, PaneTree, SplitBorder, SplitDirection, SplitId,
     active_highlight_segment, pane_at_pos,
 };
 use freminal::gui::window_bench::detached_pane;
@@ -404,7 +404,10 @@ fn bench_active_highlight_segment(c: &mut Criterion) {
     // height, so this exercises the "compute overlap" path.
     let bordering = SplitBorder {
         direction: SplitDirection::Horizontal,
-        first_child_pane: PaneId::first(),
+        split: SplitId {
+            first: PaneId::first(),
+            second: PaneId::first(),
+        },
         rect: Rect::from_min_max(point(959.0, 0.0), point(961.0, WINDOW_HEIGHT)),
         parent_extent: WINDOW_WIDTH,
         active_subtree: ActiveSubtree::First,
@@ -418,7 +421,10 @@ fn bench_active_highlight_segment(c: &mut Criterion) {
     // path returns `None` immediately.
     let non_bordering = SplitBorder {
         direction: SplitDirection::Horizontal,
-        first_child_pane: PaneId::first(),
+        split: SplitId {
+            first: PaneId::first(),
+            second: PaneId::first(),
+        },
         rect: Rect::from_min_max(point(99.0, 0.0), point(101.0, WINDOW_HEIGHT)),
         parent_extent: WINDOW_WIDTH,
         active_subtree: ActiveSubtree::Second,
