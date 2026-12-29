@@ -376,7 +376,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
 | 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
 | 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | In progress | None; before Task 96          |
-| 266 | Held Keys Reach the Shell                   | `PLAN_VERSION_140.md` (Task 266)              | Planned     | Task 83 (found it)            |
+| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Planned     | Task 83 (found it)            |
 
 ---
 

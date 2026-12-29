@@ -77,7 +77,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
-| 266 | Held Keys Reach the Shell            | Small  | Planned       | Task 83 (found it)    |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -4650,7 +4650,7 @@ kept in a copy, made by the save and only once; the session's name is refused fo
 
 ---
 
-## Task 266 — Held Keys Reach the Shell
+## Task 266 — Keys Reach the Shell Past a Surface
 
 **New, found by Task 83 while building the command palette (`R83.16`).** Split out rather than
 absorbed: it is a class of fault that is also on `main`, and it changes key handling for every
@@ -4677,6 +4677,48 @@ regression for anyone holding a key as they switch windows.
 **Not to be confused with `R83.7`**, which stopped a held key _choosing_ from a list. This is the
 leak _past_ the list, into the shell, after it closes. `R83.15` separately fixed text and Enter
 arriving in the first frame after the palette opens.
+
+### Item 2 — keypad and media keys as search or the right-click menu closes (`R83.18`)
+
+**Measured by Task 83 under `R83.17`.** Keypad and media keys are sent after the pane is drawn, by
+which time the search bar and the right-click menu have already closed, so nothing holds the key back
+and a keypad Enter reaches the shell. It needs the key and the close in one frame, so it is rare.
+
+**This is not the held-key fault.** It is a per-pane surface, outside `window_overlay.rs`, which is why
+`R83.15`'s window-overlay rule does not cover it.
+
+**The same measurement pass cleared the rest:** command history, the menus, the tab-bar popup, the tab
+drag and the pane-border drag showed no leak, and **none of the three per-pane groups has the
+first-frame leak** that `R83.15` fixed for window overlays.
+
+### Item 3 — shortcut, text and Enter arriving in one frame (`R83.19`)
+
+**If the shortcut, the text and Enter all arrive in a single frame, the surface opens but the shell
+receives the text and Enter** — measured as `dim⏎` for the palette, the preset list, the search bar and
+command history. It takes a slow frame or scripted input, and the shell can run what was typed.
+
+**This does not break the one-owner rule, and that is why it is here rather than in Task 83.** The
+surface only opens at the end of the frame, so when those keys are read **the terminal genuinely does
+own the keyboard**. `R83.15`'s fault was the opposite case: the surface was already open at the start of
+the frame and the terminal still received the keys.
+
+**The fix is an open decision, and it carries a hazard.** Two candidates:
+
+- **Drop the rest of that frame's typing.** Simple; loses what the user typed.
+- **Pass it to the surface that opened.** Better for text — `nt⏎` to the palette is what the user
+  meant — but **passing _Enter_ on recreates this task's own headline fault**: in command history Enter
+  lands on confirm, and a dialog's Enter commits whatever default is in the field. **A command the user
+  chose not to run, running.**
+
+**Whoever takes this task decides, possibly by treating text and Enter differently. Neither candidate
+is pre-approved.**
+
+### Scope note
+
+**These three items share the terminal's key-handling files but are three distinct faults, not three
+faces of one bug**: repeats of a held key after a surface closes (item 1), keys delivered after the
+pane is drawn (item 2), and keys read before the surface exists (item 3). A fix for one does not imply
+a fix for another.
 
 ---
 
