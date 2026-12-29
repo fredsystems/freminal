@@ -3383,13 +3383,18 @@ All by the orchestrator, 2026-12-28.
   lines: line editors move to a wrapped row and rewrite it from column 0.
 - **`R264.8`** — 263.C24 closes as fish's own choice, once one recorded session confirms what its source says. It does; see below.
 - **`R264.9`** — 264.C1 is fixed here, as 264.3.
+- **`R264.10`** (2026-12-29) — on a double-width or double-height row, insert-mode text at a cursor past the row's last usable
+  column is dropped before any columns open, as in xterm, and gets its own changelog entry. **What it moved,** probed after
+  the ruling: only the cells from the cursor on, which such a row does not show. They show once the row returns to single
+  width: on a 10-column row of `ABCDEFGHIJ`, `x` at column 6 left `ABCDE FGHI`, and now leaves the text as it was. Margins do not
+  add a visible case, because line-size controls do nothing under DECLRMM (`R220.1`).
 
 ### Task 264 subtasks
 
 One worktree, so they run in sequence. A failing test comes first and is committed with its fix.
 
 - **264.1 — Insert-mode benchmarks.** Narrow, wide, mid-row and wrapping text through `handle_incoming_data`, which reads the same
-  before and after the fix. Lands before 264.2, which needs the baseline. **Waits** (`R264.1`).
+  before and after the fix. Lands before 264.2, which needs the baseline. **Done;** baselines are below.
 - **264.2 — The fix.** Insert mode moves into the buffer's write loop: take the wrap, open the columns, write. ICH keeps
   `settle_wrap`. The fuzz driver's copy of the old loop goes. Tests: the reproduction, wide characters, DECAWM off,
   margins, double-width rows. Callgrind on insert and replace. **Waits** (`R264.1`).
@@ -3413,6 +3418,23 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 - **264.C1 — REP ignores insert mode.** Found during activation; not part of the original task. `handle_repeat_character` calls
   `insert_clusters` directly, so `CSI b` overwrites where the same typed text would shift. xterm (`CASE_REP` calls
   `dotext`) and kitty (`screen_repeat_character` calls `screen_draw_text`) both shift. **Scheduled:** 264.3.
+
+### Task 264 measurements
+
+Callgrind, instructions of the timed `handle_incoming_data` calls only, one iteration. They are read from the benchmark's own call
+edge: other groups' setup calls the same function, and its cost varies by tens of millions between runs. Two runs of
+the baseline (`d4684a2e`) agree exactly.
+
+| Benchmark (`bench_parse_insert_mode`) | Before    |
+| ------------------------------------- | --------- |
+| `mid_row_ascii`                       | 1,206,787 |
+| `mid_row_wide`                        | 985,444   |
+| `keystrokes_ascii`                    | 1,879,080 |
+| `wrapping_ascii`                      | 1,972,654 |
+| `wrapping_wide`                       | 2,199,467 |
+| `replace_mid_row_ascii`               | 195,093   |
+
+The two `wrapping` rows do different work before and after the fix, so their change is not a regression figure.
 
 ### Task 264: copying what is left of a tall block
 
