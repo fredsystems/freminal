@@ -3283,6 +3283,15 @@ By the orchestrator, 2026-12-29.
   with it, never before.** Its extra frame is what hides the stray release in that editor, so removing the frame
   alone would expose it there. It is the smaller of the two, and so the tempting one to take first.
 - **`R83.25`** — a tab left with a list open can lose the first letter typed on return: `FUTURE_PLANS.md` B.127.
+- **`R83.26`** — the Save Layout prompt lost what was typed after Enter with no name, Tab, or a click elsewhere. Found
+  by CodeRabbit on PR #759, reproduced by test (`dev` typed, the name still empty), and fixed: the field takes the
+  focus back in every frame, unless an overlay of higher priority is open.
+  - **Not a fault of `KeyboardOwner`.** It held the terminal back, and nothing reached the shell. It settles which
+    surface has the keyboard, not whether the text field inside a dialog has egui's focus, so a dialog with a field
+    must see to that itself.
+  - It dates from 2026-04-20 (`53f78df3`), when asking once was chosen on purpose, so as not to override a click on
+    Save or Cancel. Tests cover a click on each. v0.13.4 has the same code: read, not run.
+  - _A cost:_ Tab no longer moves to the two buttons. Enter saves and Escape cancels.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
   no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they

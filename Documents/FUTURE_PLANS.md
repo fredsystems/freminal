@@ -2001,17 +2001,15 @@ prompt shown it does nothing.
 
 **Severity: Low to Medium** | **Reference: Task 83; older than Task 83, found by reading, not tried**
 
-`pending_save_layout` and `save_layout_prompt_just_opened` are fields of `FreminalGui`, and every window draws the
-prompt while the first is set. With two windows open, asking for it in one opens it in both, and each holds its
-terminals back. The keyboard focus is asked for once, by whichever window draws first, so the name field of the
-window the user is looking at may not get it. It has been so since the prompt was added (`293f5a8d`, 2026-04-20).
+`pending_save_layout` is a field of `FreminalGui`, and every window draws the prompt while it is set. With two windows
+open, asking for it in one opens it in both, and each holds its terminals back. It has been so since the prompt was added (`293f5a8d`, 2026-04-20).
 
 About and Welcome are application state too (`about_window_open`, `welcome`). Closing any of the three in one window
 closes it in the others, which then hold their terminals back for the frame that finds it gone, so text typed there in
 that frame is lost. Found by reading, not tried. Moving the state into the window fixes both.
 
-**Approach:** move both into `PerWindowState`, as the layout and preset pickers are, so that the prompt opens and
-takes the focus in the window that asked. Test: two windows, the prompt asked for in the second; the first shows
+**Approach:** move it into `PerWindowState`, as the layout and preset pickers are, so that the prompt opens only in the
+window that asked. Test: two windows, the prompt asked for in the second; the first shows
 nothing and keeps its keyboard, whichever draws first.
 **Trigger:** the next work on layouts. **Scope:** Small.
 

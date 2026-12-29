@@ -573,7 +573,7 @@ mod tests {
             };
             let output = ctx.run_ui(raw, |ui| {
                 let cover = gui.picker_cover(win);
-                gui.show_save_layout_prompt(ui.ctx());
+                gui.show_save_layout_prompt(ui.ctx(), win);
                 gui.show_layout_picker(
                     ui.ctx(),
                     win,

@@ -1218,7 +1218,7 @@ mod tests {
                 } else {
                     bar.popup
                 };
-                let _ = gui.show_save_layout_prompt(ui.ctx());
+                let _ = gui.show_save_layout_prompt(ui.ctx(), win);
                 let _ = gui.show_preset_picker(
                     ui.ctx(),
                     win,

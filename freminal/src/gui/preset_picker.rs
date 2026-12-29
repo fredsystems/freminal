@@ -1063,7 +1063,7 @@ mod tests {
         let run = |gui: &mut FreminalGui, win: &mut PerWindowState, events| {
             let output = ctx.run_ui(raw(events), |ui| {
                 let cover = gui.preset_picker_cover(win);
-                gui.show_save_layout_prompt(ui.ctx());
+                gui.show_save_layout_prompt(ui.ctx(), win);
                 gui.show_preset_picker(
                     ui.ctx(),
                     win,

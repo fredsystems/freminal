@@ -2884,7 +2884,7 @@ impl freminal_windowing::App for FreminalGui {
             // Floating "Save Layout" name-entry prompt, opened from the Layouts
             // menu or by the Save Layout action. A name confirmed here is saved
             // with the deferred actions, after the panes have been drawn.
-            let confirmed_layout_name = self.show_save_layout_prompt(ctx);
+            let confirmed_layout_name = self.show_save_layout_prompt(ctx, &win);
 
             // A tab drag covers the filterable lists, for the frame that ends
             // it as well.

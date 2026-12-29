@@ -248,11 +248,13 @@ mod tests {
     use crate::gui::command_history::{
         HistorySources, PaletteAction, show_command_history_palette, submit_command_text,
     };
+    use crate::gui::consent::{ConsentOutcome, ConsentRequest, PastePrompt};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::geometry_interop;
     use crate::gui::menu_bar_visibility::MenuBarVisibility;
     use crate::gui::pane_grid::tab_pane_layout;
     use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+    use crate::gui::paste_guard::{PasteAnalysis, PasteTarget};
     use crate::gui::preset_picker::PresetPickerOutcome;
     use crate::gui::program_status_watch::{ProgramStatusLook, refresh_program_status};
     use crate::gui::renderer::gpu::WindowFill;
@@ -284,6 +286,8 @@ mod tests {
         queued: Vec<KeyAction>,
         /// What the preset list asked for.
         preset: PresetPickerOutcome,
+        /// What the consent prompts answered.
+        consent: ConsentOutcome,
         /// Every text painted, and where its middle is.
         texts: Vec<(String, Pos2)>,
     }
@@ -383,6 +387,7 @@ mod tests {
             let mut queued = Vec::new();
             let mut deferred = Vec::new();
             let mut preset = PresetPickerOutcome::Idle;
+            let mut consent = ConsentOutcome::Idle;
             let mut output = ctx.run_ui(raw, |ui| {
                 let layout_cover = gui.picker_cover(win);
                 let preset_cover = gui.preset_picker_cover(win);
@@ -397,7 +402,7 @@ mod tests {
                 // The app draws the rest, dialogs included, in one central
                 // panel.
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let _ = gui.show_save_layout_prompt(ui.ctx());
+                    let _ = gui.show_save_layout_prompt(ui.ctx(), win);
                     preset = gui.show_preset_picker(
                         ui.ctx(),
                         win,
@@ -419,7 +424,7 @@ mod tests {
                         menu,
                         popup,
                     );
-                    let _ = win.consent.show(ui.ctx());
+                    consent = win.consent.show(ui.ctx());
                     gui.show_about_window(ui.ctx());
                     gui.show_welcome_overlay(ui.ctx());
 
@@ -453,6 +458,7 @@ mod tests {
             Ran {
                 queued,
                 preset,
+                consent,
                 texts,
             }
         }
@@ -1373,6 +1379,86 @@ mod tests {
         open_unsettled(&mut live, KeyAction::AddTabToNewGroup);
         live.settle();
         assert!(live.win.group_editor.is_some());
+    }
+
+    // ── the Save Layout prompt keeps the keyboard ───────────────────
+
+    fn with_save_prompt() -> Live {
+        let mut live = Live::new(1);
+        open_unsettled(&mut live, KeyAction::SaveLayout);
+        live.settle();
+        live
+    }
+
+    /// Type `dev` in successive frames and expect it, alone, to be the name.
+    #[track_caller]
+    fn types_the_name(live: &mut Live) {
+        for letter in ["d", "e", "v"] {
+            live.frame(vec![text(letter)]);
+        }
+        assert_eq!(live.gui.pending_save_layout.as_deref(), Some("dev"));
+        assert_eq!(live.typed_to_panes(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn the_name_can_be_typed_after_enter_with_no_name() {
+        let mut live = with_save_prompt();
+        live.frame(tap(Key::Enter));
+        types_the_name(&mut live);
+    }
+
+    #[test]
+    fn the_name_can_be_typed_after_tab() {
+        let mut live = with_save_prompt();
+        live.frame(tap(Key::Tab));
+        types_the_name(&mut live);
+    }
+
+    #[test]
+    fn the_name_can_be_typed_after_a_click_elsewhere() {
+        let mut live = with_save_prompt();
+        live.click(egui::pos2(40.0, 780.0));
+        types_the_name(&mut live);
+    }
+
+    #[test]
+    fn a_paste_prompt_over_the_save_layout_prompt_has_the_keyboard() {
+        let mut live = with_save_prompt();
+        let analysis = PasteAnalysis::Multiline {
+            line_count: 2,
+            byte_count: 7,
+        };
+        let target = PasteTarget {
+            tab_id: live.win.tabs.active_tab().id,
+            pane_id: live.focused(),
+        };
+        live.win
+            .consent
+            .open_paste(PastePrompt::new("one\ntwo".to_owned(), analysis, target));
+        let shown = live.settle();
+        live.click(shown.at("Edit and Paste"));
+        live.settle();
+
+        for letter in ["d", "e", "v"] {
+            live.frame(vec![text(letter)]);
+            assert_eq!(live.gui.pending_save_layout.as_deref(), Some(""));
+        }
+
+        let confirm = Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let answered = live.frame(vec![confirm]).consent;
+        let ConsentOutcome::Confirmed(ConsentRequest::Paste(prompt)) = answered else {
+            panic!("the paste is confirmed: {answered:?}");
+        };
+        let pasted = prompt.confirmed_payload();
+        assert!(pasted.contains("dev"), "{pasted:?}");
+        live.settle();
+        types_the_name(&mut live);
     }
 
     // ── losing the keyboard ─────────────────────────────────────────
