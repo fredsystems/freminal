@@ -483,7 +483,7 @@ mod tests {
     use super::*;
     use crate::gui::pane_preset::PanePreset;
     use crate::gui::pane_preset::test_support::{looks, with_presets};
-    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::test_support::{gui_with_windows, tap};
 
     fn three() -> Config {
         with_presets(
@@ -642,6 +642,28 @@ mod tests {
         );
 
         assert_eq!(got.chosen.as_deref(), Some("Ops"));
+    }
+
+    #[test]
+    fn an_enter_held_since_before_either_list_opened_chooses_nothing() {
+        for action in [KeyAction::NewTabWithPreset, KeyAction::SwitchPreset] {
+            let (mut gui, mut win) = open_list(&three());
+            win.preset_picker.close();
+            let ctx = egui::Context::default();
+            // The key goes down while the list is closed and stays down.
+            frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            gui.apply_deferred_action(action, &mut win, window_id());
+
+            for _ in 0..3 {
+                let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+                assert_eq!(got.outcome, PresetPickerOutcome::Idle, "{action:?}");
+                assert!(win.preset_picker.is_open(), "{action:?}");
+            }
+
+            let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
+            assert_ne!(got.outcome, PresetPickerOutcome::Idle, "{action:?}");
+            assert!(!win.preset_picker.is_open(), "{action:?}");
+        }
     }
 
     #[test]
@@ -853,18 +875,20 @@ mod tests {
 
             gui.config = only(&gui.config, &["Dev", "devops"]);
             for _ in 0..2 {
-                let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+                let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
                 assert_eq!(got.outcome, PresetPickerOutcome::Idle);
                 assert!(win.preset_picker.is_open());
             }
 
             // It stays so when the preset comes back.
             gui.config = three();
-            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
             assert_eq!(got.outcome, PresetPickerOutcome::Idle);
 
             gui.config = only(&gui.config, &["Dev", "devops"]);
-            let got = frame(&ctx, &gui, &mut win, vec![key(moves), key(Key::Enter)]);
+            let mut events = vec![key(moves)];
+            events.extend(tap(Key::Enter));
+            let got = frame(&ctx, &gui, &mut win, events);
             assert_eq!(got.chosen.as_deref(), Some(expected), "{moves:?}");
         }
     }
@@ -1012,7 +1036,7 @@ mod tests {
             assert!(win.preset_picker.is_open());
 
             set(&mut win, false);
-            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
             assert_eq!(got.chosen.as_deref(), Some("Dev"));
         }
     }

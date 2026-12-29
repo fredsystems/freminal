@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "ui"
+summary = "Holding Enter no longer chooses an entry in the layout picker or command history list, or confirms the broadcast input prompt."
+details = """
+An Enter that was already held down when one of these opened could answer it before you had read it.
+Release the key and press it again to choose. Held arrow keys still move the highlight, and Escape
+works as before.
+"""

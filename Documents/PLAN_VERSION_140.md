@@ -3237,6 +3237,18 @@ By the orchestrator, 2026-12-29.
   - `pane_action_applicability` (`terminal/input.rs`) and its tests are granted for the pane's answers on Previous
     Command, Next Command and Fold All. The dispatch code there is not touched. The list in
     `action_applicability.rs` that declares `PaneDecidedAction` is granted too, and gains those three.
+- **`R83.14`** — ten existing tests of the lists pressed Enter twice without letting it go, which egui reports as
+  a held key. Each gets the missing release before **every** later Enter, and no assertion changes. Where such a press
+  expects nothing to happen, a repeat would now pass whatever the list did, so the check would test nothing.
+  - **This does not break the guard in `R83.10`.** That guard is about 83.4: if ranking or unavailable rows need the
+    other lists' tests edited, they were not opt-in. 83.3 changes every list on purpose (`R83.7`), so the tests that
+    used the old behaviour change with it. For 83.4 the guard stands as written.
+  - In the broadcast prompt only Enter ignores repeats. A held Escape still cancels: that costs nothing, and lets
+    a user with a stuck key get out.
+  - **The danger is on `main` today, found by reading and not tried in a running window:** Enter held on "Switch
+    Preset..." opens the list and then chooses from it, so a preset is applied that nobody picked. The hands-on
+    checklist has a step for it. Presets are not in a release yet, so the changelog entry leaves this route out
+    and names only the lists users already have.
 
 **Two opposite choices about exhaustiveness, both meant.** `action_applicability` matches every `KeyAction`, so an
 action added by another branch does not compile until it says when it applies: there, every branch must answer. The
@@ -3252,7 +3264,7 @@ In order. Each ends with the version's three verification commands.
 | ---- | -------------------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- | ------- |
 | 83.1 | `260.C2` fixed, `260.C8` tested, B.119 and B.120 written                         | the `C2` test fails on the old code      | the `C8` test fails                     | Done    |
 | 83.2 | `260.C6`: menu and action open one name prompt; no timestamp fallback            | `site-data`, `changelog check`           | tests beyond `save_layout_tests` change | Done    |
-| 83.3 | A held Enter chooses nothing (`R83.7`)                                           | a test for each list and the prompt      | an existing test relies on a repeat     | Planned |
+| 83.3 | A held Enter chooses nothing (`R83.7`)                                           | a test for each list and the prompt      | an existing test relies on a repeat     | Done    |
 | 83.4 | `match_rank.rs`; ranking and unavailable rows in `select_list`, opt-in           | the other lists' tests unedited          | one of them needs editing               | Planned |
 | 83.5 | The palette, its overlay, action, binding and menu entry; `R83.9` fixes and list | `site-data`; one key does one thing      | `KeyboardOwner` needs a new rule        | Planned |
 | 83.6 | User docs, changelog, hands-on fixes, whole-branch review                        | `ci`, `changelog check`, `check-windows` | a fault class that is also on `main`    | Planned |

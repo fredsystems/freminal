@@ -43,6 +43,24 @@ use super::terminal::widget::InputSuppression;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
+/// A key released and pressed again, unmodified, which egui sees as a fresh
+/// press even when the key was already down from an earlier frame.
+///
+/// egui decides for itself whether a press is a repeat: one for a key it
+/// still has as down is marked so, whatever the event says.
+pub(super) fn tap(pressed: egui::Key) -> Vec<egui::Event> {
+    [false, true]
+        .into_iter()
+        .map(|down| egui::Event::Key {
+            key: pressed,
+            physical_key: Some(pressed),
+            pressed: down,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        })
+        .collect()
+}
+
 /// A [`FramelessHost`](super::viewport_effects::FramelessHost) that records
 /// what it is asked, in order, instead of waking an event loop or touching an OS
 /// window: repaint requests, title changes, user-attention requests and close

@@ -185,19 +185,29 @@ const fn list_key(key: Key) -> Option<ListKey> {
 /// Remove the list's key presses from this frame's input and return them in
 /// press order. Only presses with no modifiers at all are taken, so
 /// Shift+Enter and the like stay with whoever else wants them.
+///
+/// The auto-repeat of a held `Enter` is removed too, but chooses nothing: the
+/// `Enter` that opened a list, held a moment too long, would otherwise run an
+/// entry nobody had looked at. A held arrow keeps moving the highlight.
 pub(super) fn take_list_keys(input: &mut egui::InputState) -> Vec<ListKey> {
     let mut taken = Vec::new();
     input.events.retain(|event| {
         if let egui::Event::Key {
             key,
             pressed: true,
+            repeat,
             modifiers,
             ..
         } = event
             && modifiers.is_none()
             && let Some(list_key) = list_key(*key)
         {
-            taken.push(list_key);
+            match (list_key, *repeat) {
+                (ListKey::Enter, true) => {}
+                (ListKey::Up | ListKey::Down | ListKey::Escape, _) | (ListKey::Enter, false) => {
+                    taken.push(list_key);
+                }
+            }
             return false;
         }
         true
@@ -689,5 +699,48 @@ mod tests {
             vec![ListKey::Down, ListKey::Escape]
         );
         assert_eq!(input.events, left);
+    }
+
+    /// The keys taken, and the events left, in each of two frames with `key`
+    /// going down in the first and still down in the second, so that egui
+    /// marks the second press a repeat.
+    fn held_over_two_frames(key: Key) -> Vec<(Vec<ListKey>, Vec<egui::Event>)> {
+        let ctx = egui::Context::default();
+        (0..2)
+            .map(|_| {
+                let raw = egui::RawInput {
+                    events: vec![key_event(key, true, Modifiers::NONE)],
+                    ..egui::RawInput::default()
+                };
+                let mut seen = (Vec::new(), Vec::new());
+                let output = ctx.run_ui(raw, |ui| {
+                    seen = ui.input_mut(|input| {
+                        let taken = take_list_keys(input);
+                        (taken, input.events.clone())
+                    });
+                });
+                output.drop_without_applying_deltas();
+                seen
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_repeat_of_a_held_enter_is_removed_and_chooses_nothing() {
+        assert_eq!(
+            held_over_two_frames(Key::Enter),
+            vec![(vec![ListKey::Enter], Vec::new()), (Vec::new(), Vec::new())]
+        );
+    }
+
+    #[test]
+    fn a_held_arrow_keeps_repeating() {
+        for (key, list_key) in [(Key::ArrowUp, ListKey::Up), (Key::ArrowDown, ListKey::Down)] {
+            assert_eq!(
+                held_over_two_frames(key),
+                vec![(vec![list_key], Vec::new()), (vec![list_key], Vec::new())],
+                "{key:?}"
+            );
+        }
     }
 }
