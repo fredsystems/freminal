@@ -1481,7 +1481,8 @@ impl TerminalHandler {
         if let Some(last) = segmented.clusters.last() {
             self.last_graphic_char = Some(*last);
         }
-        self.insert_clusters_irm_aware(&segmented.clusters);
+        self.buffer
+            .insert_clusters_in_mode(&segmented.clusters, self.insert_mode);
     }
 
     /// Whether nothing can attach to `prev`, the cell the cursor sits after,
@@ -1514,7 +1515,8 @@ impl TerminalHandler {
             width: CellWidth::Single,
         }));
         self.last_graphic_char = cells.last().copied();
-        self.insert_clusters_irm_aware(&cells);
+        self.buffer
+            .insert_clusters_in_mode(&cells, self.insert_mode);
         // A very long chunk (a pasted file) should not pin its buffer.
         if cells.capacity() <= MAX_RETAINED_ASCII_CELLS {
             self.ascii_cell_scratch = cells;
@@ -1595,27 +1597,6 @@ impl TerminalHandler {
             unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut())
         };
         (segmented, Some(cell))
-    }
-
-    /// Insert cells into the buffer, honouring the current IRM state.
-    ///
-    /// In replace mode (the default) the cells are written in bulk via
-    /// `self.buffer.insert_clusters(clusters)`.  In insert mode each cell is
-    /// preceded by a `self.buffer.insert_spaces(..)` call, as wide as the
-    /// cell, that shifts existing content right.
-    fn insert_clusters_irm_aware(&mut self, clusters: &[Cluster]) {
-        if self.insert_mode.is_insert() {
-            for cluster in clusters {
-                // Open as many columns as the cell is wide. A double-width
-                // glyph (emoji, CJK) needs two columns shifted open; opening
-                // only one leaves a stray blank cell in front of the glyph and
-                // drifts the cursor by one per wide character.
-                self.buffer.insert_spaces(cluster.width.columns());
-                self.buffer.insert_clusters(std::slice::from_ref(cluster));
-            }
-        } else {
-            self.buffer.insert_clusters(clusters);
-        }
     }
 
     /// Clear every rendition attribute of the current format and keep the rest.
