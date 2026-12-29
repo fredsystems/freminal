@@ -3268,8 +3268,21 @@ By the orchestrator, 2026-12-29.
   widget's own frame of delay after a menu, a tab bar popup, a tab drag or a pane-border drag is not changed.
   - **The exception is the tab group editor.** It counts as a tab bar popup in the frame it closes, so it keeps the
     delay: close it with a key, then `abc` gives `bc`. Measured, and `main` does the same.
-  - Six older tests fail without that delay, and none was edited. The commit message says eight, which is wrong:
-    the other two expect nothing to be sent and pass either way.
+  - Six older tests fail without that delay, and none was edited. The message of commit `90f6d46a` says eight, which
+    is wrong: the other two expect nothing to be sent and pass either way. It was left as it is, because correcting
+    it would mean rewriting a commit that others already sit on.
+- **`R83.23`** — **not** fixed here, but in **Task 266:** a program using the kitty keyboard protocol's event types
+  gets the _release_ of the Escape that closed a list, with no press before it (`ESC[27;1:3u`). Enter does the same
+  if the program asks for all keys. Measured on this branch and on `main`.
+  - `main` does it too for a list that was open a while, and when the search bar or command history closes.
+  - Only a list answered in its first frame behaves differently here, and it is an improvement: `main` sent the
+    press, which was the leak of `R83.15`, and then the release. Here only the release is sent.
+  - It goes there because one fix covers it: remember the keys pressed while the terminal is held back, and drop
+    their releases as well as their repeats.
+- **`R83.24`** — the tab group editor's lost letter (see `R83.20`) also goes to **Task 266, after `R83.23` or together
+  with it, never before.** Its extra frame is what hides the stray release in that editor, so removing the frame
+  alone would expose it there. It is the smaller of the two, and so the tempting one to take first.
+- **`R83.25`** — a tab left with a list open can lose the first letter typed on return: `FUTURE_PLANS.md` B.127.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
   no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they

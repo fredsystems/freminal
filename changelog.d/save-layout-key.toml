@@ -4,3 +4,4 @@ summary = "A key bound to Save Layout now asks for a name, as the Layouts menu d
 details = """
 Before, it saved at once under a name made from the time.
 """
+prs = [759]

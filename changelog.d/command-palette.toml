@@ -9,3 +9,4 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on macOS), or choose Command Palette from th
   out.
 - To use another shortcut, bind `open_command_palette` under `[keybindings]`.
 """
+prs = [759]

@@ -4,3 +4,4 @@ summary = "Typing that closes the layout picker or a tab's rename box before the
 details = """
 This could happen just after a shortcut opened it, for example on a busy machine.
 """
+prs = [759]

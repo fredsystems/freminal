@@ -2062,6 +2062,20 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
+
+**Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
+
+Open a list, click another tab, close the list there, go back to the first tab and type `abc`: the shell gets `bc`.
+Reproduced by test. A pane that is not drawn keeps the last value of `previous_live_suppression`
+(`terminal/widget.rs`), so its first frame back is held as if the list had just closed. The field's own comment says so.
+
+**Approach:** clear that value for a pane that was not drawn in the previous frame. A menu that closes, or a border drag
+that ends, while the pane is on screen must still hold the frame after it. Test: the steps above, expecting `abc`.
+**Trigger:** the next change to how long a terminal is held back; Task 266 works in the same place. **Scope:** Small.
+
+---
+
 ### B.126 — The Palette's Tests Cannot See a Wiring Mistake in `App::update`
 
 **Severity: Medium** | **Reference: Task 83, whole-branch review; the test harness is new in Task 83**
