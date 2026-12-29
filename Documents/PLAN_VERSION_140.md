@@ -3003,8 +3003,8 @@ joins are the same in every one.
     compress. 309 change the width behind the alternate screen, 11 of those with a partial primary block
     remembered, and none with a matching whole block too.
 - **263.C6 — Return `multicell_ops` to 4 nightly minutes.** The nightly plan cannot expire an entry, so the
-  increase of `R263.11` stays until someone removes it. **Scheduled:** Task 264, once 14 nightly runs have
-  finished; if it closes earlier, the entry moves on with its date.
+  increase of `R263.11` stays until someone removes it. **Scheduled:** `FUTURE_PLANS.md` B.118
+  (`R264.23`), once 14 nightly runs have finished.
 - **263.C7 — Restoring saved screen rows can bring back half a text sizing block.** Found by the third review, by
   reading; `main` has the same code. `blank_cut_blocks` checks that a block's rows would fit in the copied range
   and not that its top row is there, so a leftover lower half is copied as if whole. Reset Terminal uses it.
@@ -3342,7 +3342,7 @@ agrees to share the machine.
 
 ## Task 264 — Insert-Mode Text Never Wraps
 
-**Activated 2026-12-28.** Allocated by the maintainer from 263.C3. **All subtasks done 2026-12-29;** 263.C6 stays open.
+**Activated 2026-12-28.** Allocated by the maintainer from 263.C3. **All subtasks done 2026-12-29;** 263.C6 moved to `FUTURE_PLANS.md` B.118.
 
 Text typed in insert mode (IRM) past the last column is lost instead of wrapping.
 
@@ -3435,6 +3435,7 @@ All by the orchestrator, 2026-12-28.
   alternate screen has this case:** the ordinary one reflows and records its wraps again, the alternate one is cut off, so the record
   named a column that no longer exists and the reader fell back to the margins. It is this task's fault a fourth time, a recorded
   answer going stale, in a place the earlier fixes did not reach.
+- **`R264.23`** (2026-12-29) — 263.C6 becomes `FUTURE_PLANS.md` B.118. Its trigger is 14 completed nightly runs, not the date they are expected.
 
 ### Task 264 subtasks
 
@@ -3476,14 +3477,14 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   those inputs fail, from 56, and no older committed input does. Committed inputs decode as before.
 - **264.8 — Documents.** **Done.** `DESIGN_DECISIONS.md` ("Insert Mode Wraps, and Writes a Run at a Time", "The Recorded Wrap Column",
   and corrections to two older sections), six changelog fragments and one extended. The IRM and REP entries under `docs/vt/` came with
-  their fixes. The `fuzz/README.md` row is placed after the merge, by the orchestrator.
+  their fixes. The `fuzz/README.md` row is extended too.
 - **264.9 — Branch review and fixes.** **Done.** Eight findings. **F1:** `cargo xtask check-docs` failed, which CI runs and the lead's checks did
   not. The list now runs `cargo xtask ci` and every other command of `ci.yml` that can run on Linux. **F2:** B.117. **F3:** a character
   widened from the next row left a record on a blank; fixed. **F4:** `R264.22`; fixed. **F5:** the random margin test could not fail on a mark
   on a wrong wide character; the old code puts 256 there in 30,000 sessions, the new code none; the test now counts them. **F6, F7:** two
   statements in the documents, corrected. **F8:** `MASTER_PLAN.md`, for the orchestrator.
 
-**Stays open after this task:** 263.C6 and the increase of `R263.11`. Both wait for 14 nightly runs, which began on
+**Moved on:** 263.C6 and the increase of `R263.11` are `FUTURE_PLANS.md` B.118. They wait for 14 nightly runs, which began on
 2026-12-28.
 
 ### Task 264 cleanup entries

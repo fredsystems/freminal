@@ -1916,6 +1916,31 @@ decision, so it is the maintainer's to make. The case for it: what is on the scr
 
 **Trigger:** a user who types Thai or emoji in a program that uses insert mode. **Scope:** Small.
 
+### B.118 — Return `multicell_ops` to 4 Nightly Fuzz Minutes
+
+**Severity: Low** | **Reference: Task 263 (cleanup entry 263.C6, `R263.11`), Task 264 (`R264.23`)**
+
+This is an action to take once, not a fault.
+
+**Trigger:** 14 completed nightly fuzz runs that ran `multicell_ops` for its 8 minutes. The runs began on 2026-12-28, so expect this
+**about 2027-01-10**. The runs are the trigger and the date only an estimate: a night that is skipped, cut short or fails to
+start moves it.
+
+**Why the minutes were raised:** Task 263 taught the target to unpack and check the compressed history when an input ends, and to judge
+a primary screen left behind the alternate one. The saved corpus was collected while it could not see either, so passing it
+says little about them. The four extra minutes were added to the plan, not taken from another target.
+
+**Check before reverting:**
+
+- Coverage (`cov` and `ft`) no longer grows in the last quarter of the target's runs. If it still does, keep the minutes and say so here.
+- No open finding of the target is waiting for a longer run.
+- Task 264 has since changed the target. Comparing insert-mode writes with the same characters written one at a time costs about 30%
+  of its speed, measured by replaying saved inputs, so 4 minutes now do less than they did. It also gained an operation, an
+  EL 0 on wrapped lines.
+
+**The change:** in `fuzz/nightly-plan.txt`, set `multicell_ops` to 4, and remove the two notes marked TEMPORARY. The total then returns from 97
+to 93 minutes. **Scope:** Small.
+
 ---
 
 ## Category C — Remaining Master Plan Tasks
