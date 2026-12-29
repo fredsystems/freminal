@@ -625,9 +625,9 @@ impl Buffer {
             // lookup) no wrap is needed; otherwise wrap exactly as text
             // would, which marks the row a soft-wrap continuation and
             // scrolls if required.
-            self.rows[row_idx].blank_cell(col);
             let target_row = if row_idx == cursor_row {
                 // The cell's old column is blanked and left behind.
+                self.rows[row_idx].blank_cell(col);
                 self.advance_row_for_wrap_leaving(
                     row_idx,
                     base_wrap_start_col,
@@ -635,6 +635,7 @@ impl Buffer {
                     WrappedLine::ShortOfTheEnd,
                 )
             } else {
+                self.blank_cell_after_its_wrap(row_idx, col);
                 cursor_row
             };
             self.clear_images_overwritten_by_text(target_row, base_wrap_start_col, 2);
@@ -670,6 +671,22 @@ impl Buffer {
             self.leave_cursor_after_write(row_idx, limit, limit);
         }
         AttachOutcome::Applied(CellWidth::Double)
+    }
+
+    /// Blank the cell at `col` of `row_idx`, which moves to a row the line has
+    /// already wrapped onto. A wrap at that column recorded it as written; it
+    /// is blank now, and the row below has nothing there to continue from.
+    fn blank_cell_after_its_wrap(&mut self, row_idx: usize, col: usize) {
+        // Read before the blank: whether the row wrapped at this column.
+        let wrapped_at_cell = self.last_wrap_column(row_idx) == Some(col)
+            && self
+                .rows
+                .get(row_idx + 1)
+                .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine);
+        self.rows[row_idx].blank_cell(col);
+        if wrapped_at_cell {
+            self.rows[row_idx].set_wrap_record(WrapRecord::Unused(col));
+        }
     }
 
     /// Whether `row_idx` can hold a wide pair starting at `col`: a row that

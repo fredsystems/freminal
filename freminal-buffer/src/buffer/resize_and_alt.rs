@@ -340,9 +340,12 @@ impl Buffer {
         for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
             row.set_max_width(new_width);
             row.truncate_cells_to_width(new_width);
-            // A wrap recorded at a column the screen no longer has is stale.
+            // The alternate screen does not reflow, so a wrap recorded at a
+            // column it no longer has is one whose text is cut off: the record
+            // would name a column that is gone, and working one out from the
+            // margins would give a mark to whatever text is left there.
             if row.wrap_column().is_some_and(|col| col >= new_width) {
-                row.clear_wrap_column();
+                row.set_wrap_record(WrapRecord::NoCell);
             }
             row.dirty = true;
             *entry = None;

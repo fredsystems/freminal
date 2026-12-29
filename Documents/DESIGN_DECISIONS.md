@@ -3865,7 +3865,7 @@ wrapped afterwards, so the last characters were pushed off the row. Wide charact
     shift runs over all of it. The grouping rule was wrong twice before a differential test pinned it. Do not write a second copy
     of it, for REP or anything else.
   - A single character goes straight to the write loop, which keeps ordinary typing cheap and keeps the comparison honest: the reference does
-    not run the code it checks. The suite compares 4,000 random screens, and `multicell_ops` does so for every input.
+    not run the code it checks. The suite compares 4,000 random screens, and `multicell_ops` compares up to 16 insert-mode writes of each input.
 - **A tall block in the way is still erased whole,** as for the other cell edits (see "Erasing a Text-Sizing Block Erases It
   Whole, History Included"). Text in replace mode skips past the lower rows of such a block. The two differ, and that is the
   current decision.

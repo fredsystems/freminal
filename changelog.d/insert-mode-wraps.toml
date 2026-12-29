@@ -7,4 +7,7 @@ wrap onto the next row and push the text there to the right.
 
 Text that skips past a tall block into the left and right margins now pushes the text there too, with autowrap on or
 off.
+
+One case still overwrites: when a character is widened by a second one that arrives separately, such as a Thai consonant
+followed by SARA AM, or an emoji by its selector, the wider character covers the next letter.
 """

@@ -1255,7 +1255,7 @@ impl Buffer {
     ///
     /// Opening them one cluster at a time would shift the rest of the row once
     /// per cluster, so the clusters that fit on the row share one shift (see
-    /// [`Self::insert_run_len`]). The result is that of one call per cluster,
+    /// `insert_run_len`). The result is that of one call per cluster,
     /// and a single cluster, with nothing to group, is written directly.
     pub fn insert_clusters_in_mode(&mut self, text: &[Cluster], irm: Irm) {
         if !irm.is_insert() || text.len() == 1 {

@@ -168,8 +168,8 @@ fn a_record_past_the_width_after_a_resize_without_reflow_is_not_used() {
     );
     buf.set_cursor_pos(Some(0), Some(1));
     assert!(
-        buf.previous_cell_for_attach().is_some(),
-        "the previous cell comes from the row's margins, not a column the screen lost"
+        buf.previous_cell_for_attach().is_none(),
+        "the text wrapped after is cut off, so no cell left on the row stands for it"
     );
 }
 

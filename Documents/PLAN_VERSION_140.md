@@ -3416,9 +3416,15 @@ All by the orchestrator, 2026-12-28.
 - **`R264.19`** (2026-12-29) — inside margins, 5,445 more marks dropped are accepted, against 31,193 fewer wrongly placed. **Never quote the
   first without the second.** `FUTURE_PLANS.md` B.113 has the figures and causes.
 - **`R264.20`** (2026-12-29) — a gate per subtask is not a gate per task. `keystrokes_ascii` stands at **+1.74% over the whole task**
-  (1,879,080 to 1,911,720 instructions, line 2%): 19,680 up to 264.3 and 12,960 from 264.6. What is left is about 10 instructions per
-  keystroke. A review fix on that path is measured before it is committed; one that would pass 2% stops for a ruling. The pull request
+  (1,879,080 to 1,911,720 instructions, line 2%): 19,680 up to 264.3 and 12,960 from 264.6. The increase is 68
+  instructions for each of the 480 characters typed; what is left before the line is 4,942 in all, about 10 for each. A review fix on that path is measured before it is committed; one that would pass 2% stops for a ruling. The pull request
   states the total and its parts.
+- **`R264.21`** (2026-12-29) — a character that widens in a later read still overwrites the next letter in insert mode. That is a recorded
+  decision ("An attach does not honour IRM"), so reversing it is the maintainer's: `FUTURE_PLANS.md` B.117. The changelog names the case.
+- **`R264.22`** (2026-12-29) — when the alternate screen is narrowed past a recorded wrap column, the row has nothing to attach to. **Only the
+  alternate screen has this case:** the ordinary one reflows and records its wraps again, the alternate one is cut off, so the record
+  named a column that no longer exists and the reader fell back to the margins. It is this task's fault a fourth time, a recorded
+  answer going stale, in a place the earlier fixes did not reach.
 
 ### Task 264 subtasks
 
@@ -3461,7 +3467,11 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 - **264.8 — Documents.** **Done.** `DESIGN_DECISIONS.md` ("Insert Mode Wraps, and Writes a Run at a Time", "The Recorded Wrap Column",
   and corrections to two older sections), six changelog fragments and one extended. The IRM and REP entries under `docs/vt/` came with
   their fixes. The `fuzz/README.md` row is placed after the merge, by the orchestrator.
-- **264.9 — Branch review and fixes.**
+- **264.9 — Branch review and fixes.** Eight findings. **F1:** `cargo xtask check-docs` failed, which CI runs and the lead's checks did
+  not. The list now runs `cargo xtask ci` and every other command of `ci.yml` that can run on Linux. **F2:** B.117. **F3:** a character
+  widened from the next row left a record on a blank; fixed. **F4:** `R264.22`; fixed. **F5:** the random margin test could not fail on a mark
+  on a wrong wide character; the old code puts 256 there in 30,000 sessions, the new code none; the test now counts them. **F6, F7:** two
+  statements in the documents, corrected. **F8:** `MASTER_PLAN.md`, for the orchestrator.
 
 **Stays open after this task:** 263.C6 and the increase of `R263.11`. Both wait for 14 nightly runs, which began on
 2026-12-28.

@@ -913,34 +913,50 @@ impl Rng {
 
 const SESSION_ROWS: usize = 4;
 
-/// Text, cursor moves to column 1, and line scrolls and edits. Letters run in
-/// order, so a letter names where it was written.
+/// Text, cursor moves, and line scrolls and edits. Letters run in order, so a
+/// letter names where it was written. Much of the text goes over older rows:
+/// from any column, often the last one or two, and nearly or fully the width of
+/// the line from column 1.
 fn session(seed: u64) -> String {
     let mut rng = Rng(seed);
     let mut letters = ('a'..='z').chain('A'..='Z').cycle();
     let mut bytes = String::new();
     for _ in 0..4 + rng.below(16) {
-        match rng.below(10) {
-            0..=2 => bytes.extend(
-                letters
-                    .by_ref()
-                    .take(1 + usize::try_from(rng.below(14)).unwrap_or(0)),
-            ),
+        let mut text = |bytes: &mut String, count: u64| {
+            bytes.extend(letters.by_ref().take(usize::try_from(count).unwrap_or(0)));
+        };
+        match rng.below(14) {
+            0..=2 => text(&mut bytes, 1 + rng.below(14)),
             3 => {
-                bytes.extend(
-                    letters
-                        .by_ref()
-                        .take(usize::try_from(rng.below(6)).unwrap_or(0)),
-                );
+                text(&mut bytes, rng.below(6));
                 bytes.push('\u{4e2d}');
             }
-            4 | 5 => {
+            4 => {
                 let _ = write!(bytes, "\x1b[{};1H", 1 + rng.below(4));
             }
-            6 => bytes.push_str("\x1b[S"),
-            7 => bytes.push_str("\x1b[T"),
-            8 => bytes.push_str("\x1b[L"),
-            _ => bytes.push_str("\x1b[M"),
+            5 => {
+                let _ = write!(bytes, "\x1b[{};{}H", 1 + rng.below(4), 1 + rng.below(6));
+                text(&mut bytes, 1 + rng.below(4));
+            }
+            6 => {
+                let _ = write!(bytes, "\x1b[{};{}H", 1 + rng.below(4), 5 + rng.below(2));
+                if rng.below(2) == 0 {
+                    bytes.push('\u{4e2d}');
+                }
+                text(&mut bytes, rng.below(3));
+            }
+            7 | 8 => {
+                let _ = write!(bytes, "\x1b[{};1H", 1 + rng.below(4));
+                text(&mut bytes, 4 + rng.below(4));
+                if rng.below(3) == 0 {
+                    bytes.push('\u{4e2d}');
+                }
+            }
+            9 => bytes.push_str("\x1b[S"),
+            10 => bytes.push_str("\x1b[T"),
+            11 => bytes.push_str("\x1b[L"),
+            12 => bytes.push_str("\x1b[M"),
+            _ => bytes.push('\u{4e2d}'),
         }
     }
     bytes
@@ -966,7 +982,7 @@ fn on_screen(cols: usize, bytes: &str, row: usize) -> Option<(usize, usize, Stri
 }
 
 #[test]
-fn inside_margins_a_mark_never_joins_a_letter_an_ordinary_screen_would_not() {
+fn inside_margins_a_mark_never_joins_text_an_ordinary_screen_would_not() {
     let (mut agreed, mut dropped, mut on_blank) = (0, 0, 0);
     let mut wrong = Vec::new();
     for seed in 0..3_000 {
@@ -976,7 +992,8 @@ fn inside_margins_a_mark_never_joins_a_letter_an_ordinary_screen_would_not() {
             let ordinary = on_screen(6, &bytes, row);
             let inside = on_screen(10, &margins, row);
             match inside {
-                Some((_, _, ref text)) if text.chars().all(|c| c.is_ascii_alphabetic()) => {
+                // A blank, erased or never written, is not text to get wrong.
+                Some((_, _, ref text)) if text != " " => {
                     if inside == ordinary {
                         agreed += 1;
                     } else {
@@ -991,14 +1008,161 @@ fn inside_margins_a_mark_never_joins_a_letter_an_ordinary_screen_would_not() {
     }
     assert!(
         wrong.is_empty(),
-        "{} marks on a wrong letter ({agreed} agreed, {dropped} dropped, {on_blank} on no \
-         letter); first: {:?}",
+        "{} marks on wrong text ({agreed} agreed, {dropped} dropped, {on_blank} on a \
+         blank); first: {:?}",
         wrong.len(),
         wrong.first()
     );
     assert!(
         agreed > 500,
-        "only {agreed} marks on a letter: the sessions are too weak"
+        "only {agreed} marks on text: the sessions are too weak"
     );
-    eprintln!("agreed {agreed}, dropped {dropped}, on no letter {on_blank}");
+    eprintln!("agreed {agreed}, dropped {dropped}, on a blank {on_blank}");
+}
+
+// ── a cell that widens after the wrap ───────────────────────────────────
+
+/// What widens the narrow cell in the last column: the text written there,
+/// and what then arrives to widen it.
+const WIDENINGS: [(&str, &str, &str); 4] = [
+    ("SARA AM", "\u{e01}", "\u{e33}"),
+    ("VS16", "\u{2764}", "\u{fe0f}"),
+    (
+        "VS16 on a one-column block",
+        "\x1b]66;n=1:d=2;\u{2764}\x07",
+        "\u{fe0f}",
+    ),
+    (
+        "SARA AM on a one-column block",
+        "\x1b]66;n=1:d=2;\u{e01}\x07",
+        "\u{e33}",
+    ),
+];
+
+/// Screens whose lines end on their sixth column: their width, what sets them
+/// up and the text before the widened cell.
+const SIX_COLUMN_LINES: [(&str, usize, &str, &str); 3] = [
+    ("the screen edge", 6, "", "abcde"),
+    ("a right margin", 10, "\x1b[?69h\x1b[1;6s", "abcde"),
+    (
+        "a double-width row",
+        12,
+        "\x1b#6\x1b[2;1H\x1b#6\x1b[H",
+        "abcde",
+    ),
+];
+
+/// A line wraps after `cell` in its last column, and the cursor goes back to
+/// the start of the second row, where `widen` arrives: the cell moves down.
+fn widened_after_the_wrap(setup: &str, before: &str, cell: &str, widen: &str) -> String {
+    format!("{setup}{before}{cell}g\x1b[2;1H{widen}")
+}
+
+#[test]
+fn a_mark_after_a_cell_widened_and_left_the_row_is_dropped() {
+    let mut landed = Vec::new();
+    for (what, cell, widen) in WIDENINGS {
+        for (screen, cols, setup, before) in SIX_COLUMN_LINES {
+            let bytes = widened_after_the_wrap(setup, before, cell, widen);
+            assert_eq!(
+                joined(cols, 3, &format!("{setup}{before}{cell}g"), 2).len(),
+                1,
+                "{what} on {screen}: setup"
+            );
+            let (mut emu, _rx) = emulator(cols, 3);
+            emu.internal.handle_incoming_data(bytes.as_bytes());
+            assert!(rows(&emu)[0].1.ends_with('e'), "{what} on {screen}: moved");
+            let found = joined(cols, 3, &bytes, 2);
+            if !found.is_empty() {
+                landed.push((what, screen, found));
+            }
+        }
+    }
+    assert_eq!(landed, []);
+}
+
+#[test]
+fn text_written_where_a_widened_cell_was_takes_a_mark_again() {
+    for (what, cell, widen) in WIDENINGS {
+        for (screen, cols, setup, before) in SIX_COLUMN_LINES {
+            let bytes = widened_after_the_wrap(setup, before, cell, widen);
+            let bytes = format!("{bytes}\x1b[1;6Hz");
+            assert_eq!(
+                joined(cols, 3, &bytes, 2),
+                [(0, "z".to_string())],
+                "{what} on {screen}"
+            );
+        }
+    }
+}
+
+// ── a narrowed alternate screen ─────────────────────────────────────────
+
+/// What a mark at the start of the second row joins after `bytes` on a 10 by 3
+/// screen, each of `widths` in turn, and then `more`.
+fn joined_after_resizing(bytes: &str, widths: &[usize], more: &str) -> Vec<(usize, String)> {
+    let (mut emu, _rx) = emulator(10, 3);
+    emu.internal.handle_incoming_data(bytes.as_bytes());
+    for &cols in widths {
+        resize(&mut emu, cols, 3);
+    }
+    emu.internal
+        .handle_incoming_data(format!("{more}\x1b[2;1H\u{301}").as_bytes());
+    marked(&emu)
+        .into_iter()
+        .map(|(y, _, text)| (y, text.replace('\u{301}', "")))
+        .collect()
+}
+
+/// Lines that wrap after the tenth column: one filled, one whose wide glyph
+/// left that column unused.
+const WRAPPED_AT_TEN: [&str; 2] = ["\x1b[?1049habcdefghijk", "\x1b[?1049habcdefghi\u{4e2d}"];
+
+#[test]
+fn a_mark_is_dropped_once_a_narrowing_cut_off_what_it_would_follow() {
+    for bytes in WRAPPED_AT_TEN {
+        assert_eq!(joined_after_resizing(bytes, &[8], ""), [], "{bytes:?}");
+    }
+}
+
+#[test]
+fn a_mark_stays_dropped_when_the_cut_screen_is_widened_again() {
+    for bytes in WRAPPED_AT_TEN {
+        assert_eq!(joined_after_resizing(bytes, &[8, 10], ""), [], "{bytes:?}");
+    }
+}
+
+/// The line wraps at a right margin on the sixth column, which a screen of
+/// eight columns still has.
+#[test]
+fn a_narrowing_keeps_the_record_of_a_column_it_still_has() {
+    let bytes = "\x1b[?1049h\x1b[?69h\x1b[1;6sabcdefg\x1b[?69l";
+    assert_eq!(
+        joined_after_resizing(bytes, &[8], ""),
+        [(0, "f".to_string())]
+    );
+}
+
+#[test]
+fn a_wrap_after_the_narrowing_gives_a_mark_its_cell_again() {
+    for bytes in WRAPPED_AT_TEN {
+        assert_eq!(
+            joined_after_resizing(bytes, &[8], "\x1b[Hstuvwxyzab"),
+            [(0, "z".to_string())],
+            "{bytes:?}"
+        );
+    }
+}
+
+/// The primary screen reflows: the line wraps again and the mark follows it.
+#[test]
+fn a_mark_follows_a_primary_screen_line_through_a_narrowing() {
+    assert_eq!(
+        joined_after_resizing("abcdefghijk", &[8], ""),
+        [(0, "h".to_string())]
+    );
+    assert_eq!(
+        joined_after_resizing("abcdefghi\u{4e2d}", &[8], ""),
+        [(0, "h".to_string())]
+    );
 }

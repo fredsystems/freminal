@@ -1895,6 +1895,27 @@ selection all read the mark. xterm also leaves line flags alone in such a scroll
 **Trigger:** a program that uses left and right margins with combining characters, or other work on wrap marks inside margins.
 **Scope:** Medium.
 
+### B.117 — A Character That Widens Later Overwrites Text in Insert Mode
+
+**Severity: Low** | **Reference: Task 264 (`R264.21`)**
+
+Some characters widen the one before them: SARA AM (U+0E33) after a Thai consonant, or an emoji selector (U+FE0F) after `☺`.
+If the second arrives in the same read as the first, insert mode opens two columns and nothing is lost. If it arrives in a
+later read, as in typing key by key, it takes its second column from the next letter. At the end of a row it takes both columns from the
+next row.
+
+**Steps:** 10 columns, `abcdef`, `CSI 1;2H`, `CSI 4h`, U+0E01, then U+0E33 in a separate read. **Actual:** the row is `a`, the
+Thai pair, `cdef`. **In one read:** `a`, the pair, `bcdef`.
+
+**This is a recorded decision, not an oversight.** `DESIGN_DECISIONS.md` says: "An attach does not honour IRM: a widening VS16
+overwrites the next cell, as kitty does." It was so before Task 264, which left it alone. Changing it reverses that
+decision, so it is the maintainer's to make. The case for it: what is on the screen depends on how the bytes were split into reads.
+
+**The fix, if wanted:** in insert mode, open one column before the widened pair is stored, or two on the next row
+(`widen_attached` and `place_widened` in `freminal-buffer/src/buffer/attach.rs`), only inside the margins, as for typed text.
+
+**Trigger:** a user who types Thai or emoji in a program that uses insert mode. **Scope:** Small.
+
 ---
 
 ## Category C — Remaining Master Plan Tasks

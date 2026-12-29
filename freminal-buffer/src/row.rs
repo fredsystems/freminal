@@ -282,15 +282,16 @@ pub(crate) enum WrapRecord {
     Unrecorded,
     /// The last column written before the wrap.
     Column(usize),
-    /// What was to be written next did not fit in the columns left, so the
-    /// wrap left this column, the last of them, unwritten. Whatever stands
+    /// What was to be written next did not fit in the columns left, or a cell
+    /// there widened and moved on to the next row, so the wrap left this
+    /// column, the last of them, unwritten. Whatever stands
     /// there is older or later text, which the row below continues from; a
     /// blank there ([`is_blank_at`]) is nothing to continue from.
     Unused(usize),
     /// The row below has nothing on this row to continue from, whatever
     /// stands at the margin now: a scroll confined to columns moved away the
-    /// text the row wrapped after, or the column wrapped after is too large to
-    /// store.
+    /// text the row wrapped after, a narrowing of a screen that does not reflow
+    /// cut it off, or the column wrapped after is too large to store.
     NoCell,
 }
 
@@ -487,8 +488,7 @@ impl Row {
     }
 
     /// The column a write wrapped off this row at, if one is recorded (see
-    /// the field): the last column written, or one the wrap left unwritten
-    /// ([`WrapRecord::Unused`]).
+    /// the field): the last column written, or one the wrap left unwritten.
     #[must_use]
     pub fn wrap_column(&self) -> Option<usize> {
         match self.wrap_record() {
