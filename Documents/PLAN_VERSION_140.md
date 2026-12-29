@@ -4420,9 +4420,9 @@ sampled starts, all with the same counts.
 - **`R265.26`** (orchestrator) — hovering takes focus only on a frame with a pointer-move event. The
   event is a fact about the frame; a remembered pointer position would go stale. It needs no stored
   state, and covers splits, closes, tab switches and closing dialogs with no extra cases.
-  **Overstated, corrected by `R265.31` and `R265.33`:** a movement still waiting to be drawn could undo a focus change
-  made by a notification or an exiting program, so it did not cover every close, and the fix does need
-  one stored value.
+  **Overstated, corrected by `R265.31` and `R265.33`:** a movement still waiting to be drawn could undo a
+  focus change made by a notification or an exiting program, so it did not cover every close, and the fix
+  does need one stored value.
 - **`R265.27`** (orchestrator) — answers `R265.15`: making an empty `PaneTree` impossible was
   considered and declined. It would change about 66 call sites for no benefit to users, and a move that
   fails puts the tree back.
@@ -4445,6 +4445,10 @@ sampled starts, all with the same counts.
 - **`R265.33`** (orchestrator) — hovering also takes no focus on a frame whose panes are laid out
   differently from the last frame's. Any change of layout can make it ignore one real movement: a split, a
   close, a move, a resize, zooming, or a menu or tab bar appearing. The next one works.
+- **`R265.34`** (orchestrator) — the divider cost below is accepted although it is over the +5% gate, up to
+  +9.9%, and the fix goes to `FUTURE_PLANS.md` B.125. Two reasons: the size in instructions, and that the
+  fix is not separate from `B.123`, which is about what a drag knows of its divider. Size alone would be a
+  weak reason, since work done on every frame that only a rare event needs adds up.
 - **The conditions on hovering, considered together.** They are two questions, not three conditions.
   _Is there a movement this frame?_ stands alone: without one there is no position to judge. _Was it
   made over the panes as they are now?_ covers the active pane and the layout, which matter for the same
@@ -4490,6 +4494,35 @@ Two effects on sizes were accepted with `R265.30`:
   a pane is closed. The arrangement never depends on how the run is nested, but which pane grows can.
 - Stacking onto a split takes half of it (`R265.25`): `H(A,V(B,C))`, stacking A gives `V(A,B,C)` with A
   at half the height, not a third. One sizing rule applies everywhere.
+
+### Task 265 per-frame cost
+
+**Hovering, as a count.** No benchmark covers it. With _n_ visible panes in the active tab, a frame makes at
+most 5*n* + 2 number comparisons (`panes_under_pointer`): 2 for the active tab and pane, _n_ for the pane
+ids and 4*n* for the rectangles. That is 7 for one pane and 22 for four. It is O(_n_) over a flat list, not
+O(1), and allocates nothing. It runs even when the pointer is still. The frame also scans its input events
+as far as the first pointer movement, and stores two ids at its end.
+
+**Dividers, measured.** Instructions for one `split_borders` call, Callgrind on `pane_resolution_bench`,
+`main` at `280ae43a` against `a0d66c7d`. A frame with several panes, none zoomed, makes up to two calls.
+
+| Panes | Active pane | `main` | Branch | Change        | freminal's own code |
+| ----- | ----------- | ------ | ------ | ------------- | ------------------- |
+| 1     | The only    | 25     | 25     | 0             | 0                   |
+| 2     | First       | 465    | 478    | +13 (+2.8%)   | +13                 |
+| 2     | Last        | 484    | 497    | +13 (+2.7%)   | +13                 |
+| 4     | First       | 845    | 893    | +48 (+5.7%)   | +48                 |
+| 4     | Last        | 915    | 963    | +48 (+5.2%)   | +48                 |
+| 8     | First       | 2,224  | 2,393  | +169 (+7.6%)  | +127                |
+| 8     | Last        | 2,529  | 2,478  | -51 (-2.0%)   | +127                |
+| 16    | First       | 4,594  | 5,051  | +457 (+9.9%)  | +294                |
+| 16    | Last        | 5,045  | 5,516  | +471 (+9.3%)  | +294                |
+
+- _Cause:_ a pane is looked up on both sides of every divider (265.2) instead of on one.
+- _The fall at 8:_ the memory allocator. The C library's part went from 590 instructions to 412 there, and
+  up in the other rows for 8 and 16 panes. It depends on the state of the heap, not on this change, so the
+  last column leaves it out.
+- _Timings:_ three alternating passes on a heavily loaded machine contradicted each other and are not used.
 
 ### Task 265 interactions
 

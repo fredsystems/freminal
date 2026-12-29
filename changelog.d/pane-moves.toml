@@ -11,4 +11,5 @@ details = """
 
 The moved pane keeps focus. Nothing moves while a pane is zoomed.
 """
+prs = [758]
 issues = [750]

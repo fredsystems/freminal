@@ -1098,7 +1098,7 @@ Update this section as tasks complete:
 | 258  | 2026-12-26 | 2026-12-27 | 258.1-258.8, R258.1-R258.7, two reviews (R1 ruled text not code); PR #744 (`30bc5983`)                    |
 | 261  | 2026-12-26 | 2026-12-27 | 261.1-261.10, C1-C14 (C5 to 262, C10 to 88), R261.1-R261.13, three gates; PR #748 (`d337e475`)            |
 | 263  | 2026-12-27 | 2026-12-28 | EL 0 ends a wrap only at column 0; 3M-sequence differential; C11, C17-C24 to Task 264; PR #752            |
-| 265  | 2026-12-27 |            | 265.1-265.7, C1-C8 (C1 PR #751, C4 to B.91, C5-C7 PR #754); C9, C10; B.122, B.123                         |
+| 265  | 2026-12-27 |            | 265.1-265.7, C1-C8 (C1 PR #751, C4 to B.91, C5-C7 PR #754); C9, C10; B.122, B.123, B.125; PR #758         |
 | 81   | 2026-12-27 | 2026-12-29 | search off the GUI thread, caps; C1-C32 (C30 part B.105), R81.1-R81.53; PR #753 (`5e8ad739`)              |
 | 78   | 2026-12-28 |            | 78.1-78.11, C1-C13, C14 part (C15/C16 B.108/B.109), R78.1-R78.28, 20 findings                             |
 | 264  | 2026-12-28 |            | 264.1, 264.2, 264.5 done; C18/C23/C24 closed; R264.1-R264.10; 264.3 REP cost measuring                    |

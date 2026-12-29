@@ -2051,6 +2051,33 @@ the pane that owns an earlier divider while the last one is dragged.
 
 ---
 
+### B.125 — Every Divider Is Named on Every Frame, Though Only a Drag's Start Needs It
+
+**Severity: Low (cost only)** | **Reference: Task 265 (265.2, `R265.23`, `R265.34`)**
+
+**What the code does.** `PaneNode::split_borders` names each divider's split by the first pane of each side
+(`SplitId`), and so walks down both sides of every split. A frame with several panes and none zoomed calls it
+once to draw the dividers and, unless something holds the terminals back, once more for the drag sensors. The
+name is read in one place: when a drag starts, to collect the panes of each side (`PaneTree::split_members`).
+Before Task 265 one side was named, for the same purpose.
+
+**Measured cost.** Callgrind, `280ae43a` against `a0d66c7d`: freminal's own code runs 13 more instructions per
+call with 2 panes, 48 with 4, 127 with 8 and 294 with 16, whichever pane is active. For the whole call that is
++5.7% with 4 panes and up to +9.9% with 16, over the +5% at which a change is fixed or escalated. The full table
+is in Task 265's plan section, under "Task 265 per-frame cost".
+
+**Approach:** leave the names out of `SplitBorder`, and find the dragged split when the drag starts, by its place
+in that frame's list of dividers. That should cost less than before Task 265, since neither side would be walked.
+
+**Why it was not done at the end of Task 265:** together with B.123 it is one design, not two. Both decide how a
+divider is known, and when: B.123 asks for a sensor id that stays with its split while panes exit, and that may
+need a name on every frame, which is what this entry removes. A place in the list is safe only within the frame
+that made it. A drag already remembers its panes and its split's size from its start, and the size is one of
+B.123's faults, so nothing more should be remembered there without answering B.123.
+**Trigger:** B.123, or the next work on pane dividers. **Scope:** Small, together with B.123.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
