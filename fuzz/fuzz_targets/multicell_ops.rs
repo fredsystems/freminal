@@ -7,10 +7,12 @@
 //! ECH, EL, ED (0, 1, 2, 3 and 22), IL, DL, SU, SD, LF, RI, CR, CUP and
 //! relative moves, DECSC and DECRC, DECSTBM, DECLRMM and DECSLRM, DECAWM, IRM,
 //! DECDWL and DECDHL, resizes (which reflow), both alternate-screen entries
-//! and the exit, idle compaction and RIS. Each operation is applied straight to
-//! a `Buffer` of a small grid with a shallow scrollback, so eviction happens
-//! within a few operations; there is no parser and no emulator, which keeps an
-//! execution cheap and makes long, specific histories a few bytes.
+//! and the exit, idle compaction, RIS, and an EL 0 on a soft-wrapped line on
+//! the screen, written first if there is none. Each operation is applied
+//! straight to a `Buffer` of a small grid with a shallow scrollback, so
+//! eviction happens within a few operations; there is no parser and no
+//! emulator, which keeps an execution cheap and makes long, specific histories
+//! a few bytes.
 //!
 //! Invariants asserted after every operation: every cell of a text sizing
 //! block exists with the block's fields and its own offset, inside the row,

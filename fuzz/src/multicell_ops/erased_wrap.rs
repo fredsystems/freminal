@@ -769,13 +769,14 @@ mod tests {
     }
 
     /// Row 0 wrapped at column 5, a right margin, onto a wide glyph, with the
-    /// margins off again.
+    /// margins off again. The typed space fills column 5, so the wrap is
+    /// recorded there and the column is blank.
     fn wrapped_at_a_margin() -> Session {
         let mut session = Session::new(header());
         session.apply(&Op::LeftRightMarginMode(Declrmm::Enabled));
         session.apply(&Op::LeftRightMargins { left: 1, right: 6 });
         session.apply(&at(0, 0));
-        session.apply(&text("abcde\u{4e2d}"));
+        session.apply(&text("abcde \u{4e2d}"));
         session.apply(&Op::LeftRightMarginMode(Declrmm::Disabled));
         assert_eq!(session.buffer().rows()[0].wrap_column(), Some(5), "setup");
         session

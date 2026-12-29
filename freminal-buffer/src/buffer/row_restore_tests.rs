@@ -745,3 +745,74 @@ fn a_block_wholly_inside_the_restored_rows_is_replaced() {
     assert_eq!(row_text(&buf, 1), "two");
     assert_eq!(block_cells_in(&buf, 0) + block_cells_in(&buf, 1), 0);
 }
+
+/// DECALN overwrites the lower row of a block whose top row is in the
+/// scrollback, and an unscroll brings that lone top row back to the screen.
+#[test]
+fn a_top_row_left_by_decaln_is_not_copied() {
+    let mut buf = Buffer::new(10, 5).with_scrollback_limit(10);
+    draw_block_at(&mut buf, 0, 3);
+    buf.set_cursor_pos(Some(0), Some(4));
+    for _ in 0..4 {
+        buf.handle_lf();
+    }
+    buf.screen_alignment_test();
+    buf.unscroll_n(1);
+    assert_eq!(
+        screen_block_cells(&buf),
+        [(0, 0, 0), (0, 1, 0)],
+        "setup: only the top row of the block is on the screen"
+    );
+
+    let captured = buf.capture_visible_rows(0, 4).unwrap();
+    let mut target = Buffer::new(10, 5);
+    assert_eq!(
+        target.restore_rows_at_top(&captured),
+        RestoreOutcome::Restored
+    );
+
+    assert_eq!(screen_block_cells(&target), []);
+    for row in 1..5 {
+        assert_eq!(row_text(&target, row), "EEEEEEEEEE", "row {row}");
+    }
+}
+
+#[test]
+fn a_three_row_block_with_its_middle_row_missing_is_not_copied() {
+    let sizing = TextSizing {
+        scale: TextScale::new(3).unwrap(),
+        ..TextSizing::default()
+    };
+    let origin = MulticellGeometry::origin(sizing, 1).unwrap();
+    assert_eq!((origin.columns(), origin.rows()), (3, 3));
+    let block_row = |dy| {
+        [0, 1, 2].map(|dx| {
+            Cell::new_multicell(
+                TChar::Space,
+                FormatTag::default(),
+                origin.with_offset(dx, dy).unwrap(),
+                WidthSource::Explicit,
+            )
+        })
+    };
+    let mut buf = Buffer::new(10, 4);
+    next_line(&mut buf);
+    write(&mut buf, "mid");
+    next_line(&mut buf);
+    for (row, dy) in [(0, 0), (2, 2)] {
+        buf.rows[row].clear();
+        for cell in block_row(dy) {
+            buf.rows[row].cells_mut_push(cell);
+        }
+    }
+
+    let captured = buf.capture_visible_rows(0, 2).unwrap();
+    let mut target = Buffer::new(10, 4);
+    assert_eq!(
+        target.restore_rows_at_top(&captured),
+        RestoreOutcome::Restored
+    );
+
+    assert_eq!(screen_block_cells(&target), []);
+    assert_eq!(row_text(&target, 1), "mid");
+}

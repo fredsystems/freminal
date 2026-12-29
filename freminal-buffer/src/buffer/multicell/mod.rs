@@ -45,7 +45,10 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, text_col_span};
+use super::{
+    Buffer, WrapLanding, WrappedLine, drawn_over_last_columns, images::IndexDirection,
+    text_col_span,
+};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -68,8 +71,20 @@ pub(super) enum WrapRule {
     Decawm,
     /// To the start of the next line, whatever DECAWM says. Text that was moved
     /// past a block and has too little room left on the line is wrapped this
-    /// way.
-    Forced,
+    /// way. It carries how much of the line being left was written.
+    Forced(WrappedLine),
+}
+
+impl WrapRule {
+    /// What a wrap taken at column `col` leaves behind it, the wrap leaving
+    /// the line from `source_col`. Text moved past a block says so itself: it
+    /// is at the line's end though it may not have written up to there.
+    pub(super) const fn line_left(self, col: usize, source_col: usize) -> WrappedLine {
+        match self {
+            Self::Decawm => WrappedLine::written_up_to(col, source_col),
+            Self::Forced(left) => left,
+        }
+    }
 }
 
 /// Where ordinary text must stop and resume because of a block that reaches
@@ -82,10 +97,10 @@ pub(super) struct LowerRowSkip {
     pub(super) resume_col: usize,
 }
 
-/// Whether a block reaches across the boundary above a row
-/// (see `Buffer::boundary_above`).
+/// Whether a block reaches across the boundary above or below a row
+/// (see `Buffer::boundary_above` and `Buffer::boundary_below`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoundaryAbove {
+enum BlockBoundary {
     Crossed,
     Clear,
 }
@@ -357,6 +372,8 @@ impl Buffer {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
                 let source_col = self.wrap_source_column(wrap_col);
+                // Short of the margin, the block leaves columns unused.
+                let left = WrappedLine::written_up_to(col, limit);
                 // The wrap moves the cursor, scrolls or pushes a row, so the
                 // block must be known to fit where it lands before anything
                 // runs, the consumed wrap of a line with no room included. A
@@ -372,12 +389,13 @@ impl Buffer {
                     self.wrap_onto_a_line_with_no_room(
                         row_idx,
                         wrap_start_col,
-                        source_col,
+                        (source_col, left),
                         landing_span,
                     );
                     return None;
                 }
-                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, source_col);
+                row_idx =
+                    self.advance_row_for_wrap_leaving(row_idx, wrap_start_col, source_col, left);
                 col = wrap_start_col;
                 *line_col = wrap_start_col;
             }
@@ -552,11 +570,11 @@ impl Buffer {
         &mut self,
         row_idx: usize,
         wrap_start_col: usize,
-        wrap_col: usize,
+        (wrap_col, left): (usize, WrappedLine),
         landing_span: usize,
     ) {
         if landing_span == 0 {
-            self.advance_row_for_wrap(row_idx, wrap_start_col, wrap_col);
+            self.advance_row_for_wrap_leaving(row_idx, wrap_start_col, wrap_col, left);
         }
     }
 
@@ -577,9 +595,16 @@ impl Buffer {
         if resume + columns <= wrap_col.min(self.width) {
             return Some(ScreenMotion::Still);
         }
+        // The block in the way may end short of the line's end.
+        let left = WrappedLine::written_up_to(resume, wrap_col.min(self.width));
         let landing_span = self.landing_row_span_for_wrap(row_idx, wrap_col);
         if columns > landing_span {
-            self.wrap_onto_a_line_with_no_room(row_idx, wrap_start_col, wrap_col, landing_span);
+            self.wrap_onto_a_line_with_no_room(
+                row_idx,
+                wrap_start_col,
+                (wrap_col, left),
+                landing_span,
+            );
             return None;
         }
         // A wrap onto a fresh row pushes or scrolls; one onto an existing row
@@ -588,7 +613,7 @@ impl Buffer {
             WrapLanding::Fresh => ScreenMotion::Scrolled,
             WrapLanding::Existing(_) => ScreenMotion::Still,
         };
-        self.advance_row_for_wrap(row_idx, wrap_start_col, wrap_col);
+        self.advance_row_for_wrap_leaving(row_idx, wrap_start_col, wrap_col, left);
         *line_col = wrap_start_col;
         Some(motion)
     }
@@ -956,7 +981,7 @@ impl Buffer {
             return;
         }
         for hit in self.tall_block_hits(seam, 0..self.width) {
-            if self.boundary_above(hit) == BoundaryAbove::Crossed {
+            if self.boundary_above(hit) == BlockBoundary::Crossed {
                 self.erase_tall_block_whole(hit);
             }
         }
@@ -973,30 +998,64 @@ impl Buffer {
     /// is only about this boundary, and the block crosses it exactly when the
     /// rows on both sides are its own, which the row found and the one above
     /// it settle. A packed row is read without being restored.
-    fn boundary_above(&self, hit: TallBlockHit) -> BoundaryAbove {
+    fn boundary_above(&self, hit: TallBlockHit) -> BlockBoundary {
         let Some((above, expected)) = hit
             .at_row
             .checked_sub(1)
             .zip(hit.geometry.dy().checked_sub(1))
             .and_then(|(above, dy)| Some((above, hit.geometry.with_offset(0, dy)?)))
         else {
-            return BoundaryAbove::Clear;
+            return BlockBoundary::Clear;
         };
         if self
             .rows
             .get(above)
             .is_none_or(|row| row.blocks() != RowBlocks::Tall)
         {
-            return BoundaryAbove::Clear;
+            return BlockBoundary::Clear;
         }
         let held = self
             .row_cells_for_read(above)
             .get(hit.start_col)
             .and_then(Cell::multicell);
         if held == Some(expected) {
-            BoundaryAbove::Crossed
+            BlockBoundary::Crossed
         } else {
-            BoundaryAbove::Clear
+            BlockBoundary::Clear
+        }
+    }
+
+    /// Whether the block `hit` met really reaches across the boundary below
+    /// the row it was found on: the row below holds the block's next row, in
+    /// the cell at the block's left edge. The mirror of
+    /// [`Buffer::boundary_above`], and for the same reason: DECALN can
+    /// overwrite a block's lower rows and leave its top rows, so the geometry
+    /// alone cannot say that the row below is still the block's.
+    fn boundary_below(&self, hit: TallBlockHit) -> BlockBoundary {
+        let below = hit.at_row + 1;
+        let Some(expected) = hit
+            .geometry
+            .dy()
+            .checked_add(1)
+            .and_then(|dy| hit.geometry.with_offset(0, dy))
+        else {
+            return BlockBoundary::Clear;
+        };
+        if self
+            .rows
+            .get(below)
+            .is_none_or(|row| row.blocks() != RowBlocks::Tall)
+        {
+            return BlockBoundary::Clear;
+        }
+        let held = self
+            .row_cells_for_read(below)
+            .get(hit.start_col)
+            .and_then(Cell::multicell);
+        if held == Some(expected) {
+            BlockBoundary::Crossed
+        } else {
+            BlockBoundary::Clear
         }
     }
 
@@ -1190,19 +1249,13 @@ impl Buffer {
         }
         // A block that reaches past the edge opposite the lines that leave.
         for hit in self.tall_block_hits(edge, cols) {
-            let crosses = match direction {
-                IndexDirection::Up => {
-                    // Counted down from the row it was found on: counting from
-                    // the top would be wrong for a block whose top is evicted.
-                    let below = hit
-                        .geometry
-                        .rows()
-                        .saturating_sub(usize::from(hit.geometry.dy()) + 1);
-                    hit.at_row + below > last
-                }
-                IndexDirection::Down => self.boundary_above(hit) == BoundaryAbove::Crossed,
+            // Going up, the edge is the region's last row, and every hit is on
+            // it.
+            let boundary = match direction {
+                IndexDirection::Up => self.boundary_below(hit),
+                IndexDirection::Down => self.boundary_above(hit),
             };
-            if crosses {
+            if boundary == BlockBoundary::Crossed {
                 self.erase_tall_block_whole(hit);
             }
         }
@@ -1341,7 +1394,8 @@ impl Buffer {
         self.leave_cursor_after_write(row_idx, skip.resume_col, wrap_col);
         let next_width = next.map_or(1, |cluster| cluster.width.columns());
         if skip.resume_col + next_width > wrap_col {
-            (wrap_col, WrapRule::Forced)
+            let left = WrappedLine::written_up_to(skip.resume_col, wrap_col);
+            (wrap_col, WrapRule::Forced(left))
         } else {
             (skip.resume_col, WrapRule::Decawm)
         }
