@@ -51,6 +51,15 @@ impl<T: Into<egui::WidgetText>> From<T> for RowLabel {
     }
 }
 
+/// Whether Tab reaches a row. A row it skips still takes clicks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum TabStop {
+    Stop,
+    /// A row that is not a stop cannot hold the keyboard focus either: it
+    /// gives the focus up when it is drawn.
+    Skipped,
+}
+
 /// The text colour of a row drawn in `look`.
 fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color32 {
     let v = ui.visuals();
@@ -83,7 +92,30 @@ pub(in crate::gui) fn item_row(
     label: impl Into<RowLabel>,
     trailing: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
-    let RowLabel { text: label, name } = label.into();
+    draw_row(ui, shape, state, TabStop::Stop, label.into(), trailing)
+}
+
+/// [`item_row`] for a list that says which of its rows Tab reaches.
+pub(in crate::gui) fn item_row_with_stop(
+    ui: &mut egui::Ui,
+    shape: ChromeShape,
+    state: RowState,
+    stop: TabStop,
+    label: impl Into<RowLabel>,
+    trailing: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    draw_row(ui, shape, state, stop, label.into(), trailing)
+}
+
+fn draw_row(
+    ui: &mut egui::Ui,
+    shape: ChromeShape,
+    state: RowState,
+    stop: TabStop,
+    label: RowLabel,
+    trailing: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let RowLabel { text: label, name } = label;
     let enabled = state != RowState::Disabled;
     ui.add_enabled_ui(enabled, |ui| {
         let font = egui::TextStyle::Button;
@@ -92,7 +124,11 @@ pub(in crate::gui) fn item_row(
             .max(ui.spacing().interact_size.y);
         let margin = shape.item_frame(ui, SurfaceLook::Idle).total_margin();
         let size = egui::vec2(ui.available_width(), line + margin.sum().y);
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        let sense = match stop {
+            TabStop::Stop => egui::Sense::click(),
+            TabStop::Skipped => egui::Sense::CLICK,
+        };
+        let (rect, response) = ui.allocate_exact_size(size, sense);
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::Role::Button,
@@ -146,7 +182,7 @@ mod tests {
     use freminal_common::gui_theme::StyleProfile;
     use freminal_common::themes::{CATPPUCCIN_MOCHA, ThemePalette, all_themes};
 
-    use super::{RowLabel, RowState, item_row};
+    use super::{RowLabel, RowState, TabStop, item_row, item_row_with_stop};
     use crate::gui::chrome_paint::surface::ChromeShape;
     use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
 
@@ -452,6 +488,67 @@ mod tests {
             assert_eq!(said, ["Dracula"]);
             assert_eq!(shown, ["Dracula"]);
         }
+    }
+
+    /// One frame of a row Tab skips above a row it reaches.
+    fn skipped_then_stop(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> (egui::Response, egui::Response) {
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut rows = None;
+        let output = ctx.run_ui(raw, |ui| {
+            let shape = ChromeShape::of(StyleProfile::Modern);
+            let mut row = |stop, label: &str| {
+                item_row_with_stop(ui, shape, RowState::Idle, stop, label, |_| {})
+            };
+            rows = Some((row(TabStop::Skipped, "a"), row(TabStop::Stop, "b")));
+        });
+        output.drop_without_applying_deltas();
+        rows.expect("the frame ran")
+    }
+
+    #[test]
+    fn a_row_that_is_not_a_tab_stop_is_skipped_by_tab_and_still_takes_a_click() {
+        let ctx = styled(StyleProfile::Modern, &CATPPUCCIN_MOCHA);
+        let (skipped, stop) = skipped_then_stop(&ctx, Vec::new());
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        skipped_then_stop(&ctx, vec![tab]);
+        let (first, second) = skipped_then_stop(&ctx, Vec::new());
+        assert!(!first.has_focus());
+        assert!(second.has_focus(), "one Tab passes over the first row");
+        assert_eq!(skipped.rect.size(), stop.rect.size());
+
+        let (clicked, other) = skipped_then_stop(&ctx, click_at(skipped.rect.center()));
+        assert!(clicked.clicked());
+        assert!(!other.clicked());
+    }
+
+    #[test]
+    fn a_row_that_is_not_a_tab_stop_is_drawn_the_same() {
+        let drawn = |stop| {
+            let ctx = styled(StyleProfile::Modern, &CATPPUCCIN_MOCHA);
+            let shape = ChromeShape::of(StyleProfile::Modern);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for state in STATES {
+                    item_row_with_stop(ui, shape, state, stop, "name", |_| {});
+                }
+            });
+            let shapes = format!("{:?}", std::mem::take(&mut output.shapes));
+            output.drop_without_applying_deltas();
+            shapes
+        };
+
+        assert_eq!(drawn(TabStop::Skipped), drawn(TabStop::Stop));
     }
 
     #[test]

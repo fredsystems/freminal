@@ -1853,6 +1853,10 @@ if a test needs loosening, or if a paired preview and revert action appears.
   choose; Enter or Space does. _Tests:_ the number of Tab presses past each list; both ends of each
   list, where egui's own arrow keys would move on to another control; moving alone changes nothing.
   _Stop:_ an existing `row.rs` test, `chrome_preview.rs` or a caller of `item_row` would need editing.
+  **Done 2026-12-29.** None was. Left and Right do nothing in a list, since egui would take the focus out
+  of it. egui's own arrow move is cancelled rather than claimed with an event filter, which is not yet in
+  force for an arrow pressed in the frame after a row gains the focus. A Tab followed by an arrow in the
+  same frame is lost; an arrow followed by a Tab is not.
 - **79.2 — Preview on hover and focus.** _Files:_ `settings_theme.rs`, `settings.rs`,
   `visual_preview.rs`, `settings_dispatch.rs`, `changelog.d/`. The theme pointed at stands in for the
   drafted one in the snapshot. `79.C2` is fixed here. _Tests:_ leaving the list restores the draft;
@@ -1860,7 +1864,14 @@ if a test needs loosening, or if a paired preview and revert action appears.
   anything; a pane whose preset sets the theme does not change. _Stop:_ a theme only pointed at can
   reach the saved config. The changelog sentence says that the arrow keys now preview a theme and
   Enter chooses it, where the dropdowns chose as they moved. The scrolling hint, now shared, says
-  "this tab", since the Theme tab holds two lists. **First hands-on build.**
+  "this tab", since the Theme tab holds two lists. **First hands-on build.** Three rules:
+  - _Pointer or keyboard:_ the one used last decides. A row that scrolls under a resting pointer while
+    the arrows are used does not take the preview. When the pointer leaves the lists, a row that has the
+    keyboard focus is previewed, and otherwise the draft.
+  - _Pointing at the committed theme is not going back to it._ Pointing shows it in every window
+    (`R79.1`). Going back to it with nothing pointed at ends the preview, so each window has its own
+    theme again (`79.C2`).
+  - _Only the preview knows what is pointed at._ The draft and the committed preview never do.
 - **79.3 — `SharedTheme`.** _Files:_ `themes.rs`; the emulator's `io/mod.rs`, `snapshot.rs`,
   `terminal_handler/mod.rs` and `color_state.rs`; the GUI's `app_impl.rs`, `window.rs`, `menu.rs`,
   `mod.rs`, `pty.rs`, `pane_preset.rs`, `effective_theme.rs`, `tab_strip_entries.rs`,
