@@ -1101,7 +1101,7 @@ Update this section as tasks complete:
 | 265  | 2026-12-27 |            | cleanup entries only: C1 via PR #751, C5-C7 via PR #754; subtasks 265.1-265.7 not started                 |
 | 81   | 2026-12-27 | 2026-12-29 | search off the GUI thread, caps; C1-C32 (C30 part B.105), R81.1-R81.53; PR #753 (`5e8ad739`)              |
 | 78   | 2026-12-28 |            | 78.1-78.11, C1-C13, C14 part (C15/C16 B.108/B.109), R78.1-R78.28, 20 findings                             |
-| 264  | 2026-12-28 |            | 264.5 done (263.C14); C18/C23/C24 closed; R264.1-R264.9; six subtasks held by PR #753                     |
+| 264  | 2026-12-28 |            | 264.1, 264.2, 264.5 done; C18/C23/C24 closed; R264.1-R264.10; 264.3 REP cost measuring                    |
 
 ---
 
