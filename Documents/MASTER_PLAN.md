@@ -206,7 +206,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Planned     | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
 | 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
-| 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Planned     | Task 260                      |
+| 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | In progress | Task 260                      |
 | 83a | Expanded Auto-Detection (TENTATIVE)         | `PLAN_VERSION_140.md` (Task 83a)              | Tentative   | Task 71.7b                    |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
 | 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_170.md` (Task 85)               | Stub        | v0.8.0                        |
@@ -1102,6 +1102,7 @@ Update this section as tasks complete:
 | 81   | 2026-12-27 | 2026-12-29 | search off the GUI thread, caps; C1-C32 (C30 part B.105), R81.1-R81.53; PR #753 (`5e8ad739`)              |
 | 78   | 2026-12-28 |            | 78.1-78.11, C1-C13, C14 part (C15/C16 B.108/B.109), R78.1-R78.28, 20 findings                             |
 | 264  | 2026-12-28 |            | 264.1, 264.2, 264.5 done; C18/C23/C24 closed; R264.1-R264.10; 264.3 REP cost measuring                    |
+| 83   | 2026-12-29 |            | 83.1-83.6 decomposed, R83.1-R83.11; fixes 260.C2, 260.C6, 260.C8                                          |
 
 ---
 

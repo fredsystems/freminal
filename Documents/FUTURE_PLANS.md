@@ -1980,6 +1980,75 @@ Paste from the menu of the one without focus.
 
 ---
 
+### B.119 — A Key Bound to Force Close Never Works
+
+**Severity: Low** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+`force_close` can be bound (it has no default key) and is meant to confirm the close prompt on screen. While
+that prompt is open, `FreminalGui::modal_open` holds back every terminal, and the key bindings are read by the
+terminal widget. So the key does nothing in the only situation it exists for. Ctrl+Enter, which the prompt reads
+by itself, does work. The command palette leaves the action out for the same reason.
+
+**Approach:** let the close prompt read the binding itself, as it reads Ctrl+Enter, and only once it has been
+drawn. Or remove the action, if Ctrl+Enter is enough: say so in the changelog, and keep a configuration file that
+binds it loading. Test: with the key bound and the prompt shown, the key closes what the prompt names; with a paste
+prompt shown it does nothing.
+**Trigger:** the next work on the consent prompts (B.107, B.109). **Scope:** Small.
+
+---
+
+### B.120 — The Save Layout Prompt Belongs to the Application, Not to a Window
+
+**Severity: Low to Medium** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+`pending_save_layout` and `save_layout_prompt_just_opened` are fields of `FreminalGui`, and every window draws the
+prompt while the first is set. With two windows open, asking for it in one opens it in both, and each holds its
+terminals back. The keyboard focus is asked for once, by whichever window draws first, so the name field of the
+window the user is looking at may not get it. It has been so since the prompt was added (`293f5a8d`, 2026-04-20).
+
+**Approach:** move both into `PerWindowState`, as the layout and preset pickers are, so that the prompt opens and
+takes the focus in the window that asked. Test: two windows, the prompt asked for in the second; the first shows
+nothing and keeps its keyboard, whichever draws first.
+**Trigger:** the next work on layouts. **Scope:** Small.
+
+---
+
+### B.121 — Actions Offered as Available That Do Nothing
+
+**Severity: Low** | **Reference: Task 83, `R83.9`; older than Task 83, found by reading, not tried**
+
+`FreminalGui::action_applicability` promises only that an action it calls `Applies` _may_ do something. The command
+palette shows that answer for every action at once, so an available row can do nothing when chosen. All 72 actions
+were read against what they do. Task 83 corrected Rename Tab, Previous Command, Next Command and Fold All. **These are
+left, and each does nothing the user can see in the state named:**
+
+| Action                                 | Does nothing when                                                                          | To decide it                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| Next Tab, Previous Tab                 | every other tab is in a collapsed group                                                    | `TabManager::is_hidden`                                                        |
+| Switch to Tab 1–9                      | that tab is already active                                                                 | the active index                                                               |
+| Move Tab Left, Move Tab Right          | the active tab is first, or last                                                           | the active index                                                               |
+| Add Tab to New Group                   | the tab bar is hidden: the group is made, but its editor closes unseen                     | as for Rename Tab                                                              |
+| Remove Tab from Group                  | the tab bar is hidden: the tab leaves the group unseen                                     | as for Rename Tab                                                              |
+| Focus Pane, four directions            | a pane is zoomed, or none lies that way                                                    | the zoomed pane and the published layout                                       |
+| Resize Pane, four directions           | a pane is zoomed (the change shows later), no split has that axis, or it is at its limit   | a read-only query on `PaneTree`                                                |
+| Force Close                            | the prompt shown is not a close prompt, or has not been drawn (see B.119)                  | a query on the consent queue that takes nothing                                |
+| Zoom In, Zoom Out, Zoom Reset          | the font size is at 96 or 4, or is not zoomed                                              | the pane's effective font size                                                 |
+| Search Next, Search Previous           | there is one match and it is already centred, or its row has gone                          | the pane's search state                                                        |
+| Fold Previous Command, Unfold All      | no fold would be drawn or removed (rows gone, or on the other screen)                      | `compute_fold_ranges`                                                          |
+| Clear Scrollback                       | there is no scrollback and no image                                                        | the snapshot                                                                   |
+| Copy, the two command-output copies    | the text is blank, or its rows have gone                                                   | **not known to the GUI:** the text is on the PTY thread                        |
+| Paste, Paste Unsafe                    | the clipboard has no text                                                                  | **not known to the GUI:** the clipboard is read asynchronously                 |
+
+**The other way round,** Reload Config with no file, and Reset Terminal in a pane whose program has exited, count as
+doing nothing although invoking them raises a message that says why.
+
+**Approach:** correct the ones whose state is at hand, each with a test of the state where it does nothing and of the
+nearest one where it works. The menus ask the same function, so their entries change with it. Leave Copy and Paste
+available: greying Paste would need the clipboard read on every frame. A message when they find nothing would serve
+the user better. **Trigger:** any work on one of these actions. **Scope:** Small for each.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

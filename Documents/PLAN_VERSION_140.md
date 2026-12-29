@@ -69,7 +69,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
-| 83  | Command Palette                      | Medium | Planned       | Task 260              |
+| 83  | Command Palette                      | Medium | In progress   | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
@@ -496,7 +496,8 @@ stated. The orchestrator confirmed every home on 2026-12-26.
 - **`260.C2` — Close Tab on the only tab can prompt for a close that then does nothing**
   (`close_guard.rs:303`). The guard checks for a running command before anything checks the tab
   count, and `TabManager::close_tab` then refuses. Reachable by a bound key. Fix: return early with
-  one tab, plus a regression test. **Home: Task 83**, whose palette exposes the action.
+  one tab, plus a regression test. **Home: Task 83**, whose palette exposes the action. **Fixed in
+  83.1.**
 - **`260.C3` — Zoom Pane differs between menu and key** (`menu.rs:1108`, `actions.rs:1224`). Only
   the key path calls `forget_sent_size` on every pane. Whether the menu path shows a wrong size was
   not checked. Fix: one shared function, plus a test that both routes match. **Home: Task 96**,
@@ -529,7 +530,9 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   user cannot see is never answered by a key. Pre-existing, found by review of the code, and not
   moved by Task 260. It needs both actions in one frame, which becomes practical once something can
   invoke several actions at once. Fix: let Force Close answer only a prompt that has been drawn,
-  plus a test applying both actions in one frame. **Home: Task 83.**
+  plus a test applying both actions in one frame. **Home: Task 83.** **Closed in 83.1:** the queue
+  already answered only a prompt that had been drawn; the test now proves it, and fails when that
+  condition is removed.
 
 ---
 
@@ -3138,30 +3141,98 @@ is expected, and the caps the current URL path lacks are named constants with bo
 ## Task 83 — Command Palette
 
 Absorbs `FUTURE_PLANS.md` B.2. A configurable binding opens a fuzzy-search palette listing
-`KeyAction`s with their current bindings; selecting one executes it.
+`KeyAction`s with their current bindings; selecting one executes it. Fixes `260.C2`, `260.C6` and
+`260.C8` (see "Task 260 cleanup entries") on the way.
 
-Recon established that the palette **cannot be built before Task 260**: there is no way to invoke
-every action programmatically (the `pending_menu_actions` route silently no-ops for scroll, folds,
-clear-scrollback and copy-command-output), and no way to ask whether an action currently applies,
-so a palette could neither execute reliably nor grey out what does not apply. It can already
-enumerate `KeyAction::ALL` with `display_label()` and `combo_for()`.
+### Task 83 activation pass (2026-12-29)
 
-Note that `command_history.rs` is already a per-pane command-recall palette with its own filter
-box and list. Task 83 is a different thing, and recon recommends modelling it on the layout picker
-(window-level, since actions are not pane-specific) rather than on `command_history`.
+Read against `f8b0f42b`. Everything here was found by reading; nothing was run.
 
-Open for the lead (`Q83.x`): the fuzzy-match algorithm; whether non-`KeyAction` commands appear
-(layout load, profile switch, theme picker); history and frecency ordering; and whether
-inapplicable actions are hidden or shown greyed.
+- **Invoking works as Task 260 left it.** An action pushed onto `win.pending_menu_actions` is applied in the
+  same frame, after the consent prompts. `action_applicability` answers for every action.
+- **Task 260 allocated the `OpenCommandPalette` variant and not its binding** (`R260.2`, `R260.5`).
+  Ctrl+Shift+P is this task's to add. The version has three pre-allocated variants, not all of them
+  (`R260.4`).
+- **Counts.** Default bindings: 52 before this task, 53 on this branch, 58 with Task 265's five.
+  `KeyAction::ALL` stays at 72 here and becomes 77 with Task 265. Whichever branch merges second
+  updates the count test.
+- **`260.C2` and `260.C6` are open. `260.C8` is already fixed:** `take_shown_close` answers only a
+  prompt that has been drawn. Both actions in one frame had no test, so the test is the work
+  (`R83.11`).
+- **Four actions can never apply while the palette has the keyboard:** Command Palette, Force Close,
+  Search Next and Search Previous.
+- **The shared list (`select_list.rs`) lacks three things:** ranked matching, rows that cannot be
+  chosen, and protection from a held Enter.
+- **`WindowOverlay::ALL` is an order of precedence,** highest first, and not just a list:
+  `overlay_cover` makes a filterable list yield to every overlay before it. The palette goes last,
+  so it yields to all of them, and like the other filterable lists it also yields to a pane's search
+  bar and command history.
 
-Inherited from Task 260: the `OpenCommandPalette` action exists unbound; this task binds it to
-Ctrl+Shift+P (`R260.5`) and gives it its behaviour. This task also fixes two entries recorded under
-Task 260: `260.C2` (Close Tab on the only tab can ask for confirmation and then do nothing) and
-`260.C6` (Save Layout from a key or the palette must open the name prompt as the menu does,
-`R260.8`). It stops Force Close confirming a prompt the user never saw (`260.C8`), before the
-palette can invoke several actions in one frame. The modal skill it must follow when adding the
-palette's overlay was corrected in Task 260's own pull request (`260.C7`), so this task inherits
-accurate instructions rather than having to fix them first.
+**Task 260's tripwire fired as designed.**
+`actions_without_behaviour_yet_round_trip_and_take_no_key` (`keybindings.rs`) and
+`actions_without_behaviour_yet_request_nothing` (`actions.rs`) fail when an action that was allocated
+without behaviour gains some, so that nobody half-wires one. This task takes the palette out of both
+and leaves Enter Hints Mode and Toggle Ligatures in. Tasks 82 and 80 will see the same failure: finish
+the action, then take it out of the two lists.
+
+### Task 83 rulings
+
+By the orchestrator, 2026-12-29.
+
+- **`R83.1`** — the Ctrl+Shift+P binding is this task's to add.
+- **`R83.2`** — a ranked matcher of our own, with no new dependency: label prefix, word starts,
+  initials, substring, letters in order. **Ties keep the order of `KeyAction::ALL`,** so the same
+  keystrokes always choose the same row.
+- **`R83.3`** — layouts and presets are not entries. "Load Layout" and "Switch Preset" open their own
+  lists. It is an action palette, not a universal finder.
+- **`R83.4`** — no history and no frecency in this version. They need storage and a decay rule, which
+  is a design question of its own.
+- **`R83.5`** — an action that does not apply is greyed in place. It takes no highlight, click or
+  Enter, and the arrows skip it. When the best match is greyed nothing is highlighted and Enter does
+  nothing: **it never falls through to the next match,** which would act on an entry other than the
+  one shown. The four actions above are left out; for Force Close see also `FUTURE_PLANS.md` B.119.
+- **`R83.6`** — the palette closes when the focused pane changes. Its rows mean "the focused pane" as
+  it was when the palette opened. **Looking the pane up again instead would be the fault, not an
+  improvement:** Close Pane would then act on a pane the user did not choose.
+- **`R83.7`** — a repeat of a held Enter chooses nothing, in every `select_list` list and in the
+  broadcast prompt. Holding Enter on "Load Layout" could otherwise load the first layout and replace
+  every tab. It has its own changelog entry.
+- **`R83.8`** — whether there is a menu entry follows the comparable overlays. **It came out as
+  yes:** Search ("Find...") and both preset lists have one. The layout picker has none, but the
+  Layouts menu lists every layout, so what it offers can be found there too.
+- **`R83.9`** — `Applies` promises only that an action _may_ do something, and the palette shows that
+  answer for every action at once. Rename Tab, Previous Command, Next Command and Fold All are
+  corrected here where the condition is local. The rest of the table is audited by reading, and what
+  is left is listed in `FUTURE_PLANS.md` B.121 and named in the pull request.
+- **`R83.10`** — the files the subtasks need are granted. Ranking and unavailable rows are opt-in, so
+  the picker, preset and history tests go unedited. `command_palette.rs` and `match_rank.rs` are
+  approved; `match_rank.rs` is folded back if it turns out to be one function with no identity of its
+  own.
+- **`R83.11`** — `260.C8` is closed by its test, not by reading alone.
+- **`R83.12`** — a palette that loses the keyboard closes, for the reason of `R83.6` one level up: visible but
+  inert, it would be a whole surface that looks available and does nothing. The typed filter is lost, which
+  the user can see and repeat. It gives up its text field before the field is drawn, so it takes none of the
+  text or keys of the frame it loses the keyboard in. Tests cover losing the keyboard, not only getting it. The
+  layout and preset pickers hide instead and come back; they are not changed here. The Window menu is granted
+  for the menu entry (`R83.8`).
+
+### Task 83 subtasks
+
+In order. Each ends with the version's three verification commands.
+
+| #    | Deliverable                                                                      | Also verified by                         | Stop if                                 | Status  |
+| ---- | -------------------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- | ------- |
+| 83.1 | `260.C2` fixed, `260.C8` tested, B.119 and B.120 written                         | the `C2` test fails on the old code      | the `C8` test fails                     | Done    |
+| 83.2 | `260.C6`: menu and action open one name prompt; no timestamp fallback            | `site-data`, `changelog check`           | tests beyond `save_layout_tests` change | Planned |
+| 83.3 | A held Enter chooses nothing (`R83.7`)                                           | a test for each list and the prompt      | an existing test relies on a repeat     | Planned |
+| 83.4 | `match_rank.rs`; ranking and unavailable rows in `select_list`, opt-in           | the other lists' tests unedited          | one of them needs editing               | Planned |
+| 83.5 | The palette, its overlay, action, binding and menu entry; `R83.9` fixes and list | `site-data`; one key does one thing      | `KeyboardOwner` needs a new rule        | Planned |
+| 83.6 | User docs, changelog, hands-on fixes, whole-branch review                        | `ci`, `changelog check`, `check-windows` | a fault class that is also on `main`    | Planned |
+
+83.4 and 83.5 share a commit, because the lints refuse code nothing calls. The maintainer's hands-on
+build comes after 83.5.
+
+**Fuzzing:** no new target. Nothing a program prints reaches the palette's text or opens it.
 
 ---
 
