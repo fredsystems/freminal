@@ -11097,43 +11097,53 @@ mod tests {
         }
     }
 
-    /// Through the real menu bar: the `Enter` that opens a list, still held,
-    /// chooses nothing from it.
-    #[test]
-    fn the_enter_that_opens_a_preset_list_chooses_nothing_while_held() {
-        for entry in PresetEntry::ALL {
-            let (mut gui, mut win) = preset_app();
-            let pane = win.tabs.active_tab().active_pane;
-            let ctx = egui::Context::default();
+    /// Through the real menu bar: the `Enter` that opens the list of `entry`,
+    /// still held, chooses nothing from it, and a fresh press then does.
+    #[track_caller]
+    fn assert_held_enter_only_opens(entry: PresetEntry) {
+        let (mut gui, mut win) = preset_app();
+        let pane = win.tabs.active_tab().active_pane;
+        let ctx = egui::Context::default();
 
-            bar_and_list_click(&ctx, &mut gui, &mut win, entry.menu());
-            // Leaves the key down.
-            bar_and_list_enter(&ctx, &mut gui, &mut win, entry.label());
-            assert!(win.preset_picker.is_open(), "{entry:?}");
+        bar_and_list_click(&ctx, &mut gui, &mut win, entry.menu());
+        // Leaves the key down.
+        bar_and_list_enter(&ctx, &mut gui, &mut win, entry.label());
+        assert!(win.preset_picker.is_open());
 
-            for _ in 0..3 {
-                let (_, outcome) =
-                    bar_and_list_frame(&ctx, &mut gui, &mut win, vec![key(egui::Key::Enter)]);
-                assert_eq!(outcome, PresetPickerOutcome::Idle, "{entry:?}");
-                assert!(win.preset_picker.is_open(), "{entry:?}");
-            }
-
-            let (_, outcome) = bar_and_list_frame(
-                &ctx,
-                &mut gui,
-                &mut win,
-                crate::gui::test_support::tap(egui::Key::Enter),
-            );
-            let expected = match entry {
-                PresetEntry::NewTab => PresetPickerOutcome::Open("dim".to_owned()),
-                // The pane has no preset, so that row is highlighted.
-                PresetEntry::Switch => PresetPickerOutcome::Switch {
-                    pane,
-                    to: PresetSelection::NoPreset,
-                },
-            };
-            assert_eq!(outcome, expected, "{entry:?}");
+        for _ in 0..3 {
+            let (_, outcome) =
+                bar_and_list_frame(&ctx, &mut gui, &mut win, vec![key(egui::Key::Enter)]);
+            assert_eq!(outcome, PresetPickerOutcome::Idle);
+            assert!(win.preset_picker.is_open());
         }
+
+        let (_, outcome) = bar_and_list_frame(
+            &ctx,
+            &mut gui,
+            &mut win,
+            crate::gui::test_support::tap(egui::Key::Enter),
+        );
+        let expected = match entry {
+            PresetEntry::NewTab => PresetPickerOutcome::Open("dim".to_owned()),
+            // The pane has no preset, so that row is highlighted.
+            PresetEntry::Switch => PresetPickerOutcome::Switch {
+                pane,
+                to: PresetSelection::NoPreset,
+            },
+        };
+        assert_eq!(outcome, expected);
+    }
+
+    // One test for each entry, so that each is seen to fail by itself.
+
+    #[test]
+    fn the_enter_that_opens_the_new_tab_preset_list_chooses_nothing_while_held() {
+        assert_held_enter_only_opens(PresetEntry::NewTab);
+    }
+
+    #[test]
+    fn the_enter_that_opens_the_switch_preset_list_chooses_nothing_while_held() {
+        assert_held_enter_only_opens(PresetEntry::Switch);
     }
 }
 

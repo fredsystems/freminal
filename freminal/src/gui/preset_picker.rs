@@ -644,26 +644,38 @@ mod tests {
         assert_eq!(got.chosen.as_deref(), Some("Ops"));
     }
 
-    #[test]
-    fn an_enter_held_since_before_either_list_opened_chooses_nothing() {
-        for action in [KeyAction::NewTabWithPreset, KeyAction::SwitchPreset] {
-            let (mut gui, mut win) = open_list(&three());
-            win.preset_picker.close();
-            let ctx = egui::Context::default();
-            // The key goes down while the list is closed and stays down.
-            frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
-            gui.apply_deferred_action(action, &mut win, window_id());
+    /// Hold Enter from before the list that `action` opens is open: it chooses
+    /// nothing, and a fresh press then does.
+    #[track_caller]
+    fn assert_held_enter_chooses_nothing(action: KeyAction) {
+        let (mut gui, mut win) = open_list(&three());
+        win.preset_picker.close();
+        let ctx = egui::Context::default();
+        // The key goes down while the list is closed and stays down.
+        frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+        gui.apply_deferred_action(action, &mut win, window_id());
 
-            for _ in 0..3 {
-                let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
-                assert_eq!(got.outcome, PresetPickerOutcome::Idle, "{action:?}");
-                assert!(win.preset_picker.is_open(), "{action:?}");
-            }
-
-            let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
-            assert_ne!(got.outcome, PresetPickerOutcome::Idle, "{action:?}");
-            assert!(!win.preset_picker.is_open(), "{action:?}");
+        for _ in 0..3 {
+            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            assert_eq!(got.outcome, PresetPickerOutcome::Idle);
+            assert!(win.preset_picker.is_open());
         }
+
+        let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
+        assert_ne!(got.outcome, PresetPickerOutcome::Idle);
+        assert!(!win.preset_picker.is_open());
+    }
+
+    // One test for each list, so that each is seen to fail by itself.
+
+    #[test]
+    fn an_enter_held_since_before_the_new_tab_list_opened_chooses_nothing() {
+        assert_held_enter_chooses_nothing(KeyAction::NewTabWithPreset);
+    }
+
+    #[test]
+    fn an_enter_held_since_before_the_switch_list_opened_chooses_nothing() {
+        assert_held_enter_chooses_nothing(KeyAction::SwitchPreset);
     }
 
     #[test]
