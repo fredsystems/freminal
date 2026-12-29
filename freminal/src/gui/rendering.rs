@@ -54,7 +54,8 @@ pub(super) fn set_egui_options(
 }
 
 /// Re-apply the full palette-derived chrome [`Visuals`](egui::Visuals) to match
-/// a new theme (e.g. an OS dark/light change in `Auto` theme mode).
+/// a new theme. Only the frame's style step calls this: a call from elsewhere
+/// would leave that step's cache describing a style egui no longer holds.
 pub(super) fn update_egui_theme(
     ctx: &egui::Context,
     theme: &ThemePalette,

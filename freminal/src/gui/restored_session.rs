@@ -28,6 +28,18 @@ pub(super) enum LayoutSource {
     Library,
 }
 
+/// Who asked for the panes of a layout being opened. Which file the layout was
+/// read from ([`LayoutSource`]) does not say: the session file is also one the
+/// user can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LayoutOpening {
+    /// The user opened the layout, from a menu, a list, the command line or
+    /// their config.
+    Requested,
+    /// freminal restored the last session by itself as it started.
+    StartupRestore,
+}
+
 /// Whether the save made as the last window closes goes ahead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClosingSave {

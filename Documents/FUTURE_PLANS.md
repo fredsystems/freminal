@@ -22,6 +22,9 @@ versions** as a result of the post-v0.7.0 senior-engineer audit:
 B.16 (reconcile the two key-encoding functions) was resolved by Task 137 (v0.13.1), which deleted
 both functions; every key is now encoded by `KeyEvent::encode`. Its entry is removed.
 
+B.83 (the command history list: stale filter, highlight out of view) was resolved by Task 78 (`78.C14`,
+`R78.25`), which moved the list onto `select_list`. Its entry is removed.
+
 ### Promotion Note (v0.14.0 activation, 2026-12-26)
 
 Three further items were promoted when v0.14.0 was activated, two of them because their own
@@ -1330,27 +1333,6 @@ verification is that the skill names what the entry lists).
 
 ---
 
-### B.83 — Command-History Palette: Stale Filter and Selection Out of View
-
-**Severity: Low** | **Reference: Task 260 (cleanup entry 260.C1, ruling R260.7)**
-
-`show_command_history_palette` (`freminal/src/gui/command_history.rs`) filters the list before its
-text field takes the frame's typing, then applies the keys to that older list. Text and Enter
-arriving in one frame therefore recall an entry of the list as it was before the typing. Moving the
-selection past the visible rows with the arrows does not scroll it into view. Both were found by
-reading the code; neither has been reproduced. The palette also accepts Enter and the arrows with
-modifiers held, which the layout picker does not.
-
-**Approach:** move the palette onto the shared list decisions Task 260 extracted from the layout
-picker (`freminal/src/gui/select_list.rs`): take the keys before the text field, re-filter after it,
-then apply the keys, and scroll the selected row into view when a key moved it. Decide deliberately
-whether modified keys stay accepted, since that is a visible change. Tests: typed text and Enter in
-one frame pick from the narrowed list; a key-driven move scrolls and a click does not.
-**Trigger:** the next change to the command-history palette, or a user report of a wrong recall.
-**Scope:** Small.
-
----
-
 ### B.84 — A Theme Colour for Warnings
 
 **Severity: Low** | **Reference: Task 261 (ruling R261.5)**
@@ -1555,6 +1537,446 @@ a machine at least 97% idle at each sample. Most other benchmarks in the same ro
 - **Verification:** five rounds of one unchanged build agree within 2%.
 
 **Trigger:** the next change to ED 0, or to a benchmark shaped like these, that needs a time. **Scope:** Small.
+
+---
+
+### B.94 — Settings Apply Makes Command-Line Overrides Permanent
+
+**Severity: Low** | **Reference: `78.C2`**
+
+`--shell` and `--hide-menu-bar` are meant for one run. `main.rs` writes them into the loaded config
+(`Config::apply_cli_overrides`), the Settings draft is a copy of that config, and Apply saves the whole
+draft. So applying any unrelated change writes both flags to `config.toml`.
+
+**To reproduce (not yet run in the program):** start `freminal --shell /bin/sh --hide-menu-bar` with a
+config that sets neither, open Settings, change the font size and click Apply. `config.toml` should
+gain `path = "/bin/sh"` and `hide_menu_bar = true`. The save step alone is confirmed: a config given
+both overrides and then saved holds both values. That the draft copies them was found by reading.
+
+**Approach:** keep the overrides out of the config that is saved, and apply them where the values are
+used. Decide first how Settings shows a value that a flag overrides, and what editing it does. Tests:
+start with each flag, apply an unrelated change, and the file has neither.
+**Trigger:** a report of a flag that stuck, or the next new flag that overrides a config option.
+**Scope:** Small.
+
+---
+
+### B.95 — Font and Opacity in a Preset
+
+**Severity: Low** | **Reference: `R78.5`**
+
+A preset can set the theme, shell, startup command, environment and bell. Font family, font size and
+opacity were left out because they belong to the window, not the pane. A window has one `FontManager`,
+and its cell size sets the grid of every pane in it. The opacity of a pane's own background is already
+passed per pane, but the panel fill behind it and the window's clear colour use the global value, so a
+pane could not be more transparent than its window.
+
+**Approach:** decide first what a font means in a window with several panes: one font for each pane
+(several cell sizes in one window, so split sizing, atlases and reflow all change), or a preset's font
+applied to the whole window. For opacity, make the panel fill and clear colour follow the most
+transparent pane, and let each pane paint its own background.
+**Trigger:** a request for a per-preset font size or opacity, or work that gives panes their own cell
+size. **Scope:** Large for fonts, Medium for opacity.
+
+---
+
+### B.97 — Warn When Others Can Read the File-Transfer Password
+
+**Severity: Low** | **Reference: `R78.11`**
+
+`[security] kitty_file_transfer_password` lets a file transfer skip its confirmation prompt. freminal
+makes the config readable by its owner alone when it saves one, and warns then if it cannot. Nothing
+checks a file freminal did not write: one written by hand, copied from another machine, or generated
+by Home Manager into the Nix store, which every user can read.
+
+**Approach:** when a config file that sets the password is loaded, read its mode, following links, and
+add a warning to the ones `load_config_layers` already collects. Name the remedy the Home Manager
+option already gives: a `FREMINAL_CONFIG` file outside the store. Three things to settle:
+
+- A `0644` file inside a `0700` home directory is private, so the file's mode alone gives false
+  warnings. Check the parent directories too.
+- At startup these warnings reach only the log, and on Reload Config they are a toast titled "Config
+  deprecation". The title has to change, and startup may need a toast.
+- Unix only, as the check on saving is. Windows has no mode to read, and reading its access lists is a
+  much larger job.
+
+**Considered and rejected: the same warning for a preset's `env`.** freminal cannot tell a secret from
+an ordinary variable, so it would fire at every launch on the documented example,
+`AWS_PROFILE = "work"`, and teach people to ignore it.
+**Trigger:** a report of an exposed password, or the next change to how config warnings are shown.
+**Scope:** Small.
+
+---
+
+### B.102 — Keyboard Focus Can Move to an Invisible Settings Control
+
+**Severity: Medium** | **Reference: `78.C7`**
+
+**In ordinary Settings, focus can move to a control that is off screen.** A tab taller than the window
+sits in a scroll area. When Tab reaches a control outside the visible part, the area does not scroll, so
+the user cannot see what they are about to change. egui does not scroll a control into view when it takes
+the focus, text boxes included: buttons, checkboxes, lists and boxes all stay out of sight. This needs no
+special configuration, and every feature must work without a mouse.
+
+**Second, a read-only tab cannot be scrolled by keyboard at all.** With a managed or unwritable config,
+`show` and `show_standalone` (`settings.rs`) disable everything inside the scroll area. Nothing there can
+take the focus, and nothing handles Page Up or Page Down, so the lower part of a tall tab needs a mouse.
+
+**How far it reaches:** all 14 tabs other than Presets share that scroll area, and 6 of them are taller
+than the default 600 by 500 window. The other 8 fit. A larger window meets fewer, a smaller one more.
+Measured on 2026-12-28 by drawing the real Settings window with a default config and pressing Tab
+through every control (egui 0.38.1), not yet seen on screen:
+
+| Tab               | Controls that take focus out of sight |
+| ----------------- | ------------------------------------- |
+| Keybindings       | 130                                   |
+| Security          | 27                                    |
+| Notifications     | 19                                    |
+| UI                | 11                                    |
+| Shell Integration | 6                                     |
+| Tabs              | 2                                     |
+
+The same 6 tabs overflow with a managed config, where no control in them takes the focus. The Startup tab
+fits only while there are few saved layouts. The Presets tab handles both faults itself.
+
+**Approach:** fix both once, around the shared scroll area, not control by control. When focus moves to a
+widget inside it, scroll that widget into view; let Page Up and Page Down scroll it when no control is
+using those keys. Then remove the Presets tab's own versions. The keybindings recorder and the scrolling
+list inside the Startup tab need a check of their own. Tests, by key events in a short window: Tab
+through each tab and the focused control is always visible; in a read-only config the last line of each
+tab can be reached.
+**Trigger:** the next change to the Settings window's frame, or a report of lost focus in Settings.
+**Scope:** Medium.
+
+---
+
+### B.103 — A Fuzz Check That No Config Value Is Quoted
+
+**Severity: Low** | **Reference: `R78.22`**
+
+A layout's `env` and `[layout.variables]` both once quoted a mistyped value in a load error or in `Debug`
+output, and a value there can be a secret. The `config_toml` and `layout_toml` fuzz targets cannot notice
+that: they discard the error unread, so their seeds find panics and hangs only.
+
+**Most of the need is already met.** `ParseDetail`, which every config and layout parse error goes
+through, drops the quoted value whatever the field (`78.C9`), and unit tests guard it. What a fuzz check
+would add is mainly `Debug` output, where each secret needs its own type and nothing notices a new field
+without one.
+
+**Two ways were considered:**
+
+- **Build the TOML from structured input**, so the target knows which strings are values. Both targets
+  take raw bytes, so this rewrites them and their seeds.
+- **Markers on raw bytes.** If the input is valid TOML, parse it again as a plain tree, replace each value
+  with a unique marker, load the result, and check that no marker is shown. Roughly 100 to 150 lines and
+  a `toml` dependency in `fuzz/Cargo.toml`.
+  `ParseDetail` already walks a parsed file to name the key that is wrong, but that saves little here: it
+  is private, borrows the source, and looks for the one entry at an error's position. The check has to
+  visit every value, replace it and write the file out again.
+
+**Why it is deferred: the list it needs.** "No value may appear" is false today. Validation errors quote
+values on purpose (`"draculaa" is not a recognized theme slug`), and a layout's `Debug` output shows its
+commands and folders. So the check needs a list of the fields that may be shown, kept up to date by hand.
+A new field failing until someone lists it is the useful part, and also the upkeep.
+**Trigger:** another secret found in `Debug` output, or a config section that holds several secrets.
+**Scope:** Small to build, with lasting upkeep.
+
+---
+
+### B.104 — Refuse a Value That Is Not a Table Where a Table Belongs
+
+**Severity: Low** | **Reference: `R78.23`**
+
+The fault is one of shape, in every config and layout section. Two cases are known, a list and a date.
+
+**A list:** serde reads a derived struct from a list as well as from a table, field by field. So `theme =
+["SECRET"]` loads, `SECRET` becomes the dark theme's name, and `Config::validate` then refuses it and
+quotes it. That is no parse error, so `ParseDetail`, which keeps values out of those, never sees it.
+Quoting an unknown theme name is right in itself; the fault is that something else could get there.
+
+**A date:** `toml` hands serde a date as a map with one entry, under an internal key. A section accepts
+it and ignores the key, or reports it by that internal name.
+
+**Presets are guarded today**, because an ordinary slip leaked there: `env` holds secrets and sits one
+level below the preset's table, and `[presets]` with `env = ["SECRET"]` loaded as a preset named `env`.
+`TableOnly` in `preset.rs` refuses it, and the preset, `env` and `[layout.variables]` tables refuse a
+date. **The other sections are judged unlikely to leak, not safe:** nothing next to a quoted value there
+holds secrets, so someone would have to write a password as a list under `theme`. Until this is done, a
+new section that holds secrets beside a value `validate` quotes needs its own check. A comment in
+`config.rs` says so.
+
+**Approach:** make every section, and every table inside a layout, refuse anything but a table, in one
+place and not type by type. State what is accepted, a TOML table, and not what is refused, so that the
+next odd TOML type needs no change. **A check made in serde cannot do that:** `TableOnly` accepts only
+what serde calls a map, and a date arrives as one, so spreading it to every section would look finished
+and still let dates through. The check has to look at the TOML type of the parsed value before serde
+reads it. Keep the message ("must be a table") and the key path. The cost: a config that writes a section
+as a list loads today and would stop loading, so it needs a changelog entry. Tests: every section given a
+list and a date, found by walking the config's fields so that a new section is covered without a new
+test. **Trigger:** a config section that holds a token or password (Tasks 86 and 87a are likely).
+**Scope:** Small.
+
+---
+
+### B.106 — A Keyboard Way Into the Menus
+
+**Severity: Medium** (every feature should work without a mouse) | **Reference: `R78.26`**
+
+No key action opens the menu bar or the menu of all tabs. While no menu or dialog is open, the active pane
+takes the focus on every frame and keeps Tab for the program in it, so egui's own focus never reaches the
+window's bars. Many menu entries have a key action of their own; some, such as Keybindings and About in the
+Help menu, do not.
+
+**A second fault waits behind it, in a window with tab groups:** Tab does not get past the first visible
+group label (chip). `show_group_chip` in `menu.rs` registers the chip twice in a frame under one egui id:
+first the frame it paints, which cannot take the focus, then `.interact(sense)`, which can. egui takes the
+focus from a widget that is registered as unable to hold it (`Memory::ignore_focus`), so the chip gets the
+focus, loses it in the next frame, and Tab starts again from the first widget. Everything drawn after that
+chip is cut off from Tab: the tabs behind it, the `+` button and the menu of all tabs. Shift+Tab still
+reaches that menu from the other end. It shows only once a menu has been opened with the mouse, and it
+arrived with the chips in Task 180 (v0.13.4).
+
+**What was measured:** in a test over the real tab bar, with the chip's clickable part given an id of its
+own, Tab passed through the chip and every entry of the menu. The state before that change was not measured
+again for this entry: it rests on an earlier test run in which Tab never reached the menu, and on egui's
+source. The application itself was not tried.
+
+**Approach:** first the chip: `ui.interact` with its own id over the painted rect, about three lines, as
+`list_row` in `select_list.rs` does. Then a key action that opens the menu bar and one that opens the menu of
+all tabs, with the focus on the first entry, arrows to move, Escape to return to the terminal, and a decision
+on what they do when the bar is hidden. Give the entries without a key action one, or accept that the menu is
+their only route. Tests: Tab visits every widget of a bar with groups; each menu opened by key can be used
+and left without a mouse.
+**Trigger:** the next work on the menu bar or tab bar. **Scope:** Medium; the chip alone is Trivial.
+
+---
+
+### B.107 — Loading a Layout Ends Running Commands Without Asking
+
+**Severity: High** (loses running work) | **Reference: `R78.26`**
+
+**This is a defect.** Closing a pane, a tab or a window that has a running command asks first, by default
+(`[close_guard] enabled`). Loading a layout replaces every tab of the window without that check
+(`apply_layout_to_window` in `layout_ops.rs` assigns the new tabs over the old ones), both from the Layouts
+menu and from the layout picker. Whatever was running in the window is ended, and nothing asks at any point.
+Found by reading; not tried in the application. The documentation says "no confirmation", which describes
+the tabs being replaced but not that running commands are lost.
+
+**Approach:** use the existing check and its settings, as a window close does: gather the running commands of
+the window, and if there are any, ask with the existing close prompt, naming them, before the layout is
+applied. Both routes go through `queue_layout_load`, so one place can cover them. **Do not ask on every
+load:** a window with nothing running loads as it does now. The startup layout and a restored session replace
+nothing and must never ask. Decide what the prompt holds on to if the layout file changes while it is open.
+Update `docs/layouts.md`, which says "no confirmation" twice, and the `[close_guard]` documentation. Tests:
+each route with and without a running command, with the guard off, and with the prompt declined, which must
+leave every tab as it was.
+**Trigger:** the maintainer may schedule it at any time. **Scope:** Small to Medium.
+
+---
+
+### B.108 — Focus Reports Are Wrong for Programs in Another Tab
+
+**Severity: Medium** (wrong information to programs) | **Reference: `78.C15`, `R78.28`**
+
+**This is a defect in the focus-reporting mode (`?1004`).** A program turns it on to be told when it stops
+being the one the user is working in, so that it can draw, poll or save differently. freminal reports the
+window gaining or losing focus, and focus moving between the panes of a tab, but not a tab switch:
+`switch_to_tab_n` and `settle_arrival` in `actions.rs` send nothing. A program in a hidden tab therefore still
+believes it has the focus, and the one the user arrives at is not told it gained it. It affects **every**
+program that uses focus reporting, in any window with more than one tab. Older than Task 78. Found by reading;
+not tried in the application.
+
+**Approach:** on a real change of the active tab, send a loss to the active pane of the tab left and a gain to
+that of the tab arrived at, whichever way the switch was made: key, click, menu, new tab, closed tab, moved
+tab or group, a notification click (`focus_pane_in_tabs`). The close path already sends the gain
+(`notify_active_pane_focused`) and must not send it twice. Then stop telling the new active pane of a
+**background** tab that it has the focus, in `close_pane` (`actions.rs`) and `process_dead_panes`
+(`frame_drain.rs`): today they must, because nothing tells it later. Decide what a switch made while the
+window itself is unfocused sends. Update the `?1004` entry under `docs/vt/`. Tests: each way of switching
+sends one loss and one gain, to the right panes, and asking for the tab already in view sends neither.
+**Trigger:** the next work on tab switching or focus. It changes what every such program receives, so it is
+not a side fix. **Scope:** Small to Medium.
+
+---
+
+### B.109 — The Close Prompt Outlives What It Asks About
+
+**Severity: Low to Medium (a key can answer a prompt before it is visible)** | **Reference: `78.C16`, `R78.27`,
+`R78.28`, `R78.40`**
+
+**This is an old fault that a louder one used to hide.** The prompt that asks before closing a tab or pane
+with a running command has always stayed open when that tab or pane closed by itself. Confirming then used to
+close a different one; since `R78.27` it does nothing, so only the lingering is left: the user is asked about
+something that no longer exists, and answering has no effect.
+
+**Two related cases,** found by reading, both older than Task 78, and both when the target has become the last
+one in the window while the prompt was open. Confirming the close of a **tab** does nothing, because
+`close_tabs_by_id` refuses to close every tab. Confirming the close of a **pane** asks a second time, because
+closing the window goes through its own check. Treat both as a window close the user has confirmed.
+
+**A key already on its way can answer a prompt before it has ever been visible,** once for each kind of prompt
+in a session. Which key matters: plain Enter confirms only the broadcast prompt, and then what is typed next goes
+to every pane of the tab. A close prompt is confirmed by Ctrl+Enter or by the force-close key, and a paste by
+Ctrl+Enter (Cmd+Enter on macOS), which are seldom pressed by chance; if one is, a running command ends and the
+user never saw the question. Escape cancels any of them unseen, which is harmless.
+It is the fault Task 78's work on the close prompt began with, answering something other than what was shown,
+narrowed to a single frame and a first appearance. Older than Task 78 (`R78.40`).
+
+- _Cause:_ the first time a window of a given title is shown, egui measures it in a frame that paints nothing,
+  and `ConsentQueue::show` counts that frame as the one the prompt was on screen for.
+- _Affected:_ paste, broadcast and close prompts. **Not permission requests from programs:** they wait for their
+  arming delay, so there is nothing to fix there.
+- _Partly closed:_ Task 78 added a second frame when anything else is in the foreground (`owed_a_frame`).
+- _Cost:_ **45 existing tests answer a prompt on its second frame,** and always waiting for the extra one
+  changes them all. That is what makes this a task and not a fix, and 45 mechanical edits are 45 chances to hide
+  a real change: read each, do not replace them in bulk.
+
+**Approach:** the prompt closes itself when its target goes, as `ConsentQueue::drop_closed_pane_prompts` does
+for protocol prompts, which leaves close prompts alone today: a pane by its id, a tab by its id, a group when
+the last of the tabs it named has gone. The list of running commands it shows can be out of date for the same
+reason; decide whether it follows. Tests: each kind of target goes while the prompt is open; another tab or
+pane going leaves it open.
+**Trigger:** the next work on the consent prompts; B.107 uses the same prompt. **Scope:** Small, except the early
+key: medium, for its tests.
+
+---
+
+### B.110 — What the One Keyboard Owner Does Not Cover Yet
+
+**Severity: Low to Medium** | **Reference: `78.C17`, `78.C21`, `R78.29`, `R78.32`–`R78.35`**
+
+`FreminalGui::keyboard_owner` (`window_overlay.rs`) names the one surface that has the keyboard in a frame, and
+the search bar, the command history list, the layout picker and the preset lists take keys only when it names
+them. Task 78 fixed the search bar's own faults that way. These are left, all found by reading and not tried in
+the application:
+
+1. **A pane's right-click menu does not keep the keyboard from its pane's open search bar or command history
+   list.** It was left because it is a different mechanism from the other menus: each pane holds a
+   `context_menu_pos` and draws its own `egui::Area`, so it is not in egui's popup state, which is where the
+   menu bar and the tab bar popup are sampled from. It has no Escape handling either, and with focus-follows-mouse moving off it
+   onto another pane still moves the focus. It would become a third
+   `PaneSurface`, with an Escape that closes it.
+2. **The shortcuts for search and command history do nothing in a pane that has either open.** The terminal
+   widget skips the pane's key bindings while one is open. So the shortcut cannot bring an open surface back to
+   the front, or open the other one; the menu's "Find..." can. The order itself is right
+   (`PaneSurface::open`); only the key does not get there.
+3. **A click on the part of a list or search bar that hangs over a neighbouring pane also reaches that pane's
+   terminal** (selection, mouse report, link). It no longer gives that pane the focus. `terminal/input.rs`
+   tests only the pane's rectangle; `pointer_reach` has the answer, and would have to be passed to the widget
+   and to the pointer motion hook.
+4. **With search and command history both open in the focused pane, a click on the one behind does not bring it
+   to the front.** In a pane without focus it does (`focus_pressed_surface`, which returns early for the
+   focused pane).
+
+**Trigger:** the next work on pane overlays; the command palette (Task 83) adds a surface here. **Scope:** Small
+for each.
+
+---
+
+### B.111 — `portable-pty` Writes the User's Environment Values to the Log
+
+**Severity: High (secrets in a log)** | **Reference: `78.C20`; found by reading, not run on Windows**
+
+**On Windows, with the log at trace level, `get_base_env` (`portable-pty/src/cmdbuilder.rs`) logs the name and
+the value of nearly every environment variable in the system's and the user's Windows settings** (`adding SYS
+env`, `adding USER env`; only `Path` and the system's `USERNAME` are skipped). People keep access tokens and
+passwords there. A log at that level is what a user turns on to report a bug and then attaches to a public
+issue. None of these variables needs to have anything to do with freminal.
+
+The same file has a smaller case on Linux and macOS: `CommandBuilder::get_shell` warns with the value of `SHELL`,
+which a pane's `env` can set, when it is not executable. That is the path of a program, and rarely more.
+
+**Approach:** log the names only, never a value, which is the rule everywhere else in freminal. For `SHELL`, say
+that it does not name an executable file. Look through the rest of the crate, and `filedescriptor`, for other
+values while there. The crate is vendored, so `freminal-vendored-crates` applies: a version bump, a numbered
+`vendored.md` entry, and the workspace lints with no `#[allow]`. The change needs a changelog fragment for
+Windows. Tests: capture the log with a marker value and assert that it is absent; the Windows half needs the
+registry reading apart from what is logged, or a test on the Windows CI job.
+**Trigger:** soon, as a task of its own. **Scope:** Small.
+
+---
+
+### B.112 — An Empty `directory` or `title` in a Layout Pane Is Not Treated as Unset
+
+**Severity: Low** | **Reference: `78.C20`, `R78.38`**
+
+In a layout pane, `directory = ""` logs a warning and also stops `--working-directory` from applying to the
+pane, and `title = ""` gives a blank title in place of "Terminal". Both are older than Task 78. Task 78 made an
+empty `shell`, `TERM` and `preset` count as not set. (`preset` had the same fault, and was fixed there because
+Task 78 had introduced it.) An empty `command` is a separate question, see `R78.31`.
+
+**Approach:** treat both as not set, and say so in `docs/layouts.md` and `Documents/LAYOUT_FORMAT.md`. Decide it
+where the leaf is resolved, so that a variable that turns out empty is covered too.
+**Trigger:** the next work on layouts. **Scope:** Small.
+
+---
+
+### B.114 — With Two Dialogs Open, One Key Acts in Both
+
+**Severity: Low to Medium** | **Reference: `78.C21`, `R78.39`**
+
+Dialogs and in-window editors read keys whenever they are open and do not ask
+`FreminalGui::keyboard_owner` (`window_overlay.rs`), so two of them cannot settle between themselves whose key it
+is. When a program's permission request arrives while the Save Layout prompt is open, Escape cancels both. Older
+than Task 78.
+
+**The same happens in the frame in which one loses the keyboard to a prompt.** Checked for every owner: a pane's
+surfaces and the pickers no longer act then. Save Layout and the tab group editor still take that frame's text and
+keys (tried in a test), and so do the tab name editor, the menus and a tab drag (by reading).
+
+**This is a symptom, not a piece of work of its own:** whoever makes the dialogs ask `keyboard_owner` fixes it as
+a consequence. The evidence is written already: `what_the_dialogs_do_with_a_key_agrees_with_the_owner` lists the
+seven cases of a pair, a key and the dialog that should not have acted, and its expected list becomes empty.
+**Trigger:** the next change to how a dialog reads keys, or a new dialog. **Scope:** Small to medium.
+
+---
+
+### B.115 — A Program Can Keep a Consent Prompt Covered With Toasts
+
+**Severity: Medium** | **Reference: `78.C22`, `R78.39`; older than Task 78, found by reading, not tried**
+
+A program in the terminal can hide the text and the buttons of a consent prompt for as long as it likes, in a
+window of any size and with the default settings. Every OSC 52 clipboard write from the active pane, allowed by
+default, raises a toast in the middle of the window (`route_osc52_toasts`, `WINDOW_CENTERED`), where the prompts
+are. No limit on how often was found, and `notifications.enabled` does not govern it. Up to five toasts stack;
+a click closes one while the next arrives. A program's own notifications (OSC 99, off by default) sit at the
+top right, reach a prompt only in a narrow window, and can stay until dismissed.
+
+**What is lost is the user's ability to read what they are allowing.** What limits the harm: the keyboard goes
+on working, Escape always declines, and a prompt that guards something a program asked for is confirmed by
+Ctrl+Enter. **One case is not ruled out:** a toast that goes away just before the click leaves the prompt's
+button under the pointer. Toasts are evicted by newer ones, and a program can withdraw its own notification.
+
+**Approach:** hold toasts back in a window while a consent prompt is open there. A toast that is not shown must
+neither age nor be lost, and must appear when the prompt is answered. A limit on how often OSC 52 raises a toast
+is worth having besides.
+
+**Do not let the prompt win the click while the toast stays painted on top.** A program chooses the text of its
+notification, so a click on its "Dismiss" could press a hidden "Allow". That holds for more than toasts: **a
+design in which the surface the user sees does not get the click lets whoever controls that surface choose what
+the user presses.**
+
+Tests: writes in a loop with a prompt open show no toast over it, and the toasts appear afterwards; a prompt that
+arrives under a toast already shown.
+**Trigger:** soon. **Scope:** Small to medium.
+
+---
+
+### B.116 — Right-Click Paste Goes to the Focused Pane, Not the One Clicked
+
+**Severity: Medium (text lands silently in another shell)** | **Reference: `78.C22`; older than Task 78, found by
+reading, not tried**
+
+A right-click on a pane without focus opens that pane's menu but does not focus the pane. Its Paste sends
+`ViewportCommand::RequestPaste` (`terminal/widget.rs`), which names no pane, so the text goes to the focused
+one. It is the pointer's version of `78.C17`: the user's own action reaches something other than what they aimed
+at.
+
+**Approach:** as a middle-click paste does (`begin_middle_click_paste` in `clipboard_reads.rs`): focus the pane
+first, then read the clipboard for that pane, so that a focus change while the read is under way does not
+redirect it. Go through the menu's other entries for the same fault (New Terminal, Split). Test: two panes,
+Paste from the menu of the one without focus.
+**Trigger:** the next work on the pane's right-click menu (B.110 has another fault of it). **Scope:** Small.
 
 ---
 

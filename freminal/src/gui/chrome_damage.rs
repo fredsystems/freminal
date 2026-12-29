@@ -1644,6 +1644,7 @@ mod tests {
                 },
             ),
             ("layout_picker", only_open(WindowOverlay::LayoutPicker)),
+            ("preset_picker", only_open(WindowOverlay::PresetPicker)),
             (
                 "save_layout_prompt",
                 only_open(WindowOverlay::SaveLayoutPrompt),

@@ -42,6 +42,8 @@ use super::search_engine::{
 use super::search_worker::{
     SearchAnswer, SearchWorker, SpliceHistory, WindowWake, WorkerMessage, WorkerSlot, carry_span,
 };
+use super::select_list::ListState;
+use super::window_overlay::PaneSurface;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -1821,38 +1823,30 @@ impl SearchState {
 /// drawing from the pane's `history_seed` (shell-history file, loaded at
 /// pane spawn time) and live `recent_commands` (OSC 133 captures).
 ///
-/// User-facing preferences (`query`) are deliberately reset on close so the
-/// palette re-opens with an empty filter -- a different UX from `SearchState`
-/// which preserves the last query.  Command history is much larger than
-/// search results and a stale filter is far more likely to hide what the
-/// user wants the next time they open it.
+/// The filter is deliberately reset on close so the palette re-opens with an
+/// empty one -- a different UX from `SearchState` which preserves the last
+/// query.  Command history is much larger than search results and a stale
+/// filter is far more likely to hide what the user wants the next time they
+/// open it.
 #[derive(Debug, Default)]
 pub struct CommandHistoryState {
     /// Whether the palette overlay is currently visible.
     pub is_open: bool,
-    /// The current filter query (UTF-8).  Matched case-insensitively as a
-    /// substring against the merged entry list.
-    pub query: String,
-    /// Index of the currently selected entry within the filtered list.
-    ///
-    /// Bounded to `0..filtered.len()` by the render loop; when the filtered
-    /// list is empty this value is ignored.
-    pub selected: usize,
+    /// The filter and the highlighted entry of the list.
+    pub(super) list: ListState,
 }
 
 impl CommandHistoryState {
-    /// Open the palette, clearing any prior query and selection.
+    /// Open the palette, clearing any prior query and highlight.
     pub fn open(&mut self) {
         self.is_open = true;
-        self.query.clear();
-        self.selected = 0;
+        self.list = ListState::default();
     }
 
     /// Close the palette and reset transient state.
     pub fn close(&mut self) {
         self.is_open = false;
-        self.query.clear();
-        self.selected = 0;
+        self.list = ListState::default();
     }
 }
 
@@ -2382,6 +2376,11 @@ pub struct ViewState {
     /// `recent_commands` (live OSC 133 captures) at render time.
     pub command_history: CommandHistoryState,
 
+    /// Which of the pane's search bar and command-history list was opened
+    /// last, or clicked since while the pane was unfocused. When both are
+    /// open, that one has the keyboard.
+    pub(super) last_opened_surface: PaneSurface,
+
     // ── Kitty animated image playback ──────────────────
     /// Per-image animation playback clocks (GUI-side, ephemeral), keyed by
     /// screen and image id: the two screens of a pane may hold the same id, and
@@ -2505,6 +2504,7 @@ impl Default for ViewState {
             cursor_blink_reset_pending: true,
             search_state: SearchState::default(),
             command_history: CommandHistoryState::default(),
+            last_opened_surface: PaneSurface::default(),
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,
             copy_request: CopyTracker::default(),

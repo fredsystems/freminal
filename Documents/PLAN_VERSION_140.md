@@ -41,6 +41,8 @@ All six were taken by the maintainer on 2026-12-26.
   restyled twice.
 - **`R140.3` — a profile is a spawn-time bundle**, applied when a tab, pane or window is spawned.
   Switching it on a live pane restyles only what can hot-reload, and never re-shells. See Task 78.
+  **Narrowed by `R78.9` (2026-12-28):** a window gets one only through a layout for now; there is no
+  other way to open a window with one. The concept is called a "preset" (`R78.4`).
 - **`R140.4` — one foundation PR lands before the feature lanes**: Task 260, carrying the overlay
   foundation, the pre-allocated `KeyAction` variants and the unified invoke and applicability
   query, with no behaviour change.
@@ -501,7 +503,8 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   which owns pane geometry.
 - **`260.C4` — Zoom Pane has no pane-count guard on the key path** (`actions.rs:1224`). A lone pane
   can be marked zoomed, and `spawn_split_pane` was not seen to clear the mark, so a later split may
-  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.**
+  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.** The split
+  half is fixed: a split now ends the zoom (`78.C22`). What is left is that a lone pane can be zoomed.
 - **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Fixed in
   260.4.**
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
@@ -1145,6 +1148,640 @@ viewport transparency flag is set at window creation, `app_impl.rs:1686`).
 Open for the lead (`Q78.x`): the concept's name; which of the eight fields ship in v1 given the
 cost table above; profile inheritance and composition semantics; the migration story for
 single-config users; and how a profile interacts with a layout that also sets a leaf field.
+
+### Task 78 activation pass: corrections to the recon
+
+**Status: implemented and reviewed 2026-12-29; the fourth hands-on build and the merge are open.** Read against `89c98b3d`. The
+findings come from reading the code, not from running it. The text below says "preset", the name
+ruled in `R78.4`.
+
+- **Obstacles 2 and 4 go away if presets are data in `config.toml`.** A `[presets.<name>]` table is
+  one more section of `Config`. Settings Apply writes it back as it was, because nothing is merged
+  into the global values, and Reload Config already reads that file. No `presets/` directory is
+  needed.
+- **The theme is pushed to panes from more places than the reload broadcast.** The others are the
+  Settings preview (`settings_dispatch.rs:713`), an operating-system light/dark change
+  (`app_impl.rs:2281`) and a layout loaded into a window (`layout_ops.rs:744`). Each sends the
+  global palette to every pane.
+- **The interface takes its colours from the active pane** (`snap.theme`, `app_impl.rs:2486`). With
+  two themes in one window, moving focus recolours the tab bar and menus.
+- **The bell mode is read in two places**, the window-command drain (`frame_drain.rs:649`) and the
+  command-finished bell (`frame_drain.rs:300`).
+- **Ligatures are one toggle per window widget** (`widget.rs:4712`, `:4771`), in a file Task 81 holds.
+  Task 80 owns that key.
+- **Startup logs the whole `Config` with `{:#?}`** (`main.rs:311`). A preset's `env` can hold a
+  secret, so its `Debug` must not print values.
+- **The pane seed is written out four times** (`tab_spawning.rs:127`, `:261`, `app_impl.rs:1331`,
+  `:5662`) beside a shared function that builds the same value, `layout_pane_initial_state`
+  (`tab_spawning.rs:377`).
+
+### Task 78 design
+
+- **Form.** Each key is optional, and one left out means the global setting:
+
+  ```toml
+  [presets.work]
+  shell = "/bin/zsh"
+  command = "ssh build-host"
+  env = { AWS_PROFILE = "work" }
+  bell = "none"
+  dark_theme = "dracula"
+  light_theme = "catppuccin-latte"
+  ```
+
+- **Two theme keys**, as in `[theme]`. The light or dark choice stays global, so the colour scheme a
+  program is told stays true.
+- **Layers.** There is no inheritance between presets, and a later config file's `[presets]` replaces
+  the earlier one's whole (`R78.10`).
+- **Errors.** An unknown theme or an empty name fails the load and names the preset, as `[theme]`
+  does. No message or log line holds an `env` value.
+- **What a pane keeps.** The preset's name, and the theme and bell values resolved from it. Reload
+  resolves the name again; if the preset is gone the pane follows the global settings.
+- **`command`** is typed into the shell once it starts, as a layout's `command` is.
+- **Layout leaf.** A leaf may name a preset. The leaf's own `shell` and `command` win, and `env` is
+  merged by key with the leaf winning.
+- **Settings preview.** Previewing the global theme leaves a pane alone if its preset sets that theme.
+- **Migration.** None: without `[presets]` nothing changes.
+- **Trust.** Presets come from the config and are chosen by the user. No terminal output can name one.
+- **Fuzzing.** The `config_toml` target loads through `Config::from_toml_str`, so it reaches the new
+  section. Its seed is added in 78.11.
+
+### Task 78 subtasks
+
+**Order: 78.2, 78.3, 78.1, then 78.4 onward** (`R78.1`; Task 265 merged on 2026-12-28 and released its
+files). Subtasks keep their numbers. **Changed after that merge:** 78.4 and 78.5 share a commit, and
+opening a layout with presets moved from 78.9 to 78.5. The lints refuse code nothing calls, and a
+layout is then the first caller. The new-tab spawn moved to 78.6, beside the list that calls it.
+
+Serial. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three commands under
+"Verification" above. **Every commit that changes code also passes `cargo xtask check-msrv`,
+`cargo xtask check-macos` and `cargo xtask check-windows` first** (`R78.3`).
+An implementer that needs a file outside its list stops and reports.
+
+- **78.1 — One seed for every pane. Done 2026-12-28.** _Files:_ `tab_spawning.rs`, `app_impl.rs` (the two spawns).
+  `layout_pane_initial_state` becomes `pane_initial_state`, and the four copies call it. No behaviour
+  change. _Tests:_ the existing spawn tests pass unchanged; the seed carries each configured value.
+- **78.2 — The `[presets]` section. Done 2026-12-28.** A value that is not a table where a preset
+  belongs is also refused without being quoted: `env` written directly under `[presets]` is an easy
+  mistake. _Files:_ new `freminal-common/src/preset.rs`; `config.rs`;
+  `lib.rs` (one `mod` line); `config_write.rs`.
+  - `Preset` has six optional keys. `PresetsConfig` is a `BTreeMap` by name, so lists are
+    alphabetical: the TOML parser does not keep file order. Both derive the schema, with a doc comment
+    on each key.
+  - The field, its default, `ConfigPartial`, the merge arm and `validate`.
+  - **`env` is its own type.** `Debug` shows the variable names and never a value. A value of the
+    wrong type fails with a message that does not quote it, as `FileTransferPassword` does; the
+    parser's own message would (`78.C3`).
+  - **A config whose presets set any `env` is saved readable by its owner alone**, as one holding the
+    file-transfer password is. `ConfigContents::HoldsPassword` and its warning are reworded to cover
+    both.
+  - An unknown key in a preset is ignored, as in every other section.
+  - _Tests:_ the guard test extended; a save and reload round trip, including deleting the last
+    preset; two layers; an unknown theme and an empty name; no `env` value in `Debug` or in a
+    wrong-type error, for `env` as a string and for a number inside it; the file mode with and without
+    `env`.
+- **78.3 — The rest of the config checklist. Done 2026-12-28.** The Nix module was evaluated for real,
+  as no test covers it: unset keys are left out, an empty preset is kept, and an unknown key or bell
+  value is refused. _Files:_ `config_example.toml`,
+  `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix option is passed through
+  whole, as `keybindings` is. The published section points at the user documentation, since a map has
+  no option rows. The example says that adding one preset hides any the system file provides
+  (`R78.10`), and that freminal protects only the files it saves itself. The Nix option's description
+  says that a value set there is readable by every user of the machine, to keep a secret in a
+  `FREMINAL_CONFIG` file outside the store instead, and that such a file's `[presets]` replaces the Nix
+  one whole, so it must hold every preset. _Tests:_ `cargo xtask site-data` succeeds, and the Nix linters pass.
+- **78.4 — A pane's own theme and bell. Done 2026-12-28.** _Files:_ new `freminal/src/gui/pane_preset.rs`;
+  `panes/mod.rs`; `window.rs`; `settings_dispatch.rs`; `app_impl.rs` (the light/dark change);
+  `frame_drain.rs`; one `mod` line; the `from_channels` callers. A pane holds a `PanePreset`: the
+  preset's name, and the themes and bell resolved from it. `PerWindowState::send_effective_theme` sends
+  each pane its own palette, and the reload, light/dark and layout pushes all go through it. A Settings
+  preview skips a pane whose preset sets the theme for the current colour scheme; if the preview also
+  changes the mode, that pane is corrected on Apply. A reload resolves every pane's preset again, then
+  pushes when the global theme or the presets changed, or a preview was showing. _Tests:_ each push
+  leaves a preset's theme alone and still reaches the other panes; a reload that edits, removes or
+  restores the preset; both bell paths. _Cost:_ callgrind on the window-command drain, before and
+  after, with this plan's +2% and +5% limits.
+- **78.4b — A pane paints its own background. Done 2026-12-28.** Part of this feature, not a cleanup entry (`R78.14`);
+  commit `d389748b` calls it `78.C5`. _Files:_ `app_impl.rs`, `terminal/widget.rs`,
+  `terminal/frame_dirty.rs`, and `renderer/gpu.rs` for `PaneBackground`. A pane leaves its default
+  background unpainted when it equals its own theme's, expecting the window's fill beneath to match.
+  That fill follows the focused pane's theme, so two panes with different themes show one background,
+  and the menu and tab bars change colour with focus. The chrome is drawn in the window's own theme
+  instead, and a pane is given the colour beneath it and rebuilds when that changes. _Found by reading,
+  not on screen: the maintainer checks it first at 78.6._ _Tests:_ two themes side by side, at full and
+  partial opacity; the chrome after a focus change; the rebuild when only the colour beneath changes.
+- **78.5 — Spawning with a preset: splits and layouts. Done 2026-12-28.** _Files:_ `tab_spawning.rs`, `layout_ops.rs`,
+  `freminal-common/src/layout.rs`. One function turns a preset into the shell, `env` (with `TERM`
+  resolved from it) and seed theme for a spawn. A split takes the focused pane's preset without its
+  command (`R78.6`). A layout leaf gains `preset`: its own `shell` and `command` win, and `env` is merged
+  by key with the leaf winning. A layout the user opens runs the preset's command; restoring the last
+  session does not (`R78.7`). A missing preset opens the pane without it and says so. _Tests:_ what
+  each spawn was given; precedence for each field; a split sends no command; an old layout loads as
+  before.
+- **78.6 — New Tab with Preset. Done 2026-12-28.** _Files:_ new `freminal/src/gui/preset_picker.rs`; `tab_spawning.rs`; `keybindings.rs`;
+  `actions.rs`; `action_applicability.rs`; `window_overlay.rs`; `window.rs`; `app_impl.rs`;
+  `config_example.toml`; one `mod` line. A filterable list on `select_list`, registered as a
+  `WindowOverlay` before the layout picker. With no presets it says how to add one. _Tests:_ typing
+  and Enter in one frame, Escape, yielding to other dialogs, parsing and the default key.
+  **First hands-on build.**
+- **78.7 — Switch Preset. Done 2026-12-28.** _Files:_ `preset_picker.rs`, `keybindings.rs`, `actions.rs`,
+  `action_applicability.rs`, `config_example.toml`. The same list applied to the focused pane, plus a
+  "No preset" row. Theme and bell change at once. The list says that the running shell keeps its
+  environment. _Tests:_ no spawn and no typed input result; "No preset" restores the global values; a
+  later split uses the new preset.
+- **78.8 — The Presets tab in Settings. Done 2026-12-28.** _Files:_ new `freminal/src/gui/settings_presets.rs`;
+  `settings.rs` (the dispatch arm only); `config_reference.rs`. Add, rename, duplicate, delete and edit
+  every key, all from the keyboard. Changes take effect on Apply. _Tests:_ each edit reaches the saved
+  file; a duplicate or empty name is refused; a managed config stays read-only. **Second hands-on
+  build.**
+- **78.9 — Presets in saved layouts and sessions. Done 2026-12-28.** _Files:_ `panes/mod.rs`, `layout_ops.rs`,
+  `freminal-common/src/layout.rs`. Saving a layout or the session writes each pane's preset name, and
+  `78.C3` is fixed here. _Tests:_ a save and restore keeps the preset and sends no command; a saved
+  layout opened later does send it. The save-or-skip rule from Task 265 is unchanged: a restored pane
+  gets no command, so it still counts as having had no input.
+- **78.10 — Menu entries. Done 2026-12-28.** _Files:_ `menu.rs` (free since Task 265 merged). "New Tab with
+  Preset…" and "Switch Preset…", through `pending_menu_actions`. _Tests:_ each queues its action.
+- **78.11 — Documentation and branch review.** — **documentation done 2026-12-28.** _Files:_ `docs/configuration.md`, `docs/layouts.md`
+  (after Task 265), `Documents/LAYOUT_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, and
+  a `[presets]` seed for the `config_toml` fuzz target (after Task 263 merges). A "Presets" section in
+  the existing page, not a new page. **If any of Task 78 is merged before this subtask, that heading
+  goes in first:** 78.3's published text links to `/docs/configuration/#presets`. No check here sees
+  the link, but the website's own suite follows links into these pages.
+
+### Task 78 rulings
+
+- **`R78.1` (orchestrator, 2026-12-28).** Task 265 holds the six files named under "Order" above; they
+  come free when it merges. Granted now: `config.rs`, any new file, `keybindings.rs`,
+  `action_applicability.rs` and `config_example.toml`. Not granted: `freminal-buffer` (Task 263),
+  `gui/search*`, `terminal/widget.rs` and `flatten.rs` (Task 81), and `menu.rs` (Task 265, then a
+  later animation task), so 78.10 waits for a further grant.
+- **`R78.2` (orchestrator, 2026-12-28).** `78.C1` is fixed here after 78.5, `main.rs` included, and is
+  reproduced before it is fixed. `78.C2` goes to `FUTURE_PLANS.md` B.94.
+- **`R78.3` (orchestrator, 2026-12-28).** Granted for 78.2 and 78.3: `freminal-common/src/lib.rs`,
+  `freminal-common/src/config_write.rs`, `nix/home-manager-module.nix` and
+  `xtask/src/site_data/config.rs`. The minimum-Rust and macOS checks join this task's verification,
+  because `cargo xtask test` covers neither and both failed in CI on Task 81's pull request.
+- `R78.4` to `R78.10` answer the lead's questions `Q78.1` to `Q78.6` and `Q78.9` in order, each as
+  recommended (maintainer, 2026-12-28, by not overruling).
+- **`R78.4` — it is called a "preset"**: `[presets.work]`, "New Tab with Preset". `[chrome] profile`
+  already uses "profile", and "workspace" would read as a layout.
+- **`R78.5` — the first version has theme, shell, startup command, environment and bell.** Ligatures
+  come with Task 80. **Font family, font size and opacity are deferred because they belong to the
+  window, not the pane.** A window has one `FontManager`, whose cell size sets the grid of every pane
+  in it. The pane's own background could take an opacity, but the panel fill behind it and the
+  window's clear colour both use the global one. `FUTURE_PLANS.md` B.95 holds them.
+- **`R78.6` — a split takes the preset of the pane it splits, without running its command again.** A
+  plain new tab or window uses the global settings.
+- **`R78.7` — restoring the last session does not run a preset's command.** A layout the user opens
+  does.
+- **`R78.8` — `Ctrl+Shift+Alt+T` opens a new tab with a preset, and `Ctrl+Shift+Alt+P` switches.**
+- **`R78.9` — a new window gets a preset only through a layout for now.** No `--preset` flag and no
+  window form of the list. This narrows `R140.3`, which names windows.
+- **`R78.10` — a later config file's `[presets]` replaces the earlier one's whole**, as every section
+  but `[keybindings]` does. The cost: a user who adds one preset no longer sees any from the system
+  file. **Merging by name was considered and rejected**, because it breaks deleting. Settings Apply
+  writes only the user's file, so a deleted preset that came from the system file would be back at the
+  next load. Merging would first need a way to record a deletion. It follows that an empty `[presets]`
+  is written, not left out.
+- **`R78.11` (orchestrator, 2026-12-28) — no warning when a config others can read sets a preset's
+  `env`.** freminal cannot tell a secret from an ordinary variable, so the warning would fire on the
+  documented example, `AWS_PROFILE = "work"`. The documentation covers it instead (78.3). The same
+  warning for the file-transfer password, which is always a secret, is `FUTURE_PLANS.md` B.97.
+- **`R78.12` (orchestrator, 2026-12-28) — `--shell` stays in force for the whole run.** A reloaded
+  `[shell] path` applies unless `--shell` was given. `docs/configuration.md` is corrected to say so,
+  with `78.C1`; any other stale statement on that page is a cleanup entry.
+- **`R78.13` (orchestrator, 2026-12-28) — the cost of the per-pane bell is judged by Callgrind
+  instruction counts, never by time.** Two builds of the same code differ by 2% to 6% in timed runs
+  here. The theme pushes share one guard, not a check at each call site.
+- **`R78.14` (orchestrator, 2026-12-28) — this task may edit `terminal/widget.rs` and
+  `terminal/frame_dirty.rs`.** Task 81 also changes `widget.rs`, near lines 58, 4239 to 4307, 6186 to
+  6220 and 9426. When `main` is next merged in, build the merged tree before changing anything.
+- **`R78.15` (orchestrator, 2026-12-28) — `MASTER_PLAN.md` is edited by the orchestrator only.** This
+  branch carries no change to it.
+- **`R78.16` (lead, accepted by the orchestrator, 2026-12-28) — a Settings editor refuses to save text it
+  cannot accept, and never blocks on a value the user has not touched.** While an edited box holds
+  something invalid, Apply, OK and the close prompt's Save all refuse and point to it; saving would
+  silently keep the old value, and a user who typed something and pressed Save has every reason to
+  think it was saved. A value that came from the file and was not edited is saved back as it was, even
+  if the editor would refuse it: a config written by hand, by Nix or by an older version can hold one,
+  and the user must not have to repair a field they never opened to change another setting. Later
+  Settings tabs follow the same rule.
+- **`R78.17` (orchestrator, 2026-12-28) — every theme sent to a running pane is built by one helper, so
+  the preset rules are applied in one place.** `theme_event` in `window.rs` is that helper, and its doc
+  comment carries the rule. There may be several senders: `send_theme` (every pane) and
+  `set_pane_preset` (one). This replaces the narrower wording in `d389748b` (78.4 and 78.5), whose
+  message says `send_theme` is the only place that sends a running pane a theme.
+- **`R78.18` (orchestrator, 2026-12-28) — a read-only tab that only a mouse can scroll breaks the
+  keyboard-first rule.** The Presets tab is fixed in 78.8; the others are recorded, not fixed here.
+- **`R78.19` (orchestrator, 2026-12-28) — `78.C7` is `FUTURE_PLANS.md` B.102**, led by the half that needs
+  no managed config.
+- **The preset list holds its order while a name is edited (orchestrator, 2026-12-28).** It is sorted by
+  name at rest. A row that moves away while its name is typed is a defect, not a matter of taste.
+- **`R78.20` (orchestrator, 2026-12-28) — the fuzz seeds are unblocked: Task 263 has merged.** 78.11 seeds
+  both `config_toml` and `layout_toml`, including `env` and `[layout.variables]` with wrong types, the
+  shape that leaked. Task 81 holds `fuzz/src/lib.rs`, `fuzz/README.md`, `terminal_state.rs` and
+  `multicell_ops`; they stay untouched here.
+- **To confirm by hand, not to revisit (orchestrator, 2026-12-28):** a pane that was switched to another
+  preset comes back from a saved session with that preset's shell and environment, not those of the
+  program that was running. It follows from saving only the name. It goes on a hands-on checklist as well
+  as in the documentation, because someone who meets it by accident will take it for a fault.
+- **`R78.21` (orchestrator, 2026-12-28) — `ParseDetail` drops the value a wrong-type error quotes
+  (`78.C9`).** The user has the file, and the error keeps the line and column, so the quoted value tells
+  them nothing new. It is only a way for the value to reach a log or a toast. Whatever the general fix
+  makes unnecessary in the earlier, per-field fixes is removed, and the commit says which special cases
+  stay and why.
+  An unknown word in a setting with fixed choices is dropped too, by the same reasoning; the list of
+  accepted values stays. **Values are dropped, keys never are:** a key is not a secret, and an error with
+  neither would be worse than before.
+  **The file-transfer password keeps its own handling even if a test shows it redundant:** that field is
+  always a secret, and today's tests say nothing about a later `ParseDetail`. A comment there says the
+  overlap is deliberate. A special case that is redundant for safety but gives the clearer message also
+  stays, and the commit says it stays for clarity.
+- **`R78.22` (orchestrator, 2026-12-28) — the fuzz check for quoted values is `FUTURE_PLANS.md` B.103**, not
+  this task.
+- **`R78.23` (orchestrator, 2026-12-28) — refusing anything but a table in every section is `FUTURE_PLANS.md` B.104**, not
+  this task. Until then the rule for a new section is a comment in `config.rs`, where its author will
+  meet it.
+- **`R78.24` (orchestrator, 2026-12-28) — `78.C14` is fixed here, command history included.** It is one wrong
+  idiom repeated, and leaving one list would leave the idiom. `view_state.rs` is not edited until Task 81,
+  which rewrites much of it, is merged into this branch and the merged tree is built.
+- **`R78.25` (orchestrator, 2026-12-28) — the command history list moves onto `select_list`, after that
+  merge, and `FUTURE_PLANS.md` B.83 closes with it.** A second copy of the fix would keep two versions of one
+  list, which is what caused this. **Fallback:** if the move needs `select_list` itself reshaped, or is much
+  larger than a copy of the fix, stop and report; B.83 then stays open with what was learned. The list will no
+  longer act on Enter or the arrows with Ctrl, Alt or Shift held. Nothing designed that; it is what happens
+  when key handling does not check. The maintainer has this as a question, with this as the default, and the
+  changelog says so.
+  **Amended 2026-12-29: the list's behaviour is shared, not its window.** `select_list` drew one centred
+  window, and command history sits inside its pane and shows at most 200 rows, so moving it as first worded
+  would have changed its look, which nobody asked for. The shared part is what the list does: a highlight that
+  follows the entry, filtering and key handling. Where it is drawn stays with each caller. The layout picker
+  and the preset list must behave as before, with their tests unedited; if one needs editing, stop and say why
+  first.
+- **`R78.26` (orchestrator, 2026-12-28) — a keyboard way into the menus is `FUTURE_PLANS.md` B.106, and asking
+  before a layout load that would end running commands is B.107.** Neither is fixed here. The maintainer may
+  schedule B.107 sooner.
+- **`R78.27` (orchestrator, 2026-12-28) — the close prompt is fixed here** (`78.C14`), and not deferred like
+  B.106 and B.107: it is the only one of the class that is silent and cannot be undone, and the right form
+  already exists beside it.
+- **`R78.28` (orchestrator, 2026-12-28) — `78.C15` is `FUTURE_PLANS.md` B.108 and `78.C16` is B.109.** Neither
+  is fixed here.
+- **`R78.29` (orchestrator, 2026-12-29) — the search bar's Escape is `FUTURE_PLANS.md` B.110**, not this task,
+  which has enough in it. It belongs to the class `78.C17` names.
+- **`R78.30` (orchestrator, 2026-12-29) — a list that has just opened scrolls to its highlight, in the layout
+  picker too** (`78.C18`), as its own commit. `R78.25` says the pickers must behave as before; that was there
+  to catch an accidental change, and this one is meant, with every existing test still unedited.
+- **`R78.31` (orchestrator, 2026-12-29) — an empty `command` in a layout pane stays as it is, and is now
+  documented:** it replaces the preset's command and presses Enter once. The maintainer has the proposal that it
+  type nothing at all and still replace the preset's, which would let a pane use a preset without its command.
+  An empty `shell` there is a fault, not a question, and counts as not set, as it does everywhere else.
+- **`R78.32` (orchestrator, 2026-12-29) — who has the keyboard is one value of one enum,** if it fits. The
+  reason is `freminal-state-representation`: separate yes/no checks, each right alone, combined into a state
+  nobody chose (`78.C21`, nobody has the keyboard). One value cannot be none or two. Where it does not fit, the
+  reason is recorded here and a test counts the surfaces instead, taking them from the lists production uses.
+- **`R78.33` (orchestrator, 2026-12-29) — the search bar asks for that answer too, or the type says that it
+  does not.** A rule that one surface ignores holds only for the others, and a reader would trust it too far.
+  If reading the answer is all `search.rs` needs, it is done here, which takes that much back from `R78.29`:
+  what B.110 held was a fault, and has become a hole in this rule.
+- **`R78.34` (orchestrator, 2026-12-29) — of two surfaces open in one pane, the one opened last has the
+  keyboard.** One new field to know that is allowed; opening one closing the other is the second choice. The
+  older one winning is refused: what the user types would go to something other than what they just opened,
+  which is `78.C17` again.
+  **Only half of this can be reached.** The rule is built, and choosing "Find..." from the menu follows it, but
+  a pane ignores its key bindings while either surface is open, so pressing a shortcut again, which was ruled
+  to count as opening, does nothing. In a keyboard-first terminal that is the more important half. B.110 has it.
+- **`R78.35` (orchestrator, 2026-12-29) — a pane's right-click menu joins the decision if it is the same
+  mechanism as the other menus.** If it is a different one it stays in B.110, which then says what is
+  different.
+- **`R78.36` (orchestrator, 2026-12-29) — a search bar in a pane without focus no longer hides a picker,** and
+  the one test that required it, `a_search_bar_on_a_pane_that_is_not_active_still_covers_the_picker`, is
+  reversed on purpose. _Why it existed:_ commit `0c1d01ed` (subtask 185.7) added it because the picker and the
+  bar both pulled the focus every frame and fought for it. `KeyboardOwner` settles that now. It was not about
+  drawing, but reversing it uncovers an overlap it had been hiding: the bar is drawn in egui's foreground
+  order and the pickers' window in the middle one, so the bar would lie on top of the picker. The pickers must
+  be drawn above it, and above another pane's command history list, which `78.C21` already lets them share the
+  screen with.
+- **`R78.37` (orchestrator, 2026-12-29) — the surface that has the keyboard is drawn above everything it
+  overlaps.** What is seen and what gets the keys then cannot disagree, and the next overlay needs no ruling of
+  its own: a surface that has the keyboard behind another is `78.C18` one layer up. It holds for a picker over
+  a search bar or a command history list, and for the focused pane's bar or list over another pane's. If the
+  order is awkward to express, a fixed order is allowed, with the reason recorded here.
+  _Defaults:_ a surface with the keyboard may cover a toast; if it can fully hide one that is the only sign of
+  something irreversible or silent, that is reported and not fixed here. The new order may reach the screen one
+  frame late, but no click in that frame may go to a surface that has lost the keyboard.
+- **Dialogs are outside `KeyboardOwner`** (orchestrator, 2026-12-29). They read keys whenever they are open and
+  do not ask it; it is worked out to agree with them. The type says so, and a test compares the two if that is
+  cheap.
+- **`R78.38` (orchestrator, 2026-12-29) — an empty `preset` in a layout pane counts as not set,** and is fixed
+  in this task because this task introduced the field. The older `directory` and `title` are B.112.
+  `portable-pty` logging environment values is B.111.
+- **`R78.39` (orchestrator, 2026-12-29) — two faults against `R78.37` are fixed in this task.** A search bar or
+  command history list was drawn over a dialog that had the keyboard, so a key could answer a consent prompt the
+  user could not see (plain Enter for the broadcast prompt, Ctrl+Enter for the others): older than this task,
+  but it breaks the new rule where it matters most. And a click on a
+  toast went to the picker under it, which this task caused. Two dialogs acting on one key is B.114.
+  **Raising the owner moves three things, not one: what gets the keys, what is painted on top, and what a click
+  hits.** Whoever uses the rule next has to check all three.
+  Because of the first fault, a consent prompt that arrives while anything else is in the foreground now waits
+  one more frame before it can be answered; the frame that is left is in B.109.
+  _Accepted limit:_ in the one frame where the keyboard has passed to a picker that is not on screen yet, a click
+  goes to the old surface, which is the one the user sees.
+  _Known fault, older than this task, established by reading and not tried:_ **a program in the terminal can keep
+  the buttons and the text of a prompt covered with toasts, in a window of any size and with the default
+  settings.** Every OSC 52 clipboard write from the active pane, allowed by default, raises a toast in the middle
+  of the window, where the prompts are. Nothing was found that limits how often, and `notifications.enabled` does
+  not govern it. Up to five stack, and a click closes one while the next arrives. A program's own notifications
+  (off by default) sit at the top right, and can stay until dismissed. The keyboard goes on working. `main`
+  already has the consent, Save Layout, About and Welcome dialogs below the toasts' click areas; new here is
+  only the tab group editor. The reviewer advises against letting a dialog win the click under a toast: a
+  program chooses the text of its notification, so a click on its "Dismiss" could press a hidden "Allow".
+  Better: hold toasts back while a consent prompt is open, without ageing or losing them. This is B.115.
+  _Can a program use a toast that never leaves to keep a prompt unanswerable?_ **Not by keyboard,** by reading.
+  Whether anything else is in the foreground is asked once for each prompt, in the frame it first becomes the
+  head, and costs it one frame; the next frame uses that up without asking again. This does not depend on what
+  is drawn above what, so a change of layers does not reopen it. **It would reopen if the question were asked on
+  every frame.** Nor can a program keep changing the prompt at the head: its requests go behind those already
+  waiting. By mouse a toast can cover the buttons, which is the limit above.
+- **`R78.40` (orchestrator, 2026-12-29) — a key can still answer a prompt one frame before it is first visible,**
+  where nothing else is in the foreground. Deferred to B.109: it was on `main` before this task, which neither
+  spread nor caused it, and it is a fault of timing and not against `R78.37`.
+- **`R78.41` (orchestrator, 2026-12-29) — the close path goes on telling a hidden survivor that it has the
+  focus,** until B.108. The review of the pull request is right that this is wrong. But nothing tells a pane so
+  when its tab comes into view, so without the message the pane would be wrong while the user types in it,
+  instead of while nobody sees it. This branch is part of the cause: the close prompt now closes the pane it
+  named, which can be in a background tab. **An exception to fixing here what this branch caused: not when only
+  part of the fix is available and the part is worse than the fault.**
+- **`R78.42` (orchestrator, 2026-12-29) — the password in a test of the pane seed is generated, not suppressed.**
+  CodeQL reported the literal. It is a fixture and guards nothing. The alert is dismissed as used in tests only
+  if the generated value does not clear it. A test in `pty.rs` on `main` has the same literal and is left alone.
+- **One rule for logs and debug output: names yes, values no** (orchestrator, 2026-12-29). A preset's or
+  pane's `env` values and its `command` can hold a secret, whether or not today's examples do. Debug output
+  says that one is set, and never what it is.
+- **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
+  the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
+  bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
+  `chrome_palette` finds the window's theme by name in the list of 27. That lookup is new for the
+  chrome, was already made for the window clear, and is not in the benchmark. Its cost, a few hundred
+  instructions at most, is a bound reasoned from reading the code, not a measurement. It is not cached:
+  a stored copy would have to be kept right through every reload, preview and light/dark change, and
+  `78.C6` is what happens when one path forgets.
+- **Fuzz seed (orchestrator, 2026-12-28).** This task adds the `[presets]` seed for `config_toml`
+  itself, in 78.11, once Task 263 has merged.
+
+### Task 78 cleanup entries
+
+All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 in `78.C11` is a regression this branch caused).
+
+- **`78.C1` — A changed `[shell] path` is ignored until freminal restarts** — **fixed 2026-12-28** (`main.rs:378`,
+  `interface.rs:673`). _Found by reading, then reproduced by a test._ _Impact:_ startup copies the configured shell into the command-line arguments,
+  and every later spawn reads it from there. After Settings Apply or Reload Config, new tabs still
+  start the old shell. The Shell tab says "next session"; Reload Config says nothing. _Scope and fix:_
+  `main.rs` and the spawn sites: keep `--shell` apart, and take the configured path from the live
+  config at each spawn. _Tests:_ a tab opened after a reload starts the new shell; `--shell` still
+  wins. _Also:_ `docs/configuration.md` ("Reload the file after editing
+  it") says that after a reload `--shell` "no longer applies". By reading, it still does. `R78.12` keeps
+  the code's behaviour and corrects the page; confirm it in the same run. _Home:_ this task, after 78.5
+  (`R78.2`). _Not tested:_ the startup and new-window spawns, which need a live event loop
+  (a new window after a reload is on the maintainer's list for 78.6), and `main.rs` itself: nothing
+  would catch the old copy coming back.
+- **`78.C2` — Settings Apply saves command-line overrides** (`main.rs:175`, `settings.rs:366`,
+  `:3395`). _Home:_ `FUTURE_PLANS.md` B.94, which holds the detail.
+- **`78.C3` — A layout's `env` value can be shown in an error** — **fixed 2026-12-28, in 78.9** (`freminal-common/src/layout.rs:177`).
+  _Reproduced_ by loading two layouts: `env = { TOKEN = 90210 }` gives "invalid type: integer `90210`,
+  expected a string", and `env = "TOKEN=SECRET-ENV"` quotes the whole string. _Impact:_ low. A mistyped
+  secret reaches the log and, by reading, the error toast, though the error type's documentation says
+  it cannot. The existing test checks only a second, correctly typed value. _Scope and fix:_
+  `layout.rs` uses the `env` type from 78.2. _Tests:_ both cases above. _Home:_ this task, with 78.9.
+- **`78.C4` — The Home Manager `keybindings` description lists only some actions** — **fixed 2026-12-28, in 78.11**
+  (`nix/home-manager-module.nix`). Found in 78.3. _Impact:_ low: its "Available actions" leaves out many,
+  such as `split_vertical` and `new_window`, so they look unsupported there, though they work. _Scope and
+  fix:_ replace the list, which nothing keeps current, with a pointer to the published keybindings
+  reference. _Tests:_ the Nix linters and `cargo xtask site-data` pass. _Home:_ this task, with 78.11.
+- **`78.C6` — Cancelling a theme preview gives every window one theme** — **partly fixed 2026-12-28 with 78.4b,
+  the rest in `78.C11`** (`settings_dispatch.rs`,
+  `apply_preview_theme`). Older than this task. In `auto` mode the committed theme is resolved once
+  and sent to all windows, so a window whose light/dark preference differs keeps the wrong palette
+  until the next reload. _Fix:_ on the way back, push each window its own effective theme. _Tests:_
+  two windows with different preferences, preview then Cancel. _Found_ while reviewing 78.4; it is wrong on
+  `main` too. _Scheduled:_ this task, with 78.4b, which is the same code path. **The first fix missed a
+  path, and this entry was marked fixed too early:** Settings discarded by closing its owner window. That
+  window is out of `self.windows` during its own frame, so the revert skipped it, and it kept the
+  discarded theme if the close was then cancelled. The cursor, opacity and other previews missed it in the
+  same way.
+- **`78.C7` — Keyboard focus can move to an invisible Settings control, and a read-only tab cannot be
+  scrolled without a mouse** (`settings.rs`, the scroll area all tabs share). Found while reviewing 78.8.
+  _Impact:_ the first half affects every user of a tall Settings tab. 78.8 handles both for the Presets
+  tab only. _Home:_ `FUTURE_PLANS.md` B.102 (`R78.18`, `R78.19`), which holds the detail: a change to the
+  whole Settings window needs its own review.
+- **`78.C8` — A layout variable's value can be shown in an error** — **fixed 2026-12-28** (`freminal-common/src/layout.rs`,
+  `LayoutMeta::variables`). The fault of `78.C3` one table higher, found while fixing it. _Reproduced:_
+  `token = 90210` under `[layout.variables]` is quoted in the load error, `variables = "token=SECRET"` is
+  quoted whole, and `Debug` of a layout shows every value. _Impact:_ low: a secret kept in a variable and
+  used as `${token}` in `env` reaches the log and the toast when it is mistyped. _Fix:_ a type for the
+  table that fails with a fixed message and shows names only. _Tests:_ each case above. _Home:_ this
+  task, next.
+- **`78.C9` — A wrong-type error quotes the value, whatever the field** — **fixed 2026-12-28** (`ParseDetail`,
+  `freminal-common/src/config.rs`). The cause behind `78.C3` and `78.C8`: every config and layout parse
+  error goes through `ParseDetail::new`, which drops the quoted source line but keeps serde's message,
+  and that quotes the value. _Reproduced:_ `security = "..."` quoted the whole
+  string, because only the password field is protected, not its section. _Impact:_ low, as above. _Fix:_
+  drop the quoted value there, keep the kind, what was expected, and the position; then remove the
+  per-field handling this makes unnecessary (`R78.21`). `Debug` output is not covered: a secret still
+  needs its own type. _Home:_ this task, after `78.C8`. _Also:_ no
+  parse error named its key before, so each now gives the path, such as `presets.work.bell`. _Left as they
+  are:_ messages about a value that loaded and was then refused still quote it on purpose (an unknown
+  theme name, an invalid `[shell] term`, a bad key combination). **Quoting
+  there depends on the parse layer:** serde reads a list where a table belongs, field by field, so a
+  misplaced value can load as a theme name and then be quoted. `[presets]` with `env = ["SECRET"]` did
+  exactly that, which is why "a preset must be a table of settings" stays and is not made redundant by
+  this fix. Only presets have that check (the rest is B.104). `theme = ["SECRET"]` still loads and is quoted; that is
+  accepted, because nothing next to it holds secrets, so no ordinary mistake puts one there. A new
+  section that holds secrets beside a value `validate` quotes needs the same check.
+- **`78.C10` — Four wrong statements next to the preset documentation** — **fixed 2026-12-28, in 78.11.** Found
+  while writing it. (1) The published text of `switch_preset` showed a Rust path (this
+  task's own fault), and so did the older text of the command history action.
+  (2) `LAYOUT_FORMAT.md` and `docs/layouts.md` said or implied that `$1` overrides a named variable; only
+  `--var` does. (3) `LAYOUT_FORMAT.md` said a pane's `env` goes beneath the spawn defaults; it goes over
+  them. (4) `config_example.toml` and the published text of a preset's `env` did not say that a config
+  reached through a symbolic link keeps its permissions. _Impact:_ low, documentation only. _Tests:_
+  `cargo xtask site-data`, and a search of its output for `Self::`.
+- **`78.C11` — The whole-branch review: theme previews** (G1, G2, G5). Each was found by reading and then
+  reproduced by a failing test. **G1**, the rest of `78.C6`: the revert now covers the window whose frame is
+  running. **G2, a regression made by this branch, not an older fault:** the operating system changing between
+  light and dark during a preview, followed by Apply, could leave dark-theme text on a light fill. It used to
+  correct itself, because the chrome followed the pane's theme; 78.4 made the chrome use the window's. Now one
+  place styles an open window, and panes keep the preview. **G5:** a tab, split, layout pane or window opened
+  during a preview starts in the previewed theme. _Untested:_ the calls from `App::update`, and the seed of
+  a new window, which need a real window. _Status:_ fixed 2026-12-28.
+- **`78.C12` — The whole-branch review: lists, presets and errors** (G3, G4, G6 to G8, R3 to R6). _Status:_ fixed
+  2026-12-28. **G4 could run a command the user did not choose:** the highlight in an open list was a row
+  number, so a preset added above it by a reload put it on another preset, and Enter ran that one. It now
+  follows the entry. If the entry is removed, nothing is highlighted and Enter does nothing, so a lost
+  selection is seen and never silently moved. **The layout picker had the same fault before this task** (the
+  picker of `49d228c4` keeps a row number too); it was found by asking where else G4 applies, and is worse
+  there, since a layout opens panes with commands. **Identity against position came up twice in this task's
+  own code,** here and where the Presets tab re-sorted under an edit in 78.8; expect it wherever a list can
+  change while it is open. `78.C14` holds the rest of that search. **G3:** a NUL typed
+  into a preset's shell or command is refused. **G6:** a preset removed in the frame it is chosen is
+  reported. **G7:** one lookup in place of three. **G8:** a helper only its tests used is gone. **R3:** a date
+  where a presets, `env` or variables table belongs is refused, as a list is (the rest is B.104).
+  **R4:** an error about a key, or inside nested arrays, names the key. **R5, R6:** Home Manager can write an
+  empty `[presets]`, and a blank preset name fails the build.
+- **`78.C13` — The whole-branch review: wording** (R1, R2, R7 to R12). _Status:_ fixed 2026-12-28. The one that
+  matters is **R7**: the page told Home Manager users to set the mode of a file they cannot change. The remedy
+  is `FREMINAL_CONFIG`, as `R78.11` intended. R2 narrows the changelog to values of the wrong type.
+- **`78.C14` — The command history list can insert another command than the one highlighted**
+  (`command_history.rs`, `show_command_history_palette`; `view_state.rs`, `CommandHistoryState`). Older than
+  this task. **How it was found:** G4, one review finding about presets, turned out to hold for the layout
+  picker too, so every list that Enter acts on was then checked. **The fault has a keyboard and a pointer
+  form:** Enter on a highlight that moved, and a press whose release lands on another entry. A check of a new
+  list must cover both. The highlight is a row number. A command that
+  finishes while the list is open is added at the top, and the history file loads in the background, so the
+  highlight comes to rest on another command and Enter inserts that one. _Impact:_ medium: the text is typed
+  without Enter, so the user can still see it before it runs. Also there: the rows are filtered before the
+  frame's typing is applied, so text and Enter in one frame act on the old list. The two halves differ in
+  how likely they are, not in what they do: Enter only ever types the text. _Fix:_ move the
+  list onto `select_list` (`R78.25`), keyed by the entry's text, which is unique in it. The late filter was
+  already recorded as B.83, with a highlight that does not scroll into view. **How the fault spread:** the
+  command history had it first; the layout picker was modelled on that list; Task 260 moved the layout
+  picker's logic into `select_list`; the preset list uses that. It was shared, not copied. **What was
+  checked, worst first. All six had the fault:**
+  1. **The close prompt** ends a running command in something the user never named, silently and for good.
+     `CloseScope::Tab` held a tab's position and `CloseScope::Pane` meant whichever pane had the focus when
+     the user answered, so if a tab or the pane closed while the prompt was open, confirming closed another.
+     `CloseScope::Group` holds tab ids and was right; the other two now follow it, and do nothing when the
+     target is gone (`R78.27`). **This list first recorded the prompts as sound,** because a prompt cannot be
+     answered until it has been drawn (`ConsentQueue::drawn_head`). Drawing order was never the question;
+     identity was. For any new list or prompt, ask what "yes" acts on.
+  2. **The Layouts menu** (`menu.rs`), when another window saves a layout: Enter loads another layout, which
+     replaces every tab of the window without asking (B.107).
+  3. **The preset list and the layout picker** act on an entry the user did not choose. Fixed in `78.C12`.
+  4. **The command history** types a command the user did not choose, which can be seen before it runs.
+  5. **The menu of all tabs** (`menu.rs`), when a tab closes by itself: focus moves to another tab. Undone
+     with one key press.
+
+  egui knew the entries of both menus by position; each is now named after its tab or its file. They are
+  ordinary egui menus and not part of the chain above: they stay menus, and are not to be moved onto
+  `select_list`.
+
+  _Tests:_ rows change, then Enter, for each. _Status:_ fixed
+  in this task.
+- **`78.C15` — Programs are not told that their tab was switched away from or to.** By reading: a program that
+  asks for focus reports (`?1004`) gets one when the window gains or loses focus and when focus moves between
+  panes of a tab. `switch_to_tab_n` and `settle_arrival` (`actions.rs`) send none, so the program in a hidden
+  tab still believes it has the focus. Found while checking whether `close_pane` may tell the new active pane
+  of a background tab that it has the focus: with things as they are it must, since nothing tells it later.
+  Fixing this changes that line in `close_pane` and in `process_dead_panes` (`frame_drain.rs`). _Impact:_ low
+  to medium. _Verification:_ a tab switch sends one loss and one gain. Older than this task. _Home:_
+  `FUTURE_PLANS.md` B.108 (`R78.28`).
+- **`78.C16` — The close prompt stays open after its tab or pane has gone.** Confirming then does nothing
+  (`78.C14`), so this only confuses. _Fix:_ withdraw it as `drop_closed_pane_prompts` does for protocol
+  prompts; for a group, only when all its tabs have gone. _Impact:_ low. _Home:_
+  `FUTURE_PLANS.md` B.109 (`R78.28`).
+- **`78.C17` — A key acts on something other than what the user is typing into.** A second class, apart from
+  `78.C14`: that one is about what a list entry is known by, this one about **which surface a key press belongs
+  to.** Found while moving the command history list. The cases:
+  1. **One Enter answers a prompt and also inserts the highlighted command.** Prompts are drawn before the
+     panes and only read their keys, so an open command history list saw the same press. The user confirmed
+     one thing and got a second.
+  2. **Every pane's command history list acted on Enter and Escape,** and not only the focused one's.
+  3. **Escape that cancels a tab drag also closed an open command history list.**
+  4. **The search bar:** Escape closes the bar of a pane without focus, and two more. B.110 (`R78.29`).
+
+  _Fix for 1 to 3:_ the list takes the keyboard only if its pane has the focus and nothing that comes before
+  it is open or was open when the frame began, the guard the two pickers already have. **For any new overlay,
+  ask both questions:** what does "yes" act on (`78.C14`), and whose key is this? Reading a key without
+  removing it leaves it for the next surface; removing it takes it from every surface drawn later. _Tests:_
+  one press with two surfaces open does one thing. _Home:_ this task, except 4.
+- **`78.C18` — The layout picker can reopen with its highlight out of sight.** egui remembers where a list was
+  scrolled to, by the list's name. Scrolled down, closed and opened again, the picker showed the 22nd layout
+  at the top while the first was highlighted, so Enter loaded a layout the user could not see, replacing every
+  tab without asking (B.107). The new-tab preset list had the same fault and the switch-preset list did not,
+  because only that one asked for the scroll: two lists of one feature differed, which is why this belongs in
+  what they share. _Fix:_ every list scrolls to its highlight when it opens. _Home:_ this task
+  (`R78.30`).
+- **`78.C19` — Three tests started the machine's own shell.** Seen as one failure of
+  `layout_panes_loaded_during_a_preview_start_in_it_and_cancel_takes_it_back` ("the shell never answered").
+  _Cause:_ the test was not hermetic: its pane ran `$SHELL` as a login shell with the startup files of whoever
+  ran the tests, and the first answer took 5.4 of the 20 seconds allowed on an idle machine. A shell that is
+  slow to start, or that discards early typing, gives the failure every time; that the real one passed 20
+  seconds in the loaded run is inferred. _Fix:_ `--shell /bin/sh`, as in the other tests, here and in
+  `a_saved_session_restores_each_panes_preset_and_types_nothing` (this branch) and
+  `saved_groups_load_back_as_the_same_groups` (older). _Verified:_ the first passed 30 of 30 runs with every
+  core busy. _Home:_ this task.
+- **`78.C20` — Final review, presets.** _Status:_ fixed 2026-12-29. _Home for all:_ this task.
+  - **Opening the session file yourself did not type a preset's command,** against `R78.7` and the docs. The
+    code asked whether the file was the session file, when the question was whether the user had asked for
+    these panes. **Which file it was cannot answer who asked for it.** Only a restore at startup holds the
+    command back.
+  - **On Windows, a pane's variable could lose to its preset's** when the two names differed in case, and
+    which won changed from run to run, because a hash map's order decided it. _Rule:_ the pane's value beats
+    the preset's; within one table the spelling that sorts first wins, capitals before small letters. It is
+    applied before anything reaches the hash map, so no order is left to depend on.
+  - An empty `TERM` or `shell` in a pane hid the preset's.
+  - A preset's or pane's command was printed in debug output.
+  - A malformed variable name in a preset gave no useful message.
+  - `docs/shell-integration.md` left presets out, and one changelog sentence claimed too much.
+- **`78.C21` — Final review, the keyboard.** _Status:_ fixed 2026-12-29. _Home for all:_ this task.
+  - **Nobody had the keyboard:** a command history list in a pane without focus hid the pickers and, since
+    `78.C17`, took no keys itself, while the terminal was held back. **A regression of `78.C17`.** _Rule:_
+    exactly one surface has the keyboard, and a test counts them.
+  - Escape that cancels a tab drag also closed an open picker, and Enter during a drag loaded a layout.
+  - A click on the part of the command history list that hangs over a neighbouring pane gave that pane the
+    focus.
+  - The changelog left out the fixes to the layout picker and the two menus. **That is the third time on this
+    branch it was wrong or incomplete, each time caught by a review and not by its author.** It is written
+    from the intent of a change; it has to be checked against the diff, sentence by sentence, and against the
+    list of commits for what is missing. Two older faults of the close
+    prompt went to B.109.
+  - _Built:_ `KeyboardOwner`, one value (`R78.32`). The search bar only had to read it (`R78.33`). The surface
+    opened last wins, with one new field, `last_opened_surface`, set only by `PaneSurface::open` (`R78.34`).
+    The right-click menu is a different mechanism and stays in B.110 (`R78.35`), with two more cases.
+  - _Limits:_ dialogs and editors still read keys whenever they are open, and the owner is worked out to match
+    that. The test loops over the lists production uses, but the menu, popup and drag values are written by
+    hand. **No test can see a surface that takes keys and was never registered:** that needs `App::update`,
+    which needs a real window.
+  - **Did this belong in Task 78? No, and it could have been separated** (third review, by someone who made none
+    of the decisions). It is about 23% of the lines the branch adds. None of its faults came from presets: most
+    were on `main`, and the two this branch caused came from the keyboard work itself. The shared list is a weak
+    reason, as search, dialogs, toasts and drawing order do not use it. The last cheap place to split was after
+    `37e10a24`, before `af666246`, when `78.C17` had named a second class of fault. **For the next task: split
+    when a review names a new class of fault that is also on `main`, not when the fix grows large.** That a
+    feature brings old faults to light is a reason to file them, not to fix them there.
+- **`78.C22` — Third review.** _Status:_ fixed 2026-12-29. _Home:_ this task, unless said otherwise.
+  - Splitting a zoomed pane gave the keyboard to a pane that was not drawn. Older than this task and known in
+    part as `260.C4`; the one keyboard owner made it worse, as a search bar in the visible pane then took no keys
+    either. The split now ends the zoom. What `260.C4` says of a lone pane stays with Task 96.
+  - With focus-follows-mouse, moving the pointer while a picker was open could change the focused pane and hide
+    the picker.
+  - The changelog left out two fixes: the fourth time (see `78.C21`). The check of every sentence against the
+    diff, and of the commit list against the entries, was then done over the whole branch and found two more
+    faults in the wording.
+  - The recorded limit about toasts over a dialog understated what a program can do (`R78.39`).
+  - Tests: the one-owner test with a zoom on another pane, and a lasting toast over each kind of prompt.
+  - Two older faults: toasts over a consent prompt (B.115), and the right-click menu's Paste, which goes to the
+    focused pane (B.116).
+  - **The skill `freminal-modal-input-suppression` describes the model from before `KeyboardOwner`.** Skill files
+    are the maintainer's, so it is not changed here and is with them. Until it is, an author of a new overlay,
+    Task 83 first, needs to be told: one owner per frame, which surfaces ask for; dialogs do not ask, and are
+    named as outside it; the owner is drawn on top and gets the clicks (`window_layer`, `raise_keyboard_owner`);
+    a pane's own surface is opened through `PaneSurface::open`.
+- **`78.C23` — The review of the pull request (#756).** _Status:_ fixed 2026-12-29. _Home:_ this task, unless
+  said otherwise.
+  - **"Exactly one owner" was tested for who gains the keyboard and not for who loses it.** A search bar or list
+    released its field only after drawing it, so text typed in the frame in which it lost the keyboard went into
+    the old field. The focus now moves before the field is drawn (`focus_before_field`), both ways. Every owner
+    was then checked as the loser: what is left is in B.114.
+  - With focus-follows-mouse off, a click on the search bar or list of a pane without focus did not focus that
+    pane, so the text went elsewhere. `focus_pressed_surface` does. _Untested:_ its call in `App::update`.
+    In the focused pane the surface behind still does not come forward (B.110).
+  - **A fourth test that started the machine's own shell,** written after `78.C19` had fixed three. Reading had
+    missed it. `SHELL` was then set to a script that logs who starts it: that was the only one among 13,772
+    tests, and none is left. The script cannot see a shell taken from the password database, or a test that
+    clears the environment.
+  - The two state files' parsers return `ParseDetail` and not a finished sentence. The log line is unchanged.
+  - Declined: the focus message to a hidden survivor (`R78.41`), and stopping a capped list's filter early: the
+    list is bounded, and the cap stays in one place after the filter all three lists share.
 
 ---
 

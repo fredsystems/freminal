@@ -214,11 +214,16 @@ impl FreminalGui {
             KeyAction::CopyCommandOutputAtCursor => {
                 in_active_pane(win, PaneDecidedAction::CopyCommandOutputAtCursor)
             }
+            // It changes the focused pane, so it needs one.
+            KeyAction::SwitchPreset => {
+                ActionApplicability::when(tabs.active_tab().active_pane().is_some())
+            }
             // These have no behaviour yet.
             KeyAction::OpenCommandPalette
             | KeyAction::EnterHintsMode
             | KeyAction::ToggleLigatures => ActionApplicability::DoesNothing,
             KeyAction::NewTab
+            | KeyAction::NewTabWithPreset
             | KeyAction::RenameTab
             | KeyAction::AddTabToNewGroup
             | KeyAction::Paste
@@ -385,7 +390,7 @@ mod tests {
         assert_all(&gui, &win, &actions, DoesNothing);
         gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
         win.consent.open_close(crate::gui::consent::ClosePrompt {
-            scope: crate::gui::close_guard::CloseScope::Pane,
+            scope: crate::gui::close_guard::CloseScope::Pane(crate::gui::panes::PaneId::first()),
             running: Vec::new(),
         });
         assert_all(&gui, &win, &actions, Applies);
@@ -397,6 +402,7 @@ mod tests {
         assert_all(&gui, &win, &[KeyAction::ResetTerminal], Applies);
         win.tabs.active_tab_mut().active_pane = PaneIdGenerator::new(100).next_id();
         assert_all(&gui, &win, &[KeyAction::ResetTerminal], DoesNothing);
+        assert_all(&gui, &win, &[KeyAction::SwitchPreset], DoesNothing);
     }
 
     #[test]
@@ -486,6 +492,8 @@ mod tests {
             applying,
             [
                 KeyAction::NewTab,
+                KeyAction::NewTabWithPreset,
+                KeyAction::SwitchPreset,
                 KeyAction::SwitchToTab1,
                 KeyAction::RenameTab,
                 KeyAction::AddTabToNewGroup,

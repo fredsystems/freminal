@@ -200,8 +200,9 @@ impl FreminalGui {
             .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette);
 
         let mut action = TabBarAction::None;
-        let area = egui::Area::new(egui::Id::unique(("group_editor", editor.group)))
-            .order(egui::Order::Foreground)
+        let layer = editor_layer(editor.group);
+        let area = egui::Area::new(layer.id)
+            .order(layer.order)
             .fixed_pos(anchor.left_bottom())
             .constrain(true)
             .show(ui.ctx(), |ui| {
@@ -319,6 +320,14 @@ impl FreminalGui {
         }
         response.clicked().then_some(color)
     }
+}
+
+/// The egui layer the editor of `group` is drawn in.
+pub(super) fn editor_layer(group: TabGroupId) -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique(("group_editor", group)),
+    )
 }
 
 /// Whether choosing `action` ends the editor: the three buttons do, a colour

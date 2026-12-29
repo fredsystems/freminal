@@ -1,0 +1,9 @@
+kind = "fixed"
+area = "layouts"
+summary = "A layout pane that spells one environment variable name in different cases now always gets the same value on Windows."
+prs = [756]
+details = """
+The spelling that sorts first is used, with capital letters before small ones, so `PATH` wins over
+`Path`.
+"""
+platforms = ["windows"]

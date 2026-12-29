@@ -1,0 +1,8 @@
+[layout.variables]
+dummy_name = "dummy-value"
+
+[[tabs]]
+[[tabs.panes]]
+id = "main"
+preset = "${dummy_name}"
+env = { DUMMY_NAME = "${dummy_name}", DUMMY_OTHER = "$1-$ENV{DUMMY}" }

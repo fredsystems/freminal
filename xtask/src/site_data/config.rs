@@ -17,7 +17,8 @@
 //! and so on, in the order `Config` declares them. An option is a property of
 //! a section, in the order the section declares them; an option inside a
 //! nested table is exported with a dotted key (`a.b`). A section that is a
-//! free-form map, like `[keybindings]`, has no options of its own.
+//! free-form map, like `[keybindings]` or `[presets]`, has no options of its
+//! own; [`SECTION_POINTERS`] says what follows its description.
 //!
 //! Top-level values that are not tables are not sections, and
 //! [`NOT_SECTIONS`] says why each is left out. A top-level value that is
@@ -206,12 +207,30 @@ const NOT_SECTIONS: [(&str, &str); 2] = [
     ("managed_by", "set by the home-manager module, not by users"),
 ];
 
-/// The section whose value is a free-form map from action names to key
-/// combinations: it has no options, and points at the keybindings page.
-const KEYBINDINGS_SECTION: &str = "keybindings";
+/// The sections that are free-form maps and so have no options of their own,
+/// each with what follows its doc comment to say where their contents are
+/// described.
+const SECTION_POINTERS: [(&str, &str); 2] = [
+    // A map from action names to key combinations.
+    (
+        "keybindings",
+        " See the [keybindings reference](/docs/keybindings/) for every action and its default shortcut.",
+    ),
+    // A map from preset names to presets.
+    (
+        "presets",
+        " Each preset may set `dark_theme`, `light_theme`, `bell`, `shell`, `command` and `env`. See [Presets](/docs/configuration/#presets).",
+    ),
+];
 
-/// What follows the doc comment of the keybindings section.
-const KEYBINDINGS_POINTER: &str = " See the [keybindings reference](/docs/keybindings/) for every action and its default shortcut.";
+/// The text that follows the doc comment of section `name`, empty for a
+/// section that needs none.
+fn section_pointer(name: &str) -> &'static str {
+    SECTION_POINTERS
+        .iter()
+        .find(|(section, _)| *section == name)
+        .map_or("", |(_, pointer)| pointer)
+}
 
 /// The configuration reference for [`Config`].
 pub(super) fn config() -> Result<output::ConfigFile> {
@@ -249,14 +268,9 @@ fn sections(
                  to NOT_SECTIONS with the reason it is not published"
             );
         }
-        let description = description(property);
         sections.push(output::ConfigSection {
             key: name.clone(),
-            description: if name == KEYBINDINGS_SECTION {
-                format!("{description}{KEYBINDINGS_POINTER}")
-            } else {
-                description
-            },
+            description: format!("{}{}", description(property), section_pointer(name)),
             options: options(
                 schema,
                 definition,
@@ -1012,6 +1026,57 @@ mod tests {
         assert!(section
             .description
             .starts_with("Keyboard shortcut overrides."));
+    }
+
+    #[test]
+    fn the_presets_section_has_no_options_and_points_at_its_docs() {
+        let file = real();
+
+        let section = file
+            .sections
+            .iter()
+            .find(|section| section.key == "presets")
+            .unwrap();
+
+        assert_eq!(section.options.len(), 0);
+        assert!(section.description.starts_with("Presets: "));
+        assert!(section.description.ends_with(section_pointer("presets")));
+        assert!(section
+            .description
+            .ends_with("See [Presets](/docs/configuration/#presets)."));
+        for key in [
+            "dark_theme",
+            "light_theme",
+            "bell",
+            "shell",
+            "command",
+            "env",
+        ] {
+            assert!(section.description.contains(&format!("`{key}`")), "{key}");
+        }
+        assert_eq!(
+            section.home_manager.as_deref(),
+            Some("programs.freminal.settings.presets")
+        );
+    }
+
+    #[test]
+    fn the_presets_pointer_names_exactly_the_keys_a_preset_has() {
+        let schema = schemars::schema_for!(freminal_common::preset::Preset).to_value();
+        let keys: BTreeSet<&str> = object(&schema, "properties")
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+
+        // Every other piece between backticks is one that they enclose.
+        let named: BTreeSet<&str> = section_pointer("presets")
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .collect();
+
+        assert_eq!(named, keys);
     }
 
     #[test]

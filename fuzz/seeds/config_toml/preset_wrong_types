@@ -1,0 +1,5 @@
+[presets.work]
+shell = 12345
+command = ["dummy-value"]
+bell = "dummy-value"
+dark_theme = true

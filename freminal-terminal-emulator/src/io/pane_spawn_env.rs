@@ -80,8 +80,9 @@ pub struct PaneSpawnEnv<'a> {
     pub cwd: Option<&'a Path>,
     /// Extra environment variables to set on the child process.
     pub extra_env: Option<&'a HashMap<String, String>>,
-    /// Shell executable override (a layout-level shell); takes precedence over
-    /// `--shell` and is ignored when `program` is a command.
+    /// Shell executable chosen by the caller (the pane's own, or a configured
+    /// one); takes precedence over `--shell` and is ignored when `program` is a
+    /// command.
     pub shell_override: Option<&'a str>,
     /// Whether to set `TERM_PROGRAM` / `TERM_PROGRAM_VERSION` on the child and
     /// inject the shell-integration scripts.  Driven by

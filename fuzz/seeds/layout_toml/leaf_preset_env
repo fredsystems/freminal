@@ -1,0 +1,7 @@
+[[tabs]]
+[[tabs.panes]]
+id = "main"
+preset = "work"
+shell = "/bin/dummy-shell"
+command = "echo dummy"
+env = { DUMMY_NAME = "dummy-value" }

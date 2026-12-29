@@ -6,11 +6,12 @@
 //! Writing the config file, and who may read it afterwards.
 //!
 //! On Unix a config file that is created is readable by its owner alone, and
-//! an existing one is made so when what is being saved holds the file-transfer
-//! bypass password. The mode is never changed through a symbolic link (a
-//! config linked into a read-only store is left as it is) and never fails the
-//! save: a mode that cannot be changed is logged by error kind and the write
-//! stands. Elsewhere the file is written as by [`std::fs::write`].
+//! an existing one is made so when what is being saved holds secrets: the
+//! file-transfer bypass password, or environment variables of a preset. The
+//! mode is never changed through a symbolic link (a config linked into a
+//! read-only store is left as it is) and never fails the save: a mode that
+//! cannot be changed is logged by error kind and the write stands. Elsewhere
+//! the file is written as by [`std::fs::write`].
 
 use std::io;
 use std::path::Path;
@@ -18,11 +19,12 @@ use std::path::Path;
 /// What the config being saved holds, as far as who may read the file goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigContents {
-    /// A password (a non-empty `kitty_file_transfer_password`): an existing
-    /// file is made readable by its owner alone.
-    HoldsPassword,
-    /// No password: an existing file keeps its mode.
-    NoPassword,
+    /// Secrets (a non-empty `kitty_file_transfer_password`, or a preset that
+    /// sets environment variables): an existing file is made readable by its
+    /// owner alone.
+    HoldsSecrets,
+    /// No secrets: an existing file keeps its mode.
+    NoSecrets,
 }
 
 /// Write `text` to the config file at `target`, creating it if need be.
@@ -85,31 +87,31 @@ fn open_and_write(
         .truncate(true)
         .mode(0o600)
         .open(target)?;
-    // Tightened before the password is written, so the text never sits in a
+    // Tightened before the secrets are written, so the text never sits in a
     // file others can read; the truncating open has already emptied it.
-    if !matches!(existing, Existing::Link) && contents == ConfigContents::HoldsPassword {
+    if !matches!(existing, Existing::Link) && contents == ConfigContents::HoldsSecrets {
         tighten(&file, target);
     }
     file.write_all(text.as_bytes())?;
-    // The save is never refused for the mode, so a password that ends up in a
+    // The save is never refused for the mode, so secrets that end up in a
     // file others can read (a link followed, a mode that could not be
-    // changed) is said once, with neither the path nor the password.
-    if password_is_exposed(&file, contents) {
+    // changed) are said once, with neither the path nor any of them.
+    if secrets_are_exposed(&file, contents) {
         tracing::warn!(
-            "the config file holds the file-transfer password and other users can read it"
+            "the config file holds a password or environment variables and other users can read it"
         );
     }
     Ok(())
 }
 
-/// Whether the open `file` holds a password and grants its group or others any
+/// Whether the open `file` holds secrets and grants its group or others any
 /// access. Asked of the handle that was written, so it describes the file the
 /// text went to, whatever the path led through.
 #[cfg(unix)]
-fn password_is_exposed(file: &std::fs::File, contents: ConfigContents) -> bool {
+fn secrets_are_exposed(file: &std::fs::File, contents: ConfigContents) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
-    contents == ConfigContents::HoldsPassword
+    contents == ConfigContents::HoldsSecrets
         && file
             .metadata()
             .is_ok_and(|meta| meta.permissions().mode() & 0o077 != 0)
@@ -171,36 +173,36 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
 
-        write_config_file(&path, "a = 1\n", ConfigContents::NoPassword).expect("write");
+        write_config_file(&path, "a = 1\n", ConfigContents::NoSecrets).expect("write");
         assert_eq!(mode(&path), 0o600);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "a = 1\n");
 
-        let other = dir.path().join("with-password.toml");
-        write_config_file(&other, "a = 1\n", ConfigContents::HoldsPassword).expect("write");
+        let other = dir.path().join("with-secrets.toml");
+        write_config_file(&other, "a = 1\n", ConfigContents::HoldsSecrets).expect("write");
         assert_eq!(mode(&other), 0o600);
     }
 
     #[test]
-    fn an_existing_file_saved_without_a_password_keeps_its_mode() {
+    fn an_existing_file_saved_without_secrets_keeps_its_mode() {
         let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "old = 1\n").expect("write");
         set_mode(&path, 0o644);
 
-        write_config_file(&path, "new = 2\n", ConfigContents::NoPassword).expect("write");
+        write_config_file(&path, "new = 2\n", ConfigContents::NoSecrets).expect("write");
 
         assert_eq!(mode(&path), 0o644);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "new = 2\n");
     }
 
     #[test]
-    fn an_existing_file_saved_with_a_password_becomes_readable_by_its_owner_alone() {
+    fn an_existing_file_saved_with_secrets_becomes_readable_by_its_owner_alone() {
         let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "old = 1\n").expect("write");
         set_mode(&path, 0o644);
 
-        write_config_file(&path, "new = 2\n", ConfigContents::HoldsPassword).expect("write");
+        write_config_file(&path, "new = 2\n", ConfigContents::HoldsSecrets).expect("write");
 
         assert_eq!(mode(&path), 0o600);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "new = 2\n");
@@ -215,7 +217,7 @@ mod tests {
         set_mode(&target, 0o644);
         symlink(&target, &link).expect("symlink");
 
-        write_config_file(&link, "new = 2\n", ConfigContents::HoldsPassword).expect("write");
+        write_config_file(&link, "new = 2\n", ConfigContents::HoldsSecrets).expect("write");
 
         assert_eq!(mode(&target), 0o644, "the target's mode is left alone");
         assert!(
@@ -233,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_appeared_after_the_look_is_tightened_when_a_password_is_saved() {
+    fn a_file_that_appeared_after_the_look_is_tightened_when_secrets_are_saved() {
         let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         // The path was looked at and found empty, then a file was put there.
@@ -243,7 +245,7 @@ mod tests {
         open_and_write(
             &path,
             "a = 1\n",
-            ConfigContents::HoldsPassword,
+            ConfigContents::HoldsSecrets,
             &Existing::Missing,
         )
         .expect("write");
@@ -255,15 +257,15 @@ mod tests {
         open_and_write(
             &plain,
             "a = 1\n",
-            ConfigContents::NoPassword,
+            ConfigContents::NoSecrets,
             &Existing::Missing,
         )
         .expect("write");
-        assert_eq!(mode(&plain), 0o644, "no password, no change");
+        assert_eq!(mode(&plain), 0o644, "no secrets, no change");
     }
 
     #[test]
-    fn a_link_is_never_tightened_even_with_a_password() {
+    fn a_link_is_never_tightened_even_with_secrets() {
         let dir = crate::test_temp::tempdir().expect("tempdir");
         let real = dir.path().join("real.toml");
         std::fs::write(&real, "").expect("write");
@@ -272,7 +274,7 @@ mod tests {
         open_and_write(
             &real,
             "a = 1\n",
-            ConfigContents::HoldsPassword,
+            ConfigContents::HoldsSecrets,
             &Existing::Link,
         )
         .expect("write");
@@ -280,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_password_in_a_file_others_can_read_is_reported_and_one_in_a_private_file_is_not() {
+    fn secrets_in_a_file_others_can_read_are_reported_and_those_in_a_private_file_are_not() {
         let dir = crate::test_temp::tempdir().expect("tempdir");
         let open = |path: &Path| {
             std::fs::OpenOptions::new()
@@ -295,24 +297,24 @@ mod tests {
         symlink(&real, &link).expect("symlink");
 
         // Through a link, whose target's mode is never changed.
-        assert!(password_is_exposed(
+        assert!(secrets_are_exposed(
             &open(&link),
-            ConfigContents::HoldsPassword
+            ConfigContents::HoldsSecrets
         ));
-        // Without a password the mode is no concern.
-        assert!(!password_is_exposed(
+        // Without secrets the mode is no concern.
+        assert!(!secrets_are_exposed(
             &open(&real),
-            ConfigContents::NoPassword
+            ConfigContents::NoSecrets
         ));
         set_mode(&real, 0o600);
-        assert!(!password_is_exposed(
+        assert!(!secrets_are_exposed(
             &open(&real),
-            ConfigContents::HoldsPassword
+            ConfigContents::HoldsSecrets
         ));
         set_mode(&real, 0o640);
-        assert!(password_is_exposed(
+        assert!(secrets_are_exposed(
             &open(&real),
-            ConfigContents::HoldsPassword
+            ConfigContents::HoldsSecrets
         ));
     }
 

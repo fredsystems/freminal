@@ -180,6 +180,7 @@ mod tests {
             channels,
             Arc::new(Mutex::new(WindowPostRenderer::new())),
             "held".to_owned(),
+            crate::gui::pane_preset::PanePreset::default(),
         );
         (pane, pty_dead_tx)
     }

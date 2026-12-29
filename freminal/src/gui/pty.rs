@@ -2132,17 +2132,16 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
 
 /// Per-pane configuration forwarded to the PTY child process.
 ///
-/// Carries what the pane runs ([`PaneProgram`]) and optional overrides from a
-/// layout file: shell binary, extra environment variables, and working
-/// directory.  The overrides are `None` / empty when spawning a regular
-/// (non-layout) pane.
+/// Carries what the pane runs ([`PaneProgram`]), the shell to start, and
+/// optional extra environment variables and working directory.
 pub struct PtyTabConfig<'a> {
     /// What the child runs and what the pane does when it exits, chosen by
     /// `pane_spawn_choice` for the site that spawns the pane.
     pub spawn: PaneSpawnChoice<'a>,
     /// Working directory for the child process.
     pub cwd: Option<&'a Path>,
-    /// Shell executable override (replaces the global `--shell` / default shell).
+    /// The shell to start: the pane's own (layout leaf or preset), else
+    /// `--shell`, else `[shell] path`. `None` starts the platform default.
     pub shell_override: Option<&'a str>,
     /// Extra environment variables to set on the child process.
     pub extra_env: Option<&'a std::collections::HashMap<String, String>>,

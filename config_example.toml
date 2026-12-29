@@ -830,6 +830,17 @@ limit = 10000
 #
 #   Tab management:
 #     new_tab         = "Ctrl+Shift+T"
+#     new_tab_with_preset = "Ctrl+Shift+Alt+T"
+#                                           (list the [presets.<name>] tables:
+#                                            type to filter, Up/Down and Enter
+#                                            to open a new tab with the one
+#                                            chosen, Escape to close)
+#     switch_preset   = "Ctrl+Shift+Alt+P"
+#                                           (the same list, to give the focused
+#                                            pane a preset or "No preset": its
+#                                            theme and bell change at once; the
+#                                            running program keeps its shell,
+#                                            environment and command)
 #     close_tab       = (unbound)           (reassigned to close_pane; configure manually)
 #     next_tab        = "Ctrl+Tab"
 #     prev_tab        = "Ctrl+Shift+Tab"
@@ -957,6 +968,42 @@ limit = 10000
 # [keybindings]
 # copy = "Ctrl+C"
 # paste = "Ctrl+V"
+
+## ##############################################################################
+# PRESETS
+## ##############################################################################
+# A preset is a named bundle of settings that a pane can be opened with. Each one
+# is a [presets.NAME] table; the name must not be blank. There are none by
+# default.
+#
+# Every key is optional:
+#
+#   dark_theme  - theme used when the dark theme applies, as for [theme] dark_name
+#   light_theme - theme used when the light theme applies, as for [theme] light_name
+#   bell        - "visual", "none", "audio" or "both", as for [bell] mode
+#   shell       - path of the shell program to start
+#   command     - command typed into the shell once it has started
+#   env         - extra environment variables for the pane, names to strings
+#
+# A theme, bell or shell key that is left out keeps the global setting. Without
+# command nothing is typed, and without env no variables are added.
+#
+# When more than one config file has [presets], the last one read replaces the
+# others whole, so adding one preset of your own hides any the system file
+# provides.
+#
+# env values are stored as plain text. freminal makes the file readable by you
+# alone when it saves one that holds them (Linux, BSD, macOS), but it protects
+# only files it saves itself: set the permissions yourself on a file you write by
+# hand or reach through a symbolic link.
+#
+# [presets.work]
+# shell = "/bin/zsh"
+# command = "ssh build-host"
+# env = { AWS_PROFILE = "work" }
+# bell = "none"
+# dark_theme = "dracula"
+# light_theme = "catppuccin-latte"
 
 ## ##############################################################################
 # MANAGED-BY MARKER (do not set manually)

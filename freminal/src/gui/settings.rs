@@ -7,6 +7,7 @@ use super::font_manager;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
+use super::settings_presets::{PresetsAccess, PresetsEditor};
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
@@ -317,6 +318,10 @@ pub struct SettingsModal {
     /// `SettingsAction::TestPaste` so the app can open the confirm dialog with
     /// sample content using the draft `[paste_guard]` config.
     pending_test_paste: bool,
+
+    /// The state of the Presets tab. It edits `draft.presets`, and is made to
+    /// forget its boxes whenever the draft is replaced.
+    presets_editor: PresetsEditor,
 }
 
 impl SettingsModal {
@@ -353,6 +358,7 @@ impl SettingsModal {
             word_characters_dropped: 0,
             word_characters_forward_dropped: 0,
             pending_test_paste: false,
+            presets_editor: PresetsEditor::new(),
         }
     }
 
@@ -368,6 +374,7 @@ impl SettingsModal {
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
+        self.presets_editor.forget(&mut self.status_message);
     }
 
     /// Make the word-character boxes show the draft again on the next frame,
@@ -393,7 +400,9 @@ impl SettingsModal {
     /// last open/apply.  Used by the unsaved-changes guard on close.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        Self::serialize_for_baseline(&self.draft) != self.baseline_toml
+        // A name that is refused is not in the draft, but closing loses it.
+        self.presets_editor.has_unresolved(&self.draft.presets)
+            || Self::serialize_for_baseline(&self.draft) != self.baseline_toml
     }
 
     /// Returns `true` if the modal is open with edits that would be lost by
@@ -526,6 +535,7 @@ impl SettingsModal {
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
+        self.presets_editor.forget(&mut self.status_message);
         // A click held back for a later frame must not outlive its session.
         self.clear_pending_clicks();
         self.is_open = true;
@@ -896,6 +906,17 @@ impl SettingsModal {
             SettingsTab::Cursor => self.show_cursor_tab(ui),
             SettingsTab::Theme => self.show_theme_tab(ui),
             SettingsTab::Shell => self.show_shell_tab(ui),
+            SettingsTab::Presets => {
+                let access = if self.read_only_reason.is_some() {
+                    PresetsAccess::ReadOnly
+                } else {
+                    PresetsAccess::Editable
+                };
+                self.presets_editor
+                    .show(ui, &mut self.draft.presets, access);
+                self.presets_editor
+                    .update_status(&self.draft.presets, &mut self.status_message);
+            }
             SettingsTab::Scrollback => self.show_scrollback_tab(ui),
             SettingsTab::Logging => self.show_logging_tab(ui),
             SettingsTab::Ui => self.show_ui_tab(ui),
@@ -1244,7 +1265,7 @@ impl SettingsModal {
         ui.add_space(8.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
-            "Changes take effect on next session.",
+            "Changes apply to newly opened panes.",
         );
     }
 
@@ -1753,6 +1774,7 @@ impl SettingsModal {
     fn reset_draft_to_defaults(&mut self) {
         self.draft = Config::default();
         self.forget_word_character_boxes();
+        self.presets_editor.forget(&mut self.status_message);
         self.status_message = Some("Reset to defaults (not saved yet)".to_string());
     }
 
@@ -3392,6 +3414,11 @@ impl SettingsModal {
     /// in force when the dialog was first opened, silently undoing a change
     /// already written to disk.
     fn commit_draft(&mut self) -> SettingsAction {
+        if let Some(problem) = self.presets_editor.block_save(&mut self.draft.presets) {
+            self.active_tab = SettingsTab::Presets;
+            self.status_message = Some(problem);
+            return SettingsAction::None;
+        }
         match config::save_config(&self.draft, self.config_path.as_deref()) {
             Ok(()) => {
                 self.status_message = None;
@@ -4336,7 +4363,7 @@ mod tests {
 
     #[test]
     fn all_tabs_present() {
-        assert_eq!(SettingsTab::ALL.len(), 14);
+        assert_eq!(SettingsTab::ALL.len(), 15);
     }
 
     #[test]

@@ -1,0 +1,2 @@
+[presets.work]
+env = "DUMMY_NAME=dummy-value"

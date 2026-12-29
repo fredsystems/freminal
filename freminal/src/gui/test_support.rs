@@ -34,6 +34,7 @@ use super::font_manager::{FaceId, FontManager, GlyphStyle};
 use super::panes::{Pane, PaneId, PaneIdGenerator};
 use super::pty::{CommandAdmission, CommandFinishedEvent, WindowCommandBudget};
 use super::renderer::WindowPostRenderer;
+use super::renderer::gpu::WindowFill;
 use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::FreminalTerminalWidget;
@@ -422,6 +423,8 @@ pub(super) struct ShowHarness {
     /// Keeps the emulator's reply channel open and drained.
     _pty_write_rx: Receiver<freminal_terminal_emulator::io::PtyWrite>,
     screen_rect: egui::Rect,
+    /// What `show` is told lies beneath the pane.
+    pub(super) window_fill: WindowFill,
     /// The frame time of the passes to come, in seconds; `None` lets egui
     /// advance it.
     pub(super) frame_time: Option<f64>,
@@ -489,6 +492,12 @@ impl ShowHarness {
             emulator,
             _pty_write_rx: pty_write_rx,
             screen_rect,
+            // Models a window whose own theme is the pane's (the emulator's
+            // default), opaque.
+            window_fill: WindowFill {
+                color: freminal_common::themes::CATPPUCCIN_MOCHA.background,
+                opacity: 1.0,
+            },
             frame_time: None,
         }
     }
@@ -696,7 +705,7 @@ impl ShowHarness {
                 &self.search_buffer_rx,
                 ui_overlay_open,
                 border_drag_active,
-                1.0,
+                self.window_fill,
                 0.5,
                 freminal_common::config::BackgroundImageMode::Cover,
                 &self.command_blocks,
@@ -711,6 +720,7 @@ impl ShowHarness {
                 &self.present_region,
                 super::terminal::SplitBorderHover::Clear,
                 &mut pane_life,
+                super::select_list::ListInput::Takes,
             );
         });
         let lock_glyph = super::icons::ChromeIcon::Lock.glyph();

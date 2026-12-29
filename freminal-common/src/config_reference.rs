@@ -31,6 +31,8 @@ pub enum SettingsTab {
     Theme,
     /// The shell program and the terminal name it is told about.
     Shell,
+    /// Named sets of settings a pane can be opened with.
+    Presets,
     /// Scrollback history size.
     Scrollback,
     /// Log file and log level.
@@ -55,11 +57,12 @@ pub enum SettingsTab {
 
 impl SettingsTab {
     /// All tabs in display order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Font,
         Self::Cursor,
         Self::Theme,
         Self::Shell,
+        Self::Presets,
         Self::Scrollback,
         Self::Logging,
         Self::Ui,
@@ -80,6 +83,7 @@ impl SettingsTab {
             Self::Cursor => "Cursor",
             Self::Theme => "Theme",
             Self::Shell => "Shell",
+            Self::Presets => "Presets",
             Self::Scrollback => "Scrollback",
             Self::Logging => "Logging",
             Self::Ui => "UI",
@@ -514,16 +518,17 @@ mod tests {
             SettingsTab::Cursor => 1,
             SettingsTab::Theme => 2,
             SettingsTab::Shell => 3,
-            SettingsTab::Scrollback => 4,
-            SettingsTab::Logging => 5,
-            SettingsTab::Ui => 6,
-            SettingsTab::Tabs => 7,
-            SettingsTab::ShellIntegration => 8,
-            SettingsTab::Bell => 9,
-            SettingsTab::Notifications => 10,
-            SettingsTab::Security => 11,
-            SettingsTab::Keybindings => 12,
-            SettingsTab::Startup => 13,
+            SettingsTab::Presets => 4,
+            SettingsTab::Scrollback => 5,
+            SettingsTab::Logging => 6,
+            SettingsTab::Ui => 7,
+            SettingsTab::Tabs => 8,
+            SettingsTab::ShellIntegration => 9,
+            SettingsTab::Bell => 10,
+            SettingsTab::Notifications => 11,
+            SettingsTab::Security => 12,
+            SettingsTab::Keybindings => 13,
+            SettingsTab::Startup => 14,
         }
     }
 
@@ -554,6 +559,7 @@ mod tests {
         assert_eq!(SettingsTab::Cursor.label(), "Cursor");
         assert_eq!(SettingsTab::Theme.label(), "Theme");
         assert_eq!(SettingsTab::Shell.label(), "Shell");
+        assert_eq!(SettingsTab::Presets.label(), "Presets");
         assert_eq!(SettingsTab::Scrollback.label(), "Scrollback");
         assert_eq!(SettingsTab::Logging.label(), "Logging");
         assert_eq!(SettingsTab::Ui.label(), "UI");

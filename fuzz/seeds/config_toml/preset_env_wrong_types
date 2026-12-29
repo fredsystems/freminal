@@ -1,0 +1,3 @@
+[presets.work.env]
+DUMMY_NAME = 12345
+DUMMY_OTHER = ["dummy-value"]

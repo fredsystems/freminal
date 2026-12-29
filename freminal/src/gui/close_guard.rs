@@ -166,10 +166,14 @@ pub(in crate::gui) fn gather_tab_running(
 /// What close action a close prompt is guarding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::gui) enum CloseScope {
-    /// Close the focused pane.
-    Pane,
-    /// Close the tab at the given index.
-    Tab(usize),
+    /// Close this pane: the one focused when the prompt opened.
+    ///
+    /// Tabs and panes are named by id, never by position or focus, both of
+    /// which can change while the prompt is open. A confirmation for one that
+    /// has gone does nothing.
+    Pane(PaneId),
+    /// Close this tab.
+    Tab(TabId),
     /// Close every tab of a tab group.
     ///
     /// The prompt names the tabs the user was told would close, and a
@@ -289,11 +293,12 @@ impl super::FreminalGui {
         win: &mut super::window::PerWindowState,
     ) {
         let running = self.gather_running_for_focused_pane(win);
+        let target = win.tabs.active_tab().active_pane;
         if running.is_empty() {
-            Self::close_focused_pane(ui, win);
+            Self::close_pane(ui, win, target);
         } else {
             win.consent.open_close(ClosePrompt {
-                scope: CloseScope::Pane,
+                scope: CloseScope::Pane(target),
                 running,
             });
         }
@@ -308,11 +313,9 @@ impl super::FreminalGui {
         let running = self.gather_running_for_tab(win, index);
         if running.is_empty() {
             win.close_tab(index);
-        } else {
-            win.consent.open_close(ClosePrompt {
-                scope: CloseScope::Tab(index),
-                running,
-            });
+        } else if let Some(tab) = win.tabs.iter().nth(index) {
+            let scope = CloseScope::Tab(tab.id);
+            win.consent.open_close(ClosePrompt { scope, running });
         }
     }
 
