@@ -3416,7 +3416,9 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   a row. Correctness rests on this implementation's tests, not on the prototype: 1,200,000 random screens compared with the same
   characters written one at a time gave no difference, as did every narrow/wide sequence up to eight long on small rows. The
   suite keeps 4,000 of the random screens, and `multicell_ops` makes the same comparison, which slows it by about a quarter.
-  No extra fallback was needed.
+  No extra fallback was needed. A follow-up sends a single character straight to the write loop, so the reference those
+  comparisons use no longer runs the grouping code; the 1,200,000 screens were compared again after it, with no difference.
+  The slower fuzz target is the price of the comparison, not a regression.
 - **264.3 — REP honours insert mode** (264.C1). Written and tested; waits for 264.10.
 - **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Waits** (`R264.1`).
 - **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
@@ -3448,14 +3450,15 @@ instructions that vary by tens of millions between runs. Counted this way, two r
 | ------------------------------------- | --------- | --------- | --------- | ------ |
 | `mid_row_ascii`                       | 1,206,787 | 1,213,075 | 288,606   | -76.1% |
 | `mid_row_wide`                        | 985,444   | 988,732   | 549,421   | -44.2% |
-| `keystrokes_ascii`                    | 1,879,080 | 1,886,280 | 1,942,920 | +3.4%  |
+| `keystrokes_ascii`                    | 1,879,080 | 1,886,280 | 1,898,760 | +1.0%  |
 | `wrapping_ascii`                      | 1,972,654 | 2,017,037 | 662,135   | n/a    |
 | `wrapping_wide`                       | 2,199,467 | 2,203,470 | 1,492,333 | n/a    |
 | `replace_mid_row_ascii`               | 195,093   | 195,285   | 195,525   | +0.2%  |
 
 The two `wrapping` rows did different work before 264.2, so their change from the baseline is not a comparison. 264.2 and 264.10 do
-the same work there. `keystrokes_ascii` is over the 2% line: a write of one character gains nothing from grouping and pays about
-110 instructions to find that out. Ordinary text (`bench_handle_incoming_data`, all five) moves by +0.06% to +0.11%.
+the same work there. The 264.10 column includes a follow-up that
+writes a single character directly: without it `keystrokes_ascii` stood at 1,942,920 (+3.4%), the price of looking for a run that
+cannot exist. Ordinary text (`bench_handle_incoming_data`, all five) moves by +0.06% to +0.11%.
 
 **What a repeat costs in insert mode.** Millions of instructions for one `CSI 65535 b` on a 50-row screen of full rows, with 264.3
 applied. `REP_MAX_COUNT` (65,535) bounds the count, not the count times the row width; it was chosen when a repeat always
