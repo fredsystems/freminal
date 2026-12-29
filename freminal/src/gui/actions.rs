@@ -24,6 +24,7 @@ use super::terminal::primary_selection::publish_settled_selection;
 use super::toast::{ToastKind, ToastPlacement};
 use super::view_state::{PasteAudience, PasteGuardMode};
 use super::window::PerWindowState;
+use super::window_overlay::PaneSurface;
 
 /// The headline of the toast that says Reset Terminal did nothing because the
 /// pane's program has exited.
@@ -1182,7 +1183,7 @@ impl super::FreminalGui {
             }
             KeyAction::OpenSearch => {
                 if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.view_state.search_state.is_open = true;
+                    PaneSurface::SearchBar.open(&mut pane.view_state);
                 } else {
                     warn!("OpenSearch: active tab has no active pane");
                 }
@@ -1193,7 +1194,7 @@ impl super::FreminalGui {
                     let recent_len = pane.recent_commands.len();
                     let texts_len = pane.command_texts.len();
                     let pane_id = pane.id;
-                    pane.view_state.command_history.open();
+                    PaneSurface::CommandHistory.open(&mut pane.view_state);
                     super::command_history::log_open(pane_id, seed_loaded, recent_len, texts_len);
                 } else {
                     warn!("ShowCommandHistory: active tab has no active pane");

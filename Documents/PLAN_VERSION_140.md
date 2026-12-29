@@ -1430,6 +1430,28 @@ An implementer that needs a file outside its list stops and reports.
 - **`R78.30` (orchestrator, 2026-12-29) — a list that has just opened scrolls to its highlight, in the layout
   picker too** (`78.C18`), as its own commit. `R78.25` says the pickers must behave as before; that was there
   to catch an accidental change, and this one is meant, with every existing test still unedited.
+- **`R78.31` (orchestrator, 2026-12-29) — an empty `command` in a layout pane stays as it is, and is now
+  documented:** it replaces the preset's command and presses Enter once. The maintainer has the proposal that it
+  type nothing at all and still replace the preset's, which would let a pane use a preset without its command.
+  An empty `shell` there is a fault, not a question, and counts as not set, as it does everywhere else.
+- **`R78.32` (orchestrator, 2026-12-29) — who has the keyboard is one value of one enum,** if it fits. The
+  reason is `freminal-state-representation`: separate yes/no checks, each right alone, combined into a state
+  nobody chose (`78.C21`, nobody has the keyboard). One value cannot be none or two. Where it does not fit, the
+  reason is recorded here and a test counts the surfaces instead, taking them from the lists production uses.
+- **`R78.33` (orchestrator, 2026-12-29) — the search bar asks for that answer too, or the type says that it
+  does not.** A rule that one surface ignores holds only for the others, and a reader would trust it too far.
+  If reading the answer is all `search.rs` needs, it is done here, which takes that much back from `R78.29`:
+  what B.110 held was a fault, and has become a hole in this rule.
+- **`R78.34` (orchestrator, 2026-12-29) — of two surfaces open in one pane, the one opened last has the
+  keyboard.** One new field to know that is allowed; opening one closing the other is the second choice. The
+  older one winning is refused: what the user types would go to something other than what they just opened,
+  which is `78.C17` again.
+- **`R78.35` (orchestrator, 2026-12-29) — a pane's right-click menu joins the decision if it is the same
+  mechanism as the other menus.** If it is a different one it stays in B.110, which then says what is
+  different.
+- **One rule for logs and debug output: names yes, values no** (orchestrator, 2026-12-29). A preset's or
+  pane's `env` values and its `command` can hold a secret, whether or not today's examples do. Debug output
+  says that one is set, and never what it is.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1609,7 +1631,9 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
 - **`78.C18` — The layout picker can reopen with its highlight out of sight.** egui remembers where a list was
   scrolled to, by the list's name. Scrolled down, closed and opened again, the picker showed the 22nd layout
   at the top while the first was highlighted, so Enter loaded a layout the user could not see, replacing every
-  tab without asking (B.107). _Fix:_ every list scrolls to its highlight when it opens. _Home:_ this task
+  tab without asking (B.107). The new-tab preset list had the same fault and the switch-preset list did not,
+  because only that one asked for the scroll: two lists of one feature differed, which is why this belongs in
+  what they share. _Fix:_ every list scrolls to its highlight when it opens. _Home:_ this task
   (`R78.30`).
 - **`78.C19` — Three tests started the machine's own shell.** Seen as one failure of
   `layout_panes_loaded_during_a_preview_start_in_it_and_cancel_takes_it_back` ("the shell never answered").
@@ -1620,6 +1644,38 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   `a_saved_session_restores_each_panes_preset_and_types_nothing` (this branch) and
   `saved_groups_load_back_as_the_same_groups` (older). _Verified:_ the first passed 30 of 30 runs with every
   core busy. _Home:_ this task.
+- **`78.C20` — Final review, presets.** _Home for all:_ this task.
+  - **Opening the session file yourself did not type a preset's command,** against `R78.7` and the docs. The
+    code asked whether the file was the session file, when the question was whether the user had asked for
+    these panes. **Which file it was cannot answer who asked for it.** Only a restore at startup holds the
+    command back.
+  - **On Windows, a pane's variable could lose to its preset's** when the two names differed in case, and
+    which won changed from run to run, because a hash map's order decided it. _Rule:_ the pane's value beats
+    the preset's; within one table the spelling that sorts first wins, capitals before small letters. It is
+    applied before anything reaches the hash map, so no order is left to depend on.
+  - An empty `TERM` or `shell` in a pane hid the preset's.
+  - A preset's or pane's command was printed in debug output.
+  - A malformed variable name in a preset gave no useful message.
+  - `docs/shell-integration.md` left presets out, and one changelog sentence claimed too much.
+- **`78.C21` — Final review, the keyboard.** _Home for all:_ this task.
+  - **Nobody had the keyboard:** a command history list in a pane without focus hid the pickers and, since
+    `78.C17`, took no keys itself, while the terminal was held back. **A regression of `78.C17`.** _Rule:_
+    exactly one surface has the keyboard, and a test counts them.
+  - Escape that cancels a tab drag also closed an open picker, and Enter during a drag loaded a layout.
+  - A click on the part of the command history list that hangs over a neighbouring pane gave that pane the
+    focus.
+  - The changelog left out the fixes to the layout picker and the two menus. **That is the third time on this
+    branch it was wrong or incomplete, each time caught by a review and not by its author.** It is written
+    from the intent of a change; it has to be checked against the diff, sentence by sentence, and against the
+    list of commits for what is missing. Two older faults of the close
+    prompt went to B.109.
+  - _Built:_ `KeyboardOwner`, one value (`R78.32`). The search bar only had to read it (`R78.33`). The surface
+    opened last wins, with one new field, `last_opened_surface`, set only by `PaneSurface::open` (`R78.34`).
+    The right-click menu is a different mechanism and stays in B.110 (`R78.35`), with two more cases.
+  - _Limits:_ dialogs and editors still read keys whenever they are open, and the owner is worked out to match
+    that. The test loops over the lists production uses, but the menu, popup and drag values are written by
+    hand. **No test can see a surface that takes keys and was never registered:** that needs `App::update`,
+    which needs a real window.
 
 ---
 

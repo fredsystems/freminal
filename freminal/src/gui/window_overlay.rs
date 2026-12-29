@@ -16,21 +16,34 @@
 //! - make the overlays that yield to it stay hidden while it is open
 //!   ([`FreminalGui::overlay_cover`]).
 //!
-//! A pane's search bar and command-history palette are not listed. They are
-//! per-pane overlays the terminal widget gates itself; an overlay that yields
-//! also yields to them. In turn the palette leaves the keyboard alone while an
-//! overlay that does not yield to it is open, or a tab is being dragged
-//! ([`FreminalGui::focused_palette_input`]).
+//! A pane's search bar and command-history list are listed apart, in
+//! [`PaneSurface`], because each pane has its own.
+//!
+//! # Who has the keyboard
+//!
+//! [`FreminalGui::keyboard_owner`] answers that for a frame with one
+//! [`KeyboardOwner`]. The command-history list and the search bar take keys
+//! only when it names them ([`KeyboardOwner::input_of`]), the two filterable
+//! lists only when it names them
+//! ([`FreminalGui::yielding_overlay_cover`]), and it holds every terminal
+//! back while something that belongs to no pane has the keyboard
+//! ([`KeyboardOwner::holds_every_terminal`]).
+//!
+//! Outside it: the dialogs and editors are drawn whenever they are open and
+//! read keys then, and a pane's right-click menu holds that pane's terminal
+//! back through the terminal widget without being named here.
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
+use super::panes::PaneId;
 use super::select_list::ListInput;
+use super::view_state::ViewState;
 use super::window::PerWindowState;
 
-/// Declare the overlays from one list, highest priority first, so that a
-/// variant cannot exist without its place in `ALL`. One left out would open
+/// Declare an enum from one list, so that a variant
+/// cannot exist without its place in `ALL`. A surface left out would open
 /// without taking the keyboard, and its typing would go to the shell.
-macro_rules! window_overlays {
+macro_rules! listed_enum {
     (
         $(#[$enum_doc:meta])*
         $visibility:vis enum $name:ident {
@@ -43,14 +56,14 @@ macro_rules! window_overlays {
         }
 
         impl $name {
-            /// Every overlay, highest priority first.
+            /// Every variant, in the order declared.
             $visibility const ALL: [Self; [$(stringify!($variant)),+].len()] =
                 [$(Self::$variant),+];
         }
     };
 }
 
-window_overlays! {
+listed_enum! {
     /// A dialog or in-window text editor that takes the keyboard, highest
     /// priority first.
     ///
@@ -83,6 +96,155 @@ window_overlays! {
     }
 }
 
+listed_enum! {
+    /// A surface each pane has its own of, that takes the keyboard.
+    ///
+    /// When a pane has several open, the one opened last has it
+    /// ([`Self::open`]).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub(super) enum PaneSurface {
+        /// The scrollback search bar.
+        #[default]
+        SearchBar,
+        /// The command-history list.
+        CommandHistory,
+    }
+}
+
+impl PaneSurface {
+    /// Open this surface in the pane of `view`, or bring it forward if it is
+    /// open already. Every way of opening one goes through here.
+    pub(super) fn open(self, view: &mut ViewState) {
+        match self {
+            Self::SearchBar => view.search_state.is_open = true,
+            Self::CommandHistory => view.command_history.open(),
+        }
+        view.last_opened_surface = self;
+    }
+
+    /// Whether this surface is open in the pane of `view`.
+    pub(super) const fn state(self, view: &ViewState) -> OverlayState {
+        OverlayState::from_open(match self {
+            Self::SearchBar => view.search_state.is_open,
+            Self::CommandHistory => view.command_history.is_open,
+        })
+    }
+
+    /// The open surface of `view` that is ahead of the others.
+    fn in_front(view: &ViewState) -> Option<Self> {
+        let open = |surface: &Self| surface.state(view) == OverlayState::Open;
+        Some(view.last_opened_surface)
+            .filter(open)
+            .or_else(|| Self::ALL.into_iter().find(open))
+    }
+
+    /// The identity of the egui area this surface of `pane` is drawn in.
+    pub(super) fn area_id(self, pane: PaneId) -> egui::Id {
+        egui::Id::unique(match self {
+            Self::SearchBar => "search_overlay",
+            Self::CommandHistory => "command_history_overlay",
+        })
+        .with(pane)
+    }
+
+    /// The egui layer this surface of `pane` is drawn in.
+    fn layer(self, pane: PaneId) -> egui::LayerId {
+        egui::LayerId::new(egui::Order::Foreground, self.area_id(pane))
+    }
+}
+
+/// Who has the keyboard in a frame. See [`FreminalGui::keyboard_owner`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyboardOwner {
+    /// An open dialog, editor or filterable list.
+    Overlay(WindowOverlay),
+    /// A menu-bar dropdown.
+    Menu,
+    /// The tab bar's popup.
+    TabBarPopup,
+    /// A tab being dragged, or cancelled with its press still held.
+    TabDrag,
+    /// A dialog that was open when the frame began and has closed since: the
+    /// key that answered it is still in the frame's input.
+    ClosingOverlay(WindowOverlay),
+    /// A tab drag that ends in this frame, likewise.
+    EndingTabDrag,
+    /// A surface of one pane.
+    Pane(PaneId, PaneSurface),
+    /// The terminal of the focused pane.
+    Terminal(PaneId),
+}
+
+impl KeyboardOwner {
+    /// What `surface` of `pane` may do with the keyboard.
+    pub(super) fn input_of(self, pane: PaneId, surface: PaneSurface) -> ListInput {
+        if self == Self::Pane(pane, surface) {
+            ListInput::Takes
+        } else {
+            ListInput::Leaves
+        }
+    }
+
+    /// Whether every pane's terminal is to be held back.
+    ///
+    /// Not for a closing owner: the terminal widget holds its input back for
+    /// the frame after a hold ends. Nor for a pane's surface, which holds
+    /// back its own pane only, in the widget.
+    pub(super) const fn holds_every_terminal(self) -> bool {
+        match self {
+            Self::Overlay(_) | Self::Menu | Self::TabBarPopup | Self::TabDrag => true,
+            Self::ClosingOverlay(_) | Self::EndingTabDrag | Self::Pane(..) | Self::Terminal(_) => {
+                false
+            }
+        }
+    }
+}
+
+/// What [`FreminalGui::keyboard_owner`] cannot read from the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct KeyboardSamples {
+    /// [`FreminalGui::overlay_ahead_of_panes`] as the frame began, before any
+    /// dialog drew.
+    pub(super) held: Option<WindowOverlay>,
+    /// The menu bar's dropdown, as drawn this frame.
+    pub(super) menu: MenuDropdown,
+    /// The tab bar's popup, as drawn this frame.
+    pub(super) tab_popup: TabBarPopup,
+    /// A tab drag.
+    pub(super) drag: TabDrag,
+}
+
+/// Whether the pointer at some position is on a pane, or on something drawn
+/// over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PointerReach {
+    /// On the pane or one of its own surfaces, or on no layer at all.
+    Reaches,
+    /// On a dialog, or on another pane's surface.
+    Covered,
+}
+
+/// Whether the pointer at `pos` reaches `pane`, so that a click or a hover
+/// there may focus it. `pos` inside the pane's rectangle is the caller's to
+/// check.
+pub(super) fn pointer_reach(
+    ctx: &egui::Context,
+    pos: Option<egui::Pos2>,
+    pane: PaneId,
+) -> PointerReach {
+    let Some(layer) = pos.and_then(|pos| ctx.layer_id_at(pos)) else {
+        return PointerReach::Reaches;
+    };
+    let own = PaneSurface::ALL
+        .into_iter()
+        .any(|surface| surface.layer(pane) == layer);
+    if layer.order == egui::Order::Background || own {
+        PointerReach::Reaches
+    } else {
+        PointerReach::Covered
+    }
+}
+
 /// Whether an overlay is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum OverlayState {
@@ -101,8 +263,7 @@ impl OverlayState {
     }
 }
 
-/// What the tab bar says of a tab drag, for
-/// [`FreminalGui::focused_palette_input`].
+/// What the tab bar says of a tab drag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabDrag {
     /// Whether a drag was live before the bar drew this frame. An Escape in
@@ -138,8 +299,7 @@ enum PresenceSource {
     OwnSignal,
 }
 
-/// Who has the keyboard first: an overlay, or a pane's search bar and
-/// command-history palette.
+/// Who has the keyboard first: an overlay, or a pane's surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaneListPrecedence {
     /// The overlay does: the palette is left without the keyboard.
@@ -149,7 +309,7 @@ enum PaneListPrecedence {
 }
 
 /// Whether something that takes the keyboard covered an overlay that yields
-/// to it, or a pane's command-history palette, at the start of the frame.
+/// to it at the start of the frame.
 ///
 /// Sample it before any dialog or editor is drawn, because those clear their
 /// own state while they draw (Escape closes the Save Layout prompt and the
@@ -162,6 +322,19 @@ pub(super) enum OverlayCover {
     Covered,
     /// Nothing it yields to was open when the frame began.
     Clear,
+}
+
+impl OverlayCover {
+    /// This cover, or [`Self::Covered`] while a tab is dragged and in the
+    /// frame that ends the drag: the drag reads Escape without removing it,
+    /// and Enter would act on a list the user is not looking at.
+    pub(super) fn with_drag(self, drag: TabDrag) -> Self {
+        if drag.before_bar == TabBarDragState::Dragging || drag.drawn == TabBarDragState::Dragging {
+            Self::Covered
+        } else {
+            self
+        }
+    }
 }
 
 impl WindowOverlay {
@@ -271,62 +444,76 @@ impl FreminalGui {
         }
     }
 
-    /// Whether an overlay that has the keyboard ahead of the command-history
-    /// palette is open. Sample it before any of them draws this frame (see
-    /// [`OverlayCover`]) and pass it to [`Self::focused_palette_input`].
-    pub(super) fn palette_cover(&self, win: &PerWindowState) -> OverlayCover {
-        let open = WindowOverlay::ALL.into_iter().any(|overlay| {
-            overlay.pane_list_precedence() == PaneListPrecedence::Overlay
-                && self.overlay_state(win, overlay) == OverlayState::Open
-        });
-        if open {
-            OverlayCover::Covered
-        } else {
-            OverlayCover::Clear
-        }
+    /// The first open overlay that has the keyboard ahead of every pane's
+    /// surface. Sample it before any of them draws this frame, for
+    /// [`KeyboardSamples::held`].
+    pub(super) fn overlay_ahead_of_panes(&self, win: &PerWindowState) -> Option<WindowOverlay> {
+        self.first_open(win, PaneListPrecedence::Overlay)
     }
 
-    /// Whether the focused pane's command-history palette has the keyboard
-    /// this frame. It does not while a menu dropdown or the tab bar's popup is
-    /// open (`menu`, `tab_popup`, as drawn earlier this frame), while an
-    /// overlay ahead of it is open or a tab is dragged, or in the frame that
-    /// ends either (`at_frame_start`, `drag`): a consent prompt and a drag
-    /// read Enter and Escape without removing them, so the palette would act
-    /// on the key that answered the one or cancelled the other.
-    pub(super) fn focused_palette_input(
+    fn first_open(
         &self,
         win: &PerWindowState,
-        at_frame_start: OverlayCover,
-        menu: MenuDropdown,
-        tab_popup: TabBarPopup,
-        drag: TabDrag,
-    ) -> ListInput {
-        if at_frame_start == OverlayCover::Covered
-            || menu == MenuDropdown::Open
-            || tab_popup == TabBarPopup::Open
-            || drag.before_bar == TabBarDragState::Dragging
-            || drag.drawn == TabBarDragState::Dragging
-            || self.palette_cover(win) == OverlayCover::Covered
-        {
-            ListInput::Leaves
-        } else {
-            ListInput::Takes
+        precedence: PaneListPrecedence,
+    ) -> Option<WindowOverlay> {
+        WindowOverlay::ALL.into_iter().find(|overlay| {
+            overlay.pane_list_precedence() == precedence
+                && self.overlay_state(win, *overlay) == OverlayState::Open
+        })
+    }
+
+    /// Who has the keyboard in `win`, the first of:
+    ///
+    /// - an open dialog or editor, a menu, the tab bar's popup, a tab drag;
+    /// - a dialog or a drag that is ending in this frame;
+    /// - a surface of the focused pane;
+    /// - an open filterable list, or the search bar of another pane that such
+    ///   a list is waiting for;
+    /// - the focused pane's terminal.
+    ///
+    /// A pane a zoom hides draws nothing, so its surfaces are passed over.
+    pub(super) fn keyboard_owner(
+        &self,
+        win: &PerWindowState,
+        samples: KeyboardSamples,
+    ) -> KeyboardOwner {
+        if let Some(overlay) = self.overlay_ahead_of_panes(win) {
+            return KeyboardOwner::Overlay(overlay);
         }
+        if samples.menu == MenuDropdown::Open {
+            return KeyboardOwner::Menu;
+        }
+        if samples.tab_popup == TabBarPopup::Open {
+            return KeyboardOwner::TabBarPopup;
+        }
+        if samples.drag.drawn == TabBarDragState::Dragging {
+            return KeyboardOwner::TabDrag;
+        }
+        if let Some(overlay) = samples.held {
+            return KeyboardOwner::ClosingOverlay(overlay);
+        }
+        if samples.drag.before_bar == TabBarDragState::Dragging {
+            return KeyboardOwner::EndingTabDrag;
+        }
+        if let Some((pane, surface)) = focused_surface(win) {
+            return KeyboardOwner::Pane(pane, surface);
+        }
+        if let Some(list) = self.first_open(win, PaneListPrecedence::PaneList) {
+            return unfocused_search_bar(win).map_or(KeyboardOwner::Overlay(list), |pane| {
+                KeyboardOwner::Pane(pane, PaneSurface::SearchBar)
+            });
+        }
+        KeyboardOwner::Terminal(win.tabs.active_tab().active_pane)
     }
 
     /// Whether `overlay`, one that yields, is to stay hidden this frame. It
-    /// is while any of these holds:
+    /// is drawn only when `at_frame_start` is `Clear` and
+    /// [`Self::keyboard_owner`] names it, with the menu dropdown and tab bar
+    /// popup as drawn earlier this frame.
     ///
-    /// - a menu dropdown or the tab bar's popup is open (`menu`, `tab_popup`,
-    ///   as drawn earlier this frame);
-    /// - `at_frame_start` is `Covered`: something it yields to was open when
-    ///   the frame began, which keeps it hidden for the frame that closes
-    ///   that, so that it cannot take the same Escape;
-    /// - one of those opened since (the live state is checked too).
-    ///
-    /// Search bars and the command-history palette are per-pane overlays that
-    /// the terminal widget gates itself rather than through `ui_overlay_open`,
-    /// and they count as well.
+    /// `at_frame_start` is `Covered` when something it yields to was open as
+    /// the frame began, which keeps it hidden for the frame that closes that,
+    /// so that it cannot take the same Escape; and during a tab drag.
     pub(super) fn yielding_overlay_cover(
         &self,
         win: &PerWindowState,
@@ -335,30 +522,59 @@ impl FreminalGui {
         menu: MenuDropdown,
         tab_popup: TabBarPopup,
     ) -> OverlayCover {
-        if at_frame_start == OverlayCover::Covered
-            || menu == MenuDropdown::Open
-            || tab_popup == TabBarPopup::Open
-        {
-            OverlayCover::Covered
+        if at_frame_start == OverlayCover::Covered {
+            return OverlayCover::Covered;
+        }
+        // A drag reaches this through `at_frame_start`.
+        let samples = KeyboardSamples {
+            held: None,
+            menu,
+            tab_popup,
+            drag: TabDrag {
+                before_bar: TabBarDragState::Idle,
+                drawn: TabBarDragState::Idle,
+            },
+        };
+        if self.keyboard_owner(win, samples) == KeyboardOwner::Overlay(overlay) {
+            OverlayCover::Clear
         } else {
-            self.overlay_cover(win, overlay)
+            OverlayCover::Covered
         }
     }
 }
 
-/// Whether a pane of the active tab has its search bar or command-history
-/// palette open. Each draws a text field that pulls focus every frame, and
-/// every pane of the tab draws its own, so any one of them counts.
-pub(super) fn pane_overlay_open(win: &PerWindowState) -> bool {
-    win.tabs
-        .active_tab()
-        .pane_tree
+/// The focused pane's surface that is ahead of its others, if it has one open
+/// and is drawn.
+fn focused_surface(win: &PerWindowState) -> Option<(PaneId, PaneSurface)> {
+    let tab = win.tabs.active_tab();
+    let focused = tab.active_pane;
+    if tab.zoomed_pane.is_some_and(|zoomed| zoomed != focused) {
+        return None;
+    }
+    let pane = tab.pane_tree.find(focused)?;
+    PaneSurface::in_front(&pane.view_state).map(|surface| (focused, surface))
+}
+
+/// A drawn pane without the focus whose search bar is open. The filterable
+/// lists wait for it as they do for the focused pane's surfaces.
+fn unfocused_search_bar(win: &PerWindowState) -> Option<PaneId> {
+    let tab = win.tabs.active_tab();
+    tab.pane_tree
         .iter_panes()
-        .is_ok_and(|panes| {
-            panes.iter().any(|pane| {
-                pane.view_state.search_state.is_open || pane.view_state.command_history.is_open
-            })
+        .ok()?
+        .into_iter()
+        .find(|pane| {
+            pane.id != tab.active_pane
+                && tab.zoomed_pane.is_none_or(|zoomed| zoomed == pane.id)
+                && pane.view_state.search_state.is_open
         })
+        .map(|pane| pane.id)
+}
+
+/// Whether a pane surface that a yielding overlay waits for is open: one of
+/// the focused pane's, or another drawn pane's search bar.
+pub(super) fn pane_overlay_open(win: &PerWindowState) -> bool {
+    focused_surface(win).is_some() || unfocused_search_bar(win).is_some()
 }
 
 #[cfg(test)]
@@ -372,9 +588,8 @@ mod tests {
         HistorySources, PaletteAction, show_command_history_palette,
     };
     use crate::gui::consent::ConsentOutcome;
-    use crate::gui::terminal::input::PaneFocus;
+    use crate::gui::search::{SearchBarAction, show_search_bar};
     use crate::gui::test_support::gui_with_windows;
-    use crate::gui::view_state::CommandHistoryState;
     use freminal_common::config::Config;
     use freminal_common::keybindings::KeyAction;
     use freminal_windowing::WindowId;
@@ -524,66 +739,289 @@ mod tests {
         assert!(!gui.modal_open(&win));
     }
 
-    // ── the command-history palette under a window overlay ──────────
+    // ── one frame, in the order `App::update` runs it ───────────────
 
-    /// What one frame's consent prompt and palette decided.
-    #[derive(Debug, PartialEq, Eq)]
-    struct Decided {
-        prompt: ConsentOutcome,
-        palette: PaletteAction,
+    const SCREEN: Rect = Rect {
+        min: Pos2::ZERO,
+        max: Pos2::new(800.0, 600.0),
+    };
+    /// Where the panes start, below the tab bar.
+    const PANES_TOP: f32 = 200.0;
+
+    /// A window, and where the divider between its two panes is.
+    struct App {
+        ctx: egui::Context,
+        gui: FreminalGui,
+        win: PerWindowState,
+        divider: f32,
     }
 
-    /// One frame of a window whose active pane has the palette open, in the
-    /// order `App::update` runs it: sample, draw the consent prompt, then draw
-    /// the palette.
-    fn palette_frame(
-        ctx: &egui::Context,
-        gui: &FreminalGui,
-        win: &mut PerWindowState,
-        menu: MenuDropdown,
-        tab_popup: TabBarPopup,
-        events: Vec<egui::Event>,
-    ) -> Decided {
-        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
+    /// What one frame decided and painted.
+    struct AppFrame {
+        prompt: ConsentOutcome,
+        owner: KeyboardOwner,
+        lists: Vec<(PaneId, PaletteAction)>,
+        bars: Vec<(PaneId, SearchBarAction)>,
+        labels: Vec<(String, Pos2)>,
+    }
+
+    impl AppFrame {
+        /// The history lists that did something.
+        fn list_actions(&self) -> Vec<(PaneId, PaletteAction)> {
+            let mut acted = self.lists.clone();
+            acted.retain(|(_, action)| *action != PaletteAction::None);
+            acted
+        }
+
+        /// The search bars that did something.
+        fn bar_actions(&self) -> Vec<(PaneId, SearchBarAction)> {
+            let mut acted = self.bars.clone();
+            acted.retain(|(_, action)| *action != SearchBarAction::None);
+            acted
+        }
+
+        fn label(&self, wanted: &str) -> Pos2 {
+            self.labels
+                .iter()
+                .find(|(text, _)| text == wanted)
+                .map_or_else(
+                    || panic!("{wanted} is drawn: {:?}", self.labels),
+                    |&(_, at)| at,
+                )
+        }
+    }
+
+    /// The panes of the active tab, in tree order.
+    fn panes(win: &PerWindowState) -> Vec<PaneId> {
+        win.tabs
+            .active_tab()
+            .pane_tree
+            .iter_panes()
+            .expect("the tab has panes")
+            .iter()
+            .map(|pane| pane.id)
+            .collect()
+    }
+
+    fn view(win: &mut PerWindowState, pane: PaneId) -> &mut ViewState {
+        &mut win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .find_mut(pane)
+            .expect("the pane is in the active tab")
+            .view_state
+    }
+
+    /// Split the active pane, which keeps the focus.
+    fn split(win: &mut PerWindowState) {
+        let id = crate::gui::panes::PaneIdGenerator::new(100).next_id();
+        let (pane, _rx) = crate::gui::test_support::pane_with_input_rx(
+            id,
+            freminal_terminal_emulator::snapshot::TerminalSnapshot::empty(),
+        );
+        let tab = win.tabs.active_tab_mut();
+        let target = tab.active_pane;
+        tab.pane_tree
+            .split_with_id(target, crate::gui::panes::SplitDirection::Horizontal, pane)
+            .expect("the split succeeds");
+    }
+
+    /// A window of `tabs` tabs whose active pane is not split.
+    fn app(tabs: u64) -> App {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[tabs]);
+        let _ = gui.welcome.dismiss();
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        for (tab, title) in win.tabs.iter_mut().zip(["tab-a", "tab-b", "tab-c"]) {
+            let pane = tab.active_pane_mut().expect("the tab has an active pane");
+            title.clone_into(&mut pane.title);
+        }
+        gui.discovered_layouts = vec![freminal_common::layout::LayoutSummary {
+            name: "Dev".to_owned(),
+            description: None,
+            path: std::path::PathBuf::from("/nonexistent/Dev.toml"),
+        }];
+        App {
+            ctx: egui::Context::default(),
+            gui,
+            win,
+            divider: 400.0,
+        }
+    }
+
+    /// A window of one tab split in two. Returns it with the left pane, which
+    /// has the focus, and the right one.
+    fn split_app() -> (App, PaneId, PaneId) {
+        let mut app = app(1);
+        split(&mut app.win);
+        let ids = panes(&app.win);
+        assert_eq!(app.win.tabs.active_tab().active_pane, ids[0]);
+        (app, ids[0], ids[1])
+    }
+
+    /// Each drawn pane's search bar and history list, as `frame.owner` says.
+    fn draw_panes(ui: &mut egui::Ui, win: &mut PerWindowState, divider: f32, frame: &mut AppFrame) {
         let seed = vec!["ls".to_owned()];
         let (recent, texts) = (VecDeque::new(), HashMap::new());
-        let mut decided = Decided {
-            prompt: ConsentOutcome::Idle,
-            palette: PaletteAction::None,
-        };
-        let output = ctx.run_ui(raw, |ui| {
-            let at_frame_start = gui.palette_cover(win);
-            decided.prompt = win.consent.show(ui.ctx());
-            let no_drag = TabDrag {
-                before_bar: TabBarDragState::Idle,
-                drawn: TabBarDragState::Idle,
+        let zoomed = win.tabs.active_tab().zoomed_pane;
+        let area = SCREEN.with_min_y(PANES_TOP);
+        for (index, pane) in panes(win).into_iter().enumerate() {
+            if zoomed.is_some_and(|zoomed| zoomed != pane) {
+                continue;
+            }
+            let rect = match (zoomed, win.tabs.active_tab().pane_tree.pane_count()) {
+                (None, Ok(2)) if index == 0 => area.with_max_x(divider),
+                (None, Ok(2)) => area.with_min_x(divider),
+                _ => area,
             };
-            let input = gui.focused_palette_input(win, at_frame_start, menu, tab_popup, no_drag);
-            let pane = win
-                .tabs
-                .active_tab_mut()
-                .active_pane_mut()
-                .expect("the active tab has an active pane");
-            decided.palette = show_command_history_palette(
-                ui,
-                &mut pane.view_state.command_history,
-                screen,
-                pane.id,
-                input.for_pane(PaneFocus::Active),
-                HistorySources {
-                    seed: Some(&seed),
-                    recent: &recent,
-                    texts: &texts,
-                },
-            );
-        });
-        output.drop_without_applying_deltas();
-        decided
+            let state = view(win, pane);
+            if state.search_state.is_open {
+                let input = frame.owner.input_of(pane, PaneSurface::SearchBar);
+                let action = show_search_bar(ui, state, rect, pane, input).action;
+                if action == SearchBarAction::Close {
+                    state.search_state.close();
+                }
+                frame.bars.push((pane, action));
+            }
+            if state.command_history.is_open {
+                let action = show_command_history_palette(
+                    ui,
+                    &mut state.command_history,
+                    rect,
+                    pane,
+                    frame.owner.input_of(pane, PaneSurface::CommandHistory),
+                    HistorySources {
+                        seed: Some(&seed),
+                        recent: &recent,
+                        texts: &texts,
+                    },
+                );
+                if action != PaletteAction::None {
+                    state.command_history.close();
+                }
+                frame.lists.push((pane, action));
+            }
+        }
+    }
+
+    impl App {
+        fn frame(&mut self, events: Vec<egui::Event>) -> AppFrame {
+            self.frame_under(MenuDropdown::Closed, TabBarPopup::Closed, events)
+        }
+
+        fn frame_under(
+            &mut self,
+            menu: MenuDropdown,
+            tab_popup: TabBarPopup,
+            events: Vec<egui::Event>,
+        ) -> AppFrame {
+            let Self {
+                ctx,
+                gui,
+                win,
+                divider,
+            } = self;
+            let raw = egui::RawInput {
+                screen_rect: Some(SCREEN),
+                events,
+                ..Default::default()
+            };
+            let status_look =
+                crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+            let mut frame = AppFrame {
+                prompt: ConsentOutcome::Idle,
+                owner: KeyboardOwner::Menu,
+                lists: Vec::new(),
+                bars: Vec::new(),
+                labels: Vec::new(),
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                let picker_cover = gui.picker_cover(win);
+                let preset_cover = gui.preset_picker_cover(win);
+                let held = gui.overlay_ahead_of_panes(win);
+                let before_bar = TabDrag::before_bar(win);
+                let bar = gui.show_tab_bar(win, ui, &status_look);
+                let drag = TabDrag {
+                    before_bar,
+                    drawn: bar.drag,
+                };
+                let popup = if tab_popup == TabBarPopup::Open {
+                    tab_popup
+                } else {
+                    bar.popup
+                };
+                let _ = gui.show_preset_picker(
+                    ui.ctx(),
+                    win,
+                    preset_cover.with_drag(drag),
+                    menu,
+                    popup,
+                );
+                gui.show_layout_picker(ui.ctx(), win, picker_cover.with_drag(drag), menu, popup);
+                frame.prompt = win.consent.show(ui.ctx());
+                frame.owner = gui.keyboard_owner(
+                    win,
+                    KeyboardSamples {
+                        held,
+                        menu,
+                        tab_popup: popup,
+                        drag,
+                    },
+                );
+                draw_panes(ui, win, *divider, &mut frame);
+            });
+            frame.labels = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.galley.rect.translate(text.pos.to_vec2()).center(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            frame
+        }
+
+        /// Frames enough for new areas to size themselves and take focus.
+        fn settle(&mut self) -> AppFrame {
+            self.frame(Vec::new());
+            self.frame(Vec::new());
+            self.frame(Vec::new())
+        }
+
+        fn action(&mut self, action: KeyAction) {
+            self.gui
+                .apply_deferred_action(action, &mut self.win, WindowId::for_test(1));
+            self.settle();
+        }
+
+        fn click(&mut self, at: Pos2) -> AppFrame {
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![button(at, true)]);
+            self.frame(vec![button(at, false)])
+        }
+
+        /// A tab picked up in the bar of a window of three tabs. Returns
+        /// where the pointer is.
+        fn drag_a_tab(&mut self) -> Pos2 {
+            let press = self.settle().label("tab-b");
+            let held = press + egui::vec2(12.0, 0.0);
+            self.frame(vec![egui::Event::PointerMoved(press)]);
+            self.frame(vec![button(press, true)]);
+            self.frame(vec![egui::Event::PointerMoved(held)]);
+            assert!(self.win.dragging_tab.is_some(), "setup: a tab is picked up");
+            held
+        }
+
+        fn active(&self) -> PaneId {
+            self.win.tabs.active_tab().active_pane
+        }
     }
 
     fn key(key: egui::Key) -> Vec<egui::Event> {
@@ -599,187 +1037,8 @@ mod tests {
             .collect()
     }
 
-    fn plain_frame(
-        ctx: &egui::Context,
-        gui: &FreminalGui,
-        win: &mut PerWindowState,
-        events: Vec<egui::Event>,
-    ) -> Decided {
-        palette_frame(
-            ctx,
-            gui,
-            win,
-            MenuDropdown::Closed,
-            TabBarPopup::Closed,
-            events,
-        )
-    }
-
-    fn palette_state(win: &mut PerWindowState) -> &mut CommandHistoryState {
-        &mut win
-            .tabs
-            .active_tab_mut()
-            .active_pane_mut()
-            .expect("the active tab has an active pane")
-            .view_state
-            .command_history
-    }
-
-    /// A window with the palette open and settled.
-    fn palette_window() -> (egui::Context, FreminalGui, PerWindowState) {
-        let (gui, mut win) = quiet_window();
-        palette_state(&mut win).open();
-        let ctx = egui::Context::default();
-        for _ in 0..2 {
-            plain_frame(&ctx, &gui, &mut win, Vec::new());
-        }
-        (ctx, gui, win)
-    }
-
-    const INSERTS: &str = "ls";
-
-    #[test]
-    fn a_palette_with_nothing_over_it_takes_the_keyboard() {
-        let (ctx, gui, mut win) = palette_window();
-        let got = plain_frame(&ctx, &gui, &mut win, key(egui::Key::Enter));
-        assert_eq!(got.palette, PaletteAction::Submit(INSERTS.to_owned()));
-    }
-
-    #[test]
-    fn the_enter_that_answers_a_prompt_inserts_nothing() {
-        let (ctx, gui, mut win) = palette_window();
-        // Broadcast is the prompt a plain Enter confirms.
-        win.consent
-            .open_broadcast(crate::gui::consent::BroadcastPrompt {
-                tab_id: win.tabs.active_tab().id,
-                pane_count: 2,
-            });
-        plain_frame(&ctx, &gui, &mut win, Vec::new());
-
-        let got = plain_frame(&ctx, &gui, &mut win, key(egui::Key::Enter));
-        assert!(
-            matches!(got.prompt, ConsentOutcome::Confirmed(_)),
-            "{got:?}"
-        );
-        assert_eq!(got.palette, PaletteAction::None);
-        assert!(!win.consent.is_open());
-
-        let got = plain_frame(&ctx, &gui, &mut win, key(egui::Key::Enter));
-        assert_eq!(got.palette, PaletteAction::Submit(INSERTS.to_owned()));
-    }
-
-    #[test]
-    fn the_escape_that_cancels_a_prompt_leaves_the_palette_open() {
-        let (ctx, mut gui, mut win) = palette_window();
-        open(&mut gui, &mut win, WindowOverlay::ConsentPrompt);
-        plain_frame(&ctx, &gui, &mut win, Vec::new());
-
-        let got = plain_frame(&ctx, &gui, &mut win, key(egui::Key::Escape));
-        assert!(
-            matches!(got.prompt, ConsentOutcome::Cancelled(_)),
-            "{got:?}"
-        );
-        assert_eq!(got.palette, PaletteAction::None);
-    }
-
-    #[test]
-    fn a_menu_or_the_tab_bar_popup_leaves_the_palette_inert() {
-        for (menu, tab_popup) in [
-            (MenuDropdown::Open, TabBarPopup::Closed),
-            (MenuDropdown::Closed, TabBarPopup::Open),
-        ] {
-            let (ctx, gui, mut win) = palette_window();
-            for pressed in [egui::Key::Enter, egui::Key::Escape] {
-                let got = palette_frame(&ctx, &gui, &mut win, menu, tab_popup, key(pressed));
-                assert_eq!(got.palette, PaletteAction::None, "{menu:?} {tab_popup:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_dialog_leaves_the_palette_inert_and_the_hidden_lists_do_not() {
-        for overlay in WindowOverlay::ALL {
-            let (ctx, mut gui, mut win) = palette_window();
-            open(&mut gui, &mut win, overlay);
-            // The prompt is not drawn here; only the palette's share is asked.
-            let consent = std::mem::take(&mut win.consent);
-            plain_frame(&ctx, &gui, &mut win, Vec::new());
-            let events = if overlay == WindowOverlay::ConsentPrompt {
-                win.consent = consent;
-                plain_frame(&ctx, &gui, &mut win, Vec::new());
-                vec![egui::Event::Text("x".to_owned())]
-            } else {
-                key(egui::Key::Enter)
-            };
-            let got = plain_frame(&ctx, &gui, &mut win, events);
-            // The pickers yield to the palette, so they are not drawn while it
-            // is open and it must keep the keyboard.
-            let expected = match overlay {
-                WindowOverlay::PresetPicker | WindowOverlay::LayoutPicker => {
-                    PaletteAction::Submit(INSERTS.to_owned())
-                }
-                _ => PaletteAction::None,
-            };
-            assert_eq!(got.palette, expected, "{overlay:?}");
-        }
-    }
-
-    #[test]
-    fn typing_under_a_dialog_does_not_reach_the_palettes_filter() {
-        let (ctx, mut gui, mut win) = palette_window();
-        open(&mut gui, &mut win, WindowOverlay::ConsentPrompt);
-        plain_frame(&ctx, &gui, &mut win, Vec::new());
-        plain_frame(
-            &ctx,
-            &gui,
-            &mut win,
-            vec![egui::Event::Text("x".to_owned())],
-        );
-        assert_eq!(palette_state(&mut win).list.query, "");
-    }
-
-    // ── the palette during a tab drag ───────────────────────────────
-
-    /// A window of three tabs whose active pane has the palette open, and a
-    /// tab picked up in its bar. Returns where the pointer now is.
-    fn dragging_window() -> (egui::Context, FreminalGui, PerWindowState, Pos2) {
-        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[3]);
-        let _ = gui.welcome.dismiss();
-        let mut win = gui
-            .windows
-            .remove(&WindowId::for_test(1))
-            .expect("window 1 exists");
-        for (tab, title) in win.tabs.iter_mut().zip(["tab-a", "tab-b", "tab-c"]) {
-            let pane = tab.active_pane_mut().expect("the tab has an active pane");
-            title.clone_into(&mut pane.title);
-        }
-        palette_state(&mut win).open();
-        let ctx = egui::Context::default();
-        let mut shown = Vec::new();
-        for _ in 0..2 {
-            shown = bar_and_palette_frame(&ctx, &gui, &mut win, Vec::new()).labels;
-        }
-        let press = shown
-            .iter()
-            .find(|(text, _)| text == "tab-b")
-            .map(|&(_, at)| at)
-            .expect("the second tab is drawn");
-        let held = press + egui::vec2(12.0, 0.0);
-        for events in [
-            vec![egui::Event::PointerMoved(press)],
-            vec![button(press, true)],
-            vec![egui::Event::PointerMoved(held)],
-        ] {
-            bar_and_palette_frame(&ctx, &gui, &mut win, events);
-        }
-        assert!(win.dragging_tab.is_some(), "setup: a tab is picked up");
-        (ctx, gui, win, held)
-    }
-
-    /// What one frame with the tab bar and the palette showed and decided.
-    struct BarAndPalette {
-        palette: PaletteAction,
-        labels: Vec<(String, Pos2)>,
+    fn text(typed: &str) -> Vec<egui::Event> {
+        vec![egui::Event::Text(typed.to_owned())]
     }
 
     fn button(pos: Pos2, pressed: bool) -> egui::Event {
@@ -791,102 +1050,620 @@ mod tests {
         }
     }
 
-    /// One frame as `App::update` orders it: sample, draw the tab bar, then
-    /// draw the palette well below it.
-    fn bar_and_palette_frame(
-        ctx: &egui::Context,
-        gui: &FreminalGui,
-        win: &mut PerWindowState,
-        events: Vec<egui::Event>,
-    ) -> BarAndPalette {
-        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        let seed = vec!["ls".to_owned()];
-        let (recent, texts) = (VecDeque::new(), HashMap::new());
-        let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
-        let mut palette = PaletteAction::None;
-        let output = ctx.run_ui(raw, |ui| {
-            let at_frame_start = gui.palette_cover(win);
-            let before_bar = TabDrag::before_bar(win);
-            let bar = gui.show_tab_bar(win, ui, &status_look);
-            let drag = TabDrag {
-                before_bar,
-                drawn: bar.drag,
+    fn inserted() -> PaletteAction {
+        PaletteAction::Submit("ls".to_owned())
+    }
+
+    // ── who has the keyboard ────────────────────────────────────────
+
+    /// The values [`KeyboardSamples::drag`] can take.
+    const DRAGS: [TabDrag; 4] = {
+        use TabBarDragState::{Dragging, Idle};
+        [
+            TabDrag {
+                before_bar: Idle,
+                drawn: Idle,
+            },
+            TabDrag {
+                before_bar: Idle,
+                drawn: Dragging,
+            },
+            TabDrag {
+                before_bar: Dragging,
+                drawn: Idle,
+            },
+            TabDrag {
+                before_bar: Dragging,
+                drawn: Dragging,
+            },
+        ]
+    };
+
+    /// Whether something that has the keyboard does.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Keys {
+        Taken,
+        Left,
+    }
+
+    /// Count everything that would act on a key under `samples`: the pane
+    /// surfaces, the open overlays, the focused terminal, and whatever the
+    /// samples say is open.
+    fn takers(gui: &FreminalGui, win: &PerWindowState, samples: KeyboardSamples) -> Vec<String> {
+        let tab = win.tabs.active_tab();
+        let focused = tab.active_pane;
+        let owner = gui.keyboard_owner(win, samples);
+        let mut takers = Vec::new();
+        let mut focused_has_a_surface = Keys::Left;
+        for pane in tab.pane_tree.iter_panes().expect("the tab has panes") {
+            for surface in PaneSurface::ALL {
+                if surface.state(&pane.view_state) == OverlayState::Closed {
+                    continue;
+                }
+                if pane.id == focused {
+                    focused_has_a_surface = Keys::Taken;
+                }
+                let drawn = tab.zoomed_pane.is_none_or(|zoomed| zoomed == pane.id);
+                if drawn && owner.input_of(pane.id, surface) == ListInput::Takes {
+                    takers.push(format!("{surface:?} of {}", pane.id));
+                }
+            }
+        }
+        for overlay in WindowOverlay::ALL {
+            if gui.overlay_state(win, overlay) == OverlayState::Closed {
+                if samples.held == Some(overlay) {
+                    takers.push(format!("the closing {overlay:?}"));
+                }
+                continue;
+            }
+            let acts = match overlay.pane_list_precedence() {
+                // Drawn, and reading its keys, whenever it is open.
+                PaneListPrecedence::Overlay => Keys::Taken,
+                PaneListPrecedence::PaneList => {
+                    let at_start = if samples.held.is_some() {
+                        OverlayCover::Covered
+                    } else {
+                        gui.overlay_cover(win, overlay)
+                    };
+                    let cover = gui.yielding_overlay_cover(
+                        win,
+                        overlay,
+                        at_start.with_drag(samples.drag),
+                        samples.menu,
+                        samples.tab_popup,
+                    );
+                    match cover {
+                        OverlayCover::Clear => Keys::Taken,
+                        OverlayCover::Covered => Keys::Left,
+                    }
+                }
             };
-            let input = gui.focused_palette_input(
-                win,
-                at_frame_start,
-                MenuDropdown::Closed,
-                bar.popup,
-                drag,
-            );
-            let pane = win
-                .tabs
-                .active_tab_mut()
-                .active_pane_mut()
-                .expect("the active tab has an active pane");
-            palette = show_command_history_palette(
-                ui,
-                &mut pane.view_state.command_history,
-                screen.with_min_y(200.0),
-                pane.id,
-                input.for_pane(PaneFocus::Active),
-                HistorySources {
-                    seed: Some(&seed),
-                    recent: &recent,
-                    texts: &texts,
-                },
-            );
-        });
-        let labels = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()).center(),
-                )),
-                _ => None,
-            })
-            .collect();
-        output.drop_without_applying_deltas();
-        BarAndPalette { palette, labels }
+            if acts == Keys::Taken {
+                takers.push(format!("{overlay:?}"));
+            }
+        }
+        if samples.menu == MenuDropdown::Open {
+            takers.push("the menu".to_owned());
+        }
+        if samples.tab_popup == TabBarPopup::Open {
+            takers.push("the tab bar popup".to_owned());
+        }
+        if samples.drag != DRAGS[0] {
+            takers.push("the tab drag".to_owned());
+        }
+        // The terminal widget's own rule, and the one frame it stays held
+        // after something closes.
+        let ending = matches!(
+            owner,
+            KeyboardOwner::ClosingOverlay(_) | KeyboardOwner::EndingTabDrag
+        );
+        if !owner.holds_every_terminal()
+            && !gui.modal_open(win)
+            && !ending
+            && focused_has_a_surface == Keys::Left
+        {
+            takers.push("the terminal".to_owned());
+        }
+        takers
     }
 
     #[test]
-    fn the_escape_that_cancels_a_drag_leaves_the_palette_open() {
-        let (ctx, gui, mut win, held) = dragging_window();
-        let got = bar_and_palette_frame(&ctx, &gui, &mut win, key(egui::Key::Escape));
-        assert_eq!(win.dragging_tab, None, "the drag is cancelled");
-        assert_eq!(got.palette, PaletteAction::None);
-        // The press the drag held is still down.
-        let got = bar_and_palette_frame(&ctx, &gui, &mut win, key(egui::Key::Escape));
-        assert_eq!(got.palette, PaletteAction::None);
+    fn exactly_one_thing_has_the_keyboard() {
+        let dialogs = WindowOverlay::ALL
+            .into_iter()
+            .filter(|overlay| overlay.pane_list_precedence() == PaneListPrecedence::Overlay);
+        let held: Vec<_> = std::iter::once(None).chain(dialogs.map(Some)).collect();
+        let opened = std::iter::once(None).chain(WindowOverlay::ALL.into_iter().map(Some));
+        for overlay in opened {
+            let (mut app, left, right) = split_app();
+            if let Some(overlay) = overlay {
+                open(&mut app.gui, &mut app.win, overlay);
+                // Opening some overlays adds or moves tabs.
+                assert_eq!(panes(&app.win), [left, right], "{overlay:?}");
+            }
+            let pairs: Vec<_> = [left, right]
+                .into_iter()
+                .flat_map(|pane| PaneSurface::ALL.map(|surface| (pane, surface)))
+                .collect();
+            for opened in 0..1_u32 << pairs.len() {
+                for last in PaneSurface::ALL {
+                    for (bit, &(pane, surface)) in pairs.iter().enumerate() {
+                        let state = view(&mut app.win, pane);
+                        state.last_opened_surface = last;
+                        let open = opened & (1 << bit) != 0;
+                        match surface {
+                            PaneSurface::SearchBar => state.search_state.is_open = open,
+                            PaneSurface::CommandHistory => state.command_history.is_open = open,
+                        }
+                    }
+                    for focused in [left, right] {
+                        for zoomed in [None, Some(focused)] {
+                            let tab = app.win.tabs.active_tab_mut();
+                            tab.active_pane = focused;
+                            tab.zoomed_pane = zoomed;
+                            assert_one_taker(&app, overlay, &held);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-        // With the press released the palette has the keyboard again.
-        bar_and_palette_frame(&ctx, &gui, &mut win, vec![button(held, false)]);
-        bar_and_palette_frame(&ctx, &gui, &mut win, Vec::new());
-        let got = bar_and_palette_frame(&ctx, &gui, &mut win, key(egui::Key::Escape));
-        assert_eq!(got.palette, PaletteAction::Close);
+    /// Over every sample: exactly one taker, unless two things that belong to
+    /// no pane are open at once, when no pane's surface and no filterable list
+    /// may join them.
+    fn assert_one_taker(app: &App, open: Option<WindowOverlay>, held: &[Option<WindowOverlay>]) {
+        for &held in held {
+            for menu in [MenuDropdown::Closed, MenuDropdown::Open] {
+                for tab_popup in [TabBarPopup::Closed, TabBarPopup::Open] {
+                    for drag in DRAGS {
+                        let samples = KeyboardSamples {
+                            held,
+                            menu,
+                            tab_popup,
+                            drag,
+                        };
+                        let takers = takers(&app.gui, &app.win, samples);
+                        let dialog = open.filter(|overlay| {
+                            overlay.pane_list_precedence() == PaneListPrecedence::Overlay
+                        });
+                        let dialogs = match (dialog, held) {
+                            (Some(a), Some(b)) if a != b => 2,
+                            (None, None) => 0,
+                            _ => 1,
+                        };
+                        let outside_panes = dialogs
+                            + usize::from(menu == MenuDropdown::Open)
+                            + usize::from(tab_popup == TabBarPopup::Open)
+                            + usize::from(drag != DRAGS[0]);
+                        let tab = app.win.tabs.active_tab();
+                        let context = || {
+                            format!(
+                                "{takers:?}: {open:?} {samples:?} focused {} zoomed {:?} {:?}",
+                                tab.active_pane,
+                                tab.zoomed_pane,
+                                tab.pane_tree
+                                    .iter_panes()
+                                    .expect("panes")
+                                    .iter()
+                                    .map(|pane| (
+                                        pane.id,
+                                        PaneSurface::ALL
+                                            .map(|surface| surface.state(&pane.view_state)),
+                                        pane.view_state.last_opened_surface,
+                                    ))
+                                    .collect::<Vec<_>>()
+                            )
+                        };
+                        if outside_panes <= 1 {
+                            assert_eq!(takers.len(), 1, "{}", context());
+                        } else {
+                            assert!(
+                                !takers.iter().any(|taker| taker.contains(" of ")
+                                    || taker.contains("Picker")
+                                    || taker == "the terminal"),
+                                "{}",
+                                context()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── the history list under a window overlay ─────────────────────
+
+    /// A window with the history list open and settled.
+    fn list_app(tabs: u64) -> (App, PaneId) {
+        let mut app = app(tabs);
+        let pane = app.active();
+        PaneSurface::CommandHistory.open(view(&mut app.win, pane));
+        app.settle();
+        (app, pane)
     }
 
     #[test]
-    fn an_escape_in_the_frame_of_the_release_leaves_the_palette_open() {
-        let (ctx, gui, mut win, held) = dragging_window();
+    fn a_list_with_nothing_over_it_takes_the_keyboard() {
+        let (mut app, pane) = list_app(1);
+        let got = app.frame(key(egui::Key::Enter));
+        assert_eq!(got.list_actions(), [(pane, inserted())]);
+    }
+
+    #[test]
+    fn the_enter_that_answers_a_prompt_reaches_neither_surface() {
+        for surface in PaneSurface::ALL {
+            let mut app = app(1);
+            let pane = app.active();
+            surface.open(view(&mut app.win, pane));
+            app.settle();
+            // Broadcast is the prompt a plain Enter confirms.
+            app.win
+                .consent
+                .open_broadcast(crate::gui::consent::BroadcastPrompt {
+                    tab_id: app.win.tabs.active_tab().id,
+                    pane_count: 2,
+                });
+            app.settle();
+
+            let got = app.frame(key(egui::Key::Enter));
+
+            assert!(matches!(got.prompt, ConsentOutcome::Confirmed(_)));
+            assert_eq!(got.list_actions(), [], "{surface:?}");
+            assert_eq!(got.bar_actions(), [], "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn the_escape_that_cancels_a_prompt_closes_neither_surface() {
+        for surface in PaneSurface::ALL {
+            let mut app = app(1);
+            let pane = app.active();
+            surface.open(view(&mut app.win, pane));
+            app.settle();
+            open(&mut app.gui, &mut app.win, WindowOverlay::ConsentPrompt);
+            app.settle();
+
+            let got = app.frame(key(egui::Key::Escape));
+
+            assert!(matches!(got.prompt, ConsentOutcome::Cancelled(_)));
+            let state = view(&mut app.win, pane);
+            assert_eq!(surface.state(state), OverlayState::Open, "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn a_menu_or_the_tab_bar_popup_leaves_the_list_inert() {
+        for (menu, tab_popup) in [
+            (MenuDropdown::Open, TabBarPopup::Closed),
+            (MenuDropdown::Closed, TabBarPopup::Open),
+        ] {
+            let (mut app, _pane) = list_app(1);
+            for pressed in [egui::Key::Enter, egui::Key::Escape] {
+                let got = app.frame_under(menu, tab_popup, key(pressed));
+                assert_eq!(got.list_actions(), [], "{menu:?} {tab_popup:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dialog_leaves_the_list_inert_and_the_hidden_lists_do_not() {
+        for overlay in WindowOverlay::ALL {
+            let (mut app, pane) = list_app(1);
+            open(&mut app.gui, &mut app.win, overlay);
+            app.settle();
+            // Plain text: every dialog is offered it, and none answers to it.
+            app.frame(text("l"));
+            let query = view(&mut app.win, pane).command_history.list.query.clone();
+            // The pickers yield to the list, so they are not drawn while it is
+            // open and it must keep the keyboard.
+            let expected = match overlay.pane_list_precedence() {
+                PaneListPrecedence::Overlay => "",
+                PaneListPrecedence::PaneList => "l",
+            };
+            assert_eq!(query, expected, "{overlay:?}");
+        }
+    }
+
+    // ── a tab drag ──────────────────────────────────────────────────
+
+    #[test]
+    fn the_escape_that_cancels_a_drag_closes_neither_surface() {
+        for surface in PaneSurface::ALL {
+            let mut app = app(3);
+            let pane = app.active();
+            surface.open(view(&mut app.win, pane));
+            let held = app.drag_a_tab();
+            let is_open = |app: &mut App| surface.state(view(&mut app.win, pane));
+
+            app.frame(key(egui::Key::Escape));
+            assert_eq!(app.win.dragging_tab, None, "the drag is cancelled");
+            assert_eq!(is_open(&mut app), OverlayState::Open, "{surface:?}");
+            // The press the drag held is still down.
+            app.frame(key(egui::Key::Escape));
+            assert_eq!(is_open(&mut app), OverlayState::Open, "{surface:?}");
+
+            app.frame(vec![button(held, false)]);
+            app.settle();
+            app.frame(key(egui::Key::Escape));
+            assert_eq!(is_open(&mut app), OverlayState::Closed, "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn an_escape_in_the_frame_of_the_release_leaves_the_list_open() {
+        let (mut app, _pane) = list_app(3);
+        let held = app.drag_a_tab();
         let mut events = vec![button(held, false)];
         events.extend(key(egui::Key::Escape));
-        let got = bar_and_palette_frame(&ctx, &gui, &mut win, events);
-        assert_eq!(got.palette, PaletteAction::None);
+        assert_eq!(app.frame(events).list_actions(), []);
     }
 
     #[test]
     fn enter_during_a_drag_inserts_nothing() {
-        let (ctx, gui, mut win, _held) = dragging_window();
-        let got = bar_and_palette_frame(&ctx, &gui, &mut win, key(egui::Key::Enter));
-        assert_eq!(got.palette, PaletteAction::None);
+        let (mut app, _pane) = list_app(3);
+        app.drag_a_tab();
+        assert_eq!(app.frame(key(egui::Key::Enter)).list_actions(), []);
+    }
+
+    /// A window of three tabs with `picker` open and a tab picked up.
+    fn dragging_under(picker: WindowOverlay) -> (App, Pos2) {
+        let mut app = app(3);
+        open(&mut app.gui, &mut app.win, picker);
+        let held = app.drag_a_tab();
+        (app, held)
+    }
+
+    #[test]
+    fn a_tab_drag_leaves_an_open_picker_inert() {
+        let pickers = WindowOverlay::ALL
+            .into_iter()
+            .filter(|overlay| overlay.pane_list_precedence() == PaneListPrecedence::PaneList);
+        for picker in pickers {
+            for pressed in [egui::Key::Escape, egui::Key::Enter] {
+                let (mut app, _held) = dragging_under(picker);
+                app.frame(key(pressed));
+                let state = app.gui.overlay_state(&app.win, picker);
+                assert_eq!(state, OverlayState::Open, "{picker:?} {pressed:?}");
+            }
+            let (mut app, held) = dragging_under(picker);
+            let mut events = vec![button(held, false)];
+            events.extend(key(egui::Key::Escape));
+            app.frame(events);
+            let state = app.gui.overlay_state(&app.win, picker);
+            assert_eq!(state, OverlayState::Open, "{picker:?} on release");
+        }
+    }
+
+    // ── two panes ───────────────────────────────────────────────────
+
+    /// The history list open in the left pane, the focus in the right one, and
+    /// the layout picker open.
+    fn picker_beside_a_list(zoomed: Option<()>) -> (App, PaneId, PaneId) {
+        let (mut app, left, right) = split_app();
+        PaneSurface::CommandHistory.open(view(&mut app.win, left));
+        app.settle();
+        let tab = app.win.tabs.active_tab_mut();
+        tab.active_pane = right;
+        tab.zoomed_pane = zoomed.map(|()| right);
+        app.win.layout_picker.open();
+        app.settle();
+        (app, left, right)
+    }
+
+    #[test]
+    fn a_list_in_an_unfocused_or_hidden_pane_leaves_the_picker_the_keyboard() {
+        for zoomed in [None, Some(())] {
+            let (mut app, left, _right) = picker_beside_a_list(zoomed);
+            app.frame(text("de"));
+            let query = view(&mut app.win, left).command_history.list.query.clone();
+            assert_eq!(query, "", "{zoomed:?}");
+
+            let got = app.frame(key(egui::Key::Enter));
+
+            assert_eq!(got.list_actions(), [], "{zoomed:?}");
+            assert!(!app.win.layout_picker.is_open(), "{zoomed:?}: it chose");
+        }
+    }
+
+    #[test]
+    fn a_click_goes_to_the_list_or_the_picker_under_it_and_not_to_both() {
+        let (mut app, left, _right) = picker_beside_a_list(None);
+        let row = app.settle().label("ls");
+        let got = app.click(row);
+        assert_eq!(got.list_actions(), [(left, inserted())]);
+        assert!(app.win.layout_picker.is_open());
+
+        // Enough layouts that the picker reaches below the list, which is
+        // drawn over its upper part.
+        let (mut app, left, _right) = picker_beside_a_list(None);
+        let template = app.gui.discovered_layouts[0].clone();
+        app.gui.discovered_layouts = (0..7)
+            .map(|i| {
+                let mut layout = template.clone();
+                layout.name = format!("layout-{i}");
+                // A row is identified by its file.
+                layout.path = format!("/nonexistent/layout-{i}.toml").into();
+                layout
+            })
+            .collect();
+        let row = app.settle().label("layout-6");
+        let list = app.ctx.memory(|memory| {
+            memory
+                .area_rect(PaneSurface::CommandHistory.area_id(left))
+                .expect("the list is drawn")
+        });
+        assert!(row.y > list.bottom(), "setup: {row:?} is below {list:?}");
+        let got = app.click(row);
+        assert_eq!(got.list_actions(), []);
+        assert!(!app.win.layout_picker.is_open(), "the row was chosen");
+    }
+
+    #[test]
+    fn escape_closes_only_the_focused_panes_search_bar() {
+        let (mut app, left, right) = split_app();
+        PaneSurface::SearchBar.open(view(&mut app.win, left));
+        PaneSurface::SearchBar.open(view(&mut app.win, right));
+        app.settle();
+
+        let got = app.frame(key(egui::Key::Escape));
+
+        assert_eq!(got.bar_actions(), [(left, SearchBarAction::Close)]);
+        assert!(view(&mut app.win, right).search_state.is_open);
+    }
+
+    #[test]
+    fn typing_in_one_pane_reaches_no_other_panes_search_bar() {
+        let (mut app, left, right) = split_app();
+        PaneSurface::SearchBar.open(view(&mut app.win, left));
+        app.settle();
+        app.win.tabs.active_tab_mut().active_pane = right;
+        app.settle();
+
+        app.frame(text("x"));
+
+        assert_eq!(view(&mut app.win, left).search_state.query, "");
+    }
+
+    /// One pane with `first` opened and then `second`, by their actions.
+    fn both_open(first: PaneSurface, second: PaneSurface) -> (App, PaneId) {
+        let mut app = app(1);
+        let pane = app.active();
+        for surface in [first, second] {
+            app.action(match surface {
+                PaneSurface::SearchBar => KeyAction::OpenSearch,
+                PaneSurface::CommandHistory => KeyAction::ShowCommandHistory,
+            });
+        }
+        (app, pane)
+    }
+
+    fn query(app: &mut App, pane: PaneId, surface: PaneSurface) -> String {
+        let state = view(&mut app.win, pane);
+        match surface {
+            PaneSurface::SearchBar => state.search_state.query.clone(),
+            PaneSurface::CommandHistory => state.command_history.list.query.clone(),
+        }
+    }
+
+    #[test]
+    fn the_surface_opened_last_has_the_keyboard() {
+        use PaneSurface::{CommandHistory, SearchBar};
+        for (first, last) in [(CommandHistory, SearchBar), (SearchBar, CommandHistory)] {
+            let (mut app, pane) = both_open(first, last);
+
+            app.frame(text("l"));
+            assert_eq!(query(&mut app, pane, last), "l", "{last:?} opened last");
+            assert_eq!(query(&mut app, pane, first), "", "{last:?} opened last");
+
+            let got = app.frame(key(egui::Key::Enter));
+            let (lists, bars) = match last {
+                SearchBar => (vec![], vec![(pane, SearchBarAction::Next)]),
+                CommandHistory => (vec![(pane, inserted())], vec![]),
+            };
+            assert_eq!(got.list_actions(), lists, "{last:?}");
+            assert_eq!(got.bar_actions(), bars, "{last:?}");
+
+            // Inserting a command closes the list; Escape closes the bar.
+            if last == SearchBar {
+                app.frame(key(egui::Key::Escape));
+            }
+            assert_eq!(last.state(view(&mut app.win, pane)), OverlayState::Closed);
+            assert_eq!(first.state(view(&mut app.win, pane)), OverlayState::Open);
+            // The other has the keyboard from the next frame.
+            app.settle();
+            app.frame(text("s"));
+            assert_eq!(query(&mut app, pane, first), "s", "{first:?} takes over");
+        }
+    }
+
+    #[test]
+    fn escape_closes_only_the_surface_opened_last() {
+        use PaneSurface::{CommandHistory, SearchBar};
+        for (first, last) in [(CommandHistory, SearchBar), (SearchBar, CommandHistory)] {
+            let (mut app, pane) = both_open(first, last);
+            app.frame(key(egui::Key::Escape));
+            let state = view(&mut app.win, pane);
+            assert_eq!(last.state(state), OverlayState::Closed, "{last:?}");
+            assert_eq!(first.state(state), OverlayState::Open, "{last:?}");
+        }
+    }
+
+    #[test]
+    fn opening_an_open_surface_again_brings_it_forward() {
+        use PaneSurface::{CommandHistory, SearchBar};
+        for (first, last) in [(CommandHistory, SearchBar), (SearchBar, CommandHistory)] {
+            let (mut app, pane) = both_open(first, last);
+            app.action(match first {
+                SearchBar => KeyAction::OpenSearch,
+                CommandHistory => KeyAction::ShowCommandHistory,
+            });
+            app.frame(text("l"));
+            assert_eq!(query(&mut app, pane, first), "l", "{first:?} again");
+            assert_eq!(query(&mut app, pane, last), "", "{first:?} again");
+        }
+    }
+
+    // ── the pointer over something that hangs over a pane ───────────
+
+    #[test]
+    fn a_list_hanging_over_the_next_pane_takes_the_pointer_from_it() {
+        let (mut app, left, right) = split_app();
+        app.divider = 200.0;
+        PaneSurface::CommandHistory.open(view(&mut app.win, left));
+        let row = app.settle().label("ls");
+        let list = app.ctx.memory(|memory| {
+            memory
+                .area_rect(PaneSurface::CommandHistory.area_id(left))
+                .expect("the list is drawn")
+        });
+        assert!(list.right() > 250.0, "setup: it hangs over: {list:?}");
+        let over_right = Some(Pos2::new(250.0, row.y));
+
+        assert_eq!(
+            pointer_reach(&app.ctx, over_right, right),
+            PointerReach::Covered
+        );
+        // Its own pane is still reached through it.
+        assert_eq!(
+            pointer_reach(&app.ctx, Some(row), left),
+            PointerReach::Reaches
+        );
+        let clear = Some(Pos2::new(700.0, 580.0));
+        assert_eq!(pointer_reach(&app.ctx, clear, right), PointerReach::Reaches);
+    }
+
+    #[test]
+    fn a_search_bar_hanging_over_the_next_pane_takes_the_pointer_from_it() {
+        let (mut app, left, right) = split_app();
+        app.divider = 600.0;
+        PaneSurface::SearchBar.open(view(&mut app.win, right));
+        app.settle();
+        let bar = app.ctx.memory(|memory| {
+            memory
+                .area_rect(PaneSurface::SearchBar.area_id(right))
+                .expect("the bar is drawn")
+        });
+        assert!(bar.left() < 590.0, "setup: it hangs over: {bar:?}");
+        let over_left = Some(Pos2::new(590.0, bar.center().y));
+
+        assert_eq!(
+            pointer_reach(&app.ctx, over_left, left),
+            PointerReach::Covered
+        );
+        assert_eq!(
+            pointer_reach(&app.ctx, over_left, right),
+            PointerReach::Reaches
+        );
+    }
+
+    #[test]
+    fn a_dialog_takes_the_pointer_from_every_pane() {
+        let (mut app, left, right) = split_app();
+        app.win.layout_picker.open();
+        let over = Some(app.settle().label("Dev"));
+        for pane in [left, right] {
+            assert_eq!(pointer_reach(&app.ctx, over, pane), PointerReach::Covered);
+        }
     }
 }

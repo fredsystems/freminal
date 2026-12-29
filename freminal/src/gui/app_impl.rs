@@ -70,7 +70,9 @@ use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
-use super::window_overlay::{self, OverlayPresence};
+use super::window_overlay::{
+    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, pointer_reach,
+};
 use super::{FreminalGui, PaneBorderDrag};
 
 #[doc(hidden)]
@@ -2458,9 +2460,9 @@ impl freminal_windowing::App for FreminalGui {
         // `Open` on the frame they close, so they need no sample.
         let picker_cover = self.picker_cover(&win);
         let preset_picker_cover = self.preset_picker_cover(&win);
-        // Likewise for the command-history palette, which must not take the
-        // Enter or Escape that answers a consent prompt.
-        let palette_cover = self.palette_cover(&win);
+        // And what had the keyboard ahead of the panes: it keeps it for the
+        // frame that closes it (see `keyboard_owner`).
+        let held_overlay = self.overlay_ahead_of_panes(&win);
 
         // Every pane's program-status records, loaded once for the frame. The
         // tab bar's badges, the chrome sample and the attention drain below all
@@ -2518,12 +2520,11 @@ impl freminal_windowing::App for FreminalGui {
         let mut drawn_tab_bar_popup = chrome_damage::TabBarPopup::Closed;
         let mut drawn_tab_bar_tooltip = chrome_damage::TabBarTooltip::Idle;
         let mut drawn_tab_bar_drag = chrome_damage::TabBarDragState::Idle;
-        // For the command-history palette: a drag the bar cancels as it draws
-        // is not reported by it.
+        // A drag the bar cancels as it draws is not reported by it.
         let mut tab_drag_before_bar = chrome_damage::TabBarDragState::Idle;
 
         if show_tab_bar {
-            tab_drag_before_bar = window_overlay::TabDrag::before_bar(&win);
+            tab_drag_before_bar = TabDrag::before_bar(&win);
             let panel = match self.config.tabs.position {
                 freminal_common::config::TabBarPosition::Top => Panel::top("tab_bar"),
                 freminal_common::config::TabBarPosition::Bottom => Panel::bottom("tab_bar"),
@@ -2884,6 +2885,13 @@ impl freminal_windowing::App for FreminalGui {
                 all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
             }
 
+            // A tab drag covers the two filterable lists, for the frame that
+            // ends it as well.
+            let tab_drag = TabDrag {
+                before_bar: tab_drag_before_bar,
+                drawn: drawn_tab_bar_drag,
+            };
+
             // Preset list.  A floating overlay that yields as the layout
             // picker does, and that the layout picker yields to, so it is
             // drawn first. What it asks for is done with the deferred
@@ -2891,7 +2899,7 @@ impl freminal_windowing::App for FreminalGui {
             let preset_choice = self.show_preset_picker(
                 ctx,
                 &mut win,
-                preset_picker_cover,
+                preset_picker_cover.with_drag(tab_drag),
                 drawn_menu_dropdown,
                 drawn_tab_bar_popup,
             );
@@ -2902,7 +2910,7 @@ impl freminal_windowing::App for FreminalGui {
             self.show_layout_picker(
                 ctx,
                 &mut win,
-                picker_cover,
+                picker_cover.with_drag(tab_drag),
                 drawn_menu_dropdown,
                 drawn_tab_bar_popup,
             );
@@ -2973,36 +2981,31 @@ impl freminal_windowing::App for FreminalGui {
             // Track repaint needs across all panes.
             let mut shortest_repaint_delay: Option<std::time::Duration> = None;
 
-            // Tab rename is treated as an overlay: while the inline rename
-            // TextEdit is active, the terminal widget must release keyboard
-            // focus and stop consuming pointer events, or keystrokes would
-            // be forwarded to the PTY instead of the edit buffer.
-            let ui_overlay_open = any_menu_open
-                || drawn_tab_bar_popup == chrome_damage::TabBarPopup::Open
-                // A tab being dragged owns the pointer and Escape: the
-                // release that drops it, and the Escape that cancels it, must
-                // not reach the terminal. It also forces every frame of the
-                // drag to present in full.
-                || drawn_tab_bar_drag == chrome_damage::TabBarDragState::Dragging
-                // Every dialog and in-window text editor, the tab rename
-                // included, takes the keyboard from the terminal. The layout
-                // picker and the preset list are two: the window extent of
-                // each (old and new, from egui's area rect) is knowable but
-                // not wired into chrome damage, so it is boundable with work
-                // and falls back to a full present through
-                // `ChromeSignals::any_overlay_open`.
-                || self.modal_open(&win);
-
-            let focused_palette_input = self.focused_palette_input(
+            // Who has the keyboard, now that every dialog has drawn. The panes'
+            // search bars and command-history lists ask it, so that none of
+            // them acts on a key that is another's.
+            let keyboard = self.keyboard_owner(
                 &win,
-                palette_cover,
-                drawn_menu_dropdown,
-                drawn_tab_bar_popup,
-                window_overlay::TabDrag {
-                    before_bar: tab_drag_before_bar,
-                    drawn: drawn_tab_bar_drag,
+                KeyboardSamples {
+                    held: held_overlay,
+                    menu: drawn_menu_dropdown,
+                    tab_popup: drawn_tab_bar_popup,
+                    drag: tab_drag,
                 },
             );
+
+            // While the terminals are held back they release keyboard focus
+            // and stop consuming pointer events, or keystrokes would be sent
+            // to the PTY instead of to what has the keyboard. A dragged tab
+            // also forces every frame of the drag to present in full.
+            //
+            // `modal_open` holds them for a filterable list that is open but
+            // hidden behind a pane's surface. The layout picker and the preset
+            // list have a window extent (old and new, from egui's area rect)
+            // that is knowable but not wired into chrome damage, so they are
+            // boundable with work and fall back to a full present through
+            // `ChromeSignals::any_overlay_open`.
+            let ui_overlay_open = keyboard.holds_every_terminal() || self.modal_open(&win);
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -3129,6 +3132,7 @@ impl freminal_windowing::App for FreminalGui {
                                     .collect::<Vec<_>>(),
                                 geometry_interop::point_from_egui(pos),
                             )
+                            && pointer_reach(ui.ctx(), Some(pos), under_id) == PointerReach::Reaches
                         {
                             win.focus_pane_in_active_tab(under_id);
                         }
@@ -3566,6 +3570,7 @@ impl freminal_windowing::App for FreminalGui {
                             &present_region_for_panes,
                             split_border_hover,
                             &mut pane.life,
+                            keyboard.input_of(pane_id, PaneSurface::SearchBar),
                         )
                     });
                 #[cfg(feature = "frame-profiling")]
@@ -3708,7 +3713,7 @@ impl freminal_windowing::App for FreminalGui {
                         &mut pane.view_state.command_history,
                         content_rect,
                         pane_id,
-                        focused_palette_input.for_pane(pane_focus),
+                        keyboard.input_of(pane_id, PaneSurface::CommandHistory),
                         crate::gui::command_history::HistorySources {
                             seed,
                             recent: &pane.recent_commands,
@@ -3749,10 +3754,13 @@ impl freminal_windowing::App for FreminalGui {
                 // retarget in-flight mouse input. Tab switching is unaffected.
                 // The pointer is over at most one pane at a time, so this cannot
                 // flicker between panes within a frame.
-                let pointer_over_content = ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|pos| content_rect.contains(pos));
+                let pointer_pos = ui.ctx().pointer_hover_pos();
+                let pointer_over_content =
+                    pointer_pos.is_some_and(|pos| content_rect.contains(pos));
+                // A dialog, or another pane's search bar or list hanging over
+                // this pane, takes the pointer: neither a click nor a hover
+                // on it is meant for the pane.
+                let reach = pointer_reach(ui.ctx(), pointer_pos, pane_id);
                 // Freeze focus while dragging a pane divider so the active pane
                 // doesn't flicker between panes as the pointer moves.
                 // On release, focus is set to the pane under the
@@ -3767,6 +3775,7 @@ impl freminal_windowing::App for FreminalGui {
                 let tab_bar_pointer = crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag);
                 let should_focus = !is_active
                     && !border_drag_active
+                    && reach == PointerReach::Reaches
                     && crate::gui::panes::should_focus_inactive_pane(
                         left_clicked,
                         self.config.tabs.focus_follows_mouse,
@@ -3783,7 +3792,9 @@ impl freminal_windowing::App for FreminalGui {
                 // into the pane that was clicked. An inactive pane is focused
                 // first, as a left click does; the read finishes later and
                 // stashes the paste in that pane (`finish_clipboard_read`).
-                if middle_click_paste == MiddleClickPasteRequest::Requested {
+                if middle_click_paste == MiddleClickPasteRequest::Requested
+                    && reach == PointerReach::Reaches
+                {
                     let read_policy = self.config.security.kitty_clipboard_read;
                     super::clipboard_reads::begin_middle_click_paste(
                         &mut win,

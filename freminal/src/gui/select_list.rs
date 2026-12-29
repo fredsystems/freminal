@@ -26,7 +26,6 @@ use std::ffi::OsString;
 use egui::{Align2, Color32, Frame, Key};
 
 use super::hover_cursor::HoverAffordance;
-use super::terminal::input::PaneFocus;
 
 /// Whether the keyboard moved the selection this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,26 +283,15 @@ pub(super) enum RowLimit {
     Capped(usize),
 }
 
-/// Whether a list is the one the keyboard is for this frame.
+/// Whether a list or a search bar is the one the keyboard is for this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ListInput {
+pub enum ListInput {
     /// Its keys are taken from the frame's input, and its filter field pulls
     /// the focus.
     Takes,
     /// It is only drawn and clicked; the keyboard belongs to something else.
     /// Its filter field gives the focus up if it has it.
     Leaves,
-}
-
-impl ListInput {
-    /// What a list in a pane with `focus` may do, when this is what the list
-    /// of the focused pane may.
-    pub(super) const fn for_pane(self, focus: PaneFocus) -> Self {
-        match focus {
-            PaneFocus::Active => self,
-            PaneFocus::Inactive => Self::Leaves,
-        }
-    }
 }
 
 /// What tells one list from another.

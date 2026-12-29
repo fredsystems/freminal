@@ -1808,6 +1808,11 @@ with a running command has always stayed open when that tab or pane closed by it
 close a different one; since `R78.27` it does nothing, so only the lingering is left. So the user is asked about something that no longer exists, and
 answering has no effect.
 
+**Two related cases,** found by reading, both older than Task 78, and both when the target has become the last
+one in the window while the prompt was open. Confirming the close of a **tab** does nothing, because
+`close_tabs_by_id` refuses to close every tab. Confirming the close of a **pane** asks a second time, because
+closing the window goes through its own check. Treat both as a window close the user has confirmed.
+
 **Approach:** the prompt closes itself when its target goes, as `ConsentQueue::drop_closed_pane_prompts` does
 for protocol prompts, which leaves close prompts alone today: a pane by its id, a tab by its id, a group when
 the last of the tabs it named has gone. The list of running commands it shows can be out of date for the same
@@ -1817,29 +1822,31 @@ pane going leaves it open.
 
 ---
 
-### B.110 — Escape Closes the Search Bar of a Pane Without Focus
+### B.110 — What the One Keyboard Owner Does Not Cover Yet
 
-**Severity: Low to Medium** | **Reference: `78.C17`, `R78.29`**
+**Severity: Low to Medium** | **Reference: `78.C17`, `78.C21`, `R78.29`, `R78.32`–`R78.35`**
 
-Every pane with an open search bar draws it, and `show_search_bar` (`search.rs`) closes its bar on any Escape
-in the frame's input, without asking whether its pane has the focus. So Escape pressed in one pane also closes
-the search bar of another pane of the tab, and it is not removed from the input, so whatever else reads it
-acts as well. Found by reading; not tried in the application.
+`FreminalGui::keyboard_owner` (`window_overlay.rs`) names the one surface that has the keyboard in a frame, and
+the search bar, the command history list, the layout picker and the preset lists take keys only when it names
+them. Task 78 fixed the search bar's own faults that way. These are left, all found by reading and not tried in
+the application:
 
-**This is the same class as `78.C17`:** a key acted on by something other than what the user is typing into.
-Task 78 fixed it for the command history list, and that is the pattern to follow: only the focused pane's
-overlay takes the keyboard, and only while no prompt, dialog or menu is open or was open when the frame began.
+1. **A pane's right-click menu does not keep the keyboard from its pane's open search bar or command history
+   list.** It was left because it is a different mechanism from the other menus: each pane holds a
+   `context_menu_pos` and draws its own `egui::Area`, so it is not in egui's popup state, which is where the
+   menu bar and the tab bar popup are sampled from. It has no Escape handling either. It would become a third
+   `PaneSurface`, with an Escape that closes it.
+2. **The shortcuts for search and command history do nothing in a pane that has either open.** The terminal
+   widget skips the pane's key bindings while one is open. So the shortcut cannot bring an open surface back to
+   the front, or open the other one; the menu's "Find..." can. The order itself is right
+   (`PaneSurface::open`); only the key does not get there.
+3. **A click on the part of a list or search bar that hangs over a neighbouring pane also reaches that pane's
+   terminal** (selection, mouse report, link). It no longer gives that pane the focus. `terminal/input.rs`
+   tests only the pane's rectangle; `pointer_reach` has the answer, and would have to be passed to the widget
+   and to the pointer motion hook.
 
-**Two related cases to settle with it.** With the search bar and the command history list both open in one
-pane, a test showed that typed text reaches neither field, one Escape closes both, and Enter goes to the list
-only; decide which of the two has the keyboard, or that opening one closes the other. And by reading, a pane's
-right-click menu does not keep the keyboard from an open command history list.
-
-**Approach:** give the search bar the same decision. The window-level Escape is there for when the text field
-has lost the focus, so keep it for the focused pane. Check Enter too: it is read only when the field loses the
-focus. Tests: two panes with search open, one Escape closes only the focused one; an Escape that answers a
-prompt closes no search bar.
-**Trigger:** the next work on the search bar or on pane overlays. **Scope:** Small.
+**Trigger:** the next work on pane overlays; the command palette (Task 83) adds a surface here. **Scope:** Small
+for each.
 
 ---
 

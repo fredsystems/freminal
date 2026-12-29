@@ -3780,6 +3780,7 @@ impl FreminalTerminalWidget {
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
         pane_life: &mut crate::gui::panes::PaneLife,
+        search_input: crate::gui::select_list::ListInput,
     ) -> PaneShowOutcome {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
@@ -6176,7 +6177,7 @@ impl FreminalTerminalWidget {
         let mut search_popup_rect: Option<crate::gui::renderer::PaneDamageRect> = None;
         let mut search_popup_safety = crate::gui::search::SearchOverlaySafety::Bounded;
         if view_state.search_state.is_open {
-            let bar_frame = show_search_bar(ui, view_state, terminal_rect, pane_id);
+            let bar_frame = show_search_bar(ui, view_state, terminal_rect, pane_id, search_input);
             // Through the cache, not the `Context`: ignored pointer motion
             // would otherwise put the frame off.
             if let Some(wait) = bar_frame.changes_in {

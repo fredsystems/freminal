@@ -43,6 +43,7 @@ use super::search_worker::{
     SearchAnswer, SearchWorker, SpliceHistory, WindowWake, WorkerMessage, WorkerSlot, carry_span,
 };
 use super::select_list::ListState;
+use super::window_overlay::PaneSurface;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -2375,6 +2376,10 @@ pub struct ViewState {
     /// `recent_commands` (live OSC 133 captures) at render time.
     pub command_history: CommandHistoryState,
 
+    /// Which of the pane's search bar and command-history list was opened
+    /// last. When both are open, that one has the keyboard.
+    pub(super) last_opened_surface: PaneSurface,
+
     // ── Kitty animated image playback ──────────────────
     /// Per-image animation playback clocks (GUI-side, ephemeral), keyed by
     /// screen and image id: the two screens of a pane may hold the same id, and
@@ -2498,6 +2503,7 @@ impl Default for ViewState {
             cursor_blink_reset_pending: true,
             search_state: SearchState::default(),
             command_history: CommandHistoryState::default(),
+            last_opened_surface: PaneSurface::default(),
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,
             copy_request: CopyTracker::default(),

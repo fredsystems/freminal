@@ -720,6 +720,7 @@ impl ShowHarness {
                 &self.present_region,
                 super::terminal::SplitBorderHover::Clear,
                 &mut pane_life,
+                super::select_list::ListInput::Takes,
             );
         });
         let lock_glyph = super::icons::ChromeIcon::Lock.glyph();

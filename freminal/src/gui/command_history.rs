@@ -68,6 +68,7 @@ use super::select_list::{
     ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, show_list_content,
 };
 use super::view_state::CommandHistoryState;
+use super::window_overlay::PaneSurface;
 
 /// Cap on the number of entries listed.
 ///
@@ -438,7 +439,7 @@ pub fn show_command_history_palette(
 
     let mut action = PaletteAction::None;
 
-    Area::new(egui::Id::unique("command_history_overlay").with(pane_id))
+    Area::new(PaneSurface::CommandHistory.area_id(pane_id))
         .order(Order::Foreground)
         .pivot(Align2::CENTER_TOP)
         .fixed_pos(anchor_pos)
