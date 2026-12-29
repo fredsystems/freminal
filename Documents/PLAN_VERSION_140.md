@@ -4270,9 +4270,8 @@ its types have no caller and fail the dead-code lint.
 `f8b0f42b`.
 
 - **265.1 — Types. Done**, in one commit with 265.3. _Files:_ new `freminal/src/gui/panes/move_pane.rs`.
-The direction of a move, a
-  position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
-  _Tests:_ each direction's axis and side.
+  The direction of a move, a position in a split (first or second) and the outcome (moved, at the edge,
+  only pane), as enums. _Tests:_ each direction's axis and side.
 - **265.2 — Divider identity (`265.C2`). Done.** The drag wiring itself is checked only by the compiler:
   no test harness can run the real frame. _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`,
   `PaneBorderDrag` in `gui/mod.rs`, `benches/pane_resolution_bench.rs`.
