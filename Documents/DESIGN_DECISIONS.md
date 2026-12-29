@@ -4639,6 +4639,10 @@ Each is a `[security]` policy checked before any side effect, off or narrowest b
 
 - REP is clamped to 65535 (xterm's maximum parameter), not to the visible cell count, which would
   change the cursor column and scrollback for counts past one screen.
+  The repeats are written in one call, so one sequence can allocate up to about 1.3 MB (65,535 cells of
+  20 bytes), freed when it ends. Pieces would be smaller but far slower: in insert mode with autowrap
+  off, on a 500-column double-width row, `CSI 65535 b` costs 697 million instructions in pieces of 256,
+  175 million in pieces of 1,024 and 3.7 million in one (Task 264).
 - The title stack holds 10 entries and drops the oldest (xterm and kitty). Titles are cut to
   4096 bytes at parse time, a freminal cap, because neither reference bounds them below the OSC
   buffer.

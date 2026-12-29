@@ -8,6 +8,9 @@
 //!
 //! xterm's `dotext` (`charproc.c`) wraps first, and `WriteText` then calls
 //! `InsertChar` on the row the text lands on.
+//!
+//! REP (`CSI Ps b`) repeats are written like typed text, so they shift the row
+//! the same way: xterm's `CASE_REP` calls `dotext`.
 
 use freminal_buffer::buffer::WrapState;
 use freminal_buffer::row::RowJoin;
@@ -233,5 +236,96 @@ fn a_wide_character_that_can_never_fit_shifts_nothing() {
         assert_eq!(row_text(&state, 0), "AB");
         assert_eq!(row_text(&state, 1), "");
         assert_eq!(cursor(&state), (0, 0));
+    }
+}
+
+#[test]
+fn a_repeat_in_insert_mode_shifts_the_row() {
+    let state = run(&format!("abcdef\x1b[1;2H{INSERT}x\x1b[3b"));
+    assert_eq!(row_text(&state, 0), "axxxxbcdef");
+    assert_eq!(cursor(&state), (5, 0));
+}
+
+#[test]
+fn a_repeat_in_replace_mode_overwrites() {
+    let state = run("abcdef\x1b[1;2Hx\x1b[3b");
+    assert_eq!(row_text(&state, 0), "axxxxf");
+    assert_eq!(cursor(&state), (5, 0));
+}
+
+/// A row's cells (`+` for a continuation) and join.
+type RowPicture = (Vec<String>, RowJoin);
+
+/// Every row, scrollback included, with the cursor and its wrap state.
+fn picture(state: &TerminalState) -> (Vec<RowPicture>, (usize, usize), WrapState) {
+    let buffer = state.handler.buffer();
+    let rows = buffer
+        .rows()
+        .iter()
+        .map(|row| {
+            let cells = row
+                .cells()
+                .iter()
+                .map(|cell| {
+                    if cell.is_continuation() {
+                        "+".to_string()
+                    } else {
+                        cell.into_utf8(buffer.clusters())
+                    }
+                })
+                .collect();
+            (cells, row.join)
+        })
+        .collect();
+    (rows, cursor(state), buffer.wrap_state())
+}
+
+/// Writing `character` once and repeating it `repeats` times in insert mode,
+/// over rows that already hold text, must match typing it `repeats + 1` times.
+fn assert_repeat_matches_typing(character: &str, repeats: usize) {
+    for decawm in ["\x1b[?7h", "\x1b[?7l"] {
+        let setup = format!(
+            "abcdefgh\x1b[2;1HSECOND\x1b[3;1HTHIRD\x1b[4;1HFOURTH\x1b[1;4H{decawm}{INSERT}"
+        );
+        let repeated = run(&format!("{setup}{character}\x1b[{repeats}b"));
+        let typed = run(&format!("{setup}{}", character.repeat(repeats + 1)));
+        assert_eq!(
+            picture(&repeated),
+            picture(&typed),
+            "{decawm:?} {character:?} repeated {repeats} times"
+        );
+    }
+}
+
+#[test]
+fn a_narrow_repeat_over_several_rows_matches_typing() {
+    assert_repeat_matches_typing("x", 24);
+}
+
+#[test]
+fn a_wide_repeat_over_several_rows_matches_typing() {
+    assert_repeat_matches_typing("中", 12);
+}
+
+#[test]
+fn a_repeat_longer_than_the_screen_matches_typing() {
+    assert_repeat_matches_typing("x", 300);
+    assert_repeat_matches_typing("中", 300);
+}
+
+#[test]
+fn a_repeat_on_a_full_double_width_row_without_autowrap_matches_typing() {
+    // One repeat leaves the old text on the row; the longer ones push it off.
+    let setup = format!("\x1b#6abcde\x1b[1;2H\x1b[?7l{INSERT}");
+    for character in ["x", "中"] {
+        for repeats in [1, 255, 256, 257, 300] {
+            let repeated = run(&format!("{setup}{character}\x1b[{repeats}b"));
+            let typed = run(&format!("{setup}{}", character.repeat(repeats + 1)));
+            assert_eq!(
+                picture(&repeated),
+                picture(&typed),
+                "{character:?} repeated {repeats} times"
+            );
+        }
     }
 }

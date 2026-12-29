@@ -7,10 +7,10 @@
 //!
 //! REP used to materialise `vec![ch; count]` with `count` taken straight from
 //! the CSI parameter, so `a ESC [ 2000000000 b` requested tens of GB. The
-//! count is now clamped to xterm's `MAX_I_PARAM` (65535) and written in
-//! bounded chunks. These tests pin both halves: huge counts are cheap and
-//! behave as exactly 65535 repeats, and for in-range counts the chunked write
-//! is indistinguishable from writing the characters as ordinary text.
+//! count is now clamped to xterm's `MAX_I_PARAM` (65535). These tests pin both
+//! halves: huge counts are cheap and behave as exactly 65535 repeats, and for
+//! in-range counts REP is indistinguishable from writing the characters as
+//! ordinary text.
 
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
@@ -131,8 +131,8 @@ fn rep_equals_plain_text_on_double_width_line() {
 
 #[test]
 fn rep_equals_plain_text_from_mid_row() {
-    // Starts mid-row and with a non-default cursor, so the first chunk begins
-    // with text already on the line.
+    // Starts mid-row and with a non-default cursor, so the repeats begin with
+    // text already on the line.
     assert_rep_equals_text("xy");
 }
 
@@ -168,6 +168,19 @@ fn rep_count_at_cap_equals_plain_text() {
     let rep = run_stream(COLS, ROWS, &rep_stream("", XTERM_MAX_REPEAT));
     let text = run_stream(COLS, ROWS, &text_stream("", XTERM_MAX_REPEAT));
     assert_eq!(rep, text);
+}
+
+#[test]
+fn rep_clamp_starts_above_the_xterm_maximum() {
+    let at_cap = run_stream(COLS, ROWS, &rep_stream("", XTERM_MAX_REPEAT));
+    for above in [XTERM_MAX_REPEAT + 1, 70_000] {
+        let clamped = run_stream(COLS, ROWS, &rep_stream("", above));
+        assert_eq!(clamped, at_cap, "REP {above}");
+    }
+    // One repeat fewer ends a column earlier, so the comparison sees a single
+    // cell.
+    let below = run_stream(COLS, ROWS, &rep_stream("", XTERM_MAX_REPEAT - 1));
+    assert_ne!(below.cursor, at_cap.cursor);
 }
 
 #[test]

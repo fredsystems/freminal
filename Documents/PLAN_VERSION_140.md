@@ -3419,7 +3419,9 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   No extra fallback was needed. A follow-up sends a single character straight to the write loop, so the reference those
   comparisons use no longer runs the grouping code; the 1,200,000 screens were compared again after it, with no difference.
   The slower fuzz target is the price of the comparison, not a regression.
-- **264.3 — REP honours insert mode** (264.C1). Written and tested; waits for 264.10.
+- **264.3 — REP honours insert mode** (264.C1). **Done.** REP writes its whole count in one call. That is a **sender-controlled
+  allocation of up to about 1.3 MB** (65,535 cells of 20 bytes), bounded by `REP_MAX_COUNT` and freed when the repeat ends. Passing
+  a character and a count instead would need a second copy of the grouping rule, which was wrong twice in this task.
 - **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Waits** (`R264.1`).
 - **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
   at every row. **Done.** The same fault was in the restore of saved rows; both have a test that failed before the fix.
