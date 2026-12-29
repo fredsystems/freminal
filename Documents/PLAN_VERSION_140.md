@@ -2962,7 +2962,7 @@ joins are the same in every one.
   The crash file the run left behind differs from it in one byte that decoding ignores: same 44 operations, and
   the same failure on `main`'s code. It passes on the final code.
 - **263.C3 — Text typed in insert mode never wraps.** Found by the re-review; older than this task.
-  **Scheduled:** Task 264.
+  **Fixed** in Task 264 (264.2).
 - **263.C4 — The fuzz target fails after a resize with a partial block on the alternate screen.** Found by the
   re-review; older than this task. First reported as a buffer bug, which the trace refuted. A width change on
   the primary screen made the driver forget the known partial blocks of both screens, though only the primary
@@ -3018,7 +3018,7 @@ joins are the same in every one.
   listed this kind of fault under "not held"; it now holds it. **Audit:** the lead reported this
   function as the only site of the branch with the fault. The reviewer **refuted** that; see 263.C12 and 263.C13.
 - **263.C11 — Copying a block's lower half can copy another block's text.** Found by that audit; reproduced on
-  `d337e475`. **Scheduled:** Task 264 (`R263.21`), which holds the steps.
+  `d337e475`. **Fixed** in Task 264 (`R263.21`, 264.4), which holds the steps.
 - **263.C12 — A line move erases a block's lower half instead of moving it.** Found by that audit; older than this task,
   but **this branch made it worse**: the erase now also ends the wrap of the half's row, which splits its line. IL, RI
   and SD (`erase_blocks_met_by_lines`) and a scroll of a region above the half (`erase_blocks_crossing_seam`) took the
@@ -3034,7 +3034,7 @@ joins are the same in every one.
 - **263.C14 — What DECALN leaves of a block can vanish.** Found by the second audit by reading; run by the lead on
   `d337e475` and on this branch, with the same result. DECALN overwrites a block's lower rows and leaves its top rows in
   the scrollback, which also makes "a block only loses whole rows from the top" false. Two code comments said that and
-  are corrected. **Scheduled:** Task 264, which holds the steps.
+  are corrected. **Fixed** in Task 264 (264.5), which holds the steps.
 
 - **263.C15 — EL 0 split lines it had erased nothing from.** Found by the third audit (R57) and by running R51;
   **introduced by this branch**. With a left margin, a stale record, or the cursor right of the column a row wrapped at,
@@ -3044,9 +3044,9 @@ joins are the same in every one.
   (`R263.32`).
 - **263.C17 — A scroll inside left and right margins leaves the wrap column behind.** Found by the second audit (R51); the
   record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. Since `R263.40` no erase reads the
-  record, so that is all it does. **Scheduled:** Task 264, which holds the sizing.
+  record, so that is all it does. **Fixed** in Task 264 (264.6), which holds the sizing.
 - **263.C18 — ED 1 on the last cell of a double-width last row is not a full clear.** Found by the third audit (R62), run by
-  the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Scheduled:** Task 264.
+  the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Closed** as matching xterm (`R264.6`).
 - **263.C19 — The column a wrap landed on is not recorded.** Found by the lead building the case option A leaves;
   **introduced by this branch**. With margins turned off, reset or changed after the wrap, EL 0 over old text in a wide
   character's gap ended a real wrap. **Fixed here** (`R263.40`). Nothing needs that column any more, so it is not scheduled.
@@ -3058,13 +3058,13 @@ joins are the same in every one.
   question as 263.C20, so it demanded those splits. **Fixed here.**
 - **263.C22 — The fuzz target rarely reaches EL 0 on a wrapped row.** Found by the lead while counting for `R263.39`; the EL 0
   rules are this branch's. The 13,289 saved inputs hold 430 such erases, and the 129 committed ones hold 8. The evidence for
-  EL 0 is the comparison of two builds, not the fuzz runs. **Scheduled:** Task 264.
+  EL 0 is the comparison of two builds, not the fuzz runs. **Done** in Task 264 (264.7).
 - **263.C23 — `one` and `two` still join when EL 0 follows each word.** Older than this task, the same on `d337e475`: EL 0 past
-  column 0 ends no wrap (`R263.40`). **Scheduled:** Task 264, which holds the reproduction.
+  column 0 ends no wrap (`R263.40`). **Closed** as a limit in Task 264 (`R264.7`), which holds the reproduction.
 - **263.C24 — fish leaves some wrapped commands of wide characters in two lines.** Found by recording shells for the ECH and DCH
   question; the same on `d337e475`. fish sends `CR LF` itself at some row ends, and no wrap is marked there. On
   `d337e475` such a row could still join by a mark left from an earlier, longer command, and now it does not (10 of
-  150 random sessions, and 4 of 100 in the run with Tab and Ctrl-D; 38 of the 150 have such a row on `d337e475` too). **Scheduled:** Task 264.
+  150 random sessions, and 4 of 100 in the run with Tab and Ctrl-D; 38 of the 150 have such a row on `d337e475` too). **Closed** as fish's own choice (`R264.8`).
 
 ### Task 263 measurements
 
@@ -3332,7 +3332,7 @@ agrees to share the machine.
 
 ## Task 264 — Insert-Mode Text Never Wraps
 
-**Activated 2026-12-28.** Allocated by the maintainer from 263.C3.
+**Activated 2026-12-28.** Allocated by the maintainer from 263.C3. **All subtasks done 2026-12-29;** 263.C6 stays open.
 
 Text typed in insert mode (IRM) past the last column is lost instead of wrapping.
 
@@ -3467,7 +3467,7 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 - **264.8 — Documents.** **Done.** `DESIGN_DECISIONS.md` ("Insert Mode Wraps, and Writes a Run at a Time", "The Recorded Wrap Column",
   and corrections to two older sections), six changelog fragments and one extended. The IRM and REP entries under `docs/vt/` came with
   their fixes. The `fuzz/README.md` row is placed after the merge, by the orchestrator.
-- **264.9 — Branch review and fixes.** Eight findings. **F1:** `cargo xtask check-docs` failed, which CI runs and the lead's checks did
+- **264.9 — Branch review and fixes.** **Done.** Eight findings. **F1:** `cargo xtask check-docs` failed, which CI runs and the lead's checks did
   not. The list now runs `cargo xtask ci` and every other command of `ci.yml` that can run on Linux. **F2:** B.117. **F3:** a character
   widened from the next row left a record on a blank; fixed. **F4:** `R264.22`; fixed. **F5:** the random margin test could not fail on a mark
   on a wrong wide character; the old code puts 256 there in 30,000 sessions, the new code none; the test now counts them. **F6, F7:** two
@@ -3480,7 +3480,7 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 
 - **264.C1 — REP ignores insert mode.** Found during activation; not part of the original task. `handle_repeat_character` calls
   `insert_clusters` directly, so `CSI b` overwrites where the same typed text would shift. xterm (`CASE_REP` calls
-  `dotext`) and kitty (`screen_repeat_character` calls `screen_draw_text`) both shift. **Scheduled:** 264.3.
+  `dotext`) and kitty (`screen_repeat_character` calls `screen_draw_text`) both shift. **Fixed** in 264.3.
 
 ### Task 264 measurements
 
@@ -3496,6 +3496,9 @@ instructions that vary by tens of millions between runs. Counted this way, two r
 | `wrapping_ascii`                      | 1,972,654 | 2,017,037 | 662,135   | n/a    |
 | `wrapping_wide`                       | 2,199,467 | 2,203,470 | 1,492,333 | n/a    |
 | `replace_mid_row_ascii`               | 195,093   | 195,285   | 195,525   | +0.2%  |
+
+**On the last code commit** `keystrokes_ascii` is 1,911,720 (+1.74%), `mid_row_ascii` 289,302, `mid_row_wide` 550,117 and
+`replace_mid_row_ascii` 196,173 (+0.55%). Ordinary writing (`bench_handle_incoming_data`) costs at most 0.19% more than before the task.
 
 The two `wrapping` rows did different work before 264.2, so their change from the baseline is not a comparison. 264.2 and 264.10 do
 the same work there. The 264.10 column includes a follow-up that
