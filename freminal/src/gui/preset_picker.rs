@@ -251,6 +251,14 @@ impl PresetPicker {
         self.state.is_some()
     }
 
+    /// The egui layer the open list is drawn in.
+    pub(super) fn layer(&self) -> Option<egui::LayerId> {
+        self.state.as_ref().map(|open| match open.purpose {
+            PickerPurpose::NewTab => NEW_TAB_WINDOW.layer(),
+            PickerPurpose::Switch(_) => SWITCH_WINDOW.layer(),
+        })
+    }
+
     /// The pane the open list is to switch, if that is what it is open for.
     fn switch_target(&self) -> Option<PaneId> {
         match self.state.as_ref()?.purpose {

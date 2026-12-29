@@ -84,6 +84,11 @@ impl LayoutPicker {
         self.state.is_some()
     }
 
+    /// The egui layer the open picker is drawn in.
+    pub(super) fn layer(&self) -> Option<egui::LayerId> {
+        self.is_open().then(|| WINDOW.layer())
+    }
+
     /// Draw the picker for one frame over `layouts` and return what the user
     /// decided. `layouts_dir` is only named in the empty-library hint.
     ///
@@ -195,8 +200,10 @@ mod tests {
     use egui::{Key, Modifiers};
 
     use super::*;
-    use crate::gui::select_list::{SelectionMove, filter_by_label, show_rows};
+    use crate::gui::chrome_damage::TabBarDragState;
+    use crate::gui::select_list::{ListInput, SelectionMove, filter_by_label, show_rows};
     use crate::gui::test_support::gui_with_layout_library;
+    use crate::gui::window_overlay::{KeyboardSamples, PaneSurface, TabDrag};
     use freminal_common::config::Config;
 
     fn filter_layouts(layouts: &[LayoutSummary], query: &str) -> Vec<usize> {
@@ -763,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_bar_on_a_pane_that_is_not_active_still_covers_the_picker() {
+    fn a_search_bar_on_a_pane_that_is_not_active_leaves_the_picker_the_keyboard() {
         let (mut gui, mut win, other_id, _dir) = split_window();
         win.tabs
             .active_tab_mut()
@@ -773,12 +780,29 @@ mod tests {
             .view_state
             .search_state
             .is_open = true;
-        assert_eq!(gui.picker_cover(&win), OverlayCover::Covered);
+        assert_eq!(gui.picker_cover(&win), OverlayCover::Clear);
+        let samples = KeyboardSamples {
+            held: None,
+            menu: MenuDropdown::Closed,
+            tab_popup: TabBarPopup::Closed,
+            drag: TabDrag {
+                before_bar: TabBarDragState::Idle,
+                drawn: TabBarDragState::Idle,
+            },
+        };
+        let owner = gui.keyboard_owner(&win, samples);
+        assert_eq!(
+            owner.input_of(other_id, PaneSurface::SearchBar),
+            ListInput::Leaves
+        );
 
         let ctx = egui::Context::default();
-        assert!(enter_frame(&ctx, &mut gui, &mut win), "Enter was taken");
-        assert!(win.layout_picker.is_open());
-        assert!(gui.pending_load_layout.is_none());
+        assert!(
+            !enter_frame(&ctx, &mut gui, &mut win),
+            "the picker takes Enter"
+        );
+        assert!(!win.layout_picker.is_open());
+        assert!(gui.pending_load_layout.is_some());
     }
 
     #[test]

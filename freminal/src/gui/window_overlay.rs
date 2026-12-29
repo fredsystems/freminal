@@ -154,6 +154,12 @@ impl PaneSurface {
 }
 
 /// Who has the keyboard in a frame. See [`FreminalGui::keyboard_owner`].
+///
+/// **Dialogs and editors do not ask this.** Each reads keys whenever it is
+/// open, and [`Self::Overlay`] is worked out to agree with that, not the other
+/// way round. With one of them open it does agree. With two open both read the
+/// same key, while this names only the first. The panes' search bars and
+/// history lists, and the two filterable lists, do ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KeyboardOwner {
     /// An open dialog, editor or filterable list.
@@ -430,7 +436,7 @@ impl FreminalGui {
     }
 
     /// Sample whether anything `overlay` yields to is open: an overlay of
-    /// higher priority, or a pane's search bar or command-history palette.
+    /// higher priority, or a search bar or history list of the focused pane.
     /// Call it before any of them draws this frame (see [`OverlayCover`]).
     pub(super) fn overlay_cover(
         &self,
@@ -467,8 +473,7 @@ impl FreminalGui {
     /// - an open dialog or editor, a menu, the tab bar's popup, a tab drag;
     /// - a dialog or a drag that is ending in this frame;
     /// - a surface of the focused pane;
-    /// - an open filterable list, or the search bar of another pane that such
-    ///   a list is waiting for;
+    /// - an open filterable list;
     /// - the focused pane's terminal.
     ///
     /// A pane a zoom hides draws nothing, so its surfaces are passed over.
@@ -499,11 +504,80 @@ impl FreminalGui {
             return KeyboardOwner::Pane(pane, surface);
         }
         if let Some(list) = self.first_open(win, PaneListPrecedence::PaneList) {
-            return unfocused_search_bar(win).map_or(KeyboardOwner::Overlay(list), |pane| {
-                KeyboardOwner::Pane(pane, PaneSurface::SearchBar)
-            });
+            return KeyboardOwner::Overlay(list);
         }
         KeyboardOwner::Terminal(win.tabs.active_tab().active_pane)
+    }
+
+    /// Draw whatever has the keyboard above what it overlaps: a pane's search
+    /// bar or history list, or a filterable list. What is seen on top is then
+    /// what gets the keys and the clicks.
+    ///
+    /// Call once, at the **end** of the frame, after every change of focus.
+    /// egui resolves a frame's clicks against the order the previous frame
+    /// ended with, so a change of owner raised here gets the next click.
+    ///
+    /// Dialogs are not raised: egui draws their windows below the panes'
+    /// surfaces whatever is done here. Nothing is raised while a right-click
+    /// menu is open, which has to stay on top. A toast is painted above every
+    /// area, but a click where one overlaps the owner goes to the owner.
+    pub(super) fn raise_keyboard_owner(
+        &self,
+        ctx: &egui::Context,
+        win: &PerWindowState,
+        menu: MenuDropdown,
+        tab_popup: TabBarPopup,
+        drag: TabBarDragState,
+    ) {
+        let context_menu_open = win
+            .tabs
+            .active_tab()
+            .pane_tree
+            .iter_panes()
+            .is_ok_and(|panes| {
+                panes
+                    .iter()
+                    .any(|pane| pane.view_state.context_menu_pos.is_some())
+            });
+        if context_menu_open {
+            return;
+        }
+        let samples = KeyboardSamples {
+            held: None,
+            menu,
+            tab_popup,
+            drag: TabDrag {
+                before_bar: TabBarDragState::Idle,
+                drawn: drag,
+            },
+        };
+        let layer = match self.keyboard_owner(win, samples) {
+            KeyboardOwner::Pane(pane, surface) => Some(surface.layer(pane)),
+            KeyboardOwner::Overlay(overlay) => match overlay {
+                WindowOverlay::PresetPicker => win.preset_picker.layer(),
+                WindowOverlay::LayoutPicker => win.layout_picker.layer(),
+                WindowOverlay::ConsentPrompt
+                | WindowOverlay::TabRenameEditor
+                | WindowOverlay::TabGroupEditor
+                | WindowOverlay::SaveLayoutPrompt
+                | WindowOverlay::About
+                | WindowOverlay::Welcome => None,
+            },
+            KeyboardOwner::Menu
+            | KeyboardOwner::TabBarPopup
+            | KeyboardOwner::TabDrag
+            | KeyboardOwner::ClosingOverlay(_)
+            | KeyboardOwner::EndingTabDrag
+            | KeyboardOwner::Terminal(_) => None,
+        };
+        // Only what is on screen: raising a layer that is not drawn would
+        // leave an invisible area in the pointer's way for a frame. egui
+        // puts an area on top by itself in the frame it first appears.
+        if let Some(layer) = layer
+            && ctx.memory(|memory| memory.areas().is_visible(&layer))
+        {
+            ctx.move_to_top(layer);
+        }
     }
 
     /// Whether `overlay`, one that yields, is to stay hidden this frame. It
@@ -555,26 +629,11 @@ fn focused_surface(win: &PerWindowState) -> Option<(PaneId, PaneSurface)> {
     PaneSurface::in_front(&pane.view_state).map(|surface| (focused, surface))
 }
 
-/// A drawn pane without the focus whose search bar is open. The filterable
-/// lists wait for it as they do for the focused pane's surfaces.
-fn unfocused_search_bar(win: &PerWindowState) -> Option<PaneId> {
-    let tab = win.tabs.active_tab();
-    tab.pane_tree
-        .iter_panes()
-        .ok()?
-        .into_iter()
-        .find(|pane| {
-            pane.id != tab.active_pane
-                && tab.zoomed_pane.is_none_or(|zoomed| zoomed == pane.id)
-                && pane.view_state.search_state.is_open
-        })
-        .map(|pane| pane.id)
-}
-
 /// Whether a pane surface that a yielding overlay waits for is open: one of
-/// the focused pane's, or another drawn pane's search bar.
+/// the focused pane's. Another pane's search bar or history list does not
+/// have the keyboard, and the overlay is drawn above it.
 pub(super) fn pane_overlay_open(win: &PerWindowState) -> bool {
-    focused_surface(win).is_some() || unfocused_search_bar(win).is_some()
+    focused_surface(win).is_some()
 }
 
 #[cfg(test)]
@@ -754,6 +813,9 @@ mod tests {
         gui: FreminalGui,
         win: PerWindowState,
         divider: f32,
+        /// A pane to give the focus once this frame has drawn, as hovering
+        /// one does.
+        focus_at_end: Option<PaneId>,
     }
 
     /// What one frame decided and painted.
@@ -763,6 +825,8 @@ mod tests {
         lists: Vec<(PaneId, PaletteAction)>,
         bars: Vec<(PaneId, SearchBarAction)>,
         labels: Vec<(String, Pos2)>,
+        /// How long egui asked to wait before the next frame.
+        repaint_delay: std::time::Duration,
     }
 
     impl AppFrame {
@@ -849,6 +913,7 @@ mod tests {
             gui,
             win,
             divider: 400.0,
+            focus_at_end: None,
         }
     }
 
@@ -923,6 +988,7 @@ mod tests {
                 gui,
                 win,
                 divider,
+                focus_at_end,
             } = self;
             let raw = egui::RawInput {
                 screen_rect: Some(SCREEN),
@@ -937,6 +1003,7 @@ mod tests {
                 lists: Vec::new(),
                 bars: Vec::new(),
                 labels: Vec::new(),
+                repaint_delay: std::time::Duration::ZERO,
             };
             let output = ctx.run_ui(raw, |ui| {
                 let picker_cover = gui.picker_cover(win);
@@ -953,6 +1020,7 @@ mod tests {
                 } else {
                     bar.popup
                 };
+                let _ = gui.show_save_layout_prompt(ui.ctx());
                 let _ = gui.show_preset_picker(
                     ui.ctx(),
                     win,
@@ -962,6 +1030,8 @@ mod tests {
                 );
                 gui.show_layout_picker(ui.ctx(), win, picker_cover.with_drag(drag), menu, popup);
                 frame.prompt = win.consent.show(ui.ctx());
+                gui.show_about_window(ui.ctx());
+                gui.show_welcome_overlay(ui.ctx());
                 frame.owner = gui.keyboard_owner(
                     win,
                     KeyboardSamples {
@@ -972,6 +1042,10 @@ mod tests {
                     },
                 );
                 draw_panes(ui, win, *divider, &mut frame);
+                if let Some(pane) = focus_at_end.take() {
+                    win.tabs.active_tab_mut().active_pane = pane;
+                }
+                gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
             });
             frame.labels = output
                 .shapes
@@ -984,6 +1058,12 @@ mod tests {
                     _ => None,
                 })
                 .collect();
+            frame.repaint_delay = output
+                .viewport_output
+                .values()
+                .map(|viewport| viewport.repaint_delay)
+                .min()
+                .expect("the root viewport has output");
             output.drop_without_applying_deltas();
             frame
         }
@@ -1665,5 +1745,231 @@ mod tests {
         for pane in [left, right] {
             assert_eq!(pointer_reach(&app.ctx, over, pane), PointerReach::Covered);
         }
+    }
+
+    // ── what has the keyboard is on top ─────────────────────────────
+
+    fn area_rect(app: &App, id: egui::Id) -> Rect {
+        app.ctx
+            .memory(|memory| memory.area_rect(id))
+            .expect("the area has been drawn")
+    }
+
+    fn surface_rect(app: &App, surface: PaneSurface, pane: PaneId) -> Rect {
+        area_rect(app, surface.area_id(pane))
+    }
+
+    fn picker_id() -> egui::Id {
+        egui::Id::unique(Some("Load Layout"))
+    }
+
+    /// The identity of what the pointer at `at` would reach.
+    fn top_at(app: &App, at: Pos2) -> Option<egui::Id> {
+        app.ctx.layer_id_at(at).map(|layer| layer.id)
+    }
+
+    fn focus(app: &mut App, pane: PaneId) {
+        app.win.tabs.active_tab_mut().active_pane = pane;
+        app.settle();
+    }
+
+    /// `surface` open in the unfocused left pane, then the layout picker.
+    fn picker_over(surface: PaneSurface) -> (App, PaneId, PaneId) {
+        let (mut app, left, right) = split_app();
+        surface.open(view(&mut app.win, left));
+        app.settle();
+        focus(&mut app, right);
+        app.win.layout_picker.open();
+        app.settle();
+        (app, left, right)
+    }
+
+    #[test]
+    fn a_picker_is_drawn_above_another_panes_surfaces() {
+        for surface in PaneSurface::ALL {
+            let (app, left, _right) = picker_over(surface);
+            let both = surface_rect(&app, surface, left).intersect(area_rect(&app, picker_id()));
+            assert!(
+                both.is_positive(),
+                "setup: they overlap {surface:?} {both:?}"
+            );
+            assert_eq!(
+                top_at(&app, both.center()),
+                Some(picker_id()),
+                "{surface:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unfocused_search_bar_leaves_the_picker_the_keyboard() {
+        let (mut app, left, _right) = picker_over(PaneSurface::SearchBar);
+        app.frame(text("de"));
+        assert_eq!(view(&mut app.win, left).search_state.query, "");
+
+        let got = app.frame(key(egui::Key::Enter));
+
+        assert_eq!(got.bar_actions(), []);
+        assert!(!app.win.layout_picker.is_open(), "the picker chose");
+    }
+
+    /// Two panes with a surface each, overlapping, the left pane focused.
+    /// Returns a point both cover.
+    fn overlapping(on_left: PaneSurface, on_right: PaneSurface) -> (App, PaneId, PaneId, Pos2) {
+        for divider in [200.0, 600.0, 700.0] {
+            let (mut app, left, right) = split_app();
+            app.divider = divider;
+            focus(&mut app, right);
+            on_right.open(view(&mut app.win, right));
+            app.settle();
+            focus(&mut app, left);
+            on_left.open(view(&mut app.win, left));
+            app.settle();
+            let both =
+                surface_rect(&app, on_left, left).intersect(surface_rect(&app, on_right, right));
+            if both.is_positive() {
+                return (app, left, right, both.center());
+            }
+        }
+        panic!("{on_left:?} and {on_right:?} never overlap");
+    }
+
+    #[test]
+    fn the_focused_panes_surface_is_drawn_above_the_others() {
+        for on_left in PaneSurface::ALL {
+            for on_right in PaneSurface::ALL {
+                let (mut app, left, right, at) = overlapping(on_left, on_right);
+                for (focused, surface) in [(left, on_left), (right, on_right), (left, on_left)] {
+                    focus(&mut app, focused);
+                    assert_eq!(
+                        top_at(&app, at),
+                        Some(surface.area_id(focused)),
+                        "{on_left:?} left, {on_right:?} right, {focused} focused"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Both panes' history lists, and where the right one's row is, which the
+    /// left one hangs over.
+    fn two_lists() -> (App, PaneId, PaneId, Pos2) {
+        use PaneSurface::CommandHistory;
+        let (mut app, left, right, _) = overlapping(CommandHistory, CommandHistory);
+        let both = surface_rect(&app, CommandHistory, left).intersect(surface_rect(
+            &app,
+            CommandHistory,
+            right,
+        ));
+        let row = app
+            .settle()
+            .labels
+            .iter()
+            .find(|(text, at)| text == "ls" && both.contains(*at))
+            .map(|&(_, at)| at)
+            .expect("a row in the overlap");
+        (app, left, right, row)
+    }
+
+    #[test]
+    fn a_click_on_an_overlap_goes_to_the_owner_only() {
+        let (mut app, left, right, row) = two_lists();
+        assert_eq!(app.click(row).list_actions(), [(left, inserted())]);
+        assert_eq!(
+            PaneSurface::CommandHistory.state(view(&mut app.win, right)),
+            OverlayState::Open
+        );
+
+        let (mut app, _left, right, row) = two_lists();
+        focus(&mut app, right);
+        assert_eq!(app.click(row).list_actions(), [(right, inserted())]);
+    }
+
+    #[test]
+    fn a_click_in_the_frame_after_the_keyboard_changes_hands_goes_to_the_new_owner() {
+        let (mut app, _left, right, row) = two_lists();
+        app.frame(vec![egui::Event::PointerMoved(row)]);
+        app.focus_at_end = Some(right);
+        app.frame(Vec::new());
+
+        let got = app.frame(vec![button(row, true), button(row, false)]);
+
+        assert_eq!(got.list_actions(), [(right, inserted())]);
+    }
+
+    #[test]
+    fn raising_the_owner_asks_for_no_frame() {
+        let (mut app, _left, _right, _row) = two_lists();
+        // Past egui's fade-in, which asks for frames of its own.
+        app.settle();
+        app.settle();
+        app.settle();
+        let got = app.frame(Vec::new());
+        assert!(
+            got.repaint_delay > std::time::Duration::ZERO,
+            "{:?}",
+            got.repaint_delay
+        );
+    }
+
+    #[test]
+    fn nothing_is_raised_over_a_right_click_menu() {
+        let (mut app, _left, right, row) = two_lists();
+        let before = top_at(&app, row);
+        view(&mut app.win, right).context_menu_pos = Some(row);
+        focus(&mut app, right);
+        assert_eq!(top_at(&app, row), before);
+    }
+
+    // ── the dialogs, which do not ask who has the keyboard ──────────
+
+    #[test]
+    fn what_the_dialogs_do_with_a_key_agrees_with_the_owner() {
+        use WindowOverlay::{ConsentPrompt, SaveLayoutPrompt, TabGroupEditor, TabRenameEditor};
+        let dialogs: Vec<_> = WindowOverlay::ALL
+            .into_iter()
+            .filter(|overlay| overlay.pane_list_precedence() == PaneListPrecedence::Overlay)
+            .collect();
+        let mut disagreements = Vec::new();
+        for (index, &first) in dialogs.iter().enumerate() {
+            // `first` alone, then with each dialog after it.
+            for second in std::iter::once(None).chain(dialogs.iter().skip(index + 1).map(Some)) {
+                for pressed in [egui::Key::Escape, egui::Key::Enter] {
+                    let mut app = app(1);
+                    let opened: Vec<_> = std::iter::once(first).chain(second.copied()).collect();
+                    for &overlay in &opened {
+                        open(&mut app.gui, &mut app.win, overlay);
+                    }
+                    let before = app.settle();
+                    let got = app.frame(key(pressed));
+                    let owner = before.owner;
+                    for &overlay in &opened {
+                        let acted = app.gui.overlay_state(&app.win, overlay)
+                            == OverlayState::Closed
+                            || (overlay == WindowOverlay::ConsentPrompt
+                                && got.prompt != ConsentOutcome::Idle);
+                        if acted && owner != KeyboardOwner::Overlay(overlay) {
+                            disagreements.push((pressed, owner, overlay));
+                        }
+                    }
+                }
+            }
+        }
+        // Each dialog alone agrees. With two open both read the one key,
+        // and the dialog that is not the owner acts too.
+        let pair = |key, owner, other| (key, KeyboardOwner::Overlay(owner), other);
+        let (escape, enter) = (egui::Key::Escape, egui::Key::Enter);
+        assert_eq!(
+            disagreements,
+            [
+                pair(escape, ConsentPrompt, TabGroupEditor),
+                pair(enter, ConsentPrompt, TabGroupEditor),
+                pair(escape, ConsentPrompt, SaveLayoutPrompt),
+                pair(escape, TabRenameEditor, TabGroupEditor),
+                pair(enter, TabRenameEditor, TabGroupEditor),
+                pair(escape, TabRenameEditor, SaveLayoutPrompt),
+                pair(escape, TabGroupEditor, SaveLayoutPrompt),
+            ]
+        );
     }
 }

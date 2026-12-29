@@ -4913,6 +4913,16 @@ impl freminal_windowing::App for FreminalGui {
 
         trace!("{}", frame_time);
 
+        // Draw what has the keyboard on top, now that every change of focus
+        // and of what is open has been made.
+        self.raise_keyboard_owner(
+            ctx,
+            &win,
+            drawn_menu_dropdown,
+            drawn_tab_bar_popup,
+            drawn_tab_bar_drag,
+        );
+
         // ── Window-lifecycle requests ───────────────────────────
         //
         // Both requests below are raised from two places: the Freminal menu

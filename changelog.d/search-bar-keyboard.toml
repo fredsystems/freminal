@@ -4,4 +4,7 @@ summary = "Escape and Enter no longer act on the search bar of another pane, or 
 details = """
 With search open in two panes, Escape closed both bars. The key that answered a prompt, or the Escape that
 cancelled a tab drag, could also act on an open search bar.
+
+With search open in another pane, the layout picker stayed hidden and what you typed went to that search
+bar. The picker now opens and takes the keys.
 """

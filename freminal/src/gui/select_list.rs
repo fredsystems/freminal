@@ -309,6 +309,16 @@ pub(super) struct ListWindow {
     pub(super) row_limit: RowLimit,
 }
 
+impl ListWindow {
+    /// The egui layer [`show_list_window`] draws this window in.
+    ///
+    /// `Foreground` is the order of the panes' search bars and history lists,
+    /// so that whichever of them has the keyboard can be drawn above the rest.
+    pub(super) fn layer(self) -> egui::LayerId {
+        egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(Some(self.title)))
+    }
+}
+
 /// What the user decided in a list this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ListOutcome {
@@ -340,7 +350,10 @@ pub(super) fn show_list_window<T: ListItem>(
 ) -> ListOutcome {
     let mut outcome = ListOutcome::Idle;
 
+    let layer = window.layer();
     egui::Window::new(window.title)
+        .id(layer.id)
+        .order(layer.order)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
