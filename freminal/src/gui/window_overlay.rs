@@ -23,8 +23,8 @@
 //!
 //! [`FreminalGui::keyboard_owner`] answers that for a frame with one
 //! [`KeyboardOwner`]. The command-history list and the search bar take keys
-//! only when it names them ([`KeyboardOwner::input_of`]), the two filterable
-//! lists only when it names them
+//! only when it names them ([`KeyboardOwner::input_of`]), the filterable
+//! lists (presets, layouts and the command palette) only when it names them
 //! ([`FreminalGui::yielding_overlay_cover`]), and it holds every terminal
 //! back while something that belongs to no pane has the keyboard
 //! ([`KeyboardOwner::holds_every_terminal`]).
@@ -75,8 +75,9 @@ listed_enum! {
     /// for all of them is what keeps two overlays from each yielding to the
     /// other, which would hide both while they still held the keyboard.
     ///
-    /// Yielding is each overlay's own choice: only the two filterable lists
-    /// do, and the others are drawn whenever they are open.
+    /// Yielding is each overlay's own choice: only the filterable lists do
+    /// (the presets, the layouts and the command palette), and the others are
+    /// drawn whenever they are open.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum WindowOverlay {
         /// The consent prompt at the head of the window's queue (paste,
@@ -97,6 +98,9 @@ listed_enum! {
         PresetPicker,
         /// The filterable list of layouts.
         LayoutPicker,
+        /// The command palette. It closes rather than hides when something it
+        /// yields to is open (see [`super::command_palette`]).
+        CommandPalette,
     }
 }
 
@@ -163,7 +167,7 @@ impl PaneSurface {
 /// open, and [`Self::Overlay`] is worked out to agree with that, not the other
 /// way round. With one of them open it does agree. With two open both read the
 /// same key, while this names only the first. The panes' search bars and
-/// history lists, and the two filterable lists, do ask.
+/// history lists, and the filterable lists, do ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KeyboardOwner {
     /// An open dialog, editor or filterable list.
@@ -195,10 +199,11 @@ impl KeyboardOwner {
         }
     }
 
-    /// Whether every pane's terminal is to be held back.
+    /// Whether this owner holds every pane's terminal back.
     ///
-    /// Not for a closing owner: the terminal widget holds its input back for
-    /// the frame after a hold ends. Nor for a pane's surface, which holds
+    /// Not a closing owner: the terminal widget holds its input back for the
+    /// frame after a hold ends, and [`FreminalGui::hold_terminals`] holds the
+    /// frame in which an overlay closes. Nor a pane's surface, which holds
     /// back its own pane only, in the widget.
     pub(super) const fn holds_every_terminal(self) -> bool {
         match self {
@@ -404,7 +409,8 @@ impl WindowOverlay {
             | Self::About
             | Self::Welcome
             | Self::PresetPicker
-            | Self::LayoutPicker => PresenceSource::Sampled,
+            | Self::LayoutPicker
+            | Self::CommandPalette => PresenceSource::Sampled,
             Self::ConsentPrompt | Self::TabRenameEditor | Self::TabGroupEditor => {
                 PresenceSource::OwnSignal
             }
@@ -420,7 +426,9 @@ impl WindowOverlay {
             | Self::SaveLayoutPrompt
             | Self::About
             | Self::Welcome => PaneListPrecedence::Overlay,
-            Self::PresetPicker | Self::LayoutPicker => PaneListPrecedence::PaneList,
+            Self::PresetPicker | Self::LayoutPicker | Self::CommandPalette => {
+                PaneListPrecedence::PaneList
+            }
         }
     }
 
@@ -466,6 +474,7 @@ impl FreminalGui {
             WindowOverlay::Welcome => self.welcome.is_open(),
             WindowOverlay::PresetPicker => win.preset_picker.is_open(),
             WindowOverlay::LayoutPicker => win.layout_picker.is_open(),
+            WindowOverlay::CommandPalette => win.command_palette.is_open(),
         })
     }
 
@@ -475,6 +484,41 @@ impl FreminalGui {
         WindowOverlay::ALL
             .into_iter()
             .any(|overlay| self.overlay_state(win, overlay) == OverlayState::Open)
+    }
+
+    /// Whether any overlay is open as a frame begins, for
+    /// [`Self::hold_terminals`]. Sample it before any of them draws.
+    pub(super) fn overlays_as_frame_begins(&self, win: &PerWindowState) -> OverlayState {
+        OverlayState::from_open(self.modal_open(win))
+    }
+
+    /// Whether every terminal of `win` is held back in this frame, asked once
+    /// every dialog and list has drawn: something that belongs to no pane has
+    /// the keyboard, an overlay is open, or one was open as the frame began.
+    ///
+    /// The last is for an overlay that closes in this frame, whose input still
+    /// holds the text and keys it acted on. A list opened by its shortcut and
+    /// answered in its first frame is closed by now, and no earlier frame held
+    /// the terminals for the widget to carry over.
+    ///
+    /// The widget holds its input for one frame more, so typing reaches the
+    /// terminal again in the second frame after the closing one. When only the
+    /// start of the frame holds, a follow-up frame is asked for to be that one
+    /// frame more: the next key press must not be.
+    pub(super) fn hold_terminals(
+        &self,
+        win: &mut PerWindowState,
+        keyboard: KeyboardOwner,
+        at_start: OverlayState,
+    ) -> bool {
+        if keyboard.holds_every_terminal() || self.modal_open(win) {
+            return true;
+        }
+        let closed_in_this_frame = at_start == OverlayState::Open;
+        if closed_in_this_frame {
+            win.follow_up.request();
+        }
+        closed_in_this_frame
     }
 
     /// Whether an overlay of higher priority than `overlay` is open.
@@ -665,6 +709,7 @@ impl FreminalGui {
             WindowOverlay::Welcome => Some(window_layer(WELCOME_TITLE)),
             WindowOverlay::PresetPicker => win.preset_picker.layer(),
             WindowOverlay::LayoutPicker => win.layout_picker.layer(),
+            WindowOverlay::CommandPalette => win.command_palette.layer(),
         }
     }
 
@@ -776,6 +821,9 @@ mod tests {
             WindowOverlay::Welcome => gui.welcome.open(),
             WindowOverlay::PresetPicker => win.preset_picker.open(),
             WindowOverlay::LayoutPicker => win.layout_picker.open(),
+            WindowOverlay::CommandPalette => {
+                win.command_palette.open(win.tabs.active_tab().active_pane);
+            }
         }
     }
 
@@ -784,9 +832,17 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_picker_yields_to_every_other_overlay() {
+    fn the_command_palette_yields_to_every_other_overlay() {
         assert_eq!(
             WindowOverlay::ALL.last(),
+            Some(&WindowOverlay::CommandPalette)
+        );
+    }
+
+    #[test]
+    fn the_layout_picker_yields_to_every_overlay_but_the_command_palette() {
+        assert_eq!(
+            WindowOverlay::ALL.iter().rev().nth(1),
             Some(&WindowOverlay::LayoutPicker)
         );
     }
@@ -1139,6 +1195,7 @@ mod tests {
             let output = ctx.run_ui(raw, |ui| {
                 let picker_cover = gui.picker_cover(win);
                 let preset_cover = gui.preset_picker_cover(win);
+                let palette_cover = gui.command_palette_cover(win);
                 let held = gui.overlay_ahead_of_panes(win);
                 let before_bar = TabDrag::before_bar(win);
                 let bar = gui.show_tab_bar(win, ui, &status_look);
@@ -1160,6 +1217,7 @@ mod tests {
                     popup,
                 );
                 gui.show_layout_picker(ui.ctx(), win, picker_cover.with_drag(drag), menu, popup);
+                gui.show_command_palette(ui.ctx(), win, palette_cover.with_drag(drag), menu, popup);
                 frame.prompt = win.consent.show(ui.ctx());
                 gui.show_about_window(ui.ctx());
                 gui.show_welcome_overlay(ui.ctx());
@@ -1655,9 +1713,11 @@ mod tests {
 
     #[test]
     fn a_tab_drag_leaves_an_open_picker_inert() {
-        let pickers = WindowOverlay::ALL
-            .into_iter()
-            .filter(|overlay| overlay.pane_list_precedence() == PaneListPrecedence::PaneList);
+        // The command palette closes instead, which its own tests cover.
+        let pickers = WindowOverlay::ALL.into_iter().filter(|overlay| {
+            overlay.pane_list_precedence() == PaneListPrecedence::PaneList
+                && *overlay != WindowOverlay::CommandPalette
+        });
         for picker in pickers {
             for pressed in [egui::Key::Escape, egui::Key::Enter] {
                 let (mut app, _held) = dragging_under(picker);
@@ -2397,6 +2457,7 @@ mod tests {
             WindowOverlay::Welcome => Some(window("Welcome to Freminal")),
             WindowOverlay::PresetPicker => Some(window("New Tab with Preset")),
             WindowOverlay::LayoutPicker => Some(window("Load Layout")),
+            WindowOverlay::CommandPalette => Some(window("Command Palette")),
         }
     }
 

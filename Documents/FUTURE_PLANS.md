@@ -2039,6 +2039,11 @@ left, and each does nothing the user can see in the state named:**
 | Copy, the two command-output copies    | the text is blank, or its rows have gone                                                   | **not known to the GUI:** the text is on the PTY thread                        |
 | Paste, Paste Unsafe                    | the clipboard has no text                                                                  | **not known to the GUI:** the clipboard is read asynchronously                 |
 
+**And one the other way round, greyed although its key does something.** Fold All is greyed when no finished block
+would draw a new fold. If one of those blocks has not been recorded as folded yet, the key records it, folds nothing
+the user can see, and **clears the selection** (`ViewState::fold_all`). The answer is right, since there is nothing to
+fold; it is the key that should leave the selection alone. Whoever audits this table should check both directions.
+
 **Not in the list, on purpose:** Reload Config with no file, and Reset Terminal in a pane whose program has exited,
 change nothing but are **available and explain themselves**. Each raises a message that says why, which a greyed row
 could not. The rule (`R83.13`): grey an action when it is inert, silent, and the state is knowable; leave it available

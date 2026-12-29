@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "ui"
+summary = "Text typed into the layout picker or a dialog the instant it opens is no longer sent to the shell as well."
+details = """
+This could happen when a shortcut opened it and your typing both answered and closed it before the
+screen was redrawn, for example on a busy machine.
+"""

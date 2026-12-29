@@ -930,6 +930,10 @@ limit = 10000
 #                                             selecting an entry inserts it on the prompt
 #                                             without sending Enter)
 #
+#   Command palette:
+#     open_command_palette = "Ctrl+Shift+P"  (search the actions and run one;
+#                                             Enter runs it, Escape closes)
+#
 #   Pane management:
 #     split_vertical   = "Ctrl+Shift+Pipe"   (split focused pane left | right)
 #     split_horizontal = "Ctrl+Shift+Minus"  (split focused pane top / bottom)

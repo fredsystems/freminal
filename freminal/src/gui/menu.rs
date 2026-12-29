@@ -600,8 +600,8 @@ impl super::FreminalGui {
         }
     }
 
-    /// Render the "Window" dropdown menu contents: "New Window", then the
-    /// zoom entries.
+    /// Render the "Window" dropdown menu contents: "New Window", the zoom
+    /// entries, then "Command Palette...".
     ///
     /// The zoom entries only enqueue their `KeyAction` onto
     /// `win.pending_menu_actions`; `dispatch_menu_action` forwards it to the
@@ -622,6 +622,15 @@ impl super::FreminalGui {
                 win.pending_menu_actions.push(action);
                 ui.close();
             }
+        }
+        ui.separator();
+        let palette = ui.add_enabled(
+            self.applies(KeyAction::OpenCommandPalette, win),
+            self.menu_button_for("Command Palette...", KeyAction::OpenCommandPalette),
+        );
+        if palette.clicked() {
+            win.pending_menu_actions.push(KeyAction::OpenCommandPalette);
+            ui.close();
         }
     }
 

@@ -571,6 +571,12 @@ pub(super) struct PerWindowState {
     /// when the list opened.
     pub(super) preset_picker: super::preset_picker::PresetPicker,
 
+    /// The command palette of this window.
+    ///
+    /// Opened by `KeyAction::OpenCommandPalette` and rendered every frame
+    /// while open. A chosen action is queued with the menu actions.
+    pub(super) command_palette: super::command_palette::CommandPalette,
+
     /// The clipboard reads this window asked the windowing layer for and has
     /// not been answered: OSC 52 queries, and pastes requested through the
     /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the

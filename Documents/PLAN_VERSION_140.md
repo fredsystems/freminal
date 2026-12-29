@@ -3249,6 +3249,30 @@ By the orchestrator, 2026-12-29.
     Preset..." opens the list and then chooses from it, so a preset is applied that nobody picked. The hands-on
     checklist has a step for it. Presets are not in a release yet, so the changelog entry leaves this route out
     and names only the lists users already have.
+- **`R83.15`** — fixed here: a list that opens and closes between two frames held nothing back, so its text and
+  Enter also went to the shell. Only the dialogs were sampled as the frame began. It is in scope because this branch
+  asserts that one surface has the keyboard, and must not ship a counterexample. Reproduced by test for the palette,
+  the preset and layout lists and the Save Layout prompt, and fixed for every window overlay by one rule
+  (`FreminalGui::hold_terminals`) that the app and the test harness share. The same code is in v0.13.4.
+  - _A cost:_ after any overlay closes, typing reaches the terminal in the second frame, not the first as before.
+    The rule asks for the frame between, so no key press has to cause it.
+  - The closing frame is presented in full.
+- **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
+  own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
+  no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell.
+- **`R83.16`** — **not** fixed here: a key held when a list closes goes on repeating into the shell. Split off as
+  **Task 266**, in v0.14.0, because it is on `main`, and its fix changes key handling for every terminal.
+  - _Reproduced by test,_ four repeats after the choice: the palette (running Toggle Menu Bar) and the preset list
+    each send four Enters. **Command history sends the chosen command and then four Enters, so a command it promises
+    only to insert is run.** A quick tap is not affected.
+  - _Expected from reading, not reproduced:_ a held Escape leaks the same way. Task 266 reproduces or disproves it.
+  - _The fix to make:_ remember the keys pressed while the terminal is held back, and drop their repeats until each
+    is released.
+  - _The fix not to make, though it looks simpler:_ ignore every repeat whose press the terminal never saw. That
+    also drops a key that was already down when the window gained focus, which works today.
+  - Until then the hands-on checklist says that holding Enter still reaches the shell.
+- **A greyed best match is scrolled into view, without being highlighted** (approved with 83.4), so that the user
+  sees why Enter does nothing. Refusing to act is acceptable; refusing and explaining nothing is not.
 
 **Two opposite choices about exhaustiveness, both meant.** `action_applicability` matches every `KeyAction`, so an
 action added by another branch does not compile until it says when it applies: there, every branch must answer. The
@@ -3265,8 +3289,8 @@ In order. Each ends with the version's three verification commands.
 | 83.1 | `260.C2` fixed, `260.C8` tested, B.119 and B.120 written                         | the `C2` test fails on the old code      | the `C8` test fails                     | Done    |
 | 83.2 | `260.C6`: menu and action open one name prompt; no timestamp fallback            | `site-data`, `changelog check`           | tests beyond `save_layout_tests` change | Done    |
 | 83.3 | A held Enter chooses nothing (`R83.7`)                                           | a test for each list and the prompt      | an existing test relies on a repeat     | Done    |
-| 83.4 | `match_rank.rs`; ranking and unavailable rows in `select_list`, opt-in           | the other lists' tests unedited          | one of them needs editing               | Planned |
-| 83.5 | The palette, its overlay, action, binding and menu entry; `R83.9` fixes and list | `site-data`; one key does one thing      | `KeyboardOwner` needs a new rule        | Planned |
+| 83.4 | `match_rank.rs`; ranking and unavailable rows in `select_list`, opt-in           | the other lists' tests unedited          | one of them needs editing               | Done    |
+| 83.5 | The palette, its overlay, action, binding and menu entry; `R83.9` fixes and list | `site-data`; one key does one thing      | `KeyboardOwner` needs a new rule        | Done    |
 | 83.6 | User docs, changelog, hands-on fixes, whole-branch review                        | `ci`, `changelog check`, `check-windows` | a fault class that is also on `main`    | Planned |
 
 83.4 and 83.5 share a commit, because the lints refuse code nothing calls. The maintainer's hands-on

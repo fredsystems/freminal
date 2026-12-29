@@ -9,6 +9,7 @@ use freminal_common::config::{FreminalToastCategory, KittyClipboardReadPolicy};
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
+use super::action_applicability::ActionApplicability;
 use super::group_editor::GroupEditor;
 use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::reflow_anchors::follow_reflow;
@@ -1439,11 +1440,17 @@ impl super::FreminalGui {
             KeyAction::LoadLayout => win.layout_picker.open(),
             // The layout is saved once the prompt has a name for it.
             KeyAction::SaveLayout => self.open_save_layout_prompt(),
+            // Opening an open palette resets its filter and selection. Where
+            // it would not be seen, it is not opened.
+            KeyAction::OpenCommandPalette => {
+                if self.action_applicability(action, win) == ActionApplicability::DoesNothing {
+                    return;
+                }
+                win.command_palette.open(win.tabs.active_tab().active_pane);
+            }
             // These have no behaviour yet. A user may already have bound one,
             // so it must do nothing quietly and cost no frame.
-            KeyAction::OpenCommandPalette
-            | KeyAction::EnterHintsMode
-            | KeyAction::ToggleLigatures => {
+            KeyAction::EnterHintsMode | KeyAction::ToggleLigatures => {
                 trace!("{action:?} is not available yet");
                 return;
             }
@@ -3019,11 +3026,7 @@ mod follow_up_tests {
     fn actions_without_behaviour_yet_request_nothing() {
         let (mut gui, mut win) = app_with_window(1);
 
-        for action in [
-            KeyAction::OpenCommandPalette,
-            KeyAction::EnterHintsMode,
-            KeyAction::ToggleLigatures,
-        ] {
+        for action in [KeyAction::EnterHintsMode, KeyAction::ToggleLigatures] {
             assert_eq!(
                 follow_up_after(&mut gui, &mut win, action),
                 FollowUpFrame::NotNeeded,
