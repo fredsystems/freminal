@@ -318,20 +318,22 @@ where
 
 /// Reads `T` from a table, and fails with `message` for any other value.
 ///
-/// This check is needed for safety: `ParseDetail` does not make it redundant.
-/// A derived struct is also read from an array, field by field, so under
-/// `[presets]`, `env = ["SECRET"]` (an `env` written one level too high, as a
-/// list) would load as a preset named `env` whose first field, a theme name, is
-/// `SECRET`. That is no parse error, so `ParseDetail` never sees it, and
+/// Used for the `[presets]` and `[custom_themes]` sections and their entries.
+/// The check is needed because a derived struct is also read from an array,
+/// field by field, so a list would load as an entry. For presets this is a
+/// matter of safety, which `ParseDetail` does not cover: under `[presets]`,
+/// `env = ["SECRET"]` (an `env` written one level too high, as a list) would
+/// load as a preset named `env` whose first field, a theme name, is `SECRET`.
+/// That is no parse error, so `ParseDetail` never sees it, and
 /// [`Preset::validate`] then quotes the name it refuses, as it should for a
 /// theme name. Errors from inside the table are `T`'s own.
-struct TableOnly<T> {
+pub(crate) struct TableOnly<T> {
     message: &'static str,
     target: PhantomData<T>,
 }
 
 impl<T> TableOnly<T> {
-    const fn new(message: &'static str) -> Self {
+    pub(crate) const fn new(message: &'static str) -> Self {
         Self {
             message,
             target: PhantomData,

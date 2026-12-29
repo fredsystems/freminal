@@ -1888,6 +1888,11 @@ if a test needs loosening, or if a paired preview and revert action appears.
   `config.rs`; `lib.rs`. The types, `ConfigPartial`, the merge arm and the section's own checks.
   Nothing uses it yet. _Tests:_ the guard test extended; a save and reload; two layers; a bad colour, a
   wrong ANSI count, a blank name and a built-in name are each refused. _Stop:_ it needs merging by name.
+  **Done 2026-12-29.** `preset.rs` changed too: its check that a value is a table (`TableOnly`) is now
+  shared within the crate, with no change in behaviour. Spaces around a name are ignored when it is
+  compared with built-in names. Open question, needed before 79.5 (`Q79.19`): a later release may add a
+  built-in theme with the name of a user's theme, and refusing the name on load would then stop freminal
+  from starting. Until it is ruled, the name is refused on load.
 - **79.5 — Use custom themes everywhere.** _Files:_ `custom_theme.rs`, `config.rs`, `preset.rs`,
   `effective_theme.rs`, `pane_preset.rs`, `window.rs`, `visual_preview.rs`, `settings.rs`,
   `settings_theme.rs`, `settings_presets.rs`, `settings_dispatch.rs`, `app_impl.rs`. Themes are looked

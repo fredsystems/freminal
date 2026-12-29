@@ -17,6 +17,7 @@ use crate::buffer_states::modes::theme::ColorScheme;
 use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
+use crate::custom_theme::CustomThemesConfig;
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 pub use crate::parse_detail::ParseDetail;
 use crate::preset::PresetsConfig;
@@ -79,6 +80,9 @@ pub struct Config {
     // "no presets", or deleting the last one would bring back those of an
     // earlier file such as the system config.
     pub presets: PresetsConfig,
+    /// Colour themes of your own, one `[custom_themes.NAME]` table each. `foreground`, `background` and `ansi` (16 colours) are required; `cursor`, `cursor_text`, `selection_bg` and `selection_fg` are optional. Every colour is written `"#rrggbb"`. A name must not be blank or that of a built-in theme, whatever the case. When more than one configuration file has a `[custom_themes]` section, the one read last is used on its own: themes from different files are not combined. There are none by default.
+    // Always written, even when empty, for the same reason as `presets`.
+    pub custom_themes: CustomThemesConfig,
     /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
@@ -133,6 +137,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             selection: SelectionConfig::default(),
             presets: PresetsConfig::default(),
+            custom_themes: CustomThemesConfig::default(),
             keybindings: KeybindingsConfig::default(),
             managed_by: None,
             startup: StartupConfig::default(),
@@ -2396,6 +2401,7 @@ struct ConfigPartial {
     pub keyboard: Option<KeyboardConfig>,
     pub selection: Option<SelectionConfig>,
     pub presets: Option<PresetsConfig>,
+    pub custom_themes: Option<CustomThemesConfig>,
     pub keybindings: Option<KeybindingsConfig>,
     pub managed_by: Option<String>,
     pub startup: Option<StartupConfig>,
@@ -2497,6 +2503,10 @@ impl Config {
         // remove a preset.
         if let Some(presets) = partial.presets {
             self.presets = presets;
+        }
+        // Replaced as a whole too, so that a later file can remove a theme.
+        if let Some(custom_themes) = partial.custom_themes {
+            self.custom_themes = custom_themes;
         }
         if let Some(keybindings) = partial.keybindings {
             // Merge override maps: later layers add to / overwrite earlier ones.
@@ -2624,6 +2634,10 @@ impl Config {
         }
 
         self.presets
+            .validate()
+            .map_err(|error| ConfigError::Validation(error.to_string()))?;
+
+        self.custom_themes
             .validate()
             .map_err(|error| ConfigError::Validation(error.to_string()))?;
 
@@ -3287,6 +3301,7 @@ pub(crate) mod test_env {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::custom_theme::{CustomTheme, ThemeColor};
     use crate::preset::{Preset, PresetEnv};
 
     /// Minimal wrapper used to assert the TOML key/value form of
@@ -4841,6 +4856,20 @@ mode = "none"
             .presets
             .by_name
             .insert("work".to_owned(), preset.clone());
+        let gray = ThemeColor::new(1, 2, 3);
+        let custom_theme = CustomTheme {
+            foreground: gray,
+            background: gray,
+            ansi: [gray; 16],
+            cursor: Some(gray),
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        };
+        original
+            .custom_themes
+            .by_name
+            .insert("mine".to_owned(), custom_theme.clone());
         original
             .keybindings
             .overrides
@@ -5040,6 +5069,11 @@ mode = "none"
             Some(&preset),
             "presets section dropped"
         );
+        assert_eq!(
+            loaded.custom_themes.get("mine"),
+            Some(&custom_theme),
+            "custom_themes section dropped"
+        );
 
         // Exhaustiveness guard: this destructure has NO `..` rest pattern, so
         // adding a new field to `Config` breaks compilation here until the
@@ -5073,6 +5107,7 @@ mode = "none"
             keyboard: _,
             selection: _,
             presets: _,
+            custom_themes: _,
             keybindings: _,
             managed_by: _,
             startup: _,
