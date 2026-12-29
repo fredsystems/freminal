@@ -38,7 +38,7 @@ use freminal_common::buffer_states::{
 use freminal_common::themes::ThemePalette;
 
 use crate::reflow_log::ReflowGeneration;
-use crate::snapshot::BufferExtent;
+use crate::snapshot::{BufferExtent, OutputGeneration};
 
 pub struct PtyRead {
     pub buf: Vec<u8>,
@@ -312,10 +312,12 @@ pub enum InputEvent {
     /// Erase the scrollback buffer, leaving the visible display intact.
     ///
     /// Triggered by the `ClearScrollback` `KeyAction`. The PTY thread calls
-    /// `buffer_mut().erase_scrollback()` and resets `requested_scroll_offset` to 0
-    /// (the GUI must also reset its local `ViewState::scroll_offset` so the
-    /// next frame renders from the live view). The scrollback the view was
-    /// scrolled into is gone, so the view returns to the bottom.
+    /// `TerminalEmulator::clear_scrollback`, which erases the scrollback,
+    /// resets the requested scroll offset to 0 and advances the output
+    /// generation, so that whoever holds a copy of the buffer's text knows it
+    /// is out of date. The GUI must also reset its local
+    /// `ViewState::scroll_offset` so the next frame renders from the live view:
+    /// the scrollback it was scrolled into is gone.
     ClearScrollback,
     /// Reset the terminal to its power-on state.
     ///
@@ -423,6 +425,10 @@ const _: () = assert!(size_of::<InputEvent>() <= 56);
 pub struct SearchCorpus {
     /// The buffer rows this corpus covers.
     pub extent: BufferExtent,
+    /// The buffer's output generation when the corpus was cut.
+    pub output_generation: OutputGeneration,
+    /// How long the PTY thread took to cut it, which paces the next request.
+    pub cut_cost: std::time::Duration,
     /// The newest reflow generation at the moment the corpus was cut.
     ///
     /// Row numbers in the corpus are those of the buffer after that reflow

@@ -69,6 +69,9 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("scroll_down", "ScrollDown"),
     ("scroll_region", "ScrollRegion"),
     ("scroll_up", "ScrollUp"),
+    ("search_corpus_compacted", "SearchCorpus"),
+    ("search_corpus_compressed", "SearchCorpus"),
+    ("search_corpus_torn_block", "SearchCorpus"),
     ("splice_command_block", "CommandBlock"),
     ("splice_placement", "PlaceImage"),
     ("splice_placement_inside_clipped", "Unscroll"),
@@ -293,6 +296,76 @@ fn compressed_rows(session: &Session) -> usize {
         .count()
 }
 
+/// The state the cut of the seed `name` meets: the run, with every oracle, of
+/// the operations before it. The whole seed then passes.
+fn before_the_cut(name: &str) -> Session {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+    let input = decode_input(&bytes);
+    let (last, before) = input.ops.split_last().expect("the seed has operations");
+    assert_eq!(
+        *last,
+        Op::SearchCorpus,
+        "{name}: the seed ends with the cut"
+    );
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(before, input.header.snapshot_spacing),
+        Ok(()),
+        "{name}"
+    );
+    assert_eq!(run_bytes(&bytes), Ok(()), "{name}");
+    session
+}
+
+/// Retained rows that are compacted and not packed into a block.
+fn compacted_rows(session: &Session) -> usize {
+    session
+        .buffer()
+        .rows()
+        .iter()
+        .filter(|row| row.is_compact() && !row.is_evicted())
+        .count()
+}
+
+#[test]
+fn the_compacted_search_seed_cuts_over_compacted_rows() {
+    let session = before_the_cut("search_corpus_compacted");
+    assert!(compacted_rows(&session) > 0);
+    assert_eq!(compressed_rows(&session), 0);
+}
+
+#[test]
+fn the_compressed_search_seed_cuts_over_compressed_rows() {
+    let session = before_the_cut("search_corpus_compressed");
+    assert!(compressed_rows(&session) > 0);
+}
+
+/// The block's top row has been evicted, and what is left of it is packed.
+#[test]
+fn the_torn_block_search_seed_cuts_over_a_block_without_its_top_row() {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join("search_corpus_torn_block"));
+    let input = decode_input(&bytes);
+    let packing = input
+        .ops
+        .iter()
+        .position(|op| family(op) == "CompactIdle")
+        .expect("the seed compacts");
+    let mut torn = Session::new(input.header);
+    assert_eq!(torn.run(&input.ops[..packing], 1), Ok(()));
+    let first_row_of_block = torn.buffer().rows()[0]
+        .cells()
+        .iter()
+        .find_map(freminal_buffer::cell::Cell::multicell)
+        .expect("the oldest retained row holds part of the block");
+    assert!(first_row_of_block.dy() > 0, "it is not the block's top row");
+
+    let session = before_the_cut("search_corpus_torn_block");
+    assert!(
+        session.buffer().rows()[0].is_evicted(),
+        "that row is compressed at the cut"
+    );
+}
+
 /// Run the operations of the seed `name` up to and including the `nth`
 /// (zero-based) operation of the family `wanted`, and return the session.
 fn run_through(name: &str, wanted: &str, nth: usize) -> Session {
@@ -389,8 +462,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 49 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 49, "{seen:?}");
+    // 50 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 50, "{seen:?}");
 }
 
 /// The scrollback limit drops the top row of a block whose lower rows are

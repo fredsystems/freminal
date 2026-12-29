@@ -1,0 +1,9 @@
+kind = "performance"
+area = "search"
+prs = [753]
+summary = "Searching a large scrollback no longer freezes the window."
+details = """
+Searches run in the background, and the search bar says "Searching…" when one takes more than a moment.
+With 100,000 lines and a costly regular expression, the window used to stop for about 0.6 seconds each time
+new output arrived.
+"""

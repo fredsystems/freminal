@@ -59,9 +59,9 @@ use super::{
             vertex::{BackgroundBuild, ListedBackgrounds, build_background_instances_listed},
         },
         search::{
-            SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
-            show_search_bar,
+            SearchBarAction, matches_to_highlights, scroll_to_match_and_send, show_search_bar,
         },
+        search_reply::take_reply,
     },
     alt_text::HostPlatform,
     coords::{encode_egui_mouse_pos_as_usize, flat_index_for_cell, running_block_extent},
@@ -4241,19 +4241,22 @@ impl FreminalTerminalWidget {
         let raw_cursor_blink = frame_cursor.raw_blink;
 
         // Search: request the full buffer from the PTY thread when needed,
-        // then run (or re-run) the search against the cached corpus.
-        let search_error: Option<String> = if view_state.search_state.is_open {
+        // and let the search thread work on it. The reply is taken even while
+        // search is closed, so a late one is not kept and its cost is known.
+        // Nothing here waits for the search.
+        let reply = take_reply(search_buffer_rx, &mut view_state.search_state);
+        if view_state.search_state.is_open {
             // Corpus exchange. `step_corpus` accepts whatever the PTY thread
             // has sent (matches are stable row numbers, so a slightly old
             // corpus is correct for the rows it holds) and asks for a fresh one
-            // only when the buffer extent has moved on and the last request is
+            // only when the buffer has changed since and the last request is
             // old enough. At scrollback capacity the extent advances with every
             // evicted row, so a reply that must equal the live extent is never
             // accepted.
-            let reply = search_buffer_rx.try_iter().last();
             match view_state.search_state.step_corpus(
                 reply,
                 snap.extent(),
+                snap.output_generation,
                 view_state.applied_reflow,
                 time,
             ) {
@@ -4272,37 +4275,10 @@ impl FreminalTerminalWidget {
                 crate::gui::view_state::CorpusRequest::NotNeeded => {}
             }
 
-            // Run search if query/mode changed or we just got a new buffer.
-            if view_state.search_state.needs_refresh() {
-                if let (Some(buffer), Some(extent)) = (
-                    view_state.search_state.cached_full_buffer.as_ref(),
-                    view_state.search_state.last_known_extent,
-                ) {
-                    let query = view_state.search_state.query.clone();
-                    let regex_mode = view_state.search_state.regex_mode;
-                    let case_sensitive = view_state.search_state.case_sensitive;
-                    // Corpus row `i` is buffer row `extent.row_base + i`.
-                    let (found, err) = run_search(
-                        &query,
-                        regex_mode,
-                        case_sensitive,
-                        buffer,
-                        &view_state.search_state.cached_full_buffer_widths,
-                        &view_state.search_state.cached_full_buffer_clusters,
-                        extent.row_base,
-                    );
-                    view_state.search_state.replace_matches(found);
-                    err
-                } else {
-                    // No corpus yet: `step_corpus` has already requested one.
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+            view_state
+                .search_state
+                .advance_search(view_state.applied_reflow);
+        }
 
         // Cursor-only state captured before the PaintCallback closure (which
         // requires `Send + Sync + 'static`).  `is_cursor_only` is moved into
@@ -6190,8 +6166,8 @@ impl FreminalTerminalWidget {
         }
 
         // ── Search overlay ───────────────────────────────────────────
-        // Run search refresh when query changed (outside the !snap.skip_draw block
-        // to ensure it fires even on identical content frames). Also update
+        // Draw the bar and submit an edited query (outside the !snap.skip_draw
+        // block to ensure it fires even on identical content frames). Also update
         // the cross-frame search-overlay damage state
         // unconditionally, every frame the widget runs -- not gated on
         // whether a full rebuild happened -- because the bar's own
@@ -6200,13 +6176,12 @@ impl FreminalTerminalWidget {
         let mut search_popup_rect: Option<crate::gui::renderer::PaneDamageRect> = None;
         let mut search_popup_safety = crate::gui::search::SearchOverlaySafety::Bounded;
         if view_state.search_state.is_open {
-            let bar_frame = show_search_bar(
-                ui,
-                view_state,
-                terminal_rect,
-                search_error.as_deref(),
-                pane_id,
-            );
+            let bar_frame = show_search_bar(ui, view_state, terminal_rect, pane_id);
+            // Through the cache, not the `Context`: ignored pointer motion
+            // would otherwise put the frame off.
+            if let Some(wait) = bar_frame.changes_in {
+                cache.request_repaint_after(wait);
+            }
             match bar_frame.action {
                 SearchBarAction::Next => {
                     view_state.search_state.next_match();
@@ -6221,6 +6196,9 @@ impl FreminalTerminalWidget {
                 }
                 SearchBarAction::None => {}
             }
+            // The bar may have just edited the query. Sent now, the search
+            // thread's wake brings the frame that shows the result.
+            view_state.search_state.submit_query();
 
             // Convert the bar's shadow-expanded logical paint rect into a
             // `PaneDamageRect`, relative to `terminal_rect` -- the search
@@ -9429,6 +9407,9 @@ mod overlay_paint_damage_tests;
 
 #[cfg(test)]
 mod password_lock_damage_tests;
+
+#[cfg(test)]
+mod search_frame_tests;
 
 #[cfg(test)]
 mod text_sizing_page_damage_tests;

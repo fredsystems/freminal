@@ -1308,10 +1308,10 @@ impl Buffer {
     /// extra real rows above the normal window. Every call to that method
     /// stores its result into `merge_cache` unconditionally — fast path,
     /// slow path, or no-op path alike. A second, differently-windowed
-    /// caller of it — such as a search corpus builder that always wants the
-    /// plain `extra_rows == 0` window regardless of the GUI's current fold
-    /// state — therefore misses the cached fingerprint, takes the fallback,
-    /// and replaces `merge_cache` with its own window.
+    /// caller of it — one that always wants the plain `extra_rows == 0`
+    /// window regardless of the GUI's current fold state — therefore misses
+    /// the cached fingerprint, takes the fallback, and replaces `merge_cache`
+    /// with its own window.
     ///
     /// The GUI's per-frame chars/tags path (`interface.rs`'s
     /// `flatten_visible`) tolerates this: it only re-invokes the incremental
@@ -1336,6 +1336,14 @@ impl Buffer {
     /// without being the snapshot path's own incremental-merge consumer
     /// should use this method rather than
     /// [`Self::visible_as_tchars_and_tags_extended`], for the same reason.
+    ///
+    /// ## Who calls it
+    ///
+    /// No production code. It is the reference the incremental flatten is
+    /// compared with in tests. It is public because integration tests, and
+    /// fuzz targets for [`Self::visible_as_tchars_tags_widths_full_merge`],
+    /// are separate builds. Text for search comes from
+    /// [`Self::search_text_corpus`].
     #[must_use]
     pub fn visible_as_tchars_and_tags_full_merge(
         &mut self,
@@ -1352,6 +1360,10 @@ impl Buffer {
     ///
     /// The returned vectors are plain owned copies of a full merge, parallel
     /// to one another exactly as the cached flatten's are.
+    ///
+    /// Called by the method above, and otherwise only by tests and fuzz
+    /// targets: with [`Self::scrollback_as_tchars_tags_widths`] it is the
+    /// reference for [`Self::search_text_corpus`].
     #[must_use]
     pub fn visible_as_tchars_tags_widths_full_merge(
         &mut self,
@@ -2018,7 +2030,10 @@ impl Buffer {
     /// Returns `(vec![], vec![], vec![], vec![])` for the alternate screen
     /// buffer, which never accumulates scrollback.
     ///
-    /// Pass `scroll_offset = 0` when calling from the PTY thread.
+    /// No production code calls this. Tests, benchmarks and a fuzz target do,
+    /// directly or through the emulator's `data_and_format_data_for_gui`.
+    /// Reading text this way restores every compressed row; to read it
+    /// without that, use [`Self::search_text_corpus`].
     pub fn scrollback_as_tchars_and_tags(
         &mut self,
         scroll_offset: usize,
@@ -2034,6 +2049,10 @@ impl Buffer {
     ///
     /// Returns five empty vectors for the alternate screen buffer and when no
     /// scrollback exists.
+    ///
+    /// Called by the method above, and otherwise only by tests and fuzz
+    /// targets: with [`Self::visible_as_tchars_tags_widths_full_merge`] it is
+    /// the reference for [`Self::search_text_corpus`].
     pub fn scrollback_as_tchars_tags_widths(&mut self, scroll_offset: usize) -> FlattenVectors {
         // Alternate buffer has no scrollback.
         if self.kind == BufferType::Alternate {
@@ -2063,9 +2082,8 @@ impl Buffer {
                 auto_detect,
             );
 
-        // A full-scrollback flatten (the Ctrl-F search-buffer
-        // path) is the only caller that reads cold scrollback history in
-        // bulk. `rows_as_tchars_and_tags_cached` just built (or reused) a
+        // This reads cold scrollback history in bulk.
+        // `rows_as_tchars_and_tags_cached` just built (or reused) a
         // `RowCacheEntry` per row, and reading a compact row's cells along
         // the way (in `flatten_row`) also warmed its `OnceCell` decompaction
         // memo — so every compact row now momentarily holds three

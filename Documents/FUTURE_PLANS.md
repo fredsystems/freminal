@@ -924,21 +924,36 @@ the text; check the cost against `bench_region_scroll` and the callgrind region 
 next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
 tests per scroll kind).
 
-### B.66 — Translate a Stale Search Corpus Through the Reflow Log
+### B.66 — Searches Dropped by Output That Scrolls Both Ways
 
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8)**
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8), narrowed by Task 81 (81.C14)**
 
-A search corpus reply carries the reflow generation it was cut at, and the GUI drops a reply
-older than the pane's applied generation (`step_corpus`, `freminal/src/gui/view_state.rs`), so
-stale row numbers never reach the matches. Output that renumbers rows every batch, such as a
-status-line application streaming under a scroll region whose top margin is the first row, can
-overtake each reply, and search then refreshes only when the output pauses. Correct, but less
-fresh than it could be.
+**What is left.** Results can still be dropped, or a search abandoned, while a program keeps
+renumbering rows in steps that do not merge: scrolling above a pinned line and unscrolling in turn, or
+scrolling regions with different bottom lines. (The second is read from the code, not reproduced.)
+It takes one of:
 
-**Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)` when
-every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
-gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
-**Scope:** Small (the corpus reply path and its tests).
+- between two frames, steps times the matches in the rows they renumber passing 250,000
+  (`SEARCH_TRANSLATION_BUDGET`): 43 steps when a 124 by 50 window is full of pinned matches;
+- more than 2,048 unmerged steps during one search (`SEARCH_CHAIN_STAGE_LIMIT`).
+
+**What a user would see:** results that appear and vanish, or "Searching…", until the output stops.
+Then the search comes back by itself.
+
+**History.** This entry was once broader: any output that renumbered rows on every batch, such as an
+application streaming under a status line, could overtake each corpus, and search refreshed only when
+the output paused. The method first proposed, translating a late corpus through
+`reflow_since(reply.reflow)`, could not work: the GUI acknowledges a reflow in the frame it applies it
+and the log then drops those entries, so by the time a late reply arrives the log no longer reaches back
+to it. Task 81 did what the entry named as the alternative. The pane keeps the splices it has followed
+since its last request and brings late corpora and results up to date through them, and an ordinary
+one-way stream merges into one step however long it runs.
+
+**Approach (design open):** merge a scroll with the unscroll that undoes it, or carry matches in more
+than one frame. **Trigger:** a report of search results flickering or not arriving during output.
+**Scope:** Small to medium.
+
+---
 
 ### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
 
@@ -992,6 +1007,9 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 ### B.74 — Refresh the Search Corpus After In-Place Edits
 
 **Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
+
+**Status: done in Task 81 (81.8, v0.14.0, 2026-12-27)**, with a generation advanced by every change of
+text. This entry is kept for its history and describes the code before that task.
 
 The GUI's search corpus is refreshed only when the buffer's extent changes
 (`freminal/src/gui/search.rs`), so while a search is open, a match on text that an in-place edit
@@ -1350,6 +1368,41 @@ as `pane_border_colors` does. Tests: both limits over every bundled theme.
 **Trigger:** the next chrome surface that needs a warning colour, or a report that broadcast mode is
 hard to see on a light theme.
 **Scope:** Small.
+
+---
+
+### B.85 — Bulk Decompression Costs Rows Times Blocks
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C4)**
+
+`Buffer::ensure_decompressed` (`freminal-buffer/src/buffer/compression.rs`) loops over every row of
+the buffer once for each compressed block it restores, looking for the rows that belong to it. A
+range covering the whole scrollback therefore costs rows times blocks: about 39 million steps at the
+100,000-row maximum, with 256 rows to a block. A full-width reflow takes this path. Restoring one or
+two blocks, as scrolling does, is not affected in practice.
+
+**Approach:** walk the block map once, decoding each block when its first row is reached and restoring
+rows as they are visited. Keep the recovery for a corrupt block and the debug check on live row
+counts. Measure with `bench_scroll_into_compressed_region` and the `compressed` IDs of
+`reflow_full_depth` and `reflow_full_depth_100k`. **Trigger:** the next change to reflow or scrollback
+compression, or a report of a slow resize with a large scrollback. **Scope:** Small.
+
+---
+
+### B.86 — Paste-Guard Patterns: Unnamed Limits and Per-Frame Compilation
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C6)**
+
+The Settings window compiles every paste-guard pattern on every frame its list is shown, only to
+colour the invalid ones (`freminal/src/gui/settings.rs`). Both that check and the guard itself
+(`PasteGuard::rebuild`, `freminal/src/gui/paste_guard.rs`) call `Regex::new`, so their size limits
+are the `regex` crate's defaults rather than named, tested constants. The patterns are the user's own
+configuration, so this is wasted work and not a hole.
+
+**Approach:** one compile function with named limits, used by both. Settings keeps each pattern's
+verdict and recomputes it only when the text changes. Choose the limit against real patterns: 1 MiB,
+which the OSC 99 filter uses, already refuses `(?i)\w{0,60}zq`. **Trigger:** the next change to the
+paste guard or its Settings section. **Scope:** Small.
 
 ---
 
@@ -1931,6 +1984,153 @@ from iTerm2, WezTerm, or Windows Terminal.
 </details>
 
 <!-- markdownlint-enable MD033 -->
+
+---
+
+### B.96 — Output Can Stall After a Dropped Consent Request
+
+**Severity: Medium if confirmed** | **Reference: Task 81 (cleanup entry 81.C18)**
+
+**What a user would see:** the terminal appears to hang. Output stops part-way and carries on only when
+something unrelated happens, such as a key press or a focus change.
+
+**Read from the code, not reproduced.** A program's image-file request can hold back the output that follows
+it until the user answers. When the queue to the GUI is full, the request is refused instead
+(`refuse_dropped_command`, `freminal/src/gui/pty.rs`), after the point where that batch resumes held output.
+Nothing was found that arms a timer afterwards, so the held output waits for the next event of any kind.
+
+**Approach:** first a test that fills the queue, sends an image-file request with output behind it, and
+shows that the output does not arrive with no further event. If it does arrive, close this entry with what
+delivers it. If it does not, resume held output after a refusal. **Trigger:** the next change to consent or
+to the PTY thread's loop. **Scope:** Small.
+
+---
+
+### B.98 — Local Gates Miss What CI Builds
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C24)**
+
+Five gaps. The first three were found when every platform failed on a pull request whose branch had passed
+every check on the list:
+
+- **Nothing builds the merge result.** CI builds the branch merged with `main`. A method removed on one side
+  and called on the other merges without a conflict and does not compile.
+- **`cargo xtask check-msrv` does not check the minimum version locally.** It runs whichever compiler is on
+  the path: 1.101.0 in the dev shell, not 1.96.0. It passes there whatever the code needs.
+- **`cargo xtask check-macos` leaves out `freminal` and `freminal-notify`**, since one build script needs
+  Apple's headers. A stand-in C compiler that writes empty files is enough to lint both from Linux.
+- **`cargo xtask lint-typos` is not on the list of mandatory checks in `agents.md`.** Of the local commands,
+  only `lint` and `ci` include it. It reads test data as well as prose: it failed on a two-letter search
+  pattern that no reviewer would question.
+- **A merge can compile and still fail lint.** Two branches each added lines to one function, and together
+  they passed the 100-line limit. `cargo check` on the merge result passes there, so checking it is not
+  enough.
+
+**Approach:** an `xtask` command that writes out the merge of `HEAD` and `origin/main` (`git merge-tree
+--write-tree`, `git archive`) and runs `cargo xtask lint` and the fuzz crate's clippy on it, added
+to the list of checks before a pull request in `agents.md`; a 1.96.0 toolchain in the dev shell
+that `check-msrv` selects, and a failure when the compiler is not the declared version; the stand-in
+compiler for `check-macos`. **Trigger:** the next change to `xtask` or the dev shell. **Scope:** Small.
+
+---
+
+### B.99 — Two Branches Can Give Different Entries the Same Number
+
+**Severity: Low** | **Reference: Task 81 (`R81.44`, `R81.45`)**
+
+Entries here are numbered by hand on each branch. Two branches that take the same number merge without a
+conflict, and one identifier then names two entries. Tasks 81 and 265 both took B.92; it was found by reading
+all the branches. **This entry collided too, while it was being written:** it and the one above were numbered
+B.98 and B.97, and Task 78 took B.97 on its own branch at about the same time.
+
+**Approach:** a check that no `### B.N` or `### C.N` heading in this file repeats. Run by CI, which builds the
+merge result, it catches a collision with anything already on `main`. Two open branches still collide unseen
+until the first one merges. **Trigger:** the next collision, or work on the documentation checks. **Scope:**
+Small.
+
+---
+
+### B.100 — Narrowing a Pane Loses Text, and a Minimum Width Cannot Fix It
+
+**Severity: Medium** | **Reference: Task 81 (cleanup entry 81.C26)**
+
+**History.** A narrow pane wraps each long line into many rows, and every row counts against the scrollback limit. Rows
+over the limit are dropped, oldest first, and widening the pane does not bring them back. Measured with 5,000
+lines of 44 characters and the default limit of 10,000 rows, taken from 80 columns to a narrow width and back:
+
+| Narrow width | Lines left of 5,000 |
+| ------------ | ------------------- |
+| 1 column     | 228                 |
+| 2 columns    | 456                 |
+| 10 columns   | 2,005               |
+
+**Enlarged text.** A text sizing block (OSC 66) that is wider than the pane is blanked in the reflow. A
+character at three times the size is lost at 2 columns and survives at 3 (reproduced).
+
+**Why a bigger minimum is not the fix.** Resizes now stop at 2 columns, enough for an ordinary wide character
+and no more. The history loss follows from the row count at any width. A block can be up to 49 columns wide
+(scale 7, width 7), so a minimum that kept every block would be wider than many real panes. The fix has to be
+to stop dropping text.
+Nested splits can leave a pane this narrow in a window of ordinary size (shown by a test of the layout code).
+
+**Approach, undecided:** count whole lines and not rows against the limit, or put off dropping rows after a
+narrowing until new output arrives. Both raise the memory a narrow pane may hold, so either needs a bound.
+Keep a block that does not fit in the stored row and leave it undrawn, rather than blank it.
+**Trigger:** a report of history lost after a resize, or the next change to the scrollback limit or to
+reflow (B.10). **Scope:** Medium.
+
+---
+
+### B.101 — Places That Do Not Use the Minimum Pane Width
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C27, `R81.49`)**
+
+A terminal is never narrower than two columns (`MIN_COLUMNS`). Three places do not use that value. None of them
+loses text.
+
+- **The size shown while resizing** (`start_resize_overlay` in `freminal/src/gui/app_impl.rs`) has its own
+  minimum of 1. A window under two cells wide shows 1 column while the screen has 2.
+- **Recordings** (`InputEvent::Resize` in `freminal/src/gui/pty.rs`) store the width that was asked for, before
+  `handle_resize_event` raises it. **This is harmless today:** every resize the GUI sends comes from
+  `pane_grid`, which never gives fewer than 2. Nothing at that point enforces it, so a new sender asking for
+  less would record a width the terminal never had, and nothing would fail.
+
+- **The size a new pane is recorded as starting at** (`reported_spawn_grid` and `spawn_grid` in
+  `freminal/src/gui/pty.rs`) is read before `TerminalEmulator::new` raises it. A pane asked to start at 1
+  column is noted as 1 while it has 2, so the next frame sends one resize that changes nothing. The comments
+  there say the two sizes are the same.
+
+**Approach:** take the starting size from the emulator after it is built, use `MIN_COLUMNS` for the readout, and record the width the emulator has after the resize.
+**Home of the recording half:** Task 259 (GUI-originated changes in recordings, v0.14.0), which works in the
+same code and should take it when it runs. **Trigger for the
+other two:** the next change to the resize readout or to how a pane is spawned.
+Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
+
+---
+
+### B.105 — Search All the Text, However Long It Is Written Out
+
+**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C30, `R81.52`)**
+
+Search reads at most 256 MiB of text (`SEARCH_TEXT_LIMIT` in `freminal/src/gui/search_engine.rs`), from the
+newest rows. Past that the bar says "Older rows not searched". The buffer stores the text of a repeated text sizing
+block (OSC 66) or long combining sequence once, up to 4,096 bytes for one column, but a search needs it written
+out for each. A full default scrollback of such blocks at 200 columns would be about 8 GB (calculated).
+
+**The limit is cheap to reach.** `CSI b` repeats the last character, so 3,441 bytes of output wrote out to 484 MB
+(measured). It does not take a deliberate flood: a legitimate program that prints long grapheme clusters can cost
+the user the search of older rows.
+
+**The full fix:** keep such rows as stored, and write each out only while it is scanned. Everything is then
+searched and only one long row is held at a time.
+
+**Why it was not done:** the memory had to be bounded at once, because the fault is so cheap to trigger, and the
+limit does that whatever is sent. Ordinary text stays under it: 100,000 full rows of 200 columns are 20 MB of
+ASCII or 80 MB of four-byte characters, against 256 MiB. The full fix changes what the search thread keeps
+between queries, from finished text to the copy of the buffer, and with it the memory of every ordinary search.
+
+**Trigger:** a user who sees "Older rows not searched" with real text, which long grapheme clusters make
+plausible, or a second consumer of the search text that needs all of it. **Scope:** Medium.
 
 ---
 

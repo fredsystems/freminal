@@ -53,6 +53,10 @@ pub(crate) mod corpus_files {
 /// Edge sizes sit next to the usual ones: the narrowest grids (1 to 5), the
 /// classic 80 and 132, and 256 and 300, which a bare byte could never reach.
 /// 11 is one past 10, the width the right-margin seeds were written for.
+///
+/// A resize stops at two columns, so in a target that sizes an emulator the
+/// entry 1 gives two; only a buffer built with it has one. It stays, because
+/// taking it out would change the width every saved input asks for.
 pub const COLUMN_SIZES: [usize; 15] = [1, 2, 3, 4, 5, 8, 10, 11, 20, 40, 80, 132, 200, 256, 300];
 
 /// The terminal heights, in rows, a header byte selects.

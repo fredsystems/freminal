@@ -14,17 +14,26 @@
 //! The decided behaviour is the kitty / xterm one: a glyph wider than the
 //! line is discarded, and the text around it is unaffected.
 
+use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::state::internal::TerminalState;
 
 /// U+4E2D, display width 2.
 const WIDE: &str = "\u{4e2d}";
 
+/// A headless emulator whose screen starts at this size. It is built at the
+/// size and not resized to it, because a resize stops at two columns.
 fn headless(cols: usize, rows: usize) -> TerminalEmulator {
     let (mut emulator, _write_rx) = TerminalEmulator::new_headless(None);
-    assert!(
-        emulator.set_win_size(cols, rows, 8, 16).is_ok(),
-        "resize a headless emulator"
-    );
+    let (write_tx, _rx) = crossbeam_channel::unbounded();
+    let size = FreminalTerminalSize {
+        width: cols,
+        height: rows,
+        pixel_width: cols * 8,
+        pixel_height: rows * 16,
+    };
+    emulator.internal = TerminalState::with_size(write_tx, None, &size);
+    assert_eq!(emulator.internal.win_size(), (cols, rows));
     emulator
 }
 

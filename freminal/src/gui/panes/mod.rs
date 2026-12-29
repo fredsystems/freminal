@@ -22,6 +22,9 @@ pub(crate) mod copy_request;
 mod pane_life;
 pub(crate) mod pointer_hover;
 pub(crate) mod reflow_anchors;
+/// For `benches/search_bench.rs`, which times following a reflow.
+#[doc(hidden)]
+pub use reflow_anchors::follow_reflow as follow_reflow_for_bench;
 
 pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
 

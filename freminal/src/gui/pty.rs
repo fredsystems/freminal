@@ -48,6 +48,7 @@ use freminal_windowing::{RepaintProxy, WindowId};
 use super::pane_exit::{ChildInput, HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
 use super::pane_spawn_site::PaneSpawnChoice;
 use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
+use super::search_reply::{SearchReplySender, search_reply_channel};
 
 /// Ask the system allocator to release free heap pages back to the OS.
 ///
@@ -1158,7 +1159,9 @@ fn forward_window_command(
 /// What an input event did to the scrollback rows the idle tick maintains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollbackTouch {
-    /// The event neither changed nor read any scrollback row.
+    /// The event left every scrollback row as it was. A search corpus is
+    /// such an event: it reads compacted and compressed rows without
+    /// restoring them.
     Untouched,
     /// The event resized the window or erased the scrollback. A resize can
     /// rebuild every scrollback row as uncompacted (a reflow) and moves the
@@ -1190,6 +1193,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::WordCharactersChange(_)
         | InputEvent::Consent { .. }
+        | InputEvent::RequestSearchBuffer
         | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
         // A reset clears the screen and can discard scrollback, like an
         // erase, so the tick must look again.
@@ -1197,7 +1201,6 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
             ScrollbackTouch::Reshaped
         }
         InputEvent::ScrollView { .. }
-        | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. } => ScrollbackTouch::Read,
     }
@@ -1217,8 +1220,8 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
 /// - the event resized the window, erased scrollback or read it
 ///   ([`ScrollbackTouch`]).
 ///
-/// Only a scroll offset change, a search-buffer request and a selection
-/// extraction count as reads of scrollback. A snapshot build while the view is
+/// Only a scroll offset change and a selection extraction or lookup count as
+/// reads of scrollback. A search corpus restores nothing. A snapshot build while the view is
 /// scrolled back, and output that rewrites rows already in view, also read
 /// scrollback rows (decompacting them and warming their caches) but arm
 /// nothing. The cost is bounded by the window height: at most one window's
@@ -2360,7 +2363,7 @@ pub fn spawn_pty_tab(
     let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
     let window_cmd_budget = WindowCommandBudget::default();
     let (clipboard_tx, clipboard_rx) = clipboard_channel();
-    let (search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+    let (search_buffer_tx, search_buffer_rx) = search_reply_channel();
     let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
 
@@ -2470,7 +2473,7 @@ fn spawn_pty_consumer_thread(
     input_rx: Receiver<InputEvent>,
     window_cmd_tx: Sender<WindowCommand>,
     clipboard_tx: Sender<String>,
-    search_buffer_tx: Sender<SearchCorpus>,
+    search_buffer_tx: SearchReplySender,
     child_exit_rx: Option<Receiver<ChildExitStatus>>,
     arc_swap: Arc<ArcSwap<TerminalSnapshot>>,
     repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
@@ -2661,7 +2664,7 @@ fn spawn_pty_consumer_thread(
                 |emulator: &mut TerminalEmulator,
                  msg: std::result::Result<InputEvent, crossbeam_channel::RecvError>,
                  clipboard_tx: &crossbeam_channel::Sender<String>,
-                 search_buffer_tx: &crossbeam_channel::Sender<SearchCorpus>,
+                 search_buffer_tx: &SearchReplySender,
                  child_life: ChildLife|
                  -> InputOutcome {
                     let Ok(event) = msg else {
@@ -2848,16 +2851,16 @@ fn spawn_pty_consumer_thread(
                             // matches as stable row numbers and detect a stale
                             // corpus even at scrollback capacity.
                             let corpus = emulator.internal.handler.search_corpus(0);
-                            let _ = search_buffer_tx.send(corpus);
+                            // Never blocks: the GUI may not read this reply for
+                            // a long time, or at all.
+                            search_buffer_tx.send(corpus);
                         }
                         InputEvent::ClearScrollback => {
-                            // Drop every scrollback row; the visible display
-                            // is unaffected. Also reset the PTY-side
-                            // requested_scroll_offset so snapshots immediately render
-                            // from the live view (the GUI resets its local
-                            // ViewState::scroll_offset in parallel).
-                            emulator.internal.handler.buffer_mut().erase_scrollback();
-                            emulator.set_requested_scroll_offset(0);
+                            // Also resets the PTY-side scroll offset, so
+                            // snapshots render the live view at once (the GUI
+                            // resets its local `ViewState::scroll_offset` in
+                            // parallel).
+                            emulator.clear_scrollback();
                         }
                         InputEvent::ResetTerminal => reset_terminal(emulator, child_life),
                     }
@@ -4639,7 +4642,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, _search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
 
@@ -4829,6 +4832,7 @@ mod tests {
         write_rx: Receiver<PtyWrite>,
         visibility: PaneVisibilityHandle,
         reader_shutdown: Arc<AtomicBool>,
+        search_buffer_rx: Receiver<SearchCorpus>,
     }
 
     /// Start a headless consumer thread with a fake child-exit channel.
@@ -4838,7 +4842,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
@@ -4876,6 +4880,7 @@ mod tests {
             write_rx,
             visibility,
             reader_shutdown,
+            search_buffer_rx,
         }
     }
 
@@ -4976,6 +4981,86 @@ mod tests {
             Ok(PaneDeath::Held(ChildInput::Never))
         );
         assert!(reader_shutdown.load(Ordering::Acquire));
+    }
+
+    /// Ask the consumer for a corpus and wait for it.
+    fn corpus_from(h: &ExitHarness) -> SearchCorpus {
+        h.input_tx.send(InputEvent::RequestSearchBuffer).unwrap();
+        h.search_buffer_rx
+            .recv_timeout(EXIT_WAIT)
+            .expect("a corpus")
+    }
+
+    /// The GUI's own changes to the buffer make a corpus cut before them
+    /// stale, though no output arrives.
+    #[test]
+    fn clearing_the_scrollback_and_resetting_advance_the_output_generation() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        let before = corpus_from(&h).output_generation;
+
+        h.input_tx.send(InputEvent::ClearScrollback).unwrap();
+        let cleared = corpus_from(&h).output_generation;
+        assert!(cleared > before);
+
+        h.input_tx.send(InputEvent::ResetTerminal).unwrap();
+        assert!(corpus_from(&h).output_generation > cleared);
+    }
+
+    #[test]
+    fn the_exit_message_of_a_held_pane_advances_the_output_generation() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        let before = corpus_from(&h).output_generation;
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        // Asking for a search corpus is not input to the program.
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
+
+        let after = corpus_from(&h);
+        assert!(after.output_generation > before);
+        assert!(
+            after
+                .chars
+                .contains(&freminal_common::buffer_states::tchar::TChar::from('[')),
+            "fixture: the message is on the screen"
+        );
+    }
+
+    /// Closing search and opening it again before the first reply arrives
+    /// leaves two corpus requests in the queue. If search is then closed once
+    /// more, or the pane is hidden, nothing may read either reply for a long
+    /// time. The consumer thread must answer both without waiting for a reader,
+    /// or the pane stops handling output and input.
+    #[test]
+    fn unread_search_replies_do_not_stop_the_pane() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(InputEvent::RequestSearchBuffer).unwrap();
+        h.input_tx.send(InputEvent::RequestSearchBuffer).unwrap();
+        // Input is handled in order, so this key reaches the child only once
+        // both requests have been answered.
+        h.input_tx.send(InputEvent::Key(b"k".to_vec())).unwrap();
+        loop {
+            // The wait is a hang guard, not a measurement.
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) if bytes == b"k" => break,
+                Ok(_) => {}
+                Err(e) => panic!("the consumer thread stopped at an unread search reply: {e}"),
+            }
+        }
+
+        // Child output is still processed too: the terminal answers DA1.
+        h.pty_read_tx.send(pty_read("\x1b[c")).unwrap();
+        assert!(
+            matches!(h.write_rx.recv_timeout(EXIT_WAIT), Ok(PtyWrite::Write(_))),
+            "output after the search replies was not processed"
+        );
+        assert_eq!(
+            h.search_buffer_rx.len(),
+            1,
+            "only the newest reply is kept for the GUI"
+        );
     }
 
     /// A program that keeps writing while the pane's output is held for the
@@ -6706,7 +6791,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, _search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let budget = WindowCommandBudget::default();
@@ -7449,7 +7534,7 @@ mod tests {
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
-        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (search_buffer_tx, _search_buffer_rx) = search_reply_channel();
         let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let reader_shutdown = Arc::new(AtomicBool::new(false));
@@ -8110,7 +8195,6 @@ mod tests {
                 target: ScrollTarget::LiveBottom,
                 extra_rows: 0,
             },
-            InputEvent::RequestSearchBuffer,
             InputEvent::ExtractSelection {
                 start_row: RowNumber::ZERO,
                 start_col: 0,
@@ -8137,6 +8221,24 @@ mod tests {
         }
     }
 
+    /// Why a search request need not arm the tick: there is nothing to tidy
+    /// up after it, whichever form the rows are stored in.
+    #[test]
+    fn cutting_a_search_corpus_leaves_the_idle_tick_nothing_to_do() {
+        let (mut emu, _arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 2000);
+        let buffer = emu.internal.handler.buffer_mut();
+        assert!(buffer.compact_idle_scrollback(usize::MAX) > 0, "fixture");
+        assert!(buffer.compress_idle_scrollback(usize::MAX) > 0, "fixture");
+
+        let corpus = emu.internal.handler.search_corpus(0);
+        assert!(corpus.extent.total_rows >= 2000, "fixture: all rows read");
+
+        let buffer = emu.internal.handler.buffer_mut();
+        assert_eq!(buffer.compact_idle_scrollback(usize::MAX), 0);
+        assert_eq!(buffer.compress_idle_scrollback(usize::MAX), 0);
+    }
+
     #[test]
     fn input_events_that_leave_scrollback_alone_do_not_arm_the_tick() {
         use freminal_common::cursor::CursorVisualStyle;
@@ -8155,6 +8257,7 @@ mod tests {
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::AutoDetectUrls(true),
             InputEvent::WordCharactersChange(Arc::default()),
+            InputEvent::RequestSearchBuffer,
             InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
         ] {
             assert_eq!(

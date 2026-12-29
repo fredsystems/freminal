@@ -41,6 +41,7 @@ use super::{
     reclaim_text::{first_text_difference, read_both_screens, unpack_active},
     refused_block::{BlockAttempt, Examined},
     row_holders::RowHolders,
+    search_corpus::check_search_corpus,
     straddling_tear::StraddlingBlocks,
 };
 
@@ -265,8 +266,7 @@ impl Session {
             };
             let wraps = WrapCapture::capture(&self.buffer, op);
             self.apply(op);
-            wraps
-                .check(&self.buffer, &mut self.wrap_checks)
+            self.check_cut_and_wraps(op, &ops[..index], &wraps)
                 .map_err(fail)?;
             if let Some(attempt) = attempt
                 && attempt.check(&self.buffer).map_err(fail)? == Examined::NothingDrawn
@@ -318,6 +318,35 @@ impl Session {
             })
     }
 
+    /// The checks that come straight after `op`, the operation following
+    /// `earlier`: the search cut, before any other oracle reads the rows, and
+    /// then the soft wraps captured before it.
+    fn check_cut_and_wraps(
+        &mut self,
+        op: &Op,
+        earlier: &[Op],
+        wraps: &WrapCapture,
+    ) -> Result<(), OracleFailure> {
+        if matches!(op, Op::SearchCorpus) {
+            self.check_search_cut(earlier)?;
+        }
+        wraps.check(&self.buffer, &mut self.wrap_checks)
+    }
+
+    /// The search corpus of the screen showing, cut here, equals the full
+    /// flatten and stores no row differently. The flatten reads a replay of
+    /// `ops`, the operations before the cut, so that the run's compressed rows
+    /// stay compressed for the operations after it.
+    fn check_search_cut(&mut self, ops: &[Op]) -> Result<(), OracleFailure> {
+        let mut twin = Self::replay(self.header, ops);
+        if !self.matches_run(&twin.buffer) {
+            return Err(OracleFailure::ReplayDiverged);
+        }
+        check_search_corpus(&mut self.buffer, &mut twin.buffer, |buffer| {
+            buffer.search_text_corpus()
+        })
+    }
+
     /// Judge what no check during the run could: compressed history, and a
     /// primary screen parked behind the alternate one, which a resize may
     /// have changed since it was last looked at. Unpack it and run the
@@ -352,6 +381,9 @@ impl Session {
                 seen.absorb(earlier);
             }
             self.carried_straddlers = Some(seen);
+            None
+        } else if matches!(op, Op::SearchCorpus) {
+            // It changes nothing, so what was carried is still ahead.
             None
         } else {
             self.carried_straddlers.take()
@@ -551,6 +583,9 @@ impl Session {
             }
             Op::SaveScreenRows { first, last } => self.save_screen_rows(*first, *last),
             Op::RestoreScreenRows => self.restore_screen_rows(),
+            // Cut by the check in `run`, which has to see the rows before and
+            // after it.
+            Op::SearchCorpus => {}
         }
     }
 
