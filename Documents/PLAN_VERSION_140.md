@@ -511,7 +511,7 @@ stated. The orchestrator confirmed every home on 2026-12-26.
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
   menu asks for a name; the action saves at once under a timestamp, because the same action is also
   the prompt's own confirmation. A palette entry would inherit that. Ruled a bug (`R260.8`).
-  **Home: Task 83.**
+  **Home: Task 83. Fixed in 83.2.**
 - **`260.C7` — the modal skill describes the old registration**
   (`.opencode/skills/freminal-modal-input-suppression/SKILL.md`, Part 1). It tells authors to add a
   line to the `ui_overlay_open` expression; a window overlay now registers as a `WindowOverlay`
@@ -3215,6 +3215,34 @@ By the orchestrator, 2026-12-29.
   text or keys of the frame it loses the keyboard in. Tests cover losing the keyboard, not only getting it. The
   layout and preset pickers hide instead and come back; they are not changed here. The Window menu is granted
   for the menu entry (`R83.8`).
+- **`R83.13`** (amended the same day) — which of the two states a row is in:
+  - **Grey** when the action is inert, silent, **and the state is knowable.**
+  - **Available** when it acts, when it explains, **or when its state cannot be determined.**
+
+  A greyed row says "no" and nothing else, and refuses the highlight, the click and Enter, so it is for an action
+  with nothing to offer. For a new action, ask: does it have something to say? "Available" has two causes that are
+  easy to confuse:
+  - _It explains._ Reload Config with no file, and Reset Terminal in a pane whose program has exited, each raise a
+    message that says why.
+  - _It cannot be known._ Copy with blank text and Paste with an empty clipboard are silent, but the GUI has neither
+    the text nor the clipboard to decide by. They are available by necessity.
+  - **The Reset Terminal row depends on a setting, and that is not a bug:** with its message turned off in the
+    notification settings the action is silent, so the row is greyed. Both settings are tested.
+  - _Where it lives:_ in `action_applicability`, as a **third answer** beside `Applies` and `DoesNothing`, for
+    an action that would only explain. What `Applies` means does not change. Calling the two `Applies` would
+    have changed the Session menu, whose Reload Config entry is greyed with the reason shown on hover. The
+    menus go on asking for `Applies`, and the palette also accepts the new answer. A list kept in the palette
+    would be a second table to keep in step with the first.
+  - A message for Copy and Paste when they find nothing is left to `FUTURE_PLANS.md` B.121.
+  - `pane_action_applicability` (`terminal/input.rs`) and its tests are granted for the pane's answers on Previous
+    Command, Next Command and Fold All. The dispatch code there is not touched. The list in
+    `action_applicability.rs` that declares `PaneDecidedAction` is granted too, and gains those three.
+
+**Two opposite choices about exhaustiveness, both meant.** `action_applicability` matches every `KeyAction`, so an
+action added by another branch does not compile until it says when it applies: there, every branch must answer. The
+list of actions the palette leaves out is deliberately not exhaustive, so an action added by another branch appears
+in the palette and cannot break its build: there, only the palette must answer. The code comment on the list says
+so too.
 
 ### Task 83 subtasks
 
@@ -3223,7 +3251,7 @@ In order. Each ends with the version's three verification commands.
 | #    | Deliverable                                                                      | Also verified by                         | Stop if                                 | Status  |
 | ---- | -------------------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- | ------- |
 | 83.1 | `260.C2` fixed, `260.C8` tested, B.119 and B.120 written                         | the `C2` test fails on the old code      | the `C8` test fails                     | Done    |
-| 83.2 | `260.C6`: menu and action open one name prompt; no timestamp fallback            | `site-data`, `changelog check`           | tests beyond `save_layout_tests` change | Planned |
+| 83.2 | `260.C6`: menu and action open one name prompt; no timestamp fallback            | `site-data`, `changelog check`           | tests beyond `save_layout_tests` change | Done    |
 | 83.3 | A held Enter chooses nothing (`R83.7`)                                           | a test for each list and the prompt      | an existing test relies on a repeat     | Planned |
 | 83.4 | `match_rank.rs`; ranking and unavailable rows in `select_list`, opt-in           | the other lists' tests unedited          | one of them needs editing               | Planned |
 | 83.5 | The palette, its overlay, action, binding and menu entry; `R83.9` fixes and list | `site-data`; one key does one thing      | `KeyboardOwner` needs a new rule        | Planned |

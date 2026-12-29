@@ -2039,13 +2039,17 @@ left, and each does nothing the user can see in the state named:**
 | Copy, the two command-output copies    | the text is blank, or its rows have gone                                                   | **not known to the GUI:** the text is on the PTY thread                        |
 | Paste, Paste Unsafe                    | the clipboard has no text                                                                  | **not known to the GUI:** the clipboard is read asynchronously                 |
 
-**The other way round,** Reload Config with no file, and Reset Terminal in a pane whose program has exited, count as
-doing nothing although invoking them raises a message that says why.
+**Not in the list, on purpose:** Reload Config with no file, and Reset Terminal in a pane whose program has exited,
+change nothing but are **available and explain themselves**. Each raises a message that says why, which a greyed row
+could not. The rule (`R83.13`): grey an action when it is inert, silent, and the state is knowable; leave it available
+when it acts, when it explains, or when its state cannot be determined.
 
 **Approach:** correct the ones whose state is at hand, each with a test of the state where it does nothing and of the
-nearest one where it works. The menus ask the same function, so their entries change with it. Leave Copy and Paste
-available: greying Paste would need the clipboard read on every frame. A message when they find nothing would serve
-the user better. **Trigger:** any work on one of these actions. **Scope:** Small for each.
+nearest one where it works. The menus ask the same function, so their entries change with it. **Copy and Paste stay
+available, and need a message instead.** They are available only because the GUI cannot tell, and are silent when they
+find nothing. A message would move them from "cannot be determined" to "explains", and that is what done looks like.
+Greying Paste would need the clipboard read on every frame.
+**Trigger:** any work on one of these actions. **Scope:** Small for each.
 
 ---
 
