@@ -1833,6 +1833,16 @@ pub(in crate::gui) enum TabBarPointer {
     Free,
 }
 
+/// Whether the terminals are held back from the pointer and keyboard this
+/// frame, because a dialog, a picker, a menu or the like is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum TerminalHold {
+    /// Something else has the input.
+    Held,
+    /// Nothing holds the terminals back.
+    Free,
+}
+
 /// Whether focus may follow the mouse this frame, and if not, why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::gui) enum HoverFocus {
@@ -1844,6 +1854,10 @@ pub(in crate::gui) enum HoverFocus {
     /// open. Moving the focus under it would change which pane's surfaces can
     /// cover it and take its keys.
     OverlayOpen,
+    /// The pointer did not move this frame. A pointer resting over a pane says
+    /// nothing new, and following it would undo every other change of focus (a
+    /// key, a split, a close, a tab switch) on the next frame drawn.
+    PointerStill,
 }
 
 impl From<TabBarPointer> for HoverFocus {
@@ -1870,8 +1884,8 @@ impl From<TabBarPointer> for HoverFocus {
 /// Only the hover arm yields. Dragging a tab across a split pane must not
 /// change the active pane, because the pointer's position then says nothing
 /// about where the user wants keyboard focus, and neither does moving it about
-/// while an overlay is open. A click is the user's explicit choice and is
-/// unaffected.
+/// while an overlay is open, or leaving it where it is. A click is the user's
+/// explicit choice and is unaffected.
 ///
 /// Following the mouse only changes the *focused* (keyboard target) pane; it
 /// never retargets in-flight mouse input.

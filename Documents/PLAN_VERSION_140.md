@@ -4265,7 +4265,7 @@ its types have no caller and fail the dead-code lint.
   dispatch, and `265.C8`. Default bindings go from 52 to 57 and `KeyAction::ALL` from 72 to 77; Task 83
   adds one more binding, and whichever merges second updates the count. _Tests:_ parsing, defaults, dispatch, and
   no effect when zoomed or with one pane.
-- **265.5 — Hover focus (`265.C3`).** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
+- **265.5 — Hover focus (`265.C3`). Done.** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
   change or move, hovering takes focus again only once the pointer moves. _Tests:_ a still pointer
   does not take focus; a moved one does; a click always does.
 - **265.6 — Drawing and sizes.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
@@ -4278,6 +4278,13 @@ its types have no caller and fail the dead-code lint.
 - **Divider drag (265.2).** No test drives a real mouse drag. Split left and right, then split the left
   pane left and right again, and drag the right-hand divider. That divider moves, and the one between
   the two left panes keeps its share of their space.
+
+- **Hover focus (265.5).** The tests repeat the pane loop's step instead of running it. With
+  focus-follows-mouse on, rest the pointer over a pane, split that pane from the keyboard and type. The
+  text goes to the new pane, and the pointer takes focus back only when it moves.
+- **Pane moves (265.3, 265.4).** In a row of four panes A, B, C and D, focus C and press
+  `Ctrl+Shift+Alt+S`, then focus A and press it again. The result is a 2x2 grid, every program is still
+  running, and A still has focus.
 
 ### Task 265 cleanup entries
 
@@ -4302,8 +4309,9 @@ fixing the first, also by reading.
 - **`265.C3` — Hover focus undoes keyboard focus** (`app_impl.rs`, `should_focus_inactive_pane`).
   _Impact:_ with `focus_follows_mouse`, on by default, the pane under the pointer takes focus on every
   drawn frame, even if the pointer has not moved. After a keyboard focus change or move, the next key
-  goes to the wrong pane. By reading, it may also take focus back from a pane just made by a split; 265.5
-  checks whether that happens. _Home:_ 265.5.
+  goes to the wrong pane. It also took focus back from a pane just made by a split. That was reproduced in
+  a test with the real decision code and a copy of the pane loop's step, not in a running window.
+  **Fixed** in 265.5.
 - **`265.C4` — A pane that cannot start takes its layout neighbors with it** (`layout_ops.rs`).
   _Impact:_ if the first pane of a split's second side fails to spawn, that whole side is left out; if
   a tab's first pane fails, the tab is. `265.C1` narrows this, since panes further out now load, but
