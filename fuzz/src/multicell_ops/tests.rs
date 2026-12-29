@@ -49,6 +49,13 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("erase_display_to_scrollback", "EraseDisplay"),
     ("erase_keeps_wrap_over_wide_gap", "EraseLine"),
     ("erase_line", "EraseLine"),
+    ("erase_wrapped_line_after_unscroll", "EraseWrappedLine"),
+    ("erase_wrapped_line_at_column_0", "EraseWrappedLine"),
+    ("erase_wrapped_line_at_row_end", "EraseWrappedLine"),
+    ("erase_wrapped_line_in_margins", "EraseWrappedLine"),
+    ("erase_wrapped_line_on_a_made_wrap", "EraseWrappedLine"),
+    ("erase_wrapped_line_over_wide_gap", "EraseWrappedLine"),
+    ("erase_wrapped_line_past_column_0", "EraseWrappedLine"),
     ("full_reset", "FullReset"),
     ("insert_chars", "InsertChars"),
     ("insert_lines", "InsertLines"),
@@ -165,6 +172,58 @@ fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
         );
         assert_eq!(run_bytes(&bytes), Ok(()), "seed {name}");
     }
+}
+
+/// Each wrapped-line seed ends on an EL 0 that finds its wrap, and the oracle
+/// counts it by the column it names.
+#[test]
+fn the_wrapped_line_seeds_erase_on_a_wrapped_line() {
+    // (seed, the cursor's screen column and row at the erase)
+    for (name, x, y) in [
+        ("erase_wrapped_line_after_unscroll", 1, 1),
+        ("erase_wrapped_line_at_column_0", 0, 1),
+        ("erase_wrapped_line_at_row_end", 9, 0),
+        ("erase_wrapped_line_in_margins", 1, 2),
+        ("erase_wrapped_line_on_a_made_wrap", 1, 1),
+        ("erase_wrapped_line_over_wide_gap", 9, 0),
+        ("erase_wrapped_line_past_column_0", 1, 1),
+    ] {
+        let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+        let input = decode_input(&bytes);
+        let (last, before) = input.ops.split_last().expect("the seed has operations");
+        let mut session = Session::new(input.header);
+        assert_eq!(session.run(before, 1), Ok(()), "{name}");
+        let held = session.wrap_checks();
+        assert_eq!(session.run(std::slice::from_ref(last), 1), Ok(()), "{name}");
+        let buffer = session.buffer();
+        let screen = buffer.cursor_screen_pos();
+        assert_eq!((screen.x, screen.y), (x, y), "{name}");
+        let checks = session.wrap_checks();
+        assert_eq!(
+            (
+                checks.el_0_from_column_0 - held.el_0_from_column_0,
+                checks.el_0_past_column_0 - held.el_0_past_column_0,
+            ),
+            // The continuation's own wrap decides what the rule counts.
+            (usize::from(x == 0), usize::from(x != 0)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_unscroll_seed_packs_the_wrapped_line_and_brings_it_back() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("erase_wrapped_line_after_unscroll"));
+    let input = decode_input(&bytes);
+    let unscroll = input
+        .ops
+        .iter()
+        .position(|op| family(op) == "Unscroll")
+        .expect("the seed unscrolls");
+    let mut session = Session::new(input.header);
+    assert_eq!(session.run(&input.ops[..unscroll], 1), Ok(()));
+    assert!(compacted_rows(&session) + compressed_rows(&session) > 0);
 }
 
 #[test]
@@ -462,8 +521,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 50 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 50, "{seen:?}");
+    // 51 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 51, "{seen:?}");
 }
 
 /// The scrollback limit drops the top row of a block whose lower rows are

@@ -3415,6 +3415,10 @@ All by the orchestrator, 2026-12-28.
   text written there later, or on text a reflow moved there.
 - **`R264.19`** (2026-12-29) — inside margins, 5,445 more marks dropped are accepted, against 31,193 fewer wrongly placed. **Never quote the
   first without the second.** `FUTURE_PLANS.md` B.113 has the figures and causes.
+- **`R264.20`** (2026-12-29) — a gate per subtask is not a gate per task. `keystrokes_ascii` stands at **+1.74% over the whole task**
+  (1,879,080 to 1,911,720 instructions, line 2%): 19,680 up to 264.3 and 12,960 from 264.6. What is left is about 10 instructions per
+  keystroke. A review fix on that path is measured before it is committed; one that would pass 2% stops for a ruling. The pull request
+  states the total and its parts.
 
 ### Task 264 subtasks
 
@@ -3434,7 +3438,9 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 - **264.10 — Insert mode writes a run at a time** (`R264.11`, `R264.12`). Runs before 264.3. **Done.** One shift for each run that fits on
   a row. Correctness rests on this implementation's tests, not on the prototype: 1,200,000 random screens compared with the same
   characters written one at a time gave no difference, as did every narrow/wide sequence up to eight long on small rows. The
-  suite keeps 4,000 of the random screens, and `multicell_ops` makes the same comparison, which slows it by about a quarter.
+  suite keeps 4,000 of the random screens, and `multicell_ops` makes the same comparison. **That
+  check is the price, not a slower buffer:** replaying 8,079 saved inputs, it takes 51% more instructions and 30% fewer inputs per second
+  (19.31 to 29.16 billion), and with every check off the whole task up to 264.6 changes the count by -0.6% (1.703 to 1.692 billion).
   No extra fallback was needed. A follow-up sends a single character straight to the write loop, so the reference those
   comparisons use no longer runs the grouping code; the 1,200,000 screens were compared again after it, with no difference.
   The slower fuzz target is the price of the comparison, not a regression.
@@ -3448,8 +3454,10 @@ One worktree, so they run in sequence. A failing test comes first and is committ
 - **264.6 — 263.C17.** **Done.** The wrap record moves with its text in a margin scroll, a wrap that causes such a scroll is
   recorded, and an unused last column is judged when the mark arrives. `Row` and `Cell` did not grow; the largest column recorded is
   32,765, and beyond it marks are dropped. Margin scrolls cost 0.54% (up) and 0.53% (down) more instructions.
-- **264.7 — 263.C22.** A new fuzz operation for EL 0 on a wrapped row, seeds, and a count before and after. Committed inputs
-  decode as before. **Waits** (`R264.1`).
+- **264.7 — 263.C22.** **Done.** A fuzz operation puts the cursor on a wrapped line and runs EL 0 there. If no line wraps on the screen
+  it writes one first, through the ordinary text operation and its checks. On 20,000 fixed random inputs, EL 0s on a row whose line
+  goes on below rose from 358 to 659 (+84%); the first version wrote no line and reached 406. With EL 0 broken on purpose at column 1, 139 of
+  those inputs fail, from 56, and no older committed input does. Committed inputs decode as before.
 - **264.8 — Documents.** This plan, `DESIGN_DECISIONS.md`, the IRM entry under `docs/vt/`, and the changelog, which says that wide
   characters were lost as well.
 - **264.9 — Branch review and fixes.**
