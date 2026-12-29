@@ -1890,14 +1890,14 @@ if a test needs loosening, or if a paired preview and revert action appears.
   wrong ANSI count, a blank name and a built-in name are each refused. _Stop:_ it needs merging by name.
   **Done 2026-12-29.** `preset.rs` changed too: its check that a value is a table (`TableOnly`) is now
   shared within the crate, with no change in behaviour. Spaces around a name are ignored when it is
-  compared with built-in names. Open question, needed before 79.5 (`Q79.19`): a later release may add a
-  built-in theme with the name of a user's theme, and refusing the name on load would then stop freminal
-  from starting. Until it is ruled, the name is refused on load.
+  compared with built-in names. It still
+  refuses a built-in name on load; 79.5 changes that (`R79.19`).
 - **79.5 — Use custom themes everywhere.** _Files:_ `custom_theme.rs`, `config.rs`, `preset.rs`,
   `effective_theme.rs`, `pane_preset.rs`, `window.rs`, `visual_preview.rs`, `settings.rs`,
   `settings_theme.rs`, `settings_presets.rs`, `settings_dispatch.rs`, `app_impl.rs`. Themes are looked
   up through the config, and `VisualPreview::theme_slug` becomes the resolved theme, so an edited
-  colour previews and reverts. _Tests:_ new colours under the same name reach every pane on Apply and
+  colour previews and reverts. A custom theme with a built-in name loads with a warning and wins
+  (`R79.19`). _Tests:_ new colours under the same name reach every pane on Apply and
   Reload, those with a preset included; Cancel restores the old ones. _Stop:_ a lookup cannot reach the
   config.
 - **79.6 — The rest of the config checklist.** _Files:_ `config_example.toml`,
@@ -1960,6 +1960,13 @@ also with the maintainer, with these answers in force meanwhile.
 - **`R79.17` — `row.rs` is granted for a second function beside `item_row`** that says whether a row is a
   Tab stop. `item_row` and its callers stay as they are.
 - **`R79.18` — the Presets tab's list has the same fault and is recorded as B.124,** not fixed here.
+- **`R79.19` — A built-in theme's name is refused in Settings and accepted on load, where the user's
+  theme wins.** The rule for this and later cases: a config stops freminal only for something the user
+  could have got wrong. A release that adds a built-in theme is not that, and on Windows the user would
+  see no error. So a taken name loads with a warning in the log, and the user's theme is used. Blank
+  names, bad colours and a wrong ANSI count still stop the load. The built-in theme of that name cannot
+  be chosen until the user renames theirs. The Theme tab says so if 79.5 can do that cheaply; if not,
+  it is recorded as a known gap.
 
 **A dependency on egui 0.38.1.** The colour sample is drawn before its list, so it shows a new choice one
 frame late. That is never seen, because egui asks for another frame at once after any frame with input
