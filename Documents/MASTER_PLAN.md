@@ -374,7 +374,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 261 | Chrome Painter Idiom and Chrome Font        | `PLAN_VERSION_140.md` (Task 261)              | Complete    | None (absorbs B.13)           |
 | 262 | Modern-Look Retrofit                        | `PLAN_VERSION_140.md` (Task 262)              | Planned     | Tasks 261, 79, 83             |
 | 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
-| 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | In progress | Task 263                      |
+| 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
 | 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | In progress | None; before Task 96          |
 
 ---
@@ -1101,7 +1101,7 @@ Update this section as tasks complete:
 | 265  | 2026-12-27 |            | cleanup entries only: C1 via PR #751, C5-C7 via PR #754; subtasks 265.1-265.7 not started                 |
 | 81   | 2026-12-27 | 2026-12-29 | search off the GUI thread, caps; C1-C32 (C30 part B.105), R81.1-R81.53; PR #753 (`5e8ad739`)              |
 | 78   | 2026-12-28 |            | 78.1-78.11, C1-C13, C14 part (C15/C16 B.108/B.109), R78.1-R78.28, 20 findings                             |
-| 264  | 2026-12-28 |            | 264.1, 264.2, 264.5 done; C18/C23/C24 closed; R264.1-R264.10; 264.3 REP cost measuring                    |
+| 264  | 2026-12-28 | 2026-12-29 | 264.1-264.10, C1, R264.1-R264.23; B.113, B.117, B.118; merged via PR #757 (`280ae43a`)                    |
 
 ---
 
