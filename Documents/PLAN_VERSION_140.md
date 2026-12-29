@@ -65,7 +65,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 78  | Profiles + Quick Profile Switching   | Large  | In progress   | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Planned       | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
-| 81  | Search Cost, Caps and Benchmark      | Medium | Pending merge | None                  |
+| 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Planned       | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
