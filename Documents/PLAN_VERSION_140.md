@@ -4185,8 +4185,9 @@ sampled starts, all with the same counts.
   boundary, so there would be a new tie at each end of it, at the centers and at the edges. Positions
   are compared exactly, in `f64`, where splits made by halving have no rounding. The accepted cost is
   drift: resizing a pane and resizing it back can leave its ratio off by an invisible amount, and a tie
-  may then go the other way. If that is ever noticed, the fix is to store ratios exactly, not to add a
-  tolerance.
+  may then go the other way. Two nestings of one visible run can round differently in the same way when
+  their ratios are not made by halving. If either is ever noticed, the fix is to store ratios exactly,
+  not to add a tolerance.
 
 ### Task 265 semantics
 
@@ -4259,7 +4260,7 @@ its types have no caller and fail the dead-code lint.
   stack, as pure changes to the tree. _Tests:_ one for each row of the table; over every tree of four
   panes, no pane is lost or duplicated; a swap and the move back restore every ratio; a 2x2 grid is
   reached from a row.
-- **265.4 — Actions and bindings.** _Files:_ `keybindings.rs`, `actions.rs`,
+- **265.4 — Actions and bindings. Done.** _Files:_ `keybindings.rs`, `actions.rs`,
   `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults and
   dispatch, and `265.C8`. Default bindings go from 52 to 57 and `KeyAction::ALL` from 72 to 77; Task 83
   adds one more binding, and whichever merges second updates the count. _Tests:_ parsing, defaults, dispatch, and
@@ -4373,7 +4374,7 @@ fixing the first, also by reading.
 - **`265.C8` — Pane focus claims to apply while a pane is zoomed** (`action_applicability.rs`). Found
   while reconciling this plan. _Impact:_ `FocusPane*` does nothing with a zoomed pane, but the query
   that menus and the command palette ask says it applies. _Fix:_ it does nothing when zoomed. _Tests:_
-  each focus action, zoomed and not. _Home:_ 265.4 (`R265.28`).
+  each focus action, zoomed and not. **Fixed** in 265.4 (`R265.28`).
 
 ### `265.C5` design: the ways a session file is destroyed
 
