@@ -256,10 +256,12 @@ mod tests {
     use crate::gui::preset_picker::PresetPickerOutcome;
     use crate::gui::program_status_watch::{ProgramStatusLook, refresh_program_status};
     use crate::gui::renderer::gpu::WindowFill;
-    use crate::gui::test_support::{WindowPanes, gui_with_windows, pane_with_input_rx, tap};
+    use crate::gui::test_support::{
+        ShowHarness, WindowPanes, gui_with_windows, pane_with_input_rx, tap,
+    };
     use crate::gui::toast::ToastFrameResources;
     use crate::gui::window_overlay::{
-        KeyboardSamples, PaneSurface, TabDrag, focus_pressed_surface,
+        KeyboardSamples, PaneSurface, TabDrag, TerminalHold, focus_pressed_surface,
     };
 
     const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, egui::pos2(1200.0, 800.0));
@@ -437,8 +439,8 @@ mod tests {
                             drag,
                         },
                     );
-                    let ui_overlay_open = gui.hold_terminals(win, keyboard, at_start);
-                    deferred.extend(draw_panes(ui, gui, win, keyboard, ui_overlay_open));
+                    let terminal_hold = gui.hold_terminals(win, keyboard, at_start);
+                    deferred.extend(draw_panes(ui, gui, win, keyboard, terminal_hold));
                 });
                 for action in std::mem::take(&mut deferred) {
                     gui.apply_deferred_action(action, win, window_id());
@@ -565,7 +567,7 @@ mod tests {
         gui: &FreminalGui,
         win: &mut PerWindowState,
         keyboard: crate::gui::window_overlay::KeyboardOwner,
-        ui_overlay_open: bool,
+        hold: TerminalHold,
     ) -> Vec<KeyAction> {
         let active = win.tabs.active_tab().active_pane;
         let area = ui.available_rect_before_wrap();
@@ -598,7 +600,7 @@ mod tests {
                     &mut pane.render_cache,
                     &pane.input_tx,
                     &pane.search_buffer_rx,
-                    ui_overlay_open,
+                    hold,
                     false,
                     WindowFill {
                         color: (0, 0, 0),
@@ -1121,26 +1123,164 @@ mod tests {
         live.frame(events);
         assert!(live.gui.pending_save_layout.is_none(), "setup: it closes");
         assert_eq!(live.typed_to_panes(), Vec::<u8>::new());
-        // As after a list, typing is let through in the second frame.
+        // As after a list, typing is let through in the next frame.
         live.frame(vec![text("a")]);
         live.frame(vec![text("b")]);
-        assert_eq!(live.typed_to_panes(), b"b");
+        assert_eq!(live.typed_to_panes(), b"ab");
+    }
+
+    /// Type `a` and `b` in successive frames, and return what the panes were
+    /// sent of them.
+    fn type_two_letters(live: &mut Live) -> Vec<u8> {
+        live.frame(vec![text("a")]);
+        live.frame(vec![text("b")]);
+        live.typed_to_panes()
+    }
+
+    /// Open what `action` opens, let it settle, and close it with `Escape`.
+    fn open_and_escape(live: &mut Live, action: KeyAction) {
+        open_unsettled(live, action);
+        live.settle();
+        let _ = live.win.follow_up.take();
+        live.frame(tap(Key::Escape));
     }
 
     #[test]
-    fn typing_reaches_the_terminal_in_the_second_frame_after_a_list_closes() {
+    fn typing_reaches_the_terminal_in_the_first_frame_after_a_list_closes() {
+        let mut live = Live::new(1);
+        open_and_escape(&mut live, KeyAction::OpenCommandPalette);
+        assert!(!live.win.command_palette.is_open(), "setup");
+        assert_eq!(live.win.follow_up.take(), FollowUpFrame::NotNeeded);
+        assert_eq!(type_two_letters(&mut live), b"ab");
+    }
+
+    #[test]
+    fn typing_reaches_the_terminal_in_the_first_frame_after_a_dialog_closes() {
+        let mut live = Live::new(1);
+        open_and_escape(&mut live, KeyAction::SaveLayout);
+        assert!(live.gui.pending_save_layout.is_none(), "setup");
+        assert_eq!(type_two_letters(&mut live), b"ab");
+    }
+
+    #[test]
+    fn typing_reaches_the_terminal_in_the_first_frame_after_the_preset_list_closes() {
+        let mut live = Live::new(1);
+        live.gui
+            .config
+            .presets
+            .by_name
+            .insert("dim".to_owned(), freminal_common::preset::Preset::default());
+        open_and_escape(&mut live, KeyAction::NewTabWithPreset);
+        assert!(!live.win.preset_picker.is_open(), "setup");
+        assert_eq!(type_two_letters(&mut live), b"ab");
+    }
+
+    #[test]
+    fn typing_reaches_the_terminal_in_the_first_frame_after_a_choice_with_enter() {
         let mut live = Live::new(1);
         live.open();
         live.typed_to_panes();
-        let _ = live.win.follow_up.take();
-        live.frame(tap(Key::Escape));
+        live.frame(text_and_enter("toggle menu"));
         assert!(!live.win.command_palette.is_open(), "setup");
-        // The frame between is asked for, so that no key press has to be it.
-        assert_eq!(live.win.follow_up.take(), FollowUpFrame::Needed);
-        live.frame(vec![text("a")]);
-        assert_eq!(live.win.follow_up.take(), FollowUpFrame::NotNeeded);
-        live.frame(vec![text("b")]);
-        assert_eq!(live.typed_to_panes(), b"b");
+        assert_eq!(type_two_letters(&mut live), b"ab");
+    }
+
+    #[test]
+    fn a_menu_closed_with_escape_still_holds_the_frame_after_it() {
+        let mut live = Live::new(1);
+        let bar = live.settle();
+        live.click(bar.at("Window"));
+        assert!(live.settle().shows("Command Palette..."), "setup: open");
+        live.typed_to_panes();
+        live.frame(tap(Key::Escape));
+        assert_eq!(type_two_letters(&mut live), b"b");
+    }
+
+    // ── the click that dismisses ────────────────────────────────────
+
+    /// Everything every pane's program has been sent since the last call.
+    fn sent_to_panes(live: &Live) -> Vec<u8> {
+        live.panes
+            .iter()
+            .flat_map(|(_, rx)| rx.try_iter())
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes)
+                | InputEvent::KeyReport(bytes)
+                | InputEvent::PointerInput(bytes) => Some(bytes),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// A window whose program asks for every pointer event, with what `action`
+    /// opens on screen.
+    fn reporting_the_mouse(action: KeyAction) -> (Live, Ran) {
+        let mut live = Live::new(1);
+        let mut program = ShowHarness::new();
+        let snap = program.feed(b"\x1b[?1003h\x1b[?1006h");
+        let pane = live
+            .win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("a pane");
+        pane.arc_swap.store(std::sync::Arc::new(snap));
+        live.gui
+            .config
+            .presets
+            .by_name
+            .insert("dim".to_owned(), freminal_common::preset::Preset::default());
+        live.settle();
+        sent_to_panes(&live);
+        let on_terminal = egui::pos2(100.0, 700.0);
+        live.click(on_terminal);
+        live.settle();
+        assert_eq!(
+            String::from_utf8_lossy(&sent_to_panes(&live))
+                .matches('<')
+                .count(),
+            2,
+            "setup: a press and a release are reported"
+        );
+        open_unsettled(&mut live, action);
+        let shown = live.settle();
+        (live, shown)
+    }
+
+    /// Click `label`, and return what was sent in the frames of the press, the
+    /// release and the two after it.
+    fn click_to_dismiss(live: &mut Live, at: Pos2) -> Vec<u8> {
+        live.frame(vec![Event::PointerMoved(at)]);
+        live.frame(vec![button(at, true)]);
+        live.frame(vec![button(at, false)]);
+        live.settle();
+        sent_to_panes(live)
+    }
+
+    #[test]
+    fn the_click_that_cancels_a_dialog_reaches_no_program() {
+        let (mut live, shown) = reporting_the_mouse(KeyAction::SaveLayout);
+        let sent = click_to_dismiss(&mut live, shown.at("Cancel"));
+        assert!(live.gui.pending_save_layout.is_none(), "setup: it closed");
+        assert_eq!(String::from_utf8_lossy(&sent), "");
+    }
+
+    #[test]
+    fn the_click_that_chooses_from_the_palette_reaches_no_program() {
+        let (mut live, shown) = reporting_the_mouse(KeyAction::OpenCommandPalette);
+        live.queued = Queued::Recorded;
+        let sent = click_to_dismiss(&mut live, shown.at("New Tab"));
+        assert!(!live.win.command_palette.is_open(), "setup: it closed");
+        assert_eq!(String::from_utf8_lossy(&sent), "");
+    }
+
+    #[test]
+    fn the_click_that_chooses_a_preset_reaches_no_program() {
+        let (mut live, shown) = reporting_the_mouse(KeyAction::NewTabWithPreset);
+        let sent = click_to_dismiss(&mut live, shown.at("dim"));
+        assert!(!live.win.preset_picker.is_open(), "setup: it closed");
+        assert_eq!(String::from_utf8_lossy(&sent), "");
     }
 
     /// Two tabs, so that there is a bar, and the editor `action` opens,

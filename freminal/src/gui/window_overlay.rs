@@ -201,10 +201,10 @@ impl KeyboardOwner {
 
     /// Whether this owner holds every pane's terminal back.
     ///
-    /// Not a closing owner: the terminal widget holds its input back for the
-    /// frame after a hold ends, and [`FreminalGui::hold_terminals`] holds the
-    /// frame in which an overlay closes. Nor a pane's surface, which holds
-    /// back its own pane only, in the widget.
+    /// Not a closing owner: the frame in which something closes is held by
+    /// [`FreminalGui::hold_terminals`] or by the terminal widget, not by who
+    /// has the keyboard. Nor a pane's surface, which holds back its own pane
+    /// only, in the widget.
     pub(super) const fn holds_every_terminal(self) -> bool {
         match self {
             Self::Overlay(_) | Self::Menu | Self::TabBarPopup | Self::TabDrag => true,
@@ -213,6 +213,19 @@ impl KeyboardOwner {
             }
         }
     }
+}
+
+/// How every terminal of a window is held back in a frame. See
+/// [`FreminalGui::hold_terminals`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalHold {
+    /// Not held.
+    Free,
+    /// Held, and the widget holds the frame after the cause ends as well.
+    Held,
+    /// Held in this frame and no longer: an overlay that was open as the
+    /// frame began has closed.
+    HeldForThisFrame,
 }
 
 /// What [`FreminalGui::keyboard_owner`] cannot read from the window.
@@ -492,33 +505,28 @@ impl FreminalGui {
         OverlayState::from_open(self.modal_open(win))
     }
 
-    /// Whether every terminal of `win` is held back in this frame, asked once
-    /// every dialog and list has drawn: something that belongs to no pane has
-    /// the keyboard, an overlay is open, or one was open as the frame began.
+    /// How every terminal of `win` is held back in this frame, asked once
+    /// every dialog and list has drawn. [`TerminalHold::Held`] while something
+    /// that belongs to no pane has the keyboard or an overlay is open.
     ///
-    /// The last is for an overlay that closes in this frame, whose input still
-    /// holds the text and keys it acted on. A list opened by its shortcut and
-    /// answered in its first frame is closed by now, and no earlier frame held
-    /// the terminals for the widget to carry over.
-    ///
-    /// The widget holds its input for one frame more, so typing reaches the
-    /// terminal again in the second frame after the closing one. When only the
-    /// start of the frame holds, a follow-up frame is asked for to be that one
-    /// frame more: the next key press must not be.
+    /// Otherwise, an overlay that was open as the frame began has closed in
+    /// it, and the frame's input still holds the text and keys it acted on. A
+    /// list opened by its shortcut and answered in its first frame has had no
+    /// earlier frame to hold the terminals. That frame alone is held, so that
+    /// what is typed in the next one arrives.
     pub(super) fn hold_terminals(
         &self,
-        win: &mut PerWindowState,
+        win: &PerWindowState,
         keyboard: KeyboardOwner,
         at_start: OverlayState,
-    ) -> bool {
+    ) -> TerminalHold {
         if keyboard.holds_every_terminal() || self.modal_open(win) {
-            return true;
+            TerminalHold::Held
+        } else if at_start == OverlayState::Open {
+            TerminalHold::HeldForThisFrame
+        } else {
+            TerminalHold::Free
         }
-        let closed_in_this_frame = at_start == OverlayState::Open;
-        if closed_in_this_frame {
-            win.follow_up.request();
-        }
-        closed_in_this_frame
     }
 
     /// Whether an overlay of higher priority than `overlay` is open.

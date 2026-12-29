@@ -3247,8 +3247,13 @@ By the orchestrator, 2026-12-29.
     a user with a stuck key get out.
   - **The danger is on `main` today, found by reading and not tried in a running window:** Enter held on "Switch
     Preset..." opens the list and then chooses from it, so a preset is applied that nobody picked. The hands-on
-    checklist has a step for it. Presets are not in a release yet, so the changelog entry leaves this route out
-    and names only the lists users already have.
+    checklist has a step for it. Presets are not in a release yet, so there is nothing to say of it in the
+    changelog.
+- **`R83.21`** — the held-Enter fix has **no changelog entry**. An entry was written for the layout picker, command
+  history and the broadcast prompt, then removed: none of the three has a menu entry in a released version, and
+  opening one by shortcut normally ends the held Enter's repeats, so a user could hardly have met the fault. A
+  shortcut that itself uses Enter might still reach it. **This is from reading, not a test:** the missing entry
+  does not prove that nobody could. The code fix stays, for the preset menus and the palette.
 - **`R83.15`** — fixed here: a list that opens and closes between two frames held nothing back, so its text and
   Enter also went to the shell. Only the dialogs were sampled as the frame began. It is in scope because this branch
   asserts that one surface has the keyboard, and must not ship a counterexample. Reproduced by test for the palette,
@@ -3256,9 +3261,11 @@ By the orchestrator, 2026-12-29.
   bar reports it as an open popup in the frame it closes, which holds the terminals by itself), and fixed for every window overlay by one rule
   (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears to have the fault too:
   read in that release's code, not run.
-  - _A cost:_ after any overlay closes, typing reaches the terminal in the second frame, not the first as before.
-    The rule asks for the frame between, so no key press has to cause it.
   - The closing frame is presented in full.
+- **`R83.20`** — only the closing frame is held. As first written, the rule held the frame after it as well, and a
+  letter typed in that frame was lost: Escape, then `ab`, gave `b`, where `main` gives `ab`. It had been recorded
+  as a cost, "typing arrives in the second frame", which is true for one letter and hides the loss of another. The
+  widget's own frame of delay after a menu, a tab drag or a pane-border drag is not changed.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
   no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they

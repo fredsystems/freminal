@@ -6,6 +6,7 @@
 //! The `FreminalTerminalWidget` egui widget and GPU render state.
 
 use crate::gui::renderer::gpu::WindowFill;
+use crate::gui::window_overlay::TerminalHold;
 use crate::gui::{
     folding::{RenderedRow, RowMap, compute_fold_ranges},
     font_fallback_index::FallbackIndexHandle,
@@ -1986,9 +1987,10 @@ pub struct PaneRenderCache {
     /// one-frame tail: an open overlay (modal dialog or dropdown menu) or an
     /// active pane-border drag-to-resize.
     ///
-    /// Held for one extra frame so the click that dismisses a modal, or
+    /// Held for one extra frame so the click that dismisses a menu, or
     /// releases a divider, does not reach the terminal on the frame the
-    /// cause goes away.
+    /// cause goes away. An overlay that closes holds that frame alone, and
+    /// leaves nothing here.
     ///
     /// A pane that was in a background tab keeps the value from the last
     /// frame it was shown, so its first frame back may hold input back for
@@ -2216,8 +2218,9 @@ pub struct PaneRenderCache {
 /// Whether terminal input is held back for a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::gui) enum InputSuppression {
-    /// Something other than the terminal owns input this frame, or did on the
-    /// previous frame and its dismissing click is still settling.
+    /// Something other than the terminal owns input this frame, or closed in
+    /// it, or did on the previous frame and its dismissing click is still
+    /// settling.
     Suppressed,
     /// Input goes to the terminal.
     Accepting,
@@ -2229,8 +2232,8 @@ impl PaneRenderCache {
     ///
     /// `live` is whether an overlay is open or a pane-border drag is active
     /// right now. Input is held back while it is, and for one further frame
-    /// after it ends, so the click that dismisses a modal or releases a
-    /// divider does not reach the terminal.
+    /// after it ends, so the click that releases a divider or dismisses a
+    /// menu does not reach the terminal.
     const fn advance_input_suppression(&mut self, live: InputSuppression) -> InputSuppression {
         self.input_suppression = match (live, self.previous_live_suppression) {
             (InputSuppression::Accepting, InputSuppression::Accepting) => {
@@ -2239,6 +2242,15 @@ impl PaneRenderCache {
             _ => InputSuppression::Suppressed,
         };
         self.previous_live_suppression = live;
+        self.input_suppression
+    }
+
+    /// Hold terminal input back in this frame alone, for an overlay that has
+    /// closed in it, and record that. The frame is the release tail: none is
+    /// left for the next one.
+    const fn hold_input_for_this_frame(&mut self) -> InputSuppression {
+        self.input_suppression = InputSuppression::Suppressed;
+        self.previous_live_suppression = InputSuppression::Accepting;
         self.input_suppression
     }
 
@@ -3710,7 +3722,8 @@ impl FreminalTerminalWidget {
     /// - `cache` — per-pane dirty-tracking cache for incremental rendering.
     /// - `input_tx` — channel to send keyboard/resize/focus events to the PTY.
     /// - `search_buffer_rx` — receives full-buffer search content from the PTY thread.
-    /// - `ui_overlay_open` — suppresses terminal input while a modal or menu dropdown is visible.
+    /// - `hold` — suppresses terminal input while a modal or menu dropdown is
+    ///   visible, and in the frame an overlay closes.
     /// - `border_drag_active` — suppresses terminal input and clears any
     ///   phantom selection while a pane-border drag-to-resize is in
     ///   progress. The invisible drag-sensor rect geometrically overlaps
@@ -3749,11 +3762,6 @@ impl FreminalTerminalWidget {
     // All parameters are required: each pane needs its own render state, cache, channels, and
     // view state; there is no sensible grouping that reduces the count without hiding the intent.
     #[allow(clippy::too_many_arguments)]
-    // Each bool gates an independent, unrelated suppression/state concern
-    // (overlay-open, border-drag-active, echo-off, active-pane); bundling
-    // them into an enum would not express any real combined state and
-    // would only obscure the call site.
-    #[allow(clippy::fn_params_excessive_bools)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -3763,7 +3771,7 @@ impl FreminalTerminalWidget {
         cache: &mut PaneRenderCache,
         input_tx: &Sender<InputEvent>,
         search_buffer_rx: &Receiver<SearchCorpus>,
-        ui_overlay_open: bool,
+        hold: TerminalHold,
         border_drag_active: bool,
         window_fill: WindowFill,
         bg_image_opacity: f32,
@@ -3798,17 +3806,21 @@ impl FreminalTerminalWidget {
         let logical_cell_w = cell_w_f / ppp;
         let logical_cell_h = row_h_f / ppp;
 
-        // Suppress input for one extra frame after a modal closes, or after
-        // a pane-border drag-to-resize ends. This prevents the dismiss-click
-        // (Cancel / X / click-away) or the drag-release-click from leaking
-        // through to the terminal as a pointer event.
-        let live_suppression = if ui_overlay_open || border_drag_active {
-            InputSuppression::Suppressed
-        } else {
-            InputSuppression::Accepting
+        // Suppress input in the frame an overlay closes, so that what
+        // dismissed it (a click, a key) does not reach the terminal, and for
+        // one extra frame after a menu closes or a pane-border drag-to-resize
+        // ends, so that the drag-release-click does not leak through.
+        let suppression = match (hold, border_drag_active) {
+            (TerminalHold::Free, false) => {
+                cache.advance_input_suppression(InputSuppression::Accepting)
+            }
+            (TerminalHold::HeldForThisFrame, false) => cache.hold_input_for_this_frame(),
+            (TerminalHold::Held, _) | (_, true) => {
+                cache.advance_input_suppression(InputSuppression::Suppressed)
+            }
         };
-        let suppress_input =
-            cache.advance_input_suppression(live_suppression) == InputSuppression::Suppressed;
+        let suppress_input = suppression == InputSuppression::Suppressed;
+        let ui_overlay_open = hold != TerminalHold::Free;
 
         // Claim the full available space.
         let available = ui.available_size();
@@ -11259,6 +11271,45 @@ mod overlay_suppress_input_tests {
     fn initial_state_does_not_suppress() {
         let mut cache = PaneRenderCache::new();
         assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
+    }
+
+    #[test]
+    fn a_hold_for_one_frame_leaves_no_tail() {
+        let mut cache = PaneRenderCache::new();
+        assert_eq!(frame(&mut cache, LIVE), InputSuppression::Suppressed);
+        assert_eq!(
+            cache.hold_input_for_this_frame(),
+            InputSuppression::Suppressed
+        );
+        assert_eq!(
+            cache.raw_key_suppression(&ViewState::new()),
+            InputSuppression::Suppressed
+        );
+        assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
+    }
+
+    #[test]
+    fn typing_is_held_for_the_frame_after_a_border_drag_ends() {
+        let mut harness = crate::gui::test_support::ShowHarness::new();
+        let snap = harness.feed(b"");
+        harness.show_frame(&snap, Vec::new());
+
+        harness.border_drag = LIVE;
+        harness.show_frame(&snap, Vec::new());
+        harness.border_drag = IDLE;
+        harness.show_frame(&snap, vec![egui::Event::Text("a".to_owned())]);
+        harness.show_frame(&snap, vec![egui::Event::Text("b".to_owned())]);
+
+        let typed: Vec<u8> = harness
+            .input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                freminal_terminal_emulator::io::InputEvent::Key(bytes) => Some(bytes),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(typed, b"b");
     }
 
     /// A live suppression cause alone (no tail from an earlier frame) is

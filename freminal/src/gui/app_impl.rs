@@ -71,8 +71,8 @@ use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::window_overlay::{
-    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, focus_pressed_surface,
-    pointer_reach,
+    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, TerminalHold,
+    focus_pressed_surface, pointer_reach,
 };
 use super::{FreminalGui, PaneBorderDrag};
 
@@ -3018,7 +3018,8 @@ impl freminal_windowing::App for FreminalGui {
             // knowable but not wired into chrome damage, so they are boundable
             // with work and fall back to a full present through
             // `ChromeSignals::any_overlay_open`.
-            let ui_overlay_open = self.hold_terminals(&mut win, keyboard, overlays_at_start);
+            let terminal_hold = self.hold_terminals(&win, keyboard, overlays_at_start);
+            let ui_overlay_open = terminal_hold != TerminalHold::Free;
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -3566,7 +3567,7 @@ impl freminal_windowing::App for FreminalGui {
                             &mut pane.render_cache,
                             &pane.input_tx,
                             &pane.search_buffer_rx,
-                            ui_overlay_open,
+                            terminal_hold,
                             border_drag_active,
                             window_fill,
                             self.config.ui.background_image_opacity,
@@ -3675,7 +3676,7 @@ impl freminal_windowing::App for FreminalGui {
                     // `show()` has already advanced the one-frame release
                     // tails, so the cache holds its decision for this frame;
                     // reading it keeps the drain and the widget on one
-                    // definition, including the trailing frame after a dialog
+                    // definition, including the frame in which a dialog
                     // closes.
                     // An overlay (rename/paste/close/broadcast dialog, menu,
                     // welcome/about window, save-layout, or a per-pane

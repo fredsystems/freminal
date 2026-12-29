@@ -2062,6 +2062,37 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.126 — The Palette's Tests Cannot See a Wiring Mistake in `App::update`
+
+**Severity: Medium** | **Reference: Task 83, whole-branch review; the test harness is new in Task 83**
+
+The test harness in `command_palette.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
+order of `App::update` by hand** instead of running it. Every test there inherits that. They exercise the real
+functions, joined up by the harness and not by the app.
+
+**A green run there means** that the palette, the lists, the dialogs and the terminals behave when called in the right
+order with the right values. **It does not mean the app calls them so.** These faults in `App::update` pass every one of
+those tests:
+
+- a sample taken too late (an overlay cover, or which overlays were open as the frame began, read after one has drawn);
+- a surface drawn in another place in the order, or not drawn;
+- a wrong or stale value passed to `keyboard_owner`, `hold_terminals` or the terminal widget;
+- a queued or deferred action applied at another point in the frame, or never.
+
+It also has no pane-border sensors and no keypad or media keys, and drops the answers of the Save Layout and consent
+prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
+app. It was found by reading; no test noticed.
+
+The harness in `window_overlay.rs` sees less still: it draws no terminal, so a green run there says who has the
+keyboard, never what reaches the shell.
+
+**Approach:** move the part of `App::update` between the start-of-frame samples and the drawing of the panes into a
+function that needs neither a GL context nor a window handle, and have the app and both harnesses call it. Proof that it
+worked: move one sample below the draws in that function, and a palette test fails.
+**Trigger:** the next change to what is drawn, or who has the keyboard, in `App::update`. **Scope:** Medium.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
