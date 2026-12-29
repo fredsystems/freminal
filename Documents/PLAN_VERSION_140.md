@@ -1411,6 +1411,12 @@ An implementer that needs a file outside its list stops and reports.
   longer act on Enter or the arrows with Ctrl, Alt or Shift held. Nothing designed that; it is what happens
   when key handling does not check. The maintainer has this as a question, with this as the default, and the
   changelog says so.
+  **Amended 2026-12-29: the list's behaviour is shared, not its window.** `select_list` drew one centred
+  window, and command history sits inside its pane and shows at most 200 rows, so moving it as first worded
+  would have changed its look, which nobody asked for. The shared part is what the list does: a highlight that
+  follows the entry, filtering and key handling. Where it is drawn stays with each caller. The layout picker
+  and the preset list must behave as before, with their tests unedited; if one needs editing, stop and say why
+  first.
 - **`R78.26` (orchestrator, 2026-12-28) — a keyboard way into the menus is `FUTURE_PLANS.md` B.106, and asking
   before a layout load that would end running commands is B.107.** Neither is fixed here. The maintainer may
   schedule B.107 sooner.
@@ -1419,6 +1425,11 @@ An implementer that needs a file outside its list stops and reports.
   already exists beside it.
 - **`R78.28` (orchestrator, 2026-12-28) — `78.C15` is `FUTURE_PLANS.md` B.108 and `78.C16` is B.109.** Neither
   is fixed here.
+- **`R78.29` (orchestrator, 2026-12-29) — the search bar's Escape is `FUTURE_PLANS.md` B.110**, not this task,
+  which has enough in it. It belongs to the class `78.C17` names.
+- **`R78.30` (orchestrator, 2026-12-29) — a list that has just opened scrolls to its highlight, in the layout
+  picker too** (`78.C18`), as its own commit. `R78.25` says the pickers must behave as before; that was there
+  to catch an accidental change, and this one is meant, with every existing test still unedited.
 - **What 78.4b costs per frame.** Per pane, 25 or 26 instructions, read from the disassembly: 16 for
   the comparison (an `Option` check, then the colour as three separate bytes) and 9 for passing those
   bytes in. Nothing is resolved or converted there. Per window, once and whatever the number of panes,
@@ -1566,8 +1577,8 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   ordinary egui menus and not part of the chain above: they stay menus, and are not to be moved onto
   `select_list`.
 
-  _Tests:_ rows change, then Enter, for each. _Home:_ this task; the highlight of the command history waits
-  for Task 81 to merge (`R78.24`).
+  _Tests:_ rows change, then Enter, for each. _Status:_ fixed
+  in this task.
 - **`78.C15` — Programs are not told that their tab was switched away from or to.** By reading: a program that
   asks for focus reports (`?1004`) gets one when the window gains or loses focus and when focus moves between
   panes of a tab. `switch_to_tab_n` and `settle_arrival` (`actions.rs`) send none, so the program in a hidden
@@ -1580,6 +1591,35 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   (`78.C14`), so this only confuses. _Fix:_ withdraw it as `drop_closed_pane_prompts` does for protocol
   prompts; for a group, only when all its tabs have gone. _Impact:_ low. _Home:_
   `FUTURE_PLANS.md` B.109 (`R78.28`).
+- **`78.C17` — A key acts on something other than what the user is typing into.** A second class, apart from
+  `78.C14`: that one is about what a list entry is known by, this one about **which surface a key press belongs
+  to.** Found while moving the command history list. The cases:
+  1. **One Enter answers a prompt and also inserts the highlighted command.** Prompts are drawn before the
+     panes and only read their keys, so an open command history list saw the same press. The user confirmed
+     one thing and got a second.
+  2. **Every pane's command history list acted on Enter and Escape,** and not only the focused one's.
+  3. **Escape that cancels a tab drag also closed an open command history list.**
+  4. **The search bar:** Escape closes the bar of a pane without focus, and two more. B.110 (`R78.29`).
+
+  _Fix for 1 to 3:_ the list takes the keyboard only if its pane has the focus and nothing that comes before
+  it is open or was open when the frame began, the guard the two pickers already have. **For any new overlay,
+  ask both questions:** what does "yes" act on (`78.C14`), and whose key is this? Reading a key without
+  removing it leaves it for the next surface; removing it takes it from every surface drawn later. _Tests:_
+  one press with two surfaces open does one thing. _Home:_ this task, except 4.
+- **`78.C18` — The layout picker can reopen with its highlight out of sight.** egui remembers where a list was
+  scrolled to, by the list's name. Scrolled down, closed and opened again, the picker showed the 22nd layout
+  at the top while the first was highlighted, so Enter loaded a layout the user could not see, replacing every
+  tab without asking (B.107). _Fix:_ every list scrolls to its highlight when it opens. _Home:_ this task
+  (`R78.30`).
+- **`78.C19` — Three tests started the machine's own shell.** Seen as one failure of
+  `layout_panes_loaded_during_a_preview_start_in_it_and_cancel_takes_it_back` ("the shell never answered").
+  _Cause:_ the test was not hermetic: its pane ran `$SHELL` as a login shell with the startup files of whoever
+  ran the tests, and the first answer took 5.4 of the 20 seconds allowed on an idle machine. A shell that is
+  slow to start, or that discards early typing, gives the failure every time; that the real one passed 20
+  seconds in the loaded run is inferred. _Fix:_ `--shell /bin/sh`, as in the other tests, here and in
+  `a_saved_session_restores_each_panes_preset_and_types_nothing` (this branch) and
+  `saved_groups_load_back_as_the_same_groups` (older). _Verified:_ the first passed 30 of 30 runs with every
+  core busy. _Home:_ this task.
 
 ---
 

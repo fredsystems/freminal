@@ -24,7 +24,7 @@ use super::pane_preset::PresetForPane;
 use super::panes::PaneId;
 use super::select_list::{
     Anchor, FilterHighlight, ListItem, ListOutcome, ListState, ListWindow, Reveal, RowKey,
-    show_list_window,
+    RowLimit, show_list_window,
 };
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
@@ -45,6 +45,7 @@ const NEW_TAB_WINDOW: ListWindow = ListWindow {
     list_id: "preset_picker_list",
     footer: "Enter: open   Esc: close   ↑/↓: navigate",
     notes: &[],
+    row_limit: RowLimit::Unlimited,
 };
 
 /// The list's window when it changes a pane's preset.
@@ -53,6 +54,7 @@ const SWITCH_WINDOW: ListWindow = ListWindow {
     list_id: "preset_switch_list",
     footer: "Enter: switch   Esc: close   ↑/↓: navigate",
     notes: &[SWITCH_NOTE],
+    row_limit: RowLimit::Unlimited,
 };
 
 /// [`SWITCH_WINDOW`] with no presets configured, for a pane that still has a

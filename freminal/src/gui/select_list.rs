@@ -4,26 +4,29 @@
 // https://opensource.org/licenses/MIT.
 
 //! A filterable list with one highlighted row: which entries a query keeps,
-//! which keys the list takes, what each key does, and the window that shows it.
+//! which keys the list takes, what each key does, and how it is drawn.
 //!
 //! The rows may change while a list is open, so the highlight and a pointer
 //! click follow the item itself (its [`RowKey`]), never its position: Enter or
 //! a click must not run an entry the user was not looking at.
 //!
-//! The layout picker and the preset list both show one through
-//! [`show_list_window`] and supply what a row holds. The decisions under it
-//! draw nothing, so they are testable without a frame.
+//! [`show_list_content`] draws the filter field, the rows and the footer into
+//! whatever holds the list: the command-history palette puts it in its own
+//! overlay, and the layout picker and the preset list in the centred window of
+//! [`show_list_window`]. Each supplies what a row holds. The decisions under
+//! it draw nothing, so they are testable without a frame.
 //!
-//! A frame uses them in this order: take the keys with [`take_list_keys`]
-//! before adding the filter field, so Enter and the arrows do not also act on
-//! it; filter after the field has taken the frame's typed text; then play the
-//! keys with [`resolve_keys`], so they act on the list the user sees.
+//! A frame goes in this order: take the keys with [`take_list_keys`] before
+//! adding the filter field, so Enter and the arrows do not also act on it;
+//! filter after the field has taken the frame's typed text; then play the keys
+//! with [`resolve_keys`], so they act on the list the user sees.
 
 use std::ffi::OsString;
 
 use egui::{Align2, Color32, Frame, Key};
 
 use super::hover_cursor::HoverAffordance;
+use super::terminal::input::PaneFocus;
 
 /// Whether the keyboard moved the selection this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,10 +269,43 @@ impl ListState {
     }
 }
 
-/// What tells one list window from another.
+/// How many of the matching rows a list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowLimit {
+    /// Every match.
+    Unlimited,
+    /// The first this many matches. The entries after them are not in the
+    /// list: none can be highlighted, and a highlighted one that is pushed
+    /// past the limit counts as removed.
+    Capped(usize),
+}
+
+/// Whether a list is the one the keyboard is for this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListInput {
+    /// Its keys are taken from the frame's input, and its filter field pulls
+    /// the focus.
+    Takes,
+    /// It is only drawn and clicked; the keyboard belongs to something else.
+    /// Its filter field gives the focus up if it has it.
+    Leaves,
+}
+
+impl ListInput {
+    /// What a list in a pane with `focus` may do, when this is what the list
+    /// of the focused pane may.
+    pub(super) const fn for_pane(self, focus: PaneFocus) -> Self {
+        match focus {
+            PaneFocus::Active => self,
+            PaneFocus::Inactive => Self::Leaves,
+        }
+    }
+}
+
+/// What tells one list from another.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ListWindow {
-    /// The window's title, which is also its identity in egui.
+    /// The title; for a [`show_list_window`] window, also its identity in egui.
     pub(super) title: &'static str,
     /// The identity of the scrolling list.
     pub(super) list_id: &'static str,
@@ -277,9 +313,11 @@ pub(super) struct ListWindow {
     pub(super) footer: &'static str,
     /// Lines saying what the list is for, shown above the rows.
     pub(super) notes: &'static [&'static str],
+    /// How many matching rows are shown.
+    pub(super) row_limit: RowLimit,
 }
 
-/// What the user decided in a list window this frame.
+/// What the user decided in a list this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ListOutcome {
     /// Nothing was decided.
@@ -297,11 +335,8 @@ enum RowSelection {
     Unselected,
 }
 
-/// Draw a centred window holding a filter field over `items` for one frame.
-///
-/// `row` draws one item, and `empty_hint` is shown when there are no items at
-/// all. Up/Down/Enter/Escape are consumed so they reach neither the filter field
-/// nor the terminal. The caller closes the list on any outcome but
+/// Draw a centred window holding [`show_list_content`] for one frame. The list
+/// takes the keyboard. The caller closes it on any outcome but
 /// [`ListOutcome::Idle`].
 pub(super) fn show_list_window<T: ListItem>(
     ctx: &egui::Context,
@@ -313,12 +348,6 @@ pub(super) fn show_list_window<T: ListItem>(
 ) -> ListOutcome {
     let mut outcome = ListOutcome::Idle;
 
-    // Take the keys before the filter field is added so Enter and the arrows
-    // do not also act on the TextEdit. They are applied after the field has
-    // taken this frame's typed text, so they act on the list the user is
-    // looking at.
-    let keys = ctx.input_mut(take_list_keys);
-
     egui::Window::new(window.title)
         .collapsible(false)
         .resizable(false)
@@ -326,86 +355,123 @@ pub(super) fn show_list_window<T: ListItem>(
         .show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.set_max_width(560.0);
-
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut state.query)
-                    .hint_text("Filter…")
-                    .desired_width(f32::INFINITY)
-                    // Hold focus so Tab and clicks inside the dialog do not
-                    // bounce focus back to the terminal.
-                    .lock_focus(true),
-            );
-            // Pull focus every frame the field lacks it; requesting once on
-            // open is not enough.
-            if !response.has_focus() {
-                response.request_focus();
-            }
-            if response.changed() {
-                // New text is the user asking for a different list, so the
-                // highlight goes by position again.
-                state.anchor = Anchor::Position;
-                if state.on_filter == FilterHighlight::ReturnsToFirst {
-                    state.selected = 0;
-                    state.reveal = Reveal::Pending;
-                }
-            }
-            // Derive the rows from the text as it stands now, so the keys and
-            // the list drawn below agree with the field above.
-            let filtered = filter_by_label(items, &state.query, ListItem::label);
-            let before = state.highlighted(items, &filtered);
-            // The highlighted entry may have moved because the rows did.
-            let shifted = matches!(state.anchor, Anchor::Row(_)) && before != Some(state.selected);
-            let (selected, decision) = resolve_keys(&keys, before, filtered.len());
-            state.highlight(selected, items, &filtered);
-            let selection_move =
-                if selected == before && !shifted && state.reveal == Reveal::NotNeeded {
-                    SelectionMove::Unchanged
-                } else {
-                    SelectionMove::Moved
-                };
-            // A window is measured before it is first shown, when there is
-            // nothing to scroll yet.
-            if !ui.is_sizing_pass() {
-                state.reveal = Reveal::NotNeeded;
-            }
-            match decision {
-                ListEffect::Choose(position) => {
-                    if let Some(&index) = filtered.get(position) {
-                        outcome = ListOutcome::Chosen(index);
-                    }
-                }
-                ListEffect::Close => outcome = ListOutcome::Closed,
-                ListEffect::None | ListEffect::Select(_) => {}
-            }
-
-            ui.separator();
-
-            for &note in window.notes {
-                ui.add(egui::Label::new(note).wrap());
-            }
-
-            if items.is_empty() {
-                ui.label(empty_hint());
-            } else if filtered.is_empty() {
-                ui.label("No matches.");
-            } else {
-                let (_, clicked) = show_rows(
-                    ui,
-                    window.list_id,
-                    items,
-                    &filtered,
-                    selected,
-                    selection_move,
-                    &row,
-                );
-                if let Some(index) = clicked {
-                    outcome = ListOutcome::Chosen(index);
-                }
-            }
-
-            ui.separator();
-            ui.small(window.footer);
+            outcome =
+                show_list_content(ui, window, ListInput::Takes, state, items, empty_hint, row);
         });
+
+    outcome
+}
+
+/// Draw a filter field over `items`, the matching rows and the footer into
+/// `ui` for one frame.
+///
+/// `row` draws one item, and `empty_hint` is shown when there are no items at
+/// all. With [`ListInput::Takes`], Up/Down/Enter/Escape are consumed so they
+/// reach neither the filter field nor the terminal.
+pub(super) fn show_list_content<T: ListItem>(
+    ui: &mut egui::Ui,
+    window: ListWindow,
+    input: ListInput,
+    state: &mut ListState,
+    items: &[T],
+    empty_hint: impl FnOnce() -> String,
+    row: impl Fn(&mut egui::Ui, &T),
+) -> ListOutcome {
+    let mut outcome = ListOutcome::Idle;
+
+    // Take the keys before the filter field is added so Enter and the arrows
+    // do not also act on the TextEdit. They are applied after the field has
+    // taken this frame's typed text, so they act on the list the user is
+    // looking at.
+    let keys = match input {
+        ListInput::Takes => ui.input_mut(take_list_keys),
+        ListInput::Leaves => Vec::new(),
+    };
+
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut state.query)
+            .hint_text("Filter…")
+            .desired_width(f32::INFINITY)
+            // Hold focus so Tab and clicks inside the dialog do not
+            // bounce focus back to the terminal.
+            .lock_focus(true),
+    );
+    // Pull focus every frame the field lacks it; requesting once on
+    // open is not enough.
+    match input {
+        ListInput::Takes if !response.has_focus() => response.request_focus(),
+        // Text goes to whatever has the focus, so a field left holding it
+        // would go on filtering under a dialog or a menu.
+        ListInput::Leaves if response.has_focus() => response.surrender_focus(),
+        ListInput::Takes | ListInput::Leaves => {}
+    }
+    if response.changed() {
+        // New text is the user asking for a different list, so the
+        // highlight goes by position again.
+        state.anchor = Anchor::Position;
+        if state.on_filter == FilterHighlight::ReturnsToFirst {
+            state.selected = 0;
+            state.reveal = Reveal::Pending;
+        }
+    }
+    // Derive the rows from the text as it stands now, so the keys and
+    // the list drawn below agree with the field above.
+    let mut filtered = filter_by_label(items, &state.query, ListItem::label);
+    if let RowLimit::Capped(limit) = window.row_limit {
+        filtered.truncate(limit);
+    }
+    let before = state.highlighted(items, &filtered);
+    // The highlighted entry may have moved because the rows did.
+    let shifted = matches!(state.anchor, Anchor::Row(_)) && before != Some(state.selected);
+    let (selected, decision) = resolve_keys(&keys, before, filtered.len());
+    state.highlight(selected, items, &filtered);
+    let selection_move = if selected == before && !shifted && state.reveal == Reveal::NotNeeded {
+        SelectionMove::Unchanged
+    } else {
+        SelectionMove::Moved
+    };
+    // A window is measured before it is first shown, when there is
+    // nothing to scroll yet.
+    if !ui.is_sizing_pass() {
+        state.reveal = Reveal::NotNeeded;
+    }
+    match decision {
+        ListEffect::Choose(position) => {
+            if let Some(&index) = filtered.get(position) {
+                outcome = ListOutcome::Chosen(index);
+            }
+        }
+        ListEffect::Close => outcome = ListOutcome::Closed,
+        ListEffect::None | ListEffect::Select(_) => {}
+    }
+
+    ui.separator();
+
+    for &note in window.notes {
+        ui.add(egui::Label::new(note).wrap());
+    }
+
+    if items.is_empty() {
+        ui.label(empty_hint());
+    } else if filtered.is_empty() {
+        ui.label("No matches.");
+    } else {
+        let (_, clicked) = show_rows(
+            ui,
+            window.list_id,
+            items,
+            &filtered,
+            selected,
+            selection_move,
+            &row,
+        );
+        if let Some(index) = clicked {
+            outcome = ListOutcome::Chosen(index);
+        }
+    }
+
+    ui.separator();
+    ui.small(window.footer);
 
     outcome
 }

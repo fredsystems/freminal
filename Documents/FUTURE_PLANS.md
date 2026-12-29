@@ -22,6 +22,9 @@ versions** as a result of the post-v0.7.0 senior-engineer audit:
 B.16 (reconcile the two key-encoding functions) was resolved by Task 137 (v0.13.1), which deleted
 both functions; every key is now encoded by `KeyEvent::encode`. Its entry is removed.
 
+B.83 (the command history list: stale filter, highlight out of view) was resolved by Task 78 (`78.C14`,
+`R78.25`), which moved the list onto `select_list`. Its entry is removed.
+
 ### Promotion Note (v0.14.0 activation, 2026-12-26)
 
 Three further items were promoted when v0.14.0 was activated, two of them because their own
@@ -1330,27 +1333,6 @@ verification is that the skill names what the entry lists).
 
 ---
 
-### B.83 — Command-History Palette: Stale Filter and Selection Out of View
-
-**Severity: Low** | **Reference: Task 260 (cleanup entry 260.C1, ruling R260.7)**
-
-`show_command_history_palette` (`freminal/src/gui/command_history.rs`) filters the list before its
-text field takes the frame's typing, then applies the keys to that older list. Text and Enter
-arriving in one frame therefore recall an entry of the list as it was before the typing. Moving the
-selection past the visible rows with the arrows does not scroll it into view. Both were found by
-reading the code; neither has been reproduced. The palette also accepts Enter and the arrows with
-modifiers held, which the layout picker does not.
-
-**Approach:** move the palette onto the shared list decisions Task 260 extracted from the layout
-picker (`freminal/src/gui/select_list.rs`): take the keys before the text field, re-filter after it,
-then apply the keys, and scroll the selected row into view when a key moved it. Decide deliberately
-whether modified keys stay accepted, since that is a visible change. Tests: typed text and Enter in
-one frame pick from the narrowed list; a key-driven move scrolls and a click does not.
-**Trigger:** the next change to the command-history palette, or a user report of a wrong recall.
-**Scope:** Small.
-
----
-
 ### B.84 — A Theme Colour for Warnings
 
 **Severity: Low** | **Reference: Task 261 (ruling R261.5)**
@@ -1821,9 +1803,9 @@ not a side fix. **Scope:** Small to Medium.
 
 **Severity: Low** | **Reference: `78.C16`, `R78.27`, `R78.28`**
 
-**This is what is left over from making "yes" safe.** The prompt that asks before closing a tab or pane with a
-running command has always stayed open when that tab or pane closed by itself. Confirming then used to close a
-different one; since `R78.27` it does nothing. So the user is asked about something that no longer exists, and
+**This is an old fault that a louder one used to hide.** The prompt that asks before closing a tab or pane
+with a running command has always stayed open when that tab or pane closed by itself. Confirming then used to
+close a different one; since `R78.27` it does nothing, so only the lingering is left. So the user is asked about something that no longer exists, and
 answering has no effect.
 
 **Approach:** the prompt closes itself when its target goes, as `ConsentQueue::drop_closed_pane_prompts` does
@@ -1832,6 +1814,32 @@ the last of the tabs it named has gone. The list of running commands it shows ca
 reason; decide whether it follows. Tests: each kind of target goes while the prompt is open; another tab or
 pane going leaves it open.
 **Trigger:** the next work on the consent prompts; B.107 uses the same prompt. **Scope:** Small.
+
+---
+
+### B.110 — Escape Closes the Search Bar of a Pane Without Focus
+
+**Severity: Low to Medium** | **Reference: `78.C17`, `R78.29`**
+
+Every pane with an open search bar draws it, and `show_search_bar` (`search.rs`) closes its bar on any Escape
+in the frame's input, without asking whether its pane has the focus. So Escape pressed in one pane also closes
+the search bar of another pane of the tab, and it is not removed from the input, so whatever else reads it
+acts as well. Found by reading; not tried in the application.
+
+**This is the same class as `78.C17`:** a key acted on by something other than what the user is typing into.
+Task 78 fixed it for the command history list, and that is the pattern to follow: only the focused pane's
+overlay takes the keyboard, and only while no prompt, dialog or menu is open or was open when the frame began.
+
+**Two related cases to settle with it.** With the search bar and the command history list both open in one
+pane, a test showed that typed text reaches neither field, one Escape closes both, and Enter goes to the list
+only; decide which of the two has the keyboard, or that opening one closes the other. And by reading, a pane's
+right-click menu does not keep the keyboard from an open command history list.
+
+**Approach:** give the search bar the same decision. The window-level Escape is there for when the text field
+has lost the focus, so keep it for the focused pane. Check Enter too: it is read only when the field loses the
+focus. Tests: two panes with search open, one Escape closes only the focused one; an Escape that answers a
+prompt closes no search bar.
+**Trigger:** the next work on the search bar or on pane overlays. **Scope:** Small.
 
 ---
 

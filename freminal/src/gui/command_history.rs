@@ -21,13 +21,16 @@
 //! is sent **without** a trailing `\n` so the user reviews and presses
 //! Enter themselves -- matching the wezterm / iTerm2 Recall convention.
 //!
-//! ## Filter
+//! ## The list
 //!
-//! Case-insensitive substring (`str::contains` after ASCII-lowercase
-//! folding).  A previous design discussed using `nucleo-matcher` but
-//! that crate is not in `Cargo.lock` and adding a new dependency
-//! was ruled out.  Any upgrade to fuzzy matching is
-//! future work.
+//! The filter field, the highlight, the keys and the rows are
+//! `select_list`'s, shared with the layout picker and the preset list: the
+//! filter is a case-insensitive substring match, and the highlight and a
+//! pointer click stay with their command when the list changes under them.
+//! The palette supplies the overlay it sits in and what a row holds.
+//!
+//! An entry is known by its text, which is unique because [`merge_entries`]
+//! drops repeated commands.
 //!
 //! ## Live-entry text extraction
 //!
@@ -48,9 +51,10 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ffi::OsString;
 
 use crossbeam_channel::Sender;
-use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Ui};
+use egui::{self, Align2, Area, Frame, Order, Pos2, Rect, Ui};
 use freminal_common::buffer_states::cluster_table::ClusterLookup;
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId, CommandStatus};
 use freminal_common::buffer_states::tchar::TChar;
@@ -60,21 +64,41 @@ use tracing::{debug, error, trace, warn};
 
 use super::command_blocks::BlockRows;
 use super::panes::{Pane, PaneId, PaneInputGate};
+use super::select_list::{
+    ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, show_list_content,
+};
 use super::view_state::CommandHistoryState;
 
-/// Cap on the number of entries actually rendered in the scrollable list.
+/// Cap on the number of entries listed.
 ///
-/// Above this cap the filtered list is truncated; the user must refine
-/// the query to see further matches.  Chosen to keep the modal
-/// comfortably under one screenful at common font sizes without
-/// requiring an internal scroll bar (left for commit 3 polish).
+/// The cap is applied after the filter: the user refines the query to reach
+/// further matches.
 pub const MAX_VISIBLE_ENTRIES: usize = 200;
 
-/// One row in the palette's filtered list.
+/// The palette's list.
+const LIST: ListWindow = ListWindow {
+    title: "Command history",
+    list_id: "command_history_list",
+    footer: "Enter: insert (no Enter sent)   Esc: close   ↑/↓: navigate",
+    notes: &[],
+    row_limit: RowLimit::Capped(MAX_VISIBLE_ENTRIES),
+};
+
+/// What the palette's entries are made from. See [`merge_entries`].
+#[derive(Debug, Clone, Copy)]
+pub struct HistorySources<'a> {
+    /// The shell-history seed, oldest first, if one has loaded.
+    pub seed: Option<&'a Vec<String>>,
+    /// The pane's finished commands, oldest first.
+    pub recent: &'a VecDeque<CommandBlock>,
+    /// The text of each of those commands that could be read.
+    pub texts: &'a HashMap<CommandBlockId, String>,
+}
+
+/// One row in the palette's list.
 ///
-/// Carried by value through `merge_entries` and `filter_entries`;
-/// `text` is the canonical command string used both for display and
-/// for the "send to pane" action on Enter.
+/// `text` is the canonical command string, used for display, for filtering,
+/// as the entry's identity and as what is sent to the pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteEntry {
     /// The command text that will be sent to the pane on Enter.
@@ -87,8 +111,7 @@ pub struct PaletteEntry {
 ///
 /// Seed entries render plain (text only).  Live entries render with
 /// the exit-code status badge so the user can tell at a glance whether
-/// the previous invocation succeeded.  Timestamps are deferred to
-/// commit 3 polish.
+/// the previous invocation succeeded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryKind {
     /// Entry came from the shell-history seed file.  No status / timestamp.
@@ -110,12 +133,23 @@ pub enum EntryKind {
 pub enum PaletteAction {
     /// No user action this frame.
     None,
-    /// The user pressed Escape, clicked the close button, or clicked
-    /// outside the palette.  The caller should close the modal.
+    /// The user pressed Escape or clicked the close button.  The caller
+    /// should close the modal.
     Close,
     /// The user selected an entry (Enter or click).  The carried
     /// `String` is the command text to send to the pane.
     Submit(String),
+}
+
+impl ListItem for PaletteEntry {
+    fn label(&self) -> &str {
+        &self.text
+    }
+
+    fn key(&self) -> RowKey {
+        // Unique among the entries: `merge_entries` keeps one per text.
+        RowKey::Named(OsString::from(&self.text))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +268,7 @@ fn append_row_text(row: &[TChar], clusters: &impl ClusterLookup, out: &mut Strin
 }
 
 // ---------------------------------------------------------------------------
-//  Entry merging and filtering
+//  Entry merging
 // ---------------------------------------------------------------------------
 
 /// Merge the live recent commands with the shell-history seed into a
@@ -251,7 +285,7 @@ fn append_row_text(row: &[TChar], clusters: &impl ClusterLookup, out: &mut Strin
 /// appeared in the unfiltered list (it surfaced only when searched for,
 /// because filtering scans the whole list before the cap is applied).
 /// Newest-first puts recent commands at the top, inside the cap, and
-/// pairs with the palette's default selection of index `0`.
+/// pairs with the palette opening on its first row.
 ///
 /// **De-duplication:** dedup is global by command text, first
 /// occurrence wins.  Because live entries are walked before seed
@@ -318,25 +352,6 @@ pub fn merge_entries(
     }
 
     out
-}
-
-/// Case-insensitive substring filter over a merged entry list.
-///
-/// An empty query returns the full list unchanged (cloned).  The
-/// result is capped at [`MAX_VISIBLE_ENTRIES`] entries; the user can
-/// refine the query to surface further matches.
-#[must_use]
-pub fn filter_entries(entries: &[PaletteEntry], query: &str) -> Vec<PaletteEntry> {
-    if query.is_empty() {
-        return entries.iter().take(MAX_VISIBLE_ENTRIES).cloned().collect();
-    }
-    let needle = query.to_ascii_lowercase();
-    entries
-        .iter()
-        .filter(|e| e.text.to_ascii_lowercase().contains(&needle))
-        .take(MAX_VISIBLE_ENTRIES)
-        .cloned()
-        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -406,19 +421,18 @@ pub fn submit_command_text(pane: &mut Pane, text: &str) -> CommandSubmit {
 /// `Order::Foreground` with a `Frame::popup` body) so behaviour is
 /// consistent across modal surfaces.
 ///
-/// The render fn keeps `state.selected` clamped to the bounds of the
-/// filtered list so the caller never has to clamp it itself.
-#[allow(clippy::too_many_arguments)]
+/// Every pane with an open palette draws it, but `input` says whether this one
+/// takes the keyboard: only the focused pane's does, and only with no dialog
+/// or menu over it. A palette that leaves it still answers the pointer.
 pub fn show_command_history_palette(
     ui: &Ui,
     state: &mut CommandHistoryState,
     terminal_rect: Rect,
     pane_id: PaneId,
-    seed: Option<&Vec<String>>,
-    recent: &VecDeque<CommandBlock>,
-    texts: &HashMap<CommandBlockId, String>,
+    input: ListInput,
+    history: HistorySources<'_>,
 ) -> PaletteAction {
-    let merged = merge_entries(seed, recent, texts);
+    let merged = merge_entries(history.seed, history.recent, history.texts);
 
     let anchor_pos = Pos2::new(terminal_rect.center().x, terminal_rect.top() + 24.0);
 
@@ -438,7 +452,7 @@ pub fn show_command_history_palette(
 
                     // ── Title row ────────────────────────────────────
                     ui.horizontal(|ui| {
-                        ui.label("Command history");
+                        ui.label(LIST.title);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("X").on_hover_text("Close (Esc)").clicked() {
                                 action = PaletteAction::Close;
@@ -448,124 +462,47 @@ pub fn show_command_history_palette(
 
                     ui.separator();
 
-                    // ── Query input ──────────────────────────────────
-                    let text_edit = egui::TextEdit::singleline(&mut state.query)
-                        .hint_text("Filter…")
-                        .desired_width(f32::INFINITY)
-                        .lock_focus(true);
-                    let response = ui.add(text_edit);
-
-                    // Always pull focus when the palette is open so the user
-                    // can start typing immediately on open.
-                    if !response.has_focus() {
-                        response.request_focus();
-                    }
-
-                    // Filter only now that the field has taken this frame's
-                    // typing, so the keys below act on the list it asks for.
-                    let filtered = filter_entries(&merged, &state.query);
-                    if !filtered.is_empty() && state.selected >= filtered.len() {
-                        state.selected = filtered.len() - 1;
-                    }
-
-                    // Keyboard navigation (handled before list render so the
-                    // selected index reflects the current frame's input).
-                    let (pressed_up, pressed_down, pressed_enter, pressed_escape) = ui.input(|i| {
-                        (
-                            i.key_pressed(Key::ArrowUp),
-                            i.key_pressed(Key::ArrowDown),
-                            i.key_pressed(Key::Enter),
-                            i.key_pressed(Key::Escape),
-                        )
-                    });
-
-                    if pressed_escape {
-                        action = PaletteAction::Close;
-                    }
-
-                    if !filtered.is_empty() {
-                        if pressed_up {
-                            state.selected = if state.selected == 0 {
-                                filtered.len() - 1
-                            } else {
-                                state.selected - 1
-                            };
+                    let outcome = show_list_content(
+                        ui,
+                        LIST,
+                        input,
+                        &mut state.list,
+                        &merged,
+                        || "No command history available.".to_owned(),
+                        entry_row,
+                    );
+                    match outcome {
+                        ListOutcome::Idle => {}
+                        ListOutcome::Chosen(index) => {
+                            if let Some(entry) = merged.get(index) {
+                                action = PaletteAction::Submit(entry.text.clone());
+                            }
                         }
-                        if pressed_down {
-                            state.selected = (state.selected + 1) % filtered.len();
-                        }
-                        if pressed_enter && let Some(entry) = filtered.get(state.selected) {
-                            action = PaletteAction::Submit(entry.text.clone());
-                        }
+                        ListOutcome::Closed => action = PaletteAction::Close,
                     }
-
-                    ui.separator();
-
-                    // ── Entry list ───────────────────────────────────
-                    if filtered.is_empty() {
-                        let msg = if merged.is_empty() {
-                            "No command history available."
-                        } else {
-                            "No matches."
-                        };
-                        ui.label(msg);
-                    } else {
-                        egui::ScrollArea::vertical()
-                            .max_height(360.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                for (idx, entry) in filtered.iter().enumerate() {
-                                    let selected = idx == state.selected;
-                                    let row = render_entry(ui, entry, selected);
-                                    if row.clicked() {
-                                        action = PaletteAction::Submit(entry.text.clone());
-                                    }
-                                }
-                            });
-                    }
-
-                    // ── Hint row ─────────────────────────────────────
-                    ui.separator();
-                    ui.small("Enter: insert (no Enter sent)   Esc: close   ↑/↓: navigate");
                 });
         });
 
     action
 }
 
-/// Render one entry row.  Returns the row's `Response` so the caller
-/// can detect clicks and forward them as a `Submit` action.
-fn render_entry(ui: &mut Ui, entry: &PaletteEntry, selected: bool) -> egui::Response {
-    let bg = if selected {
-        ui.visuals().selection.bg_fill
-    } else {
-        Color32::TRANSPARENT
-    };
-    Frame::NONE
-        .fill(bg)
-        .inner_margin(egui::Margin::symmetric(4, 2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // Status badge -- live entries only.
-                let badge = entry_badge(&entry.kind);
-                ui.label(badge);
-                // Truncate with ellipsis so a single very long history
-                // entry (e.g. a one-line megabyte JSON payload from a
-                // real `.zsh_history`) cannot expand the row's
-                // horizontal layout past the popup's max width and push
-                // every other entry off-screen to the right.
-                ui.add(egui::Label::new(&entry.text).truncate());
-            });
-        })
-        .response
-        .interact(egui::Sense::click())
+/// Draw what one entry's row holds.
+fn entry_row(ui: &mut Ui, entry: &PaletteEntry) {
+    ui.horizontal(|ui| {
+        // Status badge -- live entries only.
+        ui.label(entry_badge(&entry.kind));
+        // Truncate with ellipsis so a single very long history
+        // entry (e.g. a one-line megabyte JSON payload from a
+        // real `.zsh_history`) cannot expand the row's
+        // horizontal layout past the popup's max width and push
+        // every other entry off-screen to the right.
+        ui.add(egui::Label::new(&entry.text).truncate());
+    });
 }
 
 /// Short ASCII badge prefix for the entry kind.
 ///
-/// Commit 3 polish replaces these with proper exit-code icons; the
-/// MVP keeps them as plain text so the palette is fully functional
-/// without any icon-font dependency.
+/// Plain text, so the palette needs no icon font.
 const fn entry_badge(kind: &EntryKind) -> &'static str {
     match kind {
         EntryKind::Seed => "  ",
@@ -619,6 +556,8 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
+    use crate::gui::select_list::{Anchor, ListState, Reveal};
+    use egui::Key;
     use freminal_common::buffer_states::row_number::RowNumber;
 
     // ── Test helpers ────────────────────────────────────────────────
@@ -922,11 +861,10 @@ mod tests {
         let merged = merge_entries(Some(&seed), &recent, &texts);
         // The live command is the very first entry...
         assert_eq!(merged[0].text, "random command");
-        // ...and an empty-query filter (which applies the cap) still
-        // includes it.
-        let filtered = filter_entries(&merged, "");
-        assert_eq!(filtered.len(), MAX_VISIBLE_ENTRIES);
-        assert_eq!(filtered[0].text, "random command");
+        // ...so the capped, unfiltered list still includes it.
+        let mut live = Live::open(seed);
+        live.finish("random command");
+        assert!(position_of(&live.idle(2), "random command").is_some());
     }
 
     #[test]
@@ -949,124 +887,37 @@ mod tests {
         ));
     }
 
-    // ── filter_entries ──────────────────────────────────────────────
-
-    fn seed_entry(text: &str) -> PaletteEntry {
-        PaletteEntry {
-            text: text.to_owned(),
-            kind: EntryKind::Seed,
-        }
-    }
-
-    #[test]
-    fn filter_entries_empty_query_returns_full_list() {
-        let entries = vec![seed_entry("ls"), seed_entry("pwd")];
-        let filtered = filter_entries(&entries, "");
-        assert_eq!(filtered, entries);
-    }
-
-    #[test]
-    fn filter_entries_case_insensitive_substring() {
-        let entries = vec![
-            seed_entry("Make Test"),
-            seed_entry("CARGO build"),
-            seed_entry("ls"),
-        ];
-        let filtered = filter_entries(&entries, "cargo");
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].text, "CARGO build");
-    }
-
-    #[test]
-    fn filter_entries_no_matches_returns_empty() {
-        let entries = vec![seed_entry("ls"), seed_entry("pwd")];
-        assert_eq!(filter_entries(&entries, "xyz-unmatched"), []);
-    }
-
-    #[test]
-    fn filter_entries_caps_at_max_visible() {
-        let entries: Vec<PaletteEntry> = (0..(MAX_VISIBLE_ENTRIES + 50))
-            .map(|i| seed_entry(&format!("cmd-{i}")))
-            .collect();
-        // Empty query: full list, capped.
-        let all = filter_entries(&entries, "");
-        assert_eq!(all.len(), MAX_VISIBLE_ENTRIES);
-        // Matching query: "cmd-" matches all entries; still capped.
-        let many = filter_entries(&entries, "cmd-");
-        assert_eq!(many.len(), MAX_VISIBLE_ENTRIES);
-    }
-
     // ── CommandHistoryState ─────────────────────────────────────────
 
     #[test]
-    fn state_open_resets_query_and_selection() {
+    fn opening_and_closing_reset_the_list() {
+        let used_list = || ListState {
+            query: "ls".to_owned(),
+            selected: 3,
+            anchor: Anchor::Removed,
+            ..ListState::default()
+        };
         let mut state = CommandHistoryState {
             is_open: false,
-            query: "stale".to_owned(),
-            selected: 5,
+            list: used_list(),
         };
         state.open();
         assert!(state.is_open);
-        assert_eq!(state.query, "");
-        assert_eq!(state.selected, 0);
-    }
+        assert_eq!(
+            state.list,
+            ListState {
+                reveal: Reveal::Pending,
+                ..ListState::default()
+            }
+        );
 
-    #[test]
-    fn state_close_clears_open_flag_and_resets() {
-        let mut state = CommandHistoryState {
-            is_open: true,
-            query: "ls".to_owned(),
-            selected: 3,
-        };
+        state.list = used_list();
         state.close();
         assert!(!state.is_open);
-        assert_eq!(state.query, "");
-        assert_eq!(state.selected, 0);
+        assert_eq!(state.list, ListState::default());
     }
 
     // ── the palette in a frame ──────────────────────────────────────
-
-    /// Draw the palette for one frame under `events`, over a seed of
-    /// `history`, newest last.
-    fn palette_frame(
-        ctx: &egui::Context,
-        state: &mut CommandHistoryState,
-        history: &[&str],
-        events: Vec<egui::Event>,
-    ) -> PaletteAction {
-        let seed: Vec<String> = history.iter().map(|&cmd| cmd.to_owned()).collect();
-        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let raw_input = egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        let mut action = PaletteAction::None;
-        let output = ctx.run_ui(raw_input, |ui| {
-            action = show_command_history_palette(
-                ui,
-                state,
-                screen,
-                PaneId::first(),
-                Some(&seed),
-                &VecDeque::new(),
-                &HashMap::new(),
-            );
-        });
-        output.drop_without_applying_deltas();
-        action
-    }
-
-    /// An open palette whose text field has the focus.
-    fn open_palette(history: &[&str]) -> (egui::Context, CommandHistoryState) {
-        let ctx = egui::Context::default();
-        let mut state = CommandHistoryState::default();
-        state.open();
-        for _ in 0..2 {
-            palette_frame(&ctx, &mut state, history, Vec::new());
-        }
-        (ctx, state)
-    }
 
     fn press(key: Key) -> egui::Event {
         egui::Event::Key {
@@ -1084,46 +935,433 @@ mod tests {
 
     #[test]
     fn text_and_enter_in_one_frame_choose_from_the_narrowed_list() {
-        let history = ["pwd", "ls"];
-        let (ctx, mut state) = open_palette(&history);
+        let mut live = Live::over(&["pwd", "ls"]);
         let events = vec![typed("pw"), press(Key::Enter)];
-        assert_eq!(
-            palette_frame(&ctx, &mut state, &history, events),
-            PaletteAction::Submit("pwd".to_owned())
-        );
+        assert_eq!(live.frame(events).0, submit("pwd"));
     }
 
     #[test]
     fn a_selection_past_the_narrowed_list_is_brought_inside_it_at_once() {
-        let history = ["pwd", "ls", "top"];
-        let (ctx, mut state) = open_palette(&history);
-        state.selected = 2;
+        // Listed newest first: top, ls, pwd.
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        live.key(Key::ArrowDown);
+        live.key(Key::ArrowDown);
         let events = vec![typed("ls"), press(Key::Enter)];
-        assert_eq!(
-            palette_frame(&ctx, &mut state, &history, events),
-            PaletteAction::Submit("ls".to_owned())
-        );
-        assert_eq!(state.selected, 0);
+        assert_eq!(live.frame(events).0, submit("ls"));
+        assert_eq!(live.state.list.selected, 0);
     }
 
     #[test]
     fn an_arrow_in_the_frame_of_the_typing_moves_within_the_narrowed_list() {
         // Listed newest first: ls, ping, pwd.
-        let history = ["pwd", "ping", "ls"];
-        let (ctx, mut state) = open_palette(&history);
-        let events = vec![typed("p"), press(Key::ArrowUp)];
-        palette_frame(&ctx, &mut state, &history, events);
+        let mut live = Live::over(&["pwd", "ping", "ls"]);
+        live.frame(vec![typed("p"), press(Key::ArrowUp)]);
         // Up from the first of the two matches wraps to the second.
-        assert_eq!(state.selected, 1);
+        assert_eq!(live.state.list.selected, 1);
     }
 
     #[test]
     fn typing_keeps_the_selected_position_while_the_list_still_reaches_it() {
-        let history = ["pwd", "ping", "ls"];
-        let (ctx, mut state) = open_palette(&history);
-        state.selected = 1;
-        palette_frame(&ctx, &mut state, &history, vec![typed("p")]);
-        assert_eq!(state.selected, 1);
+        let mut live = Live::over(&["pwd", "ping", "ls"]);
+        live.key(Key::ArrowDown);
+        live.frame(vec![typed("p")]);
+        assert_eq!(live.state.list.selected, 1);
+    }
+
+    #[test]
+    fn escape_closes_the_palette_even_with_nothing_listed() {
+        let mut live = Live::over(&[]);
+        assert_eq!(live.key(Key::Escape), PaletteAction::Close);
+    }
+
+    #[test]
+    fn the_row_limit_applies_to_the_matches() {
+        // Listed newest first: cmd-249 down to cmd-000.
+        let mut live = Live::open(numbered(MAX_VISIBLE_ENTRIES + 50));
+        live.key(Key::ArrowUp);
+        assert_eq!(live.key(Key::Enter), submit("cmd-050"));
+        // A command past the limit is found by narrowing to it.
+        let events = vec![typed("cmd-000"), press(Key::Enter)];
+        assert_eq!(live.frame(events).0, submit("cmd-000"));
+    }
+
+    // ── a pane that is not focused ──────────────────────────────────
+
+    #[test]
+    fn an_unfocused_palette_leaves_the_keyboard_alone() {
+        let mut live = Live::over(&["pwd", "ls"]);
+        live.input = ListInput::Leaves;
+        live.state.open();
+        let events = vec![typed("pw"), press(Key::Enter), press(Key::Escape)];
+        live.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        live.idle(2);
+        assert_eq!(live.ctx.memory(egui::Memory::focused), None);
+        assert_eq!(live.frame(events).0, PaletteAction::None);
+        assert_eq!(live.state.list.query, "");
+        assert_eq!(live.keys_left, [Key::Enter, Key::Escape]);
+    }
+
+    #[test]
+    fn an_unfocused_palette_is_still_chosen_from_by_a_click() {
+        let mut live = Live::over(&["pwd", "ls"]);
+        live.input = ListInput::Leaves;
+        let at = position_of(&live.idle(1), "pwd").expect("pwd is listed");
+        live.frame(vec![egui::Event::PointerMoved(at)]);
+        live.frame(vec![pointer(at, true)]);
+        assert_eq!(live.frame(vec![pointer(at, false)]).0, submit("pwd"));
+    }
+
+    #[test]
+    fn keys_go_to_the_focused_pane_when_two_show_a_palette() {
+        let ctx = egui::Context::default();
+        let seed = vec!["ls".to_owned()];
+        let (recent, texts) = (VecDeque::new(), HashMap::new());
+        let history = HistorySources {
+            seed: Some(&seed),
+            recent: &recent,
+            texts: &texts,
+        };
+        // The unfocused pane is drawn first, so it has first sight of the keys.
+        let other = PaneId::first();
+        let focused = crate::gui::panes::PaneIdGenerator::new(1).next_id();
+        let mut states = [
+            CommandHistoryState::default(),
+            CommandHistoryState::default(),
+        ];
+        states.iter_mut().for_each(CommandHistoryState::open);
+        let mut actions = Vec::new();
+        for events in [Vec::new(), Vec::new(), vec![press(Key::Enter)]] {
+            actions.clear();
+            let raw_input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw_input, |ui| {
+                for (state, (pane, input)) in states
+                    .iter_mut()
+                    .zip([(other, ListInput::Leaves), (focused, ListInput::Takes)])
+                {
+                    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+                    actions.push(show_command_history_palette(
+                        ui, state, rect, pane, input, history,
+                    ));
+                }
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(actions, [PaletteAction::None, submit("ls")]);
+    }
+
+    // ── the list changing under an open palette ─────────────────────
+
+    /// A palette over a history that can change between frames.
+    struct Live {
+        ctx: egui::Context,
+        state: CommandHistoryState,
+        seed: Vec<String>,
+        recent: VecDeque<CommandBlock>,
+        texts: HashMap<CommandBlockId, String>,
+        time: f64,
+        input: ListInput,
+        /// The key presses the last frame's palette did not take.
+        keys_left: Vec<Key>,
+    }
+
+    /// The texts a frame drew inside their clip rectangle, and where.
+    type Shown = Vec<(String, Pos2)>;
+
+    fn collect_shown(shape: &egui::Shape, clip: Rect, shown: &mut Shown) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_shown(shape, clip, shown);
+                }
+            }
+            egui::Shape::Text(text) => {
+                let center = text.galley.rect.translate(text.pos.to_vec2()).center();
+                if clip.contains(center) {
+                    shown.push((text.galley.text().to_owned(), center));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn position_of(shown: &Shown, text: &str) -> Option<Pos2> {
+        shown
+            .iter()
+            .find(|(drawn, _)| drawn == text)
+            .map(|&(_, pos)| pos)
+    }
+
+    /// `cmd-00` to `cmd-<count - 1>`, oldest first.
+    fn numbered(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("cmd-{i:03}")).collect()
+    }
+
+    impl Live {
+        /// An open, settled palette over a seed of `history`, newest last.
+        fn open(history: Vec<String>) -> Self {
+            let mut live = Self {
+                ctx: egui::Context::default(),
+                state: CommandHistoryState::default(),
+                seed: history,
+                recent: VecDeque::new(),
+                texts: HashMap::new(),
+                time: 0.0,
+                input: ListInput::Takes,
+                keys_left: Vec::new(),
+            };
+            live.state.open();
+            live.idle(2);
+            live
+        }
+
+        fn over(history: &[&str]) -> Self {
+            Self::open(history.iter().map(|&cmd| cmd.to_owned()).collect())
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> (PaletteAction, Shown) {
+            self.time += 0.1;
+            let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut action = PaletteAction::None;
+            let output = self.ctx.run_ui(raw_input, |ui| {
+                action = show_command_history_palette(
+                    ui,
+                    &mut self.state,
+                    screen,
+                    PaneId::first(),
+                    self.input,
+                    HistorySources {
+                        seed: Some(&self.seed),
+                        recent: &self.recent,
+                        texts: &self.texts,
+                    },
+                );
+                self.keys_left = ui.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|event| match event {
+                            egui::Event::Key { key, .. } => Some(*key),
+                            _ => None,
+                        })
+                        .collect()
+                });
+            });
+            let mut shown = Shown::new();
+            for clipped in &output.shapes {
+                collect_shown(&clipped.shape, clipped.clip_rect, &mut shown);
+            }
+            output.drop_without_applying_deltas();
+            (action, shown)
+        }
+
+        /// Draw `frames` frames without input and return the last one's texts.
+        fn idle(&mut self, frames: usize) -> Shown {
+            let mut shown = Shown::new();
+            for _ in 0..frames {
+                shown = self.frame(Vec::new()).1;
+            }
+            shown
+        }
+
+        fn key(&mut self, key: Key) -> PaletteAction {
+            self.frame(vec![press(key)]).0
+        }
+
+        /// A command finishes while the palette is open.
+        fn finish(&mut self, command: &str) {
+            let block = finished_block(0, Some(1), Some(2), Some(0));
+            self.texts.insert(block.id, command.to_owned());
+            self.recent.push_back(block);
+        }
+    }
+
+    fn pointer(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn submit(text: &str) -> PaletteAction {
+        PaletteAction::Submit(text.to_owned())
+    }
+
+    #[test]
+    fn the_highlight_follows_its_command_when_one_is_added_above() {
+        // Listed newest first: top, ls, pwd.
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        live.key(Key::ArrowDown);
+        live.finish("make");
+        live.idle(1);
+        assert_eq!(live.key(Key::Enter), submit("ls"));
+    }
+
+    #[test]
+    fn the_highlight_follows_its_command_when_the_history_is_reloaded() {
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        live.key(Key::ArrowDown);
+        live.seed.push("make".to_owned());
+        assert_eq!(live.key(Key::Enter), submit("ls"));
+    }
+
+    #[test]
+    fn a_removed_command_leaves_nothing_highlighted_until_the_user_moves() {
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        live.key(Key::ArrowDown);
+        live.seed.retain(|cmd| cmd != "ls");
+        assert_eq!(live.key(Key::Enter), PaletteAction::None);
+        assert_eq!(live.key(Key::Enter), PaletteAction::None);
+        live.key(Key::ArrowDown);
+        assert_eq!(live.key(Key::Enter), submit("top"));
+    }
+
+    #[test]
+    fn typing_brings_a_highlight_back_after_its_command_was_removed() {
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        live.key(Key::ArrowDown);
+        live.seed.retain(|cmd| cmd != "ls");
+        live.idle(1);
+        let events = vec![typed("p"), press(Key::Enter)];
+        assert!(matches!(live.frame(events).0, PaletteAction::Submit(_)));
+    }
+
+    #[test]
+    fn a_command_pushed_past_the_row_limit_counts_as_removed() {
+        let mut live = Live::open(numbered(MAX_VISIBLE_ENTRIES));
+        // Up from the first row wraps to the last one listed, the oldest.
+        live.key(Key::ArrowUp);
+        live.finish("make");
+        assert_eq!(live.key(Key::Enter), PaletteAction::None);
+    }
+
+    // egui credits a click to the widget that was pressed, wherever it is by
+    // the release, so the rows must be known to it by their commands.
+    #[test]
+    fn a_release_after_the_list_shifted_chooses_the_command_that_was_pressed() {
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        let shown = live.idle(1);
+        let at = position_of(&shown, "ls").expect("ls is listed");
+        live.frame(vec![egui::Event::PointerMoved(at)]);
+        assert_eq!(live.frame(vec![pointer(at, true)]).0, PaletteAction::None);
+        live.finish("make");
+        live.idle(1);
+        assert_eq!(live.frame(vec![pointer(at, false)]).0, submit("ls"));
+    }
+
+    #[test]
+    fn a_release_after_the_pressed_command_was_removed_chooses_nothing() {
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        let shown = live.idle(1);
+        let at = position_of(&shown, "ls").expect("ls is listed");
+        live.frame(vec![egui::Event::PointerMoved(at)]);
+        live.frame(vec![pointer(at, true)]);
+        live.seed.retain(|cmd| cmd != "ls");
+        live.idle(1);
+        assert_eq!(live.frame(vec![pointer(at, false)]).0, PaletteAction::None);
+    }
+
+    #[test]
+    fn a_click_on_a_command_chooses_it() {
+        let mut live = Live::over(&["pwd", "ls", "top"]);
+        let shown = live.idle(1);
+        let at = position_of(&shown, "ls").expect("ls is listed");
+        live.frame(vec![egui::Event::PointerMoved(at)]);
+        live.frame(vec![pointer(at, true)]);
+        assert_eq!(live.frame(vec![pointer(at, false)]).0, submit("ls"));
+    }
+
+    #[test]
+    fn the_arrows_scroll_the_highlighted_command_into_view() {
+        // Listed newest first: cmd-059 down to cmd-000.
+        let mut live = Live::open(numbered(60));
+        assert!(position_of(&live.idle(1), "cmd-029").is_none());
+        for _ in 0..30 {
+            live.key(Key::ArrowDown);
+        }
+        assert!(position_of(&live.idle(30), "cmd-029").is_some());
+    }
+
+    #[test]
+    fn a_reopened_palette_shows_the_row_it_highlights() {
+        let mut live = Live::open(numbered(60));
+        for _ in 0..30 {
+            live.key(Key::ArrowDown);
+        }
+        live.idle(30);
+        live.state.close();
+        live.idle(2);
+        live.state.open();
+        assert!(position_of(&live.idle(30), "cmd-059").is_some());
+    }
+
+    #[test]
+    fn a_click_or_an_idle_frame_does_not_scroll_back_to_the_highlight() {
+        let mut live = Live::open(numbered(60));
+        let shown = live.idle(1);
+        let over = position_of(&shown, "cmd-055").expect("near the top");
+        live.frame(vec![egui::Event::PointerMoved(over)]);
+        live.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let shown = live.idle(30);
+        assert!(position_of(&shown, "cmd-059").is_none(), "scrolled away");
+        let (row, at) = shown
+            .iter()
+            .filter(|(text, _)| text.starts_with("cmd-"))
+            .nth(3)
+            .cloned()
+            .expect("rows are listed");
+        live.frame(vec![egui::Event::PointerMoved(at)]);
+        live.frame(vec![pointer(at, true)]);
+        assert_eq!(live.frame(vec![pointer(at, false)]).0, submit(&row));
+        let after = live.idle(30);
+        assert!(position_of(&after, "cmd-059").is_none(), "stayed put");
+        assert_eq!(position_of(&after, &row), Some(at));
+    }
+
+    #[test]
+    fn keys_with_a_modifier_are_not_the_palettes() {
+        let mut live = Live::over(&["pwd", "ls"]);
+        for modifiers in [
+            egui::Modifiers::CTRL,
+            egui::Modifiers::ALT,
+            egui::Modifiers::SHIFT,
+        ] {
+            for key in [Key::Enter, Key::Escape, Key::ArrowDown, Key::ArrowUp] {
+                let event = egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                };
+                assert_eq!(
+                    live.frame(vec![event]).0,
+                    PaletteAction::None,
+                    "{modifiers:?} {key:?}"
+                );
+                // The next plain Enter still takes the first row.
+                assert_eq!(live.key(Key::Enter), submit("ls"), "{modifiers:?} {key:?}");
+            }
+        }
     }
 
     // ── send_command_text ───────────────────────────────────────────

@@ -70,7 +70,7 @@ use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
-use super::window_overlay::OverlayPresence;
+use super::window_overlay::{self, OverlayPresence};
 use super::{FreminalGui, PaneBorderDrag};
 
 #[doc(hidden)]
@@ -2458,6 +2458,9 @@ impl freminal_windowing::App for FreminalGui {
         // `Open` on the frame they close, so they need no sample.
         let picker_cover = self.picker_cover(&win);
         let preset_picker_cover = self.preset_picker_cover(&win);
+        // Likewise for the command-history palette, which must not take the
+        // Enter or Escape that answers a consent prompt.
+        let palette_cover = self.palette_cover(&win);
 
         // Every pane's program-status records, loaded once for the frame. The
         // tab bar's badges, the chrome sample and the attention drain below all
@@ -2515,8 +2518,12 @@ impl freminal_windowing::App for FreminalGui {
         let mut drawn_tab_bar_popup = chrome_damage::TabBarPopup::Closed;
         let mut drawn_tab_bar_tooltip = chrome_damage::TabBarTooltip::Idle;
         let mut drawn_tab_bar_drag = chrome_damage::TabBarDragState::Idle;
+        // For the command-history palette: a drag the bar cancels as it draws
+        // is not reported by it.
+        let mut tab_drag_before_bar = chrome_damage::TabBarDragState::Idle;
 
         if show_tab_bar {
+            tab_drag_before_bar = window_overlay::TabDrag::before_bar(&win);
             let panel = match self.config.tabs.position {
                 freminal_common::config::TabBarPosition::Top => Panel::top("tab_bar"),
                 freminal_common::config::TabBarPosition::Bottom => Panel::bottom("tab_bar"),
@@ -2985,6 +2992,17 @@ impl freminal_windowing::App for FreminalGui {
                 // and falls back to a full present through
                 // `ChromeSignals::any_overlay_open`.
                 || self.modal_open(&win);
+
+            let focused_palette_input = self.focused_palette_input(
+                &win,
+                palette_cover,
+                drawn_menu_dropdown,
+                drawn_tab_bar_popup,
+                window_overlay::TabDrag {
+                    before_bar: tab_drag_before_bar,
+                    drawn: drawn_tab_bar_drag,
+                },
+            );
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -3690,9 +3708,12 @@ impl freminal_windowing::App for FreminalGui {
                         &mut pane.view_state.command_history,
                         content_rect,
                         pane_id,
-                        seed,
-                        &pane.recent_commands,
-                        &pane.command_texts,
+                        focused_palette_input.for_pane(pane_focus),
+                        crate::gui::command_history::HistorySources {
+                            seed,
+                            recent: &pane.recent_commands,
+                            texts: &pane.command_texts,
+                        },
                     );
                     match action {
                         PaletteAction::None => {}

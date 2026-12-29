@@ -24,7 +24,9 @@ use freminal_common::layout::LayoutSummary;
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
-use super::select_list::{ListItem, ListOutcome, ListState, ListWindow, RowKey, show_list_window};
+use super::select_list::{
+    ListItem, ListOutcome, ListState, ListWindow, RowKey, RowLimit, show_list_window,
+};
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
 
@@ -34,6 +36,7 @@ const WINDOW: ListWindow = ListWindow {
     title: "Load Layout",
     list_id: "layout_picker_list",
     footer: "Enter: load   Esc: close   ↑/↓: navigate",
+    row_limit: RowLimit::Unlimited,
 };
 
 impl ListItem for LayoutSummary {
