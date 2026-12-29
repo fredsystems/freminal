@@ -728,3 +728,36 @@ fn a_single_row_block_on_a_line_with_no_room_still_takes_the_wrap() {
         "the wrap is taken and the block dropped"
     );
 }
+
+/// Margins on the right half, so a DECDWL row has no room at all. A one-row
+/// block moved past a tall block takes its wrap onto such a row and is dropped,
+/// leaving the last column unwritten.
+#[test]
+fn a_block_moved_past_a_block_onto_a_line_with_no_room_leaves_the_column_unused() {
+    let mut buf = Buffer::new(10, 4);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(6, 10);
+    buf.set_cursor_pos(Some(7), Some(0));
+    let (sizing, block) = block_of(2);
+    buf.insert_multicells(sizing, &[block], Irm::Replace);
+    buf.set_cursor_pos(Some(9), Some(1));
+    buf.insert_text(&letters(" "));
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.set_cursor_pos(Some(6), Some(1));
+    let (sizing, block) = block_of(1);
+    let block = MulticellBlock {
+        width: 2,
+        source: WidthSource::Explicit,
+        ..block
+    };
+    buf.insert_multicells(sizing, &[block], Irm::Replace);
+
+    assert_eq!(
+        (buf.cursor().pos.x, buf.cursor().pos.y),
+        (5, 2),
+        "setup: the wrap was taken"
+    );
+    assert_eq!(buf.rows[1].wrap_record(), WrapRecord::Unused(9));
+    assert!(buf.previous_cell_for_attach().is_none());
+}

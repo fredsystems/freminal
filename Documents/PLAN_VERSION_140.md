@@ -4062,9 +4062,9 @@ All by the orchestrator, 2026-12-28.
   text written there later, or on text a reflow moved there.
 - **`R264.19`** (2026-12-29) — inside margins, 5,445 more marks dropped are accepted, against 31,193 fewer wrongly placed. **Never quote the
   first without the second.** `FUTURE_PLANS.md` B.113 has the figures and causes.
-- **`R264.20`** (2026-12-29) — a gate per subtask is not a gate per task. `keystrokes_ascii` stands at **+1.74% over the whole task**
-  (1,879,080 to 1,911,720 instructions, line 2%): 19,680 up to 264.3 and 12,960 from 264.6. The increase is 68
-  instructions for each of the 480 characters typed; what is left before the line is 4,942 in all, about 10 for each. A review fix on that path is measured before it is committed; one that would pass 2% stops for a ruling. The pull request
+- **`R264.20`** (2026-12-29) — a gate per subtask is not a gate per task. `keystrokes_ascii` stands at **+1.76% over the whole task**
+  (1,879,080 to 1,912,200 instructions, line 2%): 19,680 up to 264.3, 12,960 from 264.6 and 480 from the pull request review. The increase is 69
+  instructions for each of the 480 characters typed; what is left before the line is 4,461 in all, about 9 for each. A review fix on that path is measured before it is committed; one that would pass 2% stops for a ruling. The pull request
   states the total and its parts.
 - **`R264.21`** (2026-12-29) — a character that widens in a later read still overwrites the next letter in insert mode. That is a recorded
   decision ("An attach does not honour IRM"), so reversing it is the maintainer's: `FUTURE_PLANS.md` B.117. The changelog names the case.
@@ -4120,6 +4120,20 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   widened from the next row left a record on a blank; fixed. **F4:** `R264.22`; fixed. **F5:** the random margin test could not fail on a mark
   on a wrong wide character; the old code puts 256 there in 30,000 sessions, the new code none; the test now counts them. **F6, F7:** two
   statements in the documents, corrected. **F8:** `MASTER_PLAN.md`, for the orchestrator.
+- **264.9, from the pull request review: a wrap past a tall block.** **Done.** A block moved past a taller one, wrapping with a column to spare,
+  recorded that column as written, so a mark on the next row landed on a stored blank there. The review named the block path; ordinary text moved
+  past a block did the same. "Did this line stop short?" was worked out in several places. `WrappedLine::written_up_to` now decides it for
+  every wrap, and `advance_row_for_wrap`, which assumed a full line, is gone.
+  - **Why a fault that `main` has is fixed here:** all three kinds of write fail on `main` (`f8b0f42b`), but 264.6 introduced the rule for an
+    unused column, and these two paths broke it.
+  - **Blind to an input shape.** The two 300,000-session comparisons drew blocks one row high. Moving past a block needs a taller one. Drawing
+    more kinds of input fixes this, and a generator has to be tried on the faulty version to show that it can find the fault.
+  - **Blind to a fault shape.** One of them compares margins with an ordinary screen, the other new code with old. Both sides were wrong in the
+    same way, so tall blocks would have counted as agreement. **No amount of generating fixes this: it takes a check that knows what is
+    correct, not only what differs.** The new seeded test has one: a mark never lands on a column that was blank before the write and
+    still is. In 6,000 sessions it finds 19 (text), 73 (one-row blocks) and 99 (tall blocks) before the fix and none after.
+  - **What that test leaves out:** its writes never scroll. A scratch run of 300,000 sessions took 156,999 wraps, 44,456 of which scrolled. No mark
+    landed on a column left blank; `main`, which has no rule for unused columns, put 25,071 there.
 
 **Moved on:** 263.C6 and the increase of `R263.11` are `FUTURE_PLANS.md` B.118. They wait for 14 nightly runs, which began on
 2026-12-28.
@@ -4145,8 +4159,8 @@ instructions that vary by tens of millions between runs. Counted this way, two r
 | `wrapping_wide`                       | 2,199,467 | 2,203,470 | 1,492,333 | n/a    |
 | `replace_mid_row_ascii`               | 195,093   | 195,285   | 195,525   | +0.2%  |
 
-**On the last code commit** `keystrokes_ascii` is 1,911,720 (+1.74%), `mid_row_ascii` 289,302, `mid_row_wide` 550,117 and
-`replace_mid_row_ascii` 196,173 (+0.55%). Ordinary writing (`bench_handle_incoming_data`) costs at most 0.19% more than before the task.
+**On the last code commit** `keystrokes_ascii` is 1,912,200 (+1.76%), `mid_row_ascii` 289,326, `mid_row_wide` 550,141 and
+`replace_mid_row_ascii` 196,197 (+0.57%). Ordinary writing (`bench_handle_incoming_data`) costs at most 0.20% more than before the task.
 
 The two `wrapping` rows did different work before 264.2, so their change from the baseline is not a comparison. 264.2 and 264.10 do
 the same work there. The 264.10 column includes a follow-up that

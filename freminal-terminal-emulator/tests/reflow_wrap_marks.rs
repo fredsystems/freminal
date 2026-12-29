@@ -1166,3 +1166,211 @@ fn a_mark_follows_a_primary_screen_line_through_a_narrowing() {
         [(0, "h".to_string())]
     );
 }
+
+// ── a wrap after text moved past a tall block ───────────────────────────
+
+/// A two-row block on the eighth and ninth columns, `last` stored in the
+/// tenth column of the second row, and `write` from the seventh column of that
+/// row, which the block leaves too little room for: it wraps. What a mark at
+/// the start of the third row joins.
+fn joined_past_a_block(cols: usize, setup: &str, last: char, write: &str) -> Vec<(usize, String)> {
+    let (mut emu, _rx) = emulator(cols, 4);
+    emu.internal.handle_incoming_data(
+        format!("{setup}\x1b[1;8H\x1b]66;s=2:w=1;B\x07\x1b[2;10H{last}\x1b[2;7H{write}\r\u{301}")
+            .as_bytes(),
+    );
+    marked(&emu)
+        .into_iter()
+        .map(|(y, _, text)| (y, text.replace('\u{301}', "")))
+        .collect()
+}
+
+/// What is moved on to the third row, and the screen it is written on.
+const PAST_A_BLOCK: [(&str, usize, &str, &str); 4] = [
+    ("text", 10, "", "x\u{4e2d}"),
+    ("a one-row block", 10, "", "\x1b]66;w=2;q\x07"),
+    ("a tall block", 10, "", "\x1b]66;s=2:w=1;q\x07"),
+    (
+        "text inside margins",
+        14,
+        "\x1b[?69h\x1b[1;10s",
+        "x\u{4e2d}",
+    ),
+];
+
+#[test]
+fn a_mark_after_a_wrap_past_a_tall_block_skips_the_blank_left_behind() {
+    let mut landed = Vec::new();
+    for (case, cols, setup, write) in PAST_A_BLOCK {
+        let found = joined_past_a_block(cols, setup, ' ', write);
+        if !found.is_empty() {
+            landed.push((case, found));
+        }
+    }
+    assert_eq!(landed, []);
+}
+
+/// Older text in the column the wrap left unwritten is still what the next row
+/// continues from.
+#[test]
+fn a_mark_after_a_wrap_past_a_tall_block_joins_a_letter_in_the_last_column() {
+    for (case, cols, setup, write) in PAST_A_BLOCK {
+        assert_eq!(
+            joined_past_a_block(cols, setup, 'z', write),
+            [(1, "z".to_string())],
+            "{case}"
+        );
+    }
+}
+
+// ── tall blocks in the way of one wrapping write ────────────────────────
+
+/// Tall enough that the measured write never scrolls, so a wrap always leaves
+/// the cursor on a later row: it starts no lower than the fourth row, wraps at
+/// most twice and writes blocks no taller than three rows.
+const BLOCK_ROWS: usize = 9;
+
+/// The three writes that can be moved past a block, by the number
+/// [`past_blocks_session`] draws.
+const PAST_BLOCK_KINDS: [&str; 3] = ["text", "a one-row block", "a tall block"];
+
+/// What one session writes: the screen width and what precedes the write, the
+/// write, and its kind (an index into [`PAST_BLOCK_KINDS`]).
+struct PastBlocks {
+    cols: usize,
+    setup: String,
+    write: String,
+    kind: usize,
+}
+
+/// Tall blocks, a blank stored in some last columns, and one write, with
+/// insert mode on or off, on an ordinary screen or inside margins on a screen
+/// four columns wider.
+fn past_blocks_session(seed: u64) -> PastBlocks {
+    let mut rng = Rng(seed);
+    let mut below = |bound: u64| usize::try_from(rng.below(bound)).unwrap_or(0);
+    let line = 5 + below(6);
+    let mut setup = String::new();
+    let mut cols = line;
+    if below(2) == 0 {
+        cols += 4;
+        let _ = write!(setup, "\x1b[?69h\x1b[1;{line}s");
+    }
+    for _ in 0..=below(3) {
+        let (row, col) = (1 + below(3), 1 + below(line as u64));
+        let (scale, width) = (2 + below(2), 1 + below(2));
+        let _ = write!(setup, "\x1b[{row};{col}H\x1b]66;s={scale}:w={width};B\x07");
+    }
+    for row in 1..=BLOCK_ROWS {
+        if below(2) == 0 {
+            let _ = write!(setup, "\x1b[{row};{line}H ");
+        }
+    }
+    let mut write = format!("\x1b[{};{}H", 1 + below(4), 1 + below(line as u64));
+    if below(3) == 0 {
+        write.push_str("\x1b[4h");
+    }
+    let kind = below(3);
+    if kind == 0 {
+        for _ in 0..=below(6) {
+            write.push(if below(2) == 0 { '\u{4e2d}' } else { 'x' });
+        }
+    } else {
+        write.push_str(&"x".repeat(below(3)));
+        let _ = if kind == 1 {
+            write!(write, "\x1b]66;w={};q\x07", 1 + below(4))
+        } else {
+            write!(write, "\x1b]66;s={}:w={};q\x07", 2 + below(2), 1 + below(2))
+        };
+    }
+    PastBlocks {
+        cols,
+        setup,
+        write,
+        kind,
+    }
+}
+
+/// Whether the cell at `col` of retained row `y` shows nothing: none is
+/// stored, or a space that is no part of a wide character or a block.
+fn blank_at(emu: &TerminalEmulator, y: usize, col: usize) -> bool {
+    let buffer = emu.internal.handler.buffer();
+    buffer.rows()[y].characters().get(col).is_none_or(|cell| {
+        !cell.is_head()
+            && !cell.is_continuation()
+            && cell.multicell().is_none()
+            && cell.into_utf8(buffer.clusters()) == " "
+    })
+}
+
+/// A mark at the start of the row a wrapping write ended on must not land on
+/// a column that write left unused: one blank before it and blank still.
+///
+/// A write that did not wrap made none of the lines on the screen, so it is not
+/// judged: its row may continue a line whose last column the setup blanked
+/// after that line wrapped.
+#[test]
+fn a_mark_after_one_write_past_tall_blocks_never_lands_on_a_column_left_blank() {
+    let mut wrong: [Vec<(u64, usize, usize)>; 3] = Default::default();
+    let mut past = [0_usize; 3];
+    let mut not_judged = 0_usize;
+    for seed in 0..6_000 {
+        let session = past_blocks_session(seed);
+        let (mut emu, _rx) = emulator(session.cols, BLOCK_ROWS);
+        emu.internal.handle_incoming_data(session.setup.as_bytes());
+        // The write's own cursor move and mode, then what it writes.
+        let start = session.write.find('H').map_or(0, |at| at + 1);
+        let (place, text) = session.write.split_at(start);
+        emu.internal.handle_incoming_data(place.as_bytes());
+
+        let buffer = emu.internal.handler.buffer();
+        let (from, col) = (buffer.cursor().pos.y, buffer.cursor().pos.x);
+        let block_in_the_way = buffer.rows().get(from).is_some_and(|row| {
+            row.characters()
+                .iter()
+                .skip(col)
+                .any(|cell| cell.multicell().is_some_and(|block| block.dy() > 0))
+        });
+        let from = buffer.row_number_at(from);
+        let blank: Vec<_> = (0..buffer.rows().len())
+            .map(|y| {
+                let blank: Vec<bool> = (0..session.cols).map(|x| blank_at(&emu, y, x)).collect();
+                (buffer.row_number_at(y), blank)
+            })
+            .collect();
+
+        emu.internal.handle_incoming_data(text.as_bytes());
+        let buffer = emu.internal.handler.buffer();
+        let wrapped = buffer.row_number_at(buffer.cursor().pos.y) > from;
+        past[session.kind] += usize::from(block_in_the_way && wrapped);
+        emu.internal.handle_incoming_data("\r\u{301}".as_bytes());
+
+        let buffer = emu.internal.handler.buffer();
+        for (y, x, text) in marked(&emu) {
+            let number = buffer.row_number_at(y);
+            let was_blank = blank
+                .iter()
+                .find(|(row, _)| *row == number)
+                .is_none_or(|(_, cells)| cells.get(x).copied().unwrap_or(true));
+            if was_blank && text == " \u{301}" {
+                if wrapped {
+                    wrong[session.kind].push((seed, y, x));
+                } else {
+                    not_judged += 1;
+                }
+            }
+        }
+    }
+    let counts = wrong.each_ref().map(Vec::len);
+    assert_eq!(
+        counts,
+        [0; 3],
+        "marks on a column left blank, for {PAST_BLOCK_KINDS:?} (past a block {past:?}); \
+         first of each: {:?}",
+        wrong.each_ref().map(|found| found.first())
+    );
+    for (kind, count) in PAST_BLOCK_KINDS.iter().zip(past) {
+        assert!(count > 100, "{kind} went past a block only {count} times");
+    }
+    eprintln!("past a block {past:?}; on a blank after a write that did not wrap: {not_judged}");
+}

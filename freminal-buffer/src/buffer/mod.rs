@@ -245,6 +245,20 @@ enum WrappedLine {
     ShortOfTheEnd,
 }
 
+impl WrappedLine {
+    /// What a wrap leaves behind it on a line written up to column
+    /// `written_to` (exclusive) that ends before column `end`. Text and
+    /// blocks already on the line, which the write moved past, count as
+    /// written.
+    const fn written_up_to(written_to: usize, end: usize) -> Self {
+        if written_to < end {
+            Self::ShortOfTheEnd
+        } else {
+            Self::Filled
+        }
+    }
+}
+
 /// The row a soft-wrap writes into; see [`Buffer::wrap_landing_row`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WrapLanding {
@@ -839,12 +853,12 @@ fn text_col_span(text: &[Cluster], col: usize, wrap_col: usize) -> usize {
 /// kept by a region that does not scroll, with the block still in the way) is
 /// therefore forgiven only that many times before the guard drops the glyph,
 /// and the call wraps at most `text.len() + forgiven_wraps + 1` times.
-fn forgive_forced_wrap(
+const fn forgive_forced_wrap(
     rule: WrapRule,
     last_wrap_start: &mut Option<usize>,
     forgiven_wraps: &mut usize,
 ) {
-    if rule == WrapRule::Forced && *forgiven_wraps > 0 {
+    if matches!(rule, WrapRule::Forced(_)) && *forgiven_wraps > 0 {
         *forgiven_wraps = forgiven_wraps.saturating_sub(1);
         *last_wrap_start = None;
     }
@@ -1159,8 +1173,8 @@ impl Buffer {
     /// Mark an existing row at `row_idx` as a soft-wrap continuation of the
     /// logical line above it.
     ///
-    /// Called from [`Self::advance_row_for_wrap`] whenever autowrap moves the
-    /// cursor onto a row that already exists in the grid.
+    /// Called from [`Self::advance_row_for_wrap_leaving`] whenever autowrap
+    /// moves the cursor onto a row that already exists in the grid.
     ///
     /// This updates the row's logical-line metadata **only**. It deliberately
     /// does not clear the row's cells: autowrap is defined as cursor movement,
@@ -1426,27 +1440,12 @@ impl Buffer {
             // └─────────────────────────────────────────────┘
             if col >= wrap_col {
                 let rule = std::mem::replace(&mut wrap_rule, WrapRule::Decawm);
-                // DECAWM NoAutoWrap: every remaining cluster is drawn over the
-                // last column(s) instead of wrapping.
-                if rule == WrapRule::Decawm
-                    && self.draw_over_last_columns_if_off(
-                        &text[start..],
-                        row_idx,
-                        (wrap_col, wrap_start_col),
-                    )
-                {
-                    return;
-                }
-
-                // Wrap unless nothing remaining is placeable on the landing
-                // row; the wrap changes the row, so the span and the
-                // placeable glyphs are recomputed on the next iteration.
-                let source_col = self.wrap_source_column(wrap_col);
-                let Some((next_row, next_col)) = self.take_wrap(
+                let Some((next_row, next_col)) = self.wrap_before_writing(
                     text,
                     (&mut start, &mut last_wrap_start),
-                    (row_idx, wrap_start_col, source_col),
+                    (row_idx, wrap_col, wrap_start_col),
                     col,
+                    rule,
                 ) else {
                     return;
                 };
@@ -1535,10 +1534,11 @@ impl Buffer {
                     // Scroll-region-aware wrap: same logic as PRE-WRAP, unless
                     // nothing remaining is placeable on the landing row.
                     // A stalled wrap carries on from where this row ended.
+                    let left = WrappedLine::written_up_to(final_col, wrap_col);
                     let Some((next_row, next_col)) = self.take_wrap(
                         text,
                         (&mut start, &mut last_wrap_start),
-                        (row_idx, wrap_start_col, wrap_col),
+                        ((row_idx, wrap_start_col, wrap_col), left),
                         final_col,
                     ) else {
                         return;
@@ -1549,6 +1549,45 @@ impl Buffer {
                 }
             }
         }
+    }
+
+    /// The wrap `write_clusters` takes before writing at `col`, at or past the
+    /// wrap column of `row_idx`. Returns the `(row_idx, col)` to continue
+    /// from, or `None` when nothing is left to do: the text was drawn over the
+    /// last columns (DECAWM off), or [`Self::take_wrap`] ended the write.
+    fn wrap_before_writing(
+        &mut self,
+        text: &[Cluster],
+        progress: (&mut usize, &mut Option<usize>),
+        (row_idx, wrap_col, wrap_start_col): (usize, usize, usize),
+        col: usize,
+        rule: WrapRule,
+    ) -> Option<(usize, usize)> {
+        // DECAWM NoAutoWrap: every remaining cluster is drawn over the last
+        // column(s) instead of wrapping.
+        if rule == WrapRule::Decawm
+            && self.draw_over_last_columns_if_off(
+                &text[*progress.0..],
+                row_idx,
+                (wrap_col, wrap_start_col),
+            )
+        {
+            return None;
+        }
+
+        // Wrap unless nothing remaining is placeable on the landing row; the
+        // wrap changes the row, so the span and the placeable glyphs are
+        // recomputed on the next iteration.
+        let source_col = self.wrap_source_column(wrap_col);
+        self.take_wrap(
+            text,
+            progress,
+            (
+                (row_idx, wrap_start_col, source_col),
+                rule.line_left(col, source_col),
+            ),
+            col,
+        )
     }
 
     /// Open the columns insert mode needs for `clusters`, about to be written
@@ -1667,17 +1706,10 @@ impl Buffer {
         &mut self,
         text: &[Cluster],
         progress: (&mut usize, &mut Option<usize>),
-        row: (usize, usize, usize),
+        (row, left): ((usize, usize, usize), WrappedLine),
         stall_col: usize,
     ) -> Option<(usize, usize)> {
         let (start, last_wrap_start) = progress;
-        // The row stopped short of where the wrap leaves from only when what
-        // comes next is too wide for the columns left.
-        let left = if stall_col < row.2 {
-            WrappedLine::ShortOfTheEnd
-        } else {
-            WrappedLine::Filled
-        };
         match self.wrap_if_placeable(text, *start, (row, left), last_wrap_start) {
             WrapOutcome::NothingPlaceable | WrapOutcome::Dropped => {
                 let _ = self.enforce_scrollback_limit(0);
@@ -1741,7 +1773,7 @@ impl Buffer {
         debug_assert_eq!(
             landing_span,
             self.row_fresh_span(landed),
-            "landing_row_span_for_wrap diverged from advance_row_for_wrap"
+            "landing_row_span_for_wrap diverged from advance_row_for_wrap_leaving"
         );
         WrapOutcome::Landed(landed)
     }
@@ -1767,14 +1799,14 @@ impl Buffer {
     /// A wrap is only worth taking if something can be placed on the row it
     /// lands on. If every remaining glyph is wider than that row's span, the
     /// next `insert_text` iteration would discard them all -- but only after
-    /// `advance_row_for_wrap` had already pushed or scrolled a row, leaving a
-    /// spurious blank line. `insert_text` treats the text as ending
+    /// `advance_row_for_wrap_leaving` had already pushed or scrolled a row,
+    /// leaving a spurious blank line. `insert_text` treats the text as ending
     /// instead: the cursor stays in pending-wrap at the end of the row,
     /// exactly as if the text had stopped at the last real write.
     ///
     /// The landing row decides the span, because a DECDWL/DECDHL row halves it.
     /// This mirrors the branch selection of
-    /// [`Self::advance_row_for_wrap`] without mutating, and returns the span
+    /// [`Self::advance_row_for_wrap_leaving`] without mutating, and returns the span
     /// as [`Self::row_fresh_span`] would for the row the wrap lands on:
     ///
     /// - full-screen primary at the region bottom: a pushed row, always
@@ -1792,7 +1824,7 @@ impl Buffer {
     ///   exist, else the existing row, whose `line_width` is **kept** by
     ///   `reuse_row_as_softwrap`.
     ///
-    /// Keep this in step with `advance_row_for_wrap`; `insert_text` checks the
+    /// Keep this in step with `advance_row_for_wrap_leaving`; `insert_text` checks the
     /// two agree in debug builds.
     fn landing_row_span_for_wrap(&self, row_idx: usize, source_wrap_col: usize) -> usize {
         let landing_width = match self.wrap_landing_row(row_idx, source_wrap_col) {
@@ -1808,8 +1840,8 @@ impl Buffer {
 
     /// Which row a soft-wrap from the cursor's row `row_idx` writes into: a
     /// fresh single-width row, or an existing row that keeps its own width and
-    /// `line_width`. The branches are those of [`Self::advance_row_for_wrap`],
-    /// described on [`Self::landing_row_span_for_wrap`].
+    /// `line_width`. The branches are those of
+    /// [`Self::advance_row_for_wrap_leaving`], described on [`Self::landing_row_span_for_wrap`].
     fn wrap_landing_row(&self, row_idx: usize, source_wrap_col: usize) -> WrapLanding {
         let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
 
@@ -1893,7 +1925,7 @@ impl Buffer {
             .push(Row::new_with_origin(self.width, origin, join));
     }
 
-    /// Soft-wrap via [`Self::advance_row_for_wrap`], unless the previous wrap
+    /// Soft-wrap via [`Self::advance_row_for_wrap_leaving`], unless the previous wrap
     /// already happened at this same `start` index.
     ///
     /// This is the termination guarantee for [`Self::insert_text`]. `start`
@@ -1956,22 +1988,9 @@ impl Buffer {
     /// When the cursor is NOT at the scroll region bottom, a new soft-wrap
     /// continuation row is either allocated or reused from the existing row
     /// vector.
-    fn advance_row_for_wrap(
-        &mut self,
-        row_idx: usize,
-        wrap_start_col: usize,
-        source_wrap_col: usize,
-    ) -> usize {
-        self.advance_row_for_wrap_leaving(
-            row_idx,
-            wrap_start_col,
-            source_wrap_col,
-            WrappedLine::Filled,
-        )
-    }
-
-    /// [`Self::advance_row_for_wrap`] for a wrap that may not have written the
-    /// last column of its line, which it then records as unused.
+    ///
+    /// `left` says whether the line was written up to where the wrap is taken
+    /// from; a line that was not has its last column recorded as unused.
     fn advance_row_for_wrap_leaving(
         &mut self,
         row_idx: usize,
@@ -11706,7 +11725,7 @@ mod scrollback_compaction_tests {
 }
 
 /// `landing_row_span_for_wrap` (a non-mutating prediction) must agree,
-/// for every branch of `advance_row_for_wrap`, with the span `insert_text`
+/// for every branch of `advance_row_for_wrap_leaving`, with the span `insert_text`
 /// computes for the row the wrap really lands on.
 #[cfg(test)]
 mod wrap_landing_tests {
@@ -11729,7 +11748,7 @@ mod wrap_landing_tests {
     fn predicted_equals_actual(buf: &mut Buffer) -> usize {
         let row_idx = buf.cursor.pos.y;
         let predicted = buf.landing_row_span_for_wrap(row_idx, WIDTH);
-        let landed = buf.advance_row_for_wrap(row_idx, 0, WIDTH);
+        let landed = buf.advance_row_for_wrap_leaving(row_idx, 0, WIDTH, WrappedLine::Filled);
         let actual = buf.row_fresh_span(landed);
         assert_eq!(predicted, actual, "prediction diverged from the real wrap");
         actual

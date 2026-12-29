@@ -3882,7 +3882,7 @@ column its text wrapped at, because margins and widths change later (R194.7). `W
 | `Unrecorded` | Nothing is known                                                | Attaches at the last column of the current margins       |
 | `Column`     | The last column written before the wrap                         | Attaches there                                           |
 | `Unused`     | What came next was too wide, so the wrap left this column as is | Attaches to what stands there now; dropped on a blank    |
-| `NoCell`     | The text wrapped after was scrolled away                        | Dropped                                                  |
+| `NoCell`     | The text wrapped after was scrolled away or cut off             | Dropped                                                  |
 
 - **"Nothing recorded" and "scrolled away" are different states.** Both were once a missing record. The fallback to the margins was right for
   one and put the character on a wrong letter for the other, and nothing in the fallback could tell them apart.
@@ -3898,6 +3898,9 @@ column its text wrapped at, because margins and widths change later (R194.7). `W
   dropped character is better than one on the wrong letter.
 - **Only a comparison with the old code found the faults in the first versions.** The suite, clippy and the fuzz corpus all passed on them. A
   random generator for this must overwrite old rows often and resize, because every fault here comes from stale state.
+- **A comparison cannot find a fault that both sides share.** Text moved past a tall block recorded an unused column as written on `main`, in the new
+  code, inside margins and on an ordinary screen alike, so every comparison agreed. More input does not help; a check that knows what is correct
+  does. The seeded test for tall blocks states the rule itself: no mark on a column that was blank before the write and still is.
 
 ---
 

@@ -71,8 +71,20 @@ pub(super) enum WrapRule {
     Decawm,
     /// To the start of the next line, whatever DECAWM says. Text that was moved
     /// past a block and has too little room left on the line is wrapped this
-    /// way.
-    Forced,
+    /// way. It carries how much of the line being left was written.
+    Forced(WrappedLine),
+}
+
+impl WrapRule {
+    /// What a wrap taken at column `col` leaves behind it, the wrap leaving
+    /// the line from `source_col`. Text moved past a block says so itself: it
+    /// is at the line's end though it may not have written up to there.
+    pub(super) const fn line_left(self, col: usize, source_col: usize) -> WrappedLine {
+        match self {
+            Self::Decawm => WrappedLine::written_up_to(col, source_col),
+            Self::Forced(left) => left,
+        }
+    }
 }
 
 /// Where ordinary text must stop and resume because of a block that reaches
@@ -361,11 +373,7 @@ impl Buffer {
                 // block no row can hold adds no blank line.
                 let source_col = self.wrap_source_column(wrap_col);
                 // Short of the margin, the block leaves columns unused.
-                let left = if col < limit {
-                    WrappedLine::ShortOfTheEnd
-                } else {
-                    WrappedLine::Filled
-                };
+                let left = WrappedLine::written_up_to(col, limit);
                 // The wrap moves the cursor, scrolls or pushes a row, so the
                 // block must be known to fit where it lands before anything
                 // runs, the consumed wrap of a line with no room included. A
@@ -587,12 +595,14 @@ impl Buffer {
         if resume + columns <= wrap_col.min(self.width) {
             return Some(ScreenMotion::Still);
         }
+        // The block in the way may end short of the line's end.
+        let left = WrappedLine::written_up_to(resume, wrap_col.min(self.width));
         let landing_span = self.landing_row_span_for_wrap(row_idx, wrap_col);
         if columns > landing_span {
             self.wrap_onto_a_line_with_no_room(
                 row_idx,
                 wrap_start_col,
-                (wrap_col, WrappedLine::Filled),
+                (wrap_col, left),
                 landing_span,
             );
             return None;
@@ -603,7 +613,7 @@ impl Buffer {
             WrapLanding::Fresh => ScreenMotion::Scrolled,
             WrapLanding::Existing(_) => ScreenMotion::Still,
         };
-        self.advance_row_for_wrap(row_idx, wrap_start_col, wrap_col);
+        self.advance_row_for_wrap_leaving(row_idx, wrap_start_col, wrap_col, left);
         *line_col = wrap_start_col;
         Some(motion)
     }
@@ -1384,7 +1394,8 @@ impl Buffer {
         self.leave_cursor_after_write(row_idx, skip.resume_col, wrap_col);
         let next_width = next.map_or(1, |cluster| cluster.width.columns());
         if skip.resume_col + next_width > wrap_col {
-            (wrap_col, WrapRule::Forced)
+            let left = WrappedLine::written_up_to(skip.resume_col, wrap_col);
+            (wrap_col, WrapRule::Forced(left))
         } else {
             (skip.resume_col, WrapRule::Decawm)
         }
