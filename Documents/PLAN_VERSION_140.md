@@ -3764,7 +3764,7 @@ joins are the same in every one.
   The crash file the run left behind differs from it in one byte that decoding ignores: same 44 operations, and
   the same failure on `main`'s code. It passes on the final code.
 - **263.C3 — Text typed in insert mode never wraps.** Found by the re-review; older than this task.
-  **Scheduled:** Task 264.
+  **Fixed** in Task 264 (264.2).
 - **263.C4 — The fuzz target fails after a resize with a partial block on the alternate screen.** Found by the
   re-review; older than this task. First reported as a buffer bug, which the trace refuted. A width change on
   the primary screen made the driver forget the known partial blocks of both screens, though only the primary
@@ -3795,8 +3795,8 @@ joins are the same in every one.
     compress. 309 change the width behind the alternate screen, 11 of those with a partial primary block
     remembered, and none with a matching whole block too.
 - **263.C6 — Return `multicell_ops` to 4 nightly minutes.** The nightly plan cannot expire an entry, so the
-  increase of `R263.11` stays until someone removes it. **Scheduled:** Task 264, once 14 nightly runs have
-  finished; if it closes earlier, the entry moves on with its date.
+  increase of `R263.11` stays until someone removes it. **Scheduled:** `FUTURE_PLANS.md` B.118
+  (`R264.23`), once 14 nightly runs have finished.
 - **263.C7 — Restoring saved screen rows can bring back half a text sizing block.** Found by the third review, by
   reading; `main` has the same code. `blank_cut_blocks` checks that a block's rows would fit in the copied range
   and not that its top row is there, so a leftover lower half is copied as if whole. Reset Terminal uses it.
@@ -3820,7 +3820,7 @@ joins are the same in every one.
   listed this kind of fault under "not held"; it now holds it. **Audit:** the lead reported this
   function as the only site of the branch with the fault. The reviewer **refuted** that; see 263.C12 and 263.C13.
 - **263.C11 — Copying a block's lower half can copy another block's text.** Found by that audit; reproduced on
-  `d337e475`. **Scheduled:** Task 264 (`R263.21`), which holds the steps.
+  `d337e475`. **Fixed** in Task 264 (`R263.21`, 264.4), which holds the steps.
 - **263.C12 — A line move erases a block's lower half instead of moving it.** Found by that audit; older than this task,
   but **this branch made it worse**: the erase now also ends the wrap of the half's row, which splits its line. IL, RI
   and SD (`erase_blocks_met_by_lines`) and a scroll of a region above the half (`erase_blocks_crossing_seam`) took the
@@ -3836,7 +3836,7 @@ joins are the same in every one.
 - **263.C14 — What DECALN leaves of a block can vanish.** Found by the second audit by reading; run by the lead on
   `d337e475` and on this branch, with the same result. DECALN overwrites a block's lower rows and leaves its top rows in
   the scrollback, which also makes "a block only loses whole rows from the top" false. Two code comments said that and
-  are corrected. **Scheduled:** Task 264, which holds the steps.
+  are corrected. **Fixed** in Task 264 (264.5), which holds the steps.
 
 - **263.C15 — EL 0 split lines it had erased nothing from.** Found by the third audit (R57) and by running R51;
   **introduced by this branch**. With a left margin, a stale record, or the cursor right of the column a row wrapped at,
@@ -3846,9 +3846,9 @@ joins are the same in every one.
   (`R263.32`).
 - **263.C17 — A scroll inside left and right margins leaves the wrap column behind.** Found by the second audit (R51); the
   record goes stale on `d337e475` too, where it puts a combining mark on the wrong letter. Since `R263.40` no erase reads the
-  record, so that is all it does. **Scheduled:** Task 264, which holds the sizing.
+  record, so that is all it does. **Fixed** in Task 264 (264.6), which holds the sizing.
 - **263.C18 — ED 1 on the last cell of a double-width last row is not a full clear.** Found by the third audit (R62), run by
-  the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Scheduled:** Task 264.
+  the lead: the first screen row stays joined to the scrollback, as on `d337e475`. **Closed** as matching xterm (`R264.6`).
 - **263.C19 — The column a wrap landed on is not recorded.** Found by the lead building the case option A leaves;
   **introduced by this branch**. With margins turned off, reset or changed after the wrap, EL 0 over old text in a wide
   character's gap ended a real wrap. **Fixed here** (`R263.40`). Nothing needs that column any more, so it is not scheduled.
@@ -3860,13 +3860,13 @@ joins are the same in every one.
   question as 263.C20, so it demanded those splits. **Fixed here.**
 - **263.C22 — The fuzz target rarely reaches EL 0 on a wrapped row.** Found by the lead while counting for `R263.39`; the EL 0
   rules are this branch's. The 13,289 saved inputs hold 430 such erases, and the 129 committed ones hold 8. The evidence for
-  EL 0 is the comparison of two builds, not the fuzz runs. **Scheduled:** Task 264.
+  EL 0 is the comparison of two builds, not the fuzz runs. **Done** in Task 264 (264.7).
 - **263.C23 — `one` and `two` still join when EL 0 follows each word.** Older than this task, the same on `d337e475`: EL 0 past
-  column 0 ends no wrap (`R263.40`). **Scheduled:** Task 264, which holds the reproduction.
+  column 0 ends no wrap (`R263.40`). **Closed** as a limit in Task 264 (`R264.7`), which holds the reproduction.
 - **263.C24 — fish leaves some wrapped commands of wide characters in two lines.** Found by recording shells for the ECH and DCH
   question; the same on `d337e475`. fish sends `CR LF` itself at some row ends, and no wrap is marked there. On
   `d337e475` such a row could still join by a mark left from an earlier, longer command, and now it does not (10 of
-  150 random sessions, and 4 of 100 in the run with Tab and Ctrl-D; 38 of the 150 have such a row on `d337e475` too). **Scheduled:** Task 264.
+  150 random sessions, and 4 of 100 in the run with Tab and Ctrl-D; 38 of the 150 have such a row on `d337e475` too). **Closed** as fish's own choice (`R264.8`).
 
 ### Task 263 measurements
 
@@ -4134,7 +4134,7 @@ agrees to share the machine.
 
 ## Task 264 — Insert-Mode Text Never Wraps
 
-**Stub.** Allocated by the maintainer from 263.C3. Decomposed when activated.
+**Activated 2026-12-28.** Allocated by the maintainer from 263.C3. **All subtasks done 2026-12-29;** 263.C6 moved to `FUTURE_PLANS.md` B.118.
 
 Text typed in insert mode (IRM) past the last column is lost instead of wrapping.
 
@@ -4148,13 +4148,214 @@ Text typed in insert mode (IRM) past the last column is lost instead of wrapping
 - **Reference terminals, from source:** xterm (`dotext`) resolves the pending wrap with `WrapLine` before the
   write that calls `InsertChar`. Ghostty (`print`) also wraps first, and then inserts only when not at the end of
   the line. tmux (`screen_write_cell`) opens the columns first, but that leaves its cursor past the last
-  column, so it still wraps. kitty's draw loop inserts after its own wrap check; confirm that at activation.
+  column, so it still wraps. kitty (0.51.1, `draw_text_loop`) wraps, then opens the columns, then writes.
 - **Why it was kept out of Task 263:** the fix is in the text write path. That is the blast radius that also
   deferred `R263.4`, and it needs its own insert benchmarks.
 - **Also here:** 263.C6, returning `multicell_ops` to 4 nightly minutes after 14 runs.
 - **Also here:** 263.C11, 263.C14, 263.C17, 263.C18, 263.C22 to 263.C24, below.
 - **To settle at activation:** wide characters and text sizing blocks that do not fit, DECAWM off, and left and
   right margins. The kept-across-a-write rule of the `multicell_ops` target already covers the wraps.
+
+### Task 264 activation pass
+
+Run on `4ff2b0d0` in a scratch copy, and read from xterm 415, kitty 0.51.1, Ghostty `main` and fish 4.9.3.
+
+- **Wide characters are lost too.** At 10 columns in insert mode, `中文中文中文中` loses the fifth character. A wide
+  character that does not fit also pushes out the character in the last column before it wraps.
+- **Text sizing blocks already wrap.** `draw_block` finds its place before it opens columns.
+- **DECAWM off already matches replace mode,** for a narrow and for a wide character.
+- **`holds_whole_block` does miss a remnant.** A restore copies the top row that DECALN left as if it were whole.
+- **263.C18 matches xterm.** `do_erase_display` compares the cursor with `max_col`, which is not halved.
+
+### Task 264 rulings
+
+All by the orchestrator, 2026-12-28.
+
+- **`R264.1`** — 264.1 to 264.4 and 264.7 wait for Task 81's pull request (#753), which edits their files.
+- **`R264.2`** — a wide character that does not fit wraps, leaves the last column alone, and opens its columns on the new row,
+  as in xterm and kitty. Ghostty does not open them there.
+- **`R264.3`** — columns open only up to the right margin, and none with the cursor outside the margins. This is ICH's rule.
+- **`R264.4`** — insert-mode text on the lower row of a tall block moves past it, **unless Task 249 decided otherwise. It did:**
+  `R249.1` (maintainer) lists IRM among the cell edits that erase a block whole (`DESIGN_DECISIONS.md`, "Erasing a
+  Text-Sizing Block Erases It Whole, History Included"). **Not done.** Today's erase stays, and so does its test. The
+  inconsistency with replace mode, block drawing and kitty is on the maintainer's queue; `R249.1` stands until then.
+- **`R264.5`** — 263.C17 aims at what an ordinary screen does with the same text: the mark is dropped.
+- **`R264.6`** — 263.C18 closes as matching xterm.
+- **`R264.7`** — 263.C23 closes as a documented limit and `FUTURE_PLANS.md` B.89 stays open. Judging the write would split real
+  lines: line editors move to a wrapped row and rewrite it from column 0.
+- **`R264.8`** — 263.C24 closes as fish's own choice, once one recorded session confirms what its source says. It does; see below.
+- **`R264.9`** — 264.C1 is fixed here, as 264.3.
+- **`R264.10`** (2026-12-29) — on a double-width or double-height row, insert-mode text at a cursor past the row's last usable
+  column is dropped before any columns open, as in xterm, and gets its own changelog entry. **What it moved,** probed after
+  the ruling: only the cells from the cursor on, which such a row does not show. They show once the row returns to single
+  width: on a 10-column row of `ABCDEFGHIJ`, `x` at column 6 left `ABCDE FGHI`, and now leaves the text as it was. Margins do not
+  add a visible case, because line-size controls do nothing under DECLRMM (`R220.1`).
+- **`R264.11`** (2026-12-29) — insert mode opens the columns for a whole run at once (264.10), and that lands before 264.3. No cap
+  on REP: the cost comes from shifting the row once per character, and a cap would leave typed text slow. A run must give the
+  same screen as the same characters written one at a time, checked by a differential test. Any difference stops the work.
+- **`R264.12`** (2026-12-29) — with autowrap off, an overflowing character may be skipped only once later ones have pushed it off the
+  end of the shifted columns. The first rule kept only the last character and the last wide one before it, and the
+  differential test refuted it: on a double-width row the text ends at half the width but the shift runs the full width, so
+  characters pile up in the hidden half. Smallest case: `abcd` on a two-column double-width row gives `dc` one at a time and gave `db`
+  as a run. A fallback for those rows was declined, because they are the worst case below.
+- **`R264.13`** (2026-12-29) — in a margin scroll the wrap record moves with its text; a row whose text did not wrap onto the next, or was
+  separated from it, has nothing to attach to. On every screen, a last column left unused by a wide character that did not fit is
+  nothing to attach to either, so a mark with no base character is dropped. That is an ordinary-screen change with its own
+  test and changelog entry. This replaces an earlier rule, dropping the record because wrap marks do not move, which measurement
+  refuted: it lost about 30,000 marks in 300,000 sessions that the old code placed correctly.
+- **`R264.14`** (2026-12-29) — a wrap column too large to store records "nothing to attach to", not "nothing recorded". When the column
+  is unknown a dropped mark is better than one that may be on the wrong cell, and the answer does not depend on how wide a terminal can be.
+- **`R264.15`** (2026-12-29) — moving the wrap marks themselves in a margin scroll is `FUTURE_PLANS.md` B.113, not part of this task: it
+  touches reflow, copying and selection.
+- **`R264.16`** (2026-12-29) — a last column a wide character left unused counts as empty only if it is blank. It can hold older text:
+  `abcdef`, back to the start, `ABCDE中` leaves `f` there, and a mark belongs on `f`. **When** it is judged is `R264.18`'s.
+- **`R264.17`** (2026-12-29) — the fuzz fixture `wrapped_at_a_margin` types a space into the last column, so its wrap is still recorded
+  there and its assertion is unchanged. The assertion is setup, not a pinned finding: it came with 263.C13, whose committed
+  reproducer is `el_1_leaving_text_after_margins_changed`. No erase reads the record now (`R263.27`, `R263.40`), only combining marks.
+- **`R264.18`** (2026-12-29) — the unused column is judged blank **when the mark arrives**, not when the text wraps. The row records the
+  column and that the wrap left it unused; the reader looks at the cell. Judged at the wrap, the rule dropped marks that belonged on
+  text written there later, or on text a reflow moved there.
+- **`R264.19`** (2026-12-29) — inside margins, 5,445 more marks dropped are accepted, against 31,193 fewer wrongly placed. **Never quote the
+  first without the second.** `FUTURE_PLANS.md` B.113 has the figures and causes.
+- **`R264.20`** (2026-12-29) — a gate per subtask is not a gate per task. `keystrokes_ascii` stands at **+1.76% over the whole task**
+  (1,879,080 to 1,912,200 instructions, line 2%): 19,680 up to 264.3, 12,960 from 264.6 and 480 from the pull request review. The increase is 69
+  instructions for each of the 480 characters typed; what is left before the line is 4,461 in all, about 9 for each. A review fix on that path is measured before it is committed; one that would pass 2% stops for a ruling. The pull request
+  states the total and its parts.
+- **`R264.21`** (2026-12-29) — a character that widens in a later read still overwrites the next letter in insert mode. That is a recorded
+  decision ("An attach does not honour IRM"), so reversing it is the maintainer's: `FUTURE_PLANS.md` B.117. The changelog names the case.
+- **`R264.22`** (2026-12-29) — when the alternate screen is narrowed past a recorded wrap column, the row has nothing to attach to. **Only the
+  alternate screen has this case:** the ordinary one reflows and records its wraps again, the alternate one is cut off, so the record
+  named a column that no longer exists and the reader fell back to the margins. It is this task's fault a fourth time, a recorded
+  answer going stale, in a place the earlier fixes did not reach.
+- **`R264.23`** (2026-12-29) — 263.C6 becomes `FUTURE_PLANS.md` B.118. Its trigger is 14 completed nightly runs, not the date they are expected.
+
+### Task 264 subtasks
+
+One worktree, so they run in sequence. A failing test comes first and is committed with its fix.
+
+- **264.1 — Insert-mode benchmarks.** Narrow, wide, mid-row and wrapping text through `handle_incoming_data`, which reads the same
+  before and after the fix. Lands before 264.2, which needs the baseline. **Done;** baselines are below.
+- **264.2 — The fix.** Insert mode moves into the buffer's write loop: take the wrap, open the columns, write. ICH keeps
+  `settle_wrap`. The fuzz driver's copy of the old loop goes. Tests: the reproduction, wide characters, DECAWM off,
+  margins, double-width rows. Callgrind on insert and replace. **Done.** Three more cases changed, with autowrap on or off, each
+  with a test that fails on the old code; none changes which blocks are erased:
+  - Text that skips past a tall block from left of the left margin opens columns where it lands, inside the margins. A block
+    drawn there already did.
+  - Text with no room on a double-width row is dropped and shifts nothing (`R264.10`).
+  - A wide character that can never fit its line is dropped and shifts nothing. Only a double-width row on a two-column
+    screen is that narrow; the old code blanked the row.
+- **264.10 — Insert mode writes a run at a time** (`R264.11`, `R264.12`). Runs before 264.3. **Done.** One shift for each run that fits on
+  a row. Correctness rests on this implementation's tests, not on the prototype: 1,200,000 random screens compared with the same
+  characters written one at a time gave no difference, as did every narrow/wide sequence up to eight long on small rows. The
+  suite keeps 4,000 of the random screens, and `multicell_ops` makes the same comparison. **That
+  check is the price, not a slower buffer:** replaying 8,079 saved inputs, it takes 51% more instructions and 30% fewer inputs per second
+  (19.31 to 29.16 billion), and with every check off the whole task up to 264.6 changes the count by -0.6% (1.703 to 1.692 billion).
+  No extra fallback was needed. A follow-up sends a single character straight to the write loop, so the reference those
+  comparisons use no longer runs the grouping code; the 1,200,000 screens were compared again after it, with no difference.
+  The slower fuzz target is the price of the comparison, not a regression.
+- **264.3 — REP honours insert mode** (264.C1). **Done.** REP writes its whole count in one call. That is a **sender-controlled
+  allocation of up to about 1.3 MB** (65,535 cells of 20 bytes), bounded by `REP_MAX_COUNT` and freed when the repeat ends. Passing
+  a character and a count instead would need a second copy of the grouping rule, which was wrong twice in this task.
+- **264.4 — 263.C11.** Copy takes a block's text only if every row from its top to the copied one is there. **Done.** Three
+  of its six tests fail on the old code; each also runs on compressed rows.
+- **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
+  at every row. **Done.** The same fault was in the restore of saved rows; both have a test that failed before the fix.
+- **264.6 — 263.C17.** **Done.** The wrap record moves with its text in a margin scroll, a wrap that causes such a scroll is
+  recorded, and an unused last column is judged when the mark arrives. `Row` and `Cell` did not grow; the largest column recorded is
+  32,765, and beyond it marks are dropped. Margin scrolls cost 0.54% (up) and 0.53% (down) more instructions.
+- **264.7 — 263.C22.** **Done.** A fuzz operation puts the cursor on a wrapped line and runs EL 0 there. If no line wraps on the screen
+  it writes one first, through the ordinary text operation and its checks. On 20,000 fixed random inputs, EL 0s on a row whose line
+  goes on below rose from 358 to 659 (+84%); the first version wrote no line and reached 406. With EL 0 broken on purpose at column 1, 139 of
+  those inputs fail, from 56, and no older committed input does. Committed inputs decode as before.
+- **264.8 — Documents.** **Done.** `DESIGN_DECISIONS.md` ("Insert Mode Wraps, and Writes a Run at a Time", "The Recorded Wrap Column",
+  and corrections to two older sections), six changelog fragments and one extended. The IRM and REP entries under `docs/vt/` came with
+  their fixes. The `fuzz/README.md` row is extended too.
+- **264.9 — Branch review and fixes.** **Done.** Eight findings. **F1:** `cargo xtask check-docs` failed, which CI runs and the lead's checks did
+  not. The list now runs `cargo xtask ci` and every other command of `ci.yml` that can run on Linux. **F2:** B.117. **F3:** a character
+  widened from the next row left a record on a blank; fixed. **F4:** `R264.22`; fixed. **F5:** the random margin test could not fail on a mark
+  on a wrong wide character; the old code puts 256 there in 30,000 sessions, the new code none; the test now counts them. **F6, F7:** two
+  statements in the documents, corrected. **F8:** `MASTER_PLAN.md`, for the orchestrator.
+- **264.9, from the pull request review: a wrap past a tall block.** **Done.** A block moved past a taller one, wrapping with a column to spare,
+  recorded that column as written, so a mark on the next row landed on a stored blank there. The review named the block path; ordinary text moved
+  past a block did the same. "Did this line stop short?" was worked out in several places. `WrappedLine::written_up_to` now decides it for
+  every wrap, and `advance_row_for_wrap`, which assumed a full line, is gone.
+  - **Why a fault that `main` has is fixed here:** all three kinds of write fail on `main` (`f8b0f42b`), but 264.6 introduced the rule for an
+    unused column, and these two paths broke it.
+  - **Blind to an input shape.** The two 300,000-session comparisons drew blocks one row high. Moving past a block needs a taller one. Drawing
+    more kinds of input fixes this, and a generator has to be tried on the faulty version to show that it can find the fault.
+  - **Blind to a fault shape.** One of them compares margins with an ordinary screen, the other new code with old. Both sides were wrong in the
+    same way, so tall blocks would have counted as agreement. **No amount of generating fixes this: it takes a check that knows what is
+    correct, not only what differs.** The new seeded test has one: a mark never lands on a column that was blank before the write and
+    still is. In 6,000 sessions it finds 19 (text), 73 (one-row blocks) and 99 (tall blocks) before the fix and none after.
+  - **What that test leaves out:** its writes never scroll. A scratch run of 300,000 sessions took 156,999 wraps, 44,456 of which scrolled. No mark
+    landed on a column left blank; `main`, which has no rule for unused columns, put 25,071 there.
+
+**Moved on:** 263.C6 and the increase of `R263.11` are `FUTURE_PLANS.md` B.118. They wait for 14 nightly runs, which began on
+2026-12-28.
+
+### Task 264 cleanup entries
+
+- **264.C1 — REP ignores insert mode.** Found during activation; not part of the original task. `handle_repeat_character` calls
+  `insert_clusters` directly, so `CSI b` overwrites where the same typed text would shift. xterm (`CASE_REP` calls
+  `dotext`) and kitty (`screen_repeat_character` calls `screen_draw_text`) both shift. **Fixed** in 264.3.
+
+### Task 264 measurements
+
+**Do not compare these with a raw Callgrind total.** They count only the `handle_incoming_data` calls each benchmark itself times, one
+iteration, read from the benchmark's own call edge. Other groups' setup calls the same function, which adds about 5.4 billion
+instructions that vary by tens of millions between runs. Counted this way, two runs of the baseline (`d4684a2e`) agree exactly.
+
+| Benchmark (`bench_parse_insert_mode`) | Before    | 264.2     | 264.10    | Change |
+| ------------------------------------- | --------- | --------- | --------- | ------ |
+| `mid_row_ascii`                       | 1,206,787 | 1,213,075 | 288,606   | -76.1% |
+| `mid_row_wide`                        | 985,444   | 988,732   | 549,421   | -44.2% |
+| `keystrokes_ascii`                    | 1,879,080 | 1,886,280 | 1,898,760 | +1.0%  |
+| `wrapping_ascii`                      | 1,972,654 | 2,017,037 | 662,135   | n/a    |
+| `wrapping_wide`                       | 2,199,467 | 2,203,470 | 1,492,333 | n/a    |
+| `replace_mid_row_ascii`               | 195,093   | 195,285   | 195,525   | +0.2%  |
+
+**On the last code commit** `keystrokes_ascii` is 1,912,200 (+1.76%), `mid_row_ascii` 289,326, `mid_row_wide` 550,141 and
+`replace_mid_row_ascii` 196,197 (+0.57%). Ordinary writing (`bench_handle_incoming_data`) costs at most 0.20% more than before the task.
+
+The two `wrapping` rows did different work before 264.2, so their change from the baseline is not a comparison. 264.2 and 264.10 do
+the same work there. The 264.10 column includes a follow-up that
+writes a single character directly: without it `keystrokes_ascii` stood at 1,942,920 (+3.4%), the price of looking for a run that
+cannot exist. Ordinary text (`bench_handle_incoming_data`, all five) moves by +0.06% to +0.11%.
+
+**What a repeat costs in insert mode.** Millions of instructions for one `CSI 65535 b` on a 50-row screen of full rows, with 264.3
+applied. `REP_MAX_COUNT` (65,535) bounds the count, not the count times the row width; it was chosen when a repeat always
+overwrote.
+
+| Columns, autowrap, character | Replace | One at a time | Ratio | Prototype run | Ratio |
+| ---------------------------- | ------- | ------------- | ----- | ------------- | ----- |
+| 80, on, narrow               | 6.2     | 80.5          | 13x   | 19.3          | 3.1x  |
+| 200, on, narrow              | 6.3     | 113.1         | 18x   | 18.6          | 2.9x  |
+| 500, on, narrow              | 6.1     | 312.6         | 51x   | 19.8          | 3.2x  |
+| 500, on, wide                | 15.2    | 215.7         | 14x   | 40.4          | 2.7x  |
+| 80, off, narrow              | 0.9     | 72.9          | 77x   | 1.3           | 1.3x  |
+| 80, off, wide                | 0.3     | 124.7         | 435x  | 0.8           | 2.8x  |
+
+Double-width rows with autowrap off are the worst case measured: at 500 columns, narrow, 1.0 against 708.8 one at a time, 732x.
+
+With autowrap off the ratios are high because replace mode is nearly free there, not because inserting costs more. The same
+65,535 characters typed at 500 columns cost 320.6 one at a time and 27.3 in the prototype. **The prototype was only ever measured.**
+Its output was never checked, and reading it found one wrong case: a run that crosses the left margin. No measured case used margins,
+so the figures stand as costs, but **they are not the expected result.** The real version groups less, so it may be slower.
+
+**Measured on 264.10,** with 264.3 on top and REP writing the whole count at once, in millions:
+
+| Columns, row, autowrap, character | Replace | One at a time | 264.10 | Ratio |
+| --------------------------------- | ------- | ------------- | ------ | ----- |
+| 80, ordinary, on, narrow          | 6.3     | 80.5          | 19.1   | 3.1x  |
+| 500, ordinary, on, narrow         | 5.9     | 312.6         | 19.4   | 3.3x  |
+| 500, ordinary, on, wide           | 14.7    | 215.7         | 40.2   | 2.7x  |
+| 80, ordinary, off, wide           | 0.3     | 124.7         | 0.4    | 1.1x  |
+| 500, double-width, off, narrow    | 1.0     | 708.8         | 3.7    | 3.7x  |
+| 500, double-width, off, wide      | 0.3     | 146.8         | 1.8    | 5.3x  |
+
+**The size of the pieces REP writes decides the double-width case.** Each piece can cost about a row width of shifts there. At 500
+columns, narrow, pieces of 256 cost 697.0, pieces of 1,024 cost 175.4, and one piece costs 3.7. Everywhere else the size
+hardly matters.
 
 ### Task 264: copying what is left of a tall block
 
@@ -4205,10 +4406,41 @@ with the slot.
   carry every margin scroll. `advance_row_for_wrap` must also record the wrap that causes such a scroll; it records
   none today, so moving records alone does not fix the case. Nothing in reflow changes.
 - **To decide:** when a record moves, stays or is dropped, since only some of the columns move and the marks do not.
+- **Dropping the record is not enough.** A missing record means "use the current margins", so after a margin scroll with no new wrap
+  the mark would land on whatever stands there. "The text was scrolled away" and "nothing was recorded" are two states, and the
+  code showed both as a missing record. **One missing value standing for two situations is the same fault as one bool doing so:** the
+  fallback was right for one and wrong for the other, and no care in the fallback could tell them apart.
+- **So "nothing to attach to" is its own state,** in which a mark is dropped. It covers rows that never had a record, whose text moved
+  just the same. It must survive a reflow and a save and restore of the rows (`freminal-row-addressing`).
+- **One fault in three costumes: the condition was evaluated where it was convenient to evaluate it, not where it applies.** 264.10 took one
+  decision for a whole run in place of a condition on each character. The first version here let one absence stand for two situations.
+  The second judged the unused column at the wrap, when it matters only as the mark arrives.
+- **An early answer is still right when both of these hold.** The information needed to answer later does not exist later, and being wrong
+  fails safe. "Scrolled away" is one: the cell cannot say whether the row below still continues this text, and the wrap marks that would
+  do not move in a margin scroll. Being wrong costs a dropped mark, never a misplaced one. Restoring such rows when text is written
+  there was tried, and put 1,615 marks on wrong letters in 300,000 sessions.
+- **The test for whether a recorded value is safe to keep:** is it a fact about the past or an answer about the present? The column text
+  wrapped at cannot go out of date on its own; whether a cell is blank can.
+- **A generator that rarely overwrites old rows understates any fault caused by stale state,** and this subtask is about stale state. The
+  lead's sessions put the marks wrongly dropped at 0.015%; the implementer's, which overwrite more, at about 0.5%. The suite, clippy and
+  fuzz replay all passed on that version. Only the comparison with the old code caught it, so that check is load-bearing.
+- **The same blind spot was found twice, because the fix went to one of two instruments.** The generator was corrected for the
+  ordinary-screen comparison and not for the one inside margins, whose newly dropped figure then went from 1,030 to 5,445.
+- **Result on the committed code,** 300,000 sessions each, deliberately harsh and not rates for real use. On ordinary screens every
+  difference from the old code is a mark that was on a blank: 1,642 of 46,895 at a fixed width and 1,014 of 41,962 with resizes, none on
+  text. Inside margins, marks on a wrong letter fell from 5,038 to 0 and on a blank from 26,757 to 602, while marks dropped from a letter rose
+  from 26,306 to 31,751.
+- **A mark on a blank can remain inside margins.** A full line waiting to wrap is scrolled away, and the next text wraps off the emptied
+  row. Inside margins that row stores blanks, on an ordinary screen it stores nothing: two representations of one empty row, which is
+  absence doing double duty again, one layer out.
+- **A dropped mark is a limit, a misplaced one is a fault.** Wrap marks do not move in a margin scroll, so some cases may still drop a mark
+  that an ordinary screen places.
 - **Constraint: `Row` and `Cell` must not grow.** Growth of either is a stop condition.
 - **Verification:** the case above, the combining character tests, `su_margins_straddle` and `sd_margins_straddle`.
 
 ### Task 264: words cleared after they are printed
+
+**Closed as a limit (`R264.7`).** `FUTURE_PLANS.md` B.89 stays open.
 
 263.C23. A program that goes back over a wrapped line, prints a word and then clears the rest of the row leaves the old wrap.
 
@@ -4222,6 +4454,18 @@ with the slot.
 - **Verification:** the steps above, the fish session in `reflow_wrap_marks.rs`, and a comparison of two builds on random input.
 
 ### Task 264: fish and rows of wide characters
+
+**Closed as fish's own choice (`R264.8`).** fish 4.9.3 (`screen.rs`, `write_char`) leaves the wrap to the terminal only when its
+cursor lands exactly on the screen width. Recorded from that version at 20 columns, with a two-column prompt and 20 of U+4E2D
+pasted after each command and, for `echo`, a space:
+
+| Command  | First row ends at | fish sends at the row end |
+| -------- | ----------------- | ------------------------- |
+| `echo`   | Column 19 of 20   | `CR LF`                   |
+| `echo a` | Column 20 of 20   | Nothing: a real wrap      |
+
+40 narrow characters after `echo` and a space also wrap for real. The terminal cannot tell that `CR LF` from any other new
+line. kitty and Ghostty were not run.
 
 263.C24. When fish 4 reaches the end of a row in a command of wide characters, it can send `CR LF` where bash and zsh let the
 terminal wrap.
@@ -4237,6 +4481,8 @@ terminal wrap.
 reach them more often, and count them.
 
 ### Task 264: ED 1 on a double-width last row
+
+**Closed as matching xterm (`R264.6`).** xterm 415 compares the cursor with `max_col`, which is not halved.
 
 263.C18. `erase_to_beginning_of_display` compares the cursor with the screen's width and not with the halved width of the
 row. On 10x3: `L1`, `L2`, 32 characters, then `CSI 3;1H CSI 2K ESC # 6 abcde CSI 3;5H CSI 1J`. The first screen row stays a

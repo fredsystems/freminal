@@ -10,7 +10,7 @@
 //! reverse-wrap modes, which the buffer takes as arguments. Every other mode is
 //! read back from the buffer.
 
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
 use freminal_buffer::{
     buffer::{AttachOutcome, Buffer, CapturedRows, MulticellBlock, PrevCellRef, RestoreOutcome},
@@ -36,6 +36,7 @@ use super::{
     attribute_change::{AttributeSnapshot, apply_choice},
     cluster_identity::ClusterHistory,
     erased_wrap::{WrapCapture, WrapChecks},
+    insert_grouping::check_same_writes,
     ops::{AlternateEntry, BlockStep, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
     oracles::{OracleFailure, Oracles},
     reclaim_text::{first_text_difference, read_both_screens, unpack_active},
@@ -43,6 +44,7 @@ use super::{
     row_holders::RowHolders,
     search_corpus::check_search_corpus,
     straddling_tear::StraddlingBlocks,
+    wrapped_line::{cursor_on_wrapped_line, wrap_to_make},
 };
 
 /// How many sweeps of the cluster table per input are compared against
@@ -55,6 +57,20 @@ use super::{
 /// This caps the count so the cost per input stays bounded; the sweeps past
 /// it still run, under the identity oracle on the rows the run reads.
 pub const TWIN_COMPARISONS_PER_INPUT: usize = MAX_OPS;
+
+/// How many writes in insert mode per input are compared against the same
+/// writes made a cluster at a time. Each costs two replays of the operations
+/// before it.
+pub const INSERT_COMPARISONS_PER_INPUT: usize = 16;
+
+/// How a session hands text to the buffer in insert mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InsertWrites {
+    /// Each run of clusters in one call, as the terminal handler does.
+    Grouped,
+    /// One call a cluster, which the grouped call must match.
+    Singly,
+}
 
 /// An oracle failure and the operation it followed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +97,8 @@ pub struct Session {
     header: Header,
     buffer: Buffer,
     insert_mode: Irm,
+    insert_writes: InsertWrites,
+    insert_comparisons: usize,
     reverse_wrap: ReverseWrapAround,
     xt_rev_wrap2: XtRevWrap2,
     oracles: Oracles,
@@ -152,6 +170,8 @@ impl Session {
             buffer: Buffer::new(header.columns, header.rows)
                 .with_scrollback_limit(header.scrollback_limit),
             insert_mode: Irm::Replace,
+            insert_writes: InsertWrites::Grouped,
+            insert_comparisons: 0,
             reverse_wrap: ReverseWrapAround::DontWrap,
             xt_rev_wrap2: XtRevWrap2::Disabled,
             oracles: Oracles::new(),
@@ -213,102 +233,23 @@ impl Session {
     /// Returns the first oracle failure and the operation it followed.
     pub fn run(&mut self, ops: &[Op], snapshot_spacing: usize) -> Result<(), RunFailure> {
         let spacing = snapshot_spacing.max(1);
+        // The operations run so far, each a plain one, so that the oracles
+        // that replay them replay exactly what ran.
+        let mut history = Vec::with_capacity(ops.len());
         for (index, op) in ops.iter().enumerate() {
-            let fail = |failure| RunFailure {
+            let due = (index + 1) % spacing == 0;
+            let composite = matches!(op, Op::EraseWrappedLine { .. });
+            self.expand(op, |session, plain| {
+                // A composite's cursor moves are not snapshotted: they change
+                // no row.
+                let snapshot = due && !(composite && matches!(plain, Op::CursorPosition { .. }));
+                history.push(plain);
+                session.step(&history, snapshot)
+            })
+            .map_err(|failure| RunFailure {
                 op_index: index,
                 failure,
-            };
-            let attributes = match op {
-                Op::ChangeAttributes {
-                    area,
-                    extent,
-                    change,
-                } => Some(AttributeSnapshot::capture(
-                    &self.buffer,
-                    *area,
-                    *extent,
-                    *change,
-                )),
-                _ => None,
-            };
-            let compacting = matches!(op, Op::CompactIdle(_));
-            let before = compacting.then(|| Oracles::capture_rows(&self.buffer));
-            let carried = self.carry_straddlers(op);
-            let tracking = may_erase_straddlers(op);
-            if tracking {
-                // Drop what earlier operations recorded, so the translation
-                // read afterwards is this operation's alone.
-                let _ = self.buffer.take_reflow_remap();
-            }
-            let numbered = moves_rows(op).then(|| {
-                (
-                    Oracles::capture_numbered(&self.buffer),
-                    RowHolders::capture(&self.buffer),
-                )
-            });
-            let straddlers = tracking.then(|| {
-                let mut straddlers = StraddlingBlocks::capture(&self.buffer);
-                if let Some(carried) = carried {
-                    straddlers.absorb(carried);
-                }
-                straddlers
-            });
-            // Read before the operation, from the state it will act on.
-            let rotates_after_restore = match (op, numbered.as_ref()) {
-                (Op::Unscroll(n), Some((numbered, _))) => {
-                    self.unscroll_rotates_after_restore(*n, numbered.scrollback_rows())
-                }
-                _ => false,
-            };
-            let attempt = match op {
-                Op::Block { sizing, .. } => BlockAttempt::capture(&self.buffer, *sizing),
-                _ => None,
-            };
-            let wraps = WrapCapture::capture(&self.buffer, op);
-            self.apply(op);
-            self.check_cut_and_wraps(op, &ops[..index], &wraps)
-                .map_err(fail)?;
-            if let Some(attempt) = attempt
-                && attempt.check(&self.buffer).map_err(fail)? == Examined::NothingDrawn
-            {
-                self.refused_blocks_examined += 1;
-            }
-            let remap = tracking.then(|| self.buffer.take_reflow_remap());
-            let remap = remap.flatten();
-            // Skipped, as for the row oracle: the restore's pending
-            // translation plus an in-place scroll-down tail cannot be
-            // followed.
-            if !rotates_after_restore {
-                if let Some((numbered, holders)) = numbered {
-                    Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
-                        .map_err(fail)?;
-                    holders
-                        .check(&numbered, remap.as_ref(), &self.buffer)
-                        .map_err(fail)?;
-                }
-                if let Some(straddlers) = straddlers {
-                    straddlers
-                        .check(remap.as_ref(), &self.buffer)
-                        .map_err(fail)?;
-                    self.straddling_blocks_followed += straddlers.followed();
-                }
-            }
-            if let Some(snapshot) = attributes {
-                snapshot.check(&self.buffer).map_err(fail)?;
-            }
-            if let Some(before) = before {
-                Oracles::check_rows_unchanged(&before, &self.buffer).map_err(fail)?;
-            }
-            self.oracles.check_structure(&self.buffer).map_err(fail)?;
-            self.history.observe_rows(&self.buffer).map_err(fail)?;
-            if matches!(op, Op::ReclaimClusters) {
-                self.check_reclaim(ops, index).map_err(fail)?;
-            }
-            if (index + 1) % spacing == 0 {
-                self.oracles
-                    .check_snapshot(&mut self.buffer)
-                    .map_err(fail)?;
-            }
+            })?;
         }
         self.oracles
             .check_snapshot(&mut self.buffer)
@@ -316,6 +257,100 @@ impl Session {
                 op_index: ops.len(),
                 failure,
             })
+    }
+
+    /// Apply the last operation of `history` and hold the buffer to every
+    /// oracle that follows one, the snapshot oracles when `snapshot` says so.
+    fn step(&mut self, history: &[Op], snapshot_due: bool) -> Result<(), OracleFailure> {
+        let Some((op, earlier)) = history.split_last() else {
+            return Ok(());
+        };
+        let index = earlier.len();
+        let attributes = match op {
+            Op::ChangeAttributes {
+                area,
+                extent,
+                change,
+            } => Some(AttributeSnapshot::capture(
+                &self.buffer,
+                *area,
+                *extent,
+                *change,
+            )),
+            _ => None,
+        };
+        let compacting = matches!(op, Op::CompactIdle(_));
+        let before = compacting.then(|| Oracles::capture_rows(&self.buffer));
+        let carried = self.carry_straddlers(op);
+        let tracking = may_erase_straddlers(op);
+        if tracking {
+            // Drop what earlier operations recorded, so the translation
+            // read afterwards is this operation's alone.
+            let _ = self.buffer.take_reflow_remap();
+        }
+        let numbered = moves_rows(op).then(|| {
+            (
+                Oracles::capture_numbered(&self.buffer),
+                RowHolders::capture(&self.buffer),
+            )
+        });
+        let straddlers = tracking.then(|| {
+            let mut straddlers = StraddlingBlocks::capture(&self.buffer);
+            if let Some(carried) = carried {
+                straddlers.absorb(carried);
+            }
+            straddlers
+        });
+        // Read before the operation, from the state it will act on.
+        let rotates_after_restore = match (op, numbered.as_ref()) {
+            (Op::Unscroll(n), Some((numbered, _))) => {
+                self.unscroll_rotates_after_restore(*n, numbered.scrollback_rows())
+            }
+            _ => false,
+        };
+        let attempt = match op {
+            Op::Block { sizing, .. } => BlockAttempt::capture(&self.buffer, *sizing),
+            _ => None,
+        };
+        let wraps = WrapCapture::capture(&self.buffer, op);
+        self.apply(op);
+        self.check_cut_and_wraps(op, earlier, &wraps)?;
+        if let Some(attempt) = attempt
+            && attempt.check(&self.buffer)? == Examined::NothingDrawn
+        {
+            self.refused_blocks_examined += 1;
+        }
+        let remap = tracking.then(|| self.buffer.take_reflow_remap());
+        let remap = remap.flatten();
+        // Skipped, as for the row oracle: the restore's pending
+        // translation plus an in-place scroll-down tail cannot be
+        // followed.
+        if !rotates_after_restore {
+            if let Some((numbered, holders)) = numbered {
+                Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)?;
+                holders.check(&numbered, remap.as_ref(), &self.buffer)?;
+            }
+            if let Some(straddlers) = straddlers {
+                straddlers.check(remap.as_ref(), &self.buffer)?;
+                self.straddling_blocks_followed += straddlers.followed();
+            }
+        }
+        if let Some(snapshot) = attributes {
+            snapshot.check(&self.buffer)?;
+        }
+        if let Some(before) = before {
+            Oracles::check_rows_unchanged(&before, &self.buffer)?;
+        }
+        self.oracles.check_structure(&self.buffer)?;
+        self.history.observe_rows(&self.buffer)?;
+        self.check_insert_grouping(history, index)?;
+        if matches!(op, Op::ReclaimClusters) {
+            self.check_reclaim(history, index)?;
+        }
+        if snapshot_due {
+            self.oracles.check_snapshot(&mut self.buffer)?;
+        }
+        Ok(())
     }
 
     /// The checks that come straight after `op`, the operation following
@@ -331,6 +366,42 @@ impl Session {
             self.check_search_cut(earlier)?;
         }
         wraps.check(&self.buffer, &mut self.wrap_checks)
+    }
+
+    /// The write at `ops[index]`, if it put more than one character in insert
+    /// mode, left what writing its clusters one at a time leaves.
+    fn check_insert_grouping(&mut self, ops: &[Op], index: usize) -> Result<(), OracleFailure> {
+        let (Op::Text(text) | Op::LongClusters(text) | Op::Block { text, .. }) = &ops[index] else {
+            return Ok(());
+        };
+        if !self.insert_mode.is_insert()
+            || text.chars().nth(1).is_none()
+            || self.insert_comparisons >= INSERT_COMPARISONS_PER_INPUT
+        {
+            return Ok(());
+        }
+        self.insert_comparisons += 1;
+        let mut grouped = Self::replay(self.header, &ops[..index]);
+        let mut singly = Self::replay(self.header, &ops[..index]);
+        singly.insert_writes = InsertWrites::Singly;
+        grouped.apply(&ops[index]);
+        singly.apply(&ops[index]);
+        check_same_writes(&grouped.buffer, &singly.buffer)
+    }
+
+    /// Hand `clusters` to the buffer in the current insert mode.
+    fn insert_clusters(&mut self, clusters: &[Cluster]) {
+        match self.insert_writes {
+            InsertWrites::Grouped => self
+                .buffer
+                .insert_clusters_in_mode(clusters, self.insert_mode),
+            InsertWrites::Singly => {
+                for cluster in clusters {
+                    self.buffer
+                        .insert_clusters_in_mode(std::slice::from_ref(cluster), self.insert_mode);
+                }
+            }
+        }
     }
 
     /// The search corpus of the screen showing, cut here, equals the full
@@ -586,7 +657,48 @@ impl Session {
             // Cut by the check in `run`, which has to see the rows before and
             // after it.
             Op::SearchCorpus => {}
+            Op::EraseWrappedLine { .. } => self.erase_wrapped_line(op),
         }
+    }
+
+    fn erase_wrapped_line(&mut self, op: &Op) {
+        let applied: Result<(), Infallible> = self.expand(op, |session, plain| {
+            session.apply(&plain);
+            Ok(())
+        });
+        match applied {
+            Ok(()) => {}
+        }
+    }
+
+    /// Hand `each`, in turn, the plain operations `op` stands for, each chosen
+    /// from the buffer as the one before it left it. Only
+    /// [`Op::EraseWrappedLine`] stands for more than itself: a write that makes
+    /// a wrap when none is on screen, the cursor move onto the wrap, and a
+    /// plain EL 0.
+    fn expand<E>(
+        &mut self,
+        op: &Op,
+        mut each: impl FnMut(&mut Self, Op) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Op::EraseWrappedLine {
+            pair,
+            side,
+            column,
+            start_row,
+            text,
+        } = op
+        else {
+            return each(self, op.clone());
+        };
+        let make = wrap_to_make(&self.buffer, *start_row, *text);
+        for plain in make.into_iter().flatten() {
+            each(self, plain)?;
+        }
+        if let Some((x, y)) = cursor_on_wrapped_line(&self.buffer, *pair, *side, *column) {
+            each(self, Op::CursorPosition { x, y })?;
+        }
+        each(self, Op::EraseLine(EraseLine::ToEnd))
     }
 
     /// XTSAVE of the screen rows `first..=last`; a range the buffer cannot
@@ -792,19 +904,6 @@ impl Session {
         let segmented = Segmenter::segment(prev, decoded, self.buffer.clusters_mut());
         (segmented, Some(cell))
     }
-
-    /// Insert cells, honouring insert mode as the handler does: each cell is
-    /// preceded by as many blank cells as it is wide.
-    fn insert_clusters(&mut self, clusters: &[Cluster]) {
-        if self.insert_mode == Irm::Insert {
-            for cluster in clusters {
-                self.buffer.insert_spaces(cluster.width.columns());
-                self.buffer.insert_clusters(std::slice::from_ref(cluster));
-            }
-        } else {
-            self.buffer.insert_clusters(clusters);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -893,6 +992,19 @@ mod tests {
                 failure: OracleFailure::ReplayDiverged
             })
         );
+    }
+
+    #[test]
+    fn only_a_write_of_several_characters_in_insert_mode_is_compared() {
+        let mut session = Session::new(header());
+        let ops = [
+            Op::Text("abc".to_owned()),
+            Op::InsertMode(Irm::Insert),
+            Op::Text("x".to_owned()),
+            Op::Text("def".to_owned()),
+        ];
+        assert_eq!(session.run(&ops, 1), Ok(()));
+        assert_eq!(session.insert_comparisons, 1);
     }
 
     #[test]

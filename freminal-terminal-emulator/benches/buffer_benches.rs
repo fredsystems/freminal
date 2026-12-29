@@ -8,6 +8,7 @@
 //! Covers:
 //! - `FreminalAnsiParser::push()` in isolation (plain text and SGR-heavy)
 //! - Parser + handler together (CUP-writes, bursty PTY output)
+//! - Text typed in insert mode (IRM, `CSI 4 h`): mid-row and wrapping
 //! - Full `handle_incoming_data()` (includes UTF-8 reassembly overhead)
 //! - `data_and_format_data_for_gui()` on a pre-populated handler
 //! - `build_snapshot()` on a pre-populated emulator
@@ -1183,6 +1184,122 @@ fn bench_parse_cursor_back(c: &mut Criterion) {
             },
             |state| {
                 state.handle_incoming_data(&wrap_payload);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_parse_insert_mode — text written in insert mode (IRM)
+// ---------------------------------------------------------------
+
+/// Rows of the insert-mode screen.
+const INSERT_ROWS: usize = 24;
+/// ASCII characters inserted into each row, and the columns the wide insert
+/// covers.
+const INSERT_COLS_PER_ROW: usize = 20;
+/// A wrapping insert's length in columns: this many full 80-column rows.
+const INSERT_WRAP_ROWS: usize = 20;
+
+/// The CUP that puts the cursor on column 11 of `row` (1-based).
+fn insert_cup(row: usize) -> Vec<u8> {
+    format!("\x1b[{row};11H").into_bytes()
+}
+
+/// For each row, a CUP to column 11 followed by `text`.
+fn mid_row_insert_payload(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in 1..=INSERT_ROWS {
+        out.extend_from_slice(&insert_cup(row));
+        out.extend_from_slice(text.as_bytes());
+    }
+    out
+}
+
+/// `mid_row_insert_payload` split as a person types it: each CUP is one chunk
+/// and every byte of `text` is a chunk of its own.
+fn keystroke_insert_chunks(text: &str) -> Vec<Vec<u8>> {
+    let mut chunks = Vec::new();
+    for row in 1..=INSERT_ROWS {
+        chunks.push(insert_cup(row));
+        chunks.extend(text.bytes().map(|byte| vec![byte]));
+    }
+    chunks
+}
+
+/// An 80x24 state with `setup` applied. The bytes go through the parser and the
+/// handler directly, not through `handle_incoming_data`: a Callgrind run counts
+/// every call of that function, so only the measured work may make one.
+fn insert_bench_state(setup: &[u8]) -> TerminalState {
+    let mut state = TerminalState::default();
+    state.set_win_size(80, 24, 8, 16);
+    let parsed = state.parser.push(setup);
+    state.handler.process_outputs(&parsed);
+    state
+}
+
+/// Text written in insert mode (IRM) on an 80x24 screen.
+///
+/// - `mid_row_ascii`: ASCII inserted in the middle of 24 half-filled rows,
+///   one run per row; nothing wraps or leaves the row.
+/// - `mid_row_wide`: the same with two-column characters.
+/// - `keystrokes_ascii`: `mid_row_ascii` delivered one byte per
+///   `handle_incoming_data` call, so the per-call cost of a single inserted
+///   character dominates.
+/// - `wrapping_ascii` / `wrapping_wide`: one run 20 rows long on an empty
+///   screen, with no newline, so the insert path has to wrap. Before
+///   insert-mode text wrapped, the text stayed on one row and these two did
+///   different work, so read them as absolute costs, not as a change across
+///   that fix.
+/// - `replace_mid_row_ascii`: `mid_row_ascii` with insert mode off, as the
+///   control.
+fn bench_parse_insert_mode(c: &mut Criterion) {
+    let mut insert_fill = cup_writes_payload(40, INSERT_ROWS);
+    let replace_fill = insert_fill.clone();
+    insert_fill.extend_from_slice(b"\x1b[4h");
+    let insert_empty = b"\x1b[4h".to_vec();
+
+    let ascii = "x".repeat(INSERT_COLS_PER_ROW);
+    let wide = "\u{4E2D}".repeat(INSERT_COLS_PER_ROW / 2);
+    let mid_ascii = mid_row_insert_payload(&ascii);
+    let mid_wide = mid_row_insert_payload(&wide);
+    let wrapping_ascii = "x".repeat(80 * INSERT_WRAP_ROWS).into_bytes();
+    let wrapping_wide = "\u{4E2D}".repeat(40 * INSERT_WRAP_ROWS).into_bytes();
+
+    let mut group = c.benchmark_group("bench_parse_insert_mode");
+
+    for (id, setup, payload) in [
+        ("mid_row_ascii", &insert_fill, &mid_ascii),
+        ("mid_row_wide", &insert_fill, &mid_wide),
+        ("wrapping_ascii", &insert_empty, &wrapping_ascii),
+        ("wrapping_wide", &insert_empty, &wrapping_wide),
+        ("replace_mid_row_ascii", &replace_fill, &mid_ascii),
+    ] {
+        group.throughput(Throughput::Bytes(u64::try_from(payload.len()).unwrap()));
+        group.bench_function(id, |b| {
+            b.iter_batched_ref(
+                || insert_bench_state(setup),
+                |state| {
+                    state.handle_incoming_data(payload);
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    let keystrokes = keystroke_insert_chunks(&ascii);
+    let keystroke_bytes: usize = keystrokes.iter().map(Vec::len).sum();
+    group.throughput(Throughput::Bytes(u64::try_from(keystroke_bytes).unwrap()));
+    group.bench_function("keystrokes_ascii", |b| {
+        b.iter_batched_ref(
+            || insert_bench_state(&insert_fill),
+            |state| {
+                for chunk in &keystrokes {
+                    state.handle_incoming_data(chunk);
+                }
             },
             BatchSize::SmallInput,
         );
@@ -3565,6 +3682,7 @@ criterion_group!(
         bench_parse_cup_writes,
         bench_parse_bursty,
         bench_parse_cursor_back,
+        bench_parse_insert_mode,
         bench_handle_incoming_data,
         bench_handle_sgr_indexed,
         bench_handle_deccara,
