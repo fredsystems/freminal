@@ -17,22 +17,19 @@
 
 use std::collections::BTreeMap;
 
-use egui::style::ScrollAnimation;
-use egui::{ComboBox, Key, Response, TextEdit, Ui};
+use egui::{ComboBox, Key, TextEdit, Ui};
 use freminal_common::config::BellMode;
 use freminal_common::preset::{EnvFault, Preset, PresetEnv, PresetsConfig};
 use freminal_common::themes;
 
 use super::hover_cursor::HoverAffordance;
+use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
 
 /// The choice that leaves a key out of the preset.
 const GLOBAL_CHOICE: &str = "Use the global setting";
 
 /// What a value shows as where it cannot be revealed.
 const MASKED_VALUE: &str = "••••••";
-
-/// How to scroll the list where nothing in it can take the focus.
-const SCROLL_HINT: &str = "PageUp and PageDown scroll this list.";
 
 /// What a preset is for, shown where there are none.
 const PURPOSE: &str = "A preset is a named set of settings, such as a theme, a shell or \
@@ -697,14 +694,6 @@ fn free_name(presets: &PresetsConfig, base: &str) -> String {
     name
 }
 
-/// Scroll a widget into view when the keyboard reaches it: egui does not.
-fn keep_in_view(response: Response) -> Response {
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
-    response
-}
-
 /// When a change is felt, and where values end up.
 fn show_notes(ui: &mut Ui) {
     let weak = ui.visuals().weak_text_color();
@@ -843,21 +832,6 @@ fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut O
     keep_in_view(ui.add(TextEdit::singleline(&mut value.text).id_salt(salt))).labelled_by(label.id);
     if let Some(problem) = value.problem() {
         ui.colored_label(ui.visuals().warn_fg_color, problem.message());
-    }
-}
-
-/// Move the surrounding scroll area a page on `PageUp` or `PageDown`.
-fn scroll_by_keys(ui: &Ui) {
-    let page = ui.clip_rect().height() * 0.8;
-    let delta = ui.input(|input| {
-        if input.key_pressed(Key::PageDown) {
-            Some(-page)
-        } else {
-            input.key_pressed(Key::PageUp).then_some(page)
-        }
-    });
-    if let Some(delta) = delta {
-        ui.scroll_with_delta_animation(egui::vec2(0.0, delta), ScrollAnimation::none());
     }
 }
 

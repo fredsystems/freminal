@@ -103,6 +103,8 @@ mod session;
 mod session_backup;
 mod settings_dispatch;
 mod settings_presets;
+mod settings_scroll;
+mod settings_theme;
 mod spawn_error;
 #[doc(hidden)]
 pub mod tab_bar_bench;

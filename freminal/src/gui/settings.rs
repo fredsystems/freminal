@@ -3,11 +3,13 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use super::chrome_paint::surface::ChromeShape;
 use super::font_manager;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
+use super::settings_theme::{self, ThemeAccess};
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
@@ -17,13 +19,12 @@ use freminal_common::colors::{
 };
 use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
-    TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
+    TabBarPosition, TabTitlePolicy, UnfocusedCursorStyle,
 };
 use freminal_common::config_reference::SettingsGroup;
 pub use freminal_common::config_reference::SettingsTab;
 use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
-use freminal_common::themes;
 use std::path::PathBuf;
 
 /// The result of showing the settings modal for one frame.
@@ -799,7 +800,15 @@ impl SettingsModal {
         match self.active_tab {
             SettingsTab::Font => self.show_font_tab(ui),
             SettingsTab::Cursor => self.show_cursor_tab(ui),
-            SettingsTab::Theme => self.show_theme_tab(ui),
+            SettingsTab::Theme => {
+                let access = if self.read_only_reason.is_some() {
+                    ThemeAccess::ReadOnly
+                } else {
+                    ThemeAccess::Editable
+                };
+                let shape = ChromeShape::of(self.draft.chrome.profile);
+                settings_theme::show(ui, &mut self.draft.theme, shape, access);
+            }
             SettingsTab::Shell => self.show_shell_tab(ui),
             SettingsTab::Presets => {
                 let access = if self.read_only_reason.is_some() {
@@ -1034,86 +1043,6 @@ impl SettingsModal {
                  cursor shape (steady), and Hidden draws no cursor.",
             )
             .clickable();
-    }
-
-    fn show_theme_tab(&mut self, ui: &mut Ui) {
-        // ── Mode selector ──────────────────────────────────────────────────
-        ui.label("Theme Mode:");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.draft.theme.mode, ThemeMode::Dark, "Dark")
-                .clickable();
-            ui.selectable_value(&mut self.draft.theme.mode, ThemeMode::Light, "Light")
-                .clickable();
-            ui.selectable_value(
-                &mut self.draft.theme.mode,
-                ThemeMode::Auto,
-                "Auto (follow OS)",
-            )
-            .clickable();
-        });
-        ui.add_space(4.0);
-        if self.draft.theme.mode == ThemeMode::Auto {
-            ui.colored_label(
-                ui.visuals().weak_text_color(),
-                "Auto mode uses the dark theme when the OS is in dark mode,\nand the light theme when the OS is in light mode.",
-            );
-        }
-        ui.add_space(8.0);
-
-        // ── Dark theme picker ──────────────────────────────────────────────
-        let dark_display = themes::by_slug(&self.draft.theme.dark_name).map_or_else(
-            || self.draft.theme.dark_name.clone(),
-            |t| t.name.to_string(),
-        );
-        ui.label("Dark Theme:");
-        ComboBox::from_id_salt("theme_dark_name")
-            .selected_text(&dark_display)
-            .show_ui(ui, |ui| {
-                for theme in themes::all_themes() {
-                    ui.selectable_value(
-                        &mut self.draft.theme.dark_name,
-                        theme.slug.to_string(),
-                        theme.name,
-                    )
-                    .clickable();
-                }
-            })
-            .response
-            .clickable();
-        ui.add_space(4.0);
-        if let Some(theme) = themes::by_slug(&self.draft.theme.dark_name)
-            && self.draft.theme.mode != ThemeMode::Light
-        {
-            show_theme_preview(ui, theme);
-        }
-        ui.add_space(8.0);
-
-        // ── Light theme picker ─────────────────────────────────────────────
-        let light_display = themes::by_slug(&self.draft.theme.light_name).map_or_else(
-            || self.draft.theme.light_name.clone(),
-            |t| t.name.to_string(),
-        );
-        ui.label("Light Theme:");
-        ComboBox::from_id_salt("theme_light_name")
-            .selected_text(&light_display)
-            .show_ui(ui, |ui| {
-                for theme in themes::all_themes() {
-                    ui.selectable_value(
-                        &mut self.draft.theme.light_name,
-                        theme.slug.to_string(),
-                        theme.name,
-                    )
-                    .clickable();
-                }
-            })
-            .response
-            .clickable();
-        ui.add_space(4.0);
-        if let Some(theme) = themes::by_slug(&self.draft.theme.light_name)
-            && self.draft.theme.mode == ThemeMode::Light
-        {
-            show_theme_preview(ui, theme);
-        }
     }
 
     fn show_shell_tab(&mut self, ui: &mut Ui) {
@@ -3754,47 +3683,10 @@ fn startup_layout_is_missing(
         .is_some_and(|name| freminal_common::layout::named_layout_index(discovered, name).is_none())
 }
 
-/// Paint a small colored rectangle as an inline swatch.
-fn color_swatch(ui: &mut Ui, (r, g, b): (u8, u8, u8), size: egui::Vec2) {
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
-}
-
-/// Render a compact color preview strip for the given theme.
-fn show_theme_preview(ui: &mut Ui, theme: &themes::ThemePalette) {
-    let swatch_size = egui::vec2(16.0, 16.0);
-
-    // Foreground / Background swatches.
-    ui.horizontal(|ui| {
-        ui.label("FG:");
-        color_swatch(ui, theme.foreground, swatch_size);
-        ui.add_space(4.0);
-        ui.label("BG:");
-        color_swatch(ui, theme.background, swatch_size);
-        ui.add_space(4.0);
-        ui.label("Cursor:");
-        color_swatch(ui, theme.cursor, swatch_size);
-    });
-    ui.add_space(4.0);
-
-    // 16 ANSI color swatches in two rows (normal + bright).
-    ui.label("ANSI Colors:");
-    ui.horizontal(|ui| {
-        for color in &theme.ansi[..8] {
-            color_swatch(ui, *color, swatch_size);
-        }
-    });
-    ui.horizontal(|ui| {
-        for color in &theme.ansi[8..] {
-            color_swatch(ui, *color, swatch_size);
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::config::ThemeMode;
 
     /// The raw text of the string literal that starts right after its opening
     /// quote in `after_quote`, and what follows its closing quote.
