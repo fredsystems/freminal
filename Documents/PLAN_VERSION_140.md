@@ -4721,12 +4721,38 @@ the frame and the terminal still received the keys.
 **Whoever takes this task decides, possibly by treating text and Enter differently. Neither candidate
 is pre-approved.**
 
+### Item 4 — a key release with no press before it (`R83.23`)
+
+**A program that asks for key releases (the kitty keyboard protocol) can see the release of the Escape
+that closed a list, with no press before it.** Enter does the same for a program asking for all keys.
+
+**On `main` for a list that had been open a while. New in Task 83 only for the first-frame case** —
+where `main` leaked the press too. **So Task 83 makes that fault cleaner rather than wider**: `main`
+sent a press and a release, Task 83's branch sends a release alone. Stated because "new here" reads as
+a regression without it.
+
+**It belongs with item 1 because one fix covers both:** remember the keys pressed while the terminal is
+held back, then drop their repeats **and their releases**. Note that the pane search bar and command
+history **have this fault on `main`; they do not have the fix.**
+
+### Item 5 — the tab group editor loses the first letter (`R83.24`)
+
+**Close the tab group editor with a key, type `abc`, and the shell receives `bc`.** Also on `main`.
+
+**Ordering constraint, not a note: this must not be fixed before item 4.** The extra held frame that
+causes this is what currently hides item 4 in that editor, **so fixing this one alone would expose item
+4 there.** Whoever takes this task will otherwise reach for this item first, precisely because it is
+the smallest.
+
+**Task 83's `R83.20` names this editor as the exception** to "only the closing frame is held".
+
 ### Scope note
 
-**These three items share the terminal's key-handling files but are three distinct faults, not three
-faces of one bug**: repeats of a held key after a surface closes (item 1), keys delivered after the
-pane is drawn (item 2), and keys read before the surface exists (item 3). A fix for one does not imply
-a fix for another.
+**These items share the terminal's key-handling files but are distinct faults, not several faces of one
+bug**: repeats of a held key after a surface closes (item 1), keys delivered after the
+pane is drawn (item 2), keys read before the surface exists (item 3), a release delivered without its
+press (item 4), and one surface still holding an extra frame (item 5). A fix for one does not imply a
+fix for another — **except items 1 and 4, which share one fix, and item 5, which must follow item 4.**
 
 ---
 
