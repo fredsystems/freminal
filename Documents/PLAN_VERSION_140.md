@@ -77,6 +77,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
+| 266 | Held Keys Reach the Shell            | Small  | Planned       | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -4646,6 +4647,36 @@ a complete restore, an empty file or another layout; the two copy rules; a faile
 a sixth copy removes only the oldest; the toast as drawn holds the whole file name; a session without
 windows is never written; panes that ended unused, held or closed, and a window that never opened are
 kept in a copy, made by the save and only once; the session's name is refused for a layout.
+
+---
+
+## Task 266 — Held Keys Reach the Shell
+
+**New, found by Task 83 while building the command palette (`R83.16`).** Split out rather than
+absorbed: it is a class of fault that is also on `main`, and it changes key handling for every
+terminal, which is too broad a blast radius to ride inside a palette commit.
+
+**The fault.** Once a list closes, each repeat of a held key is sent to the shell. Measured with four
+repeat frames: the palette sent 4 Enters, the preset list 4, and command history sent the chosen
+command followed by 4 Enters. A quick tap is unaffected.
+
+**Command history is the serious case.** That surface promises to insert a command _without_ running
+it, and a held Enter runs it — a command the user chose not to run, running. It predates the palette.
+
+**A held Escape is expected to leak the same way.** Established by reading, not reproduced; this task
+reproduces it or disproves it.
+
+**The fix: remember keys pressed while the terminal is held back, and drop their repeats until
+release.** The broader alternative — ignore any repeat whose press the terminal never saw — is
+**rejected**: it would also drop keys already held when the window gains focus, which is a real
+regression for anyone holding a key as they switch windows.
+
+**Files:** `terminal/key_input.rs`, `terminal/widget.rs`, and the key-handling part of
+`terminal/input.rs`.
+
+**Not to be confused with `R83.7`**, which stopped a held key _choosing_ from a list. This is the
+leak _past_ the list, into the shell, after it closes. `R83.15` separately fixed text and Enter
+arriving in the first frame after the palette opens.
 
 ---
 
