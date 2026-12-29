@@ -4179,6 +4179,11 @@ sampled starts, all with the same counts.
   fails puts the tree back.
 - **`R265.28`** (orchestrator) — `265.C8` is fixed here.
 - **`R265.29`** (orchestrator) — the user documentation is a short section in `docs/tabs.md`.
+- **`R265.30`** (orchestrator) — every tie goes down or right. An exact center lands after its item, and
+  a center exactly on the edge between two items belongs to the lower or right-hand one: `H(A,V(B,C))`,
+  A right gives `V(B,A,C)` at 1/2, 1/4 and 1/4. A tolerance must not decide this. It only moves the
+  boundary, so there would be a new tie at each end of it, at the centers and at the edges. Positions
+  are compared exactly, in `f64`, where splits made by halving have no rounding.
 
 ### Task 265 semantics
 
@@ -4210,6 +4215,13 @@ split of two panes it turns the split the other way.
 i3 and sway climb, wrap the root and flatten the same way. They differ on entering a split: both go
 to its most recently focused child, down to a single window, and they disagree with each other about
 which side of it a move right or down lands on.
+
+Two effects on sizes were accepted with `R265.30`:
+
+- When a pane leaves a run of three or more, its space goes to its sibling in the tree, as it does when
+  a pane is closed. The arrangement never depends on how the run is nested, but which pane grows can.
+- Stacking onto a split takes half of it (`R265.25`): `H(A,V(B,C))`, stacking A gives `V(A,B,C)` with A
+  at half the height, not a third. One sizing rule applies everywhere.
 
 ### Task 265 interactions
 
@@ -4256,6 +4268,12 @@ its types have no caller and fail the dead-code lint.
   present, and each pane whose grid changed is sent its new size.
 - **265.7 — User documentation and branch review.** _Files:_ `docs/`, `changelog.d/`. The changelog
   covers the actions, the divider and the hover change.
+
+### Task 265 hands-on steps
+
+- **Divider drag (265.2).** No test drives a real mouse drag. Split left and right, then split the left
+  pane left and right again, and drag the right-hand divider. That divider moves, and the one between
+  the two left panes keeps its share of their space.
 
 ### Task 265 cleanup entries
 
