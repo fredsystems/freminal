@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "terminal"
 summary = "A combining mark after a scroll inside left and right margins no longer lands on the wrong letter."
+prs = [757]
 details = """
 The mark goes on the letter the text wrapped after, also when that text has scrolled. If a scroll has separated the
 two rows, the mark is dropped, because its letter is no longer there. Some marks that an ordinary screen would place are

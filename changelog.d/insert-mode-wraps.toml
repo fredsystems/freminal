@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "terminal"
 summary = "Text typed in insert mode now wraps at the end of a row instead of being lost."
+prs = [757]
 details = """
 In insert mode (`CSI 4 h`) the characters that did not fit on the row disappeared, wide characters included. They now
 wrap onto the next row and push the text there to the right.
