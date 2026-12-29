@@ -4680,9 +4680,16 @@ arriving in the first frame after the palette opens.
 
 ### Item 2 — keypad and media keys as search or the right-click menu closes (`R83.18`)
 
-**Measured by Task 83 under `R83.17`.** Keypad and media keys are sent after the pane is drawn, by
-which time the search bar and the right-click menu have already closed, so nothing holds the key back
-and a keypad Enter reaches the shell. It needs the key and the close in one frame, so it is rare.
+**Measured by Task 83 under `R83.17`, and reproduced by test:** a keypad Enter in the closing frame
+reached the shell.
+
+**The mechanism.** These keys are delivered after the pane is drawn, by `deliver_pending_raw_keys`. By
+then the search bar or right-click menu has closed, and `raw_key_suppression` reads its state **as it
+is now, not as the frame began** — so nothing holds the key back. It needs the key and the close in one
+frame, so it is rare.
+
+**Command history does not leak here, and the reason matters:** it is drawn _after_ these keys are
+sent, so by the time they are delivered it has not yet closed.
 
 **This is not the held-key fault.** It is a per-pane surface, outside `window_overlay.rs`, which is why
 `R83.15`'s window-overlay rule does not cover it.
@@ -4694,8 +4701,9 @@ first-frame leak** that `R83.15` fixed for window overlays.
 ### Item 3 — shortcut, text and Enter arriving in one frame (`R83.19`)
 
 **If the shortcut, the text and Enter all arrive in a single frame, the surface opens but the shell
-receives the text and Enter** — measured as `dim⏎` for the palette, the preset list, the search bar and
-command history. It takes a slow frame or scripted input, and the shell can run what was typed.
+receives the text and Enter.** Reproduced by test for the palette, the preset list, the search bar and
+command history: each one opened, and the shell received `dim` and Enter. It takes a slow frame or
+scripted input, and the shell can run what was typed.
 
 **This does not break the one-owner rule, and that is why it is here rather than in Task 83.** The
 surface only opens at the end of the frame, so when those keys are read **the terminal genuinely does
