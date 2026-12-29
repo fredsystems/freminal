@@ -26,7 +26,7 @@ use crate::{
     image_store::ImageStore,
     placement_store::PlacementStore,
     response::InsertResponse,
-    row::{LineWidth, Row, RowJoin, RowOrigin},
+    row::{LineWidth, Row, RowJoin, RowOrigin, WrapRecord},
 };
 
 pub use attach::{AttachOutcome, PrevCellRef};
@@ -233,6 +233,16 @@ enum WrappedOff {
     Row(usize),
     /// The cursor stayed on its row, so no row holds a line that wrapped off.
     NoRow,
+}
+
+/// How much of the line a soft wrap leaves behind it was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WrappedLine {
+    /// Up to where the wrap is taken from.
+    Filled,
+    /// Short of it: what comes next is wider than the columns left, so this
+    /// write puts nothing in the last column, which may hold older text.
+    ShortOfTheEnd,
 }
 
 /// The row a soft-wrap writes into; see [`Buffer::wrap_landing_row`].
@@ -1661,7 +1671,14 @@ impl Buffer {
         stall_col: usize,
     ) -> Option<(usize, usize)> {
         let (start, last_wrap_start) = progress;
-        match self.wrap_if_placeable(text, *start, row, last_wrap_start) {
+        // The row stopped short of where the wrap leaves from only when what
+        // comes next is too wide for the columns left.
+        let left = if stall_col < row.2 {
+            WrappedLine::ShortOfTheEnd
+        } else {
+            WrappedLine::Filled
+        };
+        match self.wrap_if_placeable(text, *start, (row, left), last_wrap_start) {
             WrapOutcome::NothingPlaceable | WrapOutcome::Dropped => {
                 let _ = self.enforce_scrollback_limit(0);
                 None
@@ -1687,7 +1704,7 @@ impl Buffer {
         &mut self,
         text: &[Cluster],
         start: usize,
-        row: (usize, usize, usize),
+        (row, left): ((usize, usize, usize), WrappedLine),
         last_wrap_start: &mut Option<usize>,
     ) -> WrapOutcome {
         let (row_idx, wrap_start_col, source_wrap_col) = row;
@@ -1701,7 +1718,7 @@ impl Buffer {
                 && self
                     .wrap_unless_stalled(
                         row_idx,
-                        (wrap_start_col, source_wrap_col),
+                        (wrap_start_col, source_wrap_col, left),
                         start,
                         last_wrap_start,
                     )
@@ -1713,7 +1730,7 @@ impl Buffer {
         }
         let Some(landed) = self.wrap_unless_stalled(
             row_idx,
-            (wrap_start_col, source_wrap_col),
+            (wrap_start_col, source_wrap_col, left),
             start,
             last_wrap_start,
         ) else {
@@ -1894,7 +1911,7 @@ impl Buffer {
     fn wrap_unless_stalled(
         &mut self,
         row_idx: usize,
-        (wrap_start_col, source_wrap_col): (usize, usize),
+        (wrap_start_col, source_wrap_col, left): (usize, usize, WrappedLine),
         start: usize,
         last_wrap_start: &mut Option<usize>,
     ) -> Option<usize> {
@@ -1902,7 +1919,7 @@ impl Buffer {
             return None;
         }
         *last_wrap_start = Some(start);
-        Some(self.advance_row_for_wrap(row_idx, wrap_start_col, source_wrap_col))
+        Some(self.advance_row_for_wrap_leaving(row_idx, wrap_start_col, source_wrap_col, left))
     }
 
     /// Whether the cursor is on the last visible screen row.
@@ -1945,6 +1962,23 @@ impl Buffer {
         wrap_start_col: usize,
         source_wrap_col: usize,
     ) -> usize {
+        self.advance_row_for_wrap_leaving(
+            row_idx,
+            wrap_start_col,
+            source_wrap_col,
+            WrappedLine::Filled,
+        )
+    }
+
+    /// [`Self::advance_row_for_wrap`] for a wrap that may not have written the
+    /// last column of its line, which it then records as unused.
+    fn advance_row_for_wrap_leaving(
+        &mut self,
+        row_idx: usize,
+        wrap_start_col: usize,
+        source_wrap_col: usize,
+        left: WrappedLine,
+    ) -> usize {
         let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
 
         let (new_row_idx, wrapped_off) =
@@ -1984,9 +2018,13 @@ impl Buffer {
                     // slot had, as every scrolled-out slot does.
                     self.reuse_row_as_softwrap(row_idx);
                 }
-                // After a whole-row scroll the line that wrapped is the row above.
+                // After the scroll the line that wrapped is the row above,
+                // whether whole rows moved or only the columns between the
+                // margins, unless the region is that one row.
                 let off = match row_idx.checked_sub(1) {
-                    Some(above) if scrolls_whole_rows => WrappedOff::Row(above),
+                    Some(above) if self.scroll_region_top < self.scroll_region_bottom => {
+                        WrappedOff::Row(above)
+                    }
                     _ => WrappedOff::NoRow,
                 };
                 (row_idx, off)
@@ -2024,7 +2062,11 @@ impl Buffer {
                 .get(new_row_idx)
                 .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine)
         {
-            self.rows[source].set_wrap_column(source_wrap_col.saturating_sub(1));
+            let last = source_wrap_col.saturating_sub(1);
+            self.rows[source].set_wrap_record(match left {
+                WrappedLine::Filled => WrapRecord::Column(last),
+                WrappedLine::ShortOfTheEnd => WrapRecord::Unused(last),
+            });
         }
 
         // Initialise cursor column to the wrap start column — the caller

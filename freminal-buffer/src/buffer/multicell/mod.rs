@@ -45,7 +45,10 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, text_col_span};
+use super::{
+    Buffer, WrapLanding, WrappedLine, drawn_over_last_columns, images::IndexDirection,
+    text_col_span,
+};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -357,6 +360,12 @@ impl Buffer {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
                 let source_col = self.wrap_source_column(wrap_col);
+                // Short of the margin, the block leaves columns unused.
+                let left = if col < limit {
+                    WrappedLine::ShortOfTheEnd
+                } else {
+                    WrappedLine::Filled
+                };
                 // The wrap moves the cursor, scrolls or pushes a row, so the
                 // block must be known to fit where it lands before anything
                 // runs, the consumed wrap of a line with no room included. A
@@ -372,12 +381,13 @@ impl Buffer {
                     self.wrap_onto_a_line_with_no_room(
                         row_idx,
                         wrap_start_col,
-                        source_col,
+                        (source_col, left),
                         landing_span,
                     );
                     return None;
                 }
-                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, source_col);
+                row_idx =
+                    self.advance_row_for_wrap_leaving(row_idx, wrap_start_col, source_col, left);
                 col = wrap_start_col;
                 *line_col = wrap_start_col;
             }
@@ -552,11 +562,11 @@ impl Buffer {
         &mut self,
         row_idx: usize,
         wrap_start_col: usize,
-        wrap_col: usize,
+        (wrap_col, left): (usize, WrappedLine),
         landing_span: usize,
     ) {
         if landing_span == 0 {
-            self.advance_row_for_wrap(row_idx, wrap_start_col, wrap_col);
+            self.advance_row_for_wrap_leaving(row_idx, wrap_start_col, wrap_col, left);
         }
     }
 
@@ -579,7 +589,12 @@ impl Buffer {
         }
         let landing_span = self.landing_row_span_for_wrap(row_idx, wrap_col);
         if columns > landing_span {
-            self.wrap_onto_a_line_with_no_room(row_idx, wrap_start_col, wrap_col, landing_span);
+            self.wrap_onto_a_line_with_no_room(
+                row_idx,
+                wrap_start_col,
+                (wrap_col, WrappedLine::Filled),
+                landing_span,
+            );
             return None;
         }
         // A wrap onto a fresh row pushes or scrolls; one onto an existing row

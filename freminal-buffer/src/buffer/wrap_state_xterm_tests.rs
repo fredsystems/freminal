@@ -23,11 +23,11 @@ use freminal_common::buffer_states::{
 
 use crate::{
     buffer::{
-        Buffer, ImagePlacementMode, MulticellBlock, PlaceImageRequest, PlacementCursor, WrapState,
-        images::native_size,
+        Buffer, ImagePlacementMode, MulticellBlock, PlaceImageRequest, PlacementCursor,
+        RestoreOutcome, WrapState, images::native_size,
     },
     image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
-    row::LineWidth,
+    row::{LineWidth, RowJoin, WrapRecord},
 };
 
 fn letters(s: &str) -> Vec<TChar> {
@@ -312,6 +312,330 @@ fn a_record_inside_a_scrolled_region_moves_with_its_row() {
     buf.scroll_region_down_n(1);
     assert_eq!(buf.rows()[2].wrap_column(), Some(9));
     assert_eq!(buf.rows()[1].wrap_column(), None);
+}
+
+// ── the record inside a scroll confined to columns ──────────────────────
+
+/// The column recorded on each retained row.
+fn records(buf: &Buffer) -> Vec<Option<usize>> {
+    buf.rows()
+        .iter()
+        .map(crate::row::Row::wrap_column)
+        .collect()
+}
+
+/// A 10 by 6 buffer with margins on columns 3 to 6 (0-based), the region on
+/// rows 1 to 4, and a record on every row: rows 1 and 2 on the two margin
+/// columns, rows 3 and 4 just outside them, rows 0 and 5 inside them but
+/// outside the region.
+fn records_around_a_column_region() -> Buffer {
+    let mut buf = Buffer::new(10, 6);
+    for (row, column) in [4, 3, 6, 2, 7, 4].into_iter().enumerate() {
+        buf.set_cursor_pos(Some(0), Some(row));
+        buf.insert_text(&letters("x"));
+        buf.rows[row].set_wrap_column(column);
+    }
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(4, 7);
+    buf.set_scroll_region(2, 5);
+    buf
+}
+
+type Scroll = fn(&mut Buffer);
+
+#[test]
+fn a_column_scroll_drops_the_records_inside_its_columns() {
+    let cases: [(&str, Scroll); 2] = [
+        ("SU", |buf| buf.scroll_region_up_n(1)),
+        ("SD", |buf| buf.scroll_region_down_n(1)),
+    ];
+    for (case, scroll) in cases {
+        let mut buf = records_around_a_column_region();
+        scroll(&mut buf);
+        assert_eq!(
+            records(&buf),
+            [Some(4), None, None, Some(2), Some(7), Some(4)],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn line_insert_and_delete_inside_margins_drop_the_records_of_the_lines_moved() {
+    let cases: [(&str, Scroll); 2] = [
+        ("IL", |buf| buf.insert_lines(1)),
+        ("DL", |buf| buf.delete_lines(1)),
+    ];
+    for (case, edit) in cases {
+        let mut buf = records_around_a_column_region();
+        buf.set_cursor_pos(Some(3), Some(2));
+        edit(&mut buf);
+        assert_eq!(
+            records(&buf),
+            [Some(4), Some(3), None, Some(2), Some(7), Some(4)],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_column_scroll_of_no_lines_keeps_every_record() {
+    let mut buf = records_around_a_column_region();
+    buf.scroll_slice_up_columns((1, 4), (3, 6), 0);
+    buf.scroll_slice_down_columns((1, 4), (3, 6), 0);
+    assert_eq!(
+        records(&buf),
+        [Some(4), Some(3), Some(6), Some(2), Some(7), Some(4)]
+    );
+}
+
+#[test]
+fn line_insert_and_delete_of_whole_rows_carry_the_record_with_the_row() {
+    let mut buf = Buffer::new(10, 4);
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.insert_text(&letters("x"));
+    buf.rows[1].set_wrap_column(4);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_lines(1);
+    assert_eq!(buf.rows()[2].wrap_column(), Some(4), "IL");
+    buf.delete_lines(1);
+    assert_eq!(buf.rows()[1].wrap_column(), Some(4), "DL");
+}
+
+#[test]
+fn a_wrap_that_clears_a_one_row_region_records_nothing_on_the_row_above_it() {
+    // One row on screen; the row that wrapped onto it is in the scrollback.
+    let mut buf = Buffer::new(10, 1).with_scrollback_limit(10);
+    buf.insert_text(&letters("0123456789ab"));
+    assert_eq!(records(&buf), [Some(9), None], "setup");
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 6);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("ABCDEFG"));
+    assert_eq!(records(&buf), [Some(9), None]);
+}
+
+/// Row 0 is `abcd` wrapped onto `ef` through margins on columns 1 to 4, and
+/// an SU confined to them has moved `ef` up, so what row 0 wrapped after is
+/// gone.
+fn emptied_by_a_margin_scroll() -> Buffer {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 4);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abcdef"));
+    buf.scroll_region_up_n(1);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::NoCell, "setup");
+    assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine, "setup");
+    buf
+}
+
+/// What a mark at the left margin of row 1 would join.
+fn joined_from_row_1(buf: &mut Buffer) -> Option<(usize, usize)> {
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.previous_cell_for_attach()
+        .map(|prev| (prev.row, prev.col))
+}
+
+#[test]
+fn a_row_with_no_record_still_takes_its_column_from_the_margins() {
+    let mut buf = emptied_by_a_margin_scroll();
+    buf.rows[0].clear_wrap_column();
+    assert_eq!(joined_from_row_1(&mut buf), Some((0, 3)));
+}
+
+#[test]
+fn a_column_scroll_marks_a_row_that_had_no_record() {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 4);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abcdef"));
+    buf.rows[0].clear_wrap_column();
+    buf.scroll_region_up_n(1);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::NoCell);
+    assert_eq!(joined_from_row_1(&mut buf), None);
+}
+
+#[test]
+fn an_alternate_screen_resize_keeps_a_row_with_nothing_to_attach_to() {
+    let mut buf = Buffer::new(10, 3);
+    buf.switch_to_alternate();
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 4);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abcdef"));
+    buf.scroll_region_up_n(1);
+    buf.set_size(3, 3, 0);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::NoCell);
+    assert_eq!(joined_from_row_1(&mut buf), None);
+}
+
+#[test]
+fn a_reflow_wrapping_where_a_margin_scroll_left_nothing_carries_the_state() {
+    // Row 0 keeps `abcde` left of the margins and gets `klmno` from below,
+    // and `pq` stays on row 1.
+    let mut buf = Buffer::new(10, 4);
+    buf.set_scroll_region(1, 2);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(6, 10);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abcdefghijklmno"));
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.insert_text(&letters("pq"));
+    buf.scroll_region_up_n(1);
+    buf.set_declrmm(Declrmm::Disabled);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::NoCell, "setup");
+
+    buf.set_size(5, 4, 0);
+    assert_eq!(
+        [row_text(&buf, 0), row_text(&buf, 1)],
+        ["abcde", "klmno"],
+        "setup"
+    );
+    assert_eq!(buf.rows[2].join, RowJoin::ContinueLogicalLine, "setup");
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Column(4));
+    assert_eq!(buf.rows[1].wrap_record(), WrapRecord::NoCell);
+    buf.set_cursor_pos(Some(0), Some(2));
+    assert!(buf.previous_cell_for_attach().is_none());
+}
+
+#[test]
+fn restoring_captured_rows_keeps_a_row_with_nothing_to_attach_to() {
+    let mut buf = emptied_by_a_margin_scroll();
+    for last in [1, 0] {
+        let rows = buf.capture_visible_rows(0, last).expect("rows on screen");
+        buf.rows[0].clear_wrap_column();
+        assert_eq!(buf.restore_rows_at_top(&rows), RestoreOutcome::Restored);
+        assert_eq!(
+            buf.rows[0].wrap_record(),
+            WrapRecord::NoCell,
+            "rows 0 to {last}"
+        );
+        assert_eq!(joined_from_row_1(&mut buf), None, "rows 0 to {last}");
+    }
+}
+
+// ── which wraps leave nothing to attach to ──────────────────────────────
+
+/// `abcde` and then a wide glyph on 6 columns, which wraps and leaves the
+/// last column unused.
+fn wide_wrapped() -> Buffer {
+    let mut buf = Buffer::new(6, 4);
+    buf.insert_text(&letters("abcde"));
+    buf.insert_text(&[TChar::from('\u{4e2d}')]);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Unused(5), "setup");
+    buf
+}
+
+#[test]
+fn a_block_too_wide_for_the_columns_left_leaves_nothing_to_attach_to() {
+    let mut buf = Buffer::new(6, 4);
+    buf.insert_text(&letters("abcde"));
+    let (sizing, block) = block_of(2);
+    buf.insert_multicells(sizing, &[block], Irm::Replace);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Unused(5));
+    assert_eq!(joined_from_row_1(&mut buf), None);
+}
+
+#[test]
+fn text_moved_past_a_block_with_no_room_keeps_the_column_it_wrapped_at() {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_cursor_pos(Some(8), Some(0));
+    let (sizing, block) = block_of(2);
+    buf.insert_multicells(sizing, &[block], Irm::Replace);
+    buf.set_cursor_pos(Some(6), Some(1));
+    buf.insert_text(&letters("abcd"));
+    assert_eq!(row_text(&buf, 2), "cd", "setup: moved past the block");
+    assert_eq!(buf.rows[1].wrap_record(), WrapRecord::Column(9));
+}
+
+#[test]
+fn restoring_captured_rows_keeps_a_column_left_unused() {
+    let mut buf = wide_wrapped();
+    let rows = buf.capture_visible_rows(0, 1).expect("rows on screen");
+    buf.rows[0].clear_wrap_column();
+    assert_eq!(buf.restore_rows_at_top(&rows), RestoreOutcome::Restored);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Unused(5));
+}
+
+#[test]
+fn a_reflow_filling_the_row_where_a_column_was_left_unused_joins_its_last_cell() {
+    let mut buf = wide_wrapped();
+    // At 5 columns the new row is full where the old one stopped short.
+    buf.set_size(5, 4, 0);
+    assert_eq!(row_text(&buf, 0), "abcde", "setup");
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Column(4));
+    assert_eq!(joined_from_row_1(&mut buf), Some((0, 4)));
+}
+
+#[test]
+fn a_reflow_ending_a_row_in_the_blank_a_wrap_left_keeps_it_unused() {
+    let mut buf = Buffer::new(6, 6);
+    buf.insert_text(&letters("      "));
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abcde"));
+    buf.insert_text(&[TChar::from('\u{4e2d}')]);
+    assert_eq!(buf.rows[0].stored_cell_count(), 6, "setup: a stored blank");
+    buf.set_size(3, 6, 0);
+    assert_eq!(buf.rows[1].wrap_record(), WrapRecord::Unused(2));
+    buf.set_cursor_pos(Some(0), Some(2));
+    assert!(buf.previous_cell_for_attach().is_none());
+}
+
+#[test]
+fn a_column_left_unused_takes_a_mark_once_it_holds_text() {
+    let mut buf = wide_wrapped();
+    assert_eq!(joined_from_row_1(&mut buf), None, "blank");
+    buf.set_cursor_pos(Some(5), Some(0));
+    buf.insert_text(&letters("z"));
+    assert_eq!(joined_from_row_1(&mut buf), Some((0, 5)));
+}
+
+/// `abc` and then a wide glyph through margins on columns 1 to 4, which leaves
+/// column 3 unused.
+fn margin_wide_wrapped() -> Buffer {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 4);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abc"));
+    buf.insert_text(&[TChar::from('\u{4e2d}')]);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Unused(3), "setup");
+    buf
+}
+
+#[test]
+fn a_column_scroll_moves_an_unused_column_with_its_text() {
+    let mut buf = margin_wide_wrapped();
+    // A third row that continues the second, so the pair is still there a
+    // row further down.
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.insert_text(&letters("x"));
+    buf.rows[2].join = RowJoin::ContinueLogicalLine;
+    buf.scroll_region_down_n(1);
+    assert_eq!(buf.rows[1].wrap_record(), WrapRecord::Unused(3));
+}
+
+#[test]
+fn a_column_scroll_outside_an_unused_column_leaves_it() {
+    let mut buf = margin_wide_wrapped();
+    buf.set_left_right_margins(6, 10);
+    buf.scroll_region_up_n(1);
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Unused(3));
+}
+
+#[test]
+fn a_reflow_that_leaves_a_column_unused_leaves_nothing_to_attach_to() {
+    let mut buf = Buffer::new(10, 4);
+    buf.insert_text(&letters("abcdefg"));
+    buf.insert_text(&[TChar::from('\u{4e2d}')]);
+    buf.insert_text(&letters("hi"));
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Column(9), "setup");
+    buf.set_size(8, 4, 0);
+    assert_eq!(row_text(&buf, 0), "abcdefg", "setup");
+    assert_eq!(buf.rows[0].wrap_record(), WrapRecord::Unused(7));
+    assert_eq!(joined_from_row_1(&mut buf), None);
 }
 
 // ── a block that is refused on the row a wrap lands on ───────────────────

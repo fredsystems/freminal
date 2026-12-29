@@ -245,11 +245,61 @@ pub struct Row {
     /// The last column text was written in before the write wrapped off this
     /// row, recorded when the wrap happened. It answers where a wrapped row
     /// ended after the margins or the screen width have changed, and after a
-    /// line that began right of the right margin ran to the screen edge. `None`
-    /// when no wrap was recorded, or the column does not fit; a reader
-    /// then works the column out from the current margins. It holds the column
-    /// plus one, so that it fits in the two bytes of padding the row had.
+    /// line that began right of the right margin ran to the screen edge. It is
+    /// read and written as a [`WrapRecord`], and packed into the two bytes of
+    /// padding the row had: `None` is nothing recorded, [`NO_CELL`] is
+    /// that there is nothing to attach to, and any other value is the column
+    /// plus one, with [`UNUSED_BIT`] set for [`WrapRecord::Unused`].
     wrap_column: Option<NonZeroU16>,
+}
+
+/// The bit of a stored [`Row::wrap_column`] value that says the wrap did not
+/// write its column.
+const UNUSED_BIT: u16 = 1 << 15;
+
+/// The stored [`Row::wrap_column`] value that stands for
+/// [`WrapRecord::NoCell`]. The column it would otherwise name is treated
+/// as one that does not fit.
+const NO_CELL: NonZeroU16 = NonZeroU16::MAX;
+
+/// The stored form of column `col` with `mark` ([`UNUSED_BIT`] or nothing).
+/// A column that does not fit beside the mark (32766 or more) is stored as
+/// [`NO_CELL`]: working one out from the current margins could name the wrong
+/// cell.
+fn stored_wrap_column(col: usize, mark: u16) -> NonZeroU16 {
+    col.checked_add(1)
+        .and_then(|stored| u16::value_from(stored).ok())
+        .filter(|stored| *stored < !UNUSED_BIT)
+        .and_then(|stored| NonZeroU16::new(stored | mark))
+        .unwrap_or(NO_CELL)
+}
+
+/// What a row knows about where a write wrapped off it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrapRecord {
+    /// Nothing is known: a reader works the column out from the current
+    /// margins.
+    Unrecorded,
+    /// The last column written before the wrap.
+    Column(usize),
+    /// What was to be written next did not fit in the columns left, so the
+    /// wrap left this column, the last of them, unwritten. Whatever stands
+    /// there is older or later text, which the row below continues from; a
+    /// blank there ([`is_blank_at`]) is nothing to continue from.
+    Unused(usize),
+    /// The row below has nothing on this row to continue from, whatever
+    /// stands at the margin now: a scroll confined to columns moved away the
+    /// text the row wrapped after, or the column wrapped after is too large to
+    /// store.
+    NoCell,
+}
+
+/// Whether column `col` of `cells` shows nothing: no cell is stored there, or a
+/// space that is no part of a wide glyph or a block.
+pub(crate) fn is_blank_at(cells: &[Cell], col: usize) -> bool {
+    cells
+        .get(col)
+        .is_none_or(|cell| cell.role() == CellRole::Narrow && cell.tchar().is_selection_blank())
 }
 
 /// The column of the wide glyph's head when column `col` holds one of its
@@ -436,20 +486,51 @@ impl Row {
         }
     }
 
-    /// The last column text was written in before a write wrapped off this row,
-    /// if that was recorded (see the field).
+    /// The column a write wrapped off this row at, if one is recorded (see
+    /// the field): the last column written, or one the wrap left unwritten
+    /// ([`WrapRecord::Unused`]).
     #[must_use]
     pub fn wrap_column(&self) -> Option<usize> {
-        self.wrap_column.map(|stored| usize::from(stored.get()) - 1)
+        match self.wrap_record() {
+            WrapRecord::Column(col) | WrapRecord::Unused(col) => Some(col),
+            WrapRecord::Unrecorded | WrapRecord::NoCell => None,
+        }
     }
 
-    /// Record that a write wrapped off this row after writing column `col`. A
-    /// column that does not fit the record is treated as unknown.
+    /// What the row knows about where a write wrapped off it.
+    #[must_use]
+    pub(crate) fn wrap_record(&self) -> WrapRecord {
+        match self.wrap_column {
+            None => WrapRecord::Unrecorded,
+            Some(NO_CELL) => WrapRecord::NoCell,
+            Some(stored) => {
+                let col = usize::from(stored.get() & !UNUSED_BIT).saturating_sub(1);
+                if stored.get() & UNUSED_BIT == 0 {
+                    WrapRecord::Column(col)
+                } else {
+                    WrapRecord::Unused(col)
+                }
+            }
+        }
+    }
+
+    /// Set what the row knows about where a write wrapped off it. A column too
+    /// large to store is recorded as [`WrapRecord::NoCell`].
+    pub(crate) fn set_wrap_record(&mut self, record: WrapRecord) {
+        self.wrap_column = match record {
+            WrapRecord::Unrecorded => None,
+            WrapRecord::Column(col) => Some(stored_wrap_column(col, 0)),
+            WrapRecord::Unused(col) => Some(stored_wrap_column(col, UNUSED_BIT)),
+            WrapRecord::NoCell => Some(NO_CELL),
+        };
+    }
+
+    /// Record that a write wrapped off this row after writing column `col`.
+    ///
+    /// A column that does not fit the record (32766 or more) records that
+    /// there is nothing to attach to.
     pub fn set_wrap_column(&mut self, col: usize) {
-        self.wrap_column = col
-            .checked_add(1)
-            .and_then(|stored| u16::value_from(stored).ok())
-            .and_then(NonZeroU16::new);
+        self.set_wrap_record(WrapRecord::Column(col));
     }
 
     /// Forget where a write wrapped off this row.
@@ -2251,22 +2332,31 @@ mod tests {
         response::InsertResponse,
     };
 
-    use super::{LineWidth, Row, RowJoin, RowOrigin, RowStorage};
+    use super::{LineWidth, Row, RowJoin, RowOrigin, RowStorage, WrapRecord};
 
     // -----------------------------------------------------------------------
     // LineWidth::is_double_width
     // -----------------------------------------------------------------------
 
     #[test]
-    fn the_wrap_column_round_trips_and_an_unrepresentable_one_is_unknown() {
+    fn the_wrap_column_round_trips_and_an_unrepresentable_one_leaves_no_cell() {
         let mut row = Row::new(80);
         assert_eq!(row.wrap_column(), None);
         row.set_wrap_column(0);
         assert_eq!(row.wrap_column(), Some(0));
-        row.set_wrap_column(65_534);
-        assert_eq!(row.wrap_column(), Some(65_534));
-        row.set_wrap_column(65_535);
-        assert_eq!(row.wrap_column(), None, "does not fit: unknown");
+        for record in [WrapRecord::Column, WrapRecord::Unused] {
+            for col in [0, 79, 32_765] {
+                row.set_wrap_record(record(col));
+                assert_eq!(row.wrap_record(), record(col), "{col}");
+                assert_eq!(row.wrap_column(), Some(col), "{col}");
+            }
+            for too_far in [32_766, 32_767, 65_535, usize::MAX] {
+                row.set_wrap_record(record(3));
+                row.set_wrap_record(record(too_far));
+                assert_eq!(row.wrap_column(), None, "{too_far} does not fit");
+                assert_eq!(row.wrap_record(), WrapRecord::NoCell, "{too_far}");
+            }
+        }
         row.set_wrap_column(3);
         row.clear_wrap_column();
         assert_eq!(row.wrap_column(), None);

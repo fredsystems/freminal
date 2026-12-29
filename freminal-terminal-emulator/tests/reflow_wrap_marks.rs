@@ -7,6 +7,8 @@
 //! rows ended by a newline do not, and a row whose wrap an erase ended does
 //! not.
 
+use std::fmt::Write as _;
+
 use crossbeam_channel::Receiver;
 use freminal_buffer::row::RowJoin;
 use freminal_common::buffer_states::cluster_table::ClusterTable;
@@ -566,4 +568,437 @@ fn ed_22_on_the_primary_screen_keeps_the_wraps_of_the_rows_it_pushes() {
     resize(&mut emu, 30, 6);
 
     assert_eq!(rows(&emu), expected(&[(NEW, "ab\u{4e2d} cda")]));
+}
+
+// ── a combining mark after a scroll inside left/right margins ────────────
+
+/// Every cell carrying U+0301, as `(row, column, text)` over all retained rows.
+fn marked(emu: &TerminalEmulator) -> Vec<(usize, usize, String)> {
+    let buffer = emu.internal.handler.buffer();
+    buffer
+        .rows()
+        .iter()
+        .enumerate()
+        .flat_map(|(y, row)| {
+            row.characters()
+                .iter()
+                .enumerate()
+                .map(move |(x, cell)| (y, x, cell.into_utf8(buffer.clusters())))
+        })
+        .filter(|(_, _, text)| text.contains('\u{301}'))
+        .collect()
+}
+
+fn fed(cols: usize, height: usize, bytes: &str) -> Vec<(usize, usize, String)> {
+    let (mut emu, _rx) = emulator(cols, height);
+    emu.internal.handle_incoming_data(bytes.as_bytes());
+    marked(&emu)
+}
+
+/// Margins on columns 1 to 4 wrap `abcdef` after `d`, which the first row
+/// records as its column 3. Then the margins widen to columns 1 to 6, and
+/// `text`, written from the start of the second row, scrolls those columns up
+/// when it wraps.
+fn scrolled_inside_margins(text: &str) -> String {
+    format!("\x1b[?69h\x1b[1;4s\x1b[1;1Habcdef\x1b[1;6s\x1b[2;1H{text}")
+}
+
+#[test]
+fn a_mark_after_a_wide_glyph_wrapped_by_a_margin_scroll_is_dropped() {
+    let mark = "\x1b[2;1H\u{301}";
+    assert_eq!(fed(6, 2, &format!("ABCDE\u{4e2d}G{mark}")), []);
+
+    let margins = format!("{}{mark}", scrolled_inside_margins("ABCDE\u{4e2d}G"));
+    assert_eq!(fed(10, 2, &margins), []);
+}
+
+#[test]
+fn a_mark_after_narrow_text_wrapped_by_a_margin_scroll_lands_before_the_wrap() {
+    let mark = "\x1b[2;1H\u{301}";
+    let landed = [(0, 5, "F\u{301}".to_string())];
+    assert_eq!(fed(6, 2, &format!("ABCDEFG{mark}")), landed);
+
+    let margins = format!("{}{mark}", scrolled_inside_margins("ABCDEFG"));
+    assert_eq!(fed(10, 2, &margins), landed);
+}
+
+#[test]
+fn a_margin_scroll_wrap_is_still_known_after_the_margins_change() {
+    let bytes = format!(
+        "{}\x1b[1;9s\x1b[2;1H\u{301}",
+        scrolled_inside_margins("ABCDEFG")
+    );
+    assert_eq!(fed(10, 2, &bytes), [(0, 5, "F\u{301}".to_string())]);
+}
+
+#[test]
+fn a_mark_after_a_margin_scroll_wrap_on_the_alternate_screen() {
+    let mark = "\x1b[2;1H\u{301}";
+    let wide = format!(
+        "\x1b[?1049h{}{mark}",
+        scrolled_inside_margins("ABCDE\u{4e2d}G")
+    );
+    assert_eq!(fed(10, 2, &wide), []);
+
+    let narrow = format!(
+        "\x1b[?1049h{}\x1b[1;9s{mark}",
+        scrolled_inside_margins("ABCDEFG")
+    );
+    assert_eq!(fed(10, 2, &narrow), [(0, 5, "F\u{301}".to_string())]);
+}
+
+/// The same scroll in a region on screen rows 2 and 3, below a row of text.
+#[test]
+fn a_mark_after_a_margin_scroll_wrap_in_a_region_below_the_first_row() {
+    let scrolled = |text: &str| {
+        format!(
+            "top\x1b[2;3r\x1b[?69h\x1b[1;4s\x1b[2;1Habcdef\x1b[1;6s\x1b[3;1H{text}\
+             \x1b[1;9s\x1b[3;1H\u{301}"
+        )
+    };
+    assert_eq!(fed(10, 3, &scrolled("ABCDE\u{4e2d}G")), []);
+    assert_eq!(
+        fed(10, 3, &scrolled("ABCDEFG")),
+        [(1, 5, "F\u{301}".to_string())]
+    );
+}
+
+/// Margins on columns 1 to 4 wrap `abcdef` onto the second row, `edit` then
+/// moves those columns of the first row, and a mark arrives at the start of
+/// the second row. `ordinary` is the same on a screen 4 columns wide, which
+/// has no margins and so wraps in the same place.
+fn mark_after_an_edit(edit: &str) -> [Vec<(usize, usize, String)>; 3] {
+    let mark = "\x1b[2;1H\u{301}";
+    let margins = format!("\x1b[?69h\x1b[1;4s\x1b[1;1Habcdef{edit}");
+    [
+        fed(4, 2, &format!("abcdef{edit}{mark}")),
+        fed(10, 2, &format!("{margins}{mark}")),
+        fed(10, 2, &format!("{margins}\x1b[1;9s{mark}")),
+    ]
+}
+
+#[test]
+fn a_mark_is_dropped_once_a_margin_scroll_moved_the_text_it_would_follow() {
+    for (case, edit) in [
+        ("SU", "\x1b[S"),
+        ("SD", "\x1b[T"),
+        ("IL", "\x1b[1;1H\x1b[L"),
+        ("DL", "\x1b[1;1H\x1b[M"),
+    ] {
+        let [ordinary, margins, changed] = mark_after_an_edit(edit);
+        assert_eq!(ordinary, [], "{case}: ordinary screen");
+        assert_eq!(margins, [], "{case}: margins");
+        assert_eq!(changed, [], "{case}: margins changed before the mark");
+    }
+}
+
+/// An edit of the second row alone leaves the first row's text, so the mark
+/// still has it to join.
+#[test]
+fn a_margin_edit_below_the_wrapped_row_keeps_the_cell_the_mark_joins() {
+    for (case, edit) in [("IL", "\x1b[2;1H\x1b[L"), ("DL", "\x1b[2;1H\x1b[M")] {
+        let [ordinary, margins, changed] = mark_after_an_edit(edit);
+        let landed = [(0, 3, "d\u{301}".to_string())];
+        assert_eq!(ordinary, landed, "{case}: ordinary screen");
+        assert_eq!(margins, landed, "{case}: margins");
+        assert_eq!(changed, landed, "{case}: margins changed before the mark");
+    }
+}
+
+#[test]
+fn a_wrap_after_a_margin_scroll_gives_a_mark_its_cell_again() {
+    let [ordinary, margins, changed] = mark_after_an_edit("\x1b[S\x1b[1;1Hghijk");
+    let landed = [(0, 3, "j\u{301}".to_string())];
+    // The ordinary screen's SU took a row into its scrollback.
+    assert_eq!(ordinary, [(1, 3, "j\u{301}".to_string())]);
+    assert_eq!(margins, landed);
+    assert_eq!(changed, landed);
+}
+
+/// Margins on columns 6 to 10 scroll the right half of a full row that had
+/// wrapped, leaving its left half, and `pq` stays on the row below. Narrowed to 5 columns, the line wraps again
+/// exactly where the old second row began.
+#[test]
+fn a_reflow_that_wraps_where_the_scrolled_text_was_still_drops_the_mark() {
+    let (mut emu, _rx) = emulator(10, 4);
+    emu.internal.handle_incoming_data(
+        b"\x1b[1;2r\x1b[?69h\x1b[6;10s\x1b[1;1Habcdefghijklmno\x1b[2;1Hpq\x1b[S\x1b[?69l\x1b[r",
+    );
+    resize(&mut emu, 5, 4);
+    assert_eq!(
+        rows(&emu),
+        expected(&[(NEW, "abcde"), (CONT, "klmno"), (CONT, "pq")]),
+        "setup: the third row still continues the second"
+    );
+    emu.internal
+        .handle_incoming_data("\x1b[3;1H\u{301}".as_bytes());
+    assert_eq!(marked(&emu), []);
+}
+
+// ── a wrapped line moved whole inside margins ───────────────────────────
+
+/// The row and base character of every cell carrying U+0301 after `bytes`
+/// and a mark at the start of screen row `row` (from 1).
+fn joined(cols: usize, height: usize, bytes: &str, row: usize) -> Vec<(usize, String)> {
+    let mark = format!("\x1b[{row};1H\u{301}");
+    fed(cols, height, &format!("{bytes}{mark}"))
+        .into_iter()
+        .map(|(y, _, text)| (y, text.replace('\u{301}', "")))
+        .collect()
+}
+
+/// Margins on columns 1 to 4 wrap a line over three rows, `edit` moves it,
+/// and a mark at the start of each row in turn joins what `expected` names
+/// for that row, as `(row, letter)`.
+fn assert_moved_line(case: &str, line: &str, edit: &str, expected: [Option<(usize, &str)>; 5]) {
+    let bytes = format!("\x1b[?69h\x1b[1;4s{line}{edit}");
+    for (row, want) in (1..).zip(expected) {
+        let want: Vec<(usize, String)> = want
+            .into_iter()
+            .map(|(y, letter)| (y, letter.to_string()))
+            .collect();
+        assert_eq!(
+            joined(10, 5, &bytes, row),
+            want,
+            "{case}: mark on row {row}"
+        );
+    }
+}
+
+#[test]
+fn a_wrapped_line_moved_up_inside_margins_keeps_what_a_mark_joins() {
+    // The wrap marks stay on rows 3 and 4: only row 3 both continues and has
+    // text above it that moved there with its continuation.
+    let expected = [None, None, Some((1, "h")), None, None];
+    for (case, edit) in [("SU", "\x1b[S"), ("DL", "\x1b[1;1H\x1b[M")] {
+        assert_moved_line(case, "\x1b[2;1Habcdefghij", edit, expected);
+    }
+}
+
+#[test]
+fn a_wrapped_line_moved_down_inside_margins_keeps_what_a_mark_joins() {
+    let expected = [None, None, None, Some((2, "d")), None];
+    for (case, edit) in [
+        ("SD", "\x1b[T"),
+        ("IL above the line", "\x1b[1;1H\x1b[L"),
+        ("IL at the line", "\x1b[2;1H\x1b[L"),
+    ] {
+        assert_moved_line(case, "\x1b[2;1Habcdefghij", edit, expected);
+    }
+}
+
+#[test]
+fn a_wrapped_line_moved_by_an_autowrap_inside_margins_keeps_what_a_mark_joins() {
+    // `m` wraps on the last row and scrolls the margin columns up.
+    assert_moved_line(
+        "autowrap",
+        "\x1b[3;1Habcdefghij",
+        "klm",
+        [None, None, None, Some((2, "h")), Some((3, "l"))],
+    );
+}
+
+#[test]
+fn a_margin_scroll_that_separates_two_rows_drops_the_mark() {
+    // The region is rows 1 and 2, the line rows 2 and 3.
+    let bytes = "\x1b[?69h\x1b[1;4s\x1b[2;1Habcdefg\x1b[1;2r\x1b[S\x1b[r";
+    assert_eq!(joined(10, 5, bytes, 3), []);
+}
+
+// ── a wrap that leaves the last column unused ───────────────────────────
+
+#[test]
+fn a_mark_after_a_wide_glyph_that_left_a_blank_column_is_dropped() {
+    let mark_row = 2;
+    let wide = "ABCDE\u{4e2d}";
+    assert_eq!(joined(6, 2, wide, mark_row), [], "a column never written");
+    assert_eq!(
+        joined(6, 2, &format!("      \x1b[1;1H{wide}"), mark_row),
+        [],
+        "a column that stored a blank"
+    );
+}
+
+#[test]
+fn a_mark_after_a_full_line_of_typed_spaces_joins_the_last_of_them() {
+    assert_eq!(joined(6, 2, "abc   \u{4e2d}", 2), [(0, " ".to_string())]);
+}
+
+/// What a mark on row 2 joins after `bytes` on 6 columns, on an ordinary
+/// screen and inside margins on columns 1 to 6 of a 10-column one.
+fn joined_both_ways(bytes: &str) -> [Vec<(usize, String)>; 2] {
+    [
+        joined(6, 2, bytes, 2),
+        joined(10, 2, &format!("\x1b[?69h\x1b[1;6s{bytes}"), 2),
+    ]
+}
+
+#[test]
+fn a_mark_after_a_wide_wrap_joins_older_text_in_the_last_column() {
+    let older = [(0, "f".to_string())];
+    assert_eq!(
+        joined_both_ways("abcdef\x1b[1;1HABCDE\u{4e2d}"),
+        [older.clone(), older.clone()]
+    );
+    // The same wrap from the bottom row, which scrolls the margin columns. The
+    // second row already continues the first, as a scroll of columns leaves it.
+    let bytes = scrolled_inside_margins("abcdef\x1b[2;1HABCDE\u{4e2d}");
+    assert_eq!(joined(10, 2, &bytes, 2), older);
+}
+
+#[test]
+fn a_mark_after_a_wide_wrap_joins_a_wide_glyph_or_block_in_the_last_column() {
+    let glyph = [(0, "\u{4e2d}".to_string())];
+    assert_eq!(
+        joined_both_ways("abcd\u{4e2d}\x1b[1;6H\u{4e2d}"),
+        [glyph.clone(), glyph]
+    );
+    let block = [(0, "x".to_string())];
+    assert_eq!(
+        joined_both_ways("\x1b[1;5H\x1b]66;w=2;x\x07\x1b[1;6H\u{4e2d}"),
+        [block.clone(), block]
+    );
+}
+
+#[test]
+fn a_column_blank_at_the_wrap_and_written_later_is_joined() {
+    let later = [(0, "z".to_string())];
+    assert_eq!(
+        joined_both_ways("ABCDE\u{4e2d}\x1b[1;6Hz"),
+        [later.clone(), later]
+    );
+}
+
+/// What a mark on row 2 joins after `bytes` on 6 columns and a resize to 5.
+fn joined_after_narrowing(bytes: &str) -> Vec<(usize, String)> {
+    let (mut emu, _rx) = emulator(6, 4);
+    emu.internal.handle_incoming_data(bytes.as_bytes());
+    resize(&mut emu, 5, 4);
+    emu.internal
+        .handle_incoming_data("\x1b[2;1H\u{301}".as_bytes());
+    marked(&emu)
+        .into_iter()
+        .map(|(y, _, text)| (y, text.replace('\u{301}', "")))
+        .collect()
+}
+
+#[test]
+fn a_reflow_filling_a_row_that_left_a_blank_column_joins_its_last_cell() {
+    let letter = [(0, "c".to_string())];
+    assert_eq!(joined_after_narrowing("dtgwc\u{4e2d}"), letter);
+    let glyph = [(0, "\u{4e2d}".to_string())];
+    assert_eq!(joined_after_narrowing("uiy\u{4e2d}\u{4e2d}"), glyph);
+    // A two-row block, so both of its cells in the column carry the mark.
+    let block = [(0, "v".to_string()), (1, "v".to_string())];
+    assert_eq!(
+        joined_after_narrowing("wjo\x1b]66;s=2:w=1;v\x07\u{4e2d}"),
+        block
+    );
+}
+
+// ── inside margins against an ordinary screen ───────────────────────────
+
+/// A deterministic stream of numbers (`SplitMix64`).
+struct Rng(u64);
+
+impl Rng {
+    const fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % bound
+    }
+}
+
+const SESSION_ROWS: usize = 4;
+
+/// Text, cursor moves to column 1, and line scrolls and edits. Letters run in
+/// order, so a letter names where it was written.
+fn session(seed: u64) -> String {
+    let mut rng = Rng(seed);
+    let mut letters = ('a'..='z').chain('A'..='Z').cycle();
+    let mut bytes = String::new();
+    for _ in 0..4 + rng.below(16) {
+        match rng.below(10) {
+            0..=2 => bytes.extend(
+                letters
+                    .by_ref()
+                    .take(1 + usize::try_from(rng.below(14)).unwrap_or(0)),
+            ),
+            3 => {
+                bytes.extend(
+                    letters
+                        .by_ref()
+                        .take(usize::try_from(rng.below(6)).unwrap_or(0)),
+                );
+                bytes.push('\u{4e2d}');
+            }
+            4 | 5 => {
+                let _ = write!(bytes, "\x1b[{};1H", 1 + rng.below(4));
+            }
+            6 => bytes.push_str("\x1b[S"),
+            7 => bytes.push_str("\x1b[T"),
+            8 => bytes.push_str("\x1b[L"),
+            _ => bytes.push_str("\x1b[M"),
+        }
+    }
+    bytes
+}
+
+/// The screen row, column and base character of the cell a mark joined, if it
+/// is on the screen.
+fn on_screen(cols: usize, bytes: &str, row: usize) -> Option<(usize, usize, String)> {
+    let (mut emu, _rx) = emulator(cols, SESSION_ROWS);
+    emu.internal
+        .handle_incoming_data(format!("{bytes}\x1b[{row};1H\u{301}").as_bytes());
+    let top = emu
+        .internal
+        .handler
+        .buffer()
+        .rows()
+        .len()
+        .saturating_sub(SESSION_ROWS);
+    marked(&emu)
+        .into_iter()
+        .find(|&(y, _, _)| y >= top)
+        .map(|(y, x, text)| (y - top, x, text.replace('\u{301}', "")))
+}
+
+#[test]
+fn inside_margins_a_mark_never_joins_a_letter_an_ordinary_screen_would_not() {
+    let (mut agreed, mut dropped, mut on_blank) = (0, 0, 0);
+    let mut wrong = Vec::new();
+    for seed in 0..3_000 {
+        let bytes = session(seed);
+        let margins = format!("\x1b[?69h\x1b[1;6s{bytes}");
+        for row in 1..=SESSION_ROWS {
+            let ordinary = on_screen(6, &bytes, row);
+            let inside = on_screen(10, &margins, row);
+            match inside {
+                Some((_, _, ref text)) if text.chars().all(|c| c.is_ascii_alphabetic()) => {
+                    if inside == ordinary {
+                        agreed += 1;
+                    } else {
+                        wrong.push((seed, row, ordinary, inside));
+                    }
+                }
+                Some(_) => on_blank += 1,
+                None if ordinary.is_some() => dropped += 1,
+                None => {}
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} marks on a wrong letter ({agreed} agreed, {dropped} dropped, {on_blank} on no \
+         letter); first: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+    assert!(
+        agreed > 500,
+        "only {agreed} marks on a letter: the sessions are too weak"
+    );
+    eprintln!("agreed {agreed}, dropped {dropped}, on no letter {on_blank}");
 }

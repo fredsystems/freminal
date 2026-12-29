@@ -3396,6 +3396,25 @@ All by the orchestrator, 2026-12-28.
   differential test refuted it: on a double-width row the text ends at half the width but the shift runs the full width, so
   characters pile up in the hidden half. Smallest case: `abcd` on a two-column double-width row gives `dc` one at a time and gave `db`
   as a run. A fallback for those rows was declined, because they are the worst case below.
+- **`R264.13`** (2026-12-29) — in a margin scroll the wrap record moves with its text; a row whose text did not wrap onto the next, or was
+  separated from it, has nothing to attach to. On every screen, a last column left unused by a wide character that did not fit is
+  nothing to attach to either, so a mark with no base character is dropped. That is an ordinary-screen change with its own
+  test and changelog entry. This replaces an earlier rule, dropping the record because wrap marks do not move, which measurement
+  refuted: it lost about 30,000 marks in 300,000 sessions that the old code placed correctly.
+- **`R264.14`** (2026-12-29) — a wrap column too large to store records "nothing to attach to", not "nothing recorded". When the column
+  is unknown a dropped mark is better than one that may be on the wrong cell, and the answer does not depend on how wide a terminal can be.
+- **`R264.15`** (2026-12-29) — moving the wrap marks themselves in a margin scroll is `FUTURE_PLANS.md` B.113, not part of this task: it
+  touches reflow, copying and selection.
+- **`R264.16`** (2026-12-29) — a last column a wide character left unused counts as empty only if it is blank. It can hold older text:
+  `abcdef`, back to the start, `ABCDE中` leaves `f` there, and a mark belongs on `f`. **When** it is judged is `R264.18`'s.
+- **`R264.17`** (2026-12-29) — the fuzz fixture `wrapped_at_a_margin` types a space into the last column, so its wrap is still recorded
+  there and its assertion is unchanged. The assertion is setup, not a pinned finding: it came with 263.C13, whose committed
+  reproducer is `el_1_leaving_text_after_margins_changed`. No erase reads the record now (`R263.27`, `R263.40`), only combining marks.
+- **`R264.18`** (2026-12-29) — the unused column is judged blank **when the mark arrives**, not when the text wraps. The row records the
+  column and that the wrap left it unused; the reader looks at the cell. Judged at the wrap, the rule dropped marks that belonged on
+  text written there later, or on text a reflow moved there.
+- **`R264.19`** (2026-12-29) — inside margins, 5,445 more marks dropped are accepted, against 31,193 fewer wrongly placed. **Never quote the
+  first without the second.** `FUTURE_PLANS.md` B.113 has the figures and causes.
 
 ### Task 264 subtasks
 
@@ -3426,8 +3445,9 @@ One worktree, so they run in sequence. A failing test comes first and is committ
   of its six tests fail on the old code; each also runs on compressed rows.
 - **264.5 — 263.C14.** A move up treats a block as cut only if the row below holds its next row, and `holds_whole_block` looks
   at every row. **Done.** The same fault was in the restore of saved rows; both have a test that failed before the fix.
-- **264.6 — 263.C17.** A margin scroll that moves a recorded column drops the record, and a wrap that causes such a scroll is
-  recorded. `Row` and `Cell` do not grow. **Waits:** `advance_row_for_wrap` is in `buffer/mod.rs`, which #753 edits.
+- **264.6 — 263.C17.** **Done.** The wrap record moves with its text in a margin scroll, a wrap that causes such a scroll is
+  recorded, and an unused last column is judged when the mark arrives. `Row` and `Cell` did not grow; the largest column recorded is
+  32,765, and beyond it marks are dropped. Margin scrolls cost 0.54% (up) and 0.53% (down) more instructions.
 - **264.7 — 263.C22.** A new fuzz operation for EL 0 on a wrapped row, seeds, and a count before and after. Committed inputs
   decode as before. **Waits** (`R264.1`).
 - **264.8 — Documents.** This plan, `DESIGN_DECISIONS.md`, the IRM entry under `docs/vt/`, and the changelog, which says that wide
@@ -3547,6 +3567,35 @@ with the slot.
   carry every margin scroll. `advance_row_for_wrap` must also record the wrap that causes such a scroll; it records
   none today, so moving records alone does not fix the case. Nothing in reflow changes.
 - **To decide:** when a record moves, stays or is dropped, since only some of the columns move and the marks do not.
+- **Dropping the record is not enough.** A missing record means "use the current margins", so after a margin scroll with no new wrap
+  the mark would land on whatever stands there. "The text was scrolled away" and "nothing was recorded" are two states, and the
+  code showed both as a missing record. **One missing value standing for two situations is the same fault as one bool doing so:** the
+  fallback was right for one and wrong for the other, and no care in the fallback could tell them apart.
+- **So "nothing to attach to" is its own state,** in which a mark is dropped. It covers rows that never had a record, whose text moved
+  just the same. It must survive a reflow and a save and restore of the rows (`freminal-row-addressing`).
+- **One fault in three costumes: the condition was evaluated where it was convenient to evaluate it, not where it applies.** 264.10 took one
+  decision for a whole run in place of a condition on each character. The first version here let one absence stand for two situations.
+  The second judged the unused column at the wrap, when it matters only as the mark arrives.
+- **An early answer is still right when both of these hold.** The information needed to answer later does not exist later, and being wrong
+  fails safe. "Scrolled away" is one: the cell cannot say whether the row below still continues this text, and the wrap marks that would
+  do not move in a margin scroll. Being wrong costs a dropped mark, never a misplaced one. Restoring such rows when text is written
+  there was tried, and put 1,615 marks on wrong letters in 300,000 sessions.
+- **The test for whether a recorded value is safe to keep:** is it a fact about the past or an answer about the present? The column text
+  wrapped at cannot go out of date on its own; whether a cell is blank can.
+- **A generator that rarely overwrites old rows understates any fault caused by stale state,** and this subtask is about stale state. The
+  lead's sessions put the marks wrongly dropped at 0.015%; the implementer's, which overwrite more, at about 0.5%. The suite, clippy and
+  fuzz replay all passed on that version. Only the comparison with the old code caught it, so that check is load-bearing.
+- **The same blind spot was found twice, because the fix went to one of two instruments.** The generator was corrected for the
+  ordinary-screen comparison and not for the one inside margins, whose newly dropped figure then went from 1,030 to 5,445.
+- **Result on the committed code,** 300,000 sessions each, deliberately harsh and not rates for real use. On ordinary screens every
+  difference from the old code is a mark that was on a blank: 1,642 of 46,895 at a fixed width and 1,014 of 41,962 with resizes, none on
+  text. Inside margins, marks on a wrong letter fell from 5,038 to 0 and on a blank from 26,757 to 602, while marks dropped from a letter rose
+  from 26,306 to 31,751.
+- **A mark on a blank can remain inside margins.** A full line waiting to wrap is scrolled away, and the next text wraps off the emptied
+  row. Inside margins that row stores blanks, on an ordinary screen it stores nothing: two representations of one empty row, which is
+  absence doing double duty again, one layer out.
+- **A dropped mark is a limit, a misplaced one is a fault.** Wrap marks do not move in a margin scroll, so some cases may still drop a mark
+  that an ordinary screen places.
 - **Constraint: `Row` and `Cell` must not grow.** Growth of either is a stop condition.
 - **Verification:** the case above, the combining character tests, `su_margins_straddle` and `sd_margins_straddle`.
 

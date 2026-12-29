@@ -25,7 +25,7 @@ use freminal_common::buffer_states::{
 
 use crate::{
     cell::{Cell, CellRole},
-    row::{LineWidth, RowJoin, RowOrigin},
+    row::{LineWidth, RowJoin, RowOrigin, WrapRecord},
 };
 
 use super::Buffer;
@@ -48,8 +48,8 @@ struct CapturedRow {
     origin: RowOrigin,
     join: RowJoin,
     line_width: LineWidth,
-    /// Where a write wrapped off the row, if it is known.
-    wrap_column: Option<usize>,
+    /// What the row knew about where a write wrapped off it.
+    wrap: WrapRecord,
 }
 
 /// Rows of the live screen copied out of a [`Buffer`], owned and free of row
@@ -209,25 +209,23 @@ impl Buffer {
         for screen_row in first..=last {
             let row = &self.rows[self.screen_row_index(screen_row)?];
             cell_rows.push(row.cells().to_vec());
-            rows.push((row.origin, row.join, row.line_width, row.wrap_column()));
+            rows.push((row.origin, row.join, row.line_width, row.wrap_record()));
         }
         blank_cut_blocks(&mut cell_rows);
 
         let rows = cell_rows
             .into_iter()
             .zip(rows)
-            .map(
-                |(cells, (origin, join, line_width, wrap_column))| CapturedRow {
-                    cells: cells
-                        .into_iter()
-                        .map(|cell| self.captured_cell(cell))
-                        .collect(),
-                    origin,
-                    join,
-                    line_width,
-                    wrap_column,
-                },
-            )
+            .map(|(cells, (origin, join, line_width, wrap))| CapturedRow {
+                cells: cells
+                    .into_iter()
+                    .map(|cell| self.captured_cell(cell))
+                    .collect(),
+                origin,
+                join,
+                line_width,
+                wrap,
+            })
             .collect();
         Some(CapturedRows {
             rows,
@@ -262,7 +260,9 @@ impl Buffer {
     /// screen height, replacing what those rows held.
     ///
     /// Each row gets its captured cells, origin, join and line width, and the
-    /// column it wrapped at when the next row written continues it. Rows
+    /// column it wrapped at when the next row written continues it. A row
+    /// that had nothing to attach to stays so, also when the row that continues
+    /// it is one that was not written. Rows
     /// below the written ones are left as they were, and rows the screen has
     /// not grown yet are created. The written rows are marked dirty and their
     /// flatten cache entries dropped, as every other write does, so they are
@@ -312,14 +312,20 @@ impl Buffer {
             for cell in cells {
                 row.cells_mut_push(cell);
             }
-            // The column is a statement about the row below, so it goes back
-            // only with a continuation restored under this row.
-            if let Some(column) = captured.wrap_column
-                && rows.rows[..count]
-                    .get(screen_row + 1)
-                    .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine)
-            {
-                row.set_wrap_column(column);
+            match captured.wrap {
+                // The column is a statement about the row below, so it goes
+                // back only with a continuation restored under this row.
+                record @ (WrapRecord::Column(_) | WrapRecord::Unused(_))
+                    if rows.rows[..count]
+                        .get(screen_row + 1)
+                        .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine) =>
+                {
+                    row.set_wrap_record(record);
+                }
+                // Forgetting this one would let a row below attach to
+                // whatever now stands at the margin.
+                WrapRecord::NoCell => row.set_wrap_record(WrapRecord::NoCell),
+                WrapRecord::Column(_) | WrapRecord::Unused(_) | WrapRecord::Unrecorded => {}
             }
             row.mark_dirty();
             self.rows.invalidate(index);
