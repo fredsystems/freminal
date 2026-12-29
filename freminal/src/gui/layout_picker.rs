@@ -995,4 +995,75 @@ mod tests {
         ));
         assert!(picker.is_open());
     }
+
+    /// The texts a frame of the picker painted where they can be seen.
+    fn texts_in_view(
+        ctx: &egui::Context,
+        picker: &mut LayoutPicker,
+        layouts: &[LayoutSummary],
+        events: Vec<egui::Event>,
+    ) -> Vec<String> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            picker.show(ui.ctx(), layouts, None);
+        });
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    clipped
+                        .clip_rect
+                        .contains(rect.center())
+                        .then(|| text.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    /// Frames enough for the window to size itself and a scroll to finish.
+    fn settled_texts(
+        ctx: &egui::Context,
+        picker: &mut LayoutPicker,
+        layouts: &[LayoutSummary],
+    ) -> Vec<String> {
+        for _ in 0..30 {
+            texts_in_view(ctx, picker, layouts, Vec::new());
+        }
+        texts_in_view(ctx, picker, layouts, Vec::new())
+    }
+
+    #[test]
+    fn a_reopened_picker_shows_its_highlighted_row() {
+        let layouts = long_library(60);
+        let ctx = egui::Context::default();
+        let mut picker = LayoutPicker::default();
+        picker.open();
+        settled_texts(&ctx, &mut picker, &layouts);
+        // Up from the first row wraps to the last, far below the viewport.
+        let up = vec![key_event(Key::ArrowUp, Modifiers::NONE)];
+        texts_in_view(&ctx, &mut picker, &layouts, up);
+        let texts = settled_texts(&ctx, &mut picker, &layouts);
+        assert!(
+            !texts.contains(&"layout-000".to_owned()),
+            "setup: the list is scrolled away from its first row: {texts:?}"
+        );
+
+        picker.close();
+        picker.open();
+        let texts = settled_texts(&ctx, &mut picker, &layouts);
+
+        assert!(texts.contains(&"layout-000".to_owned()), "{texts:?}");
+    }
 }

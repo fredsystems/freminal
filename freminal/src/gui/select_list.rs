@@ -206,13 +206,17 @@ pub(super) fn take_list_keys(input: &mut egui::InputState) -> Vec<ListKey> {
 }
 
 /// Whether the highlighted row is still to be scrolled into view without a key
-/// having moved it, as when a list opens on a row other than its first.
+/// having moved it, as when a list opens.
+///
+/// A list starts out [`Self::Pending`]: egui remembers where a list of the same
+/// id was scrolled to, so one that opens again would otherwise highlight a row
+/// that is out of view, and `Enter` would choose it unseen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Reveal {
     /// Scroll to the highlighted row once the window has its size.
+    #[default]
     Pending,
     /// Leave the scroll position to the keys and the user.
-    #[default]
     NotNeeded,
 }
 

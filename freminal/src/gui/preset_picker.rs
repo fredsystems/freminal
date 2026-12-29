@@ -23,8 +23,8 @@ use super::chrome_damage::{MenuDropdown, TabBarPopup};
 use super::pane_preset::PresetForPane;
 use super::panes::PaneId;
 use super::select_list::{
-    Anchor, FilterHighlight, ListItem, ListOutcome, ListState, ListWindow, Reveal, RowKey,
-    RowLimit, show_list_window,
+    Anchor, FilterHighlight, ListItem, ListOutcome, ListState, ListWindow, RowKey, RowLimit,
+    show_list_window,
 };
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
@@ -235,7 +235,6 @@ impl PresetPicker {
             list: ListState {
                 selected,
                 anchor,
-                reveal: Reveal::Pending,
                 on_filter: FilterHighlight::ReturnsToFirst,
                 ..ListState::default()
             },
@@ -1864,5 +1863,84 @@ mod tests {
             assert_eq!(win.tabs.tab_count(), 1);
             assert_eq!(gui.toasts.borrow().len(), 1, "one error toast");
         }
+    }
+
+    /// The texts a frame of the list painted where they can be seen.
+    fn texts_in_view(
+        ctx: &egui::Context,
+        picker: &mut PresetPicker,
+        presets: &PresetsConfig,
+        events: Vec<egui::Event>,
+    ) -> Vec<String> {
+        let output = ctx.run_ui(raw(events), |ui| {
+            picker.show(ui.ctx(), presets, None);
+        });
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    clipped
+                        .clip_rect
+                        .contains(rect.center())
+                        .then(|| text.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    /// Open a long list with `open`, scroll away from its first row, close
+    /// it and open it again. The first row, highlighted both times, must be
+    /// in view.
+    fn assert_reopens_at_its_highlight(open: impl Fn(&mut PresetPicker, &PresetsConfig)) {
+        let names: Vec<String> = (0..60).map(|i| format!("preset-{i:03}")).collect();
+        let entries: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), looks(None, None, None)))
+            .collect();
+        let presets = with_presets(Config::default(), &entries).presets;
+        let ctx = egui::Context::default();
+        let mut picker = PresetPicker::default();
+        let settled = |picker: &mut PresetPicker| {
+            for _ in 0..30 {
+                texts_in_view(&ctx, picker, &presets, Vec::new());
+            }
+            texts_in_view(&ctx, picker, &presets, Vec::new())
+        };
+
+        open(&mut picker, &presets);
+        let first = settled(&mut picker);
+        texts_in_view(&ctx, &mut picker, &presets, vec![key(Key::ArrowUp)]);
+        let scrolled = settled(&mut picker);
+        assert!(
+            scrolled.contains(&"preset-059".to_owned())
+                && !scrolled.contains(&"preset-000".to_owned()),
+            "setup: the list is scrolled to its end: {scrolled:?}"
+        );
+
+        picker.close();
+        open(&mut picker, &presets);
+        let again = settled(&mut picker);
+
+        assert!(first.contains(&"preset-000".to_owned()), "{first:?}");
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn a_reopened_new_tab_list_shows_its_highlighted_row() {
+        assert_reopens_at_its_highlight(|picker, _| picker.open());
+    }
+
+    #[test]
+    fn a_reopened_switch_list_shows_its_highlighted_row() {
+        let (_gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let pane = panes[0][0].0;
+        assert_reopens_at_its_highlight(|picker, presets| {
+            picker.open_switch(pane, presets, None);
+        });
     }
 }

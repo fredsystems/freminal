@@ -42,7 +42,7 @@ use super::search_engine::{
 use super::search_worker::{
     SearchAnswer, SearchWorker, SpliceHistory, WindowWake, WorkerMessage, WorkerSlot, carry_span,
 };
-use super::select_list::{ListState, Reveal};
+use super::select_list::ListState;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -1839,12 +1839,7 @@ impl CommandHistoryState {
     /// Open the palette, clearing any prior query and highlight.
     pub fn open(&mut self) {
         self.is_open = true;
-        // egui remembers where the list was scrolled to, so ask for the
-        // highlighted row to be shown: Enter must not insert an unseen one.
-        self.list = ListState {
-            reveal: Reveal::Pending,
-            ..ListState::default()
-        };
+        self.list = ListState::default();
     }
 
     /// Close the palette and reset transient state.
