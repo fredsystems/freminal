@@ -17,7 +17,7 @@ use super::effective_theme::EffectiveTheme;
 use super::layout_ops::{LayoutPaneSpawn, send_startup_command};
 use super::pane_preset::{PresetForPane, previewing};
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
-use super::restored_session::LayoutSource;
+use super::restored_session::LayoutOpening;
 use super::settings_dispatch::option_as_alt_for;
 use super::spawn_error::describe_spawn_error;
 use super::tab_groups::TabGroupId;
@@ -250,7 +250,7 @@ impl FreminalGui {
                     "Terminal".to_owned(),
                     preset,
                 );
-                if let Some(command) = launch.startup_command(LayoutSource::Library) {
+                if let Some(command) = launch.startup_command(LayoutOpening::Requested) {
                     send_startup_command(&pane.input_tx, pane.id, command);
                 }
                 let tab = tabs::Tab::new(id, pane);
@@ -556,7 +556,7 @@ impl FreminalGui {
             );
         }
 
-        let command = launch.startup_command(spawn.source).map(ToOwned::to_owned);
+        let command = launch.startup_command(spawn.opening).map(ToOwned::to_owned);
         let pane = panes::Pane::from_channels(
             pane_id,
             channels,
@@ -678,7 +678,7 @@ mod spawn_site_tests {
     use crate::gui::pane_preset::test_support::{ask_shell, private_shell, with_presets};
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
     use crate::gui::renderer::WindowPostRenderer;
-    use crate::gui::restored_session::LayoutSource;
+    use crate::gui::restored_session::{LayoutOpening, LayoutSource};
     use crate::gui::test_support::{RecordingSink, gui_with_windows};
     use crate::gui::window::PerWindowState;
     use freminal_common::args::Args;
@@ -793,7 +793,7 @@ mod spawn_site_tests {
                 window_post: &window_post,
                 initial_size: &size,
                 theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
-                source: LayoutSource::Library,
+                opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::LayoutPane,
         )
@@ -981,7 +981,7 @@ mod spawn_site_tests {
                     window_post: &window_post,
                     initial_size: &size,
                     theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
-                    source: LayoutSource::Library,
+                    opening: LayoutOpening::Requested,
                 },
                 site,
             );
@@ -1025,7 +1025,7 @@ mod spawn_site_tests {
                 window_post: &window_post,
                 initial_size: &size,
                 theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
-                source: LayoutSource::Library,
+                opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::LayoutPane,
         );
@@ -1068,7 +1068,7 @@ mod spawn_site_tests {
                 window_post: &window_post,
                 initial_size: &size,
                 theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
-                source: LayoutSource::Library,
+                opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::StartupLayoutFirstPane,
         );
@@ -1289,7 +1289,12 @@ mod spawn_site_tests {
         gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
         gui.preview_theme = Some(&NORD);
         let window_id = WindowId::for_test(1);
-        let _ = gui.apply_layout_to_window(&one_leaf_window(), LayoutSource::Library, window_id);
+        let _ = gui.apply_layout_to_window(
+            &one_leaf_window(),
+            LayoutSource::Library,
+            LayoutOpening::Requested,
+            window_id,
+        );
         let loaded = |gui: &FreminalGui| {
             let win = gui.windows.get(&window_id).expect("the window");
             split_of(win).arc_swap.clone()
@@ -1318,6 +1323,7 @@ mod spawn_site_tests {
             .push_back(PendingLayoutWindow::new(
                 one_leaf_window(),
                 LayoutSource::Library,
+                LayoutOpening::Requested,
             ));
         let window_id = WindowId::for_test(2);
 

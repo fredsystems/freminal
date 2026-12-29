@@ -52,7 +52,7 @@ use super::published_frame_state::PanePointerPublication;
 use super::renderer::gpu::WindowFill;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
-use super::restored_session::{ClosingSave, LayoutSource, RestoredSession};
+use super::restored_session::{ClosingSave, LayoutOpening, LayoutSource, RestoredSession};
 use super::session::{StartupSource, startup_source};
 use super::settings_dispatch::option_as_alt_for;
 use super::tabs::{Tab, TabManager};
@@ -5952,7 +5952,11 @@ impl FreminalGui {
         // own `PerWindowState`.
         for w in &resolved.layout.windows {
             self.pending_layout_windows
-                .push_back(PendingLayoutWindow::new(w.clone(), resolved.source));
+                .push_back(PendingLayoutWindow::new(
+                    w.clone(),
+                    resolved.source,
+                    resolved.opening,
+                ));
         }
 
         // The layout's panes carry the clipboard backend's answers, so ask
@@ -6084,6 +6088,7 @@ impl FreminalGui {
                     Some(SourcedLayout {
                         layout: resolved,
                         source: self.layout_source(&path),
+                        opening: LayoutOpening::Requested,
                     })
                 }
                 Err(e) => {
@@ -6143,6 +6148,7 @@ impl FreminalGui {
             Ok(resolved) => Some(SourcedLayout {
                 layout: resolved,
                 source: LayoutSource::LastSession,
+                opening: LayoutOpening::StartupRestore,
             }),
             Err(e) => {
                 error!(

@@ -14,7 +14,7 @@ use tracing::{debug, error};
 
 use super::effective_theme::EffectiveTheme;
 use super::pane_spawn_site::PaneSpawnSite;
-use super::restored_session::LayoutSource;
+use super::restored_session::{LayoutOpening, LayoutSource};
 use super::settings_dispatch::option_as_alt_for;
 use super::tab_spawning::LeafPane;
 use super::window::PerWindowState;
@@ -39,9 +39,9 @@ pub(super) struct LayoutPaneSpawn<'a> {
     pub(super) window_post: &'a Arc<Mutex<renderer::WindowPostRenderer>>,
     pub(super) initial_size: &'a super::pty::SpawnSize,
     pub(super) theme: EffectiveTheme,
-    /// Where the layout was read from, which decides whether a preset's
-    /// command is typed.
-    pub(super) source: LayoutSource,
+    /// Who asked for the layout, which decides whether a preset's command is
+    /// typed.
+    pub(super) opening: LayoutOpening,
 }
 
 /// Which tab a layout builds and the spawn site of its first pane.  Only the
@@ -97,18 +97,20 @@ fn first_leaf(
     }
 }
 
-/// A layout to open, and where it was read from.
+/// A layout to open, where it was read from and who asked for it.
 pub(super) struct SourcedLayout {
     pub(super) layout: freminal_common::layout::ResolvedLayout,
     pub(super) source: LayoutSource,
+    pub(super) opening: LayoutOpening,
 }
 
-/// A layout window waiting for its OS window, and where its layout was read
-/// from.
+/// A layout window waiting for its OS window, where its layout was read from
+/// and who asked for it.
 #[derive(Clone)]
 pub(super) struct PendingLayoutWindow {
     window: freminal_common::layout::ResolvedWindow,
     source: LayoutSource,
+    opening: LayoutOpening,
     copy: WaitingWindowCopy,
 }
 
@@ -124,10 +126,12 @@ impl PendingLayoutWindow {
     pub(super) const fn new(
         window: freminal_common::layout::ResolvedWindow,
         source: LayoutSource,
+        opening: LayoutOpening,
     ) -> Self {
         Self {
             window,
             source,
+            opening,
             copy: WaitingWindowCopy::NotAsked,
         }
     }
@@ -453,6 +457,7 @@ impl FreminalGui {
                 self.pending_load_layout = Some(SourcedLayout {
                     layout: resolved,
                     source: self.layout_source(&summary.path),
+                    opening: LayoutOpening::Requested,
                 });
                 self.route_freminal_toast(
                     freminal_common::config::FreminalToastCategory::Layout,
@@ -660,6 +665,7 @@ impl FreminalGui {
             all_commands.extend(self.apply_layout_to_window(
                 first_window,
                 resolved.source,
+                resolved.opening,
                 window_id,
             ));
         }
@@ -670,6 +676,7 @@ impl FreminalGui {
                 .push_back(PendingLayoutWindow::new(
                     extra_window.clone(),
                     resolved.source,
+                    resolved.opening,
                 ));
             handle.create_window(freminal_windowing::WindowConfig {
                 title: "Freminal".to_owned(),
@@ -763,6 +770,7 @@ impl FreminalGui {
         &mut self,
         first_window: &freminal_common::layout::ResolvedWindow,
         source: LayoutSource,
+        opening: LayoutOpening,
         window_id: freminal_windowing::WindowId,
     ) -> Vec<(panes::PaneId, String)> {
         let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
@@ -781,7 +789,7 @@ impl FreminalGui {
                     window_post: &window_post,
                     initial_size: &initial_size,
                     theme,
-                    source,
+                    opening,
                 },
                 PaneSpawnSite::LayoutPane,
             );
@@ -978,6 +986,7 @@ impl FreminalGui {
         let PendingLayoutWindow {
             window: resolved_window,
             source,
+            opening,
             copy: _,
         } = self.pending_layout_windows.pop_front()?;
 
@@ -1024,7 +1033,7 @@ impl FreminalGui {
                 window_post: &window_post,
                 initial_size: &initial_size,
                 theme: effective,
-                source,
+                opening,
             },
             first_pane_site,
         );
@@ -1086,7 +1095,7 @@ impl FreminalGui {
 #[cfg(test)]
 mod tests {
     use super::{
-        FirstWindowPrealloc, FreminalGui, LayoutSource, layout_first_pane_site,
+        FirstWindowPrealloc, FreminalGui, LayoutOpening, LayoutSource, layout_first_pane_site,
         send_startup_command,
     };
     use crate::gui::pane_spawn_site::PaneSpawnSite;
@@ -1204,6 +1213,7 @@ mod tests {
         assert_eq!(queued.layout.name, "Dev");
         assert_eq!(queued.layout.windows.len(), 1);
         assert_eq!(queued.source, LayoutSource::Library);
+        assert_eq!(queued.opening, LayoutOpening::Requested);
         let toasts = gui.toasts.borrow();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts.last_kind(), Some(crate::gui::toast::ToastKind::Info));
@@ -1343,7 +1353,9 @@ mod tests {
 #[cfg(test)]
 #[cfg(unix)]
 mod spawn_site_tests {
-    use super::{FreminalGui, LayoutPaneSpawn, LayoutSource, NewTabSpec, PendingLayoutWindow};
+    use super::{
+        FreminalGui, LayoutOpening, LayoutPaneSpawn, LayoutSource, NewTabSpec, PendingLayoutWindow,
+    };
     use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pane_preset::PanePreset;
@@ -1425,7 +1437,7 @@ mod spawn_site_tests {
             window_post,
             initial_size,
             theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
-            source: LayoutSource::Library,
+            opening: LayoutOpening::Requested,
         }
     }
 
@@ -1442,7 +1454,7 @@ mod spawn_site_tests {
 
     /// `window` waiting for its OS window, from a layout that is not the session.
     const fn from_library(window: ResolvedWindow) -> PendingLayoutWindow {
-        PendingLayoutWindow::new(window, LayoutSource::Library)
+        PendingLayoutWindow::new(window, LayoutSource::Library, LayoutOpening::Requested)
     }
 
     const fn window_of(tabs: Vec<ResolvedTab>) -> ResolvedWindow {
@@ -2105,6 +2117,7 @@ mod spawn_site_tests {
         let _commands = gui.apply_layout_to_window(
             &window_of(vec![split_tab(), single_tab("other")]),
             LayoutSource::Library,
+            LayoutOpening::Requested,
             WindowId::for_test(1),
         );
 
@@ -2168,6 +2181,7 @@ mod spawn_site_tests {
         let _commands = gui.apply_layout_to_window(
             &window_of(vec![single_tab("only")]),
             LayoutSource::Library,
+            LayoutOpening::Requested,
             WindowId::for_test(1),
         );
 
@@ -2208,6 +2222,7 @@ mod spawn_site_tests {
         let _commands = gui.apply_layout_to_window(
             &window_on_monitor(1),
             LayoutSource::Library,
+            LayoutOpening::Requested,
             WindowId::for_test(1),
         );
 
@@ -2362,6 +2377,7 @@ mod spawn_site_tests {
         let _commands = gui.apply_layout_to_window(
             &window_of(vec![split_tab(), single_tab("other")]),
             LayoutSource::Library,
+            LayoutOpening::Requested,
             WindowId::for_test(1),
         );
         let Some(win) = gui.windows.get(&WindowId::for_test(1)) else {
@@ -2558,6 +2574,7 @@ mod spawn_site_tests {
         let _commands = gui.apply_layout_to_window(
             &window_of(vec![split_tab(), single_tab("other")]),
             LayoutSource::Library,
+            LayoutOpening::Requested,
             WindowId::for_test(1),
         );
         let win = gui
@@ -2631,10 +2648,11 @@ mod spawn_site_tests {
     }
 
     /// Load `leaf` into the fixture window and return its pane's commands.
-    fn load(gui: &mut FreminalGui, leaf: ResolvedLeaf, source: LayoutSource) -> Vec<String> {
+    fn load(gui: &mut FreminalGui, leaf: ResolvedLeaf, opening: LayoutOpening) -> Vec<String> {
         gui.apply_layout_to_window(
             &window_of(vec![tab_of(leaf)]),
-            source,
+            LayoutSource::Library,
+            opening,
             WindowId::for_test(1),
         )
         .into_iter()
@@ -2654,7 +2672,7 @@ mod spawn_site_tests {
         let (_dir, shell) = private_shell();
         let mut gui = gui_with_work_preset(&shell);
 
-        let commands = load(&mut gui, preset_leaf("work"), LayoutSource::Library);
+        let commands = load(&mut gui, preset_leaf("work"), LayoutOpening::Requested);
 
         assert_eq!(commands, [": preset"]);
         let pane = loaded_pane(&gui);
@@ -2686,7 +2704,7 @@ mod spawn_site_tests {
             ..preset_leaf("work")
         };
 
-        let commands = load(&mut gui, leaf, LayoutSource::Library);
+        let commands = load(&mut gui, leaf, LayoutOpening::Requested);
 
         assert_eq!(commands, [": leaf"]);
         let pane = loaded_pane(&gui);
@@ -2709,7 +2727,7 @@ mod spawn_site_tests {
             ..leaf("main")
         };
 
-        let commands = load(&mut gui, leaf, LayoutSource::Library);
+        let commands = load(&mut gui, leaf, LayoutOpening::Requested);
 
         assert_eq!(commands, Vec::<String>::new());
         assert_eq!(loaded_pane(&gui).preset.name(), Some("nowhere"));
@@ -2729,14 +2747,14 @@ mod spawn_site_tests {
         let (_dir, shell) = private_shell();
         let mut gui = gui_with_work_preset(&shell);
 
-        let commands = load(&mut gui, preset_leaf("work"), LayoutSource::LastSession);
+        let commands = load(&mut gui, preset_leaf("work"), LayoutOpening::StartupRestore);
         assert_eq!(commands, Vec::<String>::new());
 
         let own = ResolvedLeaf {
             command: Some(": leaf".to_owned()),
             ..preset_leaf("work")
         };
-        let commands = load(&mut gui, own, LayoutSource::LastSession);
+        let commands = load(&mut gui, own, LayoutOpening::StartupRestore);
         assert_eq!(commands, [": leaf"]);
     }
 
@@ -2744,17 +2762,31 @@ mod spawn_site_tests {
     /// windows rather than loaded into a running one, and follow the same
     /// rules.
     #[test]
-    fn a_pending_layout_window_applies_the_preset_by_its_source() {
+    fn a_pending_layout_window_types_a_preset_command_unless_restored_at_startup() {
         let (_dir, shell) = private_shell();
-        for (source, expected) in [
-            (LayoutSource::Library, vec![": preset"]),
-            (LayoutSource::LastSession, vec![]),
+        for (source, opening, expected) in [
+            (
+                LayoutSource::Library,
+                LayoutOpening::Requested,
+                vec![": preset"],
+            ),
+            (
+                LayoutSource::LastSession,
+                LayoutOpening::Requested,
+                vec![": preset"],
+            ),
+            (
+                LayoutSource::LastSession,
+                LayoutOpening::StartupRestore,
+                vec![],
+            ),
         ] {
             let mut gui = gui_with_work_preset(&shell);
             gui.pending_layout_windows
                 .push_back(PendingLayoutWindow::new(
                     window_of(vec![tab_of(preset_leaf("work"))]),
                     source,
+                    opening,
                 ));
 
             let commands = gui
@@ -2769,7 +2801,7 @@ mod spawn_site_tests {
                 .expect("the window was built");
 
             let commands: Vec<&str> = commands.iter().map(|(_, c)| c.as_str()).collect();
-            assert_eq!(commands, expected, "{source:?}");
+            assert_eq!(commands, expected, "{source:?} {opening:?}");
             let pane = gui
                 .windows
                 .get(&WindowId::for_test(2))
@@ -2816,6 +2848,7 @@ mod spawn_site_tests {
         gui.apply_layout_to_window(
             &window_of(vec![tab]),
             LayoutSource::Library,
+            LayoutOpening::Requested,
             WindowId::for_test(1),
         );
         gui
@@ -2897,7 +2930,7 @@ mod spawn_site_tests {
         };
         let config = with_presets(Config::default(), &[("work", preset)]);
         let (mut gui, _, dir) = gui_with_layout_library(&config, &[1]);
-        load(&mut gui, preset_leaf("work"), LayoutSource::Library);
+        load(&mut gui, preset_leaf("work"), LayoutOpening::Requested);
         let path = dir.path().join("dev.toml");
 
         gui.save_layout(&path, "Dev", None).expect("save");
@@ -2924,6 +2957,7 @@ mod spawn_site_tests {
         let commands = gui.apply_layout_to_window(
             &queued.layout.windows[0],
             queued.source,
+            queued.opening,
             WindowId::for_test(1),
         );
 

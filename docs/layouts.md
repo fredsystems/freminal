@@ -226,6 +226,14 @@ The pane gets the preset's theme, bell, shell, command and environment variables
 entry sets itself wins: its own `shell` and `command` replace the preset's, and its `env` is added
 to the preset's variables, replacing those with the same name.
 
+An empty `shell` is the same as leaving `shell` out. An empty `command` is not: `command = ""`
+replaces the preset's command, and only presses Enter once in the shell.
+
+On Windows, variable names ignore case, so a pane's `Path` replaces its preset's `PATH`. If one
+`env` table spells a name in more than one way, only one spelling is used: the one that sorts
+first, with capital letters before small ones (`PATH` before `Path`). An empty `TERM` is ignored
+here too. On other systems, names that differ in case are different variables.
+
 The name is taken literally, with no variables. If your config has no preset of that name, the pane
 opens without it and freminal says so. A layout stores only the name, so you need the preset in your
 own config to use a layout that someone else wrote.

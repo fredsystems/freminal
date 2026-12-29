@@ -19,7 +19,7 @@ use crate::themes;
 
 /// One preset. Every key is optional: one that is left out keeps the global setting.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preset {
     /// The colour theme used when the dark theme applies: the name of a built-in theme, as for `[theme] dark_name`. When left out, the global setting applies.
@@ -70,6 +70,94 @@ impl Preset {
         }
         Ok(())
     }
+}
+
+impl fmt::Debug for Preset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Taken apart in full, so that a new field cannot be left out.
+        let Self {
+            dark_theme,
+            light_theme,
+            bell,
+            shell,
+            command,
+            env,
+        } = self;
+        f.debug_struct("Preset")
+            .field("dark_theme", dark_theme)
+            .field("light_theme", light_theme)
+            .field("bell", bell)
+            .field("shell", shell)
+            .field("command", &HiddenValue(command.as_deref()))
+            .field("env", env)
+            .finish()
+    }
+}
+
+/// Stands for an optional value that may hold a secret, in `Debug` output: it
+/// says whether the value is set, and never what it is.
+#[derive(Clone, Copy)]
+pub struct HiddenValue<'a>(pub Option<&'a str>);
+
+impl fmt::Debug for HiddenValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Some(<hidden>)"
+        } else {
+            "None"
+        })
+    }
+}
+
+/// Why an environment variable cannot be given to a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvFault {
+    /// The name is empty.
+    EmptyName,
+    /// The name holds `=` or a NUL character.
+    ForbiddenInName,
+    /// The value holds a NUL character.
+    NulInValue,
+}
+
+impl EnvFault {
+    /// What is wrong with `name` as a variable's name, if anything.
+    #[must_use]
+    pub fn in_name(name: &str) -> Option<Self> {
+        if name.is_empty() {
+            Some(Self::EmptyName)
+        } else {
+            name.contains(['=', '\0']).then_some(Self::ForbiddenInName)
+        }
+    }
+
+    /// What is wrong with `value` as a variable's value, if anything.
+    #[must_use]
+    pub fn in_value(value: &str) -> Option<Self> {
+        value.contains('\0').then_some(Self::NulInValue)
+    }
+}
+
+/// The longest part of a preset or variable name that a warning repeats, in
+/// characters. A name comes from a file, so its length is not bounded.
+const NAME_IN_WARNING_CHARS: usize = 128;
+
+/// `name` with everything unprintable escaped, and cut short.
+fn printable(name: &str) -> String {
+    name.chars()
+        .take(NAME_IN_WARNING_CHARS)
+        .flat_map(char::escape_debug)
+        .collect()
+}
+
+/// A variable's name as a warning shows it. What follows an `=` is left out:
+/// a whole `NAME=value` assignment written as the name would otherwise put
+/// the value in the log.
+fn printable_variable(name: &str) -> String {
+    name.split_once('=').map_or_else(
+        || printable(name),
+        |(before, _)| format!("{}=\u{2026}", printable(before)),
+    )
 }
 
 /// Why a preset is not usable.
@@ -370,6 +458,32 @@ impl PresetsConfig {
         self.by_name.values().any(|preset| !preset.env.is_empty())
     }
 
+    /// Push a warning for each environment variable that cannot be given to a
+    /// program. It names the preset and the variable, never the value.
+    pub(crate) fn warn_about_unusable_env(&self, warnings: &mut Vec<String>) {
+        for (preset, settings) in self.iter() {
+            let preset = printable(preset);
+            for (name, value) in settings.env.vars() {
+                let shown = printable_variable(name);
+                if let Some(fault) = EnvFault::in_name(name).or_else(|| EnvFault::in_value(value)) {
+                    warnings.push(match fault {
+                        EnvFault::EmptyName => format!(
+                            "presets.{preset}.env: a variable with an empty name cannot be set"
+                        ),
+                        EnvFault::ForbiddenInName => format!(
+                            "presets.{preset}.env: the name \"{shown}\" holds '=' or a NUL \
+                             character, so the variable cannot be set as written"
+                        ),
+                        EnvFault::NulInValue => format!(
+                            "presets.{preset}.env: the value of \"{shown}\" holds a NUL \
+                             character, so the variable cannot be set as written"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
     /// Check every preset.
     ///
     /// # Errors
@@ -562,6 +676,68 @@ mod tests {
             assert!(shown.contains("API_TOKEN"), "{shown}");
             assert!(!shown.contains("SECRET-ENV"), "{shown}");
         }
+    }
+
+    #[test]
+    fn debug_output_shows_that_a_command_is_set_and_not_the_command() {
+        let cfg = load("[presets.work]\nshell = \"/bin/zsh\"\ncommand = \"login SECRET\"\n");
+
+        for shown in [format!("{cfg:?}"), format!("{cfg:#?}")] {
+            assert!(!shown.contains("SECRET"), "{shown}");
+            assert!(shown.contains("/bin/zsh"), "{shown}");
+        }
+        let preset = format!("{:?}", cfg.presets.get("work"));
+        assert!(preset.contains("command: Some(<hidden>)"), "{preset}");
+        let unset = format!("{:?}", Preset::default());
+        assert!(unset.contains("command: None"), "{unset}");
+    }
+
+    fn warnings_of(toml: &str) -> Vec<String> {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, toml).expect("write");
+        let (cfg, warnings) = load_config_layers(&[path]).expect("the config still loads");
+        assert!(cfg.presets.get("work").is_some(), "setup");
+        warnings
+    }
+
+    #[test]
+    fn a_malformed_variable_is_warned_about_by_name_and_never_by_value() {
+        for (line, expected) in [
+            (
+                "\"\" = \"SECRET\"",
+                "presets.work.env: a variable with an empty name",
+            ),
+            (
+                "\"A=SECRET\" = \"SECRET\"",
+                "presets.work.env: the name \"A=\u{2026}\"",
+            ),
+            (
+                "\"B\\u0000C\" = \"SECRET\"",
+                "presets.work.env: the name \"B\\0C\"",
+            ),
+            (
+                "TOKEN = \"SECRET\\u0000\"",
+                "presets.work.env: the value of \"TOKEN\"",
+            ),
+            (
+                "\"C\\u001b\" = \"SECRET\\u0000\"",
+                "presets.work.env: the value of \"C\\u{1b}\"",
+            ),
+        ] {
+            let warnings = warnings_of(&format!("[presets.work.env]\n{line}\n"));
+
+            assert_eq!(warnings.len(), 1, "{line}: {warnings:?}");
+            assert!(warnings[0].starts_with(expected), "{line}: {warnings:?}");
+            assert!(!warnings[0].contains("SECRET"), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn usable_variables_are_loaded_without_a_warning() {
+        let warnings = warnings_of("[presets.work]\nenv = { A = \"\", b_2 = \"x = y\" }\n");
+
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     fn assert_rejected_without_quoting(toml: &str, message: &str) {

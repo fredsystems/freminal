@@ -836,7 +836,7 @@ mod protection_tests {
     use crate::gui::layout_ops::PendingLayoutWindow;
     use crate::gui::pane_exit::{ChildInput, PaneDeath};
     use crate::gui::panes::{PaneId, PaneLife};
-    use crate::gui::restored_session::LayoutSource;
+    use crate::gui::restored_session::{LayoutOpening, LayoutSource};
     use crate::gui::test_support::{RecordingSink, gui_with_layout_library, pane_mut};
 
     const SAVED: &str = "bad = = but the user's";
@@ -877,7 +877,11 @@ mod protection_tests {
         let resolved = Layout::from_str_content(Path::new("test.toml"), layout)
             .and_then(|layout| layout.resolve())
             .expect("resolves");
-        PendingLayoutWindow::new(resolved.windows[0].clone(), source)
+        PendingLayoutWindow::new(
+            resolved.windows[0].clone(),
+            source,
+            LayoutOpening::Requested,
+        )
     }
 
     /// End the program of `pane` in window `window`, which closes the pane at
@@ -1300,7 +1304,11 @@ shell = "{shell}"
                 .expect("the session resolves");
             for window in &resolved.layout.windows {
                 gui.pending_layout_windows
-                    .push_back(PendingLayoutWindow::new(window.clone(), resolved.source));
+                    .push_back(PendingLayoutWindow::new(
+                        window.clone(),
+                        resolved.source,
+                        resolved.opening,
+                    ));
             }
             let commands = gui
                 .build_window_from_pending_layout(
@@ -1420,6 +1428,80 @@ shell = "{shell}"
             assert_ne!(read(&session_in(&dir)), session);
         }
 
+        /// A preset pane in a session file.
+        const PRESET_SESSION: &str = "[[windows]]\n[[windows.tabs]]\n[[windows.tabs.panes]]\n\
+                                      id = \"a\"\ndirectory = \"/\"\npreset = \"work\"\n";
+
+        /// Opening the session file yourself asks for its panes, so a preset's
+        /// command is typed, although auto-save owns the file.
+        #[test]
+        fn the_session_file_opened_from_the_menu_types_the_presets_command() {
+            let (_shell_dir, shell) = private_shell();
+            let (mut gui, _, dir) = gui_with_layout_library(&work_preset(&shell), &[1]);
+            std::fs::write(session_in(&dir), PRESET_SESSION).expect("write the session");
+
+            gui.queue_layout_load(&LayoutSummary {
+                path: session_in(&dir),
+                name: "Last Session".to_owned(),
+                description: None,
+            });
+            let queued = gui.pending_load_layout.take().expect("it is queued");
+            assert_eq!(queued.source, LayoutSource::LastSession);
+            let commands = gui.apply_layout_to_window(
+                &queued.layout.windows[0],
+                queued.source,
+                queued.opening,
+                WindowId::for_test(1),
+            );
+
+            let commands: Vec<&str> = commands.iter().map(|(_, c)| c.as_str()).collect();
+            assert_eq!(commands, ["exit"]);
+        }
+
+        /// The same for the session file named with `--layout`.
+        #[test]
+        fn the_session_file_named_on_the_command_line_types_the_presets_command() {
+            use clap::Parser as _;
+            let (_shell_dir, shell) = private_shell();
+            let (mut gui, _, dir) = gui_with_layout_library(&work_preset(&shell), &[]);
+            std::fs::write(session_in(&dir), PRESET_SESSION).expect("write the session");
+            let path = session_in(&dir);
+            gui.args = freminal_common::args::Args::parse_from([
+                "freminal",
+                "--layout",
+                path.to_str().expect("a UTF-8 path"),
+            ]);
+
+            let resolved = gui
+                .resolve_startup_layout_or_session()
+                .expect("the layout resolves");
+            assert_eq!(resolved.source, LayoutSource::LastSession);
+            for window in &resolved.layout.windows {
+                gui.pending_layout_windows
+                    .push_back(PendingLayoutWindow::new(
+                        window.clone(),
+                        resolved.source,
+                        resolved.opening,
+                    ));
+            }
+            let commands = gui
+                .build_window_from_pending_layout(
+                    WindowId::for_test(1),
+                    &egui::Context::default(),
+                    None,
+                    (800, 600),
+                    ColorScheme::Dark,
+                    Some((
+                        Arc::new(OnceLock::new()),
+                        Arc::new(Mutex::new(WindowPostRenderer::new())),
+                    )),
+                )
+                .expect("the window was built");
+
+            let commands: Vec<&str> = commands.iter().map(|(_, c)| c.as_str()).collect();
+            assert_eq!(commands, ["exit"]);
+        }
+
         #[test]
         fn a_pane_that_cannot_start_keeps_a_copy_of_the_session() {
             let session = two_panes("/nonexistent/freminal-test-shell");
@@ -1446,6 +1528,7 @@ shell = "{shell}"
                 gui.apply_layout_to_window(
                     &queued.layout.windows[0],
                     queued.source,
+                    queued.opening,
                     WindowId::for_test(1),
                 );
                 gui.maybe_auto_save_session(None);

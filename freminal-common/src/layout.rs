@@ -62,7 +62,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::parse_detail::ParseDetail;
-use crate::preset::PresetEnv;
+use crate::preset::{HiddenValue, PresetEnv};
 use crate::tab_group::{GroupCollapse, TabGroupColor};
 
 // ---------------------------------------------------------------------------
@@ -136,7 +136,7 @@ pub enum LayoutPanePosition {
 ///
 /// Each entry is either a **split node** (has `split` and `ratio`) or a
 /// **leaf node** (no `split` — represents a real terminal pane).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LayoutPane {
     /// Unique ID within this tab.  Used as parent reference.
     pub id: String,
@@ -191,6 +191,40 @@ pub struct LayoutPane {
     /// When `true`, this pane receives focus after layout application.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub active: bool,
+}
+
+impl std::fmt::Debug for LayoutPane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Taken apart in full, so that a new field cannot be left out.
+        let Self {
+            id,
+            parent,
+            position,
+            split,
+            ratio,
+            directory,
+            command,
+            shell,
+            env,
+            preset,
+            title,
+            active,
+        } = self;
+        f.debug_struct("LayoutPane")
+            .field("id", id)
+            .field("parent", parent)
+            .field("position", position)
+            .field("split", split)
+            .field("ratio", ratio)
+            .field("directory", directory)
+            .field("command", &HiddenValue(command.as_deref()))
+            .field("shell", shell)
+            .field("env", env)
+            .field("preset", preset)
+            .field("title", title)
+            .field("active", active)
+            .finish()
+    }
 }
 
 const fn default_ratio() -> f32 {
@@ -848,7 +882,7 @@ fn detect_cycle(panes: &[LayoutPane]) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// A leaf pane entry with all string values already substituted.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedLeaf {
     /// The pane's ID in the layout spec.
     pub id: String,
@@ -866,6 +900,32 @@ pub struct ResolvedLeaf {
     pub title: Option<String>,
     /// Whether this pane should receive focus.
     pub active: bool,
+}
+
+impl std::fmt::Debug for ResolvedLeaf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Taken apart in full, so that a new field cannot be left out.
+        let Self {
+            id,
+            directory,
+            command,
+            shell,
+            env,
+            preset,
+            title,
+            active,
+        } = self;
+        f.debug_struct("ResolvedLeaf")
+            .field("id", id)
+            .field("directory", directory)
+            .field("command", &HiddenValue(command.as_deref()))
+            .field("shell", shell)
+            .field("env", env)
+            .field("preset", preset)
+            .field("title", title)
+            .field("active", active)
+            .finish()
+    }
 }
 
 /// A node in the resolved binary pane tree.
@@ -1371,6 +1431,26 @@ project_dir = "~/default"
     /// A one-pane layout whose pane has `line` in it.
     fn layout_with_pane_line(line: &str) -> String {
         format!("[layout]\nname = \"x\"\n\n[[tabs]]\n\n[[tabs.panes]]\nid = \"p\"\n{line}\n")
+    }
+
+    #[test]
+    fn debug_output_of_a_layout_shows_that_a_command_is_set_and_not_the_command() {
+        let layout = layout_with_pane_line("command = \"login SECRET\"");
+        let layout = Layout::from_str_content(Path::new("test.toml"), &layout).expect("parses");
+        let resolved = layout.resolve().expect("resolves");
+
+        for shown in [
+            format!("{layout:?}"),
+            format!("{layout:#?}"),
+            format!("{resolved:?}"),
+            format!("{resolved:#?}"),
+        ] {
+            assert!(!shown.contains("SECRET"), "{shown}");
+        }
+        let pane = format!("{:?}", layout.tabs[0].panes[0]);
+        assert!(pane.contains("command: Some(<hidden>)"), "{pane}");
+        let leaf = format!("{:?}", resolved.windows[0].tabs[0].root);
+        assert!(leaf.contains("command: Some(<hidden>)"), "{leaf}");
     }
 
     /// Everything an `env` load error reaches a log or a toast as, and its

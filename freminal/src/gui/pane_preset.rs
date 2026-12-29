@@ -10,17 +10,18 @@
 //! name and what that name resolved to, and every place that would apply a
 //! global setting to the pane asks [`PanePreset`] for the pane's answer.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::BellMode;
 use freminal_common::layout::ResolvedLeaf;
-use freminal_common::preset::{Preset, PresetsConfig};
+use freminal_common::preset::{HiddenValue, Preset, PresetsConfig};
+use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_common::themes::{self, ThemePalette};
 
 use super::effective_theme::EffectiveTheme;
-use super::restored_session::LayoutSource;
+use super::restored_session::LayoutOpening;
 
 /// What the panes of a window show where its committed theme is `committed`:
 /// a theme being previewed stands in for the global palette, and the colour
@@ -126,11 +127,38 @@ impl PanePreset {
     }
 }
 
+/// Variables by the name the platform knows each by, to the spelling and value
+/// that name has.
+type EnvByName<'a> = BTreeMap<String, (&'a str, &'a str)>;
+
+/// The variables of one table of names to values, at most one for each name as
+/// `platform` compares names: Windows ignores their case. Of several
+/// spellings the one that sorts first is kept, so capitals before small
+/// letters.
+///
+/// An empty `TERM` is left out, as it is wherever `TERM` is read, so that it
+/// hides nothing under it.
+fn env_by_name(platform: TermPlatform, vars: &BTreeMap<String, String>) -> EnvByName<'_> {
+    let mut by_name = EnvByName::new();
+    for (name, value) in vars {
+        if value.is_empty() && TermName::is_env_key(platform, name) {
+            continue;
+        }
+        let known_as = match platform {
+            // The folding the PTY layer applies to names on Windows.
+            TermPlatform::Windows => name.to_lowercase(),
+            TermPlatform::Other => name.clone(),
+        };
+        by_name.entry(known_as).or_insert((name, value));
+    }
+    by_name
+}
+
 /// What a pane is spawned with: a preset's shell, environment and command,
 /// under the values a layout leaf has of its own.
 ///
-/// `Debug` shows the names of the environment variables only: a value may be a
-/// token or a password.
+/// `Debug` shows the names of the environment variables and whether a command
+/// is set: a value or a command may hold a token or a password.
 #[derive(Default)]
 pub(super) struct PaneLaunch {
     shell: Option<String>,
@@ -140,36 +168,32 @@ pub(super) struct PaneLaunch {
 }
 
 impl PaneLaunch {
-    /// Combine `preset` with `leaf`, which a split does not have.
+    /// Combine `preset` with `leaf`, which a split does not have, for a pane
+    /// on `platform`.
     ///
     /// The leaf's own shell and command win, and its environment is laid over
-    /// the preset's key by key. An empty shell or command in the preset is
-    /// the same as none.
-    pub(super) fn new(preset: Option<&Preset>, leaf: Option<&ResolvedLeaf>) -> Self {
+    /// the preset's name by name (see [`env_by_name`]). An empty shell is the
+    /// same as none, and so is an empty command in the preset.
+    pub(super) fn new(
+        platform: TermPlatform,
+        preset: Option<&Preset>,
+        leaf: Option<&ResolvedLeaf>,
+    ) -> Self {
         let set = |value: Option<&String>| value.filter(|value| !value.is_empty()).cloned();
-        let shell = leaf
-            .and_then(|leaf| leaf.shell.clone())
+        let shell = set(leaf.and_then(|leaf| leaf.shell.as_ref()))
             .or_else(|| set(preset.and_then(|p| p.shell.as_ref())));
-        let mut env: HashMap<String, String> = preset
-            .map(|p| {
-                p.env
-                    .vars()
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect()
-            })
+        let mut env = preset
+            .map(|p| env_by_name(platform, p.env.vars()))
             .unwrap_or_default();
         if let Some(leaf) = leaf {
-            env.extend(
-                leaf.env
-                    .vars()
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
+            env.extend(env_by_name(platform, leaf.env.vars()));
         }
         Self {
             shell,
-            env,
+            env: env
+                .into_values()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
             leaf_command: leaf.and_then(|leaf| leaf.command.clone()),
             preset_command: set(preset.and_then(|p| p.command.as_ref())),
         }
@@ -185,29 +209,37 @@ impl PaneLaunch {
         (!self.env.is_empty()).then_some(&self.env)
     }
 
-    /// The command to type into the shell of a pane built from a layout read
-    /// from `source`. A tab the user opens with a preset is asked for, as a
-    /// library layout is.
+    /// The command to type into the shell of a pane of a layout opened as
+    /// `opening`. A tab the user opens with a preset is asked for, as a layout
+    /// they open is.
     ///
-    /// A restored session opens panes the user did not just ask for, so it
-    /// types only what the layout file itself says, never a preset's command.
-    pub(super) fn startup_command(&self, source: LayoutSource) -> Option<&str> {
-        self.leaf_command.as_deref().or(match source {
-            LayoutSource::Library => self.preset_command.as_deref(),
-            LayoutSource::LastSession => None,
+    /// A session restored at startup opens panes the user did not just ask
+    /// for, so it types only what the layout file itself says, never a
+    /// preset's command.
+    pub(super) fn startup_command(&self, opening: LayoutOpening) -> Option<&str> {
+        self.leaf_command.as_deref().or(match opening {
+            LayoutOpening::Requested => self.preset_command.as_deref(),
+            LayoutOpening::StartupRestore => None,
         })
     }
 }
 
 impl fmt::Debug for PaneLaunch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut names: Vec<&String> = self.env.keys().collect();
+        // Taken apart in full, so that a new field cannot be left out.
+        let Self {
+            shell,
+            env,
+            leaf_command,
+            preset_command,
+        } = self;
+        let mut names: Vec<&String> = env.keys().collect();
         names.sort_unstable();
         f.debug_struct("PaneLaunch")
-            .field("shell", &self.shell)
+            .field("shell", shell)
             .field("env_names", &names)
-            .field("leaf_command", &self.leaf_command)
-            .field("preset_command", &self.preset_command)
+            .field("leaf_command", &HiddenValue(leaf_command.as_deref()))
+            .field("preset_command", &HiddenValue(preset_command.as_deref()))
             .finish()
     }
 }
@@ -234,7 +266,7 @@ impl<'a> PresetForPane<'a> {
         let configured = name.and_then(|name| presets.get(name));
         Self {
             preset: name.map_or_else(PanePreset::default, |name| PanePreset::named(name, presets)),
-            launch: PaneLaunch::new(configured, leaf),
+            launch: PaneLaunch::new(TermPlatform::current(), configured, leaf),
             unconfigured: name.filter(|_| configured.is_none()),
         }
     }
@@ -369,7 +401,7 @@ mod tests {
     use super::test_support::{looks, with_presets};
     use super::{PaneLaunch, PanePreset, ThemePush};
     use crate::gui::effective_theme::EffectiveTheme;
-    use crate::gui::restored_session::LayoutSource;
+    use crate::gui::restored_session::LayoutOpening;
 
     fn spawning_preset() -> Preset {
         Preset {
@@ -399,22 +431,26 @@ mod tests {
 
     #[test]
     fn a_preset_alone_supplies_the_shell_env_and_command() {
-        let launch = PaneLaunch::new(Some(&spawning_preset()), Some(&leaf()));
+        let launch = PaneLaunch::new(
+            TermPlatform::current(),
+            Some(&spawning_preset()),
+            Some(&leaf()),
+        );
 
         assert_eq!(launch.shell(), Some("/bin/preset-shell"));
         let env = launch.extra_env().expect("the preset sets variables");
         assert_eq!(env.len(), 3);
         assert_eq!(env["SHARED"], "from the preset");
         assert_eq!(
-            launch.startup_command(LayoutSource::Library),
+            launch.startup_command(LayoutOpening::Requested),
             Some("preset command")
         );
-        assert_eq!(launch.startup_command(LayoutSource::LastSession), None);
+        assert_eq!(launch.startup_command(LayoutOpening::StartupRestore), None);
     }
 
     #[test]
     fn a_split_takes_the_preset_without_a_leaf() {
-        let launch = PaneLaunch::new(Some(&spawning_preset()), None);
+        let launch = PaneLaunch::new(TermPlatform::current(), Some(&spawning_preset()), None);
 
         assert_eq!(launch.shell(), Some("/bin/preset-shell"));
         assert_eq!(launch.extra_env().map(HashMap::len), Some(3));
@@ -432,15 +468,19 @@ mod tests {
             ..leaf()
         };
 
-        let launch = PaneLaunch::new(Some(&spawning_preset()), Some(&leaf));
+        let launch = PaneLaunch::new(
+            TermPlatform::current(),
+            Some(&spawning_preset()),
+            Some(&leaf),
+        );
 
         assert_eq!(launch.shell(), Some("/bin/leaf-shell"));
         let env = launch.extra_env().expect("variables");
         assert_eq!(env["SHARED"], "from the leaf");
         assert_eq!(env["LEAF_ONLY"], "leaf");
         assert_eq!(env["PRESET_ONLY"], "PRESET-SECRET");
-        for source in [LayoutSource::Library, LayoutSource::LastSession] {
-            assert_eq!(launch.startup_command(source), Some("leaf command"));
+        for opening in [LayoutOpening::Requested, LayoutOpening::StartupRestore] {
+            assert_eq!(launch.startup_command(opening), Some("leaf command"));
         }
     }
 
@@ -452,25 +492,25 @@ mod tests {
             ..Preset::default()
         };
 
-        let launch = PaneLaunch::new(Some(&preset), None);
+        let launch = PaneLaunch::new(TermPlatform::current(), Some(&preset), None);
 
         assert_eq!(launch.shell(), None);
-        assert_eq!(launch.startup_command(LayoutSource::Library), None);
+        assert_eq!(launch.startup_command(LayoutOpening::Requested), None);
         assert_eq!(launch.extra_env(), None);
     }
 
     #[test]
     fn without_a_preset_only_the_values_of_the_leaf_are_used() {
-        let launch = PaneLaunch::new(None, Some(&leaf()));
+        let launch = PaneLaunch::new(TermPlatform::current(), None, Some(&leaf()));
 
         assert_eq!(launch.shell(), None);
         assert_eq!(launch.extra_env(), None);
-        assert_eq!(launch.startup_command(LayoutSource::Library), None);
+        assert_eq!(launch.startup_command(LayoutOpening::Requested), None);
     }
 
     #[test]
     fn a_term_in_the_preset_env_is_the_panes_term() {
-        let launch = PaneLaunch::new(Some(&spawning_preset()), None);
+        let launch = PaneLaunch::new(TermPlatform::current(), Some(&spawning_preset()), None);
 
         let term = TermName::resolve(
             &Config::default().shell,
@@ -483,7 +523,7 @@ mod tests {
 
     #[test]
     fn debug_output_of_a_launch_shows_env_names_and_no_values() {
-        let launch = PaneLaunch::new(Some(&spawning_preset()), None);
+        let launch = PaneLaunch::new(TermPlatform::current(), Some(&spawning_preset()), None);
 
         for shown in [format!("{launch:?}"), format!("{launch:#?}")] {
             assert!(shown.contains("PRESET_ONLY"), "{shown}");
@@ -552,5 +592,158 @@ mod tests {
         preset.refresh(&empty.presets);
         assert_eq!(preset.name(), Some("late"));
         assert_eq!(preset.bell_mode(BellMode::Visual), BellMode::Visual);
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> PresetEnv {
+        PresetEnv::new(
+            pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        )
+    }
+
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    /// The variables, in name order, that a preset with `preset` and a leaf
+    /// with `leaf_env` give a pane on `platform`.
+    fn merged(
+        platform: TermPlatform,
+        preset: &[(&str, &str)],
+        leaf_env: &[(&str, &str)],
+    ) -> Vec<(String, String)> {
+        let preset = Preset {
+            env: vars(preset),
+            ..Preset::default()
+        };
+        let leaf = ResolvedLeaf {
+            env: vars(leaf_env),
+            ..leaf()
+        };
+        let launch = PaneLaunch::new(platform, Some(&preset), Some(&leaf));
+        let mut env: Vec<_> = launch
+            .extra_env()
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        env.sort_unstable();
+        env
+    }
+
+    #[test]
+    fn on_windows_the_panes_variable_beats_the_presets_in_any_case() {
+        let windows = TermPlatform::Windows;
+
+        assert_eq!(
+            merged(windows, &[("PATH", "preset")], &[("Path", "pane")]),
+            pairs(&[("Path", "pane")])
+        );
+        assert_eq!(
+            merged(windows, &[("Path", "preset")], &[("PATH", "pane")]),
+            pairs(&[("PATH", "pane")])
+        );
+        assert_eq!(
+            merged(
+                windows,
+                &[("path", "preset"), ("Other", "kept")],
+                &[("PATH", "pane")]
+            ),
+            pairs(&[("Other", "kept"), ("PATH", "pane")])
+        );
+    }
+
+    #[test]
+    fn on_windows_the_first_spelling_of_one_table_wins() {
+        let windows = TermPlatform::Windows;
+        let table: &[(&str, &str)] = &[("path", "small"), ("Path", "mixed"), ("PATH", "capitals")];
+
+        assert_eq!(merged(windows, table, &[]), pairs(&[("PATH", "capitals")]));
+        assert_eq!(merged(windows, &[], table), pairs(&[("PATH", "capitals")]));
+        assert_eq!(
+            merged(windows, &[], &table[..2]),
+            pairs(&[("Path", "mixed")])
+        );
+    }
+
+    #[test]
+    fn off_windows_names_that_differ_in_case_are_different_variables() {
+        assert_eq!(
+            merged(
+                TermPlatform::Other,
+                &[("PATH", "preset"), ("path", "small")],
+                &[("Path", "pane")]
+            ),
+            pairs(&[("PATH", "preset"), ("Path", "pane"), ("path", "small")])
+        );
+    }
+
+    #[test]
+    fn an_empty_term_in_a_leaf_does_not_hide_the_presets() {
+        for platform in [TermPlatform::Other, TermPlatform::Windows] {
+            assert_eq!(
+                merged(platform, &[("TERM", "preset-term")], &[("TERM", "")]),
+                pairs(&[("TERM", "preset-term")]),
+                "{platform:?}"
+            );
+        }
+        let windows = TermPlatform::Windows;
+        assert_eq!(
+            merged(windows, &[("TERM", "preset-term")], &[("Term", "")]),
+            pairs(&[("TERM", "preset-term")])
+        );
+        assert_eq!(
+            merged(windows, &[], &[("TERM", ""), ("term", "small")]),
+            pairs(&[("term", "small")])
+        );
+    }
+
+    /// Only an empty `TERM` is ignored: an empty value of any other variable
+    /// is a value.
+    #[test]
+    fn an_empty_variable_other_than_term_replaces_the_presets() {
+        assert_eq!(
+            merged(TermPlatform::Other, &[("A", "preset")], &[("A", "")]),
+            pairs(&[("A", "")])
+        );
+    }
+
+    #[test]
+    fn an_empty_shell_in_a_leaf_leaves_the_presets() {
+        let empty = ResolvedLeaf {
+            shell: Some(String::new()),
+            ..leaf()
+        };
+        let platform = TermPlatform::current();
+
+        let launch = PaneLaunch::new(platform, Some(&spawning_preset()), Some(&empty));
+        assert_eq!(launch.shell(), Some("/bin/preset-shell"));
+        let launch = PaneLaunch::new(platform, None, Some(&empty));
+        assert_eq!(launch.shell(), None);
+    }
+
+    #[test]
+    fn debug_output_of_a_launch_shows_that_a_command_is_set_and_no_command() {
+        let leaf = ResolvedLeaf {
+            command: Some("LEAF-SECRET".to_owned()),
+            ..leaf()
+        };
+        let preset = Preset {
+            command: Some("PRESET-COMMAND-SECRET".to_owned()),
+            ..spawning_preset()
+        };
+        let launch = PaneLaunch::new(TermPlatform::current(), Some(&preset), Some(&leaf));
+
+        let shown = format!("{launch:?}");
+
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.contains("leaf_command: Some(<hidden>)"), "{shown}");
+        assert!(shown.contains("preset_command: Some(<hidden>)"), "{shown}");
+        assert!(shown.contains("/bin/preset-shell"), "{shown}");
     }
 }

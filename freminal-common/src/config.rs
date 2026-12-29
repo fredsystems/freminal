@@ -2760,6 +2760,7 @@ pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), C
     cfg.shell.sanitize_term(&mut warnings);
     cfg.ui
         .warn_about_transparent_background_colors(&mut warnings);
+    cfg.presets.warn_about_unusable_env(&mut warnings);
     cfg.validate()?;
     Ok((cfg, warnings))
 }

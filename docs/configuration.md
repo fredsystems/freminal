@@ -221,6 +221,9 @@ want.
 A preset's command is typed into the shell, so a [recording](recording.md) holds it as it holds
 anything you type.
 
+Where the debug log lists the settings freminal loaded, it names a preset's variables and says
+whether it has a command, but shows neither a variable's value nor the command.
+
 ### Presets in more than one config file
 
 When several [config files](#how-settings-are-layered) have presets, the last one read replaces the

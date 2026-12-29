@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use egui::style::ScrollAnimation;
 use egui::{ComboBox, Key, Response, TextEdit, Ui};
 use freminal_common::config::BellMode;
-use freminal_common::preset::{Preset, PresetEnv, PresetsConfig};
+use freminal_common::preset::{EnvFault, Preset, PresetEnv, PresetsConfig};
 use freminal_common::themes;
 
 use super::hover_cursor::HoverAffordance;
@@ -112,6 +112,16 @@ impl RowProblem {
     }
 }
 
+impl From<EnvFault> for RowProblem {
+    fn from(fault: EnvFault) -> Self {
+        match fault {
+            EnvFault::EmptyName => Self::NoName,
+            EnvFault::ForbiddenInName => Self::ForbiddenInName,
+            EnvFault::NulInValue => Self::NulInValue,
+        }
+    }
+}
+
 /// Why the row at `index` cannot be written to the config.
 fn row_problem(rows: &[EnvRow], index: usize) -> Option<RowProblem> {
     let row = rows.get(index)?;
@@ -119,11 +129,8 @@ fn row_problem(rows: &[EnvRow], index: usize) -> Option<RowProblem> {
         return None;
     }
     if !row.name_is_loaded() {
-        if row.name.is_empty() {
-            return Some(RowProblem::NoName);
-        }
-        if row.name.contains(['=', '\0']) {
-            return Some(RowProblem::ForbiddenInName);
+        if let Some(fault) = EnvFault::in_name(&row.name) {
+            return Some(fault.into());
         }
         let repeated = rows.iter().enumerate().any(|(other_index, other)| {
             other_index != index && !other.is_blank() && other.name == row.name
@@ -132,7 +139,11 @@ fn row_problem(rows: &[EnvRow], index: usize) -> Option<RowProblem> {
             return Some(RowProblem::RepeatedName);
         }
     }
-    (!row.value_is_loaded() && row.value.contains('\0')).then_some(RowProblem::NulInValue)
+    if row.value_is_loaded() {
+        None
+    } else {
+        EnvFault::in_value(&row.value).map(RowProblem::from)
+    }
 }
 
 /// The text box of a key that is left out of the preset when the box is

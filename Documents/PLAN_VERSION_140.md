@@ -1446,9 +1446,31 @@ An implementer that needs a file outside its list stops and reports.
   keyboard.** One new field to know that is allowed; opening one closing the other is the second choice. The
   older one winning is refused: what the user types would go to something other than what they just opened,
   which is `78.C17` again.
+  **Only half of this can be reached.** The rule is built, and choosing "Find..." from the menu follows it, but
+  a pane ignores its key bindings while either surface is open, so pressing a shortcut again, which was ruled
+  to count as opening, does nothing. In a keyboard-first terminal that is the more important half. B.110 has it.
 - **`R78.35` (orchestrator, 2026-12-29) — a pane's right-click menu joins the decision if it is the same
   mechanism as the other menus.** If it is a different one it stays in B.110, which then says what is
   different.
+- **`R78.36` (orchestrator, 2026-12-29) — a search bar in a pane without focus no longer hides a picker,** and
+  the one test that required it, `a_search_bar_on_a_pane_that_is_not_active_still_covers_the_picker`, is
+  reversed on purpose. _Why it existed:_ commit `0c1d01ed` (subtask 185.7) added it because the picker and the
+  bar both pulled the focus every frame and fought for it. `KeyboardOwner` settles that now. It was not about
+  drawing, but reversing it uncovers an overlap it had been hiding: the bar is drawn in egui's foreground
+  order and the pickers' window in the middle one, so the bar would lie on top of the picker. The pickers must
+  be drawn above it, and above another pane's command history list, which `78.C21` already lets them share the
+  screen with.
+- **`R78.37` (orchestrator, 2026-12-29) — the surface that has the keyboard is drawn above everything it
+  overlaps.** What is seen and what gets the keys then cannot disagree, and the next overlay needs no ruling of
+  its own: a surface that has the keyboard behind another is `78.C18` one layer up. It holds for a picker over
+  a search bar or a command history list, and for the focused pane's bar or list over another pane's. If the
+  order is awkward to express, a fixed order is allowed, with the reason recorded here.
+  _Defaults:_ a surface with the keyboard may cover a toast; if it can fully hide one that is the only sign of
+  something irreversible or silent, that is reported and not fixed here. The new order may reach the screen one
+  frame late, but no click in that frame may go to a surface that has lost the keyboard.
+- **Dialogs are outside `KeyboardOwner`** (orchestrator, 2026-12-29). They read keys whenever they are open and
+  do not ask it; it is worked out to agree with them. The type says so, and a test compares the two if that is
+  cheap.
 - **One rule for logs and debug output: names yes, values no** (orchestrator, 2026-12-29). A preset's or
   pane's `env` values and its `command` can hold a secret, whether or not today's examples do. Debug output
   says that one is set, and never what it is.

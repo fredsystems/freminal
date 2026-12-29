@@ -315,8 +315,17 @@ preset's theme and bell, and is spawned with its shell, command and environment
 under the leaf's own values:
 
 - the leaf's `shell` and `command` replace the preset's;
-- the leaf's `env` is merged over the preset's by key;
-- an empty `shell` or `command` in the preset counts as unset.
+- the leaf's `env` is merged over the preset's by name;
+- an empty `shell`, in the leaf or the preset, counts as unset, and so does an
+  empty `command` in the preset;
+- an empty `command` in the leaf is a value: it replaces the preset's command,
+  and only Enter is typed.
+
+Variable names are compared as the platform compares them, with or without a
+preset. On Windows they ignore case: the leaf's value beats the preset's, and
+of several spellings in one table the one that sorts first is used, capitals
+before small letters. Elsewhere names are case-sensitive. An empty `TERM` is
+ignored in either table, so it hides no other `TERM`.
 
 The name is literal: variable substitution is not applied to it, nor to any
 value the preset holds. `preset` on a split node is ignored.
@@ -326,8 +335,9 @@ preset, a message says so, and the pane keeps the name, so that it is saved
 again and takes the preset's theme and bell if a config reload provides it.
 
 The preset's command is typed when the user opens the layout (command line,
-`[startup] layout`, menu or picker), and not when the last session is restored.
-A leaf's own `command` is typed either way.
+`[startup] layout`, menu or picker), even if the file is `last_session.toml`,
+and not when freminal restores the last session by itself at startup. A leaf's
+own `command` is typed either way.
 
 ---
 
