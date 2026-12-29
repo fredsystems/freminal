@@ -1151,7 +1151,7 @@ single-config users; and how a profile interacts with a layout that also sets a 
 
 ### Task 78 activation pass: corrections to the recon
 
-**Status: decomposed and ruled 2026-12-28.** Read against `89c98b3d`. The
+**Status: implemented and reviewed 2026-12-29; the fourth hands-on build and the merge are open.** Read against `89c98b3d`. The
 findings come from reading the code, not from running it. The text below says "preset", the name
 ruled in `R78.4`.
 
@@ -1700,7 +1700,7 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   `a_saved_session_restores_each_panes_preset_and_types_nothing` (this branch) and
   `saved_groups_load_back_as_the_same_groups` (older). _Verified:_ the first passed 30 of 30 runs with every
   core busy. _Home:_ this task.
-- **`78.C20` — Final review, presets.** _Home for all:_ this task.
+- **`78.C20` — Final review, presets.** _Status:_ fixed 2026-12-29. _Home for all:_ this task.
   - **Opening the session file yourself did not type a preset's command,** against `R78.7` and the docs. The
     code asked whether the file was the session file, when the question was whether the user had asked for
     these panes. **Which file it was cannot answer who asked for it.** Only a restore at startup holds the
@@ -1713,7 +1713,7 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
   - A preset's or pane's command was printed in debug output.
   - A malformed variable name in a preset gave no useful message.
   - `docs/shell-integration.md` left presets out, and one changelog sentence claimed too much.
-- **`78.C21` — Final review, the keyboard.** _Home for all:_ this task.
+- **`78.C21` — Final review, the keyboard.** _Status:_ fixed 2026-12-29. _Home for all:_ this task.
   - **Nobody had the keyboard:** a command history list in a pane without focus hid the pickers and, since
     `78.C17`, took no keys itself, while the terminal was held back. **A regression of `78.C17`.** _Rule:_
     exactly one surface has the keyboard, and a test counts them.
@@ -1739,13 +1739,15 @@ All of them are older than this task, except parts of `78.C10` to `78.C13` (G2 i
     `37e10a24`, before `af666246`, when `78.C17` had named a second class of fault. **For the next task: split
     when a review names a new class of fault that is also on `main`, not when the fix grows large.** That a
     feature brings old faults to light is a reason to file them, not to fix them there.
-- **`78.C22` — Third review.** _Home:_ this task, unless said otherwise.
+- **`78.C22` — Third review.** _Status:_ fixed 2026-12-29. _Home:_ this task, unless said otherwise.
   - Splitting a zoomed pane gave the keyboard to a pane that was not drawn. Older than this task and known in
     part as `260.C4`; the one keyboard owner made it worse, as a search bar in the visible pane then took no keys
     either. The split now ends the zoom. What `260.C4` says of a lone pane stays with Task 96.
   - With focus-follows-mouse, moving the pointer while a picker was open could change the focused pane and hide
     the picker.
-  - The changelog left out two fixes: the fourth time (see `78.C21`).
+  - The changelog left out two fixes: the fourth time (see `78.C21`). The check of every sentence against the
+    diff, and of the commit list against the entries, was then done over the whole branch and found two more
+    faults in the wording.
   - The recorded limit about toasts over a dialog understated what a program can do (`R78.39`).
   - Tests: the one-owner test with a zoom on another pane, and a lasting toast over each kind of prompt.
   - Two older faults: toasts over a consent prompt (B.115), and the right-click menu's Paste, which goes to the
