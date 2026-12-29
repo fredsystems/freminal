@@ -62,19 +62,19 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | --- | ------------------------------------ | ------ | ------------- | --------------------- |
 | 260 | v0.14.0 UI and Action Foundation     | Medium | Complete      | None                  |
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
-| 78  | Profiles + Quick Profile Switching   | Large  | Planned       | Task 260              |
+| 78  | Profiles + Quick Profile Switching   | Large  | In progress   | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Planned       | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
-| 81  | Search Cost, Caps and Benchmark      | Medium | Planned       | None                  |
+| 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Planned       | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
-| 263 | Stale Soft-Wrap Marks After an Erase | Small  | Pending merge | None                  |
+| 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | In progress   | Task 263              |
-| 265 | Keyboard Pane Moves                  | Medium | Planned       | None; before Task 96  |
+| 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -2161,10 +2161,14 @@ from generated documentation. With the work staged, undoing a fault is `git rest
   | A symbol, then ASCII, on every row        | not taken  | +1.1%  |
 
   Of text that fits, box drawing is the worst case measured, just inside the 5%: its cells still have to be decoded, and each is checked
-  against the text limit. Text past the limit is written until it is full, thrown away, measured, and the
+  against the text limit. **Measure box drawing again whenever extraction changes.** Text past the limit is written until it is full, thrown away, measured, and the
   rows kept are written again: up to 256 MiB is written for nothing. With 279 MB of repeated blocks that is still
   53% fewer instructions than writing all of it before the limit. Instructions do not show the cost of moving
   that much memory, which was not timed.
+  The commit of `81.C31` (`81ef5727`) was not tested on its own before it was pushed; only the tip was. **Checked
+  afterwards, on 2026-12-28, in an exported copy: the full gate passes**, with 21,385 tests passed and 2 skipped, and
+  lint clean for Linux, Windows and macOS. Lint and the fuzz replay first failed because the copy was under `/tmp` and
+  not a git repository; both pass in one that is a repository outside `/tmp`.
 - **`81.C22` — `fuzz/README.md` does not say that `multicell_ops` covers the search corpus.** Outside 81.9's
   scope, and Task 263 changed the same file. **Fixed (`R81.39`)** after 263 was merged in.
 
@@ -2678,6 +2682,12 @@ Scope: a FREC event for each (or one "user action" event), emitted where the con
 as `PaneResize` is, with `FREC_FORMAT.md` and `sequence_decoder.py` updated. Task 210 already took
 the format to version 3 with compressed blocks, so the lead must confirm whether this needs
 another version bump or fits the current one.
+
+**Task 259 absorbs the recording half of `FUTURE_PLANS.md` B.101 (`R81.49`).** A recording stores a
+pane's width before the two-column minimum raises it. That is harmless only because every GUI resize
+comes from `pane_grid`, which never asks for fewer than two columns; nothing in the recording code
+enforces it, so a new sender could record a width the terminal never had. This task is in `pty.rs`
+anyway, so it fixes it there rather than leaving it to a cleanup sweep.
 
 **Task 259 owns every pane-topology event (`R265.11`).** A pane move is a GUI-originated change, so
 Task 265 adds no event of its own. Its recon found these gaps, by reading the code:
@@ -3728,7 +3738,10 @@ sampled starts, all with the same counts.
 - **`R265.14`** (orchestrator, on `Q265.C5`) — copies carry the time in their name and the newest five
   are kept. The name explains itself to someone who finds it in the folder, and the toast names the
   exact file just written, not the folder.
-- **`R265.15`** — recorded separately by the orchestrator (a `PaneTree` that cannot be empty).
+- **`R265.15`** (orchestrator) — open question, to be decided when this task's subtasks are written.
+  `PaneTree` keeps its root as an `Option`, so an empty tree can be represented although it is always
+  a bug, and every operation that restructures the tree needs an error arm for it. Decide whether a
+  tree that cannot be empty is worth changing every caller, and record the answer either way.
 - **`R265.16`** (orchestrator) — a session with no windows is never saved. It can restore nothing, so
   writing it only destroys what was there.
 - **`R265.17`** (orchestrator) — `R265.14` stands for unreadable files and partial restores, with two
