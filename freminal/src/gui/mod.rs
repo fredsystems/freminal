@@ -213,12 +213,13 @@ struct TabBarOutput {
 /// Tracks an in-progress mouse drag on a pane split border.
 ///
 /// Created when the user starts dragging a border sensor rect and
-/// cleared when the button is released. While active, mouse movement deltas
+/// cleared when egui ends the drag: on release, or on Escape with the button
+/// still down. While active, mouse movement deltas
 /// are converted to ratio deltas and fed to
 /// [`panes::SplitMembers::resize`].
 ///
-/// It is kept until the release even when the split is gone (a whole side of
-/// it closed), so that the button still held starts nothing in a terminal.
+/// The split going away (a whole side of it closed) does not clear it, so that
+/// the button still held starts nothing in a terminal.
 #[derive(Debug, Clone)]
 struct PaneBorderDrag {
     /// The panes on each side of the split being resized.

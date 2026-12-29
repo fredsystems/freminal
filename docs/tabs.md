@@ -72,7 +72,8 @@ What a move does depends on what is next in that direction in the pane's own row
   it, and takes half of that one's space.
 - **Nothing:** the pane leaves its row or column. With A above B in one column and nothing beside
   them, moving B right makes it a column of its own. With a single pane C to their right, B lands
-  between A and C and takes half of C's space. With several panes there, B moves in among them.
+  between A and C and takes half of C's space. If C's place is shared by several panes one above
+  another, B moves in among them.
 
 A pane that already fills a whole edge of the tab does not move further that way.
 

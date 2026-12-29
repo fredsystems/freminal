@@ -4290,9 +4290,15 @@ its types have no caller and fail the dead-code lint.
   pane left and right again, and drag the right-hand divider. That divider moves, and the one between
   the two left panes keeps its share of their space. Then run `sleep 5; exit` in the leftmost pane and
   drag the right-hand divider while it exits: the divider goes on following the pointer.
+  Do it once more with `sleep 5; exit` in the right-hand pane and hold the button down past the exit: the
+  divider goes away, and neither moving nor releasing changes the focus.
 - **Hover focus (265.5).** The tests repeat the pane loop's step instead of running it. With
   focus-follows-mouse on, rest the pointer over a pane, split that pane from the keyboard and type. The
   text goes to the new pane, and the pointer takes focus back only when it moves.
+- **A notification against an old movement (`265.C9`).** With notifications and focus-follows-mouse on and
+  a steady cursor, run `sleep 5; printf '\033]99;;Done\033\\'` in one of two panes and focus the other.
+  When the notification appears on the desktop, activate it from the keyboard with the pointer resting
+  over the other pane. The pane that sent it gets the focus and keeps it.
 - **Pane moves (265.3, 265.4).** In a row of four panes A, B, C and D, focus C and press
   `Ctrl+Shift+Alt+S`, then focus A and press it again. The result is a 2x2 grid, every program is still
   running, and A still has focus.
@@ -4417,8 +4423,7 @@ fixing the first, also by reading.
 
   So the second case came from this branch. _Fix:_ a drag remembers every pane on each side and names
   the split by a survivor of each (`panes/split_drag.rs`). It resizes until a whole side is gone; the
-  drag state is then kept until the button is released, so that the held button does nothing in a
-  terminal. _Tests:_ both cases, both sides at once, several closes in a row, a whole side closing. The
+  split going away does not clear the drag state, so that the held button does nothing in a terminal. _Tests:_ both cases, both sides at once, several closes in a row, a whole side closing. The
   wiring in `app_impl.rs` is only compiled. **Fixed** (`R265.32`). What is left is `FUTURE_PLANS.md`
   B.123: drag sensors are numbered by position.
 

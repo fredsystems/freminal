@@ -2030,12 +2030,18 @@ sensors are still numbered by their place in the list of dividers (`pane_border_
 older versions, and it fails safe.
 
 **What happens.** When a program exits during a drag and takes a divider earlier in the list with it, the later
-ones move up one number. If the dragged divider was the last, its number is gone and the drag stops. If it was
-not, its number now belongs to the next divider, and the drag goes on. Either way the wrong split is never
-resized, because the split is looked up by its panes; the pointer may show the other divider's arrow.
+ones move up one number. If the dragged divider was the last, its number is gone and it stops moving. egui keeps the
+drag alive all the same, so it resumes if a sensor with that number comes back before the release. If the dragged
+divider was not the last, its number now belongs to the next one, and the drag goes on. Either way the wrong
+split is never resized, because the split is looked up by its panes; the pointer may show the other divider's
+arrow.
 
-**Related:** a drag keeps the size its split had when it began (`parent_extent`). If an exit makes the split
-larger, the divider no longer keeps pace with the pointer until the next drag.
+**Related, both older than Task 265:**
+
+- A drag keeps the size its split had when it began (`parent_extent`). If an exit makes the split larger, the
+  divider no longer keeps pace with the pointer until the next drag.
+- Escape ends a drag while the button is still down, because egui reports `drag_stopped` for it. The pane under
+  the pointer is then focused, as on a release, and the held button is no longer kept from the terminals.
 
 **Approach:** give each sensor an id that stays with its split while panes exit. The first pane of each side is
 not enough, since it changes when that pane exits; the dragged divider can keep the id it started with, found

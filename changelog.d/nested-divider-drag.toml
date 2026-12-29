@@ -3,6 +3,6 @@ area = "tabs-and-panes"
 summary = "Dragging the divider between panes always resizes that divider's own split."
 details = """
 With three or more panes in a row or column, dragging an outer divider could move an inner one
-instead. A drag also goes on when the program in a pane beside the divider exits, as long as the divider is still
-there.
+instead. A drag also goes on when the program in a pane on either side of the divider exits, as long as other
+panes are left on that side.
 """
