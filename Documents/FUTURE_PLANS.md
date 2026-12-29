@@ -2277,6 +2277,92 @@ between queries, from finished text to the copy of the buffer, and with it the m
 **Trigger:** a user who sees "Older rows not searched" with real text, which long grapheme clusters make
 plausible, or a second consumer of the search text that needs all of it. **Scope:** Medium.
 
+### B.113 — Wrap Marks Stay Put When a Margin Scroll Moves the Text
+
+**Severity: Low** | **Reference: Task 264 (subtask 264.6, `R264.13`, `R264.15`, `R264.19`)**
+
+A scroll inside left and right margins moves the text of some columns, but each row keeps its wrap mark (`RowJoin`), which
+says whether it continues the row above. A combining character at the start of a row uses that mark to find its letter on the
+row above. Since Task 264 the recorded wrap column moves with the text, so record and mark can disagree. The character is
+then dropped.
+
+**What Task 264 changed,** over 300,000 random sessions, each compared with an ordinary screen of the same width. The sessions
+are deliberately harsh, so these are not rates for real use:
+
+| Inside margins, the combining character is                 | Before | Now    |
+| ---------------------------------------------------------- | ------ | ------ |
+| On a wrong letter                                          | 5,038  | 0      |
+| On a blank, where the ordinary screen shows none           | 26,757 | 602    |
+| **Wrongly placed, total**                                  | 31,795 | 602    |
+| Dropped, where the ordinary screen puts it on a letter     | 26,306 | 31,751 |
+
+So **5,445 more are dropped and 31,193 fewer are wrongly placed.** Read the first figure only with the second. The 5,445 have two
+causes:
+
+- **5,060: the wrap marks do not move.** The text left the row whose mark described it and later stood by a mark that
+  fits again, but the record was given up on the way. Shortest case: `w 中中yd t`, `CSI T`, `CSI S` on six columns; the scroll
+  down separates the line and the scroll back does not undo it. In 3,875 of these sessions there was an `SD` or `IL`; in the
+  rest the text only moved up.
+- **385: text written later on a row whose text had been scrolled away.** That row is marked "nothing to attach to" at the scroll,
+  and nothing looks again until the text wraps. Bringing the record back when text is written recovers the 385 but **puts 1,615
+  characters on wrong letters**, so do not propose it again on its own.
+
+**The full fix:** move the wrap marks with the text. Both causes follow from the marks staying behind, so they are one piece of work.
+The 5,060 are recoverable in principle, because the text is there and only the mark is wrong. Most of the 26,306 dropped
+before should have the same cause; that was read from examples, not counted.
+
+**Why it was not done:** a row has one mark for all its columns, and text outside the margins does not move. Reflow, copying and
+selection all read the mark. xterm also leaves line flags alone in such a scroll (`scrollInMargins`).
+
+**Trigger:** a program that uses left and right margins with combining characters, or other work on wrap marks inside margins.
+**Scope:** Medium.
+
+### B.117 — A Character That Widens Later Overwrites Text in Insert Mode
+
+**Severity: Low** | **Reference: Task 264 (`R264.21`)**
+
+Some characters widen the one before them: SARA AM (U+0E33) after a Thai consonant, or an emoji selector (U+FE0F) after `☺`.
+If the second arrives in the same read as the first, insert mode opens two columns and nothing is lost. If it arrives in a
+later read, as in typing key by key, it takes its second column from the next letter. At the end of a row it takes both columns from the
+next row.
+
+**Steps:** 10 columns, `abcdef`, `CSI 1;2H`, `CSI 4h`, U+0E01, then U+0E33 in a separate read. **Actual:** the row is `a`, the
+Thai pair, `cdef`. **In one read:** `a`, the pair, `bcdef`.
+
+**This is a recorded decision, not an oversight.** `DESIGN_DECISIONS.md` says: "An attach does not honour IRM: a widening VS16
+overwrites the next cell, as kitty does." It was so before Task 264, which left it alone. Changing it reverses that
+decision, so it is the maintainer's to make. The case for it: what is on the screen depends on how the bytes were split into reads.
+
+**The fix, if wanted:** in insert mode, open one column before the widened pair is stored, or two on the next row
+(`widen_attached` and `place_widened` in `freminal-buffer/src/buffer/attach.rs`), only inside the margins, as for typed text.
+
+**Trigger:** a user who types Thai or emoji in a program that uses insert mode. **Scope:** Small.
+
+### B.118 — Return `multicell_ops` to 4 Nightly Fuzz Minutes
+
+**Severity: Low** | **Reference: Task 263 (cleanup entry 263.C6, `R263.11`), Task 264 (`R264.23`)**
+
+This is an action to take once, not a fault.
+
+**Trigger:** 14 completed nightly fuzz runs that ran `multicell_ops` for its 8 minutes. The runs began on 2026-12-28, so expect this
+**about 2027-01-10**. The runs are the trigger and the date only an estimate: a night that is skipped, cut short or fails to
+start moves it.
+
+**Why the minutes were raised:** Task 263 taught the target to unpack and check the compressed history when an input ends, and to judge
+a primary screen left behind the alternate one. The saved corpus was collected while it could not see either, so passing it
+says little about them. The four extra minutes were added to the plan, not taken from another target.
+
+**Check before reverting:**
+
+- Coverage (`cov` and `ft`) no longer grows in the last quarter of the target's runs. If it still does, keep the minutes and say so here.
+- No open finding of the target is waiting for a longer run.
+- Task 264 has since changed the target. Comparing insert-mode writes with the same characters written one at a time costs about 30%
+  of its speed, measured by replaying saved inputs, so 4 minutes now do less than they did. It also gained an operation, an
+  EL 0 on wrapped lines.
+
+**The change:** in `fuzz/nightly-plan.txt`, set `multicell_ops` to 4, and remove the two notes marked TEMPORARY. The total then returns from 97
+to 93 minutes. **Scope:** Small.
+
 ---
 
 ## Category C — Remaining Master Plan Tasks

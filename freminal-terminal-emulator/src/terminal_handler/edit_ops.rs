@@ -22,10 +22,6 @@ use freminal_common::buffer_states::buffer_type::BufferType;
 /// could request an arbitrarily large allocation and amount of work.
 const REP_MAX_COUNT: usize = 65_535;
 
-/// Number of cells written per `Buffer::insert_clusters` call while
-/// servicing REP. Bounds the working buffer, independent of the repeat count.
-const REP_CHUNK_LEN: usize = 256;
-
 impl TerminalHandler {
     /// Handle erase in display (ED)
     ///
@@ -92,25 +88,24 @@ impl TerminalHandler {
 
     /// Handle REP (CSI Ps b) — repeat the last graphic character Ps times.
     ///
-    /// `count` is clamped to [`REP_MAX_COUNT`], and the repeats are written in
-    /// fixed-size chunks of [`REP_CHUNK_LEN`] so memory use is O(chunk), never
-    /// O(count). Each repeat is the last cell as it was drawn, with the width it
-    /// was drawn at: a wide character repeats as a wide character, and a base
-    /// with marks attached repeats whole. Successive `Buffer::insert_clusters`
-    /// calls continue exactly where the previous one stopped (the cursor,
-    /// including a pending wrap, is the only state carried between calls), so
-    /// the result is identical to a single call with all `count` characters.
+    /// `count` is clamped to [`REP_MAX_COUNT`]. Each repeat is the last cell
+    /// as it was drawn, with the width it was drawn at: a wide character
+    /// repeats as a wide character, and a base with marks attached repeats
+    /// whole. The repeats are written like typed text, so in insert mode they
+    /// shift the row, as in xterm, whose `CASE_REP` calls `dotext`.
+    ///
+    /// All the repeats go to the buffer in one call. On a full double-width
+    /// line with `DECAWM` off, each call in insert mode can cost up to a row
+    /// width of shifts, so writing the count in pieces multiplies that cost.
+    /// Memory is bounded by [`REP_MAX_COUNT`] clusters (20 bytes each, about
+    /// 1.3 MB), freed on return.
     pub(super) fn handle_repeat_character(&mut self, count: usize) {
         let Some(cluster) = self.last_graphic_char else {
             return;
         };
 
-        let chunk = [cluster; REP_CHUNK_LEN];
-        let mut remaining = count.min(REP_MAX_COUNT);
-        while remaining > 0 {
-            let n = remaining.min(REP_CHUNK_LEN);
-            self.buffer.insert_clusters(&chunk[..n]);
-            remaining -= n;
-        }
+        let repeats = vec![cluster; count.min(REP_MAX_COUNT)];
+        self.buffer
+            .insert_clusters_in_mode(&repeats, self.insert_mode);
     }
 }

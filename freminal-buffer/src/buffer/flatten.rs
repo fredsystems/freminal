@@ -2909,7 +2909,9 @@ impl Buffer {
     /// A range that covers any cell of a text sizing block copies the whole
     /// block's text, once, where the range first reaches it (at the block's
     /// top-left cell when that cell is in the range); the block's other cells
-    /// add nothing. A block whose top row was evicted copies nothing.
+    /// add nothing. A block copies nothing unless every row from its top down
+    /// to the row where the range reaches it is still there, so a block whose
+    /// top row was evicted copies nothing.
     #[must_use]
     pub fn extract_text(
         &self,
@@ -3166,10 +3168,15 @@ impl Buffer {
     /// column)`, with `geometry`) belongs to, unless `copied` says it was
     /// already copied, and record it there.
     ///
-    /// The text lives in the block's top-left cell. A block whose top row was
-    /// evicted has no such cell and copies nothing. `cells` are the cells of
-    /// the row `at` is on, which is the top-left cell's row for a block's first
-    /// row.
+    /// The text lives in the block's top-left cell, and is copied only when
+    /// each row from the block's top to the row of `at` holds, at the block's
+    /// left column, the cell this block has there. A block that lost one of
+    /// those rows copies nothing: the cell above where its top was may belong
+    /// to another block. Rows below `at` are not looked at, because a block
+    /// that lost only those still has its text.
+    ///
+    /// `cells` are the cells of the row `at` is on. No other row is read when
+    /// that is the block's top row, and none is read more than once.
     fn write_block_once(
         &self,
         out: &mut String,
@@ -3197,10 +3204,21 @@ impl Buffer {
             top_row = self.row_cells_for_read(origin_row);
             &top_row[..]
         };
+        let holds_row = |held: &[Cell], dy: u8| {
+            geometry.with_offset(0, dy).is_some_and(|expected| {
+                held.get(origin_col).and_then(Cell::multicell) == Some(expected)
+            })
+        };
         if let Some(top_left) = origin_cells.get(origin_col)
-            && top_left
-                .multicell()
-                .is_some_and(MulticellGeometry::is_origin)
+            && holds_row(origin_cells, 0)
+            && (1..=geometry.dy()).all(|dy| {
+                let row = origin_row + usize::from(dy);
+                if row == row_idx {
+                    holds_row(cells, dy)
+                } else {
+                    holds_row(&self.row_cells_for_read(row), dy)
+                }
+            })
         {
             write!(out, "{}", top_left.tchar().display_with(&self.clusters)).unwrap_or_default();
         }
@@ -6937,6 +6955,137 @@ fg"
         let visible_start = buf.visible_window_start(0);
         assert!(buf.compress_scrollback_block(0, visible_start.min(256)));
         assert_eq!(buf.extract_text(row(0), 0, row(1), 19), "abXcd\nefgh");
+    }
+
+    /// Write a block of `x`, `scale` rows tall and `scale * width` columns
+    /// wide, with its top-left cell at (`col`, `row`).
+    fn put_sized(buf: &mut Buffer, col: usize, row: usize, scale: u8, width: u8) {
+        buf.set_cursor_pos(Some(col), Some(row));
+        buf.insert_multicells(
+            TextSizing {
+                scale: TextScale::new(scale).unwrap(),
+                ..TextSizing::default()
+            },
+            &[MulticellBlock {
+                text: TChar::Ascii(b'x'),
+                width,
+                source: WidthSource::Explicit,
+            }],
+            Irm::Replace,
+        );
+    }
+
+    /// Copy `buf` as it is, then again with its first `rows` rows compacted
+    /// and in a compressed block, and check `check` both times.
+    fn live_and_compressed(mut buf: Buffer, rows: usize, check: impl Fn(&Buffer)) {
+        check(&buf);
+        buf.set_cursor_pos(Some(0), Some(buf.terminal_height() - 1));
+        // One line feed per row puts those rows in the scrollback without
+        // evicting any of them.
+        for _ in 0..rows {
+            buf.handle_lf();
+        }
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        assert!(buf.compress_scrollback_block(0, rows));
+        check(&buf);
+    }
+
+    /// Row 0 is `abcdefghij` and row 1 is `k` followed, on columns 8 and 9,
+    /// by the lower half of a block whose top row was evicted. A second block,
+    /// one row tall and as wide, is then written on row 0 above that half.
+    fn another_block_above_a_lower_half() -> Buffer {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(2);
+        put_sized(&mut buf, 8, 0, 2, 1);
+        for _ in 0..5 {
+            buf.handle_lf();
+        }
+        buf.unscroll_n(2);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.insert_lines(1);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.insert_text(&text("abcdefghijk"));
+        put_sized(&mut buf, 8, 0, 1, 2);
+
+        let below = buf.rows[1].resolve_cell(8).multicell();
+        assert_eq!(below.map(MulticellGeometry::dy), Some(1), "setup");
+        buf
+    }
+
+    #[test]
+    fn a_lower_half_under_another_block_copies_none_of_its_text() {
+        live_and_compressed(another_block_above_a_lower_half(), 2, |buf| {
+            let (top, below) = (buf.row_number_at(0), buf.row_number_at(1));
+            assert_eq!(buf.extract_text(below, 0, below, 9), "k");
+            assert_eq!(buf.extract_block_text(below, 8, below, 9), "");
+            // The block above still copies its own text, once.
+            assert_eq!(buf.extract_text(top, 0, below, 9), "abcdefghxk");
+        });
+    }
+
+    /// A scale 2, width 1 block at columns 2 and 3 of rows 0 and 1 whose top
+    /// row is replaced by the top row of another block of scale 2.
+    fn top_row_from_another_block(col: usize, width: u8) -> Buffer {
+        let mut buf = Buffer::new(20, 3);
+        put_sized(&mut buf, 2, 0, 2, 1);
+        let mut other = Buffer::new(20, 3);
+        put_sized(&mut other, col, 0, 2, width);
+        buf.rows[0] = other.rows[0].clone();
+        buf
+    }
+
+    #[test]
+    fn a_lower_half_under_a_block_of_another_width_copies_nothing() {
+        live_and_compressed(top_row_from_another_block(2, 2), 2, |buf| {
+            assert_eq!(buf.extract_text(row(1), 0, row(1), 19), "");
+            assert_eq!(buf.extract_block_text(row(1), 2, row(1), 3), "");
+        });
+    }
+
+    #[test]
+    fn a_lower_half_under_a_block_at_another_column_copies_nothing() {
+        live_and_compressed(top_row_from_another_block(0, 2), 2, |buf| {
+            assert_eq!(buf.extract_text(row(1), 0, row(1), 19), "");
+            assert_eq!(buf.extract_block_text(row(1), 2, row(1), 3), "");
+        });
+    }
+
+    /// A scale 3 block at columns 2 to 4 of rows 0 to 2, with the rows named
+    /// in `replaced` blanked.
+    fn three_row_block_without(replaced: &[usize]) -> Buffer {
+        let mut buf = Buffer::new(20, 4);
+        put_sized(&mut buf, 2, 0, 3, 1);
+        for &index in replaced {
+            buf.rows[index] = Buffer::new(20, 1).rows[0].clone();
+        }
+        buf
+    }
+
+    #[test]
+    fn a_block_missing_its_middle_row_copies_nothing_from_its_last_row() {
+        live_and_compressed(three_row_block_without(&[1]), 3, |buf| {
+            assert_eq!(buf.extract_text(row(2), 0, row(2), 19), "");
+            assert_eq!(buf.extract_block_text(row(2), 2, row(2), 4), "");
+        });
+    }
+
+    #[test]
+    fn a_whole_block_copied_from_its_lower_rows_gives_its_text_once() {
+        live_and_compressed(three_row_block_without(&[]), 3, |buf| {
+            assert_eq!(buf.extract_text(row(2), 0, row(2), 19), "  x");
+            assert_eq!(buf.extract_text(row(1), 0, row(2), 19), "  x\n");
+            assert_eq!(buf.extract_block_text(row(1), 3, row(2), 4), "x\n");
+        });
+    }
+
+    #[test]
+    fn a_block_missing_lower_rows_still_copies_from_the_rows_down_to_them() {
+        live_and_compressed(three_row_block_without(&[2]), 3, |buf| {
+            assert_eq!(buf.extract_text(row(0), 0, row(0), 19), "  x");
+            assert_eq!(buf.extract_text(row(1), 0, row(1), 19), "  x");
+        });
+        live_and_compressed(three_row_block_without(&[1, 2]), 3, |buf| {
+            assert_eq!(buf.extract_text(row(0), 0, row(0), 19), "  x");
+        });
     }
 
     #[test]

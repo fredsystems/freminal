@@ -13,8 +13,9 @@
 //! sweeps of the cluster table over text made of long grapheme clusters,
 //! command blocks opened and closed at the cursor, small image placements, and
 //! a full reset, and saving screen rows and restoring them at the top of the
-//! screen (XTSAVE and XTRESTORE), and the cut of the text scrollback search
-//! reads.
+//! screen (XTSAVE and XTRESTORE), the cut of the text scrollback search
+//! reads, and an EL 0 on a soft-wrapped line on the screen, which is written
+//! first if there is none (`wrapped_line`).
 //! The driver ([`Session`]) does what the terminal handler does around each
 //! call, so a block or a mark reaches the buffer the way it does from a real
 //! sequence. Reaching a state like "a 3-row block, cut by ICH, then
@@ -162,6 +163,12 @@
 //!   partial ED and a line size change, whatever its cells did; and a text
 //!   write that caused no scroll (either insert mode) ends no wrap. What is not
 //!   held is listed there.
+//! - **Grouped inserts change nothing** (`insert_grouping`): text written in
+//!   insert mode leaves the rows, the cursor, the pending wrap and the
+//!   placements that writing its clusters one at a time leaves. Two replays of
+//!   the operations before the write are built, and the write is made each way
+//!   on one of them. `INSERT_COMPARISONS_PER_INPUT` caps how many writes per
+//!   input are compared.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -186,6 +193,7 @@ mod attribute_change;
 mod cluster_identity;
 mod driver;
 mod erased_wrap;
+mod insert_grouping;
 mod ops;
 mod oracles;
 mod reclaim_text;
@@ -197,11 +205,12 @@ mod straddling_tear;
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod wrapped_line;
 
 pub use driver::{HistoryJudgement, RunFailure, Session};
 pub use ops::{
     AlternateEntry, AttributeChoice, EraseDisplay, EraseLine, Header, Input, MAX_OPS, Op,
-    SCROLLBACK_LIMITS, SNAPSHOT_SPACINGS, decode_input,
+    SCROLLBACK_LIMITS, SNAPSHOT_SPACINGS, WrapColumn, WrapSide, WrapText, decode_input,
 };
 pub use oracles::{FlattenVector, OracleFailure};
 pub use refused_block::RefusedBlockChange;

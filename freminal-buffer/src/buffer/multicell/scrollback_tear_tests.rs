@@ -347,3 +347,61 @@ fn sd_in_a_region_ending_above_the_last_row_erases_a_block_straddling_the_window
 
     assert_eq!(block_rows(&buf), Vec::<usize>::new());
 }
+
+/// The block cells on screen, as `(screen row, column, row within the block)`.
+fn screen_block_cells(buf: &Buffer) -> Vec<(usize, usize, u8)> {
+    let mut found = Vec::new();
+    for screen_row in 0..buf.height {
+        let Some(index) = buf.screen_row_index(screen_row) else {
+            continue;
+        };
+        for (col, cell) in buf.rows[index].cells().iter().enumerate() {
+            if let Some(geometry) = cell.multicell() {
+                found.push((screen_row, col, geometry.dy()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn su_moves_the_top_row_left_of_a_block_whose_lower_row_decaln_overwrote() {
+    let mut buf = Buffer::new(10, 5).with_scrollback_limit(10);
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.insert_multicells(scaled(2), &[block(b'x', 1)], Irm::Replace);
+    buf.set_cursor_pos(Some(0), Some(4));
+    for _ in 0..4 {
+        buf.handle_lf();
+    }
+    buf.screen_alignment_test();
+    buf.unscroll_n(1);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_lines(2);
+    buf.set_scroll_region(2, 3);
+    assert_eq!(
+        screen_block_cells(&buf),
+        [(2, 0, 0), (2, 1, 0)],
+        "setup: only the top row of the block, on the region's bottom row"
+    );
+
+    buf.scroll_region_up_n(1);
+
+    assert_eq!(screen_block_cells(&buf), [(1, 0, 0), (1, 1, 0)]);
+}
+
+#[test]
+fn su_erases_a_whole_block_crossing_the_bottom_edge_of_the_region() {
+    let mut buf = Buffer::new(WIDTH, HEIGHT);
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+    buf.set_scroll_region(2, 3);
+    assert_eq!(
+        screen_block_cells(&buf),
+        [(2, 0, 0), (2, 1, 0), (3, 0, 1), (3, 1, 1)],
+        "setup: the block reaches one row below the region"
+    );
+
+    buf.scroll_region_up_n(1);
+
+    assert_eq!(screen_block_cells(&buf), []);
+}

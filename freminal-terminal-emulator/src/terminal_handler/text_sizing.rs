@@ -61,7 +61,8 @@ impl TerminalHandler {
         if segmented.clusters.is_empty() {
             return;
         }
-        self.insert_clusters_irm_aware(&segmented.clusters);
+        self.buffer
+            .insert_clusters_in_mode(&segmented.clusters, self.insert_mode);
     }
 
     /// Text with a scale above 1 or a fractional scale, and no explicit width:
