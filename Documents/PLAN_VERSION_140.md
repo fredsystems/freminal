@@ -78,6 +78,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -4753,6 +4754,47 @@ bug**: repeats of a held key after a surface closes (item 1), keys delivered aft
 pane is drawn (item 2), keys read before the surface exists (item 3), a release delivered without its
 press (item 4), and one surface still holding an extra frame (item 5). A fix for one does not imply a
 fix for another — **except items 1 and 4, which share one fix, and item 5, which must follow item 4.**
+
+---
+
+## Task 267 — A Covered Dialog Still Answers Keys
+
+**New, found by Task 83's narrow review (`R83.27`). Older than that branch and present on `main`**, so
+it ships in v0.13.4. Split out because **one shared rule should cover all three dialogs**, and because
+it is not Task 266's subject: Task 266 is keys reaching the **shell** past a surface; this is **one key
+answering two dialogs**.
+
+**The fault.** When a prompt opens on top of a dialog, the dialog underneath still reads keys. Measured
+through the frame harness on Task 83's branch with `dev` already typed into Save Layout; `main` carries
+the same code, read rather than run.
+
+| With a prompt on top | What Save Layout does |
+| --- | --- |
+| `Ctrl+Enter` confirms a paste or a close | **Also saves the layout as `dev`** |
+| Enter, which most such prompts ignore | Saves the layout while the prompt stays open |
+| Escape cancels the prompt | Also cancels Save Layout, losing the name |
+| Typing, where the prompt has no text field | Goes into the name behind it |
+
+**It can destroy a file.** If a layout called `dev` already exists, saving replaces it **without
+asking**. The harness showed the name being confirmed; the overwrite itself is read from the save code
+and must be reproduced before the fix is called complete.
+
+**It reaches users.** From reading: a paste can arrive late, closing a window can ask for confirmation,
+and a program can raise a permission prompt at any moment.
+
+**It is not only Save Layout.** The tab rename and tab group editors do the same, and they also fight a
+paste prompt for focus, so typing reaches neither.
+
+**The rule to implement: a covered dialog reads no keys and gives up its text focus.** One rule, all
+three dialogs.
+
+**Two smaller faults belong with it:**
+
+- Escape closing a menu over Save Layout also cancels the prompt.
+- Text arriving in the same frame as an empty Enter is dropped.
+
+**Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
+trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
 
 ---
 
