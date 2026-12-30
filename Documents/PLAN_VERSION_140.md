@@ -3721,13 +3721,15 @@ _Scope:_ `freminal/src/gui/pty.rs`, `Documents/FUTURE_PLANS.md` (B.101 only).
   in the pane's output. A held pane writes no `TerminalReset`; that case has its own test.
 - `PaneResize` is written after the resize, with the size the emulator then has, and once when the pane's
   thread starts, before any of its output.
+- Output applied after the child has exited is recorded too (`259.C3`).
 - This fixes the recording half of B.101 here and not in a cleanup sweep, as `R81.49` intended. The other
   two places B.101 names keep their triggers.
 
 #### 259.3 — The layout recorder
 
 _Scope:_ a new `freminal/src/gui/layout_recorder.rs`, `freminal/src/gui/mod.rs` (the module line),
-`freminal/src/gui/panes/mod.rs`.
+`freminal/src/gui/panes/mod.rs`, and `build_topology_snapshot` in `freminal/src/gui/recording.rs`, so that the
+header and a `WindowLayout` are built by the same code.
 
 - `LayoutRecorder` remembers the last layout written for each window, compares it with the live one without
   building a snapshot, and writes `WindowLayout`, then `PaneClose` for each pane that left. It remembers a
@@ -3744,6 +3746,8 @@ _Scope:_ `freminal/src/gui/app_impl.rs`, `recording.rs`, `frame_drain.rs`, `mod.
   created or closed and a recording starts. A new recording begins with a layout of every window, so a
   file whose layouts are complete can be told from one written before this task.
 - The recorder never holds a recording handle: stopping a recording waits until every handle is gone.
+- Stopping a recording records the layout once more first, so a change made in that frame, or a layout the
+  queue had no room for, is not lost.
 - The `PaneClose` written in `frame_drain.rs` goes; the recorder writes it.
 - Tests drive each action (split, close by key, menu and child exit, focus, zoom, divider, the four moves,
   stack, and tab open, close, switch and reorder) and require the last recorded layout to equal the live
@@ -3785,6 +3789,14 @@ A `reviewer` over the whole branch, every finding fixed or scheduled, then `carg
   message. Freminal always writes the header with field names, so no recording it made is affected. _Fix:_ say
   that the header is not in the named form and exit 1. _Verification:_ a decoder test over that seed.
   _Scheduled:_ 259.6.
+- **`259.C3` — a program's last output can be missing from its recording.** _Surface:_ 259.2, by reading.
+  _Impact:_ output still queued when the child's exit is noticed goes to the screen (`drain_after_child_exit`)
+  and not to the recording. _Fix:_ one helper records and applies a chunk, on both paths. _Verification:_ a test
+  with output queued behind the exit, for a pane that closes and for one that is held. _Scheduled:_ 259.2.
+- **`259.C4` — the notice in a held pane is not in the recording.** _Surface:_ 259.2, by reading. _Impact:_ the
+  screen shows how the child ended, and no event explains that text. It is Freminal's own and not the
+  program's, so recording it as output would mislead. _Fix:_ `FREC_FORMAT.md` says so. _Verification:_ reading.
+  _Scheduled:_ 259.7.
 
 ---
 
