@@ -871,16 +871,16 @@ below capture _why_ the format is shaped this way.
    one `BufWriter<File>` to guarantee ordering and avoid multi-writer
    synchronization. PTY threads, GUI thread, and input thread all send to
    the channel; the writer drains it.
-5. **Mouse move debouncing.** `MouseMove` is coalesced to ~10 Hz with a
-   `coalesced_count` field so the information that the mouse was moving is
-   preserved without flooding the recording.
+5. **Mouse moves are not debounced.** The plan was to coalesce `MouseMove` to
+   ~10 Hz. That was never built: every move is written, and `coalesced_count`
+   is always 1.
 6. **Seek index retained despite no playback.** External tooling benefits
    enormously from random access — analyzing a long recording for a
    specific timestamp or topology event would otherwise require a full
    scan. The index is cheap to produce at finalization.
-7. **Topology events are first-class.** WindowCreate/TabCreate/PaneSplit etc
-   are distinct event types, not embedded in a metadata blob. This lets
-   analysis tools filter to topology-only with trivial code.
+7. **The layout is recorded as a result, not as actions.** The event types this
+   version defined for single changes were never written. See "Recording Layout
+   Changes (Task 259)".
 8. **`winit::window::WindowId` not serialized.** The opaque type is not
    serializable and could change representation across winit versions. A
    monotonic `u32` assigned per recording is stable and small.
@@ -8075,6 +8075,30 @@ passed: `--all-targets` turns dev-dependency features (`test-utils`) on for the 
   only non-test caller is the rsync basis, which needs a link count and device and inode of an
   open handle, which `std` offers on unix only. They carry
   `#[cfg(any(unix, test, feature = "test-utils"))]`, with no `#[allow(dead_code)]`.
+
+---
+
+## Recording Layout Changes (Task 259)
+
+The events are in `FREC_FORMAT.md` ("Following the layout"). These are the reasons.
+
+- **One event carries a window's whole resulting layout** (`WindowLayout`), written when the live tree differs from
+  the last one recorded. The alternative was an event per action.
+  - An action such as moving a pane would make every reader reimplement Freminal's tree operations, and a test that
+    did the same would share their faults.
+  - The recorder drops events when its queue is full. A lost action leaves the tree wrong from then on; a lost layout
+    is repaired by the next one.
+  - About 25 places change the tree. Comparing needs no call at any of them, so a new one cannot be forgotten. Six
+    event types defined for single changes had never been written by any code, which is how the gap arose.
+- **What that gives up:** the cause of a change is not in the file, and a change undone within a frame is not seen.
+- **`LayoutRecorder` is an `Option` that is `Some` only while recording.** With no recording there is nothing to
+  compare with, so no tree is read. It must never hold a `RecordingHandle`: stopping waits until every handle is gone.
+- **Recording starts and stops at the end of a frame.** The window being drawn is out of the window map during its
+  frame, so a header built there lacked the window the user started the recording in.
+- **The format stays at version 3.** A version change makes readers refuse the whole file, while an unknown event type
+  can be stepped over.
+- **A reset that does nothing is not recorded.** A recording that claims a reset that did not happen misleads, which is
+  worse than one that lacks it.
 
 ---
 

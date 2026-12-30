@@ -14,7 +14,6 @@ use freminal_common::config::CommandBlocksConfig;
 use freminal_common::geometry::Rect;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
-use freminal_terminal_emulator::recording::RecordingSwap;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::{GlContextState, WindowId};
 use tracing::{debug, error, trace, warn};
@@ -131,10 +130,9 @@ fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneI
 /// the end of the frame.
 pub(super) fn close_dead_panes_and_record_visibility(
     win: &mut PerWindowState,
-    recording_swap: &RecordingSwap,
     restored_session: &mut RestoredSession,
 ) -> DeadPaneOutcome {
-    let outcome = process_dead_panes(win, recording_swap, restored_session);
+    let outcome = process_dead_panes(win, restored_session);
     if outcome == DeadPaneOutcome::Continue {
         pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
     }
@@ -1277,8 +1275,6 @@ impl freminal_windowing::App for FreminalGui {
                     initial.window_post,
                 );
             }
-
-            self.emit_window_create_recording(window_id, inner_size);
         } else {
             // Subsequent window — check if a layout window is waiting, otherwise
             // spawn a default single-pane PTY tab.
@@ -1564,20 +1560,11 @@ impl freminal_windowing::App for FreminalGui {
         // call has no GL context current, `on_window_destroying` will.
         // Stop the OSC 99 wake-up targeting the closing window.
         self.notify_wake.unregister(window_id);
+        // Before the removal: its last layout can only be read from the map.
+        self.record_window_closing(window_id);
         if let Some(win) = self.windows.remove(&window_id) {
             self.closing_window_gl
                 .insert(window_id, win.into_gl_teardown());
-        }
-
-        // Emit WindowClose recording event (only for known windows), and clean up the mapping.
-        if let Some(rec_wid) = self.recording_window_ids.remove(&window_id)
-            && let Some(h) = self.recording_swap.load_full()
-        {
-            h.emit(
-                freminal_terminal_emulator::recording::EventPayload::WindowClose {
-                    window_id: rec_wid,
-                },
-            );
         }
 
         true
@@ -1651,15 +1638,7 @@ impl freminal_windowing::App for FreminalGui {
         gl: &glow::Context,
         context: GlContextState,
     ) {
-        // Idempotent with `on_close_requested`; this also covers a window that
-        // is destroyed without a close request.
-        self.notify_wake.unregister(window_id);
-        let teardown = self.closing_window_gl.remove(&window_id).or_else(|| {
-            self.windows
-                .remove(&window_id)
-                .map(PerWindowState::into_gl_teardown)
-        });
-        if let Some(teardown) = teardown {
+        if let Some(teardown) = self.retire_destroyed_window(window_id) {
             // A window whose context could not be made current must not issue
             // a single GL call: with unshared contexts the names it holds may
             // belong to another window's objects. Drop the handles instead.
@@ -1946,11 +1925,244 @@ impl freminal_windowing::App for FreminalGui {
             .and_then(|win| win.pending_terminal_requested_delay.take())
     }
 
+    fn update(
+        &mut self,
+        window_id: WindowId,
+        ctx: &egui::Context,
+        gl: &glow::Context,
+        handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        self.update_frame(window_id, ctx, gl, handle);
+        // Out here so that every return of the frame is covered, the Settings
+        // window's too.
+        self.finish_recording_pass(handle);
+    }
+
+    fn raw_input_hook(&mut self, _window_id: WindowId, raw_input: &mut egui::RawInput) {
+        // Override egui's predicted frame time to zero.
+        //
+        // egui's `request_repaint_after(delay)` subtracts `predicted_dt`
+        // (~16.7 ms at the default 1/60) from the requested delay to avoid
+        // "overshooting" into the next frame.  With vsync disabled (see the
+        // `native_options.vsync = false` below), this subtraction collapses
+        // any delay ≤ 16.7 ms to zero — turning every repaint request into
+        // an immediate repaint and driving the frame rate to hundreds of FPS
+        // during active PTY output.
+        //
+        // Setting `predicted_dt = 0` disables the subtraction, so our delays
+        // are honoured exactly:
+        //   - 8 ms  (PTY thread after each batch)  → ~120 FPS cap
+        //   - 16 ms (GUI on a content change)       → ~60 FPS cap
+        //   - 500 ms (cursor blink)                 → ~2 FPS
+        //   - no request (true idle, steady cursor)  → 0 FPS
+        raw_input.predicted_dt = 0.0;
+    }
+
+    fn on_raw_key_event(&mut self, window_id: WindowId, event: freminal_windowing::RawKeyEvent) {
+        // Queue only -- do NOT encode here. This callback fires
+        // at winit-event time, outside the render/`update()` path where the
+        // active pane and its snapshot are in scope. The queue is drained and
+        // encoded on the render path in `update()` (see
+        // `terminal::input::drain_pending_raw_keys`).
+        //
+        // No explicit repaint request is needed here: `event_loop.rs`'s
+        // `KeyboardInput` intercept already requests the window's next frame
+        // immediately after calling this method, so a repaint (and therefore
+        // a drain) is already guaranteed this cycle.
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            trace!(?window_id, "raw key event for unknown window; dropping");
+            return;
+        };
+        win.pending_raw_keys.push(event);
+    }
+
+    fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
+        // Queue only: the record is resolved against the frame's egui events
+        // at the top of `update()` (see `KeyIdentityTable::resolve_pass`). A
+        // window with no `PerWindowState` (the settings window, or one being
+        // torn down) has no terminal input to describe.
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            trace!(?window_id, "key record for unknown window; dropping");
+            return;
+        };
+        win.pending_key_records.push(record);
+    }
+
+    /// Synchronous, out-of-frame pointer-motion observation.
+    /// Records the pointer position window-side (so a press can be classified
+    /// as over chrome or over the terminal), resolves the active pane of the
+    /// active tab (mirroring the frame-time active-pane routing exactly — see
+    /// `terminal::pty_mouse_report::maybe_send_immediate_motion_report`'s
+    /// doc for the full gate list) and delegates the report decision/send
+    /// to that function, which has no access to `FreminalGui` itself.
+    fn on_pointer_moved(
+        &mut self,
+        window_id: WindowId,
+        event: freminal_windowing::PointerMotionEvent,
+    ) {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return;
+        };
+        // Remember where the pointer is before anything can return early: a
+        // press carries no position, so `on_pointer_button` classifies it
+        // from this.
+        win.last_pointer_pos = Some(event.pos);
+        // Tell a pane the pointer has just left (the mouse-leave report). This
+        // runs first and leaves the active pane's own motion report below
+        // untouched.
+        panes::pointer_hover::track_pointer_motion(win, event.pos, event.modifiers);
+        // The held-button identity is
+        // window-owned (`held_pointer_button`), not pane-owned — read it
+        // here, before resolving the pane, and pass it through explicitly.
+        let held_button = win.held_pointer_button;
+        let pane_id = win.tabs.active_tab().active_pane;
+        let report_inputs = win.published.pane_pointer_report_inputs(pane_id);
+        let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) else {
+            return;
+        };
+        // A held pane's child has ended: motion reports are dropped, and
+        // unlike keys they never close the pane.
+        if !pane.life.accepts_reports() {
+            return;
+        }
+        let snap = pane.arc_swap.load();
+        crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report(
+            &mut pane.view_state,
+            &snap,
+            &pane.input_tx,
+            report_inputs,
+            held_button,
+            event,
+        );
+    }
+
+    /// Synchronous, out-of-frame pointer-button observation.
+    /// Updates the WINDOW-owned held-button state (see `PerWindowState::held_pointer_button`'s doc for why this is not
+    /// pane-owned), used by `on_pointer_moved`'s `?1002`/`?1003`
+    /// reporting; does not itself emit any PTY report.
+    ///
+    /// A press is classified here, at the press, as beginning over window
+    /// chrome or over the terminal, using the last position
+    /// `on_pointer_moved` recorded and the same chrome test the windowing
+    /// layer's chrome-drag latch uses ([`Self::is_chrome_interactive_at`]).
+    /// The classification cannot wait for a frame: the motion that carries the
+    /// pointer from a tab label into the terminal can arrive before the next
+    /// frame has seen the press, and the previous frame's published inputs
+    /// know nothing of it. A press with no known position counts as a
+    /// terminal press, which keeps the terminal's ordinary handling for a
+    /// press the window never saw a motion for. Which pane's program saw the
+    /// press is not decided here: the pane's own `reported_presses` records it.
+    fn on_pointer_button(
+        &mut self,
+        window_id: WindowId,
+        event: freminal_windowing::PointerButtonEvent,
+    ) {
+        let over_chrome = self
+            .windows
+            .get(&window_id)
+            .and_then(|win| win.last_pointer_pos)
+            .map(|pos| self.is_chrome_interactive_at(window_id, pos));
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return;
+        };
+        let origin = match over_chrome {
+            Some(true) => PressOrigin::Chrome,
+            Some(false) | None => PressOrigin::Terminal,
+        };
+        win.held_pointer_button = super::window::next_held_pointer_button(
+            win.held_pointer_button,
+            event.button,
+            event.action,
+            event.modifiers,
+            origin,
+        );
+        // A release ends the drag at once, but the frame is what reports it.
+        // Until then a quick re-press leaves the slot `Reported`, which would
+        // let a motion in the gap pass the drag gate ahead of the new press's
+        // report. Only the shown tab's panes can hold `Reported`: every other
+        // pane's records are forgotten each frame.
+        if event.action == freminal_windowing::PointerButtonAction::Released {
+            let button = super::window::egui_button_from_windowing(event.button);
+            let walked = win
+                .tabs
+                .active_tab_mut()
+                .pane_tree
+                .try_for_each_pane_mut(|pane| {
+                    pane.view_state
+                        .reported_presses
+                        .note_release_pending(button);
+                    // The gesture is over: a drag motion held for it must not
+                    // be delivered for a quick re-press of the button.
+                    pane.view_state.pending_drag_motion = None;
+                    std::ops::ControlFlow::<()>::Continue(())
+                });
+            if let Err(err) = walked {
+                debug!("the active tab has no pane tree to note a release in: {err}");
+            }
+        }
+    }
+
+    /// Reset window-owned held-button
+    /// state and the active pane's immediate-report position baseline when
+    /// pointer presence over this window is lost (the pointer left the
+    /// window, or the window lost focus). Without this, re-entry or
+    /// focus-regain could preserve a phantom held button (a `?1002` drag
+    /// that visually never ended) or wrongly suppress the first `?1003`
+    /// report after return by comparing it against a stale pre-loss
+    /// position. The existing frame-time resets (`Event::PointerGone`,
+    /// `Event::WindowFocused(false)` in `write_input_to_terminal`) are
+    /// unaffected and still run — this is the out-of-frame counterpart for
+    /// the state those never touched.
+    ///
+    /// Both `PointerPresenceLoss` reasons reset identically: once the
+    /// pointer has left the window, or the window has lost focus, neither
+    /// the currently-recorded held button nor its eventual release can be
+    /// trusted to still describe a real, in-progress gesture (the matching
+    /// release might land over a different window, or not be delivered
+    /// here at all while unfocused). Matching both variants explicitly
+    /// (rather than folding them into one unconditional reset) keeps this
+    /// exhaustive: a future third reason that needs different handling
+    /// becomes a compile error here instead of a silent gap.
+    fn on_pointer_presence_lost(
+        &mut self,
+        window_id: WindowId,
+        reason: freminal_windowing::PointerPresenceLoss,
+    ) {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return;
+        };
+        match reason {
+            // The pane under the pointer is told it left, before the
+            // held-button state below is reset: a leave is not reported while
+            // a button is held.
+            freminal_windowing::PointerPresenceLoss::LeftWindow => {
+                panes::pointer_hover::report_window_leave(win);
+            }
+            // The pointer has not moved, so it is still over its pane: a later
+            // real leave must still find the hover record.
+            freminal_windowing::PointerPresenceLoss::FocusLost => {}
+        }
+        win.held_pointer_button = None;
+        // The last position is as untrustworthy as the held press: a later
+        // press must not be classified from where the pointer was before it
+        // left.
+        win.last_pointer_pos = None;
+        let pane_id = win.tabs.active_tab().active_pane;
+        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) {
+            pane.view_state.immediate_mouse_report.reset();
+        }
+    }
+}
+
+impl FreminalGui {
+    /// One frame of `window_id`: the body of
+    /// [`App::update`](freminal_windowing::App::update).
+    //
     // Inherently large: the main per-frame UI function handles menu bar, settings modal, window
     // manipulation drain, terminal widget layout, and resize detection — all in one pass over
     // the shared snapshot. Artificial sub-functions would not reduce the coupling.
     #[allow(clippy::too_many_lines)]
-    fn update(
+    fn update_frame(
         &mut self,
         window_id: WindowId,
         ctx: &egui::Context,
@@ -2357,11 +2569,7 @@ impl freminal_windowing::App for FreminalGui {
         // Closing the active tab reveals a hidden one, so the same helper records
         // which panes are shown before any snapshot is loaded for drawing (see
         // `close_dead_panes_and_record_visibility`).
-        match close_dead_panes_and_record_visibility(
-            &mut win,
-            &self.recording_swap,
-            &mut self.restored_session,
-        ) {
+        match close_dead_panes_and_record_visibility(&mut win, &mut self.restored_session) {
             DeadPaneOutcome::Continue => {}
             DeadPaneOutcome::CloseWindow => {
                 // Reinserts without draining `win.lifecycle_requests`.
@@ -5051,221 +5259,6 @@ impl freminal_windowing::App for FreminalGui {
         // drawn) is shown by a frame in every window that displays toasts.
         self.wake_toast_displays(handle);
     }
-
-    fn raw_input_hook(&mut self, _window_id: WindowId, raw_input: &mut egui::RawInput) {
-        // Override egui's predicted frame time to zero.
-        //
-        // egui's `request_repaint_after(delay)` subtracts `predicted_dt`
-        // (~16.7 ms at the default 1/60) from the requested delay to avoid
-        // "overshooting" into the next frame.  With vsync disabled (see the
-        // `native_options.vsync = false` below), this subtraction collapses
-        // any delay ≤ 16.7 ms to zero — turning every repaint request into
-        // an immediate repaint and driving the frame rate to hundreds of FPS
-        // during active PTY output.
-        //
-        // Setting `predicted_dt = 0` disables the subtraction, so our delays
-        // are honoured exactly:
-        //   - 8 ms  (PTY thread after each batch)  → ~120 FPS cap
-        //   - 16 ms (GUI on a content change)       → ~60 FPS cap
-        //   - 500 ms (cursor blink)                 → ~2 FPS
-        //   - no request (true idle, steady cursor)  → 0 FPS
-        raw_input.predicted_dt = 0.0;
-    }
-
-    fn on_raw_key_event(&mut self, window_id: WindowId, event: freminal_windowing::RawKeyEvent) {
-        // Queue only -- do NOT encode here. This callback fires
-        // at winit-event time, outside the render/`update()` path where the
-        // active pane and its snapshot are in scope. The queue is drained and
-        // encoded on the render path in `update()` (see
-        // `terminal::input::drain_pending_raw_keys`).
-        //
-        // No explicit repaint request is needed here: `event_loop.rs`'s
-        // `KeyboardInput` intercept already requests the window's next frame
-        // immediately after calling this method, so a repaint (and therefore
-        // a drain) is already guaranteed this cycle.
-        let Some(win) = self.windows.get_mut(&window_id) else {
-            trace!(?window_id, "raw key event for unknown window; dropping");
-            return;
-        };
-        win.pending_raw_keys.push(event);
-    }
-
-    fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
-        // Queue only: the record is resolved against the frame's egui events
-        // at the top of `update()` (see `KeyIdentityTable::resolve_pass`). A
-        // window with no `PerWindowState` (the settings window, or one being
-        // torn down) has no terminal input to describe.
-        let Some(win) = self.windows.get_mut(&window_id) else {
-            trace!(?window_id, "key record for unknown window; dropping");
-            return;
-        };
-        win.pending_key_records.push(record);
-    }
-
-    /// Synchronous, out-of-frame pointer-motion observation.
-    /// Records the pointer position window-side (so a press can be classified
-    /// as over chrome or over the terminal), resolves the active pane of the
-    /// active tab (mirroring the frame-time active-pane routing exactly — see
-    /// `terminal::pty_mouse_report::maybe_send_immediate_motion_report`'s
-    /// doc for the full gate list) and delegates the report decision/send
-    /// to that function, which has no access to `FreminalGui` itself.
-    fn on_pointer_moved(
-        &mut self,
-        window_id: WindowId,
-        event: freminal_windowing::PointerMotionEvent,
-    ) {
-        let Some(win) = self.windows.get_mut(&window_id) else {
-            return;
-        };
-        // Remember where the pointer is before anything can return early: a
-        // press carries no position, so `on_pointer_button` classifies it
-        // from this.
-        win.last_pointer_pos = Some(event.pos);
-        // Tell a pane the pointer has just left (the mouse-leave report). This
-        // runs first and leaves the active pane's own motion report below
-        // untouched.
-        panes::pointer_hover::track_pointer_motion(win, event.pos, event.modifiers);
-        // The held-button identity is
-        // window-owned (`held_pointer_button`), not pane-owned — read it
-        // here, before resolving the pane, and pass it through explicitly.
-        let held_button = win.held_pointer_button;
-        let pane_id = win.tabs.active_tab().active_pane;
-        let report_inputs = win.published.pane_pointer_report_inputs(pane_id);
-        let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) else {
-            return;
-        };
-        // A held pane's child has ended: motion reports are dropped, and
-        // unlike keys they never close the pane.
-        if !pane.life.accepts_reports() {
-            return;
-        }
-        let snap = pane.arc_swap.load();
-        crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report(
-            &mut pane.view_state,
-            &snap,
-            &pane.input_tx,
-            report_inputs,
-            held_button,
-            event,
-        );
-    }
-
-    /// Synchronous, out-of-frame pointer-button observation.
-    /// Updates the WINDOW-owned held-button state (see `PerWindowState::held_pointer_button`'s doc for why this is not
-    /// pane-owned), used by `on_pointer_moved`'s `?1002`/`?1003`
-    /// reporting; does not itself emit any PTY report.
-    ///
-    /// A press is classified here, at the press, as beginning over window
-    /// chrome or over the terminal, using the last position
-    /// `on_pointer_moved` recorded and the same chrome test the windowing
-    /// layer's chrome-drag latch uses ([`Self::is_chrome_interactive_at`]).
-    /// The classification cannot wait for a frame: the motion that carries the
-    /// pointer from a tab label into the terminal can arrive before the next
-    /// frame has seen the press, and the previous frame's published inputs
-    /// know nothing of it. A press with no known position counts as a
-    /// terminal press, which keeps the terminal's ordinary handling for a
-    /// press the window never saw a motion for. Which pane's program saw the
-    /// press is not decided here: the pane's own `reported_presses` records it.
-    fn on_pointer_button(
-        &mut self,
-        window_id: WindowId,
-        event: freminal_windowing::PointerButtonEvent,
-    ) {
-        let over_chrome = self
-            .windows
-            .get(&window_id)
-            .and_then(|win| win.last_pointer_pos)
-            .map(|pos| self.is_chrome_interactive_at(window_id, pos));
-        let Some(win) = self.windows.get_mut(&window_id) else {
-            return;
-        };
-        let origin = match over_chrome {
-            Some(true) => PressOrigin::Chrome,
-            Some(false) | None => PressOrigin::Terminal,
-        };
-        win.held_pointer_button = super::window::next_held_pointer_button(
-            win.held_pointer_button,
-            event.button,
-            event.action,
-            event.modifiers,
-            origin,
-        );
-        // A release ends the drag at once, but the frame is what reports it.
-        // Until then a quick re-press leaves the slot `Reported`, which would
-        // let a motion in the gap pass the drag gate ahead of the new press's
-        // report. Only the shown tab's panes can hold `Reported`: every other
-        // pane's records are forgotten each frame.
-        if event.action == freminal_windowing::PointerButtonAction::Released {
-            let button = super::window::egui_button_from_windowing(event.button);
-            let walked = win
-                .tabs
-                .active_tab_mut()
-                .pane_tree
-                .try_for_each_pane_mut(|pane| {
-                    pane.view_state
-                        .reported_presses
-                        .note_release_pending(button);
-                    // The gesture is over: a drag motion held for it must not
-                    // be delivered for a quick re-press of the button.
-                    pane.view_state.pending_drag_motion = None;
-                    std::ops::ControlFlow::<()>::Continue(())
-                });
-            if let Err(err) = walked {
-                debug!("the active tab has no pane tree to note a release in: {err}");
-            }
-        }
-    }
-
-    /// Reset window-owned held-button
-    /// state and the active pane's immediate-report position baseline when
-    /// pointer presence over this window is lost (the pointer left the
-    /// window, or the window lost focus). Without this, re-entry or
-    /// focus-regain could preserve a phantom held button (a `?1002` drag
-    /// that visually never ended) or wrongly suppress the first `?1003`
-    /// report after return by comparing it against a stale pre-loss
-    /// position. The existing frame-time resets (`Event::PointerGone`,
-    /// `Event::WindowFocused(false)` in `write_input_to_terminal`) are
-    /// unaffected and still run — this is the out-of-frame counterpart for
-    /// the state those never touched.
-    ///
-    /// Both `PointerPresenceLoss` reasons reset identically: once the
-    /// pointer has left the window, or the window has lost focus, neither
-    /// the currently-recorded held button nor its eventual release can be
-    /// trusted to still describe a real, in-progress gesture (the matching
-    /// release might land over a different window, or not be delivered
-    /// here at all while unfocused). Matching both variants explicitly
-    /// (rather than folding them into one unconditional reset) keeps this
-    /// exhaustive: a future third reason that needs different handling
-    /// becomes a compile error here instead of a silent gap.
-    fn on_pointer_presence_lost(
-        &mut self,
-        window_id: WindowId,
-        reason: freminal_windowing::PointerPresenceLoss,
-    ) {
-        let Some(win) = self.windows.get_mut(&window_id) else {
-            return;
-        };
-        match reason {
-            // The pane under the pointer is told it left, before the
-            // held-button state below is reset: a leave is not reported while
-            // a button is held.
-            freminal_windowing::PointerPresenceLoss::LeftWindow => {
-                panes::pointer_hover::report_window_leave(win);
-            }
-            // The pointer has not moved, so it is still over its pane: a later
-            // real leave must still find the hover record.
-            freminal_windowing::PointerPresenceLoss::FocusLost => {}
-        }
-        win.held_pointer_button = None;
-        // The last position is as untrustworthy as the held press: a later
-        // press must not be classified from where the pointer was before it
-        // left.
-        win.last_pointer_pos = None;
-        let pane_id = win.tabs.active_tab().active_pane;
-        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) {
-            pane.view_state.immediate_mouse_report.reset();
-        }
-    }
 }
 
 /// Whether a frame had to rebuild its window's chrome style.
@@ -5532,13 +5525,15 @@ impl FreminalGui {
         // The toast waits for a real frame: its lifetime would run out unseen
         // while every window's frames are withheld.
         self.notice_recording_failure();
-        if self.settings_window_id == Some(window_id) {
-            return;
+        if self.settings_window_id != Some(window_id) {
+            match self.run_frameless_pass(window_id, geometry, host, now, system_notifications) {
+                DeadPaneOutcome::Continue => {}
+                DeadPaneOutcome::CloseWindow => host.request_close(window_id),
+            }
         }
-        match self.run_frameless_pass(window_id, geometry, host, now, system_notifications) {
-            DeadPaneOutcome::Continue => {}
-            DeadPaneOutcome::CloseWindow => host.request_close(window_id),
-        }
+        // For the Settings window too: a notification activated before this
+        // pass can have changed another window's focus.
+        self.record_layouts();
     }
 
     /// The work of a window that is asked for frames and gets none, for
@@ -5662,11 +5657,7 @@ impl FreminalGui {
             host.request_user_attention(window_id, egui::UserAttentionType::Informational);
         }
 
-        let outcome = close_dead_panes_and_record_visibility(
-            &mut win,
-            &self.recording_swap,
-            &mut self.restored_session,
-        );
+        let outcome = close_dead_panes_and_record_visibility(&mut win, &mut self.restored_session);
         if outcome == DeadPaneOutcome::Continue {
             if let Some(facts) = win.last_viewport_facts.as_mut() {
                 let (cell_w, cell_h) = win.terminal_widget.cell_size();
@@ -5858,6 +5849,26 @@ impl FreminalGui {
             repaint_handle,
         );
         self.insert_terminal_window(window_id, win);
+        self.emit_window_create_recording(window_id, inner_size);
+    }
+
+    /// Everything [`App::on_window_destroying`](freminal_windowing::App::on_window_destroying)
+    /// does short of GL: what is left of the window's state is consumed, and
+    /// its teardown handles returned.
+    pub(super) fn retire_destroyed_window(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<super::renderer::WindowGlTeardown> {
+        // Idempotent with `on_close_requested`; this also covers a window that
+        // is destroyed without a close request.
+        self.notify_wake.unregister(window_id);
+        self.closing_window_gl.remove(&window_id).or_else(|| {
+            // Still in the map at exit: write its last layout while it is.
+            self.record_window_destroyed(window_id);
+            self.windows
+                .remove(&window_id)
+                .map(PerWindowState::into_gl_teardown)
+        })
     }
 
     /// Add a newly created terminal window's state to `self.windows` and make

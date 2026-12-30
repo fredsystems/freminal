@@ -206,6 +206,9 @@ bounds each against the bytes that are present before allocating, and for v3:
   above it is rejected before the offending block is inflated.
 - Inflation stops one byte past `raw_len`, so a compression bomb cannot expand
   beyond these caps.
+- MessagePack nesting is limited to 128 levels (`MAX_NESTING_DEPTH`) in the
+  header and in every event, which bounds the stack a pane tree can use. That is
+  room for 119 nested splits in the header and 121 in a `WindowLayout`.
 - `total events` in the footer must equal the number of events parsed, and the
   seek index must have exactly one entry per block, in order, with each
   `file_offset` the offset of that block's header and each `timestamp_us` the
@@ -236,6 +239,9 @@ the Rust reader. The intended differences:
   accepts an empty block (`raw_len` 0 with an empty zlib stream).
 - It tolerates event payloads that do not decode (they are shown as raw hex) and
   trusts the type byte of each record.
+- Its nesting limit is the MessagePack library's, not 128. A header nested past it
+  is an error; an event is shown as raw hex, and `--summary` counts the layouts it
+  could not read.
 
 ---
 
@@ -305,9 +311,12 @@ The initial topology captures the window/tab/pane tree at recording start. A
 recording toggled on from a running session (the `toggle_recording` action)
 snapshots the live tree. A recording started with `--recording-path` begins
 before any window exists, so its initial topology is empty and the windows
-arrive as `WindowCreate` events. Later topology changes are meant to be
-captured as events, but only `WindowCreate`, `WindowClose`, `PaneClose` and
-`PaneResize` are currently written (see the table below).
+arrive as `WindowCreate` events. Later changes arrive as `WindowLayout` events,
+which hold the same `WindowSnapshot` as the header (see "Following the layout").
+
+`direction` is `Horizontal` when `first` is to the left of `second`, and
+`Vertical` when `first` is above `second`. `ratio` is the share of the space
+that `first` gets. `shell` is always null, and so is `cwd` in a `WindowLayout`.
 
 ---
 
@@ -336,31 +345,76 @@ string.
 
 ### Event Types
 
-| Type ID | Name           | Payload                                                                                                                  | Written                        |
-| ------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
-| 0x01    | PtyOutput      | pane_id: u32, data: [u8]                                                                                                 | yes                            |
-| 0x02    | PtyInput       | pane_id: u32, data: [u8]                                                                                                 | yes                            |
-| 0x03    | PaneResize     | pane_id: u32, cols: u32, rows: u32                                                                                       | yes                            |
-| 0x04    | WindowResize   | window_id: u32, width_px: u32, height_px: u32                                                                            | defined, not currently written |
-| 0x05    | TabCreate      | window_id: u32, tab_id: u32, pane_id: u32, cols: u32, rows: u32                                                          | defined, not currently written |
-| 0x06    | TabClose       | window_id: u32, tab_id: u32                                                                                              | defined, not currently written |
-| 0x07    | PaneSplit      | window_id: u32, parent_pane: u32, new_pane: u32, direction: "Horizontal" or "Vertical", ratio: f32, cols: u32, rows: u32 | defined, not currently written |
-| 0x08    | PaneClose      | pane_id: u32                                                                                                             | yes                            |
-| 0x09    | FocusChange    | window_id: u32, tab_id: u32, pane_id: u32                                                                                | defined, not currently written |
-| 0x0A    | ZoomToggle     | window_id: u32, tab_id: u32, pane_id: u32, zoomed: bool                                                                  | defined, not currently written |
-| 0x0B    | TabSwitch      | window_id: u32, tab_id: u32                                                                                              | defined, not currently written |
-| 0x0C    | ThemeChange    | theme_name: String                                                                                                       | defined, not currently written |
-| 0x0D    | KeyboardInput  | window_id: u32, pane_id: u32, key_name: String, modifiers: u8, encoded: [u8]                                             | yes                            |
-| 0x0E    | MouseMove      | window_id: u32, pane_id: u32, x: u32, y: u32, coalesced_count: u32                                                       | yes                            |
-| 0x0F    | MouseButton    | window_id: u32, pane_id: u32, button: u8, pressed: bool, x: u32, y: u32                                                  | yes                            |
-| 0x10    | MouseScroll    | window_id: u32, pane_id: u32, delta_x: f32, delta_y: f32                                                                 | yes                            |
-| 0x11    | WindowCreate   | window_id: u32, width_px: u32, height_px: u32, x: i32, y: i32                                                            | yes                            |
-| 0x12    | WindowClose    | window_id: u32                                                                                                           | yes                            |
-| 0x13    | WindowFocus    | window_id: u32, focused: bool                                                                                            | defined, not currently written |
-| 0x14    | ClipboardPaste | pane_id: u32, data: [u8]                                                                                                 | defined, not currently written |
-| 0x15    | BellEvent      | pane_id: u32, bell_type: u8                                                                                              | defined, not currently written |
-| 0x16    | SelectionEvent | pane_id: u32, start_row: u32, start_col: u32, end_row: u32, end_col: u32, is_block: bool                                 | yes                            |
-| 0x17    | WindowMove     | window_id: u32, x: i32, y: i32                                                                                           | defined, not currently written |
+| Type ID | Name            | Payload                                                                                  | Written                        |
+| ------- | --------------- | ---------------------------------------------------------------------------------------- | ------------------------------ |
+| 0x01    | PtyOutput       | pane_id: u32, data: [u8]                                                                 | yes                            |
+| 0x02    | PtyInput        | pane_id: u32, data: [u8]                                                                 | yes                            |
+| 0x03    | PaneResize      | pane_id: u32, cols: u32, rows: u32                                                       | yes                            |
+| 0x04    | WindowResize    | window_id: u32, width_px: u32, height_px: u32                                            | defined, not currently written |
+| 0x08    | PaneClose       | pane_id: u32                                                                             | yes                            |
+| 0x0C    | ThemeChange     | theme_name: String                                                                       | defined, not currently written |
+| 0x0D    | KeyboardInput   | window_id: u32, pane_id: u32, key_name: String, modifiers: u8, encoded: [u8]             | yes                            |
+| 0x0E    | MouseMove       | window_id: u32, pane_id: u32, x: u32, y: u32, coalesced_count: u32                       | yes                            |
+| 0x0F    | MouseButton     | window_id: u32, pane_id: u32, button: u8, pressed: bool, x: u32, y: u32                  | yes                            |
+| 0x10    | MouseScroll     | window_id: u32, pane_id: u32, delta_x: f32, delta_y: f32                                 | yes                            |
+| 0x11    | WindowCreate    | window_id: u32, width_px: u32, height_px: u32, x: i32, y: i32                            | yes                            |
+| 0x12    | WindowClose     | window_id: u32                                                                           | yes                            |
+| 0x13    | WindowFocus     | window_id: u32, focused: bool                                                            | defined, not currently written |
+| 0x14    | ClipboardPaste  | pane_id: u32, data: [u8]                                                                 | defined, not currently written |
+| 0x15    | BellEvent       | pane_id: u32, bell_type: u8                                                              | defined, not currently written |
+| 0x16    | SelectionEvent  | pane_id: u32, start_row: u32, start_col: u32, end_row: u32, end_col: u32, is_block: bool | yes                            |
+| 0x17    | WindowMove      | window_id: u32, x: i32, y: i32                                                           | defined, not currently written |
+| 0x18    | WindowLayout    | window: WindowSnapshot (see "Metadata Block")                                            | yes                            |
+| 0x19    | TerminalReset   | pane_id: u32                                                                             | yes                            |
+| 0x1A    | ScrollbackClear | pane_id: u32                                                                             | yes                            |
+
+The numbers 0x05, 0x06, 0x07, 0x09, 0x0A and 0x0B are **reserved** and must not
+be used again. They were `TabCreate`, `TabClose`, `PaneSplit`, `FocusChange`,
+`ZoomToggle` and `TabSwitch`, which no version of Freminal ever wrote;
+`WindowLayout` covers what they were meant for.
+
+### Adding event types
+
+A new event type takes the next free number and does **not** change the format
+version: every record gives its own length, so a reader can step over a type it
+does not know. `sequence_decoder.py` prints such an event as `Unknown(0x..)` with
+its contents. The Rust parser is strict and rejects a file that holds a type it
+does not know, so an older build of it cannot read a recording made by a newer
+Freminal.
+
+### Following the layout
+
+A `WindowLayout` event is one window's whole layout as it is after a change:
+its tabs in order, the active tab, each tab's split tree with ratios, and its
+focused and zoomed pane. To follow the layout, replace the tree held for that
+window with the one in the event. Nothing has to be worked out from the event
+before it.
+
+- **When it is written.** At the end of a frame in which any of those things
+  changed, and for every window when a recording starts. A recording started
+  from a running session therefore begins with a layout of each window that
+  repeats its header.
+- **It is the result, not the cause.** The file does not say whether a split came
+  from a key, a menu or a saved layout. A change that is undone within the same
+  frame is not recorded at all.
+- **Output can come first.** Output is recorded as it is read and the layout at
+  the end of the frame, so events for a new pane can precede the layout that
+  names it, by up to a frame. A reader must accept events for a pane it does not
+  know yet.
+- **Sizes.** A change of size alone writes no layout. `PaneResize` is the
+  authority on a pane's size: it is written once when the pane starts, before any
+  of its output, and after every resize, with the size the terminal then has.
+  The sizes in a layout are the last ones asked for. A pane that was already
+  open when the recording started has no `PaneResize` until it is next resized;
+  until then its size is the one in the header.
+- **A closed pane.** `PaneClose` follows the layout the pane is no longer in.
+  That event can be dropped like any other and is not written again, so a pane
+  that is in no tab of its window's newest layout is closed, with or without it.
+  When a whole window closes there is only its `WindowClose`.
+- **Dropped layouts.** A layout that found the queue full is written again at the
+  next opportunity. Each failed attempt counts as one dropped event.
+- **Not recorded:** tab groups, names given to tabs, and changes to a pane's title
+  or directory alone.
 
 ### Event Design Notes
 
@@ -377,11 +431,19 @@ paste reaches the recording as `PtyInput`, not `ClipboardPaste`.
   correlating a `PtyInput` event with the keypress that generated it — the
   `key_name` field is the human-readable form, `encoded` is the raw bytes (which
   will also appear as a `PtyInput` event for the target pane).
+- **TerminalReset (0x19)** and **ScrollbackClear (0x1A)** mark the user's Reset
+  Terminal and Clear Scrollback at their place in the pane's output. Neither
+  comes from the program, so without them the output alone does not explain the
+  screen that follows. A reset in a pane whose program has already ended does
+  nothing, and is not recorded.
+- **Text Freminal prints itself is not recorded.** When a program ends and its pane
+  is kept open, the notice saying how it ended is on the screen but not in the
+  file, because it is not output of the program.
 - **MouseMove (0x0E)** is written for every mouse move; it is not debounced.
   `coalesced_count` is reserved for counting the raw moves folded into one
   write by a future debounce, and is currently always `1`.
-- **WindowCreate/WindowClose (0x11/0x12)** track window lifecycle. Tab and pane
-  events include `window_id` to scope them to the correct window.
+- **WindowCreate/WindowClose (0x11/0x12)** track window lifecycle. Pane events that
+  carry no `window_id` belong to the window whose layout holds the pane.
 - **SelectionEvent (0x16)** records text selection for clipboard copy.
 - **WindowMove (0x17)** is defined for window position changes (which would be
   a no-op on Wayland, where position is compositor-managed) but is not
@@ -466,7 +528,9 @@ programs printed, so the file is treated as sensitive.
 `sequence_decoder.py` at the repository root is the canonical tool for
 analyzing FREC recordings. It reads v1, v2 and v3. For v3, `--summary` also
 reports the block count, stored and raw byte totals, and the dropped-event
-count. Agents working with recording files MUST use this tool rather than
+count. For any version with a header it also prints the layout of each window in
+it, and the last recorded layout of each window. `cargo xtask test-decoder` runs
+its tests. Agents working with recording files MUST use this tool rather than
 writing ad-hoc parsers. See `agents.md` under "FREC Recording Analysis" for
 usage.
 
