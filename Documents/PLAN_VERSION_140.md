@@ -3489,44 +3489,98 @@ hover-time existence verification in v1.
 
 ## Task 96 — Per-Pane Title Bar
 
-An optional per-pane title bar showing that pane's title, and possibly running command, CWD
-basename or PID. Inactive panes' titles are invisible today, which costs the user when they run
-`htop`, `cargo watch` or a remote session.
+A title bar at the top of each pane of a split tab, showing that pane's title or, without one, the
+name of its folder. The titles of inactive panes are invisible without it.
 
-**Scope corrected to Medium.** Recon found that reserving a title band requires three places to
-agree, and `pane_grid.rs:6-13` exists precisely so they cannot disagree:
+**What it serves, and what it does not.** It identifies a remote session whose shell or program sets a
+title, a program that sets its own title, and any pane by its folder. It does **not** show the command a
+pane is running. The motivation written at activation named `htop` and `cargo watch`; unless something
+sets a title for them, such a pane shows what the shell last set, or its folder. Showing the running
+command is a task of its own, `FUTURE_PLANS.md` B.129.
 
-1. `pane_content_rect` (`pane_grid.rs:129`) must subtract the band.
-2. Every caller of `pane_grid` must see the shrunken rect — the render loop (`app_impl.rs:3403`),
-   hidden-tab sizing (`hidden_sizing.rs:812`) and the window bench. Hidden-tab sizing matters:
-   Task 158 fixed a first-switch flash there.
-3. The band needs a multiplicity input, since `PaneMultiplicity::Single` returns the rect
-   unchanged today.
+### Task 96 recon, checked against the code
 
-Plus a new damage sample: pane **rect** changes are already covered by `ChromeLayoutSample`, but
-title, running state, CWD and PID changes are not, and need a `PaneBarSample` parallel to
-`TabBarSample` (`chrome_damage.rs:408`). Classification follows `freminal-damage-model` — a
-title change must not force a full-surface repaint by default.
+From reading, except where a number is given.
 
-Data available GUI-side: `Pane::title` (`panes/mod.rs:189`, may be empty or `"Terminal"`),
-`Pane::child_pid` (`:248`, `None` on some platforms and for a held dead pane), and
-`TerminalSnapshot::cwd` (`snapshot.rs:551`, OSC 7 only — the `platform::read_cwd(pid)` fallback is
-a blocking OS probe and is **not** usable per frame). **Running command text was not confirmed to
-exist**: `CommandBlock` carries rows, exit code, cwd and timestamps, and whether a command is
-running can be inferred from `end_row: None`, but the lead must confirm the text is available
-before promising it. `extra_env` is **not** stored on `Pane` at all — it is used only at spawn —
-so the carried-over v0.9.0 idea of an `extra_env` badge needs a place to store it first.
+- **Callers of the pane geometry.** The render loop, the sizing of the shown tab, the sizing of hidden
+  tabs (Task 158 fixed a first-switch flash there) and the window bench. Two more places **estimate** a
+  pane's size when it is spawned: `runtime_layout_spawn_size` (`layout_ops.rs`) and
+  `initial_size_for_split` (`tab_spawning.rs`). A split estimate that ignores the bar costs each new pane
+  a second resize straight after it starts.
+- **A pane too short for the bar.** Taking the bar off such a pane gives a negative height, and
+  `pane_grid` answers a negative height with 10 rows. Such a pane must have no bar.
+- **Running-command text.** `extract_command_text` (`command_history.rs`) reads it from the visible rows
+  and is called only when a command finishes. It cannot see the command of a program on the alternate
+  screen. The parser accepts kitty's `cmdline_url` and drops it, and freminal's shell scripts do not send it.
+- **Whether a command is running** is `is_open() && executed()`. The `end_row: None` named at activation
+  is wrong: an idle prompt has an open block too.
+- **`TerminalSnapshot::cwd`** is OSC 7 only. `platform::read_cwd(pid)` blocks and is not used per frame.
+- **A title change of the active pane presents the whole window today**, through `TabBarSample`, which is
+  compared even when no tab bar is drawn (`96.C2`).
 
-Open for the lead (`Q96.x`): always-on versus only-when-multiple-panes versus config-driven; band
-height in cells or a pixel band; focused-pane accent; and read-only versus affordances
-(close/zoom/rename). A rename affordance would fire B.75 (length caps for tab and group names).
+### Task 96 rulings
 
-Inherited from Task 260, which owns no pane geometry: `260.C3` (Zoom Pane from the menu skips the
-`forget_sent_size` step the key path runs) and `260.C4` (the key path can mark a lone pane zoomed;
-reproduce, then guard). Details are in Task 260's cleanup entries.
+All by the orchestrator, 2026-12-30.
 
-The cost is `rows × cell height` off every pane, roughly one row per pane at the default font,
-on every PTY resize. It has not been measured.
+- **`R96.1`** — a config enum, `never` or `split`, default `split`. No bar on a lone or a zoomed pane: the
+  rule the borders follow. The default costs users of splits one row per pane, so it is **flagged to the
+  maintainer**, who may veto it at the validation run. The changelog names the default and the way out.
+- **`R96.2`** — the bar is one terminal cell high, at the cell size of the tab it is in. In a simulation of
+  450,660 window heights and cell sizes, that cost exactly one row in 99.7% of them; the rest are `96.C1`.
+  A fixed 20 px bar over a 17 px cell costs two rows at 18% of heights.
+- **`R96.3`** — the focused pane's bar is accented with the pane border colors, so a theme needs nothing new.
+- **`R96.4`** — the bar is read-only, except that a click focuses its pane. No close, zoom or rename.
+  **`FUTURE_PLANS.md` B.75 (length caps for names a user types) is declined here:** nothing in the bar is
+  typed by the user, and a program's title is already capped.
+- **`R96.5`** — the bar shows the title; if that is empty or `Terminal`, the last part of the OSC 7 folder;
+  else `Terminal`. No PID, which is missing on some platforms and for a held pane.
+- **`R96.6`** — the running command is B.129, not this task.
+- **`R96.7`** — a tab bar that is not drawn must not force a full present (`96.C2`), or the damage rule
+  would hold only for inactive panes.
+- **`R96.8`** — one shared zoom function, without the `forget_sent_size` step.
+- **`R96.9`** — a pane that cannot hold the bar and one row has no bar. Its test states a value computed by
+  hand.
+
+**Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
+the last frame and in this one, and both are known when the damage is decided. The change is reported as
+pane damage, not through `ChromeDamage`, because `ChromeDamage` is only `Changed` or `Unchanged` and
+`Changed` always presents the whole window.
+
+### Task 96 subtasks
+
+Serial. Every one ends with the suite green and runs the three commands under "Verification" above.
+Each new test is shown to fail with the code it covers broken.
+
+1. **96.1 — Baseline.** Benchmarks for one frame's decisions over four panes, in which nothing changes and
+   in which an inactive pane's title changes. Callgrind counts before any production change, with
+   `hidden_sizing` and `damage_decision`. _Scope:_ `window_bench.rs`, `hidden_sizing_bench.rs`, the
+   benchmark catalog skill.
+2. **96.2 — Zoom.** Reproduce `260.C4`, both ways, then guard; one zoom function for the menu and the key.
+3. **96.3 — Config.** The option, its `ConfigPartial` wiring, the example file, the Nix modules and the
+   Settings control.
+4. **96.4 — Geometry (gate).** One function gives a pane's bar and content rectangles, and every caller
+   uses it, the split estimate included. Bar and content tile the pane. Row counts are checked against
+   values computed by hand for shown, hidden, zoomed-font and too-short panes. The first switch to a hidden
+   tab sends no resize. Includes `96.C1`.
+5. **96.5 — Damage (gate).** `PaneBarSample`. An inactive title change gives `Partial` with that bar's
+   rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`.
+6. **96.6 — Painting.** The bar, its text cut before layout, a click that focuses, and the broadcast label
+   below the bar.
+7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
+
+### Task 96 cleanup entries
+
+- **`96.C1` — The pane grid can be a row off at a fractional display scale** (`pane_grid`,
+  `pane_grid.rs`). Found by the simulation behind `R96.2`. The height and the cell are both physical pixels
+  divided by the scale, so a pane that holds an exact number of rows can divide to just under it and lose
+  one: 110 px of 11 px cells at scale 1.25. _Impact:_ one unused row, or with the bar two rows lost where
+  one is meant. _Scope:_ `pane_grid`. _Verify:_ exact multiples at the common scales against whole-number
+  arithmetic on physical pixels. **Home: 96.4.**
+- **`96.C2` — A tab bar that is not drawn still forces a full present** (`begin_chrome_snapshot`,
+  `window.rs`; called from `app_impl.rs`). Found while classifying the bar's damage. With one tab the tab
+  bar is hidden by default, yet a new title of the active pane presents the whole window. _Impact:_ cost
+  only. _Verify:_ no chrome signal from a title change with the bar hidden, one with it shown, and one
+  when it appears. **Home: 96.5.**
 
 ---
 

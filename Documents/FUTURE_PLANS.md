@@ -2061,6 +2061,34 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.129 — Show the Running Command in a Pane's Title Bar
+
+**Severity: Medium** | **Reference: Task 96, `R96.6`. From reading the code, not run**
+
+The pane title bar shows a pane's title or its folder. A pane running `htop` or `cargo watch` shows neither
+name unless something set a title for it, although telling such panes apart was the reason the bar was
+first proposed. freminal does not know the text of a running command:
+
+- `extract_command_text` (`freminal/src/gui/command_history.rs`) reads it from the visible rows, and is
+  called only when a command finishes. A program on the alternate screen has replaced those rows, and fast
+  output scrolls them away.
+- kitty's `cmdline_url` on the OSC 133 `C` marker carries the text. The parser accepts it and drops it
+  (`freminal-common/src/buffer_states/ftcs.rs`), and freminal's bash, zsh and fish scripts do not send it.
+
+**Do not test `end_row: None` to find a running command.** An idle prompt has an open block with no end row
+too. The test is `CommandBlock::is_open()` and `CommandBlock::executed()`.
+
+**Approach:** send `cmdline_url` from all three scripts, with a new version marker; parse it under a named
+length cap, drop control characters, and never log it; keep it on the command block, which the snapshot
+already shares; and show it in the bar while the command runs. Read kitty's shell-integration page first
+for the encoding and for `cmdline`. **Decide:** whether it goes before or after a title a program set, and
+whether it needs an option, as a command line can hold a secret that the bar would keep on screen after it
+has scrolled away.
+**Trigger:** a request for it, or the maintainer's validation of Task 96. **Scope:** Medium (parser,
+snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
+
+---
+
 ### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
 
 **Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
