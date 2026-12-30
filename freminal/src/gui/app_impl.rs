@@ -3402,11 +3402,7 @@ impl freminal_windowing::App for FreminalGui {
             // the tab bar owns the pointer.
             let hover_focus = hover_focus_this_frame(
                 ui.ctx(),
-                if ui_overlay_open {
-                    crate::gui::panes::TerminalHold::Held
-                } else {
-                    crate::gui::panes::TerminalHold::Free
-                },
+                terminal_hold,
                 drawn_tab_bar_drag.into(),
                 panes_under_pointer(
                     win.active_pane_at_frame_end,
