@@ -85,6 +85,31 @@ space.
 
 None of these does anything while a pane is zoomed.
 
+### Pane title bars
+
+While a tab shows more than one pane, each pane has a title bar across its top, so that you can tell
+them apart. A lone pane has none, and neither does a zoomed one.
+
+The bar shows the title that the shell or a program gave the pane. A pane without a title shows the
+name of its folder, if the shell reports it, as it does with
+[shell integration](shell-integration.md), and otherwise `Terminal`. A program that sets no title,
+such as `htop`, does not appear by name: the bar keeps showing what the shell last set, or the folder.
+
+The focused pane's bar is in the theme's accent colour. Click a bar to focus its pane.
+
+A title bar takes one row from its pane, which is why you can turn it off. If you would rather have
+the row, set `pane_title_bar` in `config.toml`, or change **Pane title bar** in the Settings window:
+
+```toml
+[tabs]
+pane_title_bar = "never"
+```
+
+- `"split"`, the default, gives every pane of a split tab a bar.
+- `"never"` gives no pane a bar.
+
+See [the configuration reference](/docs/config/) for the other options.
+
 ## Group tabs
 
 A tab group is a named, coloured set of neighbouring tabs. Use groups to keep related tabs

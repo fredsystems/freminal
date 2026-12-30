@@ -2140,6 +2140,21 @@ snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
 
 ---
 
+### B.136 — The Framebuffer Height Is Worked Out in Two Places
+
+**Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**
+
+`framebuffer_height` (`freminal/src/gui/app_impl.rs`) and `viewport_framebuffer_geometry`
+(`freminal/src/gui/terminal/widget.rs`) hold the same formula. They agree today. If only one of them changed
+later, a pane title bar's redraw would land at the wrong height.
+
+**Approach:** the widget calls the shared function. Verify with the existing damage tests of both.
+**Trigger:** near. Task 96 left it only because Task 266 owned `terminal/widget.rs`. If Task 266 merges before
+Task 96 opens its pull request, Task 96 may fix it and close this entry; otherwise the next change to either
+function. **Scope:** Small.
+
+---
+
 ### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
 
 **Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**

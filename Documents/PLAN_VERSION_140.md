@@ -4028,6 +4028,13 @@ All by the orchestrator, 2026-12-30.
   pursued.
 - **`R96.18`** — `96.C5` may change the call that draws the menu bar. Both bars are fixed or neither: a torn
   read fixed in one of them reads as done to whoever comes next.
+- **`R96.19`** — `96.C4` becomes `FUTURE_PLANS.md` B.136. Task 266 owns `terminal/widget.rs`, and Task 267, on
+  the same branch, is too near its end to take an entry. If Task 266 merges before this task opens its pull
+  request, it may be fixed here and B.136 closed.
+- **`R96.20`** — `96.C6` is fixed here for the menu bar, the tab labels and the title bars alike, because this
+  task adds the third of them. If it needs `terminal/widget.rs` it becomes B.137 instead.
+- **`R96.21`** — the look of the focused bar is the maintainer's to judge in the hands-on run. The pull request
+  says that nobody has seen the bars on screen and that no test runs the drawing code in `update()`.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4190,6 +4197,11 @@ Nobody has seen any of this on screen. Completed in 96.7.
   in `…` when the pane is too narrow. The `htop` pane shows what its shell last set as the title, or its
   folder, because `htop` sets none. Repeat with a light theme and with the Retro style. Zoom a pane, then
   close all but one: the bar goes both times. _On `main`:_ there is no bar.
+- **A judgement for the maintainer: the focused pane's bar.** It is a solid strip of the theme's accent colour,
+  the width of the pane; the others are solid strips of the border colour. That was this task's choice within
+  `R96.3`, and no test can settle it. _Decide:_ is a solid strip right, or should it be quieter, such as accent
+  text on a plain bar? Look with a dark and a light theme, with two panes and with four. _On `main`:_ there is
+  no bar.
 - **Focus from a bar.** Click the bar of an unfocused pane, then turn on focus following the mouse and move
   onto another bar. _Expect:_ both focus the pane. A middle click, a right click and the wheel on a bar do
   nothing. Dragging the divider just above a bar still resizes. _On `main`:_ there is no bar.
@@ -4227,8 +4239,8 @@ Nobody has seen any of this on screen. Completed in 96.7.
 - **`96.C4` — The framebuffer height is worked out in two places** (`framebuffer_height`, `app_impl.rs`, and
   `viewport_framebuffer_geometry`, `terminal/widget.rs`). Found reviewing 96.5. The two are the same formula
   today; if one changed alone, a title bar's damage would be presented at the wrong height. _Scope:_ the
-  widget calls the shared function. _Verify:_ the existing damage tests of both. **Home: this task, 96.7, if
-  Tasks 266 and 267 have released `terminal/widget.rs` by then; otherwise Task 267.**
+  widget calls the shared function. _Verify:_ the existing damage tests of both. **Home:
+  `FUTURE_PLANS.md` B.136** (`R96.19`).
 - **`96.C5` — A lock that changes twice within one frame can still be missed** (`show_menu_bar` and the tab
   strip, `menu.rs`). Found reviewing `96.C3`; from reading. Both bars still read the echo state themselves,
   just after the value that is recorded. If it changes and changes back before the end-of-drain check, and a
@@ -4245,8 +4257,8 @@ Nobody has seen any of this on screen. Completed in 96.7.
   labels are the same on `main`.** Usually hidden, because leaving the Settings window gives the terminal
   window the focus, which presents everything. _Scope:_ a chrome signal on the frame that first draws in the
   new typeface, which egui makes the one after the fonts are set. _Verify:_ reproduce first: change the
-  family with the focus unchanged and expect a full present. **Home: 96.7, if it is granted the lines it
-  needs in `app_impl.rs` and does not need `terminal/widget.rs`; otherwise Task 267.**
+  family with the focus unchanged and expect a full present. **Home: 96.7, if it does not
+  need `terminal/widget.rs`; otherwise B.137** (`R96.20`).
 - **`96.C7` — A press on a bar can be lost if the pointer reaches a divider in the same frame**
   (`title_bar_press`, `hover_focus.rs`). Found reviewing 96.6; from reading. The press is judged where it was
   made, but whether a divider has it is judged by where the pointer is now. _Impact:_ one click that does not
