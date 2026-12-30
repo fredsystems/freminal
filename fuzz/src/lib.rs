@@ -4,6 +4,8 @@
 //! logic that more than one target needs, so it is written once, and logic
 //! that needs unit tests (the fuzz binaries are `test = false`).
 
+#![forbid(unsafe_code)]
+
 pub mod ansi_parser;
 pub mod color_control;
 pub mod command_blocks;
@@ -18,6 +20,7 @@ pub mod sgr_attributes;
 pub mod string_caps;
 #[cfg(test)]
 mod string_caps_osc52;
+pub mod work;
 
 use freminal_common::buffer_states::osc_terminator::OscTerminator;
 

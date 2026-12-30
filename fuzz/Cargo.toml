@@ -7,6 +7,11 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+# Leaves the work assertions out, for `cargo fuzz coverage` only: a coverage
+# build owns the profile file they read. `xtask` never enables it.
+uncounted = []
+
 [dependencies]
 flate2 = "1.1.11"
 freminal-buffer = { path = "../freminal-buffer" }

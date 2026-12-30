@@ -8878,3 +8878,45 @@ pins it. That input fell from 515 G to 29.8 G instructions. Release code is unch
   hits as uploaded and does not follow edits, so a PR that changes the guest dispatches the workflow
   on its head before reading patch coverage. It stays dispatch-only (sway and a long instrumented
   build), with the existing test timeouts unchanged. An empty report fails the run.
+
+---
+
+## Counted Work in the Fuzz Crate (Task 269)
+
+A cost assertion needs a number that does not depend on the machine's load. The fuzz crate sums the
+counters the compiler inserts with `-Cinstrument-coverage`: exact, the same on every run, and present
+in every loop built from source. A counter written into production code sees only the loops somebody
+already suspected, so it stays the tool for one known bound. It is also the only tool for bulk byte
+operations such as `memcmp`, which are precompiled and have no compiler counters.
+
+### `unsafe`: granted, and returned unused (2026-12-30)
+
+Reading those counters from memory needs `unsafe`, so the maintainer granted it for one module of the
+fuzz crate that never ships (`R269.1`), on condition that a safe way be used if one is adequate. The
+safe way was found afterwards and proved sufficient, so the grant was returned unused: LLVM's profile
+runtime can keep its live counters in a mapped file (`%c` in `LLVM_PROFILE_FILE`, with
+`-Cllvm-args=-runtime-counter-relocation`), and `fuzz/src/work.rs` reads that file. The library half of
+the crate carries `#![forbid(unsafe_code)]`. New `unsafe` there needs a new grant.
+
+No published crate did the job. These were rejected from reading their source:
+
+| Crate                     | Why it was rejected                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `minicov` 0.3.9           | Its capture call is an `unsafe fn`, and it replaces the compiler's own runtime                        |
+| `xcover` 0.1.3            | Safe call, but it copies the counters once and returns that copy ever after; also an older layout     |
+| `testchimp-cover` 0.1.0   | Reads live counters, but only behind its own HTTP server; the function itself is private              |
+| `proptastic-probes` 1.3.0 | One-byte counters, which wrap, and it defines the same callbacks as libFuzzer                         |
+| `perf-event2` 0.7.4       | Safe, but the CPU's instruction counter varies with CPU and kernel and is not available on every host |
+
+LLVM documents the mapped mode as needing more testing on Linux, so it was tested there first: under
+the address sanitizer, in the sandbox and in fork jobs, a fixed parser loop gave identical counts in
+every process, at a load above 50. Nothing rests on that staying true: opening the counter fails
+unless the file has the known layout, and loops in the harness and in the parser count exactly in
+proportion to their length. A failure, an unset variable included, panics in the target with its
+cause; it is never a number and never a skipped check. Coverage builds leave the counting out with a
+build feature, not a variable, and such a binary panics if started for counting. A compiler that
+changes the profile layout therefore stops the check loudly, and `VERSION` in that module is then
+updated from LLVM's `InstrProfData.inc`.
+
+The fuzz crate cannot ship: the root workspace excludes it, it sets `publish = false`, no workspace
+crate depends on it, and the Nix package's source list holds none of its code.

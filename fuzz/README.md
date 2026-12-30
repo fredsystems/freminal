@@ -228,8 +228,14 @@ The fuzz toolchain carries `llvm-tools-preview`, so a corpus can be turned into 
 coverage report. From `fuzz/`, inside the fuzz shell:
 
 ```bash
-cargo fuzz coverage base64 seeds/base64     # the corpus directory is optional
+# The corpus directory is optional.
+cargo fuzz coverage --features uncounted base64 seeds/base64
 ```
+
+`uncounted` leaves out the work assertions, whose counters a coverage build needs
+for itself, and the binary prints a notice saying so. Without the feature, a
+target that counts work panics on its first input. Use it for coverage only: an
+`uncounted` binary panics if it is started for counting.
 
 This runs the target once over each input (no fuzzing) and merges the result
 into `fuzz/coverage/<target>/coverage.profdata`; cargo-fuzz finds
