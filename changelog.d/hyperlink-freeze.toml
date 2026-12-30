@@ -6,3 +6,4 @@ A program, or a file shown with `cat`, could mark text with a hyperlink (OSC 8) 
 the text's style often. Drawing or scrolling that text froze every window and pane, and keeping it in the
 scrollback could take gigabytes of memory. No click was needed.
 """
+advisories = ["GHSA-8j3x-j584-ghp9", "GHSA-jw9m-68fj-p6fj"]

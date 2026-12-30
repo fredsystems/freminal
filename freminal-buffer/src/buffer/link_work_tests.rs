@@ -69,6 +69,14 @@ fn scrollback_holds_a_link_once_however_the_rows_are_cut_into_blocks() {
     }
     assert!(buf.blocks.len() > ROWS / 2, "nearly every row is a block");
 
+    // Scroll the link off the screen, so that only blocks hold it on the buffer's
+    // side: their links are what is counted.
+    buf.current_tag.url = None;
+    for _ in 0..3 {
+        buf.handle_lf();
+    }
+    idle_pass(&mut buf);
+
     let bounded = |buf: &Buffer, when: &str| {
         let heap = buf.heap_bytes();
         assert_eq!(heap.url_bytes, MAX_DECLARED_URL_BYTES, "{when}");

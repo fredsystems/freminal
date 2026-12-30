@@ -6030,21 +6030,30 @@ sender chooses both the number of runs and the length of the link (up to the 1 M
   scrollback, not with one block (measurements below). The fix is under "Links in scrollback".
 - **`R270.6` — the break with Task 268.** `url_work_tests.rs` builds a `Url` directly, so merging the two
   branches does not compile although git reports no conflict. Predicted from the code, then tried in a scratch
-  copy: with `Url::new(None, name.to_string())` there, the 13,360 tests of the three library crates pass. The
+  copy. At `e93788b2` one more place needs `Url::new`, the URL detection in `flatten.rs`; with both changed,
+  clippy and the workspace tests pass, and none of that commit's five renames is used here. The
   change is made when `main` is merged, not before.
 - **`R270.7` — `270.C2` is backlog (`B.137`),** because no production code writes either field.
 - **`R270.8` — `268.C2` / `270.C1`** belongs to whichever task merges second.
 - **`R270.9` — the orchestrator merges `main` into this branch.**
+- **`R270.10` (maintainer: "I accept the cost.") — the cost of links that differ on every name.** The `ls` store
+  cost is over this plan's +5% line, so it was escalated, not absorbed. He had both of these figures:
+  - **+14.1% to store**: 555,162 instructions for 251 rows, paid each time a row is stored, off the read and draw
+    paths; at most about 0.14 s, or 0.7 s on a weak machine, for a minute of paced output (derived).
+  - **+2.4% to parse, on the read path**: about 3,300 instructions a row, or about 1.4 s of a minute of parsing
+    without a break.
+  - The +11.0% to resize the same rows is over the line too. It was reported (1,189,323 instructions for 301
+    rows), but the ruling does not name it.
 
 ### Task 270: links in scrollback
 
 A block's rows name their links by number, and the block holds the links beside the compressed rows. Once the
 rows are gone, a link that nothing but the block holds is compressed too; one that something else holds
 (another block, a row, the format in use) stays the shared allocation. **So a link's text exists once,
-however the rows are cut into blocks.** Two simpler designs were built and replaced:
+however the rows are cut into blocks.** The choice is made once, when the block is built. Two simpler designs were built and replaced:
 
 1. **Each link written once in each block.** The final review showed that a program which pauses after every
-   line gets a block for every line, so the text was still multiplied (the paused rows in the table below).
+   line gets a block for every line, so the text was still multiplied: 32.5 MB held for 682 KB sent.
 2. **Links always shared, never compressed.** Bounded, but 10,000 rows of `ls --hyperlink` settled at 60 MB
    instead of 9, and 100,000 at 547 instead of 28.
 
@@ -6139,19 +6148,53 @@ cell; "two" is two such links in alternate cells.
   alternate cells at 300 by 120 cost 18,000 comparisons, about 147 MB read, in one full snapshot, and 387
   after a one-cell change. The cap bounds it; `R270.2` accepts it.
 
+#### What the added cost means in use
+
+The `ls` text has eight different 60-byte links a row. **Added per row: about 3,300 instructions to parse, 2,200
+to store and 4,000 to resize.** The benchmark parses 300 rows and stores 251.
+
+- **A row pays the store cost each time it is stored, not each time the idle pass runs.** It is stored again
+  only if something unpacked it: a width change or a search (up to the whole scrollback), or scrolling back (the
+  blocks shown, up to 256 rows each). The pass needs a 100 ms gap, so rows that leave the scrollback during
+  continuous output never pay.
+- **Parsing (+2.4%) is on the read path and matters more.** If parsing kept a core busy for a minute, about
+  1.4 s of it would be the added cost.
+- **Derived times, not measured.** Both rates are assumptions: 10 billion instructions a second on the
+  development machine, 2 billion on a weak one (the 5x in the `pty.rs` comments). Storing 10,000 rows adds
+  about 2 ms or 11 ms, and resizing them 4 ms or 20 ms, if cost grows with rows. The pass handles at most 1,024
+  rows per 100 ms, so a minute of paced output adds at most about 0.14 s or 0.7 s of storing. The cost of
+  very small blocks was not measured.
+- **Proposal, for the maintainer to decide:** record one project-wide basis for turning instructions into time,
+  since several tasks have each derived one from the 5x in that comment. It should give an instructions-per-second
+  figure measured on a named machine; the 10 billion above is a guess, and so is the 5x.
+
 #### Break checks
 
 Eleven, made in a copy, each after a passing control, all recompiled, none a compile error. Every one fails a
 test: hashing the text; comparing the text first; trusting the digest alone; a fixed digest key; copying a
 link's text into a block; copying it for each run when decoding; a wrong link number; packing links that are
-shared; never packing; no URI cap; no `id` cap. A wrong number and a fixed key passed at first, and tests were added for both.
+shared; never packing; no URI cap; no `id` cap. A wrong number and a fixed key passed at first, and
+tests were added for both.
 
 #### Fuzzing
 
 The scrollback format changed, so fuzzing was considered. `compact_row` decodes rows against a list of two
 links and round-trips what it decodes; a new seed names one link from two runs. `terminal_state` runs the idle
-pass, so it reaches blocks and packing; a new seed puts one link under many styles into scrollback. Bounds on
+pass; a new seed puts a finished link and one still in use into scrollback, then stops scrolling so that the pass
+compresses them. A probe confirmed that it packs the first and shares the second. Bounds on
 memory and work are tests that count (`link_work_tests.rs`), not a fuzz oracle; an oracle belongs to Task 269.
+
+### Task 270 final review
+
+Two rounds, no blocking defect. All findings are fixed or answered here:
+
+- **First round (R1–R11).** R1, text multiplied by paused output: fixed by the design above. R2 and R8, what an
+  over-long sequence does: documented and tested. R3, fuzz seeds: above. R4, roadmap rows: already on `main`. R5,
+  equal links compared by text: accepted, above. R6 and R7, missing tests: added. R9 and R10, comments and an
+  odd encoding: fixed. R11, advisory ids: in the changelog entry.
+- **Second round (S1–S7).** S1, the new `terminal_state` seed never reached packing: rewritten and confirmed with a
+  probe. S2 to S4, untested `id` of a packed link, memory accounting and second packing: tests added. S5 to S7,
+  wording here, in the code and in `B.137`: fixed.
 
 ### Task 270 cleanup entries
 

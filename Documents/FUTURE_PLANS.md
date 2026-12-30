@@ -2075,7 +2075,8 @@ compare as different, and a changed link would hash as the old one, so a line on
 whole. Only a comment on the fields prevents it.
 
 **Approach:** make both fields private with accessors, so that a stale digest cannot be written. The readers to
-convert are two places in `freminal/src/gui/terminal/widget.rs` and a few in `freminal-buffer` and tests.
+convert are two places in `freminal/src/gui/terminal/widget.rs`, one in `coords.rs` beside it, and a few in
+`freminal-buffer` and tests.
 **Trigger:** the next change to `Url`, or the first code that wants to alter a link in place.
 **Scope:** Small.
 

@@ -193,6 +193,9 @@ impl CompressedBlock {
     /// for every line, and a copy in each would cost far more than was sent. A
     /// link held only here has no other copy, so packing it saves memory:
     /// a file listing can put a different link on every name.
+    ///
+    /// The choice is made once. A link shared now stays uncompressed if this
+    /// block later becomes its only holder, until the block is next rebuilt.
     pub fn pack_links(&mut self) {
         if self.links.packed.is_some() {
             return;
@@ -576,7 +579,7 @@ mod tests {
             |id: Option<&str>, url: &str| Arc::new(Url::new(id.map(str::to_owned), url.to_owned()));
         // Alternately held by the test and by the rows alone.
         let links = [
-            link(None, "https://a"),
+            link(Some("packed id"), "https://a"),
             link(Some("id"), "https://b"),
             link(None, "https://c"),
             link(None, "https://d"),
@@ -621,6 +624,38 @@ mod tests {
                 .collect();
             assert_eq!(decoded, text);
         }
+
+        // The choice was made once. Packing again, now that nothing else holds
+        // the shared links, must not replace the text packed before.
+        drop(held);
+        block.pack_links();
+        let decoded = block.decompress().expect("the block still decodes")[0].to_row();
+        for (cell, text) in decoded.cells().iter().zip(&text) {
+            assert_eq!(cell.tag().url.as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn heap_bytes_counts_packed_link_text() {
+        use freminal_common::buffer_states::{format_tag::FormatTag, url::Url};
+
+        let block_of = |url: &str| {
+            let mut row = Row::new(4);
+            let tag = FormatTag {
+                url: Some(Arc::new(Url::new(None, url.to_owned()))),
+                ..FormatTag::default()
+            };
+            row.insert_text(0, &[TChar::Ascii(b'x')], &tag);
+            let rows = [CompactRow::from_row(&row)];
+            let mut block = CompressedBlock::from_rows(&rows);
+            drop((row, rows, tag));
+            block.pack_links();
+            assert_eq!(block.shared_links().count(), 0);
+            block.heap_bytes()
+        };
+        // No byte repeats, so the text cannot shrink.
+        let distinct: String = ('!'..='~').collect();
+        assert!(block_of(&distinct) >= block_of("") + distinct.len());
     }
 
     #[test]
