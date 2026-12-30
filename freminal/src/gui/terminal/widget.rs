@@ -1997,6 +1997,9 @@ pub struct PaneRenderCache {
     /// frame it was shown, so its first frame back may hold input back for
     /// one frame, the same as its pointer and normal key input.
     previous_live_suppression: InputSuppression,
+    /// The egui frame the pane was last drawn in. See
+    /// [`Self::note_drawn_in`].
+    drawn_in_frame: Option<u64>,
     /// Whether terminal input was held back on the most recent frame `show`
     /// ran, as `show` decided it (including the one-frame tail).
     ///
@@ -2274,6 +2277,23 @@ impl PaneRenderCache {
         self.input_suppression
     }
 
+    /// Note that the pane is drawn in the egui frame numbered `frame`.
+    ///
+    /// The release tail is for the frame straight after the one that held
+    /// input back. A pane that was not drawn in the frame before this one (it
+    /// was on another tab, or behind a zoomed pane) has no release left to
+    /// settle, and would lose the first key typed back in it. Every pass of
+    /// one frame has the same number.
+    fn note_drawn_in(&mut self, frame: u64) {
+        if self
+            .drawn_in_frame
+            .is_some_and(|last| frame > last.saturating_add(1))
+        {
+            self.previous_live_suppression = InputSuppression::Accepting;
+        }
+        self.drawn_in_frame = Some(frame);
+    }
+
     /// Hold terminal input back in this frame alone, for an overlay that has
     /// closed in it, and record that. The frame is the release tail: none is
     /// left for the next one.
@@ -2329,6 +2349,7 @@ impl PaneRenderCache {
             previous_text_blink_slow_visible: true,
             previous_text_blink_fast_visible: true,
             previous_live_suppression: InputSuppression::Accepting,
+            drawn_in_frame: None,
             input_suppression: InputSuppression::Accepting,
             surfaces_at_input: OwnSurfaces::Closed,
             previous_search_epoch: 0,
@@ -3661,6 +3682,9 @@ impl FreminalTerminalWidget {
     /// Called once at the top of each window `update` pass, before any pane
     /// is shown; the active pane takes it in `show`.
     pub(in crate::gui) fn set_key_identities(&mut self, table: KeyIdentityTable) {
+        // A shortcut hands the keyboard on for the rest of its own pass only.
+        // Its text has been taken by now, if the window types it.
+        drop(self.held_keys.take_carried_text());
         self.key_identities = table;
     }
 
@@ -3671,6 +3695,12 @@ impl FreminalTerminalWidget {
         pending: &'a mut Vec<freminal_windowing::RawKeyEvent>,
     ) -> RawKeyQueue<'a> {
         RawKeyQueue::new(pending, &mut self.held_keys)
+    }
+
+    /// The text typed after a shortcut handed the keyboard on in the last
+    /// frame, for this one to type.
+    pub(in crate::gui) fn take_carried_text(&mut self) -> Vec<String> {
+        self.held_keys.take_carried_text()
     }
 
     /// The table installed for the current pass, so a test can check what a
@@ -3845,6 +3875,7 @@ impl FreminalTerminalWidget {
         // dismissed it (a click, a key) does not reach the terminal, and for
         // one extra frame after a menu closes or a pane-border drag-to-resize
         // ends, so that the drag-release-click does not leak through.
+        cache.note_drawn_in(ui.ctx().cumulative_frame_nr());
         let suppression = match (hold, border_drag_active) {
             (TerminalHold::Free, false) => {
                 cache.advance_input_suppression(InputSuppression::Accepting)
@@ -4259,6 +4290,11 @@ impl FreminalTerminalWidget {
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_scroll_amount = result.carry.scroll_amount;
             self.held_keys = result.carry.held_keys;
+            // Text typed after the shortcut waits for the next frame, which
+            // must not wait for the next key.
+            if self.held_keys.has_handed_on() {
+                cache.request_repaint_after(std::time::Duration::from_millis(16));
+            }
             deferred_actions = result.deferred_actions;
             reset_refused = result.reset_refused;
         }

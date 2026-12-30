@@ -2782,8 +2782,14 @@ impl super::FreminalGui {
         let edit = egui::TextEdit::singleline(rename_buffer)
             .id(edit_id)
             .desired_width(width);
+        // Focus is asked for before the field is first drawn, or it does not
+        // read what was typed in that frame. Not in later frames: the rename is
+        // cancelled when something else takes the focus.
+        if ui.ctx().read_response(edit_id).is_none() {
+            ui.memory_mut(|memory| memory.request_focus(edit_id));
+        }
         let response = ui.add(edit);
-        // Auto-focus on the first frame the editor appears.
+        // Without having lost it to the user, the editor keeps the focus.
         if !response.has_focus() && !response.lost_focus() {
             response.request_focus();
         }

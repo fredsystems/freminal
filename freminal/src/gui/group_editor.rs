@@ -253,6 +253,9 @@ impl FreminalGui {
     ) -> EditorExit {
         let group = editor.group;
         let edit_id = egui::Id::unique(("group_editor_name", group));
+        // Before the field is drawn, or it does not read what was typed in its
+        // first frame.
+        ui.memory_mut(|memory| memory.request_focus(edit_id));
         let response = ui.add(
             egui::TextEdit::singleline(&mut editor.name)
                 .id(edit_id)

@@ -19,6 +19,7 @@ pub(crate) mod input;
 mod key_event_builder;
 pub(crate) mod key_identity;
 mod key_input;
+pub(in crate::gui) mod keyboard_handoff;
 pub(crate) mod middle_click;
 mod password_lock;
 mod plain_overlay_paint;

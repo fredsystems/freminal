@@ -5245,6 +5245,19 @@ fix for another — **except items 1 and 4, which share one fix, and item 5, whi
 - **`R266.9` — that replacement is within `R266.7`.**
 - **`R266.8` — `resolve_key_pass` in `window.rs` and its doc comment,** for 266.5. The comment is corrected in
   the same change if the change makes it wrong.
+- **`R266.10` — Settings, New Window and Quit follow `R266.1`.** Settings and New Window open a separate window,
+  so the text cannot follow the keyboard there: it goes to the old terminal, where the user was looking when
+  they typed it. Enter is dropped, because nothing is ever committed on the user's behalf. Quit is the sharpest
+  case: its dialog must not take an Enter aimed at a shell.
+- **`R266.11` — a paste in the shortcut's frame is dropped,** with everything after it, as a key that is not text.
+  _Known cost:_ a user who presses a shortcut and `Ctrl+V` in one frame pastes nothing and must paste again. It
+  is rare, visible and recoverable, since the clipboard still holds the text. A command run by a pasted newline
+  is not.
+- **`R266.12` — a surface that cannot take typing in its first frame is reported, not worked around.** Holding
+  the text for another frame is a different design and the maintainer's call.
+- **`R266.13` — tab rename and the tab group editor ask for focus before their field is drawn.** They were the two
+  that lost their first frame of typing, with or without a shortcut, so it gets its own changelog entry. Rename
+  asks early in its first frame only: something else taking the focus still cancels it.
 
 ### Task 266 Subtasks
 
@@ -5280,7 +5293,28 @@ asserted as the exact bytes, with a terminal drawn.
   **Done** in `window_overlay.rs`: the closing frame alone is held, and the redraw report is untouched. With the
   extra frame gone and `HeldKeys` disabled, the group editor leaks releases and repeats; with it, none.
 - **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.
+  _As built, beyond `R266.1`:_ the release of a key the program saw pressed is still sent. Alt+letter and a second
+  shortcut end the text; dead keys and Compose do not (from winit's source, not a real keyboard). An input
+  method's event ends it. Paste is itself such a shortcut, as its prompt may open: an Enter in the same frame as
+  `Ctrl+Shift+V` is dropped.
+  **Done.** New Tab reproduced: the old pane got `ls` and Enter. All nine text fields take typing in their first
+  frame. 41 breaks, each caught.
 - **266.6 — Callgrind, changelog, hands-on steps.**
+  _Callgrind,_ instructions per headless pass of the terminal widget, `11dad194` against 266.5, two runs each, alike to
+  within seven instructions per frame. A throwaway probe, because no benchmark covers the key path:
+
+  | Pass               | Before | After  | Change |
+  | ------------------ | ------ | ------ | ------ |
+  | Nothing typed      | 30,043 | 30,450 | +1.4%  |
+  | A letter           | 35,470 | 36,005 | +1.5%  |
+  | A keypad digit     | 32,147 | 32,662 | +1.6%  |
+
+  **Not a whole frame:** one 40 by 12 pane whose content does not change, `FreminalTerminalWidget::show` inside an
+  empty egui pass, plus the test harness's own bookkeeping. No `App::update`, no tab bar or other chrome, no
+  paint callback, no GL and no present. It cannot serve as the cost of a frame.
+
+  `resolve_key_pass`, once per window pass and outside those numbers, costs a few hundred instructions either way,
+  too noisy between runs to give a change.
 
 ### Task 266 Cleanup
 
@@ -5294,6 +5328,11 @@ asserted as the exact bytes, with a terminal drawn.
   not, although its records carry their position. _Impact:_ very low: if the key is still down when the window
   has focus again, its repeats are dropped until it is pressed anew. _Approach:_ skip a record queued before the
   frame's last focus loss, as for the other keys. _Verify:_ by test, in both orders. **Fixed** with 266.4.
+- **`266.C4` — a pane that comes back into view loses its first frame of typing.** _Found:_ 266.5, by test. A pane
+  last drawn while held back keeps its one-frame tail while hidden. _Impact:_ low: a dialog closed in the same
+  frame as a tab switch, then `ab` typed on return, gives `b`. _Approach:_ the tail applies only if the pane was
+  drawn in the frame before, in `terminal/widget.rs`. _Verify:_ by test, for tabs and for a zoomed-out split.
+  **Fixed** with 266.5.
 - **`266.C2` — a held Paste key can paste into the terminal after a surface closes.** _Found:_ 266.2's
   implementer; read, not run. **Home:** `FUTURE_PLANS.md` `B.133`, because the fix is in `freminal-windowing`,
   which this task does not touch, and because the record of withheld keys cannot see it.

@@ -25,6 +25,7 @@ use freminal_windowing::{
 use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, PhysicalKey, SmolStr};
 
 use super::FreminalGui;
+use super::actions::PendingClosePane;
 use super::app_impl::TabBarVisibility;
 use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
 use super::command_history::{
@@ -88,6 +89,30 @@ impl TestKey {
         code: KeyCode::Escape,
         key: Key::Escape,
         meaning: Meaning::Named(NamedKey::Escape, "\u{1b}"),
+    };
+
+    pub(super) const BACKSPACE: Self = Self {
+        code: KeyCode::Backspace,
+        key: Key::Backspace,
+        meaning: Meaning::Named(NamedKey::Backspace, "\u{8}"),
+    };
+
+    pub(super) const ARROW_UP: Self = Self {
+        code: KeyCode::ArrowUp,
+        key: Key::ArrowUp,
+        meaning: Meaning::Named(NamedKey::ArrowUp, ""),
+    };
+
+    pub(super) const SHIFT: Self = Self {
+        code: KeyCode::ShiftLeft,
+        key: Key::ShiftLeft,
+        meaning: Meaning::Named(NamedKey::Shift, ""),
+    };
+
+    pub(super) const CONTROL: Self = Self {
+        code: KeyCode::ControlLeft,
+        key: Key::ControlLeft,
+        meaning: Meaning::Named(NamedKey::Control, ""),
     };
 
     /// The key that types the lowercase letter `letter`.
@@ -334,7 +359,9 @@ impl Live {
             // The app draws the rest, dialogs included, in one central
             // panel.
             let mut confirmed_layout_name = None;
+            let mut area = Rect::NOTHING;
             egui::CentralPanel::default().show(ui, |ui| {
+                area = ui.available_rect_before_wrap();
                 confirmed_layout_name = gui.show_save_layout_prompt(ui.ctx(), win);
                 preset = gui.show_preset_picker(
                     ui.ctx(),
@@ -373,6 +400,12 @@ impl Live {
             }
             for action in std::mem::take(&mut deferred) {
                 gui.apply_deferred_action(action, win, window_id());
+            }
+            if win.take_pending_close_pane() == PendingClosePane::Pending {
+                gui.guarded_close_pane(ui, win);
+            }
+            if let Some(direction) = win.take_pending_focus_direction() {
+                FreminalGui::focus_pane_in_direction(direction, area, win);
             }
             draw_toasts(ui.ctx(), gui, win);
             gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
@@ -1778,6 +1811,1011 @@ mod tests {
             assert_eq!(live.keys_sent(), [], "setup: {held_by}");
             keypad(&mut live, KeyStroke::Repeat);
             assert_eq!(live.keys_sent(), [], "{held_by}");
+        }
+    }
+
+    // A slow frame can hold a shortcut and what was typed after it. The pane
+    // that had the keyboard as the frame began must not be given what was
+    // meant for whatever the shortcut brought up.
+
+    const CTRL_SHIFT: Modifiers = Modifiers {
+        ctrl: true,
+        shift: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+
+    /// The keys of one frame, in the order they arrived.
+    #[derive(Default)]
+    struct OneFrame {
+        events: Vec<Event>,
+        records: Vec<KeyRecord>,
+        raw: Vec<RawKeyEvent>,
+    }
+
+    impl OneFrame {
+        fn stroke(mut self, key: TestKey, stroke: KeyStroke) -> Self {
+            let record = key.push_events(stroke, &mut self.events);
+            self.records.push(record);
+            self
+        }
+
+        fn press(self, key: TestKey) -> Self {
+            self.stroke(key, KeyStroke::Press)
+        }
+
+        fn release(self, key: TestKey) -> Self {
+            self.stroke(key, KeyStroke::Release)
+        }
+
+        /// Press each letter of `word`.
+        fn word(self, word: &str) -> Self {
+            word.chars()
+                .fold(self, |frame, c| frame.press(TestKey::letter(c)))
+        }
+
+        /// `key` with Control held, and Shift when `shift` holds: no text.
+        fn chord(mut self, key: TestKey, stroke: KeyStroke, modifiers: Modifiers) -> Self {
+            let at = EventIndex::new(self.events.len());
+            let mut record = key.record(stroke, at);
+            record.text = None;
+            record.sides.control = freminal_windowing::ModifierSide::Left;
+            if modifiers.shift {
+                record.sides.shift = freminal_windowing::ModifierSide::Left;
+            }
+            record.emitted.key = Some(at);
+            self.events.push(Event::Key {
+                key: key.key,
+                physical_key: Some(key.key),
+                pressed: stroke != KeyStroke::Release,
+                repeat: stroke == KeyStroke::Repeat,
+                modifiers,
+            });
+            self.records.push(record);
+            self
+        }
+
+        /// The shortcut the test bound.
+        fn shortcut(self) -> Self {
+            self.chord(TestKey::letter('j'), KeyStroke::Press, CTRL_SHIFT)
+        }
+
+        /// A keypad key, which egui never sees.
+        fn keypad(mut self, code: KeyCode, key: WinitKey, typed: &str, stroke: KeyStroke) -> Self {
+            let mut record = TestKey::ENTER.record(stroke, EventIndex::new(self.events.len()));
+            record.physical_key = PhysicalKey::Code(code);
+            record.location = KeyLocation::Numpad;
+            record.logical_key = key.clone();
+            record.key_without_modifiers = key;
+            record.text = (stroke != KeyStroke::Release).then(|| SmolStr::new(typed));
+            record.text_with_all_modifiers = record.text.clone();
+            self.raw.push(RawKeyEvent { record });
+            self
+        }
+
+        fn keypad_seven(self) -> Self {
+            self.keypad(
+                KeyCode::Numpad7,
+                WinitKey::Character(SmolStr::new("7")),
+                "7",
+                KeyStroke::Press,
+            )
+        }
+
+        fn keypad_enter(self) -> Self {
+            self.keypad(
+                KeyCode::NumpadEnter,
+                WinitKey::Named(NamedKey::Enter),
+                "\r",
+                KeyStroke::Press,
+            )
+        }
+
+        /// A key with no egui event at all.
+        fn unemitted(self, code: KeyCode, key: NamedKey) -> Self {
+            self.unemitted_stroke(code, key, KeyStroke::Press)
+        }
+
+        fn unemitted_stroke(mut self, code: KeyCode, key: NamedKey, stroke: KeyStroke) -> Self {
+            let mut record = TestKey::ENTER.record(stroke, EventIndex::new(self.events.len()));
+            record.physical_key = PhysicalKey::Code(code);
+            record.logical_key = WinitKey::Named(key);
+            record.key_without_modifiers = record.logical_key.clone();
+            record.text = None;
+            record.text_with_all_modifiers = None;
+            self.records.push(record);
+            self
+        }
+
+        /// A press of `key` with `alt` held: egui-winit still makes its text.
+        fn alted(mut self, key: TestKey) -> Self {
+            let at = self.events.len();
+            let mut record = key.push_events(KeyStroke::Press, &mut self.events);
+            record.sides.alt = freminal_windowing::ModifierSide::Left;
+            if let Some(Event::Key { modifiers, .. }) = self.events.get_mut(at) {
+                *modifiers = Modifiers::ALT;
+            }
+            self.records.push(record);
+            self
+        }
+
+        /// A press that reads as `logical` on the key `physical`, as
+        /// egui-winit hands on what a layout composes: a key event named for
+        /// the physical key, when egui has no name for what it reads, and the
+        /// text, if it types any.
+        fn composing(
+            mut self,
+            code: KeyCode,
+            physical: Option<Key>,
+            logical: WinitKey,
+            typed: Option<&str>,
+        ) -> Self {
+            let at = EventIndex::new(self.events.len());
+            let mut record = TestKey::ENTER.record(KeyStroke::Press, at);
+            record.physical_key = PhysicalKey::Code(code);
+            record.key_without_modifiers = logical.clone();
+            record.logical_key = logical;
+            record.text = typed.map(SmolStr::new);
+            record.text_with_all_modifiers = record.text.clone();
+            if let Some(key) = physical {
+                record.emitted.key = Some(at);
+                self.events.push(Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            if let Some(typed) = typed {
+                record.emitted.text = Some(EventIndex::new(self.events.len()));
+                self.events.push(text(typed));
+            }
+            self.records.push(record);
+            self
+        }
+
+        /// The apostrophe key of a layout that makes it a dead key.
+        fn dead_key(self) -> Self {
+            self.composing(
+                KeyCode::Quote,
+                Some(Key::Quote),
+                WinitKey::Dead(Some('\u{b4}')),
+                None,
+            )
+        }
+
+        /// The `e` after a dead key: one press that types `é`.
+        fn composed_e(self) -> Self {
+            self.composing(
+                KeyCode::KeyE,
+                Some(Key::E),
+                WinitKey::Character(SmolStr::new("\u{e9}")),
+                Some("\u{e9}"),
+            )
+        }
+
+        fn event(mut self, event: Event) -> Self {
+            self.events.push(event);
+            self
+        }
+
+        fn run(self, live: &mut Live) -> Ran {
+            live.win.pending_key_records.extend(self.records);
+            live.win.pending_raw_keys.extend(self.raw);
+            live.frame(self.events)
+        }
+    }
+
+    fn frame() -> OneFrame {
+        OneFrame::default()
+    }
+
+    /// Bind Control+Shift+J to `action`.
+    fn bind_shortcut(live: &mut Live, action: KeyAction) {
+        let combo = KeyCombo::new(
+            BindingKey::J,
+            BindingModifiers {
+                ctrl: true,
+                shift: true,
+                alt: false,
+            },
+        );
+        let _ = live.gui.binding_map.bind(combo, action);
+    }
+
+    /// A window of `tabs` tabs with `action` on the shortcut. Panes it opens
+    /// run `sh` and not the developer's own shell.
+    fn with_shortcut(tabs: u64, action: KeyAction) -> Live {
+        let mut live = Live::new(tabs);
+        #[cfg(unix)]
+        {
+            live.gui.args.shell = Some("/bin/sh".to_owned());
+        }
+        bind_shortcut(&mut live, action);
+        live.queued = Queued::Recorded;
+        live.keys_sent();
+        live
+    }
+
+    /// Read what the panes opened since the last call are sent, in place of
+    /// the programs they were started with.
+    fn adopt_new_panes(live: &mut Live) {
+        let known: Vec<PaneId> = live.panes.iter().map(|(id, _)| *id).collect();
+        for tab in live.win.tabs.iter_mut() {
+            for pane in tab.pane_tree.iter_panes_mut().expect("the tree has panes") {
+                if !known.contains(&pane.id) {
+                    let (tx, rx) = crossbeam_channel::unbounded();
+                    pane.input_tx = tx;
+                    live.panes.push((pane.id, rx));
+                }
+            }
+        }
+    }
+
+    /// What each pane has been sent since the last call, pane by pane: the
+    /// bytes of keys and mouse reports, run together.
+    fn per_pane(live: &Live) -> Vec<(PaneId, String)> {
+        live.panes
+            .iter()
+            .filter_map(|(id, rx)| {
+                let bytes: Vec<u8> = rx
+                    .try_iter()
+                    .filter_map(|event| match event {
+                        InputEvent::Key(bytes)
+                        | InputEvent::KeyReport(bytes)
+                        | InputEvent::PointerInput(bytes) => Some(bytes),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                (!bytes.is_empty()).then(|| (*id, String::from_utf8_lossy(&bytes).into_owned()))
+            })
+            .collect()
+    }
+
+    fn only(pane: PaneId, sent: &str) -> Vec<(PaneId, String)> {
+        vec![(pane, sent.to_owned())]
+    }
+
+    fn nothing() -> Vec<(PaneId, String)> {
+        Vec::new()
+    }
+
+    fn search_query(live: &Live) -> String {
+        let pane = live.win.tabs.active_tab().active_pane();
+        let view = &pane.expect("an active pane").view_state;
+        view.search_state.query.clone()
+    }
+
+    /// Every surface with a text field, the action that opens it, and the text
+    /// typed at it.
+    const FIELDS: [(KeyAction, &str); 9] = [
+        (KeyAction::OpenSearch, "dim"),
+        (KeyAction::ShowCommandHistory, "dim"),
+        (KeyAction::OpenCommandPalette, "dim"),
+        // Not the preset's own name, which the list paints.
+        (KeyAction::NewTabWithPreset, "di"),
+        (KeyAction::SwitchPreset, "di"),
+        (KeyAction::LoadLayout, "dim"),
+        (KeyAction::SaveLayout, "dim"),
+        (KeyAction::RenameTab, "dim"),
+        (KeyAction::AddTabToNewGroup, "dim"),
+    ];
+
+    /// The shortcut for `action`, `word` and `Enter` in one frame, and the
+    /// frames after it.
+    fn typed_at_a_new_surface(action: KeyAction, word: &str) -> (Live, Ran) {
+        let mut live = with_shortcut(2, action);
+        live.gui
+            .config
+            .presets
+            .by_name
+            .insert("dim".to_owned(), freminal_common::preset::Preset::default());
+        frame()
+            .shortcut()
+            .word(word)
+            .press(TestKey::ENTER)
+            // Let go, so that the next press is not a repeat to egui.
+            .release(TestKey::ENTER)
+            .run(&mut live);
+        let shown = live.settle();
+        (live, shown)
+    }
+
+    #[test]
+    fn what_follows_a_shortcut_in_its_frame_is_typed_at_the_surface_it_opens() {
+        let mut failures = Vec::new();
+        for (action, word) in FIELDS {
+            let (live, shown) = typed_at_a_new_surface(action, word);
+            let sent = per_pane(&live);
+            if !shown.shows(word) || !is_open(&live) || !sent.is_empty() {
+                failures.push(format!(
+                    "{action:?}: field holds it: {}, open: {}, panes: {sent:?}",
+                    shown.shows(word),
+                    is_open(&live)
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_deliberate_enter_then_acts_on_what_was_carried() {
+        let enter = |live: &mut Live| live.stroke(TestKey::ENTER, KeyStroke::Press);
+
+        let (mut live, _) = typed_at_a_new_surface(KeyAction::ShowCommandHistory, "ls");
+        assert_eq!(per_pane(&live), nothing(), "history");
+        enter(&mut live);
+        assert_eq!(per_pane(&live), only(live.focused(), "ls"), "history");
+
+        let (mut live, _) = typed_at_a_new_surface(KeyAction::OpenCommandPalette, "newtab");
+        let ran = enter(&mut live);
+        assert_eq!(ran.queued, [KeyAction::NewTab], "palette");
+
+        let (mut live, _) = typed_at_a_new_surface(KeyAction::NewTabWithPreset, "dim");
+        let ran = enter(&mut live);
+        assert!(!matches!(ran.preset, PresetPickerOutcome::Idle), "preset");
+
+        let (mut live, _) = typed_at_a_new_surface(KeyAction::SaveLayout, "dim");
+        assert_eq!(saved_layouts(&live), Vec::<std::ffi::OsString>::new());
+        enter(&mut live);
+        assert_eq!(saved_layouts(&live), ["dim.toml"]);
+
+        let (mut live, _) = typed_at_a_new_surface(KeyAction::RenameTab, "dim");
+        assert_eq!(live.win.tabs.active_tab().custom_name, None);
+        enter(&mut live);
+        assert_eq!(
+            live.win.tabs.active_tab().custom_name.as_deref(),
+            Some("dim")
+        );
+
+        let (mut live, _) = typed_at_a_new_surface(KeyAction::AddTabToNewGroup, "dim");
+        enter(&mut live);
+        assert!(live.win.group_editor.is_none(), "group editor");
+        assert!(live.settle().shows("dim"), "the group is named");
+    }
+
+    #[test]
+    fn a_keypad_digit_after_the_shortcut_lands_in_the_field_in_order() {
+        for action in [KeyAction::OpenSearch, KeyAction::ShowCommandHistory] {
+            let mut live = with_shortcut(1, action);
+            frame()
+                .shortcut()
+                .word("a")
+                .keypad_seven()
+                .word("b")
+                .run(&mut live);
+            let shown = live.settle();
+            assert!(shown.shows("a7b"), "{action:?}: {:?}", shown.texts);
+            assert_eq!(per_pane(&live), nothing(), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn a_keypad_enter_after_the_shortcut_ends_what_is_kept() {
+        for action in [KeyAction::OpenSearch, KeyAction::ShowCommandHistory] {
+            let mut live = with_shortcut(1, action);
+            frame()
+                .shortcut()
+                .word("a")
+                .keypad_enter()
+                .word("b")
+                .keypad_seven()
+                .run(&mut live);
+            let shown = live.settle();
+            assert!(shown.shows("a"), "{action:?}: {:?}", shown.texts);
+            assert!(!shown.shows("ab") && !shown.shows("ab7"), "{action:?}");
+            assert!(is_open(&live), "{action:?}");
+            assert_eq!(per_pane(&live), nothing(), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_not_text_stops_a_keypad_digit_after_it() {
+        let mut live = with_shortcut(1, KeyAction::OpenSearch);
+        frame()
+            .shortcut()
+            .word("a")
+            .press(TestKey::ENTER)
+            .keypad_seven()
+            .run(&mut live);
+        live.settle();
+        assert_eq!(search_query(&live), "a");
+        assert_eq!(per_pane(&live), nothing());
+    }
+
+    #[test]
+    fn a_keypad_key_before_the_shortcut_reaches_the_pane_that_was_typed_in() {
+        for action in [KeyAction::OpenSearch, KeyAction::ShowCommandHistory] {
+            let mut live = with_shortcut(1, action);
+            frame().keypad_seven().shortcut().word("a").run(&mut live);
+            let shown = live.settle();
+            assert!(shown.shows("a"), "{action:?}: {:?}", shown.texts);
+            assert_eq!(per_pane(&live), only(live.focused(), "7"), "{action:?}");
+        }
+    }
+
+    /// The shortcut, `ls` and `Enter` in one frame, then quiet frames. Returns
+    /// the window and the pane that was focused when it began.
+    fn typed_past(mut live: Live) -> (Live, PaneId) {
+        let before = live.focused();
+        frame()
+            .shortcut()
+            .word("ls")
+            .press(TestKey::ENTER)
+            .run(&mut live);
+        adopt_new_panes(&mut live);
+        live.settle();
+        (live, before)
+    }
+
+    fn assert_moved_with_the_text(live: Live, what: &str) {
+        let (live, before) = typed_past(live);
+        assert_ne!(live.focused(), before, "setup: {what}");
+        assert_eq!(per_pane(&live), only(live.focused(), "ls"), "{what}");
+    }
+
+    #[test]
+    fn what_follows_the_new_tab_shortcut_goes_to_the_new_tab_without_enter() {
+        assert_moved_with_the_text(with_shortcut(1, KeyAction::NewTab), "new tab");
+    }
+
+    #[test]
+    fn what_follows_a_tab_switch_goes_to_the_tab_arrived_at_without_enter() {
+        for action in [
+            KeyAction::NextTab,
+            KeyAction::PrevTab,
+            KeyAction::SwitchToTab2,
+        ] {
+            assert_moved_with_the_text(with_shortcut(2, action), &format!("{action:?}"));
+        }
+    }
+
+    #[test]
+    fn what_follows_a_split_goes_to_the_new_pane_without_enter() {
+        for action in [KeyAction::SplitVertical, KeyAction::SplitHorizontal] {
+            assert_moved_with_the_text(with_shortcut(1, action), &format!("{action:?}"));
+        }
+    }
+
+    #[test]
+    fn what_follows_a_pane_focus_or_close_goes_to_the_pane_left_focused() {
+        for action in [KeyAction::FocusPaneRight, KeyAction::ClosePane] {
+            let mut live = Live::split();
+            bind_shortcut(&mut live, action);
+            live.keys_sent();
+            assert_moved_with_the_text(live, &format!("{action:?}"));
+        }
+    }
+
+    // Nothing moved, or what opened has no text field: the same pane has the
+    // keyboard next, or nothing here takes the text.
+    #[test]
+    fn a_shortcut_that_may_have_moved_the_keyboard_and_did_not_keeps_enter_back() {
+        for action in [
+            KeyAction::NextTab,
+            KeyAction::OpenSettings,
+            KeyAction::NewWindow,
+            KeyAction::QuitAll,
+            KeyAction::ForceClose,
+            KeyAction::Paste,
+        ] {
+            let (live, before) = typed_past(with_shortcut(1, action));
+            assert_eq!(live.focused(), before, "setup: {action:?}");
+            assert_eq!(per_pane(&live), only(before, "ls"), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn a_dialog_the_shortcut_opens_is_not_answered_by_what_followed_it() {
+        let mut live = Live::split();
+        bind_shortcut(&mut live, KeyAction::ToggleBroadcastInput);
+        live.gui.config.tabs.confirm_broadcast = true;
+        live.keys_sent();
+        let (live, _) = typed_past(live);
+        assert!(is_open(&live), "the question is still up");
+        assert!(!live.win.tabs.active_tab().broadcast_input);
+        assert_eq!(per_pane(&live), nothing());
+    }
+
+    #[test]
+    fn releases_and_a_shift_before_a_capital_do_not_end_what_is_kept() {
+        let mut live = with_shortcut(1, KeyAction::OpenSearch);
+        frame()
+            .shortcut()
+            .chord(TestKey::letter('j'), KeyStroke::Release, CTRL_SHIFT)
+            .release(TestKey::CONTROL)
+            .release(TestKey::SHIFT)
+            .press(TestKey::SHIFT)
+            .press(TestKey::letter('d'))
+            .release(TestKey::SHIFT)
+            .release(TestKey::letter('d'))
+            .unemitted(KeyCode::CapsLock, NamedKey::CapsLock)
+            .word("im")
+            .run(&mut live);
+        live.settle();
+        assert_eq!(search_query(&live), "dim");
+        assert_eq!(per_pane(&live), nothing());
+    }
+
+    // The shortcut's key is still down, and repeats before the next is typed.
+    #[test]
+    fn repeats_of_the_shortcuts_key_are_neither_kept_nor_end_what_is() {
+        let j = TestKey::letter('j');
+        for typed_repeat in [false, true] {
+            let mut live = with_shortcut(1, KeyAction::OpenSearch);
+            let held = frame().shortcut();
+            let held = if typed_repeat {
+                held.stroke(j, KeyStroke::Repeat)
+            } else {
+                held.chord(j, KeyStroke::Repeat, CTRL_SHIFT)
+            };
+            held.word("dim").run(&mut live);
+            live.settle();
+            assert_eq!(search_query(&live), "dim", "typed: {typed_repeat}");
+            assert_eq!(per_pane(&live), nothing(), "typed: {typed_repeat}");
+        }
+    }
+
+    /// What ends the text that is kept.
+    #[derive(Debug, Clone, Copy)]
+    enum Stop {
+        Backspace,
+        Arrow,
+        Control,
+        Shortcut,
+        Paste,
+        Ime,
+        Unemitted,
+    }
+
+    #[test]
+    fn a_key_that_is_not_text_ends_what_is_kept_and_does_nothing() {
+        for stop in [
+            Stop::Backspace,
+            Stop::Arrow,
+            Stop::Control,
+            Stop::Shortcut,
+            Stop::Paste,
+            Stop::Ime,
+            Stop::Unemitted,
+        ] {
+            let mut live = with_shortcut(1, KeyAction::OpenSearch);
+            let zoom_key = KeyCombo::new(
+                BindingKey::K,
+                BindingModifiers {
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                },
+            );
+            let _ = live.gui.binding_map.bind(zoom_key, KeyAction::ZoomIn);
+            let typed = frame().shortcut().word("di");
+            let typed = match stop {
+                Stop::Backspace => typed.press(TestKey::BACKSPACE),
+                Stop::Arrow => typed.press(TestKey::ARROW_UP),
+                Stop::Control => {
+                    typed.chord(TestKey::letter('c'), KeyStroke::Press, Modifiers::CTRL)
+                }
+                Stop::Shortcut => typed.chord(TestKey::letter('k'), KeyStroke::Press, CTRL_SHIFT),
+                Stop::Paste => typed.event(Event::Paste("clip".to_owned())),
+                Stop::Ime => typed.event(Event::Ime(egui::ImeEvent::Commit("x".to_owned()))),
+                Stop::Unemitted => {
+                    typed.unemitted(KeyCode::MediaPlayPause, NamedKey::MediaPlayPause)
+                }
+            };
+            typed.word("m").run(&mut live);
+            live.settle();
+            assert_eq!(search_query(&live), "di", "{stop:?}");
+            assert_eq!(per_pane(&live), nothing(), "{stop:?}");
+            assert!(zoom(&live).abs() < f32::EPSILON, "{stop:?}");
+            let pane = live.win.tabs.active_tab().active_pane();
+            let pastes = &pane.expect("an active pane").view_state.pending_pastes;
+            assert!(pastes.is_empty(), "{stop:?}");
+        }
+    }
+
+    /// Two tabs whose programs both asked for every key with its event type,
+    /// with `action` on the shortcut.
+    fn two_tabs_reporting_events(action: KeyAction) -> Live {
+        let mut live = with_shortcut(2, action);
+        live.program_prints(b"\x1b[=10;1u");
+        live.win.tabs.switch_to(1).expect("a second tab");
+        live.program_prints(b"\x1b[=10;1u");
+        live.win.tabs.switch_to(0).expect("a first tab");
+        live.settle();
+        live.keys_sent();
+        live
+    }
+
+    #[test]
+    fn no_pane_is_told_of_the_repeat_or_release_of_a_key_typed_past_a_shortcut() {
+        let mut live = two_tabs_reporting_events(KeyAction::NextTab);
+        let l = TestKey::letter('l');
+        frame()
+            .shortcut()
+            .unemitted(KeyCode::SuperLeft, NamedKey::Super)
+            .press(l)
+            .press(TestKey::ENTER)
+            .keypad_seven()
+            .run(&mut live);
+        let arrived = live.focused();
+        live.frame(Vec::new());
+        assert_eq!(per_pane(&live), only(arrived, "l"), "the text alone");
+        live.stroke(l, KeyStroke::Repeat);
+        live.stroke(TestKey::ENTER, KeyStroke::Repeat);
+        frame()
+            .unemitted_stroke(KeyCode::SuperLeft, NamedKey::Super, KeyStroke::Release)
+            .run(&mut live);
+        frame()
+            .keypad(
+                KeyCode::Numpad7,
+                WinitKey::Character(SmolStr::new("7")),
+                "7",
+                KeyStroke::Repeat,
+            )
+            .run(&mut live);
+        live.stroke(l, KeyStroke::Release);
+        live.stroke(TestKey::ENTER, KeyStroke::Release);
+        frame()
+            .keypad(
+                KeyCode::Numpad7,
+                WinitKey::Character(SmolStr::new("7")),
+                "7",
+                KeyStroke::Release,
+            )
+            .run(&mut live);
+        assert_eq!(per_pane(&live), nothing());
+        live.stroke(l, KeyStroke::Press);
+        assert_eq!(per_pane(&live), only(arrived, "\x1b[108u"), "a fresh press");
+    }
+
+    #[test]
+    fn what_is_typed_in_the_next_frame_follows_the_carried_text_as_itself() {
+        let mut live = two_tabs_reporting_events(KeyAction::NextTab);
+        frame().shortcut().word("ab").run(&mut live);
+        let arrived = live.focused();
+        let c = TestKey::letter('c');
+        frame()
+            .unemitted(KeyCode::SuperLeft, NamedKey::Super)
+            .press(c)
+            .keypad_seven()
+            .release(c)
+            .run(&mut live);
+        assert_eq!(
+            per_pane(&live),
+            only(arrived, "ab\x1b[57444u\x1b[99u\x1b[99;1:3u\x1b[57406u")
+        );
+    }
+
+    #[test]
+    fn carried_text_stays_text_when_control_went_down_after_it() {
+        let mut live = with_shortcut(2, KeyAction::NextTab);
+        frame()
+            .shortcut()
+            .word("c")
+            .chord(TestKey::CONTROL, KeyStroke::Press, Modifiers::CTRL)
+            .run(&mut live);
+        live.frame(Vec::new());
+        assert_eq!(per_pane(&live), only(live.focused(), "c"));
+    }
+
+    #[test]
+    fn a_click_after_the_shortcut_is_reported_as_before() {
+        let at = egui::pos2(100.0, 700.0);
+        let mut live = with_shortcut(1, KeyAction::NextTab);
+        live.program_prints(MOUSE_REPORTS);
+        live.frame(vec![Event::PointerMoved(at)]);
+        live.keys_sent();
+        frame()
+            .shortcut()
+            .event(button(at, true))
+            .event(button(at, false))
+            .run(&mut live);
+        let sent = per_pane(&live);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1.matches("\x1b[<0;").count(), 2, "{sent:?}");
+    }
+
+    #[test]
+    fn a_shortcut_that_leaves_the_keyboard_where_it_is_stops_nothing() {
+        for action in [KeyAction::ZoomIn, KeyAction::Copy] {
+            let (live, before) = typed_past(with_shortcut(1, action));
+            assert_eq!(per_pane(&live), only(before, "ls\r"), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn carried_text_is_delivered_once_in_a_frame_it_asks_for() {
+        let mut live = with_shortcut(1, KeyAction::NextTab);
+        let repaint = |live: &mut Live| {
+            let tab = live.win.tabs.active_tab_mut();
+            let pane = tab.active_pane_mut().expect("an active pane");
+            pane.render_cache.take_pending_repaint_delay()
+        };
+        repaint(&mut live);
+        live.frame(Vec::new());
+        assert_eq!(
+            repaint(&mut live),
+            None,
+            "setup: a quiet frame asks for none"
+        );
+        frame().shortcut().word("a").run(&mut live);
+        assert!(repaint(&mut live).is_some(), "the text is waiting");
+        assert_eq!(per_pane(&live), nothing());
+        live.frame(Vec::new());
+        assert_eq!(per_pane(&live), only(live.focused(), "a"));
+        live.settle();
+        assert_eq!(per_pane(&live), nothing());
+    }
+
+    #[test]
+    fn what_was_typed_before_the_shortcut_stays_where_it_was_typed() {
+        let mut live = with_shortcut(2, KeyAction::NextTab);
+        let before = live.focused();
+        frame()
+            .word("ab")
+            .press(TestKey::ENTER)
+            .shortcut()
+            .word("c")
+            .run(&mut live);
+        live.settle();
+        assert_eq!(
+            per_pane(&live),
+            vec![
+                (before, "ab\r".to_owned()),
+                (live.focused(), "c".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn the_releases_of_the_chord_reach_the_program_that_saw_it_pressed() {
+        let mut live = two_tabs_reporting_events(KeyAction::NextTab);
+        let before = live.focused();
+        frame()
+            .press(TestKey::CONTROL)
+            .press(TestKey::SHIFT)
+            .shortcut()
+            .chord(TestKey::letter('j'), KeyStroke::Release, CTRL_SHIFT)
+            .release(TestKey::SHIFT)
+            .release(TestKey::CONTROL)
+            .run(&mut live);
+        live.settle();
+        assert_ne!(live.focused(), before, "setup");
+        assert_eq!(
+            per_pane(&live),
+            only(
+                before,
+                "\x1b[57442u\x1b[57441u\x1b[57441;1:3u\x1b[57442;1:3u"
+            )
+        );
+    }
+
+    // Both queues past egui, and a key pressed after the shortcut, whose
+    // release nobody is owed.
+    #[test]
+    fn a_release_after_the_shortcut_is_sent_for_a_key_pressed_before_it_only() {
+        let mut live = two_tabs_reporting_events(KeyAction::NextTab);
+        let before = live.focused();
+        let keypad = |frame: OneFrame, stroke| {
+            frame.keypad(
+                KeyCode::Numpad7,
+                WinitKey::Character(SmolStr::new("7")),
+                "7",
+                stroke,
+            )
+        };
+        let typed = keypad(frame(), KeyStroke::Press)
+            .unemitted(KeyCode::SuperLeft, NamedKey::Super)
+            .shortcut()
+            .unemitted_stroke(KeyCode::SuperLeft, NamedKey::Super, KeyStroke::Release)
+            .press(TestKey::letter('l'))
+            .release(TestKey::letter('l'));
+        keypad(typed, KeyStroke::Release).run(&mut live);
+        live.frame(Vec::new());
+        let sent = per_pane(&live);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(
+            sent[0],
+            (
+                before,
+                "\x1b[57444u\x1b[57444;1:3u\x1b[57406u\x1b[57406;1:3u".to_owned()
+            )
+        );
+        assert_eq!(sent[1], (live.focused(), "l".to_owned()));
+    }
+
+    #[test]
+    fn a_letter_typed_with_alt_ends_what_is_kept() {
+        let mut live = with_shortcut(1, KeyAction::OpenSearch);
+        frame()
+            .shortcut()
+            .word("a")
+            .alted(TestKey::letter('b'))
+            .word("c")
+            .run(&mut live);
+        live.settle();
+        assert_eq!(search_query(&live), "a");
+        assert_eq!(per_pane(&live), nothing());
+    }
+
+    #[test]
+    fn a_second_shortcut_that_types_text_ends_what_is_kept_and_does_not_run() {
+        let mut live = with_shortcut(1, KeyAction::OpenSearch);
+        let b = KeyCombo::new(BindingKey::B, BindingModifiers::NONE);
+        let _ = live.gui.binding_map.bind(b, KeyAction::ZoomIn);
+        frame().shortcut().word("abc").run(&mut live);
+        live.settle();
+        assert_eq!(search_query(&live), "a");
+        assert_eq!(per_pane(&live), nothing());
+        assert!(zoom(&live).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_dead_key_is_part_of_the_typing_it_composes() {
+        let mut live = with_shortcut(1, KeyAction::OpenSearch);
+        frame()
+            .shortcut()
+            .word("a")
+            .dead_key()
+            .word("bc")
+            .dead_key()
+            .composed_e()
+            .run(&mut live);
+        live.settle();
+        assert_eq!(search_query(&live), "abc\u{e9}");
+        assert_eq!(per_pane(&live), nothing());
+    }
+
+    // The Compose key, then a key that only the sequence reads, which winit
+    // calls dead, then the one that ends it.
+    #[test]
+    fn a_compose_sequence_is_part_of_the_typing_it_composes() {
+        for (code, physical) in [
+            (KeyCode::AltRight, Some(Key::AltRight)),
+            (KeyCode::ContextMenu, None),
+        ] {
+            let mut live = with_shortcut(1, KeyAction::OpenSearch);
+            frame()
+                .shortcut()
+                .word("a")
+                .composing(code, physical, WinitKey::Named(NamedKey::Compose), None)
+                .dead_key()
+                .composed_e()
+                .run(&mut live);
+            live.settle();
+            assert_eq!(search_query(&live), "a\u{e9}", "{code:?}");
+        }
+    }
+
+    /// The window drawn under the About window, then About closed with no
+    /// frame drawn since.
+    fn closed_about(live: &mut Live) {
+        live.gui.about_window_open = true;
+        live.settle();
+        live.gui.about_window_open = false;
+    }
+
+    #[test]
+    fn a_pane_back_on_screen_takes_the_first_key_typed_in_it() {
+        let mut live = Live::new(2);
+        live.keys_sent();
+        let first = live.focused();
+        closed_about(&mut live);
+        live.win.tabs.switch_to(1).expect("a second tab");
+        live.settle();
+        live.win.tabs.switch_to(0).expect("a first tab");
+        live.frame(vec![text("a")]);
+        live.frame(vec![text("b")]);
+        assert_eq!(per_pane(&live), only(first, "ab"));
+    }
+
+    #[test]
+    fn a_pane_back_on_screen_takes_the_carried_text() {
+        let mut live = with_shortcut(2, KeyAction::PrevTab);
+        let first = live.focused();
+        closed_about(&mut live);
+        live.win.tabs.switch_to(1).expect("a second tab");
+        live.settle();
+        frame().shortcut().word("ls").run(&mut live);
+        live.settle();
+        assert_eq!(per_pane(&live), only(first, "ls"));
+    }
+
+    #[test]
+    fn a_pane_back_from_behind_a_zoomed_one_takes_the_first_key_typed_in_it() {
+        let mut live = Live::split();
+        live.keys_sent();
+        let zoomed = live.focused();
+        closed_about(&mut live);
+        live.win.tabs.active_tab_mut().zoomed_pane = Some(zoomed);
+        live.settle();
+        let hidden = live.panes[1].0;
+        let tab = live.win.tabs.active_tab_mut();
+        tab.zoomed_pane = None;
+        tab.active_pane = hidden;
+        live.frame(vec![text("a")]);
+        live.frame(vec![text("b")]);
+        assert_eq!(per_pane(&live), only(hidden, "ab"));
+    }
+
+    // The carried text goes ahead of the next frame's events, and a key past
+    // egui queued after that frame's shortcut is still after it.
+    #[test]
+    fn a_second_handoff_in_the_frame_of_the_carried_text_keeps_its_own_order() {
+        let mut live = with_shortcut(2, KeyAction::NextTab);
+        let first = live.focused();
+        frame().shortcut().word("ab").run(&mut live);
+        let second = live.focused();
+        frame().shortcut().keypad_seven().run(&mut live);
+        assert_eq!(per_pane(&live), only(second, "ab"));
+        live.frame(Vec::new());
+        assert_eq!(live.focused(), first, "setup");
+        assert_eq!(per_pane(&live), only(first, "7"));
+    }
+
+    #[test]
+    fn a_tab_editor_takes_what_is_typed_in_its_first_frame() {
+        for action in [KeyAction::RenameTab, KeyAction::AddTabToNewGroup] {
+            let mut live = Live::new(2);
+            open_unsettled(&mut live, action);
+            live.frame(vec![text("d")]);
+            live.frame(vec![text("im")]);
+            assert!(live.settle().shows("dim"), "{action:?}");
+            assert_eq!(per_pane(&live), nothing(), "{action:?}");
+        }
+    }
+
+    // Asking for the focus early must not take it back once the user has moved
+    // it, which cancels the rename.
+    #[test]
+    fn a_rename_is_cancelled_when_tab_moves_the_focus_on() {
+        let mut live = Live::new(2);
+        open_unsettled(&mut live, KeyAction::RenameTab);
+        live.frame(vec![text("dim")]);
+        live.settle();
+        assert!(live.win.renaming_tab.is_some(), "setup: it is open");
+        live.frame(tap(Key::Tab));
+        live.settle();
+        assert_eq!(live.win.renaming_tab, None);
+        assert_eq!(live.win.tabs.active_tab().custom_name, None);
+    }
+
+    #[test]
+    fn a_rename_is_cancelled_when_another_field_takes_the_focus() {
+        let mut live = Live::new(2);
+        open_unsettled(&mut live, KeyAction::RenameTab);
+        live.settle();
+        assert!(live.win.renaming_tab.is_some(), "setup: it is open");
+        let other = egui::Id::unique("another field");
+        live.ctx.memory_mut(|memory| memory.request_focus(other));
+        live.frame(Vec::new());
+        live.settle();
+        assert_eq!(live.win.renaming_tab, None);
+    }
+
+    // From the first frame on, and the name typed is dropped.
+    #[test]
+    fn a_click_elsewhere_still_cancels_a_rename() {
+        let elsewhere = egui::pos2(900.0, 700.0);
+        for quiet_frames in [1, 4] {
+            let mut live = Live::new(2);
+            open_unsettled(&mut live, KeyAction::RenameTab);
+            live.frame(vec![text("dim")]);
+            for _ in 1..quiet_frames {
+                live.frame(Vec::new());
+            }
+            assert!(live.win.renaming_tab.is_some(), "setup: {quiet_frames}");
+            live.click(elsewhere);
+            live.settle();
+            assert_eq!(live.win.renaming_tab, None, "{quiet_frames}");
+            assert_eq!(
+                live.win.tabs.active_tab().custom_name,
+                None,
+                "{quiet_frames}"
+            );
         }
     }
 }

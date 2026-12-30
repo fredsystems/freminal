@@ -24,6 +24,9 @@
 //! the windowing layer intercepts before it (keypad, media, print, pause and
 //! menu), which wait in a queue of their own ([`RawKeyQueue`]).
 //!
+//! A shortcut that hands the keyboard on takes the presses of the rest of its
+//! frame from the program as well: see [`super::keyboard_handoff`].
+//!
 //! Only presses that arrived while the terminal was held back are remembered.
 //! Ignoring any repeat whose press the terminal never saw would also drop a
 //! key that is already held when the window gains focus.
@@ -33,6 +36,7 @@ use freminal_windowing::{KeyRecord, KeyRepeat, KeyTransition, RawKeyEvent};
 use winit::keyboard::PhysicalKey;
 
 use super::key_identity::KeyIdentityTable;
+use super::keyboard_handoff::HandedOn;
 
 /// Whether the program may be told about a key record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,9 @@ pub(in crate::gui) struct HeldKeys {
     /// focus. The queue past egui is taken after the terminal's frame, so it
     /// is kept until then. See [`Self::note_focus_loss`].
     focus_lost_at: Option<usize>,
+    /// Set in a frame a shortcut handed the keyboard on in, until the next
+    /// frame takes the text typed after it.
+    handed_on: Option<HandedOn>,
 }
 
 /// Where among `events` the window last lost focus.
@@ -155,6 +162,31 @@ impl HeldKeys {
         }
     }
 
+    /// Note that a shortcut handed the keyboard on in this frame.
+    pub(super) fn hand_on(&mut self, handed_on: HandedOn) {
+        self.handed_on = Some(handed_on);
+    }
+
+    /// The rest of a frame in which the keyboard was handed on, if it was.
+    pub(super) const fn handed_on_mut(&mut self) -> Option<&mut HandedOn> {
+        self.handed_on.as_mut()
+    }
+
+    /// Whether a shortcut handed the keyboard on, and its text has not been
+    /// taken yet.
+    pub(in crate::gui) const fn has_handed_on(&self) -> bool {
+        self.handed_on.is_some()
+    }
+
+    /// The text typed after a shortcut handed the keyboard on, for the next
+    /// frame to type. It is given out once.
+    pub(in crate::gui) fn take_carried_text(&mut self) -> Vec<String> {
+        self.handed_on
+            .take()
+            .map(HandedOn::into_text)
+            .unwrap_or_default()
+    }
+
     /// Remember that the binding map consumed the press of `key`.
     pub(in crate::gui) fn bind(&mut self, key: PhysicalKey) {
         if !self.bound.contains(&key) {
@@ -184,6 +216,7 @@ impl HeldKeys {
             bound: keys,
             withheld: Vec::new(),
             focus_lost_at: None,
+            handed_on: None,
         }
     }
 
@@ -216,6 +249,41 @@ impl<'a> RawKeyQueue<'a> {
         for event in self.pending.drain(..) {
             self.held_keys.withhold_queued(&event.record, focus_lost_at);
         }
+    }
+
+    /// Take the queue in a frame a shortcut handed the keyboard on. What is
+    /// left for the program is the keys that arrived before the shortcut, and
+    /// the releases of keys it saw go down. The presses after it are
+    /// withheld, their text kept. Gives the queue back when no shortcut did.
+    ///
+    /// # Errors
+    ///
+    /// The queue itself, untouched, when the keyboard was not handed on.
+    pub(in crate::gui) fn admit_before_handoff(self) -> Result<&'a mut Vec<RawKeyEvent>, Self> {
+        if !self.held_keys.has_handed_on() {
+            return Err(self);
+        }
+        let Self { pending, held_keys } = self;
+        let focus_lost_at = held_keys.focus_lost_at;
+        pending.retain(|event| {
+            let record = &event.record;
+            let queued_at = record.queued_at.get();
+            // A key queued when `n` events were in the frame arrived before
+            // `events[n]`.
+            let later = held_keys
+                .handed_on
+                .as_ref()
+                .is_some_and(|handed_on| queued_at > handed_on.shortcut_at());
+            if later && record.transition == KeyTransition::Press {
+                held_keys.withhold_queued(record, focus_lost_at);
+                if let Some(handed_on) = held_keys.handed_on.as_mut() {
+                    handed_on.note_eventless(record, queued_at);
+                }
+                return false;
+            }
+            held_keys.admit(record) == KeyAdmission::Admitted
+        });
+        Ok(pending)
     }
 
     /// Take the queue while the terminal is free: what is left in it is what

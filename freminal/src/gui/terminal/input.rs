@@ -53,6 +53,7 @@ use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
+use super::keyboard_handoff::{KeyboardAfter, keyboard_after};
 use super::middle_click::{MiddleClickPasteRequest, MiddleClickPolicy};
 use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use super::prompt_click::{PromptClickPolicy, PromptClickRelease};
@@ -211,6 +212,12 @@ pub(super) fn resend_scroll_window(
 /// window's record ([`RawKeyQueue`]), so its repeats and its release are not
 /// sent once the terminal is free either.
 ///
+/// In a frame a shortcut handed the keyboard on, the keys queued before it
+/// and the releases of keys the program saw go down are still the pane's,
+/// whatever `suppression` says of what it brought up, and the presses after
+/// it are held back with their text kept (see
+/// [`RawKeyQueue::admit_before_handoff`]).
+///
 /// Returns whether any key reached the pane ([`RawKeyDrain`]); dropped keys
 /// never do.
 pub(in crate::gui) fn deliver_pending_raw_keys(
@@ -222,20 +229,24 @@ pub(in crate::gui) fn deliver_pending_raw_keys(
     option_policy: MacosOptionAsAlt,
     pane_life: &mut PaneLife,
 ) -> RawKeyDrain {
-    match suppression {
-        super::widget::InputSuppression::Suppressed => {
-            queue.withhold();
-            RawKeyDrain::NothingSent
-        }
-        super::widget::InputSuppression::Accepting => drain_pending_raw_keys(
-            queue.admit(),
-            input_tx,
-            snap,
-            key_broadcast_targets,
-            option_policy,
-            pane_life,
-        ),
-    }
+    let admitted = match queue.admit_before_handoff() {
+        Ok(earlier) => earlier,
+        Err(queue) => match suppression {
+            super::widget::InputSuppression::Suppressed => {
+                queue.withhold();
+                return RawKeyDrain::NothingSent;
+            }
+            super::widget::InputSuppression::Accepting => queue.admit(),
+        },
+    };
+    drain_pending_raw_keys(
+        admitted,
+        input_tx,
+        snap,
+        key_broadcast_targets,
+        option_policy,
+        pane_life,
+    )
 }
 
 /// Drain queued raw key events for the active pane, describing each as a
@@ -1982,6 +1993,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 ) == ResetRefusal::PaneHeld
                 {
                     reset_refused = ResetRefusal::PaneHeld;
+                }
+                if keyboard_after(action) == KeyboardAfter::MayMove {
+                    keys.hand_on(event_index);
                 }
                 state_changed = true;
                 continue;
@@ -8269,6 +8283,19 @@ mod alt_text_tests {
     #[test]
     fn a_bound_alt_letter_suppresses_only_its_own_text() {
         // The bound press's text is dropped; the next keystroke is typed as usual.
+        // Zooming leaves the keyboard with the pane.
+        let mut alt_b_bound_to_zoom_in = BindingMap::default();
+        let _ = alt_b_bound_to_zoom_in.bind(
+            KeyCombo::new(
+                BindingKey::B,
+                BindingModifiers {
+                    ctrl: false,
+                    shift: false,
+                    alt: true,
+                },
+            ),
+            KeyAction::ZoomIn,
+        );
         let events = vec![
             key_press(Key::B, ALT),
             text("b"),
@@ -8293,7 +8320,7 @@ mod alt_text_tests {
         ];
         assert_eq!(
             drive(
-                &alt_b_bound_to_next_tab(),
+                &alt_b_bound_to_zoom_in,
                 &snapshot_after(b""),
                 HOST,
                 events,

@@ -43,6 +43,10 @@
 //!
 //! A repeat is dropped while DECARM is not set, whatever key it is.
 //!
+//! Once a shortcut has handed the keyboard on ([`KeyInput::hand_on`]), the
+//! rest of the frame's keys run no action, and only the release of a key the
+//! program saw go down is still sent: see [`super::keyboard_handoff`].
+//!
 //! A pane whose child has ended (a held pane) has nobody to read a key. Every
 //! key that would be sent to it, from any of the paths above, goes through
 //! [`PaneLife::gate_input`] instead: the pane is marked to close, nothing is
@@ -80,6 +84,7 @@ use super::held_keys::{HeldKeys, KeyAdmission};
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
 use super::key_identity::KeyIdentityTable;
+use super::keyboard_handoff::{HandedOn, KeyReading};
 
 /// What the keyboard path did with one event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +141,20 @@ impl KeyInput<'_> {
         let Some(event) = self.events.get(index) else {
             return KeyOutcome::NotKeyboard;
         };
+        if self.held_keys.has_handed_on() {
+            // A paste and an input method's event are keyboard input too,
+            // though neither is a key.
+            return match event {
+                Event::Key { .. }
+                | Event::Text(_)
+                | Event::Copy
+                | Event::Cut
+                | Event::Paste(_)
+                | Event::PasteImage(_)
+                | Event::Ime(_) => self.handle_handed_on(index, event),
+                _ => KeyOutcome::NotKeyboard,
+            };
+        }
         let keyboard = match event {
             Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut => true,
             // A paste is never part of a keystroke: the windowing layer
@@ -157,9 +176,71 @@ impl KeyInput<'_> {
         self.held_keys.forget_all();
     }
 
+    /// The shortcut read at `events[index]` handed the keyboard on: see
+    /// [`super::keyboard_handoff`] for what becomes of the rest of the frame.
+    pub(super) fn hand_on(&mut self, index: usize) {
+        let shortcut_key = self
+            .identities
+            .identity_at(index)
+            .map(|identity| identity.record().physical_key);
+        self.held_keys.hand_on(HandedOn::new(
+            index,
+            shortcut_key,
+            KeyReading {
+                platform: self.platform,
+                option_policy: self.option_policy,
+            },
+        ));
+    }
+
     /// The held keys still awaiting their release.
     pub(super) fn into_held_keys(self) -> HeldKeys {
         self.held_keys
+    }
+
+    /// A keyboard event after the keyboard was handed on. The release of a
+    /// key the program saw go down is sent; a press is kept from the program
+    /// and the binding map, and noted for its text.
+    fn handle_handed_on(&mut self, index: usize, event: &Event) -> KeyOutcome {
+        let identities = self.identities;
+        let Some(record_index) = identities.record_index_at(index) else {
+            if let Some(handed_on) = self.held_keys.handed_on_mut() {
+                handed_on.note_unrecorded(index, event);
+            }
+            return KeyOutcome::Dropped;
+        };
+        if identities.events_of_record(record_index).next() != Some(index) {
+            return KeyOutcome::Dropped;
+        }
+        let Some(identity) = identities.identity_at(index) else {
+            return KeyOutcome::Dropped;
+        };
+        let record = identity.record();
+        let sides = identities.sides_at(index);
+        if record.transition == KeyTransition::Release {
+            return match self.held_keys.admit(record) {
+                KeyAdmission::Admitted => {
+                    self.encode_and_send(record, sides, KeyName::Event(event))
+                }
+                KeyAdmission::Dropped => KeyOutcome::Dropped,
+            };
+        }
+        let events = self.events;
+        let own = || {
+            identities
+                .events_of_record(record_index)
+                .filter_map(|i| events.get(i))
+        };
+        let bound = own().find_map(|event| self.bound_action(event));
+        let text = own().find_map(|event| match event {
+            Event::Text(text) => Some(text.as_str()),
+            _ => None,
+        });
+        self.held_keys.withhold(record);
+        if let Some(handed_on) = self.held_keys.handed_on_mut() {
+            handed_on.note_press(index, record, sides, bound, text);
+        }
+        KeyOutcome::Dropped
     }
 
     /// An event that belongs to a record: acted on at the record's first
@@ -199,6 +280,14 @@ impl KeyInput<'_> {
         let identities = self.identities;
         let mut outcome = KeyOutcome::Dropped;
         for record in identities.unemitted_at(position) {
+            // After a handoff a press is only noted; a release goes on.
+            if record.transition == KeyTransition::Press && self.held_keys.has_handed_on() {
+                self.held_keys.withhold(record);
+                if let Some(handed_on) = self.held_keys.handed_on_mut() {
+                    handed_on.note_eventless(record, position);
+                }
+                continue;
+            }
             match self.handle_unemitted_record(record) {
                 KeyOutcome::Sent => outcome = KeyOutcome::Sent,
                 KeyOutcome::ClosesHeldPane if outcome == KeyOutcome::Dropped => {
@@ -356,7 +445,7 @@ pub(super) const fn encode_modes_for_pane(snap: &TerminalSnapshot, life: PaneLif
 /// Lock keys count with the modifiers because they change state rather than
 /// type: pressing one produces no text for the program, as kitty also treats
 /// them.
-const fn is_modifier_or_lock_key(key: &KeyId) -> bool {
+pub(super) const fn is_modifier_or_lock_key(key: &KeyId) -> bool {
     matches!(
         key,
         KeyId::Functional(
