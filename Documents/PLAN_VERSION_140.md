@@ -6302,8 +6302,8 @@ is redrawn. Five minutes on the new code (123,618 inputs) found nothing. No new 
   _Approach:_ stop taking reads once a batch has run for a set time, then publish and read keys. The time is checked
   between reads, so a batch can overrun by one read (4,096 line feeds, 88 ms here). _Verification:_ the
   probe above as a test that counts reads for each batch with a clock the test controls, and the flood benchmarks
-  unchanged. _Status:_ outside this task's scope. Proposed to the orchestrator as its own v0.14.0 task; it needs a
-  number from them.
+  unchanged. _Status:_ outside this task's scope. It is
+  **Task 274, v0.14.0 placement pending the maintainer**; the orchestrator recommends v0.14.0.
 
 ### Task 271 final review
 
