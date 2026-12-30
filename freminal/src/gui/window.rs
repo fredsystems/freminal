@@ -813,6 +813,10 @@ pub(super) struct PerWindowState {
     /// [`super::hidden_sizing`].
     pub(super) hidden_sizing: super::hidden_sizing::HiddenSizing,
 
+    /// The pane title bars this window drew, and where they changed this
+    /// frame. See [`super::pane_title_bar`].
+    pub(super) pane_title_bars: super::pane_title_bar::PaneTitleBars,
+
     /// What the window-command drain read from egui in this window's last
     /// frame; `None` before the first frame.
     ///
@@ -1016,29 +1020,38 @@ impl PerWindowState {
     ///
     /// The tabs' program-status badges are read from the records `look` proves
     /// were loaded this frame.
+    ///
+    /// `visibility` says whether the bar is about to be drawn. A bar that
+    /// appears or disappears is always sampled, so that it is reported.
     pub(super) fn begin_chrome_snapshot(
         &mut self,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: super::chrome_damage::PasswordIndicator,
         look: &super::program_status_watch::ProgramStatusLook,
+        visibility: super::app_impl::TabBarVisibility,
     ) -> ChromeSnapshotStart {
-        if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
-            &self.tabs,
-            title_policy,
-            title_separator,
-            indicator,
-            look,
-        ) {
+        use super::app_impl::TabBarVisibility;
+
+        let previous = &self.prev_chrome_tab_snapshot.tab_bar;
+        if previous.visibility == visibility
+            && previous.still_shows(&self.tabs, title_policy, title_separator, indicator, look)
+        {
             return ChromeSnapshotStart::TabBarUnchanged;
         }
-        self.chrome_snapshot_spare.tab_bar.refill(
-            &self.tabs,
-            title_policy,
-            title_separator,
-            indicator,
-            look,
-        );
+        match visibility {
+            TabBarVisibility::Shown => self.chrome_snapshot_spare.tab_bar.refill(
+                &self.tabs,
+                title_policy,
+                title_separator,
+                indicator,
+                look,
+            ),
+            TabBarVisibility::Hidden => self
+                .chrome_snapshot_spare
+                .tab_bar
+                .refill_hidden(&self.tabs, indicator),
+        }
         ChromeSnapshotStart::TabBarSampledIntoSpare
     }
 

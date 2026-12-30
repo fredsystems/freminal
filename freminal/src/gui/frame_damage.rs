@@ -199,6 +199,57 @@ pub fn decide_frame_damage(
     }
 }
 
+/// Add rectangles given in logical points to a frame's damage: what changed
+/// outside the panes' own terminal content, but inside the panes.
+///
+/// `framebuffer_height` is in physical pixels, to flip the Y axis. A frame
+/// that presents nothing becomes a partial one, a partial one grows, and a
+/// full one is left as it is. A rectangle of no area adds nothing; one that
+/// cannot be turned into pixels makes the frame full, so that no change is
+/// left off the screen.
+#[must_use]
+pub fn add_logical_damage(
+    decided: freminal_windowing::FrameDamage,
+    added: &[egui::Rect],
+    pixels_per_point: f32,
+    framebuffer_height: i32,
+) -> freminal_windowing::FrameDamage {
+    use freminal_windowing::FrameDamage;
+
+    let mut rects = match decided {
+        FrameDamage::Full => return FrameDamage::Full,
+        FrameDamage::Partial(rects) => rects,
+        FrameDamage::None => Vec::new(),
+    };
+    for rect in added {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            continue;
+        }
+        let pixels = (
+            rect.min.x * pixels_per_point,
+            rect.min.y * pixels_per_point,
+            rect.width() * pixels_per_point,
+            rect.height() * pixels_per_point,
+        );
+        let Some(damage) =
+            PaneDamageRect::from_cursor_cells(0.0, 0.0, framebuffer_height, &[pixels])
+        else {
+            return FrameDamage::Full;
+        };
+        rects.push(freminal_windowing::DamageRect {
+            x: damage.x,
+            y: damage.y,
+            width: damage.width,
+            height: damage.height,
+        });
+    }
+    if rects.is_empty() {
+        FrameDamage::None
+    } else {
+        FrameDamage::Partial(rects)
+    }
+}
+
 /// Composition of the two damage decisions: reconcile the partial-present
 /// decision with the chrome-cache decision. They are computed separately but must
 /// agree: if the chrome changed pixels this frame
@@ -228,7 +279,9 @@ pub fn compose_with_chrome_damage(
 
 #[cfg(test)]
 mod tests {
-    use super::{PaneDamageInput, compose_with_chrome_damage, decide_frame_damage};
+    use super::{
+        PaneDamageInput, add_logical_damage, compose_with_chrome_damage, decide_frame_damage,
+    };
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
     use freminal_windowing::{ChromeDamage, DamageRect, FrameDamage};
 
@@ -329,6 +382,66 @@ mod tests {
             cursor_damage: PaneFrameDamage::Unchanged,
             search_overlay_rects: rects,
         }
+    }
+
+    /// 10..30 by 40..60 points at scale 1.5 is 15..45 by 60..90 pixels; one
+    /// pixel of pad makes 14..46 by 59..91, and in a 600 pixel framebuffer
+    /// the bottom edge is 600 - 91 = 509 from the bottom.
+    fn added() -> (egui::Rect, DamageRect) {
+        (
+            egui::Rect::from_min_max(egui::pos2(10.0, 40.0), egui::pos2(30.0, 60.0)),
+            rect(14, 509, 32, 32),
+        )
+    }
+
+    #[test]
+    fn added_damage_makes_an_idle_frame_partial_and_grows_a_partial_one() {
+        let (logical, pixels) = added();
+        assert_partial(
+            &add_logical_damage(FrameDamage::None, &[logical], 1.5, 600),
+            &[pixels],
+        );
+        let earlier = rect(1, 2, 3, 4);
+        assert_partial(
+            &add_logical_damage(FrameDamage::Partial(vec![earlier]), &[logical], 1.5, 600),
+            &[earlier, pixels],
+        );
+    }
+
+    #[test]
+    fn added_damage_leaves_a_full_frame_full_and_nothing_added_changes_nothing() {
+        let (logical, _) = added();
+        assert_full(&add_logical_damage(FrameDamage::Full, &[logical], 1.5, 600));
+        assert_none(&add_logical_damage(FrameDamage::None, &[], 1.5, 600));
+        let earlier = rect(1, 2, 3, 4);
+        assert_partial(
+            &add_logical_damage(FrameDamage::Partial(vec![earlier]), &[], 1.5, 600),
+            &[earlier],
+        );
+    }
+
+    #[test]
+    fn a_rect_of_no_area_adds_nothing() {
+        for max in [(10.0, 60.0), (30.0, 40.0)] {
+            let empty = egui::Rect::from_min_max(egui::pos2(10.0, 40.0), egui::pos2(max.0, max.1));
+            assert_none(&add_logical_damage(FrameDamage::None, &[empty], 1.0, 600));
+        }
+    }
+
+    #[test]
+    fn a_rect_that_cannot_be_turned_into_pixels_presents_the_whole_window() {
+        let (logical, _) = added();
+        let not_a_number =
+            egui::Rect::from_min_max(egui::pos2(f32::NAN, 40.0), egui::pos2(30.0, 60.0));
+        assert_full(&add_logical_damage(
+            FrameDamage::None,
+            &[logical, not_a_number],
+            1.0,
+            600,
+        ));
+        // A framebuffer of unknown height, and a rect below the framebuffer.
+        assert_full(&add_logical_damage(FrameDamage::None, &[logical], 1.0, 0));
+        assert_full(&add_logical_damage(FrameDamage::None, &[logical], 1.0, 20));
     }
 
     #[test]

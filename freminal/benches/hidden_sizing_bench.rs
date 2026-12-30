@@ -36,15 +36,14 @@
 //!
 //! A second group, `pane_frame`, is built on
 //! `freminal::gui::window_bench::WindowFixture`: one tab of four panes in a
-//! 1200x800 window. IDs are `<case>/<pane count>`. Both cases currently decide
-//! that nothing needs presenting, which the bench asserts before timing.
+//! 1200x800 window. IDs are `<case>/<pane count>`. The bench asserts what each
+//! case decides before timing it.
 //!
 //! * `steady/4`: one frame's pane geometry and damage decisions (layout, each
 //!   pane's content rectangle and grid, chrome staging, frame damage) with
-//!   nothing changed.
+//!   nothing changed. Nothing needs presenting.
 //! * `inactive_title_change/4`: the same after the title of a pane that is not
-//!   active changed. No damage signal currently sees it, because nothing draws
-//!   an inactive pane's title.
+//!   active changed. That pane's title bar, and nothing else, is presented.
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -53,7 +52,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use freminal::gui::window_bench::{
     HiddenSizingFixture, HiddenSizingShape, WindowFixture, WindowShape,
 };
-use freminal_windowing::FrameDamage;
+use freminal_windowing::{DamageRect, FrameDamage};
 
 fn configure() -> Criterion {
     Criterion::default()
@@ -135,8 +134,22 @@ fn bench_pane_frame(c: &mut Criterion) {
         b.iter(|| black_box(window.decide_pane_frame()));
     });
 
+    // The last of the four panes starts at 1050 points (the last pane is halved
+    // at each split: 600, 300, 150, 150) and gives half a point to the border
+    // on its left. Its bar is one 16 point row under the 30 point tab bar:
+    // 1050.5..1200 by 30..46. Whole pixels and one of pad make 1049..1201 by
+    // 29..47, which is 800 - 47 = 753 from the bottom.
+    let bar = DamageRect {
+        x: 1049,
+        y: 753,
+        width: 152,
+        height: 18,
+    };
     window.swap_inactive_pane_title();
-    assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
+    assert!(matches!(
+        window.decide_pane_frame(),
+        FrameDamage::Partial(rects) if rects == [bar]
+    ));
     group.bench_function("inactive_title_change/4", |b| {
         b.iter(|| {
             window.swap_inactive_pane_title();

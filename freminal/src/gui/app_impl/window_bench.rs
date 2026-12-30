@@ -30,14 +30,16 @@
 //! * [`WindowFixture::decide_pane_frame`] is one frame's pane geometry and
 //!   damage decisions, calling the real functions in the order `update()`
 //!   does: `tab_pane_layout` for the active tab, `pane_rects` and
-//!   `pane_grid` for each pane, the chrome staging above, then
-//!   `decide_frame_damage` and `decide_chrome_damage` composed by
-//!   `compose_with_chrome_damage`. It draws nothing, and its pane damage is the
-//!   fixture's idle entries.
+//!   `pane_grid` for each pane, the pane title bars' `refresh`,
+//!   `decide_frame_damage` with the bars' damage added by
+//!   `add_logical_damage`, the chrome staging above, then
+//!   `decide_chrome_damage` composed by `compose_with_chrome_damage`. It draws
+//!   nothing, its pane damage is the fixture's idle entries, and it models a
+//!   window that draws its tab bar at a display scale of 1.
 //! * [`WindowFixture::swap_inactive_pane_title`] is not timed by itself: it
 //!   changes the title of a pane that is not active, so that the next
-//!   `decide_pane_frame` follows a real change. No damage signal currently sees
-//!   that change, because nothing draws an inactive pane's title.
+//!   `decide_pane_frame` follows a real change, which damages that pane's title
+//!   bar and nothing else.
 //! * [`WindowFixture::pointer_needs_repaint`] is the whole decision for one
 //!   motion as `App::pointer_motion_needs_repaint` composes it: the chrome
 //!   hit test, the overlay and animation terms, the selecting-pane scan, one
@@ -136,6 +138,7 @@ use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use conv2::ConvUtil;
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::pointer_shape::PointerShape;
@@ -150,7 +153,9 @@ use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
 use freminal_terminal_emulator::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use freminal_windowing::WindowId;
 
-use super::{ChromeSignalInputs, classify_selecting_panes, resolve_pointer_observations};
+use super::{
+    ChromeSignalInputs, TabBarVisibility, classify_selecting_panes, resolve_pointer_observations,
+};
 use crate::gui::FreminalGui;
 use crate::gui::chrome_damage::{self, ChromeSignals};
 use crate::gui::frame_damage::{self, PaneDamageInput};
@@ -290,6 +295,8 @@ pub struct WindowFixture {
     status_look: ProgramStatusLook,
     /// The title the inactive pane is not currently showing.
     spare_title: String,
+    /// The window's height in physical pixels.
+    framebuffer_height: i32,
 }
 
 impl WindowFixture {
@@ -400,9 +407,12 @@ impl WindowFixture {
             per_pane_damage,
             status_look,
             spare_title: SPARE_PANE_TITLE.to_owned(),
+            framebuffer_height: shape.height.ceil().approx_as::<i32>().ok()?,
         };
         fixture.stage_signals();
         fixture.stage_signals();
+        // The first frame reports every title bar as new.
+        let _ = fixture.decide_pane_frame();
         Some(fixture)
     }
 
@@ -460,9 +470,22 @@ impl WindowFixture {
             std::hint::black_box(pane_grid(rects.content, &metrics));
         }
 
+        self.win.pane_title_bars.refresh(
+            self.win.tabs.active_tab(),
+            &self.pane_layout,
+            central,
+            layout.borders,
+            &metrics,
+        );
+        let mut damage = frame_damage::decide_frame_damage(false, false, &self.per_pane_damage);
+        let bars = self.win.pane_title_bars.damaged();
+        if !bars.is_empty() {
+            damage = frame_damage::add_logical_damage(damage, bars, 1.0, self.framebuffer_height);
+        }
+
         let signals = self.stage_signals();
         frame_damage::compose_with_chrome_damage(
-            frame_damage::decide_frame_damage(false, false, &self.per_pane_damage),
+            damage,
             chrome_damage::decide_chrome_damage(&signals, false, false),
         )
     }
@@ -492,6 +515,7 @@ impl WindowFixture {
             &self.config.tab_title.separator,
             chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
             &self.status_look,
+            TabBarVisibility::Shown,
         );
         let signals = super::stage_chrome_frame(
             win,

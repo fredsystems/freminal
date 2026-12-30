@@ -41,6 +41,7 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use crate::gui::app_impl::TabBarVisibility;
 use crate::gui::consent::ConsentPromptId;
 use crate::gui::panes::{Pane, PaneId, TabBarPointer};
 use crate::gui::program_status_badge::{
@@ -397,8 +398,21 @@ impl PasswordIndicator {
 /// actually displayed, so a change the frame could not show yet is reported
 /// by the first frame that draws it rather than by the frame that merely
 /// observed it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+///
+/// A bar that is not drawn shows nothing, so the sample of a hidden bar holds
+/// no tabs, titles, badges or groups, and a change to one of them presents
+/// nothing for the bar's sake. It does hold [`Self::menu_bar_lock`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabBarSample {
+    /// Whether the bar was drawn.
+    pub(super) visibility: TabBarVisibility,
+    /// For a hidden bar, the password lock the **menu** bar draws for the
+    /// active pane. A menu-bar value lives in the tab bar's sample because the
+    /// menu bar draws the same lock a tab does ([`Self::lock_of`]) and this
+    /// sample is its only damage signal: with the bar shown the active tab's
+    /// badge carries it, and with the bar hidden this does. Always
+    /// [`EchoState::Normal`] for a shown bar.
+    pub(super) menu_bar_lock: EchoState,
     /// Tab ids in display order — captures add/remove/reorder.
     pub tab_ids: Vec<TabId>,
     /// The active tab's id — captures a tab switch even when the id list
@@ -417,6 +431,23 @@ pub struct TabBarSample {
     /// because then no tab can be in one (`TabManager` never lets a tab name a
     /// group that does not exist). Otherwise it has one entry per tab.
     pub tab_groups: Vec<Option<TabGroupId>>,
+}
+
+impl Default for TabBarSample {
+    /// The sample of a window that has drawn nothing: a shown bar with no
+    /// tabs, which no window matches.
+    fn default() -> Self {
+        Self {
+            visibility: TabBarVisibility::Shown,
+            menu_bar_lock: EchoState::Normal,
+            tab_ids: Vec::new(),
+            active_tab_id: None,
+            tab_titles: Vec::new(),
+            tab_badges: Vec::new(),
+            groups: Vec::new(),
+            tab_groups: Vec::new(),
+        }
+    }
 }
 
 /// The small marks the tab bar draws on a tab besides its label.
@@ -473,6 +504,8 @@ impl TabBarSample {
         indicator: PasswordIndicator,
         look: &ProgramStatusLook,
     ) {
+        self.visibility = TabBarVisibility::Shown;
+        self.menu_bar_lock = EchoState::Normal;
         let active_index = tabs.active_index();
         self.active_tab_id = Some(tabs.active_tab().id);
         self.tab_ids.clear();
@@ -509,6 +542,19 @@ impl TabBarSample {
         if !live.is_empty() {
             self.tab_groups.extend(tabs.iter().map(Tab::group));
         }
+    }
+
+    /// Overwrite this sample with that of a bar that is not drawn: no tabs,
+    /// and the lock the menu bar draws for the active pane of `tabs`.
+    pub fn refill_hidden(&mut self, tabs: &TabManager, indicator: PasswordIndicator) {
+        self.visibility = TabBarVisibility::Hidden;
+        self.menu_bar_lock = Self::lock_of(tabs.active_tab(), indicator);
+        self.active_tab_id = None;
+        self.tab_ids.clear();
+        self.tab_titles.clear();
+        self.tab_badges.clear();
+        self.groups.clear();
+        self.tab_groups.clear();
     }
 
     /// Whether the groups and each tab's membership still match this sample.
@@ -555,6 +601,8 @@ impl TabBarSample {
     /// as it goes, so the common frame (nothing changed) allocates nothing. A
     /// title is only composed into a new string when a tab has both a custom
     /// name and a shell title under a combining policy.
+    ///
+    /// A hidden bar's sample is compared on the menu bar's lock alone.
     #[must_use]
     pub fn still_shows(
         &self,
@@ -564,6 +612,9 @@ impl TabBarSample {
         indicator: PasswordIndicator,
         look: &ProgramStatusLook,
     ) -> bool {
+        if self.visibility == TabBarVisibility::Hidden {
+            return self.menu_bar_lock == Self::lock_of(tabs.active_tab(), indicator);
+        }
         self.groups.len() == tabs.groups().len()
             && (self.groups.is_empty() || self.groups_still_shown(tabs))
             && self.tabs_still_shown(tabs, title_policy, title_separator, indicator, look)
@@ -1202,6 +1253,7 @@ pub fn diff_tab_snapshots(
             || prev.tab_bar.active_tab_id != current.tab_bar.active_tab_id,
         tab_title_changed: prev.tab_bar.tab_titles != current.tab_bar.tab_titles
             || prev.tab_bar.tab_badges != current.tab_bar.tab_badges
+            || prev.tab_bar.menu_bar_lock != current.tab_bar.menu_bar_lock
             || prev.tab_bar.groups != current.tab_bar.groups
             || prev.tab_bar.tab_groups != current.tab_bar.tab_groups,
         pane_layout_changed: prev.pane_ids != current.pane_ids
@@ -1820,6 +1872,7 @@ mod tests {
                 }],
                 groups: Vec::new(),
                 tab_groups: Vec::new(),
+                ..TabBarSample::default()
             },
             pane_ids: vec![PaneId::first()],
             zoomed_pane: None,

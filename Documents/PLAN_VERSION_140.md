@@ -3557,9 +3557,21 @@ All by the orchestrator, 2026-12-30.
 - **`R96.13`** — a break check needs a control. Cargo can treat a restored file as unchanged and run the last
   broken build again, which falsifies a result in either direction. Before each break the unbroken code is
   built with new file times and must pass; whether cargo recompiled is recorded; a compile error is not a
-  caught break. All 68 breaks of 96.1 to 96.4 were run again this way and all were caught. One had not been
-  the first time, in 96.3: it replaced the option with its default, and the default was then the leftover
-  `never` of `R96.11`, which is the value its test expects.
+  caught break.
+- **`R96.14`** — the instruction cost of the damage check is accepted: about 870 a frame for four panes, which
+  grows with the panes shown and not with a program's output. **The bar rectangles are not cached** to lower
+  it: a stale cache leaves old pixels on screen.
+- **`R96.15`** — `96.C3` may add its line before the menu bar is drawn, as its own commit; `96.C4` is
+  scheduled as written below.
+- **`R96.16`** — a leftover break can falsify a different break check. 96.3's first log shows the break
+  "Settings drops the value when opened" as **not caught**, and nobody noticed at the time. That break sets
+  the option back to its default. The default was then the leftover `never` of `R96.11`, which is the value
+  the test expects, so the break changed nothing. Putting the leftover back reproduced it, and without it the
+  break is caught: the committed test is sound. Reading the diff for leftovers did not show this, and neither
+  would a check for a stale build alone. It was found by running all 68 breaks of 96.1 to 96.4 again under
+  `R96.13`; all were caught.
+- **`R96.17`** — the hidden-pane counts that moved in 96.5 without a change to their code are reported and not
+  pursued.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -3613,7 +3625,16 @@ Each new test is shown to fail with the code it covers broken.
    measured lines and no test runs any of them. The hands-on step "the resize overlay against `stty size`"
    is what checks it.
 5. **96.5 — Damage (gate).** `PaneBarSample`. An inactive title change gives `Partial` with that bar's
-   rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`.
+   rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`. **Done.**
+   What a later reader will doubt, each pinned by a test:
+   - A changed bar presents its rectangle before and after the change, with one pixel of padding, and no
+     pixel elsewhere. Checked at display scales 1 and 1.25 against rectangles worked out by hand.
+   - The active pane's new title presents its bar alone when no tab bar is drawn, and the whole window when
+     one is, because the tab shows the title too.
+   - A title read while the window was not drawing is presented by its next frame.
+
+   **Not covered by a test:** where `update()` calls this, and the tab-bar visibility it passes, for the
+   reason given under 96.4. The hands-on step "a title changes in an inactive pane" checks it.
 6. **96.6 — Painting.** The bar, its text cut before layout, a click that focuses, and the broadcast label
    below the bar.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
@@ -3646,6 +3667,32 @@ The other benchmarks, with `split`: `pane_frame`, both cases, 2,379 to 2,559; a 
 binary: **the baseline binary, run again, gave 5,979 to 6,463** for `bounded_*`, against 6,056 to 6,468 now,
 and its measured functions have the same counts in both builds; the difference is inside the allocator.
 
+### Task 96 cost of the damage check
+
+**A frame in which nothing changed costs about 870 more instructions with four panes shown, about 220 for
+each.** It is the check whether each pane's bar changed: finding the pane, working out its bar's rectangle,
+and comparing that and the text with the last frame's. **With `never` it is 74.**
+
+The benchmark covers pane geometry and redraw decisions only. **No whole-frame instruction count exists**, so
+this does not say what share of a frame it is.
+
+| `pane_frame`, four panes     | Nothing changed | An inactive pane's title changed |
+| ---------------------------- | --------------- | -------------------------------- |
+| Before Task 96               | 2,379           | 2,379                            |
+| After 96.4, `split`          | 2,559           | 2,559                            |
+| After 96.5, `split`          | 3,396 to 3,465  | 3,815 to 3,904                   |
+| After 96.4, `never`          | 2,440           | 2,440                            |
+| After 96.5, `never`          | 2,514           | 2,514                            |
+
+It grows with the number of panes shown and with the length of their bars' text, not with a program's output.
+A pane without a title of its own costs more, because its folder is looked up; no benchmark measures that
+case. For this, a title change presents one row of one pane where the active pane's title used to present the
+whole window.
+
+**Hidden panes.** `steady/16x4` moved by 416 with `split` (20,360 to 20,776) and by 656 with `never` (18,499
+to 19,155), although 96.5 changes no code that runs there. For `split` the profile shows the compiler
+inlining the same functions differently. `never` was not profiled.
+
 ### Task 96 hands-on steps
 
 Nobody has seen any of this on screen. Completed in 96.7.
@@ -3655,6 +3702,14 @@ Nobody has seen any of this on screen. Completed in 96.7.
   allows it. After each, run `stty size`. _Expect:_ the overlay's rows and columns equal the shell's every
   time. _On `main`:_ equal as well, since both copies of the arithmetic rounded alike; this step guards
   against the two separating again.
+- **A title changes in an inactive pane.** Split a tab and leave the shell in the second pane idle after
+  running `sleep 5; printf '\033]2;changed\007'; sleep 60` in it. Move focus to the first pane, keep the
+  pointer still and wait. _Expect:_ the second pane's bar says `changed` after five seconds, with no key or
+  pointer movement, and nothing else in the window flickers. Repeat with one tab and with two. _On `main`:_
+  there is no bar.
+- **The lock at a password prompt.** With one tab, so that no tab bar is drawn, run `sudo -k; sudo true`.
+  _Expect:_ the lock appears in the menu bar with the prompt and goes when the prompt ends, without touching
+  the mouse. _On `main`:_ the same; this step guards against losing it.
 
 ### Task 96 cleanup entries
 
@@ -3668,7 +3723,24 @@ Nobody has seen any of this on screen. Completed in 96.7.
   `window.rs`; called from `app_impl.rs`). Found while classifying the bar's damage. With one tab the tab
   bar is hidden by default, yet a new title of the active pane presents the whole window. _Impact:_ cost
   only. _Verify:_ no chrome signal from a title change with the bar hidden, one with it shown, and one
-  when it appears. **Home: 96.5.**
+  when it appears. **Fixed in 96.5.**
+  The sample cannot simply be emptied while the bar is hidden: the menu bar draws the active pane's password
+  lock, and that sample is the lock's only damage signal. A hidden sample therefore keeps the lock.
+- **`96.C3` — The menu bar's password lock can stay out of date** (`show_menu_bar`, `menu.rs`, and
+  `begin_chrome_snapshot`, `window.rs`). Found by reading while fixing `96.C2`; not reproduced. The menu bar
+  reads whether the pane's echo is off when it draws, and the damage sample reads it again a moment later. A
+  change between the two reads is recorded as drawn when it was not, so no later frame reports it. _Impact:_
+  the lock is missing at a password prompt, or stays after it, until something else redraws the window; the
+  gap between the reads is very short. On `main` too. _Scope:_ read the lock once, before the menu bar
+  draws, and give that value to the sample. A later change then differs from the sample and is reported.
+  _Verify:_ change the echo state between the two and expect a full present on the next frame.
+  **Home: this task, as its own commit after 96.5.** It needs a line in `app_impl.rs` just before the menu
+  bar is drawn, outside this task's agreed regions.
+- **`96.C4` — The framebuffer height is worked out in two places** (`framebuffer_height`, `app_impl.rs`, and
+  `viewport_framebuffer_geometry`, `terminal/widget.rs`). Found reviewing 96.5. The two are the same formula
+  today; if one changed alone, a title bar's damage would be presented at the wrong height. _Scope:_ the
+  widget calls the shared function. _Verify:_ the existing damage tests of both. **Home: this task, 96.7, if
+  Tasks 266 and 267 have released `terminal/widget.rs` by then; otherwise Task 267.**
 
 ---
 
