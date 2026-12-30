@@ -2283,9 +2283,45 @@ invalidates the glyph atlases (`invalidate_all_pane_atlases`).
 Inherited from Task 260: the `ToggleLigatures` action exists as a no-op and stays unbound by default
 (`R260.5`).
 
-Open for the lead (`Q80.x`): default on or off per new profile; whether `liga`, `calt` and `dlig`
-toggle independently; and whether the session override survives a config reload or is deliberately
-cleared by it.
+**Recon, 2026-12-30.** "Profile" shipped as "preset" (`R78.4`), and a pane already keeps its preset's
+resolved values in `PanePreset`; presets are never merged into `Config`. One widget draws every pane
+of a window, so the window-wide toggle described above cannot hold a mode per pane. A ligature change
+needs the pane's cached content cleared, not the glyph atlas: `GlyphKey` is glyph id, face and size.
+The change selects between two existing shaping paths that `shaping_ligatures` and
+`shaping_full_redraw` already measure, so it needs no new benchmark.
+
+Rulings (orchestrator, 2026-12-30):
+
+- **`R80.1`** The window-wide widget toggle is removed.
+- **`R80.2`** The global value, committed or previewed, is read from `applied_preview.ligatures`. Each
+  pane keeps the mode its cached rows were shaped in, and a difference clears that pane's content.
+- **`R80.3`** `80.C1` is part of this task.
+- **`R80.4`** Toggle Ligatures acts on the focused pane. A split starts without it.
+- **`R80.5`** The toggle survives a config reload unless that pane's configured value changed, as the
+  menu bar toggle does.
+- **`R80.6`** One switch, not one per OpenType feature. `dlig` stays off. A new preset follows the
+  global setting.
+- **`R80.7`** No default key. The action is bindable, and the command palette reaches it by keyboard.
+
+Subtasks, in order. 80.3 onward waits for Task 96, which edits the same render loop; Task 82 waits for
+this task, because both take actions out of the same two "does nothing yet" tests.
+
+| Subtask | Scope                                                                      | Status  |
+| ------- | -------------------------------------------------------------------------- | ------- |
+| 80.1    | The `ligatures` preset key: config, example, Nix, site data, fuzz seeds    | Done    |
+| 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Planned |
+| 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Planned |
+| 80.4    | Toggle Ligatures works on the focused pane                                 | Planned |
+| 80.5    | Docs, changelog, branch review                                             | Planned |
+| 80.C1   | `clig` follows the setting                                                 | Planned |
+
+- **`80.C1` — "ligatures off" leaves contextual ligatures (`clig`) on.** Surface point:
+  `ligature_shaping.rs`, whose feature list sets `liga` and `calt` only, while the option's
+  descriptions name `liga` and `clig`. Impact: a font with `clig` ligatures still draws them with the
+  setting off. Found by reading (harfrust enables `clig` by default); **no test has shown it yet.**
+  Scope and approach: set `clig` with the other two and correct the descriptions. Verification: the
+  feature-list test, and the golden shaping tests unedited. **If a golden output changes, that is the
+  proof of the bug: stop and report, do not adjust it.** Scheduled: this task, before 80.5.
 
 ---
 
