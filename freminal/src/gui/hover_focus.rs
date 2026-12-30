@@ -7,9 +7,10 @@
 //! and what has to be recorded at a frame's end to give it.
 
 use super::chrome_damage::ChromeTabSnapshot;
-use super::panes::{HoverFocus, PaneId, TabBarPointer, TerminalHold};
+use super::panes::{HoverFocus, PaneId, TabBarPointer};
 use super::tabs::TabId;
 use super::window::PerWindowState;
+use super::window_overlay::TerminalHold;
 
 /// Whether a pointer position still means what it meant when the last frame
 /// was drawn.
@@ -84,7 +85,7 @@ pub(super) fn hover_focus_this_frame(
     tab_bar: TabBarPointer,
     panes: PanesUnderPointer,
 ) -> HoverFocus {
-    if terminals == TerminalHold::Held {
+    if terminals != TerminalHold::Free {
         return HoverFocus::OverlayOpen;
     }
     let from_tab_bar = HoverFocus::from(tab_bar);
@@ -125,14 +126,14 @@ mod hover_focus_tests {
     use crate::gui::geometry_interop;
     use crate::gui::pane_grid::tab_pane_layout;
     use crate::gui::panes::{
-        HoverFocus, PaneId, PaneIdGenerator, PaneLife, SplitDirection, TabBarPointer, TerminalHold,
+        HoverFocus, PaneId, PaneIdGenerator, PaneLife, SplitDirection, TabBarPointer,
         should_focus_inactive_pane,
     };
     use crate::gui::restored_session::RestoredSession;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
     use crate::gui::window::PerWindowState;
-    use crate::gui::window_overlay::{PointerReach, pointer_reach};
+    use crate::gui::window_overlay::{PointerReach, TerminalHold, pointer_reach};
     use freminal_common::config::Config;
     use freminal_common::keybindings::KeyAction;
     use freminal_terminal_emulator::recording::RecordingSwap;
@@ -595,6 +596,23 @@ mod hover_focus_tests {
             TabBarPointer::Free,
             Click::Pressed,
         );
+        assert_eq!(f.active(), first);
+    }
+
+    #[test]
+    fn an_overlay_that_closes_in_this_frame_holds_hover_back_for_that_frame_only() {
+        let (mut f, first) = Fixture::new();
+        let second = f.split_active();
+        f.plain_frame(moved_to(RIGHT));
+        let closing = f.frame(
+            moved_to(LEFT),
+            TerminalHold::HeldForThisFrame,
+            TabBarPointer::Free,
+            Click::Absent,
+        );
+        assert_eq!(closing, HoverFocus::OverlayOpen);
+        assert_eq!(f.active(), second);
+        f.plain_frame(moved_to(LEFT));
         assert_eq!(f.active(), first);
     }
 
