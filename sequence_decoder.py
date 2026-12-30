@@ -27,6 +27,26 @@
 #   incomplete or invalid block, which is reported as truncation. With a valid footer,
 #   an incomplete or invalid block is an error.
 #
+# Events (v2 and v3):
+#   A WindowLayout event carries one window's tabs and panes as they are after a
+#   change, and is printed on one line:
+#     window=0 size=1200x800 position=10,20 tab 0 (active): [0.500 A | B]; tab 1: C
+#   `[ratio first | second]` is a split with the panes side by side,
+#   `[ratio first / second]` one with a pane above the other. A pane is
+#   `pane ID COLSxROWS`; `*` marks its tab's focused pane, and `zoomed=ID` ends
+#   a tab that has a zoomed pane. A layout payload of any other shape is printed
+#   as key=value pairs.
+#   --summary prints a header topology that is not a list of window maps as
+#   "Windows: unreadable: VALUE".
+#   A pane's output, resizes, reset or close can come before any layout names
+#   the pane: output is recorded as it is read, the layout only at the end of the
+#   frame, so a new pane's first events can lead by up to a frame. They decode
+#   like any other pane's events.
+#   --pane N shows a layout only if pane N is in it.
+#   --summary also prints the layout of each window of the header, and the last
+#   recorded layout of each window that had one.
+#   A header whose metadata is not a MessagePack map is rejected.
+#
 # This decoder is deliberately more lenient than the Rust reader: it streams the
 # events before a bad block and then fails, decodes footer-less files, does not
 # validate the seek index or the footer's event count, and tolerates payloads that
@@ -46,7 +66,6 @@
 
 import struct
 import sys
-import json
 import zlib
 
 # ---------------------------------------------------------------------------
@@ -153,13 +172,9 @@ EVENT_TYPES = {
     0x02: "PtyInput",
     0x03: "PaneResize",
     0x04: "WindowResize",
-    0x05: "TabCreate",
-    0x06: "TabClose",
-    0x07: "PaneSplit",
+    # 0x05, 0x06, 0x07, 0x09, 0x0A and 0x0B are reserved: no freminal ever
+    # wrote them.
     0x08: "PaneClose",
-    0x09: "FocusChange",
-    0x0A: "ZoomToggle",
-    0x0B: "TabSwitch",
     0x0C: "ThemeChange",
     0x0D: "KeyboardInput",
     0x0E: "MouseMove",
@@ -172,7 +187,102 @@ EVENT_TYPES = {
     0x15: "BellEvent",
     0x16: "SelectionEvent",
     0x17: "WindowMove",
+    0x18: "WindowLayout",
+    0x19: "TerminalReset",
+    0x1A: "ScrollbackClear",
 }
+
+# What walking a layout of the wrong shape can raise.
+LAYOUT_SHAPE_ERRORS = (AttributeError, KeyError, TypeError, ValueError, RecursionError)
+
+
+def layout_int(value):
+    """Return `value` if it is an integer, else raise ValueError."""
+    if type(value) is not int:
+        raise ValueError(f"not an integer: {value!r}")
+    return value
+
+
+def format_pane_node(node, focused):
+    """Format one node of a pane tree, marking the pane `focused`."""
+    ((kind, fields),) = node.items()
+    if kind == "Leaf":
+        pane_id = layout_int(fields["pane_id"])
+        mark = "*" if pane_id == focused else ""
+        cols = layout_int(fields["cols"])
+        rows = layout_int(fields["rows"])
+        return f"pane {pane_id}{mark} {cols}x{rows}"
+    if kind != "Split":
+        raise ValueError(f"unknown pane node: {kind!r}")
+    # Horizontal puts the panes side by side, Vertical one above the other.
+    divider = {"Horizontal": "|", "Vertical": "/"}[fields["direction"]]
+    first = format_pane_node(fields["first"], focused)
+    second = format_pane_node(fields["second"], focused)
+    return f"[{fields['ratio']:.3f} {first} {divider} {second}]"
+
+
+def format_window(window):
+    """Format a window snapshot on one line, or return None if it is not one."""
+    try:
+        width, height = window["size"]
+        line = (
+            f"window={layout_int(window['window_id'])} "
+            f"size={layout_int(width)}x{layout_int(height)}"
+        )
+        if window["position"] is not None:
+            x, y = window["position"]
+            line += f" position={layout_int(x)},{layout_int(y)}"
+        active_tab = layout_int(window["active_tab"])
+        tabs = []
+        for tab in window["tabs"]:
+            tab_id = layout_int(tab["tab_id"])
+            active = " (active)" if tab_id == active_tab else ""
+            tree = format_pane_node(tab["pane_tree"]["node"], layout_int(tab["active_pane"]))
+            text = f"tab {tab_id}{active}: {tree}"
+            if tab["zoomed_pane"] is not None:
+                text += f" zoomed={layout_int(tab['zoomed_pane'])}"
+            tabs.append(text)
+    except LAYOUT_SHAPE_ERRORS:
+        return None
+    return f"{line} {'; '.join(tabs)}" if tabs else line
+
+
+def layout_pane_ids(window):
+    """The pane IDs in a window snapshot, or None if it is not one."""
+    if format_window(window) is None:
+        return None
+    pane_ids = set()
+    nodes = [tab["pane_tree"]["node"] for tab in window["tabs"]]
+    while nodes:
+        ((kind, fields),) = nodes.pop().items()
+        if kind == "Leaf":
+            pane_ids.add(fields["pane_id"])
+        else:
+            nodes.append(fields["first"])
+            nodes.append(fields["second"])
+    return pane_ids
+
+
+def decode_payload(payload_raw):
+    """Decode an event payload into its field map."""
+    try:
+        payload_dict = msgpack.unpackb(payload_raw, raw=False)
+        # rmp_serde serializes Rust enum variants as {variant_name: {fields...}}.
+        # Unwrap the single-key wrapper to get the inner field map.
+        if isinstance(payload_dict, dict) and len(payload_dict) == 1:
+            inner = next(iter(payload_dict.values()))
+            if isinstance(inner, dict):
+                payload_dict = inner
+    except Exception:
+        return {"_raw": payload_raw.hex()}
+    if not isinstance(payload_dict, dict):
+        return {"_raw": payload_raw.hex()}
+    return payload_dict
+
+
+def format_as_is(fields):
+    """Format a map as key=value pairs, each value shown unconverted."""
+    return " ".join(f"{k}={v!r}" for k, v in fields.items())
 
 
 def format_payload(event_type_name, payload_dict, convert_esc=False):
@@ -188,6 +298,12 @@ def format_payload(event_type_name, payload_dict, convert_esc=False):
         if convert_esc:
             text = text.replace("\x1b", "ESC")
         return repr(text)
+
+    if event_type_name == "WindowLayout":
+        line = format_window(payload_dict.get("window"))
+        # Not the byte-string conversion below: a layout's lists of numbers,
+        # such as its size, are not bytes.
+        return line if line is not None else format_as_is(payload_dict)
 
     # For other event types, show the payload as key=value pairs.
     parts = []
@@ -415,7 +531,14 @@ if len(data) < HEADER_FIXED + metadata_len:
     sys.exit(1)
 
 metadata_blob = data[HEADER_FIXED:HEADER_FIXED + metadata_len]
-metadata = msgpack.unpackb(metadata_blob, raw=False)
+try:
+    metadata = msgpack.unpackb(metadata_blob, raw=False)
+except (msgpack.exceptions.UnpackException, ValueError, TypeError) as e:
+    print(f"Error: the header metadata is not valid MessagePack: {e}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(metadata, dict):
+    print("Error: the header metadata is not a map with named fields", file=sys.stderr)
+    sys.exit(1)
 
 # Footer: last 28 bytes (v2) or 36 bytes (v3)
 FOOTER_SIZE = 28 if version == 2 else 36
@@ -465,10 +588,28 @@ if seek_index_offset > 0 and seek_index_offset < len(data):
 if summary_only:
     # Count first: a v3 summary reports block totals that are only known after decoding.
     type_counts = {}
+    last_layouts = {}  # window_id -> the window of its last WindowLayout event
+    closed_windows = set()  # windows closed since their last layout
     scan = EventScan()
-    for _off, _ts, etype, _payload in iter_events(data, region_start, region_end, scan):
+    for _off, _ts, etype, payload_raw in iter_events(data, region_start, region_end, scan):
         name = EVENT_TYPES.get(etype, f"Unknown(0x{etype:02X})")
         type_counts[name] = type_counts.get(name, 0) + 1
+        if name == "WindowLayout":
+            window = decode_payload(payload_raw).get("window")
+            wid = window.get("window_id") if isinstance(window, dict) else None
+            if type(wid) is int:
+                last_layouts[wid] = window
+                closed_windows.discard(wid)
+        elif name == "WindowClose":
+            wid = decode_payload(payload_raw).get("window_id")
+            if type(wid) is int:
+                closed_windows.add(wid)
+
+    def describe_window(window):
+        line = format_window(window)
+        if line is not None:
+            return line
+        return format_as_is(window)
 
     print(f"=== FREC v{version} Recording Summary ===")
     print(f"File:            {filename}")
@@ -488,19 +629,23 @@ if summary_only:
     print(f"  $TERM:         {metadata.get('term', '?')}")
     print(f"  Scrollback:    {metadata.get('scrollback_limit', '?')}")
 
+    # A missing topology or window list means there are no windows.
     topo = metadata.get("initial_topology", {})
-    windows = topo.get("windows", [])
-    print(f"  Windows:       {len(windows)}")
-    for w in windows:
-        wid = w.get("window_id", "?")
-        size = w.get("size", ("?", "?"))
-        tabs = w.get("tabs", [])
-        print(f"    Window {wid}: {size[0]}x{size[1]}, {len(tabs)} tab(s)")
-        for t in tabs:
-            tid = t.get("tab_id", "?")
-            panes = t.get("pane_tree", {})
-            print(f"      Tab {tid}: pane tree = {json.dumps(panes, default=str)[:100]}")
+    windows = topo.get("windows", []) if isinstance(topo, dict) else topo
+    if isinstance(windows, list) and all(isinstance(w, dict) for w in windows):
+        print(f"  Windows:       {len(windows)}")
+        for w in windows:
+            print(f"    {describe_window(w)}")
+    else:
+        print(f"  Windows:       unreadable: {windows!r}")
     print()
+
+    if last_layouts:
+        print("--- Last Layouts ---")
+        for wid, window in last_layouts.items():
+            closed = " (closed)" if wid in closed_windows else ""
+            print(f"  {describe_window(window)}{closed}")
+        print()
 
     if scan.truncated_at is not None:
         kind = scan.truncated_what.split()[0]
@@ -613,22 +758,17 @@ if not events_only:
 for _offset, timestamp_us, event_type_byte, payload_raw in events:
     event_type_name = EVENT_TYPES.get(event_type_byte, f"Unknown(0x{event_type_byte:02X})")
 
-    # Decode msgpack payload
-    try:
-        payload_dict = msgpack.unpackb(payload_raw, raw=False)
-        # rmp_serde serializes Rust enum variants as {variant_name: {fields...}}.
-        # Unwrap the single-key wrapper to get the inner field map.
-        if isinstance(payload_dict, dict) and len(payload_dict) == 1:
-            inner = next(iter(payload_dict.values()))
-            if isinstance(inner, dict):
-                payload_dict = inner
-    except Exception:
-        payload_dict = {"_raw": payload_raw.hex()}
+    payload_dict = decode_payload(payload_raw)
 
     # Apply filters
     if filter_pane is not None:
         pid = pane_id_from_payload(event_type_name, payload_dict)
-        if pid is not None and pid != filter_pane:
+        other_pane = pid is not None and pid != filter_pane
+        if event_type_name == "WindowLayout":
+            # A layout names many panes. One that cannot be read is shown.
+            pane_ids = layout_pane_ids(payload_dict.get("window"))
+            other_pane = pane_ids is not None and filter_pane not in pane_ids
+        if other_pane:
             event_num += 1
             continue
 

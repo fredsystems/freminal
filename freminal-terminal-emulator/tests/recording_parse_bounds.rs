@@ -10,12 +10,12 @@
 use std::io::Write;
 
 use freminal_terminal_emulator::recording::{
-    BLOCK_HEADER_SIZE, EVENT_HEADER_SIZE, EventPayload, EventType, FLAG_DEFLATE_BLOCKS,
-    FOOTER_SIZE_V2, FOOTER_SIZE_V3, FREC_MAGIC, FREC_VERSION, FREC_VERSION_V2, FrecVersion,
-    HEADER_FIXED_SIZE, MAX_BLOCK_RAW_LEN, MAX_NESTING_DEPTH, PaneNodeSnapshot, PaneTreeSnapshot,
-    ParseError, ParseLimits, RecordingEvent, RecordingMetadata, RecordingSplitDirection,
-    SEEK_INDEX_ENTRY_SIZE, TabSnapshot, TopologySnapshot, WindowSnapshot,
-    parse_recording_from_bytes, parse_recording_from_bytes_with_limits,
+    BLOCK_HEADER_SIZE, EVENT_HEADER_SIZE, EventPayload, EventQueued, EventType,
+    FLAG_DEFLATE_BLOCKS, FOOTER_SIZE_V2, FOOTER_SIZE_V3, FREC_MAGIC, FREC_VERSION, FREC_VERSION_V2,
+    FrecVersion, HEADER_FIXED_SIZE, MAX_BLOCK_RAW_LEN, MAX_NESTING_DEPTH, PaneNodeSnapshot,
+    PaneTreeSnapshot, ParseError, ParseLimits, RecordingEvent, RecordingHealth, RecordingMetadata,
+    RecordingSplitDirection, SEEK_INDEX_ENTRY_SIZE, TabSnapshot, TopologySnapshot, WindowSnapshot,
+    parse_recording_from_bytes, parse_recording_from_bytes_with_limits, start_recording,
 };
 
 fn metadata() -> RecordingMetadata {
@@ -395,6 +395,174 @@ fn v2_file_written_by_the_v2_writer_parses() {
         .map(|e| (e.timestamp_us, e.payload.clone()))
         .collect();
     assert_eq!(actual, expected);
+}
+
+// ---------------------------------------------------------------------------
+// v3 fixture with layout events, written by the v3 writer
+// ---------------------------------------------------------------------------
+
+// `fixtures/frec/v3_layout_events.frec` is also what the tests of
+// `sequence_decoder.py` read, and they expect its exact contents. After changing
+// `layout_fixture_events` or `layout_fixture_metadata`, regenerate it with
+//
+//   cargo test -p freminal-terminal-emulator --test recording_parse_bounds \
+//       regenerate_v3_layout_events_fixture -- --ignored
+//
+// and update the expected output in `test_sequence_decoder.py`.
+
+fn fixture_leaf(pane_id: u32, cols: u32, rows: u32) -> PaneNodeSnapshot {
+    PaneNodeSnapshot::Leaf {
+        pane_id,
+        cols,
+        rows,
+        cwd: (pane_id == 0).then(|| "/tmp".to_string()),
+        shell: Some("/bin/zsh".to_string()),
+        title: "zsh".to_string(),
+    }
+}
+
+fn fixture_split(
+    direction: RecordingSplitDirection,
+    ratio: f32,
+    first: PaneNodeSnapshot,
+    second: PaneNodeSnapshot,
+) -> PaneNodeSnapshot {
+    PaneNodeSnapshot::Split {
+        direction,
+        ratio,
+        first: Box::new(first),
+        second: Box::new(second),
+    }
+}
+
+const fn fixture_tab(
+    tab_id: u32,
+    node: PaneNodeSnapshot,
+    active_pane: u32,
+    zoomed_pane: Option<u32>,
+) -> TabSnapshot {
+    TabSnapshot {
+        tab_id,
+        window_id: 0,
+        pane_tree: PaneTreeSnapshot { node },
+        active_pane,
+        zoomed_pane,
+    }
+}
+
+const fn fixture_window(position: Option<(i32, i32)>, tabs: Vec<TabSnapshot>) -> WindowSnapshot {
+    WindowSnapshot {
+        window_id: 0,
+        position,
+        size: (1200, 800),
+        tabs,
+        active_tab: 0,
+    }
+}
+
+fn layout_fixture_metadata() -> RecordingMetadata {
+    let tab = fixture_tab(0, fixture_leaf(0, 120, 40), 0, None);
+    RecordingMetadata {
+        initial_topology: TopologySnapshot {
+            windows: vec![fixture_window(Some((10, 20)), vec![tab])],
+        },
+        ..metadata()
+    }
+}
+
+/// Pane 5 writes before any layout names it, then is split off pane 0, and ends
+/// up in a nested tree beside a second tab.
+fn layout_fixture_events() -> Vec<RecordingEvent> {
+    let two_panes = fixture_split(
+        RecordingSplitDirection::Horizontal,
+        0.5,
+        fixture_leaf(0, 60, 40),
+        fixture_leaf(5, 60, 40),
+    );
+    let three_panes = fixture_split(
+        RecordingSplitDirection::Horizontal,
+        0.5,
+        fixture_leaf(0, 60, 40),
+        fixture_split(
+            RecordingSplitDirection::Vertical,
+            0.25,
+            fixture_leaf(5, 60, 10),
+            fixture_leaf(6, 60, 30),
+        ),
+    );
+    let payloads = [
+        EventPayload::PtyOutput {
+            pane_id: 0,
+            data: b"\x1b[1mzero\r\n".to_vec(),
+        },
+        EventPayload::PtyOutput {
+            pane_id: 5,
+            data: b"early".to_vec(),
+        },
+        EventPayload::WindowLayout {
+            window: fixture_window(Some((10, 20)), vec![fixture_tab(0, two_panes, 5, None)]),
+        },
+        EventPayload::TerminalReset { pane_id: 0 },
+        EventPayload::ScrollbackClear { pane_id: 5 },
+        EventPayload::WindowLayout {
+            window: fixture_window(
+                None,
+                vec![
+                    fixture_tab(0, three_panes, 5, None),
+                    fixture_tab(1, fixture_leaf(7, 120, 40), 7, Some(7)),
+                ],
+            ),
+        },
+        EventPayload::PaneClose { pane_id: 6 },
+        EventPayload::WindowClose { window_id: 0 },
+    ];
+    payloads
+        .into_iter()
+        .zip(1_u64..)
+        .map(|(payload, n)| ev(n * 1000, payload))
+        .collect()
+}
+
+/// Record `layout_fixture_events` to `path` with the real writer.
+fn write_layout_fixture(path: &std::path::Path) {
+    let events = layout_fixture_events();
+    let (handle, mut join) =
+        start_recording(path, layout_fixture_metadata(), events.len()).expect("start recording");
+    for event in events {
+        assert_eq!(handle.try_send(event), EventQueued::Queued);
+    }
+    drop(handle);
+    join.join();
+    assert_eq!(join.health(), RecordingHealth::Writing);
+}
+
+fn assert_is_layout_fixture(bytes: &[u8]) {
+    let parsed = parse_recording_from_bytes(bytes).expect("layout recording parses");
+    assert_eq!(parsed.version, FrecVersion::V3);
+    assert_eq!(parsed.dropped_events, 0);
+    assert_eq!(parsed.metadata, layout_fixture_metadata());
+    assert_eq!(parsed.events, layout_fixture_events());
+}
+
+#[test]
+fn layout_events_written_by_the_writer_parse_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("layouts.frec");
+    write_layout_fixture(&path);
+    assert_is_layout_fixture(&std::fs::read(&path).expect("read recording"));
+}
+
+#[test]
+fn committed_layout_fixture_holds_the_expected_events() {
+    assert_is_layout_fixture(include_bytes!("fixtures/frec/v3_layout_events.frec"));
+}
+
+#[test]
+#[ignore = "rewrites the committed fixture; run it by name after changing its events"]
+fn regenerate_v3_layout_events_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/frec/v3_layout_events.frec");
+    write_layout_fixture(&path);
 }
 
 // ---------------------------------------------------------------------------
