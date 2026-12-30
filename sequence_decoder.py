@@ -597,6 +597,7 @@ if summary_only:
     type_counts = {}
     last_layouts = {}  # window_id -> the window of its last WindowLayout event
     closed_windows = set()  # windows closed since their last layout
+    unreadable_layouts = 0  # WindowLayout events that do not name their window
     scan = EventScan()
     for _off, _ts, etype, payload_raw in iter_events(data, region_start, region_end, scan):
         name = EVENT_TYPES.get(etype, f"Unknown(0x{etype:02X})")
@@ -607,6 +608,8 @@ if summary_only:
             if type(wid) is int:
                 last_layouts[wid] = window
                 closed_windows.discard(wid)
+            else:
+                unreadable_layouts += 1
         elif name == "WindowClose":
             wid = decode_payload(payload_raw).get("window_id")
             if type(wid) is int:
@@ -647,11 +650,13 @@ if summary_only:
         print(f"  Windows:       unreadable: {windows!r}")
     print()
 
-    if last_layouts:
+    if last_layouts or unreadable_layouts:
         print("--- Last Layouts ---")
         for wid, window in last_layouts.items():
             closed = " (closed)" if wid in closed_windows else ""
             print(f"  {describe_window(window)}{closed}")
+        if unreadable_layouts:
+            print(f"  Unreadable: {unreadable_layouts} (a window's last layout may be missing)")
         print()
 
     if scan.truncated_at is not None:

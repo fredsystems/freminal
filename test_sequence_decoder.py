@@ -86,6 +86,21 @@ def layout(window):
     return event(0x18, {"WindowLayout": {"window": window}})
 
 
+def nested_window(depth):
+    """The MessagePack of a window whose one tab nests `depth` splits.
+
+    Spliced together, because msgpack will not pack a tree this deep.
+    """
+    window = one_pane_window(0, 0)
+    leaf = msgpack.packb(window["tabs"][0]["pane_tree"]["node"])
+    fields = {"direction": "Horizontal", "ratio": 0.5}
+    split = b"\x81" + msgpack.packb("Split") + b"\x84" + msgpack.packb(fields)[1:]
+    split += msgpack.packb("second") + leaf + msgpack.packb("first")
+    packed = msgpack.packb(window)
+    assert packed.count(leaf) == 1
+    return packed.replace(leaf, split * depth + leaf)
+
+
 def one_pane_window(window_id, pane_id, **changes):
     leaf = {"pane_id": pane_id, "cols": 80, "rows": 24}
     tab = {
@@ -278,6 +293,48 @@ class Layouts(DecoderTestCase):
         path = self.write(v2_file([event(0x18, msgpack.packb(5))]))
         self.assertEqual(self.event_lines(path, "--pane=1"), ["E0 WindowLayout: _raw='05'"])
         self.assertIn("WindowLayout", self.decode(path, "--summary"))
+
+
+class NestedTooDeep(DecoderTestCase):
+    DEEP = 200_000
+
+    def test_layout_is_shown_as_hex_and_the_events_after_it_decode(self):
+        wrapper = b"\x81" + msgpack.packb("WindowLayout") + b"\x81" + msgpack.packb("window")
+        after = event(0x08, {"PaneClose": {"pane_id": 3}})
+        for depth, shown in ((3, "window=0 size=640x480 tab 0"), (self.DEEP, "_raw='81")):
+            with self.subTest(depth=depth):
+                deep = event(0x18, wrapper + nested_window(depth))
+                path = self.write(v2_file([layout(one_pane_window(0, 1)), deep, after]))
+                lines = self.event_lines(path)
+                self.assertTrue(lines[1].startswith(f"E1 WindowLayout: {shown}"), lines[1][:80])
+                self.assertEqual(lines[2], "E2 PaneClose: pane_id=3")
+
+    def test_summary_says_that_a_layout_could_not_be_read(self):
+        wrapper = b"\x81" + msgpack.packb("WindowLayout") + b"\x81" + msgpack.packb("window")
+        deep = event(0x18, wrapper + nested_window(self.DEEP))
+        path = self.write(v2_file([layout(one_pane_window(0, 1)), deep]))
+        self.assertIn(
+            "--- Last Layouts ---\n"
+            "  window=0 size=640x480 tab 0 (active): pane 1* 80x24\n"
+            "  Unreadable: 1 (a window's last layout may be missing)\n",
+            self.decode(path, "--summary"),
+        )
+        self.assertIn(
+            "--- Last Layouts ---\n"
+            "  Unreadable: 1 (a window's last layout may be missing)\n",
+            self.decode(self.write(v2_file([deep])), "--summary"),
+        )
+
+    def test_header_is_refused(self):
+        for depth, code in ((3, 0), (self.DEEP, 1)):
+            with self.subTest(depth=depth):
+                metadata = b"\x81" + msgpack.packb("initial_topology") + b"\x81"
+                metadata += msgpack.packb("windows") + b"\x91" + nested_window(depth)
+                result = self.run_decoder(self.write(v2_file([], metadata)), "--summary")
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code:
+                    self.assertIn("Error: the header metadata is not valid", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
 
 
 class EventTypes(DecoderTestCase):

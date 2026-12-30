@@ -3691,6 +3691,23 @@ Task 265 adds a second kind of change to cover besides the four moves: "stack wi
     thread now records the size it starts at (259.2).
   - Reset Terminal does nothing to a pane whose child has ended. The event is written only when the reset
     happens: a recording that claims a reset that did not happen misleads, which is worse than lacking it.
+- **`R259.6` — the cost of recording is accepted.** What everyone pays is 30 instructions a frame when not recording.
+  Recording is opt-in. While it runs, a frame costs 814 instructions when the layout is unchanged and about 14,000
+  when it changed, which recurs for as long as a divider is dragged. That is small against any plausible frame; no
+  figure is given, because a whole frame has not been measured.
+- **`R259.7` — the nesting limit of 128 is accepted, as a named constant with a boundary test.** Its job is to protect
+  a reader from a damaged or hostile file.
+  - The constant is `MAX_NESTING_DEPTH`. The tests are `layout_nesting_is_accepted_up_to_the_limit_and_no_further`
+    (121 splits decode, 122 are refused) and `header_nesting_is_accepted_up_to_the_limit_and_no_further` (119 and
+    120), both in `recording_parse_bounds.rs`. The refusal is `DepthLimitExceeded`.
+  - `sequence_decoder.py` has no limit of its own and relies on its library's. Checking it for this ruling found that
+    `--summary` skipped a layout it could not read and showed an older one as the last. It now says so.
+- **`R259.8` — the status goes from `In progress` to `Complete`, without `Pending merge`.** The lifecycle skill asks for
+  `Pending merge` once the pull request is open. It is 13 characters, and the status column of the task table in
+  `MASTER_PLAN.md` holds 11, so setting it means realigning every row, or `cargo xtask lint-markdown` fails. Task 184
+  did realign the table for it (`937c96ac`), and the change to `Complete` realigned it back (`16c43aab`). With several
+  branches editing the table, that is a conflict for each. The skill and the document disagree, and that is the
+  maintainer's to settle.
 
 ### Task 259 subtasks
 
@@ -3776,9 +3793,9 @@ _Scope:_ measurement; a benchmark if none covers it. Callgrind counts per frame 
 | A 16-byte read, before and after     | 13,291 / 13,294 | +0.02%           |
 | A 4 KiB read, before and after       | 1,041,9xx both  | under 0.001%     |
 
-The base is chrome staging plus an empty window-command drain, 5,941 instructions. It is a small part of a
-frame: it has no egui layout, shaping, drawing or GL, so the percentages overstate the share of a whole frame,
-by an amount that was not measured. _Open ruling (`R259.6`):_ the two recording cases are over 5% of that base.
+The base is chrome staging plus an empty window-command drain, 5,941 instructions. **None of these percentages is a
+share of a frame.** The base has no egui layout, shaping, drawing or GL, and no instruction count of a whole frame
+exists. What was accepted, and why, is `R259.6`.
 
 #### 259.6 — The decoder, and the first tests it has had
 

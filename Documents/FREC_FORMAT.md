@@ -239,6 +239,9 @@ the Rust reader. The intended differences:
   accepts an empty block (`raw_len` 0 with an empty zlib stream).
 - It tolerates event payloads that do not decode (they are shown as raw hex) and
   trusts the type byte of each record.
+- Its nesting limit is the MessagePack library's, not 128. A header nested past it
+  is an error; an event is shown as raw hex, and `--summary` counts the layouts it
+  could not read.
 
 ---
 

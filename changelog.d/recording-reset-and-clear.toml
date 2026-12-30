@@ -1,6 +1,7 @@
 kind = "added"
 area = "recording"
 summary = "Recordings now show where Reset Terminal and Clear Scrollback were used."
+prs = [765]
 details = """
 Both change the screen or the history without any output from the program, so a recording could not explain what came
 after them.
