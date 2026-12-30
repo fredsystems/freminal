@@ -1835,16 +1835,6 @@ pub(in crate::gui) enum TabBarPointer {
     Free,
 }
 
-/// Whether the terminals are held back from the pointer and keyboard this
-/// frame, because a dialog, a picker, a menu or the like is open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::gui) enum TerminalHold {
-    /// Something else has the input.
-    Held,
-    /// Nothing holds the terminals back.
-    Free,
-}
-
 /// Whether focus may follow the mouse this frame, and if not, why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::gui) enum HoverFocus {

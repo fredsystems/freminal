@@ -64,19 +64,19 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | --- | ------------------------------------ | ------ | ------------- | --------------------- |
 | 260 | v0.14.0 UI and Action Foundation     | Medium | Complete      | None                  |
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
-| 78  | Profiles + Quick Profile Switching   | Large  | In progress   | Task 260              |
-| 79  | Theme Preview + Colour Picker        | Medium | Planned       | Tasks 260, 261        |
+| 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
+| 79  | Theme Preview + Colour Picker        | Medium | In progress   | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
-| 83  | Command Palette                      | Medium | In progress   | Task 260              |
+| 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
-| 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
+| 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
@@ -3741,6 +3741,15 @@ By the orchestrator, 2026-12-29.
     surface to the shell. Here one key answers two dialogs.
   - Two smaller faults found with it: Escape that closes a menu over the Save Layout prompt also cancels the prompt,
     and text that arrives in the same frame as an Enter with no name is dropped.
+- **`R83.28`** — merging Task 265 left **two types named `TerminalHold`**, one from each branch, neither wrong alone:
+  held or free in `panes/mod.rs`, and the same with "held for this frame only" in `window_overlay.rs`. The merge had
+  no conflict there and nothing misbehaved. The first is deleted and the second used for both, in a pull request of
+  its own after #759, so as not to hold up the tasks that waited for this one.
+- **`R83.29`** — that change is a rename and a deletion. Task 265's tests changed in their import lines only; a changed
+  assertion, setup or expected value would have meant that the types were not interchangeable. One test is new:
+  hover focus is held back in the frame an overlay closes, and in that frame only.
+- **`R83.30`** — `codecov/patch` failed on that pull request with 94.11% of the changed lines covered, against the
+  project's 94.99%. The one line missed is in `App::update`, which no test runs: `FUTURE_PLANS.md` B.126.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
   no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they
@@ -3788,6 +3797,114 @@ In order. Each ends with the version's three verification commands.
 build comes after 83.5.
 
 **Fuzzing:** no new target. Nothing a program prints reaches the palette's text or opens it.
+
+### Task 83 hands-on steps
+
+**No one has reported seeing any of this on screen yet** (2026-12-29). Everything below is known from tests that draw
+frames without a window, or from reading. For the maintainer's validation run of v0.14.0, on a build of `main`.
+
+"Before" says whether the step would also fail without Task 83, that is on `f8b0f42b` or v0.13.4. _New_ means there was
+nothing to try.
+
+**Setup.** Use shell integration and at least one saved layout. Add to `config.toml`, and take it out again afterwards:
+
+```toml
+[keybindings]
+close_tab = "Ctrl+Alt+W"
+rename_tab = "Ctrl+Alt+R"
+save_layout = "Ctrl+Alt+S"
+
+[tabs]
+confirm_broadcast = true
+
+[presets.hands-on]
+dark_theme = "dracula"
+light_theme = "dracula"
+```
+
+If `[keybindings]` or `[tabs]` is there already, add the lines to it. Layouts saved below are called `zz-83`; delete them
+at the end.
+
+1. **Open and look.** _Do:_ press `Ctrl+Shift+P`, press Escape, then choose Window > Command Palette... with the mouse.
+   Do it once over a light theme and once over a dark one. _Expect:_ the same centred list both times, the cursor in its
+   filter field, each action with its shortcut if it has one, nothing cut off, grey rows readable but plainly grey. After
+   Escape nothing of it stays on screen, also over an idle prompt. _Before:_ new.
+2. **Find by name.** _Do:_ type `new t`; clear it and type `tab new`; clear it and type `nt`. Press Enter on the last.
+   _Expect:_ New Tab is first and highlighted each time. Enter opens one tab, and the shell in neither tab has received
+   any of the letters. _Before:_ new.
+3. **Greyed actions.** _Do:_ with one tab, open the palette and type `close tab`. Press Enter, then click the row. Open a
+   second tab and repeat. _Expect:_ with one tab the row is in view, grey, not highlighted, and neither Enter nor the click
+   does anything; the palette stays open. With two tabs it is highlighted and Enter closes the tab. _Before:_ new.
+4. **Arrows, wheel and mouse.** _Do:_ with an empty filter hold Down through the whole list, then scroll with the wheel,
+   then click a row that is not grey. _Expect:_ the highlight skips grey rows and stays in view, and the click runs the row
+   under the pointer. _Before:_ new.
+5. **It acts on the pane it was opened over.** _Do:_ split with `Ctrl+Shift+|`, focus the right pane, open the palette and
+   run Close Pane. _Expect:_ the right pane closes and the left one has focus. _Before:_ new.
+6. **What closes it.** _Do:_ with two panes and two tabs, open it and in turn: click the other pane; press Escape; open it
+   again and click the other tab; open it again and open a menu. _Expect:_ the click on the other pane changes nothing, and
+   each of the others closes it. _Before:_ new.
+7. **When it does not open.** _Do:_ open the search bar (`Ctrl+Shift+F`), press `Ctrl+Shift+P`, close the bar. The same with
+   command history (`Ctrl+Shift+M`). _Expect:_ no palette over either, and typing still goes to the bar or the list.
+   _Before:_ new.
+8. **An action that opens another list.** _Do:_ run Switch Preset from the palette and type `hands` when the list shows.
+   Press Escape. The same with Load Layout. _Expect:_ the letters go to the new list only, and none to the shell.
+   _Before:_ new.
+9. **Over a full-screen program.** _Do:_ in `vim`, in insert mode, open the palette, type `zoom`, press Escape, then type.
+   The same over something that redraws all the time, such as `htop`. _Expect:_ vim is still in insert mode and has none of
+   `zoom`; the program behind keeps drawing; no trail is left. _Before:_ new.
+10. **A held Enter chooses nothing in the list it opens.** _Do:_ open the palette, type `switch preset`, and hold Enter for
+    two seconds. The same with `load layout`, and with `toggle broadcast`. _Expect:_ the list or the prompt opens and stays
+    open, and nothing in it is chosen. _Before:_ new from the palette. Holding Enter on Pane > Switch Preset... chose a
+    preset: from reading.
+11. **Typing straight after closing.** _Do:_ open the palette, press Escape and type `echo hi` as fast as you can. The same
+    after a preset list and after the Save Layout prompt. _Expect:_ every letter is there, the first one too. _Before:_ it
+    worked for the lists and dialogs there were. This checks that Task 83 did not break it, which it had for a while
+    (`R83.20`).
+12. **A key for Save Layout asks for a name.** _Do:_ press `Ctrl+Alt+S`, type `zz-83`, press Enter. Open it again and click
+    Cancel; again, type `zz-83-b` and click Save. _Expect:_ a prompt each time, two layouts in the Layouts menu, and none
+    named after a time. _Before:_ **fails:** the key saved at once, as `layout-<number>`. From reading.
+13. **The name field keeps the typing.** _Do:_ press `Ctrl+Alt+S`, press Enter with no name, type `dev`. Escape. The same with
+    Tab for Enter, and with a click on the terminal behind. _Expect:_ `dev` in the field each time, nothing in the shell.
+    _Before:_ **fails:** the name stays empty. Measured by test with the old code, through the key and the palette; from
+    reading for the Layouts menu.
+14. **Close Tab on the only tab.** _Do:_ with one tab, run `sleep 100` and press `Ctrl+Alt+W`. _Expect:_ nothing at all.
+    _Before:_ **fails:** it asked for confirmation, and confirming did nothing. A test fails on the old code.
+15. **Rename Tab with no tab bar.** _Do:_ with one tab, so that the bar is hidden, press `Ctrl+Alt+R` and type `abc`.
+    _Expect:_ no editor, and `abc` at the prompt. With two tabs the editor opens in the bar. _Before:_ `abc` arrived there
+    too, measured by test.
+
+**Known gaps. Not new faults if you meet them:**
+
+- **A held key goes on into the shell after a list closes** (Task 266, item 1). Holding Enter past the choice sends more
+  Enters. In command history that can run the command it only meant to insert. Also before.
+- **Typing in the same frame as the shortcut goes to the shell, Enter included** (Task 266, item 3). For the palette, the
+  preset list, the search bar and command history. Hardly possible by hand unless the machine stalls. The same code was
+  there before: from reading.
+- **A keypad or media key in the frame that closes the search bar or the right-click menu reaches the shell** (Task 266,
+  item 2). Rare. The same code was there before: from reading.
+- **A program that asks for key releases sees one with no press** when Escape or Enter closes a list (Task 266, item 4).
+  Also before, for a list that had been open a while.
+- **The tab group editor loses the first letter** typed right after a key closes it (Task 266). Also before.
+- **A dialog under a prompt answers keys too** (Task 267). If a prompt comes up over Save Layout, or over the editor of a
+  tab's or a group's name, one key can act on both. With a layout name typed, Ctrl+Enter on the prompt also confirms that
+  name, and by reading that replaces a layout of the same name without asking. **Try it only with a name you do not mind
+  losing.** The same code was there before: from reading.
+- **A tab left with a list open loses the first letter** typed on returning to it (`FUTURE_PLANS.md` B.127). Also before,
+  with the layout list.
+- **An action that is not grey may still do nothing**, such as Zoom Reset at the normal size (`FUTURE_PLANS.md` B.121).
+- **Save Layout, About and Welcome belong to the application**, so with two windows Save Layout opens in both
+  (`FUTURE_PLANS.md` B.120). Also before: from reading.
+
+**Left out on purpose:**
+
+- _The first-frame leak (`R83.15`)._ It needs the shortcut and the answer between two redraws, which a hand cannot time.
+  Tests cover it.
+- _The gaps above._ There is nothing to confirm until Tasks 266 and 267.
+- _macOS and Windows._ `Cmd+Shift+P` is tested as a binding, and the Windows code is compiled and linted. Neither has been
+  run.
+- _Every action of the list._ The palette runs an action as its menu entry does; the steps try the ones where the palette
+  itself matters.
+- _Text composed with an input method_ in the filter or name fields (Task 88).
 
 ---
 

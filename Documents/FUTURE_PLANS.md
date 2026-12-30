@@ -2100,6 +2100,10 @@ app. It was found by reading; no test noticed.
 The harness in `window_overlay.rs` sees less still: it draws no terminal, so a green run there says who has the
 keyboard, never what reaches the shell.
 
+**The gap is not only the palette's.** `cargo xtask coverage` on 2026-12-30 found 1,396 measured lines in `App::update`
+and none run by any test, so what the app passes to the hover-focus check, for one, is untested too. Measured lines are
+those the coverage tool counts; comments, blank lines and some others are not among them, so the function is longer.
+
 **Approach:** move the part of `App::update` between the start-of-frame samples and the drawing of the panes into a
 function that needs neither a GL context nor a window handle, and have the app and both harnesses call it. Proof that it
 worked: move one sample below the draws in that function, and a palette test fails.

@@ -201,12 +201,12 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 75  | Workspace-Scoped Environment                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 61               |
 | 76  | Notification System (OSC 9 / OSC 777)       | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 72               |
 | 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
-| 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | In progress | Task 260                      |
+| 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Complete    | Task 260                      |
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Planned     | Tasks 260, 261                |
 | 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Planned     | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
 | 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
-| 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | In progress | Task 260                      |
+| 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
 | 83a | Expanded Auto-Detection (TENTATIVE)         | `PLAN_VERSION_140.md` (Task 83a)              | Tentative   | Task 71.7b                    |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
 | 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_170.md` (Task 85)               | Stub        | v0.8.0                        |
@@ -375,7 +375,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 262 | Modern-Look Retrofit                        | `PLAN_VERSION_140.md` (Task 262)              | Planned     | Tasks 261, 79, 83             |
 | 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
 | 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
-| 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | In progress | None; before Task 96          |
+| 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | Complete    | None; before Task 96          |
 | 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Planned     | Task 83 (found it)            |
 | 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Planned     | Task 83 (found it)            |
 
@@ -1100,11 +1100,11 @@ Update this section as tasks complete:
 | 258  | 2026-12-26 | 2026-12-27 | 258.1-258.8, R258.1-R258.7, two reviews (R1 ruled text not code); PR #744 (`30bc5983`)                    |
 | 261  | 2026-12-26 | 2026-12-27 | 261.1-261.10, C1-C14 (C5 to 262, C10 to 88), R261.1-R261.13, three gates; PR #748 (`d337e475`)            |
 | 263  | 2026-12-27 | 2026-12-28 | EL 0 ends a wrap only at column 0; 3M-sequence differential; C11, C17-C24 to Task 264; PR #752            |
-| 265  | 2026-12-27 |            | 265.1-265.7, C1-C8 (C1 PR #751, C4 to B.91, C5-C7 PR #754); C9, C10; B.122, B.123, B.125; PR #758         |
+| 265  | 2026-12-27 | 2026-12-29 | 265.1-265.7, C1-C10 (C1 #751, C4 B.91, C5-C7 #754); B.122/B.123/B.125; merged via PR #758 (`85db3075`)    |
 | 81   | 2026-12-27 | 2026-12-29 | search off the GUI thread, caps; C1-C32 (C30 part B.105), R81.1-R81.53; PR #753 (`5e8ad739`)              |
-| 78   | 2026-12-28 |            | 78.1-78.11, C1-C13, C14 part (C15/C16 B.108/B.109), R78.1-R78.28, 20 findings                             |
+| 78   | 2026-12-28 | 2026-12-29 | 78.1-78.11, C1-C14 (C15/C16 B.108/B.109), R78.1-R78.42; merged via PR #756 (`f8b0f42b`)                   |
 | 264  | 2026-12-28 | 2026-12-29 | 264.1-264.10, C1, R264.1-R264.23; B.113, B.117, B.118; merged via PR #757 (`280ae43a`)                    |
-| 83   | 2026-12-29 |            | 83.1-83.6 decomposed, R83.1-R83.11; fixes 260.C2, 260.C6, 260.C8                                          |
+| 83   | 2026-12-29 | 2026-12-29 | 83.1-83.6, R83.1-R83.29; B.126/B.127, Tasks 266/267; merged via PR #759 (`53977fac`)                      |
 
 ---
 
