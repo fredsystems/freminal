@@ -1675,7 +1675,7 @@ impl TerminalEmulator {
         let prompt_rows = Arc::<[RowNumber]>::from(self.internal.handler.buffer().prompt_rows());
         let command_blocks = self.snapshot_command_blocks();
         let program_status = self.snapshot_program_status();
-        let theme = self.internal.handler.theme();
+        let theme = self.internal.handler.theme().clone();
         let resolved_colors = self.internal.handler.resolved_colors();
         let extra_cursors = self.snapshot_extra_cursors(scroll_offset, &resolved_colors);
 

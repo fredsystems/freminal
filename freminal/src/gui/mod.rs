@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use conv2::ConvUtil;
 use egui;
 use freminal_common::args::Args;
-use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_windowing::{RepaintProxy, WindowId};
@@ -106,6 +105,8 @@ mod session;
 mod session_backup;
 mod settings_dispatch;
 mod settings_presets;
+mod settings_scroll;
+mod settings_theme;
 mod spawn_error;
 #[doc(hidden)]
 pub mod tab_bar_bench;
@@ -116,6 +117,8 @@ mod tab_strip_entries;
 mod tab_strip_layout;
 #[cfg(test)]
 mod test_support;
+mod theme_editor;
+mod theme_editor_panel;
 mod toast;
 #[doc(hidden)]
 pub mod toast_layout_bench;
@@ -278,7 +281,7 @@ struct FreminalGui {
     /// state).
     /// Set whenever an edit in Settings previews a changed theme, cleared on
     /// Apply and when Settings closes without applying.
-    preview_theme: Option<&'static freminal_common::themes::ThemePalette>,
+    preview_theme: Option<visual_preview::PreviewedTheme>,
 
     /// The [`visual_preview::VisualPreview`] most recently applied to the
     /// running app, whether via `SettingsAction::Preview` or a full config
@@ -787,6 +790,7 @@ impl FreminalGui {
         let freminal_common::config::ConfigFiles {
             explicit: config_path,
             layers: config_layers,
+            candidates: config_candidates,
         } = config_files;
 
         // Push pending shader to the shared WindowPostRenderer.  The first
@@ -826,13 +830,7 @@ impl FreminalGui {
         // `config` is moved into the struct literal below.
         let gui_theme = config.chrome.profile.defaults();
 
-        // No window (and therefore no OS dark/light preference) exists yet
-        // at construction time, so seed with `Light` -- matching
-        // `SettingsModal::new()`'s own default `os_color_scheme`. This is
-        // corrected on the first `apply_new_config` / Settings preview,
-        // exactly like `SettingsModal::os_color_scheme` is.
-        let applied_preview =
-            visual_preview::VisualPreview::from_config(&config, ColorScheme::Light);
+        let applied_preview = visual_preview::VisualPreview::from_config(&config);
         let font_preview_debounce =
             visual_preview::DebouncedPreview::new(applied_preview.font.clone());
         let background_image_preview_debounce =
@@ -866,7 +864,8 @@ impl FreminalGui {
             shader_preview_debounce,
             shader_error_route: visual_preview::ShaderErrorRoute::default(),
             args,
-            settings_modal: SettingsModal::new(config_path),
+            settings_modal: SettingsModal::new(config_path)
+                .with_layer_candidates(config_candidates),
             pane_id_gen: Arc::new(Mutex::new(panes::PaneIdGenerator::new(1))),
             initial_state: Some(InitialWindowState {
                 window_post,
@@ -1317,5 +1316,43 @@ mod fallback_index_sharing_tests {
                 "window {n} must share the app's index, not build its own"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod config_candidates_tests {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use clap::Parser;
+    use freminal_common::args::Args;
+    use freminal_common::config::{Config, ConfigFiles, ConfigLayerCandidates};
+
+    use super::FreminalGui;
+    use super::StartupState;
+    use super::renderer::WindowPostRenderer;
+
+    #[test]
+    fn settings_is_given_the_files_the_next_start_chooses_from() {
+        let candidates = ConfigLayerCandidates {
+            system: Some("system.toml".into()),
+            user: Some("user.toml".into()),
+            freminal_config: Some("later.toml".into()),
+        };
+        let files = ConfigFiles {
+            candidates: candidates.clone(),
+            ..ConfigFiles::default()
+        };
+
+        let gui = FreminalGui::with_startup_state(
+            Config::default(),
+            Args::parse_from(["freminal"]),
+            Arc::new(OnceLock::new()),
+            files,
+            Arc::new(Mutex::new(WindowPostRenderer::new())),
+            Arc::new(arc_swap::ArcSwapOption::empty()),
+            StartupState::default(),
+        );
+
+        assert_eq!(gui.settings_modal.layer_candidates(), &candidates);
     }
 }

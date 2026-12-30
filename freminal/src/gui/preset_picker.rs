@@ -402,9 +402,9 @@ impl FreminalGui {
             preset,
             unconfigured,
             ..
-        } = PresetForPane::look_up(name, &self.config.presets, None);
-        let theme = win.effective_theme(&self.config.theme);
-        win.set_pane_preset(pane_id, preset, theme, self.preview_theme);
+        } = PresetForPane::look_up(name, &self.config, None);
+        let theme = win.effective_theme(&self.config);
+        win.set_pane_preset(pane_id, preset, theme, self.preview_theme.as_ref());
         if let Some(name) = unconfigured.filter(|_| renamed) {
             self.push_missing_preset_toast("Pane switched without its preset", name);
         }
@@ -1166,6 +1166,7 @@ mod tests {
         use crate::gui::pane_preset::test_support::{give_preset, theme_events};
         use crate::gui::panes::{Pane, PaneIdGenerator, PaneLife, SplitDirection};
         use crate::gui::test_support::pane_with_input_rx;
+        use crate::gui::window::ThemeResend;
 
         /// "amber" and "plain" set no theme; "dim" sets both and the bell.
         fn config() -> Config {
@@ -1229,7 +1230,7 @@ mod tests {
 
         /// Give the focused pane the preset `name` without sending anything.
         fn have(fx: &mut Fixture, name: &str) {
-            let preset = PanePreset::named(name, &fx.gui.config.presets);
+            let preset = PanePreset::named(name, &fx.gui.config);
             fx.win
                 .tabs
                 .active_tab_mut()
@@ -1259,8 +1260,8 @@ mod tests {
             fx.gui.apply_preset_choice(&mut fx.win, got.outcome);
         }
 
-        fn global(fx: &Fixture) -> &'static str {
-            fx.win.effective_theme(&fx.gui.config.theme).palette.name
+        fn global(fx: &Fixture) -> std::borrow::Cow<'static, str> {
+            fx.win.effective_theme(&fx.gui.config).palette.name.clone()
         }
 
         fn open_texts(fx: &mut Fixture) -> Vec<String> {
@@ -1433,7 +1434,7 @@ mod tests {
                 fx.gui.apply_preset_choice(&mut fx.win, got.outcome);
 
                 assert_eq!(pane(&fx.win, fx.focused).preset.name(), name);
-                let expected = theme.map_or_else(|| global(&fx), |()| DRACULA.name);
+                let expected = theme.map_or_else(|| global(&fx), |()| DRACULA.name.clone());
                 assert_eq!(theme_events(&fx.focused_rx), [format!("theme {expected}")]);
             }
         }
@@ -1441,7 +1442,7 @@ mod tests {
         #[test]
         fn a_preset_with_only_the_other_schemes_theme_shows_the_global_one() {
             let mut fx = fixture(&config());
-            let scheme = fx.win.effective_theme(&fx.gui.config.theme).color_scheme;
+            let scheme = fx.win.effective_theme(&fx.gui.config).color_scheme;
             let other = match scheme {
                 freminal_common::buffer_states::modes::theme::ColorScheme::Dark => {
                     looks(None, Some("dracula"), None)
@@ -1554,7 +1555,7 @@ mod tests {
             ] {
                 let mut fx = fixture(&config());
                 have(&mut fx, from);
-                fx.gui.preview_theme = Some(&NORD);
+                fx.gui.preview_theme = Some((&NORD).into());
                 open_switch(&mut fx);
 
                 choose(&mut fx, filter);
@@ -1616,7 +1617,9 @@ mod tests {
             );
 
             // What a reload does for the panes of a window.
-            fx.win.refresh_pane_presets(&edited.presets);
+            let before = fx.win.effective_theme(&fx.gui.config);
+            fx.win
+                .commit_theme(&edited, &before, ThemeResend::ChangedPanes);
 
             let pane = pane(&fx.win, fx.focused);
             assert_eq!(pane.preset.name(), Some("dim"));
@@ -1841,8 +1844,8 @@ mod tests {
                 "once, in the focused pane's directory"
             );
 
-            let theme = EffectiveTheme::resolve(&gui.config.theme, win.os_color_scheme);
-            let theme = pane.preset.palette(theme).name;
+            let theme = EffectiveTheme::resolve(&gui.config, win.os_color_scheme);
+            let theme = pane.preset.palette(theme).name.clone();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 let snap = pane.arc_swap.load();

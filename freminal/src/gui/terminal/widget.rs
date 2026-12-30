@@ -30,7 +30,7 @@ use freminal_common::{
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
-    themes::ThemePalette,
+    themes::SharedTheme,
 };
 use freminal_terminal_emulator::{
     InlineImage, LineWidth, ReflowGeneration,
@@ -1897,10 +1897,10 @@ pub struct PaneRenderCache {
     pub(super) last_rendered_row_epochs: Option<Arc<[u64]>>,
     /// Progress in rebuilding rows the glyph atlas had no room for.
     pub(super) atlas_shortfall: AtlasShortfall,
-    /// Theme pointer from the last full vertex rebuild.  When this changes,
+    /// Theme from the last full vertex rebuild.  When this changes,
     /// we must force a full rebuild so foreground/background vertex colors
     /// are re-resolved against the new palette.
-    pub(super) previous_theme: Option<&'static ThemePalette>,
+    pub(super) previous_theme: Option<SharedTheme>,
     /// The `Arc<ResolvedColors>` from the last full vertex rebuild.  The PTY
     /// side keeps the same `Arc` until a content colour (OSC 4 palette, OSC
     /// 10/11/17/19 dynamic colour, or a theme change) actually changes, so a
@@ -5015,7 +5015,7 @@ impl FreminalTerminalWidget {
                     // rebuild and nothing per frame. Replaced (and the
                     // generation bumped) only when they differ exactly.
                     let cursor_colors = CursorImageColors::of(
-                        snap.theme,
+                        &snap.theme,
                         &snap.resolved_colors,
                         snap.cursor_colors,
                     );
@@ -5132,7 +5132,7 @@ impl FreminalTerminalWidget {
                         };
                         cache.request_repaint_after(std::time::Duration::from_millis(16));
                     }
-                    cache.previous_theme = Some(snap.theme);
+                    cache.previous_theme = Some(snap.theme.clone());
                     cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
                     // The effective list, as `frame_dirty` compares it.
                     cache.previous_transparent_background_colors =
@@ -13053,13 +13053,13 @@ mod pane_window_fill_tests {
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
     use crate::gui::test_support::ShowHarness;
     use freminal_common::colors::{ColorPalette, DynamicColorOverrides};
-    use freminal_common::themes::{CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA};
+    use freminal_common::themes::{CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA, ThemePalette};
 
     /// `snap` as the PTY thread publishes it after its theme became `theme`:
     /// the same content with that theme's colours.
     fn themed(snap: &TerminalSnapshot, theme: &'static ThemePalette) -> TerminalSnapshot {
         let mut themed = snap.clone();
-        themed.theme = theme;
+        themed.theme = theme.into();
         themed.resolved_colors = Arc::new(ResolvedColors::resolve(
             theme,
             &ColorPalette::default(),

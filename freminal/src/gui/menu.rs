@@ -8,7 +8,7 @@ use super::window_overlay::window_layer;
 use egui;
 use freminal_common::config::TabTitlePolicy;
 use freminal_common::keybindings::KeyAction;
-use freminal_common::themes::ThemePalette;
+use freminal_common::themes::{SharedTheme, ThemePalette};
 use std::borrow::Cow;
 
 use tracing::debug;
@@ -684,8 +684,7 @@ impl super::FreminalGui {
                 self.pending_focus_settings = true;
             } else if !self.settings_modal.is_open && !self.pending_settings_window {
                 let families = win.terminal_widget.monospace_families();
-                self.settings_modal
-                    .open(&self.config, families, win.os_color_scheme);
+                self.settings_modal.open(&self.config, families);
                 self.settings_owner = Some(window_id);
                 self.pending_settings_window = true;
             }
@@ -1184,7 +1183,7 @@ impl super::FreminalGui {
                         &win.tabs,
                         &plan.layout,
                         status_look,
-                        self.overflow_palette(win, &plan.layout),
+                        self.overflow_palette(win, &plan.layout).as_deref(),
                     )
                 })
                 .inner;
@@ -1376,7 +1375,7 @@ impl super::FreminalGui {
                     let mut facts = self.tab_facts(tab, position, status_look);
                     facts.menu = TabMenuFacts {
                         groups: win.tabs.groups(),
-                        palette: menu_palette,
+                        palette: menu_palette.as_deref(),
                     };
                     let mut edit = TabEditState {
                         renaming,
@@ -2020,7 +2019,7 @@ impl super::FreminalGui {
     /// The theme `win`'s chrome is drawn in, and so the colour of the window
     /// fill beneath its panes: the one the Settings window is previewing, or
     /// else the configured one.
-    pub(super) fn chrome_palette(&self, win: &PerWindowState) -> &'static ThemePalette {
+    pub(super) fn chrome_palette(&self, win: &PerWindowState) -> SharedTheme {
         self.shown_theme(win.os_color_scheme).palette
     }
 
@@ -2030,7 +2029,7 @@ impl super::FreminalGui {
         &self,
         win: &PerWindowState,
         layout: &TabStripLayout,
-    ) -> Option<&'static ThemePalette> {
+    ) -> Option<SharedTheme> {
         (layout.has_overflow() && !win.tabs.groups().is_empty()).then(|| self.chrome_palette(win))
     }
 
@@ -7499,7 +7498,7 @@ mod tests {
     /// The fill the group `id` is drawn in under the window's theme.
     fn group_fill(gui: &FreminalGui, win: &PerWindowState, id: TabGroupId) -> egui::Color32 {
         let color: TabGroupColor = win.tabs.group(id).expect("the group").color;
-        let palette = win.effective_theme(&gui.config.theme).palette;
+        let palette = win.effective_theme(&gui.config).palette;
         crate::gui::colors::rgb_to_color32(palette.tab_group_colors(color).fill)
     }
 
@@ -8996,7 +8995,7 @@ mod tests {
         gui.config.theme.mode = freminal_common::config::ThemeMode::Dark;
         "nord".clone_into(&mut gui.config.theme.dark_name);
         assert_eq!(gui.chrome_palette(&win).slug, "nord");
-        gui.preview_theme = freminal_common::themes::by_slug("ayu-light");
+        gui.preview_theme = freminal_common::themes::by_slug("ayu-light").map(Into::into);
         assert_eq!(gui.chrome_palette(&win).slug, "ayu-light");
     }
 
@@ -10228,7 +10227,7 @@ mod tests {
     fn a_swatch_click_sets_the_colour_and_keeps_the_editor_open() {
         let (gui, mut win, id, ctx) = window_with_open_editor();
         let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        let palette = win.effective_theme(&gui.config.theme).palette;
+        let palette = win.effective_theme(&gui.config).palette;
         let fill =
             crate::gui::colors::rgb_to_color32(palette.tab_group_colors(TabGroupColor::Cyan).fill);
         let swatch = frame
@@ -10271,7 +10270,7 @@ mod tests {
         id: TabGroupId,
     ) {
         let frame = bar_frame(ctx, gui, win, 1400.0, Vec::new());
-        let palette = win.effective_theme(&gui.config.theme).palette;
+        let palette = win.effective_theme(&gui.config).palette;
         let fill =
             crate::gui::colors::rgb_to_color32(palette.tab_group_colors(TabGroupColor::Cyan).fill);
         let swatch = frame

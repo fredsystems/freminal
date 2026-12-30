@@ -127,10 +127,10 @@ impl ChromeGallery {
         ui.separator();
         ui.label(format!("Theme ({} built-in)", palettes().len()));
         egui::ComboBox::from_id_salt("palette_picker")
-            .selected_text(self.palette().name)
+            .selected_text(&*self.palette().name)
             .show_ui(ui, |ui| {
                 for (idx, palette) in palettes().iter().enumerate() {
-                    ui.selectable_value(&mut self.palette_idx, idx, palette.name);
+                    ui.selectable_value(&mut self.palette_idx, idx, &*palette.name);
                 }
             });
         // Indicate whether this theme has authored chrome roles or is

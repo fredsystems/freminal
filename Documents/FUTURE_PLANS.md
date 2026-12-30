@@ -1619,7 +1619,7 @@ the focus, text boxes included: buttons, checkboxes, lists and boxes all stay ou
 special configuration, and every feature must work without a mouse.
 
 **Second, a read-only tab cannot be scrolled by keyboard at all.** With a managed or unwritable config,
-`show` and `show_standalone` (`settings.rs`) disable everything inside the scroll area. Nothing there can
+`show_standalone` (`settings.rs`) disables everything inside the scroll area. Nothing there can
 take the focus, and nothing handles Page Up or Page Down, so the lower part of a tall tab needs a mouse.
 
 **How far it reaches:** all 14 tabs other than Presets share that scroll area, and 6 of them are taller
@@ -1637,11 +1637,12 @@ through every control (egui 0.38.1), not yet seen on screen:
 | Tabs              | 2                                     |
 
 The same 6 tabs overflow with a managed config, where no control in them takes the focus. The Startup tab
-fits only while there are few saved layouts. The Presets tab handles both faults itself.
+fits only while there are few saved layouts. The Presets tab handles both faults itself, and since
+Task 79 so does the Theme tab, whose lists made it taller than the window. Both use `settings_scroll.rs`.
 
 **Approach:** fix both once, around the shared scroll area, not control by control. When focus moves to a
 widget inside it, scroll that widget into view; let Page Up and Page Down scroll it when no control is
-using those keys. Then remove the Presets tab's own versions. The keybindings recorder and the scrolling
+using those keys. Then remove `settings_scroll.rs` and its uses in those two tabs. The keybindings recorder and the scrolling
 list inside the Startup tab need a check of their own. Tests, by key events in a short window: Tab
 through each tab and the focused control is always visible; in a read-only config the last line of each
 tab can be reached.
@@ -2590,6 +2591,26 @@ says little about them. The four extra minutes were added to the plan, not taken
 
 **The change:** in `fuzz/nightly-plan.txt`, set `multicell_ops` to 4, and remove the two notes marked TEMPORARY. The total then returns from 97
 to 93 minutes. **Scope:** Small.
+
+---
+
+### B.124 — Each Preset in the Settings List Is Its Own Tab Stop
+
+**Severity: Low** | **Reference: Task 79 (`R79.18`), found by reading**
+
+The Presets tab draws its list with one `selectable_label` per preset (`show_list` in `settings_presets.rs`),
+so passing the list by keyboard takes one Tab press for each, and egui's arrow keys can run off its end to
+another control.
+
+**This is mild.** The list holds only the presets the user made. The Theme tab had the same fault with 27
+built-in themes in each of two lists, about 55 presses, which is why it was fixed there and recorded here.
+
+**Approach:** a conversion, not new capability. Task 79 built it for the Theme tab: `item_row_with_stop` in
+`chrome_paint/row.rs`, and `one_stop_list` and `keys_in_lists` in `settings_theme.rs`, which make a list one
+Tab stop with the arrow keys moving inside it and know nothing about themes. Move them somewhere both tabs can
+use them, and convert `show_list` from `selectable_label`. Decide whether moving also selects, since selecting a preset here only shows it.
+**Trigger:** the next work on that list. Task 262 may take it if it rewrites the list anyway.
+**Scope:** Small.
 
 ---
 

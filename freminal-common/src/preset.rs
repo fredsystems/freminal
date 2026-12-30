@@ -15,17 +15,17 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::BellMode;
-use crate::themes;
+use crate::custom_theme::CustomThemesConfig;
 
 /// One preset. Every key is optional: one that is left out keeps the global setting.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preset {
-    /// The colour theme used when the dark theme applies: the name of a built-in theme, as for `[theme] dark_name`. When left out, the global setting applies.
+    /// The colour theme used when the dark theme applies: the name of a built-in theme or of one of `[custom_themes]`, as for `[theme] dark_name`. When left out, the global setting applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dark_theme: Option<String>,
-    /// The colour theme used when the light theme applies: the name of a built-in theme, as for `[theme] light_name`. When left out, the global setting applies.
+    /// The colour theme used when the light theme applies: the name of a built-in theme or of one of `[custom_themes]`, as for `[theme] light_name`. When left out, the global setting applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_theme: Option<String>,
     /// What happens when a program rings the terminal bell: `"visual"`, `"none"`, `"audio"` or `"both"`. When left out, the global setting applies.
@@ -47,9 +47,13 @@ impl Preset {
     ///
     /// # Errors
     ///
-    /// Returns [`PresetError`] if `name` is blank, or if a theme is not a
-    /// built-in one.
-    pub fn validate(&self, name: &str) -> Result<(), PresetError> {
+    /// Returns [`PresetError`] if `name` is blank, or if a theme is neither a
+    /// built-in one nor one of `custom_themes`.
+    pub fn validate(
+        &self,
+        name: &str,
+        custom_themes: &CustomThemesConfig,
+    ) -> Result<(), PresetError> {
         if name.trim().is_empty() {
             return Err(PresetError::BlankName);
         }
@@ -59,7 +63,7 @@ impl Preset {
         ];
         for (key, slug) in themes {
             if let Some(slug) = slug
-                && themes::by_slug(slug).is_none()
+                && custom_themes.resolve(slug).is_none()
             {
                 return Err(PresetError::UnknownTheme {
                     name: name.to_owned(),
@@ -138,12 +142,12 @@ impl EnvFault {
     }
 }
 
-/// The longest part of a preset or variable name that a warning repeats, in
+/// The longest part of a preset, theme or variable name that a warning repeats, in
 /// characters. A name comes from a file, so its length is not bounded.
 const NAME_IN_WARNING_CHARS: usize = 128;
 
 /// `name` with everything unprintable escaped, and cut short.
-fn printable(name: &str) -> String {
+pub(crate) fn printable(name: &str) -> String {
     name.chars()
         .take(NAME_IN_WARNING_CHARS)
         .flat_map(char::escape_debug)
@@ -166,7 +170,7 @@ pub enum PresetError {
     /// The name is empty or only whitespace.
     #[error("presets: a preset's name must not be empty or only spaces")]
     BlankName,
-    /// A theme key names no built-in theme.
+    /// A theme key names no theme, built-in or custom.
     #[error("presets.{name}.{key}=\"{slug}\" is not a recognized theme slug")]
     UnknownTheme {
         /// The preset's name.
@@ -318,20 +322,22 @@ where
 
 /// Reads `T` from a table, and fails with `message` for any other value.
 ///
-/// This check is needed for safety: `ParseDetail` does not make it redundant.
-/// A derived struct is also read from an array, field by field, so under
-/// `[presets]`, `env = ["SECRET"]` (an `env` written one level too high, as a
-/// list) would load as a preset named `env` whose first field, a theme name, is
-/// `SECRET`. That is no parse error, so `ParseDetail` never sees it, and
+/// Used for the `[presets]` and `[custom_themes]` sections and their entries.
+/// The check is needed because a derived struct is also read from an array,
+/// field by field, so a list would load as an entry. For presets this is a
+/// matter of safety, which `ParseDetail` does not cover: under `[presets]`,
+/// `env = ["SECRET"]` (an `env` written one level too high, as a list) would
+/// load as a preset named `env` whose first field, a theme name, is `SECRET`.
+/// That is no parse error, so `ParseDetail` never sees it, and
 /// [`Preset::validate`] then quotes the name it refuses, as it should for a
 /// theme name. Errors from inside the table are `T`'s own.
-struct TableOnly<T> {
+pub(crate) struct TableOnly<T> {
     message: &'static str,
     target: PhantomData<T>,
 }
 
 impl<T> TableOnly<T> {
-    const fn new(message: &'static str) -> Self {
+    pub(crate) const fn new(message: &'static str) -> Self {
         Self {
             message,
             target: PhantomData,
@@ -489,9 +495,9 @@ impl PresetsConfig {
     /// # Errors
     ///
     /// The first [`PresetError`], in name order.
-    pub fn validate(&self) -> Result<(), PresetError> {
+    pub fn validate(&self, custom_themes: &CustomThemesConfig) -> Result<(), PresetError> {
         self.iter()
-            .try_for_each(|(name, preset)| preset.validate(name))
+            .try_for_each(|(name, preset)| preset.validate(name, custom_themes))
     }
 }
 
