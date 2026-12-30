@@ -202,7 +202,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 76  | Notification System (OSC 9 / OSC 777)       | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 72               |
 | 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
 | 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Complete    | Task 260                      |
-| 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Planned     | Tasks 260, 261                |
+| 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | In progress | Tasks 260, 261                |
 | 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Planned     | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
 | 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
