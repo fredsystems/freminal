@@ -8527,13 +8527,28 @@ every window shows, or what a draft resolves to for each preference. It holds pa
 is no separate revert: going back to what is committed ends the preview.
 
 What is pointed at is previewed after it has stayed the same for 200 ms. Moving across a list that alternates
-dark and light themes would otherwise flash every terminal, a photosensitivity risk. The pause bounds
-that to five changes a second.
+dark and light themes would otherwise flash every terminal, a photosensitivity risk. A pause of
+200 ms settles what is pointed at, and a preview starts no sooner than 500 ms after the last change of what
+is previewed. So any one second holds at most two starts and three
+ends, apart from a theme the user newly chooses or edits, which shows at once. The limit is on the rate itself:
+closing the routes to a flash one at a time was tried three times, and each time a review found another. A
+test with random input checks it.
 
 Only the user's own pointing starts a preview. One that ends for any other reason (Apply, Reload, a rename,
 rows moving under a resting pointer) stays ended until the pointer moves or a list is used with keys. A longer
 pause would not do: a key that repeats more slowly than the pause would still alternate two themes, and
 slow repeat is an accessibility setting.
+
+Settings writes only the user's file, and the `FREMINAL_CONFIG` file applied after it may name a theme the
+user has just renamed. So a save is first checked against the files the next start would read, and refused,
+naming the other file, if they would not load. If they load neither with the config already in use nor as they
+are on disk, they were broken before, and the save goes ahead with a warning: an unrelated fault must not
+stop every save. Both are asked, because a mistake made by hand in the user's file must not switch the check
+off, and an edit made to both files since they were read must not be lost. After a refusal the files must load
+before a save goes through, or a half-finished correction would count as broken before. A successful
+Reload Config, or reopening Settings, ends that.
+
+A missing theme does not fall back to a default, so a mistyped name is still reported at start.
 
 ### One Tab stop for each list
 

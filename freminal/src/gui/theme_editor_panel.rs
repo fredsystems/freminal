@@ -475,49 +475,45 @@ fn show_controls(
     };
     let id = editor.box_id(name);
     ui.label(egui::RichText::new(color_name).strong());
-    stable(ui, ("custom_theme_controls", id, slot), |ui| {
-        if source != ColorSource::Required {
-            let mut automatic = source == ColorSource::Automatic;
-            let response = stable(ui, ("custom_theme_automatic", id, slot), |ui| {
-                keep_in_view(ui.checkbox(&mut automatic, "Choose automatically")).clickable()
-            });
-            set_name(ui, &response, format!("{color_name}, choose automatically"));
-            if response.changed() {
-                if automatic {
-                    editor.set_automatic(draft.custom_themes, name, slot);
-                } else {
-                    editor.set_manual(draft.custom_themes, name, slot);
-                }
+    if source != ColorSource::Required {
+        let mut automatic = source == ColorSource::Automatic;
+        let response = stable(ui, ("custom_theme_automatic", id, slot), |ui| {
+            keep_in_view(ui.checkbox(&mut automatic, "Choose automatically")).clickable()
+        });
+        set_name(ui, &response, format!("{color_name}, choose automatically"));
+        if response.changed() {
+            if automatic {
+                editor.set_automatic(draft.custom_themes, name, slot);
+            } else {
+                editor.set_manual(draft.custom_themes, name, slot);
             }
         }
-        // As the checkbox has just left it.
-        let automatic = draft
-            .custom_themes
-            .get(name)
-            .is_some_and(|theme| slot.source(theme) == ColorSource::Automatic);
-        ui.add_enabled_ui(!automatic, |ui| {
-            let mut text = editor.color_text(draft.custom_themes, name, slot);
-            stable(ui, ("custom_theme_hex_row", id, slot), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Hex:");
-                    let hex_id = Id::unique(("custom_theme_hex", id, slot));
-                    let response = text_box(ui, hex_id, &mut text, (ThemeBox::Color(slot), focus));
-                    set_name(ui, &response, format!("{color_name}, hex colour"));
-                    if response.changed() {
-                        editor.type_color(draft.custom_themes, name, slot, &text);
-                    }
-                });
-            });
-            if let Some(problem) = editor.color_problem(name, slot) {
-                ui.colored_label(ui.visuals().warn_fg_color, problem);
-            }
-            for component in [Component::Hue, Component::Saturation, Component::Value] {
-                let row = ("custom_theme_number", id, slot, component.label());
-                stable(ui, row, |ui| {
-                    show_component(ui, draft, editor, name, component);
-                });
+    }
+    // As the checkbox has just left it.
+    let automatic = draft
+        .custom_themes
+        .get(name)
+        .is_some_and(|theme| slot.source(theme) == ColorSource::Automatic);
+    ui.add_enabled_ui(!automatic, |ui| {
+        let mut text = editor.color_text(draft.custom_themes, name, slot);
+        ui.horizontal(|ui| {
+            ui.label("Hex:");
+            let hex_id = Id::unique(("custom_theme_hex", id, slot));
+            let response = text_box(ui, hex_id, &mut text, (ThemeBox::Color(slot), focus));
+            set_name(ui, &response, format!("{color_name}, hex colour"));
+            if response.changed() {
+                editor.type_color(draft.custom_themes, name, slot, &text);
             }
         });
+        if let Some(problem) = editor.color_problem(name, slot) {
+            ui.colored_label(ui.visuals().warn_fg_color, problem);
+        }
+        for component in [Component::Hue, Component::Saturation, Component::Value] {
+            let row = ("custom_theme_number", id, slot, component.label());
+            stable(ui, row, |ui| {
+                show_component(ui, draft, editor, name, component);
+            });
+        }
     });
 }
 

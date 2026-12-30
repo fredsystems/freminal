@@ -27,14 +27,19 @@ use super::theme_editor_panel;
 use super::visual_preview::DebouncedPreview;
 
 /// How long what is pointed at has to stay the same before it is previewed.
+const POINTING_SETTLE: Duration = Duration::from_millis(200);
+
+/// How long after what is previewed last changed a pointed theme may start to
+/// be previewed, or take the place of another.
 ///
 /// A preview repaints whole terminals, and the two lists alternate dark and
-/// light themes. This bounds the changes that come from pointing to five a
-/// second, which is under the usual limit of three flashes (pairs of opposite
-/// changes) a second. Each deliberate action, such as a choice, shows at once,
-/// and a preview it ends does not start again by itself (see [`ThemePointing`]),
-/// so repeating the action does not add to the changes.
-const POINTING_SETTLE: Duration = Duration::from_millis(200);
+/// light themes. A preview may end at once, whatever ends it, but each one that
+/// starts or replaces another comes this long after the last change of any
+/// kind. A window of one second therefore holds at most two of those, and one
+/// end more than that: five changes, or fewer than three flashes (pairs of
+/// opposite changes). A theme the user newly chooses, or edits, is shown at once
+/// and is not limited.
+const POINTING_COOLDOWN: Duration = Duration::from_millis(500);
 
 /// Whether the theme may be changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +156,7 @@ impl Use {
     }
 }
 
-/// The devices used in one frame.
+/// What the pointer did in one frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct InputUse {
     /// Moved, pressed, released or scrolled: the user pointing.
@@ -159,8 +164,6 @@ struct InputUse {
     /// Any event of the pointer, including its leaving, and its arriving, which
     /// is not a movement. What a resting pointer does not send.
     pointer_events: Use,
-    /// A key pressed, or a request from assistive technology.
-    keys: Use,
 }
 
 impl InputUse {
@@ -176,36 +179,35 @@ impl InputUse {
                 .events
                 .iter()
                 .any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerGone));
-            let keys = input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    Event::Key { pressed: true, .. } | Event::AccessKitActionRequest(_)
-                )
-            });
             Self {
                 pointer: used(pointer),
                 pointer_events: used(pointer || pointer_events),
-                keys: used(keys),
             }
         })
     }
-
-    const fn or(self, other: Self) -> Self {
-        Self {
-            pointer: self.pointer.or(other.pointer),
-            pointer_events: self.pointer_events.or(other.pointer_events),
-            keys: self.keys.or(other.keys),
-        }
-    }
 }
 
-/// What the user chose in this frame. A choice is shown at once, and ends any
-/// wait for what is pointed at.
+/// What the user chose in this frame. A new choice is shown at once, and ends
+/// any wait for what is pointed at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Chosen<'a> {
     Nothing,
     Mode,
+    /// A theme its list did not have chosen.
     Theme(&'a str),
+    /// The theme its list already had chosen. It changes nothing, so it is
+    /// previewed no sooner than by pointing: a held key repeats it.
+    Again(&'a str),
+}
+
+/// When what is previewed last changed, on egui's clock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LastChange {
+    #[default]
+    Never,
+    /// Outside a frame, or since the last one was drawn.
+    Unstamped,
+    At(Duration),
 }
 
 /// What the Theme tab is pointed at, by the pointer or the keyboard. That theme
@@ -223,13 +225,16 @@ pub(super) struct ThemePointing {
     focused_row: Option<Id>,
     /// What was pointed at on the last frame.
     aimed: Option<String>,
-    /// What was used in the last frame. A scrolled row is under the pointer,
-    /// and a focus moved backwards arrives, one frame after the input.
-    last_input: InputUse,
+    /// What was used in the last two frames, the later one first. A focus
+    /// moved backwards arrives one frame after the input, and a row scrolled
+    /// under the pointer two.
+    last_inputs: [InputUse; 2],
     /// The pointed theme that is previewed, and the one waiting to be.
     preview: DebouncedPreview<Option<String>>,
     /// Where the seconds of egui's clock are counted from.
     epoch: Instant,
+    /// When the previewed theme last changed.
+    changed: LastChange,
 }
 
 impl Default for ThemePointing {
@@ -238,9 +243,10 @@ impl Default for ThemePointing {
             follows: Follows::default(),
             focused_row: None,
             aimed: None,
-            last_input: InputUse::default(),
+            last_inputs: Default::default(),
             preview: DebouncedPreview::new(None),
             epoch: Instant::now(),
+            changed: LastChange::default(),
         }
     }
 }
@@ -262,7 +268,37 @@ impl ThemePointing {
     pub(super) fn withdraw(&mut self) {
         self.follows = Follows::Neither;
         self.aimed = None;
-        self.preview.apply_immediately(None);
+        self.show_theme(None, LastChange::Unstamped);
+    }
+
+    /// The Theme tab is no longer drawn. What was previewed last changed is
+    /// kept: it limits the next preview.
+    pub(super) fn leave(&mut self, seconds: f64) {
+        self.withdraw();
+        self.stamp(on_eguis_clock(seconds));
+        self.focused_row = None;
+        self.last_inputs = Default::default();
+    }
+
+    /// Whether a theme pointed at is still to be previewed.
+    #[cfg(test)]
+    pub(super) const fn is_waiting(&self) -> bool {
+        self.preview.is_pending()
+    }
+
+    /// Preview `theme` at once.
+    fn show_theme(&mut self, theme: Option<String>, when: LastChange) {
+        if *self.preview.applied() != theme {
+            self.changed = when;
+        }
+        self.preview.apply_immediately(theme);
+    }
+
+    /// Give a change made outside a frame the time of the first frame after.
+    fn stamp(&mut self, now: Duration) {
+        if self.changed == LastChange::Unstamped {
+            self.changed = LastChange::At(now);
+        }
     }
 
     /// `input` is what was used in this frame, and `custom` the themes the
@@ -275,19 +311,26 @@ impl ThemePointing {
         input: InputUse,
         custom: &CustomThemesConfig,
     ) {
-        let lately = input.or(self.last_input);
-        self.last_input = input;
+        let now = on_eguis_clock(ui.input(|input| input.time));
+        self.stamp(now);
+        let [one_before, two_before] = self.last_inputs;
+        self.last_inputs = [input, one_before];
+        let pointer_events_lately = input
+            .pointer_events
+            .or(one_before.pointer_events)
+            .or(two_before.pointer_events);
         let focused = lists.iter().find_map(|list| list.focused);
         let hovered = lists.iter().find_map(|list| list.hovered);
         let focused_row = focused.map(|(id, _)| id);
         if focused_row != self.focused_row {
             self.focused_row = focused_row;
-            // A focus that moved by itself points at nothing.
-            let by_key = lately.keys == Use::Used
-                && lists.iter().all(|list| list.focus_move == FocusMove::None);
-            if by_key && focused_row.is_some() {
+            // A focus that moved by itself points at nothing. Anything else
+            // that moves it is the user's own, and where that was a click the
+            // hover below says so.
+            let by_user = lists.iter().all(|list| list.focus_move == FocusMove::None);
+            if by_user && focused_row.is_some() {
                 self.follows = Follows::Keyboard;
-            } else if by_key || self.follows == Follows::Keyboard {
+            } else if by_user || self.follows == Follows::Keyboard {
                 self.follows = Follows::Neither;
             }
         }
@@ -305,7 +348,7 @@ impl ThemePointing {
         };
 
         let moved_by_itself = self.follows == Follows::Pointer
-            && lately.pointer_events == Use::Idle
+            && pointer_events_lately == Use::Idle
             && target != self.aimed.as_deref();
         let gone = self
             .theme()
@@ -313,35 +356,56 @@ impl ThemePointing {
         let chosen_over = match chosen {
             Chosen::Nothing => false,
             Chosen::Mode => true,
-            Chosen::Theme(slug) => target != Some(slug),
+            Chosen::Theme(slug) | Chosen::Again(slug) => target != Some(slug),
         };
         if moved_by_itself || gone || chosen_over {
             self.withdraw();
+            self.stamp(now);
             return;
         }
         self.aimed = target.map(str::to_owned);
         if matches!(chosen, Chosen::Theme(_)) {
             // The draft holds the choice, which is also what is pointed at.
-            self.preview.apply_immediately(self.aimed.clone());
+            self.show_theme(self.aimed.clone(), LastChange::At(now));
             return;
         }
-        self.preview_aimed(ui);
+        self.preview_aimed(ui, now);
     }
 
-    fn preview_aimed(&mut self, ui: &Ui) {
+    /// Preview what is pointed at, once it has settled and the last change is
+    /// long enough ago.
+    fn preview_aimed(&mut self, ui: &Ui, now: Duration) {
         let target = self.aimed.clone();
         if target == *self.preview.applied() {
             self.preview.apply_immediately(target);
             return;
         }
-        let seconds = ui.input(|input| input.time);
-        let now = self.epoch + Duration::try_from_secs_f64(seconds).unwrap_or_default();
-        // What it returns is read back through `theme`.
-        let _ = self.preview.note(target, now, POINTING_SETTLE);
-        if let Some(wait) = self.preview.due_in(now, POINTING_SETTLE) {
-            ui.ctx().request_repaint_after(wait);
+        // Ending a preview does not wait for the cooldown.
+        let cooling = match self.changed {
+            LastChange::At(changed) if target.is_some() => changed
+                .saturating_add(POINTING_COOLDOWN)
+                .saturating_sub(now),
+            LastChange::At(_) | LastChange::Never | LastChange::Unstamped => Duration::ZERO,
+        };
+        // No wait is long enough while cooling: the time the theme was first
+        // pointed at is kept, and nothing is applied.
+        let settle = if cooling.is_zero() {
+            POINTING_SETTLE
+        } else {
+            Duration::MAX
+        };
+        let instant = self.epoch + now;
+        if self.preview.note(target, instant, settle).is_some() {
+            self.changed = LastChange::At(now);
+        } else if let Some(wait) = self.preview.due_in(instant, POINTING_SETTLE) {
+            ui.ctx().request_repaint_after(wait.max(cooling));
         }
     }
+}
+
+/// The time egui gives in seconds.
+fn on_eguis_clock(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds).unwrap_or_default()
 }
 
 /// Draw the tab.
@@ -413,12 +477,14 @@ pub(super) fn show(
     );
     if let Some(picked) = dark_list.picked() {
         let picked = &picked.theme;
-        chosen = Chosen::Theme(&picked.slug);
         // Choosing the theme in use changes nothing, however it is named.
         if dark.as_ref().is_none_or(|dark| dark.slug != picked.slug) {
+            chosen = Chosen::Theme(&picked.slug);
             str::clone_into(&picked.slug, &mut theme.dark_name);
             // Left set, `name` would override a choice of the default theme.
             theme.name = None;
+        } else {
+            chosen = Chosen::Again(&picked.slug);
         }
     }
     ui.add_space(8.0);
@@ -436,9 +502,11 @@ pub(super) fn show(
     );
     if let Some(picked) = light_list.picked() {
         let picked = &picked.theme;
-        chosen = Chosen::Theme(&picked.slug);
         if light.as_ref().is_none_or(|light| light.slug != picked.slug) {
+            chosen = Chosen::Theme(&picked.slug);
             str::clone_into(&picked.slug, &mut theme.light_name);
+        } else {
+            chosen = Chosen::Again(&picked.slug);
         }
     }
 
@@ -1045,15 +1113,19 @@ pub(in crate::gui) mod tests {
         /// which covers a focus that moves or a row that scrolls a frame late,
         /// and the wait for a preview.
         pub(in crate::gui) fn settle(&mut self) {
-            /// Past what a preview waits, and short of a cursor's blink.
+            /// Past what a preview waits to settle, and short of a cursor's
+            /// blink.
             const SOON: Duration = Duration::from_millis(250);
 
             self.frame(Vec::new());
             for _ in 0..40 {
-                if self.repaint > SOON {
+                // A preview held back by the last change asks for a later
+                // frame than `SOON`.
+                let held = self.modal.theme_pointed_is_waiting();
+                if self.repaint > SOON && !held {
                     break;
                 }
-                let wait = self.repaint.as_secs_f64().max(1.0 / 60.0);
+                let wait = self.repaint.as_secs_f64().clamp(1.0 / 60.0, 0.5);
                 self.frame_after(wait, Vec::new());
             }
         }
@@ -1625,6 +1697,8 @@ pub(in crate::gui) mod tests {
         let themes = themes::all_themes();
         let rows = window.rows(DARK);
         window.focus_row(DARK, rows[3]);
+        // Long after the last preview, which the walk here changed.
+        window.frame_after(1.0, Vec::new());
         window.actions.clear();
 
         window.frame(pressed(Key::ArrowDown, false));
@@ -2920,5 +2994,200 @@ pub(in crate::gui) mod tests {
         window.key(Key::ArrowDown);
         window.key(Key::Enter);
         assert_ne!(window.theme().dark_name, "catppuccin-macchiato");
+    }
+
+    // ── How soon the next preview may come ───────────────────────────
+
+    /// Move the pointer onto a row, in one frame.
+    fn move_onto(window: &mut Window, theme: &str) {
+        let row = window.row(DARK, theme);
+        let at = window.bounds(row).center();
+        window.frame(vec![Event::PointerMoved(at)]);
+    }
+
+    /// A window previewing Nord, long after anything else changed.
+    fn previewing_nord() -> Window {
+        let mut window = Window::open("");
+        window.hover_row(DARK, "Nord");
+        window.frame_after(1.0, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("nord"));
+        window
+    }
+
+    #[test]
+    fn a_preview_takes_the_place_of_another_half_a_second_later_at_the_soonest() {
+        let mut window = previewing_nord();
+        move_onto(&mut window, "Dracula");
+        window.frame_after(0.21, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"), "settled");
+
+        move_onto(&mut window, "Nord");
+        window.frame_after(0.3, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"), "too soon");
+        // Past the frames egui asks for after any input.
+        window.frame_after(0.001, Vec::new());
+        window.frame_after(0.001, Vec::new());
+        assert!(
+            window.repaint > Duration::ZERO && window.repaint <= Duration::from_millis(200),
+            "a frame is asked for when it is due: {:?}",
+            window.repaint
+        );
+
+        window.frame_after(0.13, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"), "450 ms");
+
+        window.frame_after(0.07, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("nord"));
+    }
+
+    #[test]
+    fn a_preview_ends_without_waiting_and_the_next_one_waits() {
+        let mut window = previewing_nord();
+        move_onto(&mut window, "Dracula");
+        window.frame_after(0.21, Vec::new());
+
+        let off = window.painted("Theme Mode:", 0).place.center();
+        window.frame(vec![Event::PointerMoved(off)]);
+        window.frame_after(0.21, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), None, "ended");
+
+        move_onto(&mut window, "Nord");
+        window.frame_after(0.3, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), None, "too soon");
+        window.frame_after(0.2, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("nord"));
+    }
+
+    #[test]
+    fn a_choice_is_shown_at_once_however_lately_the_preview_changed() {
+        let mut window = previewing_nord();
+        move_onto(&mut window, "Dracula");
+        window.frame_after(0.21, Vec::new());
+        move_onto(&mut window, "Nord");
+
+        window.activate("Gruvbox Dark, dark theme");
+
+        assert_eq!(window.theme().dark_name, "gruvbox-dark");
+        assert_eq!(
+            window.previewed().map(|(name, _)| name),
+            Some("gruvbox-dark")
+        );
+    }
+
+    #[test]
+    fn leaving_the_tab_does_not_forget_when_the_preview_changed() {
+        let mut window = previewing_nord();
+        window.activate("Font");
+        window.activate("Theme");
+
+        move_onto(&mut window, "Dracula");
+        window.frame_after(0.21, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), None, "too soon");
+
+        window.frame_after(0.3, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"));
+    }
+
+    // ── A scroll hands over to the row it brings ─────────────────────
+
+    fn wheel(phase: egui::TouchPhase, points: f32) -> Event {
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, -points),
+            phase,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// A short window previewing Dracula, under the pointer.
+    fn short_over_dracula() -> Window {
+        let mut window = Window::open("");
+        window.size = SHORT;
+        window.settle();
+        window.hover_row(DARK, "Dracula");
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"), "setup");
+        window
+    }
+
+    #[test]
+    fn a_row_brought_under_the_pointer_by_one_scroll_or_a_swipe_is_previewed() {
+        use egui::TouchPhase::{End, Move, Start};
+
+        for points in [30.0_f32, 45.0, 60.0, 90.0, 120.0] {
+            for swipe in [false, true] {
+                let mut window = short_over_dracula();
+                if swipe {
+                    window.frame(vec![wheel(Start, 0.0)]);
+                    window.frame(vec![wheel(Move, points)]);
+                    for _ in 0..4 {
+                        window.frame(vec![wheel(Move, 6.0)]);
+                    }
+                    window.frame(vec![wheel(End, 0.0)]);
+                } else {
+                    window.frame(vec![wheel(Move, points)]);
+                }
+                window.settle();
+
+                let pointed = window.modal.theme_pointed();
+
+                assert!(
+                    pointed.is_some_and(|theme| theme != "dracula"),
+                    "{points} points, swipe {swipe}: {pointed:?}"
+                );
+            }
+        }
+    }
+
+    // ── Keys the close prompt and the mode take ──────────────────────
+
+    #[test]
+    fn enter_and_space_behind_the_close_prompt_choose_nothing_for_the_focused_row() {
+        let mut window = Window::open("");
+        focus_named(&mut window, MACCHIATO);
+        window.key(Key::Enter);
+        focus_named(&mut window, "Nord, dark theme");
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+
+        for key in [Key::Enter, Key::Space] {
+            window.key(key);
+            assert_eq!(window.theme().dark_name, "catppuccin-macchiato", "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_mode_chosen_while_the_keyboard_points_ends_the_preview() {
+        let mut window = Window::open("");
+        focus_named(&mut window, MACCHIATO);
+        window.key(Key::ArrowDown);
+        assert_eq!(
+            window.modal.theme_pointed(),
+            Some("catppuccin-mocha"),
+            "setup"
+        );
+
+        window.activate("Light");
+
+        assert_eq!(window.modal.theme_pointed(), None);
+    }
+
+    #[test]
+    fn choosing_the_chosen_theme_again_does_not_skip_the_wait() {
+        let mut window = Window::open("");
+        // A light theme while the mode is dark: only a preview shows it.
+        focus_named(&mut window, "Solarized Light, light theme");
+        window.key(Key::Enter);
+        assert_eq!(window.theme().light_name, "solarized-light");
+        assert_eq!(window.modal.theme_pointed(), Some("solarized-light"));
+        let reloaded = window.modal.applied_config().clone();
+        window.modal.sync_from_config(&reloaded);
+        window.frame(Vec::new());
+
+        window.frame(vec![enter()]);
+        assert_eq!(window.modal.theme_pointed(), None, "too soon");
+
+        window.settle();
+        assert_eq!(window.modal.theme_pointed(), Some("solarized-light"));
     }
 }

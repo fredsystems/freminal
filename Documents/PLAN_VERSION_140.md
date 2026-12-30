@@ -1955,6 +1955,8 @@ if a test needs loosening, or if a paired preview and revert action appears.
   reference links to. The `config_toml` fuzz target now looks up every theme a loaded config names, since
   loading alone never reached that code; it has four new seeds and new dictionary words, and one minute of
   fuzzing found nothing. The editor is not fuzzed: a program in the terminal cannot reach it.
+  **Review done 2026-12-30.** Two reviewers read the whole branch and a third read the fixes, twice. What they
+  found is `79.C13` to `79.C23` and `R79.20`.
 
 ### Task 79 rulings
 
@@ -2006,6 +2008,10 @@ also with the maintainer, with these answers in force meanwhile.
   names, bad colours and a wrong ANSI count still stop the load. The built-in theme of that name cannot
   be chosen until the user renames theirs. The Theme tab says so if 79.5 can do that cheaply; if not,
   it is recorded as a known gap.
+- **`R79.20` — Settings refuses a save that another config file would turn into a failed start.** It names
+  that file. If that file was already broken, the save is not blocked. This follows from `R79.19`: the user
+  renames their own theme and nothing shows them that another file depends on it. Falling back to a default
+  theme was declined, since a mistyped theme name should still stop the load.
 
 **A dependency on egui 0.38.1.** The colour sample is drawn before its list, so it shows a new choice one
 frame late. That is never seen, because egui asks for another frame at once after any frame with input
@@ -2015,7 +2021,8 @@ comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
 ### Task 79 hands-on steps
 
 For the maintainer's one validation run of v0.14.0. **Nobody has seen any of this on screen yet**: it has
-been checked only by automated tests. The steps cover 79.1 to 79.8.
+been checked only by automated tests. The steps cover 79.1 to 79.8
+and `R79.20`.
 
 _Setup._ Put this in a file, for example `/tmp/theme-test.toml`:
 
@@ -2081,8 +2088,8 @@ ansi = [
    come first, "mine (custom)" is selected, and there is no plain "Dracula". **On `main`:** cannot be tried.
 3. **Do:** point at the custom dracula, then move off and press Cancel. **Expect:** the terminal turns dark
    green, then dark red again. **On `main`:** cannot be tried.
-4. **Do:** with Settings closed, in the file, change `mine`'s background to `#0d0d3a`, save, and choose Reload Config from the menu.
-   **Expect:** open terminals turn dark blue at once. **On `main`:** cannot be tried.
+4. **Do:** with Settings closed, in the file, change `mine`'s background to `#0d0d3a`, save, and choose Reload
+   Config from the menu. **Expect:** open terminals turn dark blue at once. **On `main`:** cannot be tried.
 
 _The theme editor (79.8)._ Carry on from there, and open Settings, Theme tab again. The editor is at the
 bottom of it, under "Your themes".
@@ -2105,12 +2112,34 @@ None of this is on `main`, which has no custom themes, so every step fails there
    theme uses it. Choose another dark theme and press Delete again: it is gone.
 9. **Do:** press Cancel, then Discard. **Expect:** the terminal shows `test` again, as last applied.
 
+_A save that another config file would break (`R79.20`)._ Quit. This needs a start without `--config`, so it
+uses a config directory of its own:
+
+```sh
+mkdir -p /tmp/theme-test-config/freminal
+cp /tmp/theme-test.toml /tmp/theme-test-config/freminal/config.toml
+printf '[presets.work]\ndark_theme = "mine"\n' > /tmp/theme-test-later.toml
+XDG_CONFIG_HOME=/tmp/theme-test-config XDG_STATE_HOME=/tmp/theme-test-state \
+  FREMINAL_CONFIG=/tmp/theme-test-later.toml freminal --working-directory ~
+```
+
+1. **Do:** open Settings, Theme tab, choose `mine` under "Your themes", change its name to `other` and press
+   Apply. **Expect:** Settings stays open and says "Not saved", naming `/tmp/theme-test-later.toml`.
+   Check that the whole message can be read. **On `main`:** cannot be tried.
+2. **Do:** change `mine` to `other` in `/tmp/theme-test-later.toml`, save, and press Apply again.
+   **Expect:** it saves. Quit and run the last command again: freminal starts.
+3. **Do:** put `mine` back in `/tmp/theme-test-later.toml`, save, open Settings, change the font size and press
+   OK. **Expect:** Settings closes and a "Config warning" in the terminal window says freminal will not start
+   next time. Check that it stays long enough to read. Remove the file afterwards.
+
 _Questions only the maintainer can answer:_ is the editor easy enough to find below two lists of 27 themes, and
 does the sample say enough about a theme that is not in use?
 
 _A question only the maintainer can answer:_ does the 200 ms pause before a preview feel right? It is there
-so that crossing the list cannot flash the terminals (`79.C6`), and it bounds the changes pointing causes to
-five a second. A shorter pause weakens that bound.
+so that crossing the list cannot flash the terminals (`79.C6`), and a preview
+also waits until 500 ms after the last one changed, so moving slowly down a list changes the terminals about
+twice a second. Does that feel too slow? The 500 ms is what keeps any input to five changes a second,
+apart from a new choice or an edit, so it cannot simply be shortened.
 
 _Left out on purpose,_ because automated tests cover them:
 
@@ -2171,13 +2200,17 @@ From the review of 79.1 to 79.4 (2026-12-29):
   a config that already holds both still loads. _Fixed in 79.7._
 
 From the review of the whole branch by two reviewers (2026-12-29). All are new with this task unless it says
-otherwise, and all are fixed in one commit:
+otherwise, and all are fixed. The first eight are in one commit (`ae95b9ea`):
 
 - **`79.C13` — After a refused hex value, moving Hue went on to change Saturation** (`theme_editor_panel.rs`).
   The message going away gave each control's id to the next. _Fixed:_ every control has an id of its own.
 - **`79.C14` — A preview could still flash the terminals** (`settings_theme.rs`): while the theme under the
   pointer was being renamed, and with Enter held on Apply at a key repeat slower than the 200 ms. This was
-  the part of `79.C6` left open. _Fixed:_ only the user's own pointing starts a preview.
+  the part of `79.C6` left open. _Fixed:_ only the user's own pointing starts a preview. A third reviewer
+  then reached 9.5 changes a second by also moving the pointer one pixel after each key repeat. _Fixed:_ no
+  preview starts within 500 ms of the last change, so one second holds at most five changes. A test with random
+  input found one more way (Enter on the theme already chosen), also fixed; over 960 runs of 1,500 steps the
+  worst second then had four.
 - **`79.C15` — A reload that changed the list of themes moved the focus to another theme**
   (`settings_theme.rs`), which was then previewed. _Fixed:_ a row is known by its theme, not its place.
 - **`79.C16` — The theme lists took keys behind "Save before closing?"** (`settings_theme.rs`), so Save could
@@ -2190,10 +2223,27 @@ otherwise, and all are fixed in one commit:
 - **`79.C19` — Deleting a theme could be refused for a reason the user cannot see** (`theme_editor.rs`), with
   the old `[theme] name` key overriding `dark_name`. _Fixed:_ only the theme in use counts.
 - **`79.C20` — `SettingsModal` kept a colour scheme nothing read** (`settings.rs`). _Fixed:_ removed.
+- **`79.C21` — Settings could save a config that stops freminal at its next start** (`settings.rs`), when a
+  `FREMINAL_CONFIG` file uses a theme that was renamed or deleted, or has its own `[custom_themes]`. On
+  Windows no error is shown. A form of it is on `main`: removing the last key binding of one's own can bring
+  back a bad one from the system file. _Fixed_ in its own commit, as `R79.20` rules
+  (`config::check_next_start`). A review found that correcting half of the other file after a refusal made it
+  count as already broken. It is not: it was healthy until the refusal, so Settings goes on refusing until the
+  files load, or until a successful Reload Config or reopening Settings.
+- **`79.C22` — After some trackpad scrolls no preview came until the pointer moved** (`settings_theme.rs`).
+  _Fixed:_ two earlier frames of input count, not one.
+- **`79.C23` — Some tests passed with the behaviour removed**, Enter behind "Save before closing?" among them.
+  _Fixed:_ tests added, and three pieces of code nothing needed removed.
 - Wording in the documentation, the design note and the hands-on steps. _Fixed._
 
 Accepted:
 
+- Holding an arrow key on a colour slider changes the colour of a theme being shown at the key repeat rate,
+  about 30 times a second on a fast setting. It is the user's own edit in
+  small steps, not two themes in turn, so the limit does not apply to it.
+- A hard link from `FREMINAL_CONFIG` to the user's file is not recognised on Windows, where the standard
+  library can compare only resolved paths; another spelling of the same path is recognised. A
+  harmless rename may then be refused.
 - A pane whose preset sets a custom theme does not preview an edit of that theme's colours; it gets them on
   Apply. A pane whose preset sets its theme never previews (`R79.1` changes only the global theme).
 - A misspelled optional key in a theme is ignored, as in presets.

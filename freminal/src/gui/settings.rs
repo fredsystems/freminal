@@ -20,8 +20,9 @@ use freminal_common::colors::{
     resolve_transparent_background_colors, transparent_colors_from_text, transparent_colors_to_text,
 };
 use freminal_common::config::{
-    self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
-    TabBarPosition, TabTitlePolicy, UnfocusedCursorStyle,
+    self, BackgroundImageMode, BreakCause, Config, ConfigError, ConfigLayerCandidates,
+    CursorShapeConfig, FileTransferPassword, GutterPosition, NextStart, OtherFiles, TabBarPosition,
+    TabTitlePolicy, UnfocusedCursorStyle,
 };
 use freminal_common::config_reference::SettingsGroup;
 pub use freminal_common::config_reference::SettingsTab;
@@ -172,6 +173,72 @@ fn font_family_entries(monospace_families: &[String]) -> Vec<FontFamilyEntry> {
     entries
 }
 
+/// A line about the next start that was put on the status line.
+#[derive(Debug)]
+struct Notice {
+    /// What the status line was given.
+    message: String,
+    /// The draft it was said about, as [`SettingsModal::is_dirty`] sees it.
+    draft: String,
+}
+
+/// What the last save had to say about the next start.
+#[derive(Debug)]
+enum SaveNotice {
+    None,
+    /// It was refused. The other files are held to load until one goes
+    /// through.
+    Refused(Notice),
+    /// It went through over files that do not load.
+    SavedBroken(Notice),
+}
+
+impl SaveNotice {
+    const fn notice(&self) -> Option<&Notice> {
+        match self {
+            Self::None => None,
+            Self::Refused(notice) | Self::SavedBroken(notice) => Some(notice),
+        }
+    }
+}
+
+/// The status line for a save that `refusal` stopped.
+fn refusal_message(refusal: &ConfigError) -> String {
+    let ConfigError::BreaksNextStart {
+        path,
+        cause,
+        problem,
+    } = refusal
+    else {
+        return format!("Not saved: {refusal}");
+    };
+    let path = path.display();
+    let why = match cause {
+        BreakCause::Dependency => format!(
+            "{path} uses something this change renames or removes ({problem}). Correct that \
+             file or undo the change, then apply again."
+        ),
+        BreakCause::CustomThemesReplaced { theme } => format!(
+            "{path} has its own [custom_themes], which replaces yours whole, so the theme \
+             \"{theme}\" would be missing. Add it there or choose another theme."
+        ),
+        BreakCause::EditedSinceRead => format!(
+            "The config files were edited since freminal read them, and saving would undo \
+             that ({path}: {problem}). Use Reload Config, or restart freminal if that fails. \
+             Either discards the changes made here."
+        ),
+        BreakCause::DoesNotLoad => {
+            format!("{path} does not load ({problem}). Correct it, then apply again.")
+        }
+    };
+    format!("Not saved: freminal would not start next time. {why}")
+}
+
+/// The status line for a save over files that `broken` had already broken.
+fn already_broken_message(broken: &ConfigError) -> String {
+    format!("Saved, but freminal will not start next time: {broken}")
+}
+
 /// Persistent state for the settings modal.
 // Several independent UI flags (window-open, per-tab "pending action" one-shots
 // like test-notification / test-paste, recording state). Each is a distinct,
@@ -179,6 +246,12 @@ fn font_family_entries(monospace_families: &[String]) -> Vec<FontFamilyEntry> {
 // than clarify the modal's state.
 #[allow(clippy::struct_excessive_bools)]
 pub struct SettingsModal {
+    /// What the last save had to say about the next start.
+    notice: SaveNotice,
+
+    /// The warning of a save that closed the window, still to be shown.
+    closing_warning: Option<String>,
+
     /// Whether the modal window is currently visible.
     pub is_open: bool,
 
@@ -195,6 +268,14 @@ pub struct SettingsModal {
     /// Path override for saving (from `--config` CLI flag). `None` means use
     /// the platform default.
     config_path: Option<PathBuf>,
+
+    /// The files a start without `--config` chooses its layers from, one of
+    /// which is the file saved to; empty with `--config`.
+    layer_candidates: ConfigLayerCandidates,
+
+    /// The config the session is running or last saved, to tell a save that
+    /// would break the other config files from files that are broken already.
+    committed: Config,
 
     /// Cached log directory display string, computed once when the modal is
     /// opened rather than on every UI frame (avoids repeated filesystem calls).
@@ -340,6 +421,10 @@ impl SettingsModal {
             active_tab: SettingsTab::Font,
             status_message: None,
             config_path,
+            layer_candidates: ConfigLayerCandidates::default(),
+            committed: Config::default(),
+            notice: SaveNotice::None,
+            closing_warning: None,
             log_dir_display: String::new(),
             read_only_reason: None,
             committed_preview: VisualPreview::from_config(&Config::default()),
@@ -369,6 +454,19 @@ impl SettingsModal {
         }
     }
 
+    /// The files the next start chooses its config layers from, so that a
+    /// save they would not load with is refused.
+    #[must_use]
+    pub(super) fn with_layer_candidates(mut self, candidates: ConfigLayerCandidates) -> Self {
+        self.layer_candidates = candidates;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) const fn layer_candidates(&self) -> &ConfigLayerCandidates {
+        &self.layer_candidates
+    }
+
     /// Replace the draft with `live_config` so that a subsequent `open()`
     /// (or the currently-open modal) reflects on-disk state.
     ///
@@ -377,14 +475,43 @@ impl SettingsModal {
     /// Preserves the currently-selected tab and other transient UI state.
     pub(super) fn sync_from_config(&mut self, live_config: &Config) {
         self.draft = live_config.clone();
+        self.forget_notice();
         // The reload replaced what was previewed.
         self.theme_pointing.withdraw();
         self.committed_preview = VisualPreview::from_config(live_config);
+        self.committed = live_config.clone();
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
         self.theme_editor.forget(&mut self.status_message);
+    }
+
+    /// Forget what the last save had to say, and take it off the status line.
+    fn forget_notice(&mut self) {
+        if let Some(notice) = self.notice.notice()
+            && self.status_message.as_ref() == Some(&notice.message)
+        {
+            self.status_message = None;
+        }
+        self.notice = SaveNotice::None;
+    }
+
+    /// What a save said was about that draft, and goes once the draft is
+    /// another. After a refusal the other files are still held to load.
+    fn update_notice_status(&mut self) {
+        if let Some(notice) = self.notice.notice()
+            && self.status_message.as_ref() == Some(&notice.message)
+            && Self::serialize_for_baseline(&self.draft) != notice.draft
+        {
+            self.status_message = None;
+        }
+    }
+
+    /// The warning of the save that closed the window, to be shown where it
+    /// can still be read. It is given once.
+    pub(super) const fn take_closing_warning(&mut self) -> Option<String> {
+        self.closing_warning.take()
     }
 
     /// Make the word-character boxes show the draft again on the next frame,
@@ -511,8 +638,10 @@ impl SettingsModal {
         self.draft = live_config.clone();
         self.active_tab = SettingsTab::Font;
         self.status_message = None;
+        self.notice = SaveNotice::None;
         self.monospace_families = monospace_families;
         self.committed_preview = VisualPreview::from_config(live_config);
+        self.committed = live_config.clone();
         self.log_dir_display = config::log_dir().map_or_else(
             || "(unable to determine log directory)".to_string(),
             |p| p.display().to_string(),
@@ -637,9 +766,10 @@ impl SettingsModal {
 
         self.theme_editor
             .update_status(&self.draft.custom_themes, &mut self.status_message);
+        self.update_notice_status();
 
         if self.active_tab != SettingsTab::Theme {
-            self.theme_pointing = ThemePointing::default();
+            self.theme_pointing.leave(ctx.input(|input| input.time));
         }
 
         let result = self.resolve_frame_action(action, &preview_before);
@@ -655,6 +785,12 @@ impl SettingsModal {
     #[cfg(test)]
     pub(super) fn theme_pointed(&self) -> Option<&str> {
         self.theme_pointing.theme()
+    }
+
+    /// Whether a theme pointed at is still to be previewed.
+    #[cfg(test)]
+    pub(super) const fn theme_pointed_is_waiting(&self) -> bool {
+        self.theme_pointing.is_waiting()
     }
 
     /// Whether a click handled during the last frame is still waiting to be
@@ -3287,11 +3423,43 @@ impl SettingsModal {
             self.status_message = Some(problem);
             return SettingsAction::None;
         }
+        let others = match self.notice {
+            SaveNotice::None | SaveNotice::SavedBroken(_) => OtherFiles::MayBeBroken,
+            SaveNotice::Refused(_) => OtherFiles::MustLoad,
+        };
+        let warning = match config::check_next_start(
+            &self.draft,
+            &self.committed,
+            &self.layer_candidates,
+            others,
+        ) {
+            Ok(NextStart::Loads) => None,
+            Ok(NextStart::AlreadyBroken(broken)) => Some(already_broken_message(&broken)),
+            Err(refusal) => {
+                let message = refusal_message(&refusal);
+                self.status_message = Some(message.clone());
+                self.notice = SaveNotice::Refused(Notice {
+                    message,
+                    draft: Self::serialize_for_baseline(&self.draft),
+                });
+                return SettingsAction::None;
+            }
+        };
         match config::save_config(&self.draft, self.config_path.as_deref()) {
             Ok(()) => {
-                self.status_message = None;
+                if let Some(warning) = &warning {
+                    tracing::warn!("{warning}");
+                }
+                self.notice = warning.clone().map_or(SaveNotice::None, |message| {
+                    SaveNotice::SavedBroken(Notice {
+                        message,
+                        draft: Self::serialize_for_baseline(&self.draft),
+                    })
+                });
+                self.status_message = warning;
                 self.baseline_toml = Self::serialize_for_baseline(&self.draft);
                 self.committed_preview = VisualPreview::from_config(&self.draft);
+                self.committed = self.draft.clone();
                 self.pending_close = PendingClose::None;
                 SettingsAction::Applied
             }
@@ -3307,6 +3475,10 @@ impl SettingsModal {
         let action = self.commit_draft();
         if action == SettingsAction::Applied {
             self.is_open = false;
+            // The window closes before its status line can be read.
+            if let SaveNotice::SavedBroken(notice) = &self.notice {
+                self.closing_warning = Some(notice.message.clone());
+            }
         }
         action
     }
@@ -3319,7 +3491,8 @@ impl SettingsModal {
     /// path does.
     fn apply_without_dismissing(&mut self) -> SettingsAction {
         let action = self.commit_draft();
-        if action == SettingsAction::Applied {
+        // A warning about the save takes its place.
+        if action == SettingsAction::Applied && self.status_message.is_none() {
             self.status_message = Some("Settings applied.".to_string());
         }
         action
@@ -5884,5 +6057,394 @@ mod tests {
 
         assert!(window.shows("Save before closing?"));
         assert_eq!(window.focus(), apply);
+    }
+
+    // ── Saves that would break the next start ────────────────────────
+
+    /// Settings on a user config with a theme `mine`, and a file applied
+    /// after it whose preset names that theme. `mine` has been renamed in
+    /// the draft.
+    fn renamed_under_a_later_preset() -> (
+        crate::gui::settings_theme::tests::Window,
+        std::path::PathBuf,
+    ) {
+        let grey = "\"#808080\"";
+        let ansi = [grey; 16].join(", ");
+        let user = format!(
+            "[custom_themes.mine]\nforeground = {grey}\nbackground = {grey}\nansi = [{ansi}]\n"
+        );
+        let mut window = crate::gui::settings_theme::tests::Window::open(&user);
+        let later = window.path.with_file_name("later.toml");
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"mine\"\n").expect("write");
+        window.modal.layer_candidates = ConfigLayerCandidates {
+            system: None,
+            user: Some(window.path.clone()),
+            freminal_config: Some(later.clone()),
+        };
+        let theme = window
+            .modal
+            .draft
+            .custom_themes
+            .remove("mine")
+            .expect("mine");
+        window
+            .modal
+            .draft
+            .custom_themes
+            .set("yours".to_owned(), theme);
+        window.settle();
+        (window, later)
+    }
+
+    /// Nothing was written or committed, and the draft is as it was.
+    fn assert_refused(
+        window: &crate::gui::settings_theme::tests::Window,
+        later: &std::path::Path,
+        on_disk: &[u8],
+    ) {
+        assert!(window.modal.is_open);
+        assert_eq!(std::fs::read(&window.path).expect("read"), on_disk);
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+        assert!(window.modal.draft.custom_themes.get("yours").is_some());
+        assert!(window.modal.is_dirty());
+        assert!(window.modal.committed.custom_themes.get("mine").is_some());
+        let message = window.modal.status_message.clone().expect("a message");
+        assert!(message.starts_with("Not saved:"), "{message}");
+        assert!(message.contains(&later.display().to_string()), "{message}");
+        assert!(message.contains("mine"), "{message}");
+        assert!(window.shows(&message), "on the status line");
+    }
+
+    #[test]
+    fn apply_and_ok_refuse_a_save_that_would_break_the_next_start() {
+        for button in ["Apply", "OK"] {
+            let (mut window, later) = renamed_under_a_later_preset();
+            let on_disk = std::fs::read(&window.path).expect("read");
+
+            window.activate(button);
+
+            assert_refused(&window, &later, &on_disk);
+        }
+    }
+
+    #[test]
+    fn the_close_prompts_save_refuses_it_too() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        let on_disk = std::fs::read(&window.path).expect("read");
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+
+        window.activate("Save");
+
+        assert_refused(&window, &later, &on_disk);
+    }
+
+    #[test]
+    fn the_same_apply_succeeds_once_the_other_file_is_corrected() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        window.activate("Apply");
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"yours\"\n").expect("write");
+
+        window.activate("Apply");
+
+        assert!(window.actions.contains(&SettingsAction::Applied));
+        assert!(window.saved().contains("yours"));
+        assert!(!window.modal.is_dirty());
+    }
+
+    #[test]
+    fn what_was_last_saved_is_what_the_other_files_are_judged_against() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"yours\"\n").expect("write");
+        window.activate("Apply");
+        // The later file now depends on what that Apply saved.
+        let theme = window
+            .modal
+            .draft
+            .custom_themes
+            .remove("yours")
+            .expect("yours");
+        window
+            .modal
+            .draft
+            .custom_themes
+            .set("theirs".to_owned(), theme);
+        window.actions.clear();
+
+        window.activate("Apply");
+
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+        let message = window.modal.status_message.clone().expect("a message");
+        assert!(message.contains("yours"), "{message}");
+        assert!(message.contains("renames or removes"), "{message}");
+    }
+
+    #[test]
+    fn a_reload_is_what_the_other_files_are_judged_against() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        // A reload brought in a config that defines `ours`, which the later
+        // file has come to need.
+        let mut reloaded = window.modal.committed.clone();
+        let theme = reloaded.custom_themes.remove("mine").expect("mine");
+        reloaded.custom_themes.set("ours".to_owned(), theme);
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"ours\"\n").expect("write");
+        window.modal.sync_from_config(&reloaded);
+        window.modal.draft.custom_themes = Config::default().custom_themes;
+
+        window.activate("Apply");
+
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+    }
+
+    fn message(window: &crate::gui::settings_theme::tests::Window) -> String {
+        window.modal.status_message.clone().unwrap_or_default()
+    }
+
+    /// The later file names `mine` twice: in `[theme]` and in a preset.
+    fn mentioned_twice(dark_name: &str, preset: &str) -> String {
+        format!("[theme]\ndark_name = \"{dark_name}\"\n[presets.work]\ndark_theme = \"{preset}\"\n")
+    }
+
+    #[test]
+    fn a_half_corrected_file_is_still_refused_until_it_loads() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        let on_disk = std::fs::read(&window.path).expect("read");
+        std::fs::write(&later, mentioned_twice("mine", "mine")).expect("write");
+        window.activate("Apply");
+        assert!(
+            message(&window).contains("theme.dark_name"),
+            "{}",
+            message(&window)
+        );
+
+        // Corrected in one place, then mistyped in the other.
+        for (preset, named) in [("mine", "presets.work"), ("yuors", "yuors")] {
+            std::fs::write(&later, mentioned_twice("yours", preset)).expect("write");
+
+            window.activate("Apply");
+
+            assert!(
+                message(&window).starts_with("Not saved"),
+                "{}",
+                message(&window)
+            );
+            assert!(message(&window).contains(named), "{}", message(&window));
+            assert_eq!(std::fs::read(&window.path).expect("read"), on_disk);
+        }
+
+        std::fs::write(&later, mentioned_twice("yours", "yours")).expect("write");
+        window.activate("Apply");
+        assert_eq!(message(&window), "Settings applied.");
+        assert!(matches!(window.modal.notice, SaveNotice::None));
+    }
+
+    /// The user corrects one of two mentions, so the files are broken before
+    /// the save as well as after it.
+    fn refused_then_half_corrected() -> (
+        crate::gui::settings_theme::tests::Window,
+        std::path::PathBuf,
+    ) {
+        let (mut window, later) = renamed_under_a_later_preset();
+        std::fs::write(&later, mentioned_twice("mine", "mine")).expect("write");
+        window.activate("Apply");
+        std::fs::write(&later, mentioned_twice("yours", "mine")).expect("write");
+        (window, later)
+    }
+
+    #[test]
+    fn reopening_or_reloading_stops_holding_the_files_to_load() {
+        let reopen: fn(&mut SettingsModal) = |modal| {
+            let draft = modal.draft.clone();
+            let committed = modal.committed.clone();
+            modal.open(&committed, Vec::new());
+            modal.draft = draft;
+        };
+        let reload: fn(&mut SettingsModal) = |modal| {
+            let draft = modal.draft.clone();
+            modal.sync_from_config(&modal.committed.clone());
+            assert_eq!(modal.status_message, None, "the refusal's message goes");
+            modal.draft = draft;
+        };
+        for start_again in [reopen, reload] {
+            let (mut window, _later) = refused_then_half_corrected();
+            start_again(&mut window.modal);
+            window.settle();
+
+            window.activate("Apply");
+
+            assert!(window.actions.contains(&SettingsAction::Applied));
+            assert!(
+                message(&window).starts_with("Saved, but freminal will not start next time: "),
+                "{}",
+                message(&window)
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusals_message_goes_when_the_draft_changes_and_the_hold_stays() {
+        let (mut window, later) = refused_then_half_corrected();
+        assert!(message(&window).starts_with("Not saved"));
+
+        window.modal.draft.font.size = 20.0;
+        window.settle();
+
+        assert_eq!(window.modal.status_message, None);
+        window.activate("Apply");
+        assert!(message(&window).contains(&later.display().to_string()));
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+    }
+
+    #[test]
+    fn another_message_is_not_taken_off_with_a_refusal() {
+        let (mut window, _later) = refused_then_half_corrected();
+        window.modal.status_message = Some("Something else.".to_owned());
+
+        window.modal.draft.font.size = 20.0;
+        window.settle();
+
+        assert_eq!(message(&window), "Something else.");
+    }
+
+    /// Everything logged while `run` runs.
+    fn logged(run: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("the log").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = log.0.lock().expect("the log").clone();
+        String::from_utf8(bytes).expect("text")
+    }
+
+    #[test]
+    fn saving_over_broken_files_says_so_and_logs_it() {
+        for button in ["Apply", "OK"] {
+            let (mut window, later) = renamed_under_a_later_preset();
+            std::fs::write(&later, "[presets.work]\ndark_theme = \"gone\"\n").expect("write");
+            std::fs::write(&window.path, "[font\n").expect("write");
+
+            let log = logged(|| window.activate(button));
+
+            assert!(window.saved().contains("yours"), "{button}");
+            let expected = format!(
+                "Saved, but freminal will not start next time: {} would not load: ",
+                later.display()
+            );
+            assert!(
+                message(&window).starts_with(&expected),
+                "{}",
+                message(&window)
+            );
+            assert!(log.contains("WARN") && log.contains(&expected), "{log}");
+        }
+    }
+
+    #[test]
+    fn each_cause_has_its_own_words() {
+        let refusal = |cause| {
+            refusal_message(&ConfigError::BreaksNextStart {
+                path: "/x/later.toml".into(),
+                cause,
+                problem: Box::new(ConfigError::Validation("oops".to_owned())),
+            })
+        };
+
+        assert_eq!(
+            refusal(BreakCause::Dependency),
+            "Not saved: freminal would not start next time. /x/later.toml uses something this \
+             change renames or removes (Invalid configuration: oops). Correct that file or \
+             undo the change, then apply again."
+        );
+        assert_eq!(
+            refusal(BreakCause::CustomThemesReplaced {
+                theme: "copy".to_owned()
+            }),
+            "Not saved: freminal would not start next time. /x/later.toml has its own \
+             [custom_themes], which replaces yours whole, so the theme \"copy\" would be \
+             missing. Add it there or choose another theme."
+        );
+        assert_eq!(
+            refusal(BreakCause::EditedSinceRead),
+            "Not saved: freminal would not start next time. The config files were edited since \
+             freminal read them, and saving would undo that (/x/later.toml: Invalid \
+             configuration: oops). Use Reload Config, or restart freminal if that fails. \
+             Either discards the changes made here."
+        );
+        assert_eq!(
+            refusal(BreakCause::DoesNotLoad),
+            "Not saved: freminal would not start next time. /x/later.toml does not load \
+             (Invalid configuration: oops). Correct it, then apply again."
+        );
+    }
+
+    /// A window on a user config and a later file that is broken already, as
+    /// the user config is, so that a save goes through with a warning.
+    fn over_broken_files() -> crate::gui::settings_theme::tests::Window {
+        let (window, later) = renamed_under_a_later_preset();
+        std::fs::write(later, "[presets.work]\ndark_theme = \"gone\"\n").expect("write");
+        std::fs::write(&window.path, "[font\n").expect("write");
+        window
+    }
+
+    #[test]
+    fn a_saved_warning_goes_with_a_reload_or_another_draft() {
+        for change in [
+            (|modal: &mut SettingsModal| {
+                let committed = modal.committed.clone();
+                modal.sync_from_config(&committed);
+            }) as fn(&mut SettingsModal),
+            |modal| modal.draft.font.size = 20.0,
+        ] {
+            let mut window = over_broken_files();
+            window.activate("Apply");
+            assert!(message(&window).starts_with("Saved, but"), "setup");
+
+            change(&mut window.modal);
+            window.settle();
+
+            assert_eq!(window.modal.status_message, None);
+        }
+    }
+
+    #[test]
+    fn only_a_save_that_closes_the_window_leaves_a_warning_to_show() {
+        let mut window = over_broken_files();
+        window.activate("Apply");
+        assert_eq!(window.modal.take_closing_warning(), None, "Apply");
+
+        let mut window = over_broken_files();
+        window.activate("OK");
+        let warning = window.modal.take_closing_warning().expect("OK");
+        assert!(warning.starts_with("Saved, but"), "{warning}");
+        assert_eq!(window.modal.take_closing_warning(), None, "once");
+
+        let mut window = over_broken_files();
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+        window.activate("Save");
+        assert!(window.modal.take_closing_warning().is_some(), "the prompt");
+
+        // A sound save closes without one.
+        let (mut window, later) = renamed_under_a_later_preset();
+        std::fs::write(later, "[presets.work]\ndark_theme = \"yours\"\n").expect("write");
+        window.activate("OK");
+        assert_eq!(window.modal.take_closing_warning(), None);
     }
 }

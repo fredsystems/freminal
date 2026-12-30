@@ -684,6 +684,11 @@ impl FreminalGui {
         // gone, silently dropping a later hot-reload compile error. See
         // `shader_error_route_on_settings_close`.
         self.shader_error_route = visual_preview::shader_error_route_on_settings_close();
+        // Shown as a reload shows its config warnings; the save logged it.
+        if let Some(warning) = self.settings_modal.take_closing_warning() {
+            self.push_info_toast("Config warning", Some(warning));
+            self.request_repaint_all_windows(handle);
+        }
     }
 
     /// End a session whose unsaved edits were discarded by closing `owner`,
@@ -1789,6 +1794,7 @@ mod tests {
     use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
     use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
     use crate::gui::test_support::RecordingSink;
+    use freminal_common::config::ConfigLayerCandidates;
     use freminal_common::config::CursorShapeConfig;
     use freminal_common::config::ThemeMode;
     use freminal_common::custom_theme::{CustomTheme, ThemeColor};
@@ -2407,13 +2413,25 @@ mod tests {
         seconds: f64,
         events: Vec<egui::Event>,
     ) -> Option<egui::accesskit::TreeUpdate> {
+        settings_frame_of(gui, ctx, clock, seconds, events, 4000.0)
+    }
+
+    /// [`settings_frame_after`], in a window `height` points high.
+    fn settings_frame_of(
+        gui: &mut crate::gui::FreminalGui,
+        ctx: &egui::Context,
+        clock: &mut f64,
+        seconds: f64,
+        events: Vec<egui::Event>,
+        height: f32,
+    ) -> Option<egui::accesskit::TreeUpdate> {
         *clock += seconds;
         let input = egui::RawInput {
             time: Some(*clock),
             events,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(900.0, 4000.0),
+                egui::vec2(900.0, height),
             )),
             ..Default::default()
         };
@@ -2452,6 +2470,8 @@ mod tests {
         panes: Vec<crossbeam_channel::Receiver<InputEvent>>,
         ctx: egui::Context,
         clock: f64,
+        /// How high the Settings window is.
+        height: f32,
         tree: egui::accesskit::TreeUpdate,
         _dir: tempfile::TempDir,
     }
@@ -2484,6 +2504,7 @@ mod tests {
                 panes,
                 ctx,
                 clock,
+                height: 4000.0,
                 tree: tree.expect("an accessibility tree"),
                 _dir: dir,
             }
@@ -2504,8 +2525,14 @@ mod tests {
         }
 
         fn frame_after(&mut self, seconds: f64, events: Vec<egui::Event>) {
-            let tree =
-                settings_frame_after(&mut self.gui, &self.ctx, &mut self.clock, seconds, events);
+            let tree = settings_frame_of(
+                &mut self.gui,
+                &self.ctx,
+                &mut self.clock,
+                seconds,
+                events,
+                self.height,
+            );
             if let Some(tree) = tree {
                 self.tree = tree;
             }
@@ -2513,9 +2540,12 @@ mod tests {
 
         /// Move the pointer to `at` and stay there.
         fn hover(&mut self, at: egui::Pos2) {
+            // Long enough for a preview held back by the last change.
             for events in [
                 vec![egui::Event::PointerMoved(at - egui::vec2(1.0, 0.0))],
                 vec![egui::Event::PointerMoved(at)],
+                Vec::new(),
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -2716,6 +2746,58 @@ mod tests {
                     .sync_from_config(&session.gui.config);
             },
         );
+    }
+
+    #[test]
+    fn a_save_over_broken_files_is_still_told_after_the_window_closes() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let [path, later] = ["config.toml", "later.toml"].map(|name| dir.path().join(name));
+        std::fs::write(&path, "[font\n").expect("write");
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"gone\"\n").expect("write");
+        let config = preset_config(ThemeMode::Dark, &[]);
+        let (mut gui, _) = gui_with_windows(&config, &[1]);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        gui.settings_modal =
+            SettingsModal::new(Some(path.clone())).with_layer_candidates(ConfigLayerCandidates {
+                system: None,
+                user: Some(path),
+                freminal_config: Some(later),
+            });
+        gui.settings_modal.open(&config, Vec::new());
+        gui.applied_preview = gui.settings_modal.committed_preview().clone();
+        let mut clock = 0.0;
+        let mut tree = None;
+        for _ in 0..3 {
+            tree = settings_frame(&mut gui, &ctx, &mut clock, Vec::new()).or(tree);
+        }
+        let ok = tree
+            .expect("an accessibility tree")
+            .nodes
+            .iter()
+            .find_map(|(id, node)| (node.label() == Some("OK")).then_some(*id))
+            .expect("the OK button");
+        let press = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: ok,
+            data: None,
+        });
+        let _ = settings_frame(&mut gui, &ctx, &mut clock, vec![press]);
+        assert!(!gui.settings_modal.is_open, "setup");
+
+        let sink = RecordingSink::default();
+        gui.end_settings_session(&sink, None);
+
+        let toasts = gui.toasts.borrow();
+        let (title, detail) = toasts.last_text().expect("a toast");
+        assert_eq!(title, "Config warning");
+        let detail = detail.expect("a detail");
+        assert!(
+            detail.starts_with("Saved, but freminal will not start"),
+            "{detail}"
+        );
+        assert!(sink.requests().contains(&WindowId::for_test(1)));
     }
 
     #[test]
@@ -3526,6 +3608,445 @@ mod tests {
             gui.windows[&WindowId::for_test(1)].follow_up,
             FollowUpFrame::Needed
         );
+    }
+
+    // ── How often a theme can change ─────────────────────────────────
+
+    /// The most theme changes one second may hold.
+    const MOST_PER_SECOND: usize = 5;
+
+    /// What a theme looks like, so that a change of name alone is none.
+    type Look = ((u8, u8, u8), (u8, u8, u8), [(u8, u8, u8); 16]);
+
+    fn look(theme: &themes::ThemePalette) -> Look {
+        (theme.background, theme.foreground, theme.ansi)
+    }
+
+    /// When each pane was given a theme that looked unlike its last.
+    #[derive(Default)]
+    struct Changes {
+        last: Vec<Option<Look>>,
+        at: Vec<Vec<f64>>,
+    }
+
+    impl Changes {
+        /// Take what the panes were sent. `count` is false for changes that
+        /// are the user's own, which are followed but not counted.
+        fn take(&mut self, session: &ThemeSession, count: Count) {
+            self.last.resize(session.panes.len(), None);
+            self.at.resize(session.panes.len(), Vec::new());
+            for ((pane, last), at) in session.panes.iter().zip(&mut self.last).zip(&mut self.at) {
+                for event in pane.try_iter() {
+                    let InputEvent::ThemeChange(theme) = event else {
+                        continue;
+                    };
+                    let seen = Some(look(&theme));
+                    if *last != seen {
+                        *last = seen;
+                        if count == Count::Yes {
+                            at.push(session.clock);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The most changes any pane saw within less than a second.
+        fn worst(&self) -> usize {
+            self.at
+                .iter()
+                .flat_map(|at| {
+                    at.iter().enumerate().map(|(n, &first)| {
+                        at[n..]
+                            .iter()
+                            .take_while(|&&t| t - first < 0.999_999)
+                            .count()
+                    })
+                })
+                .max()
+                .unwrap_or(0)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Count {
+        Yes,
+        No,
+    }
+
+    /// A session on a custom theme `mine`, not in use, in `mode`.
+    fn flash_session(mode: ThemeMode) -> ThemeSession {
+        let mut config = preset_config(mode, &[]);
+        config.custom_themes.set("mine".to_owned(), grey_theme(200));
+        config.theme.dark_name = "nord".to_owned();
+        ThemeSession::open_with(&config)
+    }
+
+    /// Draw a frame and take what it sent. A change that leaves the same
+    /// theme pointed at is an edit of that theme, and is not counted.
+    fn counted_frame(
+        session: &mut ThemeSession,
+        changes: &mut Changes,
+        wait: f64,
+        events: Vec<egui::Event>,
+    ) {
+        let pointed = |session: &ThemeSession| {
+            session
+                .gui
+                .settings_modal
+                .theme_pointed()
+                .map(str::to_owned)
+        };
+        let before = pointed(session);
+        session.frame_after(wait, events);
+        let edited = before.is_some() && before == pointed(session);
+        let count = if edited { Count::No } else { Count::Yes };
+        changes.take(session, count);
+    }
+
+    /// Do `again` 8 times, `gap` seconds apart, moving the pointer by a pixel
+    /// after each, and return the worst second.
+    fn held_with_jitter(
+        session: &mut ThemeSession,
+        gap: f64,
+        rest: egui::Pos2,
+        again: &egui::Event,
+    ) -> usize {
+        let mut changes = Changes::default();
+        changes.take(session, Count::No);
+        for n in 0..8 {
+            counted_frame(session, &mut changes, 0.001, vec![again.clone()]);
+            let off = if n % 2 == 0 { 1.0 } else { 0.0 };
+            let moved = egui::Event::PointerMoved(rest + egui::vec2(off, 0.0));
+            for (wait, events) in [(0.001, Vec::new()), (0.005, vec![moved])] {
+                counted_frame(session, &mut changes, wait, events);
+            }
+            let end = session.clock + gap - 0.007;
+            for _ in 0..100 {
+                let left = end - session.clock;
+                if left <= 0.000_001 {
+                    break;
+                }
+                counted_frame(session, &mut changes, left.min(0.025), Vec::new());
+            }
+        }
+        changes.worst()
+    }
+
+    /// Focus `focus`, rest the pointer on `row`, and repeat `again` while the
+    /// pointer trembles: the preview starts again after each repeat ends it.
+    fn trembling_over(focus: &str, row: &str, again: &egui::Event) {
+        // Past what a preview waits to settle, and just past 400 ms.
+        for gap in [0.25, 0.45] {
+            let mut session = flash_session(ThemeMode::Dark);
+            session.request(egui::accesskit::Action::Focus, focus);
+            let rest = session.node(row).1;
+            session.hover(rest);
+
+            let worst = held_with_jitter(&mut session, gap, rest, again);
+
+            assert!(worst <= MOST_PER_SECOND, "every {gap}: {worst} in a second");
+            assert!(worst >= 2, "every {gap}: nothing was previewed");
+        }
+    }
+
+    #[test]
+    fn a_held_apply_and_a_trembling_pointer_stay_under_the_flash_limit() {
+        trembling_over("Apply", "Dracula, dark theme", &repeated(egui::Key::Enter));
+    }
+
+    #[test]
+    fn a_held_choice_and_a_trembling_pointer_stay_under_the_flash_limit() {
+        trembling_over(
+            "Catppuccin Latte, dark theme",
+            "Dracula, dark theme",
+            &repeated(egui::Key::Enter),
+        );
+    }
+
+    #[test]
+    fn typing_a_name_and_a_trembling_pointer_stay_under_the_flash_limit() {
+        trembling_over(
+            "Theme name",
+            "mine (custom), dark theme",
+            &egui::Event::Text("x".to_owned()),
+        );
+    }
+
+    /// A repeatable sequence of numbers (xorshift).
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            let n = u64::try_from(n).expect("a small number");
+            usize::try_from(self.0 % n).expect("below a small number")
+        }
+
+        fn of<T: Copy>(&mut self, from: &[T]) -> T {
+            from[self.below(from.len())]
+        }
+    }
+
+    /// Every kind of input the Theme tab takes, at random, in a window short
+    /// enough to scroll.
+    struct Monkey {
+        session: ThemeSession,
+        random: Random,
+        /// Where the pointer is.
+        pointer: egui::Pos2,
+        /// The key being held.
+        key: egui::Key,
+        os: ColorScheme,
+        os_ctx: egui::Context,
+        changes: Changes,
+    }
+
+    impl Monkey {
+        fn new(seed: u64) -> Self {
+            let mode = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Auto]
+                [usize::try_from(seed % 3).expect("below three")];
+            let mut session = flash_session(mode);
+            let mut changes = Changes::default();
+            changes.take(&session, Count::No);
+            session.height = 600.0;
+            session.frame_after(0.1, Vec::new());
+            Self {
+                session,
+                random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+                pointer: egui::pos2(300.0, 300.0),
+                key: egui::Key::Enter,
+                os: ColorScheme::Dark,
+                os_ctx: egui::Context::default(),
+                changes,
+            }
+        }
+
+        /// What the draft chooses, and looks like without anything pointed at.
+        /// A step that changes it is the user's own choice or edit, and what
+        /// it sends is not counted.
+        fn drafted(&self) -> (ThemeMode, [String; 2], [Look; 2]) {
+            let modal = &self.session.gui.settings_modal;
+            let looks = [ColorScheme::Light, ColorScheme::Dark]
+                .map(|scheme| look(&modal.draft_active_theme(scheme)));
+            let theme = &modal.applied_config().theme;
+            let names = [theme.effective_dark_name(), &theme.light_name].map(str::to_owned);
+            (theme.mode, names, looks)
+        }
+
+        fn pointed(&self) -> Option<String> {
+            let modal = &self.session.gui.settings_modal;
+            modal.theme_pointed().map(str::to_owned)
+        }
+
+        /// The names and places of the controls on screen that `wanted` takes.
+        fn on_screen(&self, wanted: impl Fn(&str) -> bool) -> Vec<(String, egui::Pos2)> {
+            self.session
+                .tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .filter(|label| wanted(label))
+                .map(|label| (label.to_owned(), self.session.node(label).1))
+                .filter(|(_, at)| (0.0..self.session.height).contains(&at.y))
+                .collect()
+        }
+
+        fn some_control(&mut self, wanted: impl Fn(&str) -> bool) -> Option<(String, egui::Pos2)> {
+            let found = self.on_screen(wanted);
+            (!found.is_empty()).then(|| found[self.random.below(found.len())].clone())
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let wait = self
+                .random
+                .of(&[0.008, 0.016, 0.05, 0.1, 0.19, 0.21, 0.25, 0.3, 0.5]);
+            let before = self.drafted();
+            let pointed = self.pointed();
+            self.session.frame_after(wait, events);
+            // The same theme pointed at before and after is an edit of it.
+            let edited = pointed.is_some() && pointed == self.pointed();
+            let count = if edited || before != self.drafted() {
+                Count::No
+            } else {
+                Count::Yes
+            };
+            self.changes.take(&self.session, count);
+        }
+
+        fn move_to(&mut self, at: egui::Pos2) {
+            self.pointer = at;
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+        }
+
+        fn click(&mut self, label: &str, action: egui::accesskit::Action) {
+            if !self.on_screen(|found| found == label).is_empty() {
+                let request = egui::accesskit::ActionRequest {
+                    action,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: self.session.node(label).0,
+                    data: None,
+                };
+                self.frame(vec![egui::Event::AccessKitActionRequest(request)]);
+            }
+        }
+
+        fn wheel(&mut self) {
+            let unit = self
+                .random
+                .of(&[egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point]);
+            let step = if unit == egui::MouseWheelUnit::Line {
+                self.random.of(&[-3.0, -1.0, 1.0, 3.0])
+            } else {
+                self.random.of(&[-90.0, -20.0, -4.0, 4.0, 20.0, 90.0])
+            };
+            let phase = self.random.of(&[
+                egui::TouchPhase::Start,
+                egui::TouchPhase::Move,
+                egui::TouchPhase::Move,
+                egui::TouchPhase::End,
+            ]);
+            self.frame(vec![egui::Event::MouseWheel {
+                unit,
+                delta: egui::vec2(0.0, step),
+                phase,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        /// Type into whatever box has the focus, or undo there.
+        fn type_in_a_box(&mut self) {
+            let key = self.random.of(&[egui::Key::Backspace, egui::Key::Z]);
+            let modifiers = if key == egui::Key::Z {
+                egui::Modifiers::COMMAND
+            } else {
+                egui::Modifiers::NONE
+            };
+            let event = if self.random.below(2) == 0 {
+                egui::Event::Text("x".to_owned())
+            } else {
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }
+            };
+            self.frame(vec![event]);
+        }
+
+        /// Reload Config, as the app and Settings take it.
+        fn reload(&mut self) {
+            let config = self.session.gui.config.clone();
+            let before = self.drafted();
+            self.session.gui.apply_config_state(config, None);
+            self.session
+                .gui
+                .settings_modal
+                .sync_from_config(&self.session.gui.config);
+            let count = if before == self.drafted() {
+                Count::Yes
+            } else {
+                Count::No
+            };
+            self.changes.take(&self.session, count);
+        }
+
+        fn change_os_scheme(&mut self) {
+            self.os = match self.os {
+                ColorScheme::Dark => ColorScheme::Light,
+                ColorScheme::Light => ColorScheme::Dark,
+            };
+            let window_id = WindowId::for_test(1);
+            let gui = &mut self.session.gui;
+            let mut win = gui.windows.remove(&window_id).expect("the window");
+            gui.follow_os_scheme_in_frame(&mut win, self.os);
+            let _ = gui.style_window_chrome(&self.os_ctx, &mut win);
+            gui.windows.insert(window_id, win);
+            // The system's own change.
+            self.changes.take(&self.session, Count::No);
+        }
+
+        fn step(&mut self) {
+            use egui::accesskit::Action::{Click, Focus};
+            let is_row = |label: &str| label.ends_with(" theme") && label.contains(", ");
+            match self.random.below(16) {
+                // A pointer that trembles.
+                0 | 1 => {
+                    let off = self.random.of(&[-1.0, 1.0]);
+                    self.move_to(self.pointer + egui::vec2(off, 0.0));
+                }
+                2 => {
+                    if let Some((_, at)) = self.some_control(is_row) {
+                        self.move_to(at);
+                    }
+                }
+                3 => self.move_to(egui::pos2(880.0, 20.0)),
+                4 => self.wheel(),
+                // A key held for a while.
+                5..=7 => self.frame(vec![repeated(self.key)]),
+                8 => {
+                    self.key = self.random.of(&[
+                        egui::Key::Enter,
+                        egui::Key::Space,
+                        egui::Key::ArrowUp,
+                        egui::Key::ArrowDown,
+                        egui::Key::ArrowLeft,
+                        egui::Key::ArrowRight,
+                        egui::Key::Tab,
+                        egui::Key::Home,
+                        egui::Key::End,
+                        egui::Key::Escape,
+                    ]);
+                }
+                9 => {
+                    if let Some((label, _)) = self.some_control(|label| {
+                        is_row(label) || ["Apply", "Theme name"].contains(&label)
+                    }) {
+                        self.click(&label, Focus);
+                    }
+                }
+                10 => self.type_in_a_box(),
+                11 => self.click("Apply", Click),
+                12 => self.reload(),
+                13 => {
+                    let label = self.random.of(&[
+                        "Dark",
+                        "Light",
+                        "Auto (follow OS)",
+                        "Copy the dark theme",
+                        "Delete",
+                    ]);
+                    self.click(label, Click);
+                }
+                14 => self.change_os_scheme(),
+                _ => self.frame(Vec::new()),
+            }
+        }
+    }
+
+    /// Deliberate changes of theme are the user's own and are not counted: a
+    /// step that changes what the draft chooses or looks like (a choice, a
+    /// mode, an edit, a copy or a delete), an edit of the theme pointed at, and
+    /// the operating system changing its scheme. Everything else a pane is sent
+    /// comes from a preview starting, moving or ending. Choosing the theme
+    /// already chosen changes nothing, so what it sends is counted.
+    #[test]
+    fn no_sequence_of_input_passes_the_flash_limit() {
+        for seed in 1..=3 {
+            let mut monkey = Monkey::new(seed);
+            for _ in 0..250 {
+                monkey.step();
+            }
+
+            let worst = monkey.changes.worst();
+
+            assert!(worst <= MOST_PER_SECOND, "seed {seed}: {worst} in a second");
+        }
     }
 }
 

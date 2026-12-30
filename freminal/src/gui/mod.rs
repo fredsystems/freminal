@@ -790,6 +790,7 @@ impl FreminalGui {
         let freminal_common::config::ConfigFiles {
             explicit: config_path,
             layers: config_layers,
+            candidates: config_candidates,
         } = config_files;
 
         // Push pending shader to the shared WindowPostRenderer.  The first
@@ -863,7 +864,8 @@ impl FreminalGui {
             shader_preview_debounce,
             shader_error_route: visual_preview::ShaderErrorRoute::default(),
             args,
-            settings_modal: SettingsModal::new(config_path),
+            settings_modal: SettingsModal::new(config_path)
+                .with_layer_candidates(config_candidates),
             pane_id_gen: Arc::new(Mutex::new(panes::PaneIdGenerator::new(1))),
             initial_state: Some(InitialWindowState {
                 window_post,
@@ -1314,5 +1316,43 @@ mod fallback_index_sharing_tests {
                 "window {n} must share the app's index, not build its own"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod config_candidates_tests {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use clap::Parser;
+    use freminal_common::args::Args;
+    use freminal_common::config::{Config, ConfigFiles, ConfigLayerCandidates};
+
+    use super::FreminalGui;
+    use super::StartupState;
+    use super::renderer::WindowPostRenderer;
+
+    #[test]
+    fn settings_is_given_the_files_the_next_start_chooses_from() {
+        let candidates = ConfigLayerCandidates {
+            system: Some("system.toml".into()),
+            user: Some("user.toml".into()),
+            freminal_config: Some("later.toml".into()),
+        };
+        let files = ConfigFiles {
+            candidates: candidates.clone(),
+            ..ConfigFiles::default()
+        };
+
+        let gui = FreminalGui::with_startup_state(
+            Config::default(),
+            Args::parse_from(["freminal"]),
+            Arc::new(OnceLock::new()),
+            files,
+            Arc::new(Mutex::new(WindowPostRenderer::new())),
+            Arc::new(arc_swap::ArcSwapOption::empty()),
+            StartupState::default(),
+        );
+
+        assert_eq!(gui.settings_modal.layer_candidates(), &candidates);
     }
 }

@@ -1,0 +1,4 @@
+kind = "fixed"
+area = "config"
+summary = "Settings no longer saves a change that would stop freminal from starting because of a system or `FREMINAL_CONFIG` file."
+details = "It names that file and says what to do. If the file was already broken, Settings saves and warns you."

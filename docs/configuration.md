@@ -125,9 +125,15 @@ comments or formatting from a file you wrote by hand. If you hand-edit your conf
 in the file and use [Reload Config](#reload-the-file-after-editing-it) instead.
 
 The window saves to the `--config` file if you gave one, and otherwise to your user `config.toml`,
-even when a system file or `FREMINAL_CONFIG` supplied some of the settings. If that file cannot be written, or the configuration is managed
-by [home-manager](#manage-settings-with-home-manager), the window opens read-only with a banner
-that says why.
+even when a system file or `FREMINAL_CONFIG` supplied some of the settings. If that file cannot be
+written, or the configuration is managed by [home-manager](#manage-settings-with-home-manager), the
+window opens read-only with a banner that says why.
+
+A system file or the `FREMINAL_CONFIG` file can depend on something in your own file. For example, a
+preset there may name a theme you made. If a change would stop freminal from starting next time because
+of such a file, the window does not save it. The message names the file and says what to do, and your
+changes stay in the window. If the other file was already broken, the window saves your change and warns
+you that freminal will not start next time.
 
 ## Reload the file after editing it
 
