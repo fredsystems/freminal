@@ -210,7 +210,7 @@ const NOT_SECTIONS: [(&str, &str); 2] = [
 /// The sections that are free-form maps and so have no options of their own,
 /// each with what follows its doc comment to say where their contents are
 /// described.
-const SECTION_POINTERS: [(&str, &str); 2] = [
+const SECTION_POINTERS: [(&str, &str); 3] = [
     // A map from action names to key combinations.
     (
         "keybindings",
@@ -220,6 +220,11 @@ const SECTION_POINTERS: [(&str, &str); 2] = [
     (
         "presets",
         " Each preset may set `dark_theme`, `light_theme`, `bell`, `shell`, `command` and `env`. See [Presets](/docs/configuration/#presets).",
+    ),
+    // A map from theme names to themes. Its doc comment names the keys.
+    (
+        "custom_themes",
+        " See [Custom themes](/docs/configuration/#custom-themes).",
     ),
 ];
 
@@ -1058,6 +1063,54 @@ mod tests {
             section.home_manager.as_deref(),
             Some("programs.freminal.settings.presets")
         );
+    }
+
+    #[test]
+    fn custom_themes_name_their_home_manager_option_and_theme_names_are_open() {
+        let file = real();
+
+        let section = file
+            .sections
+            .iter()
+            .find(|section| section.key == "custom_themes")
+            .unwrap();
+        assert_eq!(section.options.len(), 0);
+        assert_eq!(
+            section.home_manager.as_deref(),
+            Some("programs.freminal.settings.custom_themes")
+        );
+        assert!(section
+            .description
+            .ends_with("See [Custom themes](/docs/configuration/#custom-themes)."));
+        // A custom theme can be named too, so no list of values is published.
+        for path in ["theme.dark_name", "theme.light_name"] {
+            let option = option_of(&file, path);
+            assert_eq!(option.kind, "string", "{path}");
+            assert!(option.values.is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_home_manager_module_lists_exactly_the_built_in_themes() {
+        let module = include_str!("../../../nix/home-manager-module.nix").replace("\r\n", "\n");
+        let list = module
+            .split_once("themeSlugs = [\n")
+            .and_then(|(_, rest)| rest.split_once("];"))
+            .expect("the module has a themeSlugs list")
+            .0;
+        let listed: Vec<&str> = list
+            .lines()
+            .map(|line| line.trim().trim_matches('"'))
+            .filter(|slug| !slug.is_empty())
+            .collect();
+
+        let mut built_in: Vec<&str> = freminal_common::themes::all_themes()
+            .iter()
+            .map(|theme| theme.slug.as_ref())
+            .collect();
+        built_in.sort_unstable();
+
+        assert_eq!(listed, built_in);
     }
 
     #[test]

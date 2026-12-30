@@ -168,7 +168,7 @@ impl DirtyFrame {
         // The cache a full rebuild of `snap` leaves behind, written field by
         // field because the render cache has no constructor that settles it.
         let mut cache = PaneRenderCache::new();
-        cache.previous_theme = Some(snap.theme);
+        cache.previous_theme = Some(snap.theme.clone());
         cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
         cache.previous_transparent_background_colors = Some(ListedBackgrounds::effective_colors(
             &snap.transparent_background_colors,
@@ -192,7 +192,7 @@ impl DirtyFrame {
         cache.previous_cursor_appearance = appearance;
         cache.previous_cursor_colors = snap.cursor_colors;
         cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
-            snap.theme,
+            &snap.theme,
             &snap.resolved_colors,
             snap.cursor_colors,
         ));
@@ -270,7 +270,7 @@ impl DirtyFrame {
 
 /// The fill of the benchmarked window, whose own theme is the pane's: opaque,
 /// in `snap`'s background colour.
-const fn window_fill(snap: &TerminalSnapshot) -> WindowFill {
+fn window_fill(snap: &TerminalSnapshot) -> WindowFill {
     WindowFill {
         color: snap.theme.background,
         opacity: 1.0,

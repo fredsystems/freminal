@@ -234,9 +234,9 @@ fn scripted_record(step: [u8; 2], ordinal: usize) -> Vec<u8> {
             vec![u32::from(b), u32::from(a), u32::from(a) << 8],
         ),
         _ => (
-            EventType::TabClose,
-            "TabClose",
-            vec![u32::from(b), u32::from(a)],
+            EventType::TerminalReset,
+            "TerminalReset",
+            vec![u32::from(b)],
         ),
     };
     let mut payload = vec![0x81, 0xa0 | u8::try_from(name.len()).unwrap_or(0)];
@@ -622,7 +622,7 @@ pub fn limits_agree(data: &[u8]) -> Result<(), Violation> {
 
 /// Whether two parses of one file differ in any field.
 ///
-/// Floats (a split ratio in the metadata or in a `PaneSplit` event, the deltas of a
+/// Floats (a split ratio in the metadata or in a `WindowLayout` event, the deltas of a
 /// `MouseScroll` event) are compared by their bits: a file can carry a NaN, and two
 /// parses of it must not be called different because `NaN != NaN`.
 fn results_differ(left: &ParsedRecording, right: &ParsedRecording) -> bool {
@@ -703,33 +703,13 @@ fn node_eq(left: &PaneNodeSnapshot, right: &PaneNodeSnapshot) -> bool {
 fn payload_eq(left: &EventPayload, right: &EventPayload) -> bool {
     match (left, right) {
         (
-            EventPayload::PaneSplit {
-                window_id: left_window,
-                parent_pane: left_parent,
-                new_pane: left_new,
-                direction: left_direction,
-                ratio: left_ratio,
-                cols: left_cols,
-                rows: left_rows,
+            EventPayload::WindowLayout {
+                window: left_window,
             },
-            EventPayload::PaneSplit {
-                window_id: right_window,
-                parent_pane: right_parent,
-                new_pane: right_new,
-                direction: right_direction,
-                ratio: right_ratio,
-                cols: right_cols,
-                rows: right_rows,
+            EventPayload::WindowLayout {
+                window: right_window,
             },
-        ) => {
-            left_window == right_window
-                && left_parent == right_parent
-                && left_new == right_new
-                && left_direction == right_direction
-                && left_ratio.to_bits() == right_ratio.to_bits()
-                && left_cols == right_cols
-                && left_rows == right_rows
-        }
+        ) => window_eq(left_window, right_window),
         (
             EventPayload::MouseScroll {
                 window_id: left_window,
@@ -1141,7 +1121,7 @@ mod tests {
         let branches = [
             (0u8, EventType::PaneResize),
             (1, EventType::WindowResize),
-            (2, EventType::TabClose),
+            (2, EventType::TerminalReset),
         ];
         for (a, expected) in branches {
             for (round, b) in [0u8, 7, 255].into_iter().enumerate() {
@@ -1170,10 +1150,10 @@ mod tests {
         let expected = [
             EventType::PaneResize,
             EventType::WindowResize,
-            EventType::TabClose,
+            EventType::TerminalReset,
             EventType::PaneResize,
             EventType::WindowResize,
-            EventType::TabClose,
+            EventType::TerminalReset,
         ];
         assert_eq!(parsed.events.len(), expected.len());
         for (event, expected) in parsed.events.iter().zip(expected) {
@@ -1200,42 +1180,60 @@ mod tests {
         assert!(parse(&build(&gapped)).is_err());
     }
 
-    /// One `PaneSplit` record whose split ratio is a quiet NaN.
-    fn nan_split_record() -> Vec<u8> {
-        let mut payload = vec![0x81, 0xa9];
-        payload.extend_from_slice(b"PaneSplit");
-        payload.push(0x97);
-        for field in [1u32, 2, 3] {
-            payload.push(0xce);
-            payload.extend_from_slice(&field.to_be_bytes());
+    /// One `WindowLayout` record holding a split whose ratio is a quiet NaN, with
+    /// every struct and variant body written as an array.
+    fn nan_layout_record() -> Vec<u8> {
+        fn leaf(payload: &mut Vec<u8>, pane_id: u8) {
+            payload.extend_from_slice(&[0x81, 0xa4]);
+            payload.extend_from_slice(b"Leaf");
+            // Pane id, 80 columns, 24 rows, no cwd, no shell, an empty title.
+            payload.extend_from_slice(&[0x96, pane_id, 80, 24, 0xc0, 0xc0, 0xa0]);
         }
-        payload.push(0xaa);
+        let mut payload = vec![0x81, 0xac];
+        payload.extend_from_slice(b"WindowLayout");
+        // The event body (one field), then the window: id, no position, size,
+        // one tab, and after the tabs the active tab.
+        payload.extend_from_slice(&[0x91, 0x95, 0x00, 0xc0, 0x92, 0x01, 0x01, 0x91]);
+        // The tab: id, window id, then the pane tree (one field, its root node).
+        payload.extend_from_slice(&[0x95, 0x00, 0x00, 0x91, 0x81, 0xa5]);
+        payload.extend_from_slice(b"Split");
+        payload.extend_from_slice(&[0x94, 0xaa]);
         payload.extend_from_slice(b"Horizontal");
         payload.push(0xca);
         payload.extend_from_slice(&f32::NAN.to_be_bytes());
-        for field in [80u32, 24] {
-            payload.push(0xce);
-            payload.extend_from_slice(&field.to_be_bytes());
-        }
+        leaf(&mut payload, 0);
+        leaf(&mut payload, 1);
+        // The rest of the tab (active pane, no zoomed pane) and the active tab.
+        payload.extend_from_slice(&[0x00, 0xc0, 0x00]);
         let mut record = 1000u64.to_le_bytes().to_vec();
-        record.push(EventType::PaneSplit.to_u8());
+        record.push(EventType::WindowLayout.to_u8());
         record.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_le_bytes());
         record.extend_from_slice(&payload);
         record
     }
 
+    /// Whether `payload` is a layout with a split whose ratio is NaN.
+    fn holds_a_nan_ratio(payload: &EventPayload) -> bool {
+        let EventPayload::WindowLayout { window } = payload else {
+            return false;
+        };
+        window.tabs.iter().any(|tab| {
+            matches!(
+                tab.pane_tree.node,
+                PaneNodeSnapshot::Split { ratio, .. } if ratio.is_nan()
+            )
+        })
+    }
+
     #[test]
     fn a_nan_float_in_a_file_does_not_make_two_identical_parses_differ() {
-        let data = input([1, 0, 255, 0, 0], &[(0x80, 1, &nan_split_record())]);
+        let data = input([1, 0, 255, 0, 0], &[(0x80, 1, &nan_layout_record())]);
         let built = build(&data);
         let limited = parsed(&built);
         let full = parse_recording_from_bytes(&built.bytes)
             .unwrap_or_else(|error| panic!("expected a parse: {error}"));
 
-        assert!(matches!(
-            limited.events[0].payload,
-            EventPayload::PaneSplit { ratio, .. } if ratio.is_nan()
-        ));
+        assert!(holds_a_nan_ratio(&limited.events[0].payload));
         // The derived comparison the oracle used to make reports two parses of one
         // file as different.
         assert_ne!(limited.events, full.events);
@@ -1314,15 +1312,35 @@ mod tests {
         for entry in crate::corpus_files::entries(&corpus_dir("seeds", "frec_parse")) {
             let bytes = crate::corpus_files::read(&entry.path());
             if let Ok(recording) = parse_recording_from_bytes(&bytes) {
-                found |= recording.events.iter().any(|event| {
-                    matches!(
-                        event.payload,
-                        EventPayload::PaneSplit { ratio, .. } if ratio.is_nan()
-                    )
-                });
+                found |= recording
+                    .events
+                    .iter()
+                    .any(|event| holds_a_nan_ratio(&event.payload));
             }
         }
         assert!(found, "no frec_parse seed parses to a NaN float");
+    }
+
+    #[test]
+    fn the_split_topology_seed_holds_the_layout_reset_and_clear_events() {
+        let bytes = crate::corpus_files::read(
+            &corpus_dir("seeds", "frec_parse").join("split_topology_and_input_events"),
+        );
+        let recording = parse_recording_from_bytes(&bytes)
+            .unwrap_or_else(|error| panic!("expected a parse: {error}"));
+        for wanted in [
+            EventType::WindowLayout,
+            EventType::TerminalReset,
+            EventType::ScrollbackClear,
+        ] {
+            assert!(
+                recording
+                    .events
+                    .iter()
+                    .any(|event| event.payload.event_type() == wanted),
+                "no {wanted:?} event"
+            );
+        }
     }
 
     /// The scripted record of step `[0, 9]` with its type byte replaced.

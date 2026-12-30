@@ -1107,8 +1107,7 @@ impl super::FreminalGui {
                     self.pending_focus_settings = true;
                 } else if !self.settings_modal.is_open && !self.pending_settings_window {
                     let families = win.terminal_widget.monospace_families();
-                    self.settings_modal
-                        .open(&self.config, families, win.os_color_scheme);
+                    self.settings_modal.open(&self.config, families);
                     self.settings_owner = Some(window_id);
                     self.pending_settings_window = true;
                 }
@@ -1281,11 +1280,9 @@ impl super::FreminalGui {
                 win.lifecycle_requests.request_quit_all();
             }
             KeyAction::ToggleRecording => {
-                // Runtime recording toggle: starts a new FREC v2 file with
-                // the current topology snapshotted into the header, or
-                // stops the active recording and joins the writer thread
-                // so the file is fully flushed before we return.
-                self.toggle_recording();
+                // Carried out at the end of the pass, when `win` is back in
+                // the window map (see `recording::RecordingToggle`).
+                self.request_recording_toggle();
             }
             KeyAction::RenameTab => {
                 // With no tab bar the editor could not be seen, and would
@@ -3650,7 +3647,6 @@ mod follow_up_tests {
             .pty_dead_rx = dead_rx;
         let outcome = process_dead_panes(
             win,
-            &freminal_terminal_emulator::recording::empty_recording_swap(),
             &mut crate::gui::restored_session::RestoredSession::new(),
         );
         assert_eq!(outcome, DeadPaneOutcome::Continue);
@@ -4154,7 +4150,6 @@ mod follow_up_tests {
 
             let outcome = process_dead_panes(
                 &mut win,
-                &freminal_terminal_emulator::recording::empty_recording_swap(),
                 &mut crate::gui::restored_session::RestoredSession::new(),
             );
 
@@ -4234,7 +4229,6 @@ mod follow_up_tests {
 
         let outcome = process_dead_panes(
             &mut win,
-            &freminal_terminal_emulator::recording::empty_recording_swap(),
             &mut crate::gui::restored_session::RestoredSession::new(),
         );
 
@@ -4281,7 +4275,6 @@ mod follow_up_tests {
 
         let outcome = process_dead_panes(
             &mut win,
-            &freminal_terminal_emulator::recording::empty_recording_swap(),
             &mut crate::gui::restored_session::RestoredSession::new(),
         );
 

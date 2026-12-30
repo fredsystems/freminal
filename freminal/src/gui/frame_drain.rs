@@ -44,7 +44,6 @@
 use freminal_common::config::{BellConfig, Config, NotificationsConfig, TabTitleConfig};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::InputEvent;
-use freminal_terminal_emulator::recording::RecordingSwap;
 use freminal_windowing::WindowId;
 use tracing::{error, trace};
 
@@ -356,7 +355,6 @@ pub(super) fn drain_command_finished_events(
 /// touches `self.windows`.
 pub(super) fn process_dead_panes(
     win: &mut PerWindowState,
-    recording_swap: &RecordingSwap,
     restored_session: &mut RestoredSession,
 ) -> DeadPaneOutcome {
     // Collect (tab_index, pane_id) pairs for dead panes, then process them
@@ -405,17 +403,6 @@ pub(super) fn process_dead_panes(
 
         match tab.pane_tree.close(pane_id) {
             Ok(_closed) => {
-                // Emit PaneClose recording event.
-                if let Some(h) = recording_swap.load_full() {
-                    // Saturating `u64 -> u32`: pane IDs are monotonic from
-                    // 0 and will never realistically exceed u32::MAX.
-                    h.emit(
-                        freminal_terminal_emulator::recording::EventPayload::PaneClose {
-                            pane_id: u32::try_from(pane_id.raw()).unwrap_or(u32::MAX),
-                        },
-                    );
-                }
-
                 // Reset last_sent_size on all surviving panes so the
                 // next frame's resize check fires with the new layout.
                 let tab = win.tabs.active_tab_mut();
@@ -1266,7 +1253,7 @@ mod tests {
             test_pane_with(ids.next_id(), event_rx, command_rx)
         });
         let mut first = panes.next().expect("two panes");
-        first.preset = PanePreset::named("p", &config.presets);
+        first.preset = PanePreset::named("p", &config);
         let second = panes.next().expect("two panes");
         let mut tabs = TabManager::new(Tab::new(TabId::first(), first));
         tabs.add_tab(Tab::new(TabId::offset(1), second));

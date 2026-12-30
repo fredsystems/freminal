@@ -72,7 +72,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
-| 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
+| 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
@@ -1808,10 +1808,464 @@ is why that skill exists.
 Owns the `settings.rs` Theme tab (`show_theme_tab:1127`). The colour-picker panel is a focusable
 overlay and must register through Task 260's seam.
 
-Open for the lead (`Q79.x`): preview scope (Settings panel only, or the real active terminal);
-custom theme format and location; egui-native colour picker versus a custom one for
-accessibility; and whether B.21 (the font tab's sample ignores the drafted family, because the
-Settings window runs in its own egui context) is pulled in here.
+The questions this section left open (`Q79.x`) are answered under "Task 79 rulings".
+
+### Task 79 activation pass: corrections to the recon
+
+Read against `f8b0f42b` on 2026-12-29. Line numbers are as of that commit.
+
+- **The colour picker is not a window overlay.** The text above is wrong on this. Settings is its own
+  OS window with its own egui context, and `App::update` draws it and returns (`app_impl.rs:1976`)
+  before any overlay code runs. `overlay_state` needs a `PerWindowState`, which that window does not
+  have. So there is no registration, no `KeyboardOwner` and no place in `WindowOverlay::ALL`.
+  **If the editor is ever moved into a terminal window, it belongs just after `SaveLayoutPrompt`,
+  above the command palette, because it holds unsaved edits.**
+- **The theme is already a `VisualPreview` field** (`theme_slug`). Hovering only has to feed it.
+- **Every theme is a `&'static ThemePalette`**, in about 14 files up to the snapshot and
+  `InputEvent::ThemeChange`. A theme read from a file cannot be one without leaking memory.
+- **`apply_config_state` compares theme names**, so new colours under the same name would not reach
+  the panes.
+- **egui's colour picker does not suit a keyboard.** Its colour square and hue strip ignore keys, it
+  has no hex field, and it names every colour button "Color".
+
+### Task 79 subtasks
+
+Serial, in this order: **79.1, 79.1b, 79.1c, 79.2, 79.4, then 79.3, then 79.5 to 79.9.** 79.3 and 79.5 wait for
+Task 83 to merge, and the orchestrator is told before either starts (`R79.11`).
+
+Every subtask is IMPLEMENTATION and passes `cargo xtask ci`, `cargo xtask changelog check`,
+`check-msrv`, `check-macos` and `check-windows`. Every one stops if it needs a file outside its list,
+if a test needs loosening, or if a paired preview and revert action appears.
+
+- **79.1 — Theme lists.** _Files:_ new `settings_theme.rs`; `settings.rs` (Theme tab only); a shared
+  home for the keyboard scrolling helpers; `settings_presets.rs` (moving those helpers out, nothing
+  else); the `mod` lines. The tab moves to its own module, and inline lists built on `item_row`
+  replace the two dropdowns. Choosing a theme behaves as before. A focused row is scrolled into view,
+  and Page Up and Page Down scroll the tab when the config is read-only (`79.C4`). `79.C1` is fixed
+  here. _Tests:_ choosing by click and by key; the focused row is visible; a read-only config cannot
+  be changed. _Stop:_ `item_row` would need changing, or an existing Presets tab test would need
+  editing (`R79.13`). **Done 2026-12-29.** No Presets tab test was edited. Undoing the `79.C1` fix fails
+  two tests.
+- **79.1b — A row's own accessible name (`R79.15`).** _Files:_ `chrome_paint/row.rs` and its module's
+  exports; `settings_theme.rs`. A commit of its own after 79.1. The theme rows are named by theme and
+  list (`R79.14`). _Tests:_ a row with its own name; a row without one is named by its visible text;
+  the two lists' rows for one theme have different names. _Stop:_ an existing `row.rs` test or
+  `chrome_preview.rs` would need editing. **Done 2026-12-29.** Neither was edited.
+- **79.1c — Each list is one Tab stop (`R79.16`, `R79.17`).** _Files:_ `chrome_paint/row.rs` and its
+  module's exports; `settings_theme.rs`. A second function beside `item_row` says whether a row is a
+  Tab stop and shares its drawing code. Tab enters a list at the chosen theme and the next Tab leaves
+  it. Up, Down, Home and End move the focus within the list and stop at its ends. Moving does not
+  choose; Enter or Space does. _Tests:_ the number of Tab presses past each list; both ends of each
+  list, where egui's own arrow keys would move on to another control; moving alone changes nothing.
+  _Stop:_ an existing `row.rs` test, `chrome_preview.rs` or a caller of `item_row` would need editing.
+  **Done 2026-12-29.** None was. Left and Right do nothing in a list, since egui would take the focus out
+  of it. egui's own arrow move is cancelled rather than claimed with an event filter, which is not yet in
+  force for an arrow pressed in the frame after a row gains the focus. Keys that share a frame are acted on
+  in order, and a Tab ends the list's part in it (`79.C5`).
+- **79.2 — Preview on hover and focus.** _Files:_ `settings_theme.rs`, `settings.rs`,
+  `visual_preview.rs`, `settings_dispatch.rs`, `changelog.d/`. The theme pointed at stands in for the
+  drafted one in the snapshot. `79.C2` is fixed here. _Tests:_ leaving the list restores the draft;
+  Cancel and closing restore the committed theme; pointing never makes Settings unsaved or saves
+  anything; a pane whose preset sets the theme does not change. _Stop:_ a theme only pointed at can
+  reach the saved config. The changelog does not say the dropdowns chose as they
+  moved, as first planned: their arrow keys only moved the focus. The scrolling hint, now shared, says
+  "this tab", since the Theme tab holds two lists. **First hands-on build.** Three rules:
+  - _Pointer or keyboard:_ the one used last decides. A row that scrolls under a resting pointer while
+    the arrows are used does not take the preview. When the pointer leaves the lists, a row that has the
+    keyboard focus is previewed, and otherwise the draft.
+  - _Pointing at the committed theme is not going back to it._ Pointing shows it in every window
+    (`R79.1`). Going back to it with nothing pointed at ends the preview, so each window has its own
+    theme again (`79.C2`). Going back means the committed theme mode as well as the theme: with `auto`
+    committed, a drafted `light` shows the light theme in every window.
+  - _Only the preview knows what is pointed at._ The draft and the committed preview never do.
+
+  **Done 2026-12-29.** One existing test changed: it expected windows to keep the wrong theme until
+  Cancel, which is `79.C2` itself. A pointer that enters the Settings window straight onto a row previews
+  from its next movement: egui reports no movement in the frame of entry, which a test shows. That a
+  mouse sends another movement at once is expected, not measured.
+- **79.3 — `SharedTheme`.** _Files:_ `themes.rs`; the emulator's `io/mod.rs`, `snapshot.rs`,
+  `terminal_handler/mod.rs` and `color_state.rs`; the GUI's `app_impl.rs`, `window.rs`, `menu.rs`,
+  `mod.rs`, `pty.rs`, `pane_preset.rs`, `effective_theme.rs`, `tab_strip_entries.rs`,
+  `settings_dispatch.rs`, `terminal/widget.rs` and `terminal/frame_dirty.rs`; callers in tests and
+  benches. A theme is a built-in `&'static` or an `Arc`, equal by pointer and then by value. The type
+  changes and nothing else. _Tests:_ existing assertions unchanged; Callgrind on the snapshot and
+  frame-decision benches within +2% and +5%. _Stop:_ a limit is passed, or overlay code needs editing.
+  **Done 2026-12-29.** Nothing changes on screen, so it adds no hands-on step. Instructions for one
+  unchanged snapshot went from 2,609 to 2,619 (+0.4%; 2,391 to 2,401 with 10,000 rows of scrollback), and
+  for one unchanged frame decision from 1,449 to 1,482 (+2.3%). The palette's name and slug became `Cow`,
+  so the compiler forced borrows in files not listed: `custom_theme.rs`, `interface.rs`,
+  `settings_theme.rs`, `settings_presets.rs`, `group_editor.rs`, `tab_spawning.rs`, `preset_picker.rs`,
+  `layout_ops.rs`, the site export and the chrome gallery. A theme is compared by address before value,
+  so 79.5 has to share one `Arc` per custom theme and not build one per frame.
+- **79.4 — The `[custom_themes]` section.** _Files:_ new `freminal-common/src/custom_theme.rs`;
+  `config.rs`; `lib.rs`. The types, `ConfigPartial`, the merge arm and the section's own checks.
+  Nothing uses it yet. _Tests:_ the guard test extended; a save and reload; two layers; a bad colour, a
+  wrong ANSI count, a blank name and a built-in name are each refused. _Stop:_ it needs merging by name.
+  **Done 2026-12-29.** `preset.rs` changed too: its check that a value is a table (`TableOnly`) is now
+  shared within the crate, with no change in behaviour. Spaces around a name are ignored when it is
+  compared with built-in names. It still
+  refuses a built-in name on load; 79.5 changes that (`R79.19`).
+- **79.5 — Use custom themes everywhere.** _Files:_ `custom_theme.rs`, `config.rs`, `preset.rs`,
+  `effective_theme.rs`, `pane_preset.rs`, `window.rs`, `visual_preview.rs`, `settings.rs`,
+  `settings_theme.rs`, `settings_presets.rs`, `settings_dispatch.rs`, `app_impl.rs`. Themes are looked
+  up through the config, and `VisualPreview::theme_slug` becomes the resolved theme, so an edited
+  colour previews and reverts. A custom theme with a built-in name loads with a warning and wins
+  (`R79.19`). Also `79.C10`. _Tests:_ new colours under the same name reach every pane on Apply and
+  Reload, those with a preset included; Cancel restores the old ones. _Stop:_ a lookup cannot reach the
+  config.
+  **Done 2026-12-29.** A custom theme's palette is built once, when the config is read or the theme is set,
+  and shared from there. A name means the custom theme spelled exactly so, or else the built-in slug. The
+  lists show custom themes first, marked "(custom)", or "(custom, replaces the built-in)" with that built-in
+  left out, so `R79.19` leaves no known gap. Cursor text defaults to the background, or to a readable colour
+  where the background cannot be read on the cursor. The selection helper is in `themes.rs`, which was not
+  listed; files that only took a new signature are `tab_spawning.rs`, `preset_picker.rs`, `layout_ops.rs`,
+  `group_editor.rs`, `mod.rs` and tests in `menu.rs`, `frame_drain.rs` and `menu_bar_visibility.rs`.
+- **79.6 — The rest of the config checklist.** _Files:_ `config_example.toml`,
+  `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix theme options are fixed lists
+  today and must accept custom names. _Tests:_ `cargo xtask site-data`, the Nix linters, and a real
+  evaluation of the module. _Stop:_ the bundle's schema version must change.
+  **Done 2026-12-29.** The module's theme names are strings now, but a name that is neither a built-in slug
+  nor in the module's own `custom_themes` still fails the build, in presets and in the old `name` too. So a
+  theme defined only in another configuration file cannot be named from Nix. One slug list replaces three,
+  and a test keeps it equal to `ALL_THEMES`. The module's own test (`nix/tests/home-manager-module.nix`)
+  gained these cases, and blank and empty presets, which it did not cover. The generated file was loaded
+  with freminal's own loader once. The link from the reference to the documentation comes with 79.9.
+- **79.7 — Editor logic.** _Files:_ new `theme_editor.rs`; one `mod` line. Hex parsing, a colour
+  conversion that keeps the hue of a grey, duplicate, rename, delete, and refusing to save invalid text
+  (`R78.16`), and `79.C11`. No drawing. It shares a commit with 79.8 if the lints refuse uncalled code. _Tests:_ each
+  rule from both sides. _Stop:_ a rule has no ruling. **Done 2026-12-29,** in one commit with 79.8, because
+  the lints refuse uncalled code. Hue, saturation and value are kept beside each colour, so neither a grey
+  nor black loses them. Renaming follows each keystroke, as in the presets editor. Deleting a theme in use is
+  refused even where a built-in theme would take its place.
+- **79.8 — The editor panel.** _Files:_ `settings_theme.rs`, `theme_editor.rs`, `settings.rs`,
+  `config_reference.rs`. Duplicate a built-in theme, edit it live and save it, with a sample that shows
+  all 22 colours. _Tests:_ the whole flow by key events alone; every control has its own accessible
+  name; an edit reaches the saved file; Cancel restores. _Stop:_ it needs a popup or an overlay.
+  **Second hands-on build,** replaced by the one validation run of the version.
+  **Done 2026-12-29.** The drawing is in a new `theme_editor_panel.rs`. The 22 colours are a list of one Tab
+  stop with one set of controls for the chosen colour; a set for each would be about 150 stops. A copy is put
+  in use where it was taken from, so its edits show at once. `config_reference.rs` did not need changing.
+  `settings_dispatch.rs` gained an end-to-end test, and `79.C12` is fixed here. A number box given something
+  that is no number shows the old value again, which is egui's behaviour.
+- **79.9 — Documentation and branch review.** _Files:_ `docs/configuration.md`,
+  `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, a `config_toml` fuzz seed, this section. _Tests:_
+  each changelog sentence checked against the diff; `fuzz-replay`; `lint-markdown`. _Stop:_ the review
+  names a new class of fault that is also on `main`.
+  **Documentation done 2026-12-29.** The configuration page has a Custom themes section, which the exported
+  reference links to. The `config_toml` fuzz target now looks up every theme a loaded config names, since
+  loading alone never reached that code; it has four new seeds and new dictionary words, and one minute of
+  fuzzing found nothing. The editor is not fuzzed: a program in the terminal cannot reach it.
+  **Review done 2026-12-30.** Two reviewers read the whole branch and a third read the fixes, twice. What they
+  found is `79.C13` to `79.C23` and `R79.20`.
+
+### Task 79 rulings
+
+All by the orchestrator, 2026-12-29. `R79.1`, `R79.2`, `R79.7` and `R79.9` are visible to users and are
+also with the maintainer, with these answers in force meanwhile.
+
+- **`R79.1` — preview in the real terminals, in every window.** The Settings window keeps the drafted
+  theme, so the list does not change colour under the pointer. Keyboard focus previews as hovering does.
+  Pointing at a light theme in dark mode previews it too: a hover that showed nothing would look broken.
+- **`R79.2` — `[custom_themes.NAME]` in `config.toml`, with colours as `"#rrggbb"`.** A later file's
+  section replaces the earlier one whole. The name of a built-in theme is refused.
+- **`R79.3` — our own picker, built from egui parts:** a hex field, and hue, saturation and value as
+  number boxes with sliders.
+- **`R79.4` — B.21 stays with Task 262**, whose section the orchestrator updates.
+- **`R79.5` — the editor is inline in the Theme tab.** No popup and no new binding.
+- **`R79.6` — `SharedTheme`, not leaked palettes.** Leaking would lose one palette for every frame of a
+  slider drag. A compile test showed that built-in themes stay `const` when their names become `Cow`.
+- **`R79.7` — inline lists on Task 261's `item_row` replace both dropdowns.**
+- **`R79.8` — a theme that `[theme]` or a preset uses cannot be deleted, and the message names the
+  user. Renaming updates those references.** Otherwise the saved config would fail to load.
+- **`R79.9` — 22 colours can be edited:** the 16 ANSI ones, foreground, background, cursor, cursor text
+  and both selection colours. Interface colours are derived, with text forced to be readable, because a
+  theme that makes Settings unusable cannot be fixed from inside Settings. The source says so.
+- **`R79.10` — `79.C3` is deleted here, in its own commit**, and the build confirms that nothing used it.
+- **`R79.11` — the files listed above are granted.** 79.3 and 79.5 only once Task 83 has merged.
+- **`R79.12` — `79.C1` and `79.C2` are fixed here**, each with a test that fails on the old code.
+- **`R79.13` — the keyboard scrolling helpers are moved once, in 79.1, not copied and merged later.**
+  79.5 waits for Task 83, so a copy would have no fixed end. `settings_presets.rs` is granted for those
+  helpers only. The Presets tab's existing tests are not edited: if one has to change, the move altered
+  behaviour, and the work stops.
+- **`R79.14` — a theme row's accessible name says which list it is in; its visible label does not.**
+  Every theme is in both lists, so a screen reader would announce two identical "Dracula" rows. The
+  accessible names are "Dracula, dark theme" and "Dracula, light theme". On screen the row still reads
+  "Dracula", because the list's heading already says which it is. `item_row` could not give a row a name of
+  its own, which `R79.15` settles. No screen reader sees this yet: freminal does not connect egui's
+  accessibility tree to the platform until Task 89. The tests read that tree.
+- **`R79.15` — `item_row` takes `label: impl Into<RowLabel>`,** which holds the visible text and,
+  optionally, a separate accessible name. Plain text still converts and is its own name, so no caller
+  changes. `row.rs` is granted for this only. Task 83 does not need it: its rows have unique names.
+- **`R79.16` — each theme list is one Tab stop, with the arrow keys moving inside it.** `R79.7` replaced
+  a control of one stop with a list of 27, so it owes this. It is not left for the hands-on build.
+- **`R79.17` — `row.rs` is granted for a second function beside `item_row`** that says whether a row is a
+  Tab stop. `item_row` and its callers stay as they are.
+- **`R79.18` — the Presets tab's list has the same fault and is recorded as B.124,** not fixed here.
+- **`R79.19` — A built-in theme's name is refused in Settings and accepted on load, where the user's
+  theme wins.** The rule for this and later cases: a config stops freminal only for something the user
+  could have got wrong. A release that adds a built-in theme is not that, and on Windows the user would
+  see no error. So a taken name loads with a warning in the log, and the user's theme is used. Blank
+  names, bad colours and a wrong ANSI count still stop the load. The built-in theme of that name cannot
+  be chosen until the user renames theirs. The Theme tab says so if 79.5 can do that cheaply; if not,
+  it is recorded as a known gap.
+- **`R79.20` — Settings refuses a save that another config file would turn into a failed start.** It names
+  that file. If that file was already broken, the save is not blocked. This follows from `R79.19`: the user
+  renames their own theme and nothing shows them that another file depends on it. Falling back to a default
+  theme was declined, since a mistyped theme name should still stop the load.
+
+**A dependency on egui 0.38.1.** The colour sample is drawn before its list, so it shows a new choice one
+frame late. That is never seen, because egui asks for another frame at once after any frame with input
+events (`InputState::wants_repaint_after`). Only appearance rests on it. If anything that must be correct
+comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
+
+### Task 79 hands-on steps
+
+For the maintainer's one validation run of v0.14.0. **Nobody has seen any of this on screen yet**: it has
+been checked only by automated tests. The steps cover 79.1 to 79.8
+and `R79.20`.
+
+_Setup._ Put this in a file, for example `/tmp/theme-test.toml`:
+
+```toml
+[theme]
+mode = "dark"
+```
+
+Start freminal with it, a state directory of its own so the real saved session is not touched, and no
+restored session:
+
+```sh
+XDG_STATE_HOME=/tmp/theme-test-state freminal --config /tmp/theme-test.toml --working-directory ~
+```
+
+Press Ctrl+Shift+Comma, open the Theme tab, and place Settings so that the terminal stays in view. Do the
+steps in order. Everything said about `main` comes from reading its code; the steps were not run there.
+`main` means the code before Task 79, whose Theme tab has two dropdowns and previews only a chosen theme.
+
+1. **Do:** rest the pointer on Dracula in the dark list. **Expect:** after a short pause the terminal turns
+   Dracula. **On `main`:** fails; pointing at a theme previews nothing.
+2. **Do:** sweep the pointer quickly down the list and off it. **Expect:** the terminal does not flash
+   through the themes. **On `main`:** passes, because nothing is previewed. Only this task can break it.
+3. **Do:** keep the pointer off the lists. **Expect:** the terminal is Catppuccin Mocha again.
+   **On `main`:** passes, for the same reason.
+4. **Do:** press Tab until a theme in the dark list is highlighted (Catppuccin Mocha, the current one), then
+   press Down once. **Expect:** the next theme is highlighted and, after the pause, previewed.
+   **On `main`:** fails; arrows move through an open dropdown and preview nothing.
+5. **Do:** press Enter. **Expect:** the highlighted theme becomes the selected one. **On `main`:** passes;
+   Enter chooses in an open dropdown too.
+6. **Do:** press Cancel, then Discard. **Expect:** the terminal is Catppuccin Mocha again. **On `main`:**
+   passes.
+7. **Do:** open Settings again, point at a few themes without clicking, then press Cancel. **Expect:**
+   Settings closes without asking about unsaved changes. **On `main`:** passes; pointing does nothing there.
+
+_Custom themes (79.5)._ Quit, put this in the same file instead, and start freminal the same way:
+
+```toml
+[theme]
+mode = "dark"
+dark_name = "mine"
+
+[custom_themes.mine]
+foreground = "#f0e6d2"
+background = "#3a0d0d"
+ansi = [
+  "#000000", "#cc4444", "#44cc44", "#cccc44", "#4444cc", "#cc44cc", "#44cccc", "#cccccc",
+  "#555555", "#ff6666", "#66ff66", "#ffff66", "#6666ff", "#ff66ff", "#66ffff", "#ffffff",
+]
+
+[custom_themes.dracula]
+foreground = "#d2f0d2"
+background = "#0d3a0d"
+ansi = [
+  "#000000", "#cc4444", "#44cc44", "#cccc44", "#4444cc", "#cc44cc", "#44cccc", "#cccccc",
+  "#555555", "#ff6666", "#66ff66", "#ffff66", "#6666ff", "#ff66ff", "#66ffff", "#ffffff",
+]
+```
+
+1. **Do:** look at the terminal, the tab bar and the menus, and select some text. **Expect:** a dark red
+   background, and everything readable. **On `main`:** fails; the unknown theme name stops freminal.
+2. **Do:** open Settings, Theme tab. **Expect:** "dracula (custom, replaces the built-in)" and "mine (custom)"
+   come first, "mine (custom)" is selected, and there is no plain "Dracula". **On `main`:** cannot be tried.
+3. **Do:** point at the custom dracula, then move off and press Cancel. **Expect:** the terminal turns dark
+   green, then dark red again. **On `main`:** cannot be tried.
+4. **Do:** with Settings closed, in the file, change `mine`'s background to `#0d0d3a`, save, and choose Reload
+   Config from the menu. **Expect:** open terminals turn dark blue at once. **On `main`:** cannot be tried.
+
+_The theme editor (79.8)._ Carry on from there, and open Settings, Theme tab again. The editor is at the
+bottom of it, under "Your themes".
+None of this is on `main`, which has no custom themes, so every step fails there, except step 7.
+
+1. **Do:** press Tab until "Copy the dark theme" is highlighted, and press Enter. **Expect:** "mine copy" is
+   the dark theme, and its name is selected in the name box.
+2. **Do:** type `test`. **Expect:** the name changes in every list as you type.
+3. **Do:** using only the keyboard, choose Background in the list of colours, Tab to the hue slider and hold
+   Right. **Expect:** the terminal, the menus and the sample change colour as the slider moves.
+4. **Do:** drag Saturation to 0 and back with the mouse. **Expect:** the background turns grey, then returns
+   to the same hue.
+5. **Do:** choose Cursor, turn "Choose automatically" off and on. **Expect:** the cursor does not change
+   colour, and the controls below work only while it is off.
+6. **Do:** choose Red, type `red` in the hex box and press Apply. **Expect:** nothing is saved, a message says
+   what to fix, and the box has the focus.
+7. **Do:** type `#ff0000` there, Tab to Apply and press Enter twice. **Expect:** it saves both times, and Apply
+   stays highlighted. **On `main`:** the first press takes the highlight away (`79.C12`).
+8. **Do:** press Delete under the list of your themes. **Expect:** it is refused, and the message says the dark
+   theme uses it. Choose another dark theme and press Delete again: it is gone.
+9. **Do:** press Cancel, then Discard. **Expect:** the terminal shows `test` again, as last applied.
+
+_A save that another config file would break (`R79.20`)._ Quit. This needs a start without `--config`, so it
+uses a config directory of its own:
+
+```sh
+mkdir -p /tmp/theme-test-config/freminal
+cp /tmp/theme-test.toml /tmp/theme-test-config/freminal/config.toml
+printf '[presets.work]\ndark_theme = "mine"\n' > /tmp/theme-test-later.toml
+XDG_CONFIG_HOME=/tmp/theme-test-config XDG_STATE_HOME=/tmp/theme-test-state \
+  FREMINAL_CONFIG=/tmp/theme-test-later.toml freminal --working-directory ~
+```
+
+1. **Do:** open Settings, Theme tab, choose `mine` under "Your themes", change its name to `other` and press
+   Apply. **Expect:** Settings stays open and says "Not saved", naming `/tmp/theme-test-later.toml`.
+   Check that the whole message can be read. **On `main`:** cannot be tried.
+2. **Do:** change `mine` to `other` in `/tmp/theme-test-later.toml`, save, and press Apply again.
+   **Expect:** it saves. Quit and run the last command again: freminal starts.
+3. **Do:** put `mine` back in `/tmp/theme-test-later.toml`, save, open Settings, change the font size and press
+   OK. **Expect:** Settings closes and a "Config warning" in the terminal window says freminal will not start
+   next time. Check that it stays long enough to read. Remove the file afterwards.
+
+_Questions only the maintainer can answer:_ is the editor easy enough to find below two lists of 27 themes, and
+does the sample say enough about a theme that is not in use?
+
+_A question only the maintainer can answer:_ does the 200 ms pause before a preview feel right? It is there
+so that crossing the list cannot flash the terminals (`79.C6`), and a preview
+also waits until 500 ms after the last one changed, so moving slowly down a list changes the terminals about
+twice a second. Does that feel too slow? The 500 ms is what keeps any input to five changes a second,
+apart from a new choice or an edit, so it cannot simply be shortened.
+
+_Left out on purpose,_ because automated tests cover them:
+
+- A pane whose preset sets the theme it shows keeps it while others preview.
+- The old `[theme] name` key: Settings shows that theme, and another can be chosen (`79.C1`, `79.C8`).
+- A config managed by another tool: nothing can be chosen or previewed, and Page Up and Page Down scroll.
+- Two windows with different light or dark preferences in `auto` mode (`79.C2`, `79.C10`).
+- Enter or Space held on a button while the pointer rests on a theme (`79.C6`).
+
+### Task 79 cleanup entries
+
+- **`79.C1` — With the old `[theme] name` key set, Settings shows the wrong dark theme** (`settings.rs`,
+  `show_theme_tab`). It shows `dark_name`, not the theme in use, and choosing Catppuccin Mocha has no
+  effect, because `name` wins while `dark_name` is that default. _Fix:_ show the theme in use, and clear
+  `name` when a dark theme is chosen. _Fixed in 79.1._
+- **`79.C2` — Previewing a theme and going back leaves every window on one theme**
+  (`settings_dispatch.rs`, `change_preview_theme`). In `auto` mode, windows whose light or dark
+  preference differs stay on the wrong theme until Settings closes. Rare on `main`; hovering makes it
+  common. _Fix:_ going back to the committed theme ends the preview, as Cancel does. _Fixed in 79.2._
+- **`79.C3` — `SettingsModal::show` has no callers** (`settings.rs`). It drew Settings inside a terminal
+  window. _Deleted in its own commit_ (`R79.10`).
+- **`79.C4` — The Theme tab needs the keyboard scrolling the Presets tab has** (`settings_theme.rs`).
+  This follows directly from `R79.7`: inline lists make the tab taller than its window, so a focused row
+  can be out of sight, and with a read-only config the keyboard cannot reach what is below. The same
+  is due for any tab that gains a list. _Fix:_ move the helpers out of `settings_presets.rs` into one
+  shared place that both tabs use (`R79.13`). _Fixed in 79.1._
+
+From the review of 79.1 to 79.4 (2026-12-29):
+
+- **`79.C5` — Keys sharing one frame could choose the wrong theme** (`settings_theme.rs`). Enter then an
+  arrow chose the row the arrow moved to, and a Tab then an arrow lost the Tab and moved in the list
+  being left. A second review found that Shift+Tab then Enter still chose from the list being left.
+  _Fixed:_ the keys are acted on in order up to a Tab. After it, movement is ignored, and Enter or Space
+  chooses nothing if the Tab went back. egui moves once for two Tabs in a frame.
+- **`79.C6` — Moving across the lists flashed every terminal** (`settings_theme.rs`). Each row crossed sent
+  its theme to every pane without a preset theme of its own, and the lists alternate dark and light themes, a photosensitivity risk.
+  _Fixed:_ what is pointed at is previewed after staying the same for 200 ms, so pointing causes at most
+  five changes a second. Choosing still shows at once. A second review found that holding Enter on Apply
+  with the pointer on a row still flashed, because the preview returned at once after each Apply. It was
+  made to settle again after Apply and Reload, which was not enough (`79.C14`). Enter and Space held on each button were tried, and none alternates.
+- **`79.C7` — A focus request on a row Tab skips did nothing** (`row.rs`, `settings_theme.rs`). It would
+  have met Task 89's screen reader users. _Fixed:_ each row offers the focus and the
+  lists obey, in order with any keys of the same frame.
+- **`79.C8` — Choosing the theme already in use made Settings look unsaved** with the old `[theme] name`
+  key set (`settings_theme.rs`). _Fixed:_ it writes nothing.
+- **`79.C9` — Three older tests could not fail for what they claim** (`settings.rs`), and a comment said
+  the Settings window cannot be tested (`visual_preview.rs`). _Fixed:_ they run the production code. A
+  new test follows a pointed theme from the Settings window to each window and pane.
+- **`79.C10` — In `auto` mode, windows of the other preference ignore the draft**
+  (`settings_dispatch.rs`, `window.rs`). The preview holds one theme, that of the Settings window's
+  preference. So a theme drafted for the other one is not shown in the windows that would use it, and
+  after an OS switch during a preview they keep the old preview. Also on `main`. _Fix:_ preview each
+  window's own drafted theme. _Verified by_ `two_schemes` tests of both cases. _Fixed in 79.5._
+- **`79.C12` — The first Apply took the keyboard focus off the button** (`settings.rs`). The status line it
+  adds moved the bottom buttons to new ids. Also on `main`. _Fixed in 79.8:_ the row has an id of its own.
+- **`79.C11` — Two custom themes can differ only by spaces around their names** (`custom_theme.rs`), and
+  look the same in a list. _Fix:_ the editor trims a new name and refuses one that then matches another;
+  a config that already holds both still loads. _Fixed in 79.7._
+
+From the review of the whole branch by two reviewers (2026-12-29). All are new with this task unless it says
+otherwise, and all are fixed. The first eight are in one commit (`ae95b9ea`):
+
+- **`79.C13` — After a refused hex value, moving Hue went on to change Saturation** (`theme_editor_panel.rs`).
+  The message going away gave each control's id to the next. _Fixed:_ every control has an id of its own.
+- **`79.C14` — A preview could still flash the terminals** (`settings_theme.rs`): while the theme under the
+  pointer was being renamed, and with Enter held on Apply at a key repeat slower than the 200 ms. This was
+  the part of `79.C6` left open. _Fixed:_ only the user's own pointing starts a preview. A third reviewer
+  then reached 9.5 changes a second by also moving the pointer one pixel after each key repeat. _Fixed:_ no
+  preview starts within 500 ms of the last change, so one second holds at most five changes. A test with random
+  input found one more way (Enter on the theme already chosen), also fixed; over 960 runs of 1,500 steps the
+  worst second then had four.
+- **`79.C15` — A reload that changed the list of themes moved the focus to another theme**
+  (`settings_theme.rs`), which was then previewed. _Fixed:_ a row is known by its theme, not its place.
+- **`79.C16` — The theme lists took keys behind "Save before closing?"** (`settings_theme.rs`), so Save could
+  write a theme nobody chose. _Fixed_ for the lists. Other controls behind that prompt still answer Enter,
+  also on `main`; that belongs with Task 267, and the orchestrator has been asked to add it there.
+- **`79.C17` — Tests of this task took up to 26 s** alone and over 60 s under load, against a limit of 120 s.
+  _Fixed:_ the harness stops when nothing is left to happen. The slowest now takes about 4 s.
+- **`79.C18` — A reload called every config warning a "Config deprecation"** (`settings_dispatch.rs`). Also on
+  `main`. _Fixed:_ "Config warning".
+- **`79.C19` — Deleting a theme could be refused for a reason the user cannot see** (`theme_editor.rs`), with
+  the old `[theme] name` key overriding `dark_name`. _Fixed:_ only the theme in use counts.
+- **`79.C20` — `SettingsModal` kept a colour scheme nothing read** (`settings.rs`). _Fixed:_ removed.
+- **`79.C21` — Settings could save a config that stops freminal at its next start** (`settings.rs`), when a
+  `FREMINAL_CONFIG` file uses a theme that was renamed or deleted, or has its own `[custom_themes]`. On
+  Windows no error is shown. A form of it is on `main`: removing the last key binding of one's own can bring
+  back a bad one from the system file. _Fixed_ in its own commit, as `R79.20` rules
+  (`config::check_next_start`). A review found that correcting half of the other file after a refusal made it
+  count as already broken. It is not: it was healthy until the refusal, so Settings goes on refusing until the
+  files load, or until a successful Reload Config or reopening Settings.
+- **`79.C22` — After some trackpad scrolls no preview came until the pointer moved** (`settings_theme.rs`).
+  _Fixed:_ two earlier frames of input count, not one.
+- **`79.C23` — Some tests passed with the behaviour removed**, Enter behind "Save before closing?" among them.
+  _Fixed:_ tests added, and three pieces of code nothing needed removed.
+- **`79.C24` — Reopening Settings forgot when the last preview changed** (`settings.rs`), so the next one could
+  start 200 ms later and not 500. Found by the pull request's review. _Fixed:_ the first frame of a new
+  session counts as the last change. The old time cannot be kept, as the review proposed: each Settings window
+  has a clock of its own that starts at 0, so it would have kept previews off for as long as the last window
+  was open. The random test now closes and reopens Settings, on one time line. Over 960 runs of 1,500 steps
+  its worst second had six changes before the fix and has five, the limit, after.
+- **`79.C25` — An arrow key at the end of a list did not take the preview back from the pointer**
+  (`settings_theme.rs`), nor did Home, End, Left, Right or an assistive focus request that moves nothing.
+  _Fixed:_ an attempted move counts as using the keyboard. If the pointer is used in the same frame, it wins.
+- **`79.C26` — A test pressed the wrong Cancel on nightly** and failed CI's coverage job (test harness only).
+  While "Save before closing?" is up there are two, and the harness took the first in egui's map of nodes,
+  whose order follows a hash that differs on nightly. _Fixed:_ a lookup by name fails if two controls have it,
+  and the prompt's buttons are looked up inside the prompt. The test was weak too: its focus was on the theme
+  already chosen, so Enter getting through would not have shown.
+- The changelog and the user docs said that every terminal shows an edit live. One whose preset sets the theme
+  changes on Apply. _Fixed._
+- Wording in the documentation, the design note and the hands-on steps. _Fixed._
+
+Accepted:
+
+- Holding an arrow key on a colour slider changes the colour of a theme being shown at the key repeat rate,
+  about 30 times a second on a fast setting. It is the user's own edit in
+  small steps, not two themes in turn, so the limit does not apply to it.
+- A hard link from `FREMINAL_CONFIG` to the user's file is not recognised on Windows, where the standard
+  library can compare only resolved paths; another spelling of the same path is recognised. A
+  harmless rename may then be refused.
+- A pane whose preset sets a custom theme does not preview an edit of that theme's colours; it gets them on
+  Apply. A pane whose preset sets its theme never previews (`R79.1` changes only the global theme).
+- A misspelled optional key in a theme is ignored, as in presets.
+- After Apply, Reload or a rename, a theme under a resting pointer is not previewed again until the pointer
+  moves. Rows that move under a resting pointer preview nothing either, which replaces an earlier entry here.
+- After a reload, focus in the list of the user's own themes goes to the first of them.
 
 ---
 
@@ -3637,6 +4091,292 @@ Task 265 adds no event of its own. Its recon found these gaps, by reading the co
   it never does. A move event is only useful once those are recorded too.
 
 Task 265 adds a second kind of change to cover besides the four moves: "stack with neighbor".
+
+### Task 259 decisions
+
+- **`R259.1` — record the resulting tree, not each action.** One event, `WindowLayout`, carries a whole
+  window: its tabs in order, each tab's split tree with ratios, the focused and the zoomed pane. The GUI
+  compares the live tree with the last one it recorded and writes the event when they differ; a reader
+  replaces that window's tree with it.
+  - _A move recorded as an action would make every reader reimplement `move_pane.rs`_, and a test that did
+    the same would share its faults and never see them.
+  - _The recorder drops events when its queue is full._ A lost action corrupts the tree from then on; a lost
+    layout is repaired by the next one. One that could not be queued is tried again.
+  - _New code that changes the tree is recorded without a call of its own._ The gaps this task closes are
+    event types that were defined and that no code ever wrote.
+- **What `R259.1` gives up, on purpose.** Someone debugging a recording will want the cause of a change, and
+  it is not in the file:
+  - the file shows what the layout became, not which action caused it;
+  - a change undone within one frame is not seen;
+  - a new pane's output can come before the layout that names the pane, by up to a frame.
+- **Three requirements come with it.** The last recorded layout must equal the tree the GUI has, tested and
+  proved by breaking the comparison. The decoder must accept output for a pane it has not been told about,
+  tested. With recording off the comparison must be structurally free: the recorder is an `Option` that is
+  `Some` only while a recording runs, so there is nothing to compare with and no tree is read. What remains
+  is one branch on that field.
+- **`R259.2` — one source of truth.** `PaneSplit`, `FocusChange`, `ZoomToggle`, `TabCreate`, `TabClose` and
+  `TabSwitch` are removed from the Rust types and their numbers (0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B) are
+  reserved in `FREC_FORMAT.md`. Nothing is renumbered: every type has an explicit number, and a payload is
+  tagged by name. No recording is lost either: a search of the history of the `freminal` crate finds no
+  code that ever wrote one, and the same search does find the types that were written. `PaneClose` stays
+  and is written for every pane that leaves the tree while its window stays open.
+- **`R259.3` — theme and settings changes are out of scope.** They alter neither the text nor the layout.
+  Home: `FUTURE_PLANS.md` B.128.
+- **`R259.4` — FREC stays at version 3**, and `FREC_FORMAT.md` says that new event types may be added
+  without a version change. Run against two hand-built files, the decoder as it was before this task read
+  the one marked 3, showing the new events as `Unknown(0x18)` with their contents, and refused the whole of
+  the one marked 4. _The cost:_ an older Rust `parse_recording` rejects a file holding an event it does not
+  know (read, not run). In this repository only tests and fuzzing call it.
+- **`R259.5` — five gaps the recon above missed are in scope.**
+  - Divider ratios, tab order, and the roughly 25 places that change the tree, some outside a normal frame.
+    `R259.1` absorbs all three: they are differences between two trees, so none needs an event of its own.
+  - A pane that starts at its final size sends no resize, so its size was never recorded. Each pane's PTY
+    thread now records the size it starts at (259.2).
+  - Reset Terminal does nothing to a pane whose child has ended. The event is written only when the reset
+    happens: a recording that claims a reset that did not happen misleads, which is worse than lacking it.
+- **`R259.6` — the cost of recording is accepted.** What everyone pays is 30 instructions a frame when not recording.
+  Recording is opt-in. While it runs, a frame costs 814 instructions when the layout is unchanged and about 14,000
+  when it changed, which recurs for as long as a divider is dragged. That is small against any plausible frame; no
+  figure is given, because a whole frame has not been measured.
+- **`R259.7` — the nesting limit of 128 is accepted, as a named constant with a boundary test.** Its job is to protect
+  a reader from a damaged or hostile file.
+  - The constant is `MAX_NESTING_DEPTH`. The tests are `layout_nesting_is_accepted_up_to_the_limit_and_no_further`
+    (121 splits decode, 122 are refused) and `header_nesting_is_accepted_up_to_the_limit_and_no_further` (119 and
+    120), both in `recording_parse_bounds.rs`. The refusal is `DepthLimitExceeded`.
+  - `sequence_decoder.py` has no limit of its own and relies on its library's. Checking it for this ruling found that
+    `--summary` skipped a layout it could not read and showed an older one as the last. It now says so.
+- **`R259.8` — the status goes from `In progress` to `Complete`, without `Pending merge`.** The lifecycle skill asks for
+  `Pending merge` once the pull request is open. It is 13 characters, and the status column of the task table in
+  `MASTER_PLAN.md` holds 11, so setting it means realigning every row, or `cargo xtask lint-markdown` fails. Task 184
+  did realign the table for it (`937c96ac`), and the change to `Complete` realigned it back (`16c43aab`). With several
+  branches editing the table, that is a conflict for each. The skill and the document disagree, and that is the
+  maintainer's to settle.
+
+### Task 259 subtasks
+
+They run in order, each committed before the next starts. Every new test is proved by breaking the code it
+covers.
+
+#### 259.1 — Format: the new event types
+
+_Scope:_ `freminal-terminal-emulator/src/recording.rs`, `freminal-terminal-emulator/tests/recording_parse_bounds.rs`,
+`fuzz/src/frec_blocks.rs`, `fuzz/dict/frec.dict`, `fuzz/seeds/frec_parse/`.
+
+- Add `WindowLayout { window: WindowSnapshot }` (0x18), `TerminalReset { pane_id: u32 }` (0x19) and
+  `ScrollbackClear { pane_id: u32 }` (0x1A). Remove the six types of `R259.2`; no other number changes.
+- `RecordingHandle::try_send` and `try_emit` return `EventQueued::{Queued, Dropped}`. `send` and `emit` keep
+  returning nothing: most callers have nothing to do about a drop, and the footer still counts it.
+- Tests: the new types round-trip; the removed numbers are unknown; the surviving numbers are pinned; a full
+  queue reports `Dropped`; a layout nested too deep to parse is an error and not a crash.
+- Fuzz: the harness stops using the removed types, a `WindowLayout` with a NaN ratio takes the place of the
+  `PaneSplit` one, and the seed that held removed types is rebuilt with the new ones.
+
+**Done.** Includes `259.C1`. A layout is accepted up to 121 nested splits and a header up to 119.
+
+#### 259.2 — PTY thread: reset, clear, and sizes the terminal really had
+
+_Scope:_ `freminal/src/gui/pty.rs`, `Documents/FUTURE_PLANS.md` (B.101 only).
+
+- `TerminalReset` when the reset happens, `ScrollbackClear` when the scrollback is cleared, each at its place
+  in the pane's output. A held pane writes no `TerminalReset`; that case has its own test.
+- `PaneResize` is written after the resize, with the size the emulator then has, and once when the pane's
+  thread starts, before any of its output.
+- Output applied after the child has exited is recorded too (`259.C3`).
+- This fixes the recording half of B.101 here and not in a cleanup sweep, as `R81.49` intended. The other
+  two places B.101 names keep their triggers.
+
+**Done.** Includes `259.C3`.
+
+#### 259.3 — The layout recorder
+
+_Scope:_ a new `freminal/src/gui/layout_recorder.rs`, `freminal/src/gui/mod.rs` (the module line),
+`freminal/src/gui/panes/mod.rs`, and `build_topology_snapshot` in `freminal/src/gui/recording.rs`, so that the
+header and a `WindowLayout` are built by the same code.
+
+- `LayoutRecorder` remembers the last layout written for each window, compares it with the live one without
+  building a snapshot, and writes `WindowLayout`, then `PaneClose` for each pane that left. It remembers a
+  layout only once it was queued.
+- Titles, sizes, directories and the window's pixel geometry do not cause an event. A pane's size in a layout
+  is the one it was last told, not the one in a snapshot that may not have been published yet.
+
+**Done**, in one commit with 259.4: until something calls the recorder it is unused code, which the lints refuse.
+
+#### 259.4 — Wiring
+
+_Scope:_ `freminal/src/gui/app_impl.rs`, `recording.rs`, `frame_drain.rs`, `mod.rs` and `layout_ops.rs` in
+`freminal/src/gui/`.
+
+- Record at the end of every frame and of every pass without one, for every window, and when a window is
+  created or closed and a recording starts. A new recording begins with a layout of every window, so a
+  file whose layouts are complete can be told from one written before this task.
+- The recorder never holds a recording handle: stopping a recording waits until every handle is gone.
+- Stopping a recording records the layout once more first, so a change made in that frame, or a layout the
+  queue had no room for, is not lost.
+- Starting and stopping take effect at the end of the frame, when every window is in the map again (`259.C5`).
+- The `PaneClose` written in `frame_drain.rs` goes; the recorder writes it.
+- Tests drive each action (split, close by key, menu and child exit, focus, zoom, divider, the four moves,
+  stack, and tab open, close, switch and reorder) and require the last recorded layout to equal the live
+  tree.
+
+**Done.** Includes `259.C5`, `259.C6` and `259.C7`. `App::update` cannot run in a test, so the call at the end of
+a real frame is only read; the hands-on checklist covers it. Splits and new tabs are put in the tree by the
+tests themselves, because the real ones start a shell.
+
+#### 259.5 — Cost
+
+_Scope:_ measurement; a benchmark if none covers it. Callgrind counts per frame with recording off and on.
+
+**Done.** Instructions per call (callgrind, two runs each), one window of 4 tabs with 4 panes in the active one:
+
+| Call                                 | Instructions    | Against the base |
+| ------------------------------------ | --------------- | ---------------- |
+| End of a frame, not recording        | 30              | +0.50%           |
+| End of a frame, recording, no change | 814             | +13.7%           |
+| End of a frame, recording, changed   | 13,817–14,114   | +233% to +237%   |
+| A 16-byte read, before and after     | 13,291 / 13,294 | +0.02%           |
+| A 4 KiB read, before and after       | 1,041,9xx both  | under 0.001%     |
+
+The base is chrome staging plus an empty window-command drain, 5,941 instructions. **None of these percentages is a
+share of a frame.** The base has no egui layout, shaping, drawing or GL, and no instruction count of a whole frame
+exists. What was accepted, and why, is `R259.6`.
+
+#### 259.6 — The decoder, and the first tests it has had
+
+_Scope:_ `sequence_decoder.py`, its new tests, and whatever runs them in CI.
+
+- Layouts printed readably, the two new pane events, `--pane` over layouts, the removed types dropped.
+- Tests, among them output for a pane no layout has named yet. The `freminal-frec-decoder` skill makes this
+  tool mandatory and it had no tests; the pull request says so.
+
+**Done.** Includes `259.C2` and `259.C8`. `cargo xtask test-decoder` runs the tests, in `cargo xtask ci`, before a
+commit and in CI.
+
+#### 259.7 — Documents
+
+_Scope:_ `Documents/FREC_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `docs/recording.md`, `changelog.d/`, and the
+hands-on checklist in this section.
+
+**Done.** Includes `259.C4`. `DESIGN_DECISIONS.md` also said that mouse moves are debounced, which was never built; it
+is corrected.
+
+#### 259.8 — Final review and full verification
+
+A `reviewer` over the whole branch, every finding fixed or scheduled, then `cargo xtask ci`,
+`cargo xtask changelog check` and `cargo xtask check-windows`.
+
+**Done.** The review found nothing blocking and eight smaller faults; all are fixed (`259.C10`, `259.C11`, and
+corrections to the documents).
+
+### Task 259 cleanup entries
+
+- **`259.C1` — a deeply nested pane tree in a recording overflows the parser's stack.** _Surface:_ 259.1, by the
+  test for a layout nested too deep. It predates this task: the file header holds the same tree. _Impact:_ in a
+  debug build on a 2 MiB thread, 351 nested splits crash the process, in the header and in a `WindowLayout`
+  alike (run). `rmp_serde` stops only at 1,024 levels, and a level costs about 6 KiB of stack. Only tests and
+  fuzzing call the parser. _Fix:_ `MAX_NESTING_DEPTH`, 128, for the header and for every event; a layout that
+  reached it would need about 120 panes nested in one tab. _Verification:_ boundary tests for both, and a fuzz
+  reproducer for each. _Fixed_ in 259.1.
+- **`259.C2` — `sequence_decoder.py` crashes on a file whose header is written as arrays.** _Surface:_ 259.1, on the
+  seed `v3_nan_float_event`; it did the same before the seed was rebuilt. _Impact:_ a traceback in place of a
+  message. Freminal always writes the header with field names, so no recording it made is affected. _Fix:_ say
+  that the header is not in the named form and exit 1. _Verification:_ a decoder test over that seed.
+  _Fixed_ in 259.6.
+- **`259.C3` — a program's last output can be missing from its recording.** _Surface:_ 259.2, by reading.
+  _Impact:_ output still queued when the child's exit is noticed goes to the screen (`drain_after_child_exit`)
+  and not to the recording. _Fix:_ one helper records and applies a chunk, on both paths. _Verification:_ a test
+  with output queued behind the exit, for a pane that closes and for one that is held. _Fixed_ in 259.2.
+- **`259.C4` — the notice in a held pane is not in the recording.** _Surface:_ 259.2, by reading. _Impact:_ the
+  screen shows how the child ended, and no event explains that text. It is Freminal's own and not the
+  program's, so recording it as output would mislead. _Fix:_ `FREC_FORMAT.md` says so. _Verification:_ reading.
+  _Fixed_ in 259.7.
+- **`259.C5` — a recording started from the GUI lacks the window it was started in.** _Surface:_ 259.4, by
+  reading. The recon above says such a recording stores the whole tree; that is wrong for this window.
+  _Impact:_ `update()` takes the window being drawn out of the map, and the header is built from the map in the
+  middle of that frame. With one window open the header describes nothing. _Fix:_ the toggle is carried out at
+  the end of the frame. _Verification:_ a test that toggles with the window out of the map: with
+  the old code the header had no window. _Fixed_ in 259.4.
+- **`259.C6` — a startup layout's first window may be announced twice.** _Surface:_ 259.4, by reading.
+  _Impact:_ two `WindowCreate` events for one window. _Fix:_ each way of building a window writes it once.
+  _Verification:_ from reading, and a step in the hands-on checklist: the code needs a real window. _Fixed_ in
+  259.4.
+- **`259.C7` — starting a recording can destroy the one before it.** _Surface:_ 259.4, by reading. _Impact:_ a
+  file is named after the second it was started in and an existing file is truncated, so stopping and starting
+  again within one second loses the first recording. _Fix:_ the name is reserved, with a number added when it
+  is taken. _Verification:_ a test with two recordings in the same second. _Fixed_ in 259.4.
+- **`259.C8` — `sequence_decoder.py --summary` crashes on a header whose layout has the wrong shape.** _Surface:_
+  259.6, by reading. It predates this task. _Impact:_ a traceback in place of the summary, for a file Freminal
+  did not write. _Fix:_ show the value and carry on. _Verification:_ decoder tests. _Fixed_ in 259.6.
+- **`259.C9` — the dev shells load `msgpack` built for another Python.** _Surface:_ 259.6. _Impact:_ `python3` is
+  3.14 and the package is the 3.13 one, so its compiled part is not used and decoding is slower. The results
+  are right. _Scheduled:_ `FUTURE_PLANS.md` B.129, because it changes `flake.nix`, after which every open shell
+  has to be entered again.
+- **`259.C10` — the last layout can be missing when a window or a recording ends.** _Surface:_ the final review,
+  which reproduced it. _Impact:_ if the queue was full on the last pass, the layout was tried once more at most:
+  not at all when a window closed or the application quit, and once when a recording was stopped, where 8 of 20
+  stops lost it. The test for quitting did not follow the real order, so it passed. _Fix:_ a window's final layout
+  waits for room, up to a limit. _Verification:_ tests with a full queue for all three endings. _Fixed_ in 259.8.
+- **`259.C11` — `sequence_decoder.py` crashes on output that is not a list of bytes.** _Surface:_ the final review,
+  over 510 damaged files. Most of it predates this task. _Impact:_ a traceback, for a file Freminal did not write.
+  _Fix:_ show the value; with `--raw-pty`, warn and exit 1. _Verification:_ decoder tests. _Fixed_ in 259.8.
+- **`259.C12` — stopping a recording can freeze the window if the disk is stuck.** _Surface:_ 259.8, by reading. It
+  predates this task. _Impact:_ `stop_recording` joins the writer thread on the GUI thread with no time limit.
+  Quitting has one, of 2 seconds. _Scheduled:_ `FUTURE_PLANS.md` B.130: the toast that says whether the file is
+  complete needs the result of that wait, so the fix changes when it appears.
+- **`259.C13` — the tests of the frame hook passed without it.** _Surface:_ CodeRabbit on #765, for one test. _Impact:_
+  since `259.C10` a stop writes the last layout itself, so with `record_layouts` removed from `finish_recording_pass`
+  every test that an action is recorded still passed (run). The tests for a pass without a frame and for a new window
+  had the same shape (run). _Fix:_ the test helper that stops a recording removes the recorder first, so a stop can write
+  nothing for any test that uses it. Each action is also followed by a second change in its own frame, and the file
+  must hold all three layouts in order. The order inside a stop, the panes losing the recording before the last layout
+  is written, now has a test too. _Verification:_ each of the four `record_layouts` calls that a test reaches was
+  removed, and the order in a stop reversed; each failed at least one test. The call to `finish_recording_pass` in
+  `App::update` is still covered only by the hands-on steps. _Fixed_ in 259.8.
+
+### Task 259 hands-on steps
+
+For the maintainer's validation run of v0.14.0, on a build of `main`. **No one has done any of this in a real window
+yet** (2026-12-30). No test calls `App::update`: removing its call to `finish_recording_pass` failed no test, and then
+steps 1, 2 and 4 record no layout and the recording key does nothing.
+
+"Before" says whether the step would also fail without Task 259, that is on `11dad194` or v0.13.4.
+
+**Setup.** Run the steps from a checkout, in its dev shell, which has what the decoder needs. "Decode it" means
+`python3 sequence_decoder.py --recording-path=FILE --events-only`, with the path from the toast or the command line. The
+decoder prints `|` for panes side by side, `/` for one above the other, `*` for the focused pane.
+
+1. **A recording started with a key follows the layout.** _Do:_ start Freminal with one window and press `Ctrl+Shift+R`.
+   Split to the right, split down, drag a divider, zoom and unzoom a pane, move a pane, and focus another. Open a second
+   tab, switch back, drag it to another place, and close it. Close a pane with its key. Press `Ctrl+Shift+R` and decode
+   the file. _Expect:_ a `WindowLayout` line for each step, matching what was on screen, and a `PaneClose` after the one
+   where a pane or tab went. The last layout is the window as you left it. _Before:_ **fails:** no such lines.
+   From reading.
+2. **The same with `--recording-path`.** _Do:_ `freminal --recording-path ~/zz-259.frec`, split once, open a tab, quit.
+   Decode it. _Expect:_ one `WindowCreate`, then a layout with one pane, then one for the split and one for the tab, and
+   no warning about truncation. _Before:_ **fails:** no layouts. From reading.
+3. **The starting layout has the window in it.** _Do:_ `--summary` on the file from step 1. _Expect:_ the window with its
+   tab and pane, and its last layout below. _Before:_ **fails:** no window at all. A test shows it.
+4. **A startup layout with two windows is announced once each.** _Do:_ save a layout with two windows, start with
+   `--layout` and `--recording-path`, quit, decode it. The same with a restored session. _Expect:_ exactly two
+   `WindowCreate` lines, with different numbers, and a layout for each window. _Before:_ **may fail:** the first window
+   twice. From reading.
+5. **Reset and clear.** _Do:_ while recording run `seq 200`, use Clear Scrollback, run `seq 3`, use Reset Terminal, type
+   `echo hi`. Decode without `--events-only`. _Expect:_ `ScrollbackClear` between the outputs of the two `seq`, and
+   `TerminalReset` before `echo hi`. _Before:_ **fails:** neither line. From reading.
+6. **A reset in a pane that is held open.** _Do:_ start with `--hold` and `--recording-path` and a program that ends at
+   once, such as `true`. Use Reset Terminal, then quit and decode. _Expect:_ the message that nothing was reset, and no
+   `TerminalReset` line. _Before:_ no line either. This checks that the recording does not claim a reset.
+7. **Two recordings in one second.** _Do:_ press `Ctrl+Shift+R` three times quickly, as separate presses, wait a moment,
+   and press it once more to stop the second recording. _Expect:_ two files. If the first and third press fell in the same
+   second, the second file ends in `-1.frec`; if not, try again. Both decode. _Before:_ **fails:** one file. A test shows
+   it.
+8. **Two windows.** _Do:_ while recording, open a second window, split in it, close it, then split in the first.
+   _Expect:_ each layout names its own window, `WindowClose` for the second, and no `PaneClose` for the panes that went
+   with it. _Before:_ **fails:** no layouts. From reading.
+9. **Nothing changes when not recording.** _Do:_ use Freminal without recording, and leave one window idle while another
+   records. _Expect:_ no difference in feel, and the idle window causes no processor use. _Before:_ the same.
+
+**Known gaps. Not faults if you meet them:** a theme change, a tab's custom name and tab groups are not in the file
+(`B.128`), and a new pane's first output may come just before the layout that names it.
 
 ---
 

@@ -65,7 +65,7 @@ use freminal_common::{
         TransparentBackgroundColors,
     },
     cursor::CursorVisualStyle,
-    themes::ThemePalette,
+    themes::SharedTheme,
 };
 
 /// The stretch of the active screen's buffer that a snapshot, or a search
@@ -631,7 +631,7 @@ pub struct TerminalSnapshot {
     ///
     /// Carried in the snapshot so the GUI can render with the user's chosen
     /// theme without holding any lock.
-    pub theme: &'static ThemePalette,
+    pub theme: SharedTheme,
 
     /// The fully resolved content colours: the theme, OSC 4 palette
     /// overrides and OSC 10/11/17/19 dynamic overrides folded into RGB.
@@ -970,7 +970,7 @@ impl TerminalSnapshot {
             prompt_rows: Arc::from([]),
             command_blocks: Arc::from(Vec::<CommandBlock>::new()),
             extra_cursors: Arc::new(ExtraCursors::empty()),
-            theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+            theme: SharedTheme::BuiltIn(&freminal_common::themes::CATPPUCCIN_MOCHA),
             resolved_colors: Arc::new(ResolvedColors::resolve(
                 &freminal_common::themes::CATPPUCCIN_MOCHA,
                 &ColorPalette::default(),

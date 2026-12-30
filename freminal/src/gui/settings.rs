@@ -3,11 +3,15 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use super::chrome_paint::surface::ChromeShape;
+use super::effective_theme::EffectiveTheme;
 use super::font_manager;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
+use super::settings_theme::{self, ThemeAccess, ThemePointing};
+use super::theme_editor::{ThemeDraft, ThemeEditor};
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
@@ -16,14 +20,15 @@ use freminal_common::colors::{
     resolve_transparent_background_colors, transparent_colors_from_text, transparent_colors_to_text,
 };
 use freminal_common::config::{
-    self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
-    TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
+    self, BackgroundImageMode, BreakCause, Config, ConfigError, ConfigLayerCandidates,
+    CursorShapeConfig, FileTransferPassword, GutterPosition, NextStart, OtherFiles, TabBarPosition,
+    TabTitlePolicy, UnfocusedCursorStyle,
 };
 use freminal_common::config_reference::SettingsGroup;
 pub use freminal_common::config_reference::SettingsTab;
 use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
-use freminal_common::themes;
+use freminal_common::themes::SharedTheme;
 use std::path::PathBuf;
 
 /// The result of showing the settings modal for one frame.
@@ -168,6 +173,72 @@ fn font_family_entries(monospace_families: &[String]) -> Vec<FontFamilyEntry> {
     entries
 }
 
+/// A line about the next start that was put on the status line.
+#[derive(Debug)]
+struct Notice {
+    /// What the status line was given.
+    message: String,
+    /// The draft it was said about, as [`SettingsModal::is_dirty`] sees it.
+    draft: String,
+}
+
+/// What the last save had to say about the next start.
+#[derive(Debug)]
+enum SaveNotice {
+    None,
+    /// It was refused. The other files are held to load until one goes
+    /// through.
+    Refused(Notice),
+    /// It went through over files that do not load.
+    SavedBroken(Notice),
+}
+
+impl SaveNotice {
+    const fn notice(&self) -> Option<&Notice> {
+        match self {
+            Self::None => None,
+            Self::Refused(notice) | Self::SavedBroken(notice) => Some(notice),
+        }
+    }
+}
+
+/// The status line for a save that `refusal` stopped.
+fn refusal_message(refusal: &ConfigError) -> String {
+    let ConfigError::BreaksNextStart {
+        path,
+        cause,
+        problem,
+    } = refusal
+    else {
+        return format!("Not saved: {refusal}");
+    };
+    let path = path.display();
+    let why = match cause {
+        BreakCause::Dependency => format!(
+            "{path} uses something this change renames or removes ({problem}). Correct that \
+             file or undo the change, then apply again."
+        ),
+        BreakCause::CustomThemesReplaced { theme } => format!(
+            "{path} has its own [custom_themes], which replaces yours whole, so the theme \
+             \"{theme}\" would be missing. Add it there or choose another theme."
+        ),
+        BreakCause::EditedSinceRead => format!(
+            "The config files were edited since freminal read them, and saving would undo \
+             that ({path}: {problem}). Use Reload Config, or restart freminal if that fails. \
+             Either discards the changes made here."
+        ),
+        BreakCause::DoesNotLoad => {
+            format!("{path} does not load ({problem}). Correct it, then apply again.")
+        }
+    };
+    format!("Not saved: freminal would not start next time. {why}")
+}
+
+/// The status line for a save over files that `broken` had already broken.
+fn already_broken_message(broken: &ConfigError) -> String {
+    format!("Saved, but freminal will not start next time: {broken}")
+}
+
 /// Persistent state for the settings modal.
 // Several independent UI flags (window-open, per-tab "pending action" one-shots
 // like test-notification / test-paste, recording state). Each is a distinct,
@@ -175,6 +246,12 @@ fn font_family_entries(monospace_families: &[String]) -> Vec<FontFamilyEntry> {
 // than clarify the modal's state.
 #[allow(clippy::struct_excessive_bools)]
 pub struct SettingsModal {
+    /// What the last save had to say about the next start.
+    notice: SaveNotice,
+
+    /// The warning of a save that closed the window, still to be shown.
+    closing_warning: Option<String>,
+
     /// Whether the modal window is currently visible.
     pub is_open: bool,
 
@@ -192,6 +269,14 @@ pub struct SettingsModal {
     /// the platform default.
     config_path: Option<PathBuf>,
 
+    /// The files a start without `--config` chooses its layers from, one of
+    /// which is the file saved to; empty with `--config`.
+    layer_candidates: ConfigLayerCandidates,
+
+    /// The config the session is running or last saved, to tell a save that
+    /// would break the other config files from files that are broken already.
+    committed: Config,
+
     /// Cached log directory display string, computed once when the modal is
     /// opened rather than on every UI frame (avoids repeated filesystem calls).
     log_dir_display: String,
@@ -200,12 +285,6 @@ pub struct SettingsModal {
     /// visible for browsing but Apply and Reset to Defaults are disabled.  The
     /// string is displayed as a banner explaining why editing is disabled.
     read_only_reason: Option<String>,
-
-    /// The OS colour-scheme preference at the time the modal was last opened or
-    /// `show()` / `show_standalone()` was called.  Used to resolve
-    /// `ThemeMode::Auto` to the correct active slug when constructing a
-    /// [`VisualPreview`].
-    os_color_scheme: ColorScheme,
 
     /// The [`VisualPreview`] matching the currently committed config —
     /// re-baselined by [`Self::open()`], [`Self::sync_from_config()`], and
@@ -230,7 +309,7 @@ pub struct SettingsModal {
     pub discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
 
     /// Set by `show_startup_tab` when the user clicks a delete button next to
-    /// a layout.  Consumed by `show_standalone` / `show` which return it as
+    /// a layout.  Consumed by `show_standalone` which returns it as
     /// `SettingsAction::DeleteLayout`.
     pending_delete_layout: Option<std::path::PathBuf>,
 
@@ -242,13 +321,13 @@ pub struct SettingsModal {
     /// required once per close attempt.
     baseline_toml: String,
 
-    /// Pending close request from Cancel, embedded X, or OS close.  When
+    /// Pending close request from Cancel or OS close.  When
     /// `Asking`, the settings UI renders a confirmation prompt instead of
     /// actually closing.  Cleared by Save / Discard / keep-open decisions.
     pending_close: PendingClose,
 
     /// Set by `show_notifications_tab` when the user clicks "Test
-    /// Notification".  Consumed by `show` / `show_standalone` which return it
+    /// Notification".  Consumed by `show_standalone` which returns it
     /// as `SettingsAction::TestNotification` so the app can route a sample
     /// notification through the draft `[notifications]` config.
     pending_test_notification: bool,
@@ -314,7 +393,7 @@ pub struct SettingsModal {
     word_characters_forward_dropped: usize,
 
     /// Set by `show_security_tab` when the user clicks "Test Paste".  Consumed
-    /// by `show` / `show_standalone` which return it as
+    /// by `show_standalone` which returns it as
     /// `SettingsAction::TestPaste` so the app can open the confirm dialog with
     /// sample content using the draft `[paste_guard]` config.
     pending_test_paste: bool,
@@ -322,6 +401,14 @@ pub struct SettingsModal {
     /// The state of the Presets tab. It edits `draft.presets`, and is made to
     /// forget its boxes whenever the draft is replaced.
     presets_editor: PresetsEditor,
+
+    /// The theme pointed at on the Theme tab. It is previewed in place of the
+    /// drafted one, and is never saved or committed.
+    theme_pointing: ThemePointing,
+
+    /// The state of the custom theme editor on the Theme tab. It edits the
+    /// draft, and is made to forget its boxes whenever that is replaced.
+    theme_editor: ThemeEditor,
 }
 
 impl SettingsModal {
@@ -334,10 +421,13 @@ impl SettingsModal {
             active_tab: SettingsTab::Font,
             status_message: None,
             config_path,
+            layer_candidates: ConfigLayerCandidates::default(),
+            committed: Config::default(),
+            notice: SaveNotice::None,
+            closing_warning: None,
             log_dir_display: String::new(),
             read_only_reason: None,
-            os_color_scheme: ColorScheme::Light,
-            committed_preview: VisualPreview::from_config(&Config::default(), ColorScheme::Light),
+            committed_preview: VisualPreview::from_config(&Config::default()),
             monospace_families: Vec::new(),
             key_recording: KeyRecordingState::Idle,
             discovered_layouts: Vec::new(),
@@ -359,7 +449,22 @@ impl SettingsModal {
             word_characters_forward_dropped: 0,
             pending_test_paste: false,
             presets_editor: PresetsEditor::new(),
+            theme_pointing: ThemePointing::default(),
+            theme_editor: ThemeEditor::new(),
         }
+    }
+
+    /// The files the next start chooses its config layers from, so that a
+    /// save they would not load with is refused.
+    #[must_use]
+    pub(super) fn with_layer_candidates(mut self, candidates: ConfigLayerCandidates) -> Self {
+        self.layer_candidates = candidates;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) const fn layer_candidates(&self) -> &ConfigLayerCandidates {
+        &self.layer_candidates
     }
 
     /// Replace the draft with `live_config` so that a subsequent `open()`
@@ -370,11 +475,43 @@ impl SettingsModal {
     /// Preserves the currently-selected tab and other transient UI state.
     pub(super) fn sync_from_config(&mut self, live_config: &Config) {
         self.draft = live_config.clone();
-        self.committed_preview = VisualPreview::from_config(live_config, self.os_color_scheme);
+        self.forget_notice();
+        // The reload replaced what was previewed.
+        self.theme_pointing.withdraw();
+        self.committed_preview = VisualPreview::from_config(live_config);
+        self.committed = live_config.clone();
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
+        self.theme_editor.forget(&mut self.status_message);
+    }
+
+    /// Forget what the last save had to say, and take it off the status line.
+    fn forget_notice(&mut self) {
+        if let Some(notice) = self.notice.notice()
+            && self.status_message.as_ref() == Some(&notice.message)
+        {
+            self.status_message = None;
+        }
+        self.notice = SaveNotice::None;
+    }
+
+    /// What a save said was about that draft, and goes once the draft is
+    /// another. After a refusal the other files are still held to load.
+    fn update_notice_status(&mut self) {
+        if let Some(notice) = self.notice.notice()
+            && self.status_message.as_ref() == Some(&notice.message)
+            && Self::serialize_for_baseline(&self.draft) != notice.draft
+        {
+            self.status_message = None;
+        }
+    }
+
+    /// The warning of the save that closed the window, to be shown where it
+    /// can still be read. It is given once.
+    pub(super) const fn take_closing_warning(&mut self) -> Option<String> {
+        self.closing_warning.take()
     }
 
     /// Make the word-character boxes show the draft again on the next frame,
@@ -402,6 +539,7 @@ impl SettingsModal {
     pub fn is_dirty(&self) -> bool {
         // A name that is refused is not in the draft, but closing loses it.
         self.presets_editor.has_unresolved(&self.draft.presets)
+            || self.theme_editor.has_unresolved(&self.draft.custom_themes)
             || Self::serialize_for_baseline(&self.draft) != self.baseline_toml
     }
 
@@ -432,7 +570,7 @@ impl SettingsModal {
     ///
     /// Returns `true` if the modal may close immediately (no pending edits),
     /// `false` if the caller should keep the window open so the user can
-    /// resolve the confirm prompt.  Callers include the embedded Cancel
+    /// resolve the confirm prompt.  Callers include the Cancel
     /// button and the egui window X — i.e. the modal closing *itself*.
     ///
     /// The owning terminal window's close path does not use
@@ -496,22 +634,14 @@ impl SettingsModal {
     ///
     /// `monospace_families` is the sorted, deduplicated list of the family names
     /// the font picker offers, as decided by `FontManager::enumerate_monospace_families`.
-    ///
-    /// `os_color_scheme` reflects the current OS light/dark preference and is used to
-    /// resolve `ThemeMode::Auto` to the correct active slug for the committed
-    /// `VisualPreview` baseline.
-    pub fn open(
-        &mut self,
-        live_config: &Config,
-        monospace_families: Vec<String>,
-        os_color_scheme: ColorScheme,
-    ) {
+    pub fn open(&mut self, live_config: &Config, monospace_families: Vec<String>) {
         self.draft = live_config.clone();
         self.active_tab = SettingsTab::Font;
         self.status_message = None;
+        self.notice = SaveNotice::None;
         self.monospace_families = monospace_families;
-        self.os_color_scheme = os_color_scheme;
-        self.committed_preview = VisualPreview::from_config(live_config, os_color_scheme);
+        self.committed_preview = VisualPreview::from_config(live_config);
+        self.committed = live_config.clone();
         self.log_dir_display = config::log_dir().map_or_else(
             || "(unable to determine log directory)".to_string(),
             |p| p.display().to_string(),
@@ -536,8 +666,10 @@ impl SettingsModal {
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
+        self.theme_editor.forget(&mut self.status_message);
         // A click held back for a later frame must not outlive its session.
         self.clear_pending_clicks();
+        self.theme_pointing = ThemePointing::default();
         self.is_open = true;
     }
 
@@ -550,10 +682,9 @@ impl SettingsModal {
         &mut self,
         live_config: &Config,
         monospace_families: Vec<String>,
-        os_color_scheme: ColorScheme,
         tab: SettingsTab,
     ) {
-        self.open(live_config, monospace_families, os_color_scheme);
+        self.open(live_config, monospace_families);
         self.active_tab = tab;
     }
 
@@ -565,32 +696,20 @@ impl SettingsModal {
         self.active_tab = tab;
     }
 
-    /// Show the modal window. Returns the action the caller should take.
+    /// Render the settings UI, filling the whole egui context: Settings is its
+    /// own OS window. Returns the action the caller should take.
     ///
     /// When `SettingsAction::Applied` is returned, the caller should:
     ///   1. Replace its live config with `self.applied_config()`.
     ///   2. Hot-reload any settings that can change at runtime.
-    ///
-    /// `os_color_scheme` is used to resolve `ThemeMode::Auto` for the
-    /// `VisualPreview` snapshot.
-    /// Render the settings UI as a standalone window (fills the entire egui context).
-    ///
-    /// Unlike `show()`, which creates a floating `egui::Window` inside a parent
-    /// terminal window, this method renders directly into a `CentralPanel`.
-    /// Used when the settings dialog is its own OS window.
-    pub fn show_standalone(
-        &mut self,
-        ctx: &egui::Context,
-        os_color_scheme: ColorScheme,
-    ) -> SettingsAction {
-        self.os_color_scheme = os_color_scheme;
+    pub fn show_standalone(&mut self, ctx: &egui::Context) -> SettingsAction {
         if !self.is_open {
             return SettingsAction::None;
         }
 
         let mut action = SettingsAction::None;
 
-        let preview_before = VisualPreview::from_config(&self.draft, self.os_color_scheme);
+        let preview_before = self.visual_preview();
 
         let mut root_ui = egui::Ui::new(
             ctx.clone(),
@@ -620,7 +739,7 @@ impl SettingsModal {
             }
 
             // --- Tab bar ---
-            self.show_tab_bar(ui, "settings_tab_bar_standalone");
+            self.show_tab_bar(ui);
 
             // --- Tab content ---
             // Both axes so horizontally-overflowing content (long labels,
@@ -645,6 +764,14 @@ impl SettingsModal {
             action = prompt_action;
         }
 
+        self.theme_editor
+            .update_status(&self.draft.custom_themes, &mut self.status_message);
+        self.update_notice_status();
+
+        if self.active_tab != SettingsTab::Theme {
+            self.theme_pointing.leave(ctx.input(|input| input.time));
+        }
+
         let result = self.resolve_frame_action(action, &preview_before);
         if self.has_pending_click() {
             // A click was held back so this frame's edit could be previewed
@@ -652,6 +779,18 @@ impl SettingsModal {
             ctx.request_repaint();
         }
         result
+    }
+
+    /// The theme pointed at that is previewed.
+    #[cfg(test)]
+    pub(super) fn theme_pointed(&self) -> Option<&str> {
+        self.theme_pointing.theme()
+    }
+
+    /// Whether a theme pointed at is still to be previewed.
+    #[cfg(test)]
+    pub(super) const fn theme_pointed_is_waiting(&self) -> bool {
+        self.theme_pointing.is_waiting()
     }
 
     /// Whether a click handled during the last frame is still waiting to be
@@ -669,9 +808,25 @@ impl SettingsModal {
         self.pending_test_paste = false;
     }
 
+    /// What to preview: the draft, with the theme pointed at standing in for
+    /// the drafted one.
+    fn visual_preview(&self) -> VisualPreview {
+        let draft = VisualPreview::from_config(&self.draft);
+        // Looked up in the draft each time, so that an edited colour of the
+        // pointed theme is previewed.
+        let pointed = self
+            .theme_pointing
+            .theme()
+            .and_then(|name| self.draft.custom_themes.resolve(name));
+        match pointed {
+            Some(palette) => draft.with_pointed_theme(palette),
+            None => draft,
+        }
+    }
+
     /// Decide the single [`SettingsAction`] a settings frame returns.
     ///
-    /// `preview_before` is the draft's [`VisualPreview`] sampled before the
+    /// `preview_before` is [`Self::visual_preview`] sampled before the
     /// frame was drawn. A frame returns exactly one action, and the next
     /// frame samples a new `preview_before` from the already-edited draft,
     /// so an edit that is not reported this frame is never previewed. When a
@@ -693,13 +848,15 @@ impl SettingsModal {
         preview_before: &VisualPreview,
     ) -> SettingsAction {
         if action == SettingsAction::Applied {
+            // Applying replaced what was previewed.
+            self.theme_pointing.withdraw();
             if !self.is_open {
                 self.clear_pending_clicks();
             }
             return action;
         }
 
-        let preview_after = VisualPreview::from_config(&self.draft, self.os_color_scheme);
+        let preview_after = self.visual_preview();
         let edit_to_preview = (preview_after != *preview_before).then_some(preview_after);
 
         if edit_to_preview.is_none() || !self.has_pending_click() {
@@ -750,107 +907,6 @@ impl SettingsModal {
         action
     }
 
-    // The main inline-modal entry point. Dominated by sequential preview /
-    // revert / dirty-state checks; splitting would scatter the apply-flow
-    // logic across opaque helpers.
-    #[allow(clippy::too_many_lines)]
-    pub fn show(&mut self, ctx: &egui::Context, os_color_scheme: ColorScheme) -> SettingsAction {
-        self.os_color_scheme = os_color_scheme;
-        if !self.is_open {
-            return SettingsAction::None;
-        }
-
-        let mut action = SettingsAction::None;
-        let mut open = self.is_open;
-
-        // Snapshot the previewable state before rendering so we can detect
-        // whether the user changed any of it this frame.
-        let preview_before = VisualPreview::from_config(&self.draft, self.os_color_scheme);
-
-        // Build an opaque window frame so the settings modal is never
-        // affected by background_opacity (which lowers window_fill alpha
-        // for compositor transparency).
-        let opaque_frame = {
-            let style = ctx.global_style();
-            let base = egui::Frame::window(&style);
-            let [r, g, b, _] = style.visuals.window_fill().to_array();
-            base.fill(egui::Color32::from_rgba_unmultiplied(r, g, b, 255))
-        };
-
-        egui::Window::new("Settings")
-            .collapsible(false)
-            .resizable(true)
-            .default_width(450.0)
-            .frame(opaque_frame)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                // --- Read-only banner ---
-                let is_read_only = self.read_only_reason.is_some();
-                if let Some(reason) = self.read_only_reason.clone() {
-                    Self::show_warning_banner(ui, &reason);
-                }
-
-                // --- Tab bar ---
-                self.show_tab_bar(ui, "settings_tab_bar_modal");
-
-                // --- Tab content ---
-                // Both axes so overflowed content is reachable without
-                // enlarging the modal. `max_height(300.0)` keeps the modal
-                // compact regardless of the selected tab's content size
-                // (keybindings, themes, etc.). Scrollbars only appear when
-                // content actually overflows.
-                egui::ScrollArea::both()
-                    .auto_shrink([false; 2])
-                    .max_height(300.0)
-                    .scroll_bar_visibility(
-                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                    )
-                    .show(ui, |ui| {
-                        // In read-only mode, disable all interactive widgets
-                        // so the user can browse but not edit.
-                        if is_read_only {
-                            ui.disable();
-                        }
-                        self.draw_active_tab(ui);
-                    });
-
-                ui.separator();
-
-                // --- Status message ---
-                if let Some(msg) = &self.status_message {
-                    let warn = ui.visuals().warn_fg_color;
-                    ui.colored_label(warn, msg);
-                }
-
-                self.show_action_buttons(ui, is_read_only, &mut action);
-            });
-
-        // Handle the X button on the window title bar.  When the user clicks
-        // X, egui sets `open = false`; route that through the guard too so
-        // the X respects unsaved changes.  If the guard vetoes the close,
-        // re-open the embedded window by leaving `is_open = true`.
-        if !open && self.is_open && !self.request_close() {
-            // Guard deferred the close — keep the window open so the
-            // confirm prompt can render on top.
-        } else if !open {
-            self.is_open = false;
-        }
-
-        // Render the unsaved-changes prompt on top of the settings UI.
-        let prompt_action = self.show_confirm_close_prompt(ctx);
-        if prompt_action == SettingsAction::Applied {
-            action = prompt_action;
-        }
-
-        let result = self.resolve_frame_action(action, &preview_before);
-        if self.has_pending_click() {
-            // A click was held back so this frame's edit could be previewed
-            // first; schedule the frame that delivers it.
-            ctx.request_repaint();
-        }
-        result
-    }
-
     /// Returns a reference to the draft config. Only meaningful after
     /// `SettingsAction::Applied` is returned.
     #[must_use]
@@ -866,25 +922,13 @@ impl SettingsModal {
         &self.draft.notifications
     }
 
-    /// Returns the active theme slug for the draft (unsaved) config, so the
-    /// settings window can style its own chrome with the theme the user is
-    /// currently previewing instead of the committed config's theme. Without
-    /// this the settings window keeps showing the old theme until Apply.
+    /// The active theme of the draft (unsaved) config, so the settings window
+    /// can style its own chrome with the theme the user is currently
+    /// previewing instead of the committed config's theme. Without this the
+    /// settings window keeps showing the old theme until Apply.
     #[must_use]
-    pub(super) fn draft_active_theme_slug(&self, os_color_scheme: ColorScheme) -> String {
-        self.draft.theme.active_slug(os_color_scheme).to_string()
-    }
-
-    /// The OS colour-scheme preference last observed by this modal (via
-    /// `open()` or the most recent `show()` / `show_standalone()` call).
-    ///
-    /// Used by callers that need to construct a [`VisualPreview`] reference
-    /// outside of the preview flow itself -- e.g. after "Reload Config" --
-    /// with the same OS preference the Settings window's own preview
-    /// snapshots use.
-    #[must_use]
-    pub(super) const fn os_color_scheme(&self) -> ColorScheme {
-        self.os_color_scheme
+    pub(super) fn draft_active_theme(&self, os_color_scheme: ColorScheme) -> SharedTheme {
+        EffectiveTheme::resolve(&self.draft, os_color_scheme).palette
     }
 
     /// The draft `[paste_guard]` config, so the "Test Paste" button can preview
@@ -904,7 +948,29 @@ impl SettingsModal {
         match self.active_tab {
             SettingsTab::Font => self.show_font_tab(ui),
             SettingsTab::Cursor => self.show_cursor_tab(ui),
-            SettingsTab::Theme => self.show_theme_tab(ui),
+            SettingsTab::Theme => {
+                let access = if self.read_only_reason.is_some() {
+                    ThemeAccess::ReadOnly
+                } else if self.pending_close == PendingClose::Asking {
+                    ThemeAccess::BehindPrompt
+                } else {
+                    ThemeAccess::Editable
+                };
+                let shape = ChromeShape::of(self.draft.chrome.profile);
+                let mut draft = ThemeDraft {
+                    custom_themes: &mut self.draft.custom_themes,
+                    theme: &mut self.draft.theme,
+                    presets: &mut self.draft.presets,
+                };
+                settings_theme::show(
+                    ui,
+                    &mut draft,
+                    &mut self.theme_editor,
+                    &mut self.theme_pointing,
+                    shape,
+                    access,
+                );
+            }
             SettingsTab::Shell => self.show_shell_tab(ui),
             SettingsTab::Presets => {
                 let access = if self.read_only_reason.is_some() {
@@ -912,8 +978,12 @@ impl SettingsModal {
                 } else {
                     PresetsAccess::Editable
                 };
-                self.presets_editor
-                    .show(ui, &mut self.draft.presets, access);
+                self.presets_editor.show(
+                    ui,
+                    &mut self.draft.presets,
+                    &self.draft.custom_themes,
+                    access,
+                );
                 self.presets_editor
                     .update_status(&self.draft.presets, &mut self.status_message);
             }
@@ -934,12 +1004,8 @@ impl SettingsModal {
     //  Tab implementations
     // -------------------------------------------------------------------------
 
-    /// Render the horizontally-scrolling tab selector bar. Shared between the
-    /// modal (`show`) and the standalone (`show_standalone`) renderers so the
-    /// scroll affordance behaviour stays consistent. `id_salt` must differ
-    /// between call sites to avoid egui id clashes when both renderers exist
-    /// in the same frame.
-    fn show_tab_bar(&mut self, ui: &mut Ui, id_salt: &'static str) {
+    /// Render the horizontally-scrolling tab selector bar.
+    fn show_tab_bar(&mut self, ui: &mut Ui) {
         // Use a non-floating (solid) scrollbar style scoped to this
         // ScrollArea so the horizontal scrollbar gets its own strip below
         // the tab buttons instead of floating over them and expanding on
@@ -953,7 +1019,7 @@ impl SettingsModal {
             scroll.bar_outer_margin = 0.0;
 
             egui::ScrollArea::horizontal()
-                .id_salt(id_salt)
+                .id_salt("settings_tab_bar")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1145,86 +1211,6 @@ impl SettingsModal {
             .clickable();
     }
 
-    fn show_theme_tab(&mut self, ui: &mut Ui) {
-        // ── Mode selector ──────────────────────────────────────────────────
-        ui.label("Theme Mode:");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.draft.theme.mode, ThemeMode::Dark, "Dark")
-                .clickable();
-            ui.selectable_value(&mut self.draft.theme.mode, ThemeMode::Light, "Light")
-                .clickable();
-            ui.selectable_value(
-                &mut self.draft.theme.mode,
-                ThemeMode::Auto,
-                "Auto (follow OS)",
-            )
-            .clickable();
-        });
-        ui.add_space(4.0);
-        if self.draft.theme.mode == ThemeMode::Auto {
-            ui.colored_label(
-                ui.visuals().weak_text_color(),
-                "Auto mode uses the dark theme when the OS is in dark mode,\nand the light theme when the OS is in light mode.",
-            );
-        }
-        ui.add_space(8.0);
-
-        // ── Dark theme picker ──────────────────────────────────────────────
-        let dark_display = themes::by_slug(&self.draft.theme.dark_name).map_or_else(
-            || self.draft.theme.dark_name.clone(),
-            |t| t.name.to_string(),
-        );
-        ui.label("Dark Theme:");
-        ComboBox::from_id_salt("theme_dark_name")
-            .selected_text(&dark_display)
-            .show_ui(ui, |ui| {
-                for theme in themes::all_themes() {
-                    ui.selectable_value(
-                        &mut self.draft.theme.dark_name,
-                        theme.slug.to_string(),
-                        theme.name,
-                    )
-                    .clickable();
-                }
-            })
-            .response
-            .clickable();
-        ui.add_space(4.0);
-        if let Some(theme) = themes::by_slug(&self.draft.theme.dark_name)
-            && self.draft.theme.mode != ThemeMode::Light
-        {
-            show_theme_preview(ui, theme);
-        }
-        ui.add_space(8.0);
-
-        // ── Light theme picker ─────────────────────────────────────────────
-        let light_display = themes::by_slug(&self.draft.theme.light_name).map_or_else(
-            || self.draft.theme.light_name.clone(),
-            |t| t.name.to_string(),
-        );
-        ui.label("Light Theme:");
-        ComboBox::from_id_salt("theme_light_name")
-            .selected_text(&light_display)
-            .show_ui(ui, |ui| {
-                for theme in themes::all_themes() {
-                    ui.selectable_value(
-                        &mut self.draft.theme.light_name,
-                        theme.slug.to_string(),
-                        theme.name,
-                    )
-                    .clickable();
-                }
-            })
-            .response
-            .clickable();
-        ui.add_space(4.0);
-        if let Some(theme) = themes::by_slug(&self.draft.theme.light_name)
-            && self.draft.theme.mode == ThemeMode::Light
-        {
-            show_theme_preview(ui, theme);
-        }
-    }
-
     fn show_shell_tab(&mut self, ui: &mut Ui) {
         ui.label("Shell Path:");
         let mut shell_text = self.draft.shell.path.clone().unwrap_or_default();
@@ -1348,7 +1334,7 @@ impl SettingsModal {
     ///
     /// Writes directly into `draft.chrome.profile`, so it is persisted on
     /// Apply like any other draft field. The top-level before/after
-    /// `VisualPreview` diff in `show` / `show_standalone` notices the change
+    /// `VisualPreview` diff in `show_standalone` notices the change
     /// and returns `SettingsAction::Preview` for a live restyle -- this
     /// picker does not need its own change-detection copy or one-shot signal.
     fn show_style_profile_picker(&mut self, ui: &mut Ui) {
@@ -1775,6 +1761,7 @@ impl SettingsModal {
         self.draft = Config::default();
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
+        self.theme_editor.forget(&mut self.status_message);
         self.status_message = Some("Reset to defaults (not saved yet)".to_string());
     }
 
@@ -1796,6 +1783,13 @@ impl SettingsModal {
         is_read_only: bool,
         action: &mut SettingsAction,
     ) {
+        // An id of its own: the status line above comes and goes, and a button
+        // whose id moved with it would lose the keyboard focus.
+        let row = egui::UiBuilder::new().scope_id(egui::Id::unique("settings_action_buttons"));
+        ui.scope_builder(row, |ui| self.show_action_row(ui, is_read_only, action));
+    }
+
+    fn show_action_row(&mut self, ui: &mut Ui, is_read_only: bool, action: &mut SettingsAction) {
         ui.horizontal(|ui| {
             let reset_btn = egui::Button::new("Reset to Defaults");
             if ui
@@ -3419,12 +3413,53 @@ impl SettingsModal {
             self.status_message = Some(problem);
             return SettingsAction::None;
         }
+        let mut draft = ThemeDraft {
+            custom_themes: &mut self.draft.custom_themes,
+            theme: &mut self.draft.theme,
+            presets: &mut self.draft.presets,
+        };
+        if let Some(problem) = self.theme_editor.block_save(&mut draft) {
+            self.active_tab = SettingsTab::Theme;
+            self.status_message = Some(problem);
+            return SettingsAction::None;
+        }
+        let others = match self.notice {
+            SaveNotice::None | SaveNotice::SavedBroken(_) => OtherFiles::MayBeBroken,
+            SaveNotice::Refused(_) => OtherFiles::MustLoad,
+        };
+        let warning = match config::check_next_start(
+            &self.draft,
+            &self.committed,
+            &self.layer_candidates,
+            others,
+        ) {
+            Ok(NextStart::Loads) => None,
+            Ok(NextStart::AlreadyBroken(broken)) => Some(already_broken_message(&broken)),
+            Err(refusal) => {
+                let message = refusal_message(&refusal);
+                self.status_message = Some(message.clone());
+                self.notice = SaveNotice::Refused(Notice {
+                    message,
+                    draft: Self::serialize_for_baseline(&self.draft),
+                });
+                return SettingsAction::None;
+            }
+        };
         match config::save_config(&self.draft, self.config_path.as_deref()) {
             Ok(()) => {
-                self.status_message = None;
+                if let Some(warning) = &warning {
+                    tracing::warn!("{warning}");
+                }
+                self.notice = warning.clone().map_or(SaveNotice::None, |message| {
+                    SaveNotice::SavedBroken(Notice {
+                        message,
+                        draft: Self::serialize_for_baseline(&self.draft),
+                    })
+                });
+                self.status_message = warning;
                 self.baseline_toml = Self::serialize_for_baseline(&self.draft);
-                self.committed_preview =
-                    VisualPreview::from_config(&self.draft, self.os_color_scheme);
+                self.committed_preview = VisualPreview::from_config(&self.draft);
+                self.committed = self.draft.clone();
                 self.pending_close = PendingClose::None;
                 SettingsAction::Applied
             }
@@ -3440,6 +3475,10 @@ impl SettingsModal {
         let action = self.commit_draft();
         if action == SettingsAction::Applied {
             self.is_open = false;
+            // The window closes before its status line can be read.
+            if let SaveNotice::SavedBroken(notice) = &self.notice {
+                self.closing_warning = Some(notice.message.clone());
+            }
         }
         action
     }
@@ -3452,7 +3491,8 @@ impl SettingsModal {
     /// path does.
     fn apply_without_dismissing(&mut self) -> SettingsAction {
         let action = self.commit_draft();
-        if action == SettingsAction::Applied {
+        // A warning about the save takes its place.
+        if action == SettingsAction::Applied && self.status_message.is_none() {
             self.status_message = Some("Settings applied.".to_string());
         }
         action
@@ -3863,47 +3903,10 @@ fn startup_layout_is_missing(
         .is_some_and(|name| freminal_common::layout::named_layout_index(discovered, name).is_none())
 }
 
-/// Paint a small colored rectangle as an inline swatch.
-fn color_swatch(ui: &mut Ui, (r, g, b): (u8, u8, u8), size: egui::Vec2) {
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
-}
-
-/// Render a compact color preview strip for the given theme.
-fn show_theme_preview(ui: &mut Ui, theme: &themes::ThemePalette) {
-    let swatch_size = egui::vec2(16.0, 16.0);
-
-    // Foreground / Background swatches.
-    ui.horizontal(|ui| {
-        ui.label("FG:");
-        color_swatch(ui, theme.foreground, swatch_size);
-        ui.add_space(4.0);
-        ui.label("BG:");
-        color_swatch(ui, theme.background, swatch_size);
-        ui.add_space(4.0);
-        ui.label("Cursor:");
-        color_swatch(ui, theme.cursor, swatch_size);
-    });
-    ui.add_space(4.0);
-
-    // 16 ANSI color swatches in two rows (normal + bright).
-    ui.label("ANSI Colors:");
-    ui.horizontal(|ui| {
-        for color in &theme.ansi[..8] {
-            color_swatch(ui, *color, swatch_size);
-        }
-    });
-    ui.horizontal(|ui| {
-        for color in &theme.ansi[8..] {
-            color_swatch(ui, *color, swatch_size);
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::config::ThemeMode;
 
     /// The raw text of the string literal that starts right after its opening
     /// quote in `after_quote`, and what follows its closing quote.
@@ -4156,7 +4159,7 @@ mod tests {
         let mut live = Config::default();
         live.tab_title.policy = TabTitlePolicy::Suffix;
         live.tab_title.separator = String::from(" / ");
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert_eq!(modal.draft.tab_title.policy, TabTitlePolicy::Suffix);
         assert_eq!(modal.draft.tab_title.separator, " / ");
@@ -4224,7 +4227,7 @@ mod tests {
         let mut live = Config::default();
         live.font.size = 20.0;
         live.scrollback.limit = 500;
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!((modal.draft.font.size - 20.0).abs() < f32::EPSILON);
@@ -4236,7 +4239,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut live = Config::default();
         live.font.size = 42.0;
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         modal.reset_draft_to_defaults();
         assert!((modal.draft.font.size - 12.0).abs() < f32::EPSILON);
@@ -4253,7 +4256,7 @@ mod tests {
         let mut live = Config::default();
         // Open with a non-default profile so a reset has something to change.
         live.chrome.profile = StyleProfile::Retro;
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         assert_eq!(modal.draft.chrome.profile, StyleProfile::Retro);
 
         modal.reset_draft_to_defaults();
@@ -4262,11 +4265,16 @@ mod tests {
     }
 
     #[test]
-    fn show_returns_none_when_closed() {
-        let modal = SettingsModal::new(None);
+    fn show_standalone_returns_none_when_closed() {
+        let mut modal = SettingsModal::new(None);
         assert!(!modal.is_open);
-        // When closed, show() returns None — we can't test this without egui
-        // context, but the logic is trivially verified by code inspection.
+        let mut action = None;
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                action = Some(modal.show_standalone(ui.ctx()));
+            })
+            .drop_without_applying_deltas();
+        assert_eq!(action, Some(SettingsAction::None));
     }
 
     #[test]
@@ -4284,12 +4292,7 @@ mod tests {
     fn open_to_tab_selects_requested_tab() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open_to_tab(
-            &cfg,
-            Vec::new(),
-            ColorScheme::Light,
-            SettingsTab::Keybindings,
-        );
+        modal.open_to_tab(&cfg, Vec::new(), SettingsTab::Keybindings);
         assert!(modal.is_open);
         assert_eq!(modal.active_tab, SettingsTab::Keybindings);
     }
@@ -4298,7 +4301,7 @@ mod tests {
     fn set_active_tab_switches_without_reopening() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert_eq!(modal.active_tab, SettingsTab::Font);
         modal.set_active_tab(SettingsTab::Keybindings);
         assert_eq!(modal.active_tab, SettingsTab::Keybindings);
@@ -4354,7 +4357,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut cfg = Config::default();
         cfg.command_blocks.gutter = GutterPosition::Off;
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert_eq!(modal.draft.command_blocks.gutter, GutterPosition::Off);
         modal.draft.command_blocks.gutter = GutterPosition::Left;
         let applied = modal.draft.clone();
@@ -4478,7 +4481,7 @@ mod tests {
     fn notification_settings_persist_through_draft() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         modal.draft.notifications.enabled = true;
         modal.draft.notifications.command_finished_template = "{command}".to_owned();
         modal.draft.bell.on_command_finished = true;
@@ -4754,7 +4757,7 @@ mod tests {
         assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
 
         let saved = modal.applied_config().clone();
-        modal.open(&saved, Vec::new(), ColorScheme::Light);
+        modal.open(&saved, Vec::new());
         word_frame(&ctx, &mut modal, Vec::new(), WORD_LABEL);
 
         assert_eq!(modal.word_characters_text, "ab");
@@ -4849,7 +4852,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut config = Config::default();
         config.selection.word_characters = WordCharacterSet::new(":");
-        modal.open(&config, Vec::new(), ColorScheme::Light);
+        modal.open(&config, Vec::new());
         let ctx = egui::Context::default();
 
         word_frame(&ctx, &mut modal, Vec::new(), WORD_LABEL);
@@ -4861,7 +4864,7 @@ mod tests {
     fn progress_enabled_persists_through_draft() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(modal.draft.progress.enabled, "default is enabled");
         modal.draft.progress.enabled = false;
         let applied = modal.draft.clone();
@@ -4872,14 +4875,15 @@ mod tests {
     fn test_notification_button_sets_pending_flag() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(!modal.pending_test_notification);
         // Simulate the button click side-effect.
         modal.pending_test_notification = true;
-        // The drain in `show`/`show_standalone` takes the flag and returns the
-        // action; emulate that here.
-        let drained = std::mem::take(&mut modal.pending_test_notification);
-        assert!(drained);
+        let preview_before = modal.visual_preview();
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::TestNotification
+        );
         assert!(!modal.pending_test_notification);
     }
 
@@ -4888,15 +4892,15 @@ mod tests {
     #[test]
     fn edit_and_test_paste_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_paste = true;
 
         let first = modal.resolve_frame_action(SettingsAction::None, &preview_before);
-        let expected = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let expected = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             first,
             SettingsAction::Preview(expected, PreviewTrigger::Edit)
@@ -4904,7 +4908,7 @@ mod tests {
         assert!(modal.has_pending_click(), "the click must not be dropped");
 
         // Next frame samples its baseline from the already-edited draft.
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         let second = modal.resolve_frame_action(SettingsAction::None, &preview_before);
         assert_eq!(second, SettingsAction::TestPaste);
         assert!(!modal.has_pending_click());
@@ -4913,9 +4917,9 @@ mod tests {
     #[test]
     fn edit_and_test_notification_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_notification = true;
@@ -4924,7 +4928,7 @@ mod tests {
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::Preview(_, PreviewTrigger::Edit)
         ));
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::TestNotification
@@ -4934,10 +4938,10 @@ mod tests {
     #[test]
     fn edit_and_delete_layout_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
         let path = std::path::PathBuf::from("layout.toml");
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_delete_layout = Some(path.clone());
@@ -4946,7 +4950,7 @@ mod tests {
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::Preview(_, PreviewTrigger::Edit)
         ));
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::DeleteLayout(path)
@@ -4958,9 +4962,9 @@ mod tests {
     #[test]
     fn closing_in_the_frame_of_an_edit_and_a_click_reverts_and_drops_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_notification = true;
@@ -4983,8 +4987,8 @@ mod tests {
     #[test]
     fn apply_and_a_click_in_one_frame_returns_applied_then_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        modal.open(&Config::default(), Vec::new());
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_test_notification = true;
 
         assert_eq!(
@@ -5005,8 +5009,8 @@ mod tests {
     #[test]
     fn apply_that_closes_the_session_returns_applied_and_drops_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        modal.open(&Config::default(), Vec::new());
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
         modal.pending_test_paste = true;
         modal.is_open = false;
@@ -5022,9 +5026,9 @@ mod tests {
     #[test]
     fn click_without_edit_is_delivered_immediately() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_test_paste = true;
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
@@ -5036,11 +5040,11 @@ mod tests {
     #[test]
     fn open_discards_a_held_back_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         modal.pending_test_paste = true;
         modal.pending_test_notification = true;
         modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         assert!(!modal.has_pending_click());
     }
 
@@ -5048,14 +5052,15 @@ mod tests {
     fn test_paste_button_sets_pending_flag() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(!modal.pending_test_paste);
         // Simulate the button click side-effect.
         modal.pending_test_paste = true;
-        // The drain in `show`/`show_standalone` takes the flag and returns
-        // `SettingsAction::TestPaste`; emulate that here.
-        let drained = std::mem::take(&mut modal.pending_test_paste);
-        assert!(drained);
+        let preview_before = modal.visual_preview();
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::TestPaste
+        );
         assert!(!modal.pending_test_paste);
     }
 
@@ -5063,7 +5068,7 @@ mod tests {
     fn draft_paste_guard_reflects_edits() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(modal.draft_paste_guard().enabled);
         // Edits to the draft are visible through the accessor used by the
         // "Test Paste" dispatch.
@@ -5077,42 +5082,42 @@ mod tests {
     }
 
     #[test]
-    fn draft_active_theme_slug_follows_draft_edits() {
+    fn draft_active_theme_follows_draft_edits() {
         // The settings window styles its own chrome from this accessor so a
         // theme picked in the dropdown previews live (before Apply). It must
         // reflect unsaved draft edits, honour the mode, and the OS colour-scheme arg.
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Dark);
+        modal.open(&cfg, Vec::new());
 
         // Defaults: dark mode in light/dark resolves to the dark/light name.
         assert_eq!(modal.draft.theme.mode, ThemeMode::Dark);
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Dark),
+            modal.draft_active_theme(ColorScheme::Dark).slug,
             "catppuccin-mocha"
         );
 
         // Editing the draft dark theme is reflected immediately.
         modal.draft.theme.dark_name = "dracula".to_string();
-        assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
+        assert_eq!(modal.draft_active_theme(ColorScheme::Dark).slug, "dracula");
 
         // In Light mode the light name wins regardless of the OS colour-scheme arg.
         modal.draft.theme.mode = ThemeMode::Light;
         modal.draft.theme.light_name = "catppuccin-latte".to_string();
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Dark),
+            modal.draft_active_theme(ColorScheme::Dark).slug,
             "catppuccin-latte"
         );
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Light),
+            modal.draft_active_theme(ColorScheme::Light).slug,
             "catppuccin-latte"
         );
 
         // In Auto mode the OS colour-scheme arg selects the dark vs light name.
         modal.draft.theme.mode = ThemeMode::Auto;
-        assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
+        assert_eq!(modal.draft_active_theme(ColorScheme::Dark).slug, "dracula");
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Light),
+            modal.draft_active_theme(ColorScheme::Light).slug,
             "catppuccin-latte"
         );
     }
@@ -5124,7 +5129,7 @@ mod tests {
             managed_by: Some("home-manager".to_string()),
             ..Config::default()
         };
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!(modal.read_only_reason.is_some());
@@ -5145,7 +5150,7 @@ mod tests {
 
         let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!(
@@ -5166,7 +5171,7 @@ mod tests {
 
         let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!(
@@ -5189,7 +5194,7 @@ mod tests {
             "Fira Code".to_string(),
             "JetBrains Mono".to_string(),
         ];
-        modal.open(&live, families.clone(), ColorScheme::Light);
+        modal.open(&live, families.clone());
 
         assert_eq!(modal.monospace_families, families);
     }
@@ -5197,10 +5202,10 @@ mod tests {
     #[test]
     fn sync_from_config_updates_draft_and_committed_preview() {
         let mut modal = SettingsModal::new(None);
-        // Seed the modal with an initial config via open() so os_color_scheme
-        // and committed_preview are initialised.
+        // Seed the modal with an initial config via open() so committed_preview
+        // is initialised.
         let initial = Config::default();
-        modal.open(&initial, Vec::new(), ColorScheme::Light);
+        modal.open(&initial, Vec::new());
         let initial_opacity = modal.committed_preview.background_opacity;
 
         // Build a mutated config and sync.  Use a distinguishable opacity
@@ -5215,7 +5220,7 @@ mod tests {
         );
         assert_eq!(
             modal.committed_preview,
-            VisualPreview::from_config(&reloaded, modal.os_color_scheme)
+            VisualPreview::from_config(&reloaded)
         );
     }
 
@@ -5223,7 +5228,7 @@ mod tests {
     fn is_dirty_false_after_open_and_true_after_edit() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(
             !modal.is_dirty(),
@@ -5244,7 +5249,7 @@ mod tests {
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         let mut modal = SettingsModal::new(Some(path));
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         modal.read_only_reason = None;
         (modal, dir)
     }
@@ -5298,7 +5303,7 @@ mod tests {
         );
         assert_eq!(
             modal.committed_preview,
-            VisualPreview::from_config(&modal.draft, modal.os_color_scheme),
+            VisualPreview::from_config(&modal.draft),
             "the applied state is the new revert target"
         );
     }
@@ -5316,7 +5321,7 @@ mod tests {
 
         modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
         assert!(modal.is_dirty());
-        let previewed = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let previewed = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             previewed
                 .diff_from(&modal.committed_preview)
@@ -5478,7 +5483,7 @@ mod tests {
         let path = dir.path().join("unwritable");
         std::fs::create_dir(&path).expect("create blocking dir");
         let mut modal = SettingsModal::new(Some(path));
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         modal.read_only_reason = None;
 
         modal.draft.ui.background_opacity = 0.5;
@@ -5501,7 +5506,7 @@ mod tests {
     fn request_close_closes_when_clean_and_defers_when_dirty() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         // Force writable state: on some CI environments the default config
         // path is not writable, which would otherwise short-circuit the
         // guard into read-only mode.
@@ -5512,7 +5517,7 @@ mod tests {
         assert!(!modal.is_open);
 
         // Dirty modal defers and sets the Asking state.
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         modal.read_only_reason = None;
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
@@ -5525,7 +5530,7 @@ mod tests {
     fn request_close_bypasses_guard_in_read_only_mode() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         // Force read-only and dirty.  Even when the draft differs, read-only
         // mode cannot apply anyway, so closing without a prompt is correct.
         modal.read_only_reason = Some("test: read-only".to_string());
@@ -5543,7 +5548,7 @@ mod tests {
         // Never opened.
         assert!(!modal.has_unsaved_changes());
 
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         modal.read_only_reason = None;
 
         // Open but clean.
@@ -5565,7 +5570,7 @@ mod tests {
     fn has_unsaved_changes_false_after_close() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         modal.read_only_reason = None;
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
@@ -5936,5 +5941,510 @@ mod tests {
         assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
         let saved = config::load_config(Some(&path)).expect("the saved config loads");
         assert_eq!(saved.security.kitty_file_transfer_password, None);
+    }
+
+    fn grey_theme(level: u8) -> freminal_common::custom_theme::CustomTheme {
+        let grey = freminal_common::custom_theme::ThemeColor::new(level, level, level);
+        freminal_common::custom_theme::CustomTheme {
+            foreground: grey,
+            background: grey,
+            ansi: [grey; 16],
+            cursor: None,
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        }
+    }
+
+    #[test]
+    fn the_drafted_custom_theme_styles_the_window_and_is_previewed() {
+        let mut modal = SettingsModal::new(None);
+        let mut cfg = Config::default();
+        cfg.custom_themes.set("mine".to_owned(), grey_theme(40));
+        cfg.theme.dark_name = "mine".to_owned();
+        modal.open(&cfg, Vec::new());
+        assert_eq!(
+            modal.draft_active_theme(ColorScheme::Dark).background,
+            (40, 40, 40)
+        );
+
+        modal
+            .draft
+            .custom_themes
+            .set("mine".to_owned(), grey_theme(41));
+
+        assert_eq!(
+            modal.draft_active_theme(ColorScheme::Dark).background,
+            (41, 41, 41)
+        );
+        assert_ne!(modal.visual_preview(), modal.committed_preview);
+    }
+
+    /// The pointed theme is looked up in the draft each time, so that a colour
+    /// edited while it is pointed at is previewed.
+    #[test]
+    fn an_edited_colour_of_the_pointed_theme_is_previewed() {
+        let mut modal = SettingsModal::new(None);
+        let mut cfg = Config::default();
+        cfg.custom_themes.set("mine".to_owned(), grey_theme(40));
+        modal.open(&cfg, Vec::new());
+        modal.theme_pointing.point_at("mine");
+        let before = modal.visual_preview();
+
+        modal
+            .draft
+            .custom_themes
+            .set("mine".to_owned(), grey_theme(41));
+        let after = modal.visual_preview();
+
+        assert_ne!(before, after);
+        assert_eq!(
+            after.theme.palette(ColorScheme::Light).background,
+            (41, 41, 41)
+        );
+    }
+
+    /// A window with the focus on the bottom bar's Apply button.
+    fn focused_on_apply() -> crate::gui::settings_theme::tests::Window {
+        let mut window = crate::gui::settings_theme::tests::Window::open("");
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: window.control("Apply"),
+            data: None,
+        };
+        window.frame(vec![egui::Event::AccessKitActionRequest(request)]);
+        window.settle();
+        assert_eq!(window.focus(), window.control("Apply"), "setup");
+        window
+    }
+
+    #[test]
+    fn apply_keeps_the_focus_when_the_status_line_appears() {
+        let mut window = focused_on_apply();
+        let apply = window.focus();
+
+        window.key(egui::Key::Enter);
+
+        assert!(window.shows("Settings applied."));
+        assert_eq!(window.control("Apply"), apply);
+        assert_eq!(window.focus(), apply);
+    }
+
+    #[test]
+    fn apply_keeps_the_focus_when_the_status_line_goes() {
+        let mut window = focused_on_apply();
+        window.modal.status_message = Some("Something to say.".to_owned());
+        window.settle();
+        let apply = window.focus();
+        assert_eq!(window.control("Apply"), apply, "setup");
+
+        window.modal.status_message = None;
+        window.settle();
+
+        assert!(!window.shows("Something to say."));
+        assert_eq!(window.focus(), apply);
+    }
+
+    #[test]
+    fn the_close_prompt_leaves_the_focus_where_it_was() {
+        let mut window = focused_on_apply();
+        let apply = window.focus();
+        window.modal.draft.theme.mode = ThemeMode::Light;
+
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+
+        assert!(window.shows("Save before closing?"));
+        assert_eq!(window.focus(), apply);
+    }
+
+    // ── Saves that would break the next start ────────────────────────
+
+    /// Settings on a user config with a theme `mine`, and a file applied
+    /// after it whose preset names that theme. `mine` has been renamed in
+    /// the draft.
+    fn renamed_under_a_later_preset() -> (
+        crate::gui::settings_theme::tests::Window,
+        std::path::PathBuf,
+    ) {
+        let grey = "\"#808080\"";
+        let ansi = [grey; 16].join(", ");
+        let user = format!(
+            "[custom_themes.mine]\nforeground = {grey}\nbackground = {grey}\nansi = [{ansi}]\n"
+        );
+        let mut window = crate::gui::settings_theme::tests::Window::open(&user);
+        let later = window.path.with_file_name("later.toml");
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"mine\"\n").expect("write");
+        window.modal.layer_candidates = ConfigLayerCandidates {
+            system: None,
+            user: Some(window.path.clone()),
+            freminal_config: Some(later.clone()),
+        };
+        let theme = window
+            .modal
+            .draft
+            .custom_themes
+            .remove("mine")
+            .expect("mine");
+        window
+            .modal
+            .draft
+            .custom_themes
+            .set("yours".to_owned(), theme);
+        window.settle();
+        (window, later)
+    }
+
+    /// Nothing was written or committed, and the draft is as it was.
+    fn assert_refused(
+        window: &crate::gui::settings_theme::tests::Window,
+        later: &std::path::Path,
+        on_disk: &[u8],
+    ) {
+        assert!(window.modal.is_open);
+        assert_eq!(std::fs::read(&window.path).expect("read"), on_disk);
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+        assert!(window.modal.draft.custom_themes.get("yours").is_some());
+        assert!(window.modal.is_dirty());
+        assert!(window.modal.committed.custom_themes.get("mine").is_some());
+        let message = window.modal.status_message.clone().expect("a message");
+        assert!(message.starts_with("Not saved:"), "{message}");
+        assert!(message.contains(&later.display().to_string()), "{message}");
+        assert!(message.contains("mine"), "{message}");
+        assert!(window.shows(&message), "on the status line");
+    }
+
+    #[test]
+    fn apply_and_ok_refuse_a_save_that_would_break_the_next_start() {
+        for button in ["Apply", "OK"] {
+            let (mut window, later) = renamed_under_a_later_preset();
+            let on_disk = std::fs::read(&window.path).expect("read");
+
+            window.activate(button);
+
+            assert_refused(&window, &later, &on_disk);
+        }
+    }
+
+    #[test]
+    fn the_close_prompts_save_refuses_it_too() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        let on_disk = std::fs::read(&window.path).expect("read");
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+
+        window.answer("Save");
+
+        assert_refused(&window, &later, &on_disk);
+    }
+
+    #[test]
+    fn the_same_apply_succeeds_once_the_other_file_is_corrected() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        window.activate("Apply");
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"yours\"\n").expect("write");
+
+        window.activate("Apply");
+
+        assert!(window.actions.contains(&SettingsAction::Applied));
+        assert!(window.saved().contains("yours"));
+        assert!(!window.modal.is_dirty());
+    }
+
+    #[test]
+    fn what_was_last_saved_is_what_the_other_files_are_judged_against() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"yours\"\n").expect("write");
+        window.activate("Apply");
+        // The later file now depends on what that Apply saved.
+        let theme = window
+            .modal
+            .draft
+            .custom_themes
+            .remove("yours")
+            .expect("yours");
+        window
+            .modal
+            .draft
+            .custom_themes
+            .set("theirs".to_owned(), theme);
+        window.actions.clear();
+
+        window.activate("Apply");
+
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+        let message = window.modal.status_message.clone().expect("a message");
+        assert!(message.contains("yours"), "{message}");
+        assert!(message.contains("renames or removes"), "{message}");
+    }
+
+    #[test]
+    fn a_reload_is_what_the_other_files_are_judged_against() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        // A reload brought in a config that defines `ours`, which the later
+        // file has come to need.
+        let mut reloaded = window.modal.committed.clone();
+        let theme = reloaded.custom_themes.remove("mine").expect("mine");
+        reloaded.custom_themes.set("ours".to_owned(), theme);
+        std::fs::write(&later, "[presets.work]\ndark_theme = \"ours\"\n").expect("write");
+        window.modal.sync_from_config(&reloaded);
+        window.modal.draft.custom_themes = Config::default().custom_themes;
+
+        window.activate("Apply");
+
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+    }
+
+    fn message(window: &crate::gui::settings_theme::tests::Window) -> String {
+        window.modal.status_message.clone().unwrap_or_default()
+    }
+
+    /// The later file names `mine` twice: in `[theme]` and in a preset.
+    fn mentioned_twice(dark_name: &str, preset: &str) -> String {
+        format!("[theme]\ndark_name = \"{dark_name}\"\n[presets.work]\ndark_theme = \"{preset}\"\n")
+    }
+
+    #[test]
+    fn a_half_corrected_file_is_still_refused_until_it_loads() {
+        let (mut window, later) = renamed_under_a_later_preset();
+        let on_disk = std::fs::read(&window.path).expect("read");
+        std::fs::write(&later, mentioned_twice("mine", "mine")).expect("write");
+        window.activate("Apply");
+        assert!(
+            message(&window).contains("theme.dark_name"),
+            "{}",
+            message(&window)
+        );
+
+        // Corrected in one place, then mistyped in the other.
+        for (preset, named) in [("mine", "presets.work"), ("yuors", "yuors")] {
+            std::fs::write(&later, mentioned_twice("yours", preset)).expect("write");
+
+            window.activate("Apply");
+
+            assert!(
+                message(&window).starts_with("Not saved"),
+                "{}",
+                message(&window)
+            );
+            assert!(message(&window).contains(named), "{}", message(&window));
+            assert_eq!(std::fs::read(&window.path).expect("read"), on_disk);
+        }
+
+        std::fs::write(&later, mentioned_twice("yours", "yours")).expect("write");
+        window.activate("Apply");
+        assert_eq!(message(&window), "Settings applied.");
+        assert!(matches!(window.modal.notice, SaveNotice::None));
+    }
+
+    /// The user corrects one of two mentions, so the files are broken before
+    /// the save as well as after it.
+    fn refused_then_half_corrected() -> (
+        crate::gui::settings_theme::tests::Window,
+        std::path::PathBuf,
+    ) {
+        let (mut window, later) = renamed_under_a_later_preset();
+        std::fs::write(&later, mentioned_twice("mine", "mine")).expect("write");
+        window.activate("Apply");
+        std::fs::write(&later, mentioned_twice("yours", "mine")).expect("write");
+        (window, later)
+    }
+
+    #[test]
+    fn reopening_or_reloading_stops_holding_the_files_to_load() {
+        let reopen: fn(&mut SettingsModal) = |modal| {
+            let draft = modal.draft.clone();
+            let committed = modal.committed.clone();
+            modal.open(&committed, Vec::new());
+            modal.draft = draft;
+        };
+        let reload: fn(&mut SettingsModal) = |modal| {
+            let draft = modal.draft.clone();
+            modal.sync_from_config(&modal.committed.clone());
+            assert_eq!(modal.status_message, None, "the refusal's message goes");
+            modal.draft = draft;
+        };
+        for start_again in [reopen, reload] {
+            let (mut window, _later) = refused_then_half_corrected();
+            start_again(&mut window.modal);
+            window.settle();
+
+            window.activate("Apply");
+
+            assert!(window.actions.contains(&SettingsAction::Applied));
+            assert!(
+                message(&window).starts_with("Saved, but freminal will not start next time: "),
+                "{}",
+                message(&window)
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusals_message_goes_when_the_draft_changes_and_the_hold_stays() {
+        let (mut window, later) = refused_then_half_corrected();
+        assert!(message(&window).starts_with("Not saved"));
+
+        window.modal.draft.font.size = 20.0;
+        window.settle();
+
+        assert_eq!(window.modal.status_message, None);
+        window.activate("Apply");
+        assert!(message(&window).contains(&later.display().to_string()));
+        assert!(!window.actions.contains(&SettingsAction::Applied));
+    }
+
+    #[test]
+    fn another_message_is_not_taken_off_with_a_refusal() {
+        let (mut window, _later) = refused_then_half_corrected();
+        window.modal.status_message = Some("Something else.".to_owned());
+
+        window.modal.draft.font.size = 20.0;
+        window.settle();
+
+        assert_eq!(message(&window), "Something else.");
+    }
+
+    /// Everything logged while `run` runs.
+    fn logged(run: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("the log").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = log.0.lock().expect("the log").clone();
+        String::from_utf8(bytes).expect("text")
+    }
+
+    #[test]
+    fn saving_over_broken_files_says_so_and_logs_it() {
+        for button in ["Apply", "OK"] {
+            let (mut window, later) = renamed_under_a_later_preset();
+            std::fs::write(&later, "[presets.work]\ndark_theme = \"gone\"\n").expect("write");
+            std::fs::write(&window.path, "[font\n").expect("write");
+
+            let log = logged(|| window.activate(button));
+
+            assert!(window.saved().contains("yours"), "{button}");
+            let expected = format!(
+                "Saved, but freminal will not start next time: {} would not load: ",
+                later.display()
+            );
+            assert!(
+                message(&window).starts_with(&expected),
+                "{}",
+                message(&window)
+            );
+            assert!(log.contains("WARN") && log.contains(&expected), "{log}");
+        }
+    }
+
+    #[test]
+    fn each_cause_has_its_own_words() {
+        let refusal = |cause| {
+            refusal_message(&ConfigError::BreaksNextStart {
+                path: "/x/later.toml".into(),
+                cause,
+                problem: Box::new(ConfigError::Validation("oops".to_owned())),
+            })
+        };
+
+        assert_eq!(
+            refusal(BreakCause::Dependency),
+            "Not saved: freminal would not start next time. /x/later.toml uses something this \
+             change renames or removes (Invalid configuration: oops). Correct that file or \
+             undo the change, then apply again."
+        );
+        assert_eq!(
+            refusal(BreakCause::CustomThemesReplaced {
+                theme: "copy".to_owned()
+            }),
+            "Not saved: freminal would not start next time. /x/later.toml has its own \
+             [custom_themes], which replaces yours whole, so the theme \"copy\" would be \
+             missing. Add it there or choose another theme."
+        );
+        assert_eq!(
+            refusal(BreakCause::EditedSinceRead),
+            "Not saved: freminal would not start next time. The config files were edited since \
+             freminal read them, and saving would undo that (/x/later.toml: Invalid \
+             configuration: oops). Use Reload Config, or restart freminal if that fails. \
+             Either discards the changes made here."
+        );
+        assert_eq!(
+            refusal(BreakCause::DoesNotLoad),
+            "Not saved: freminal would not start next time. /x/later.toml does not load \
+             (Invalid configuration: oops). Correct it, then apply again."
+        );
+    }
+
+    /// A window on a user config and a later file that is broken already, as
+    /// the user config is, so that a save goes through with a warning.
+    fn over_broken_files() -> crate::gui::settings_theme::tests::Window {
+        let (window, later) = renamed_under_a_later_preset();
+        std::fs::write(later, "[presets.work]\ndark_theme = \"gone\"\n").expect("write");
+        std::fs::write(&window.path, "[font\n").expect("write");
+        window
+    }
+
+    #[test]
+    fn a_saved_warning_goes_with_a_reload_or_another_draft() {
+        for change in [
+            (|modal: &mut SettingsModal| {
+                let committed = modal.committed.clone();
+                modal.sync_from_config(&committed);
+            }) as fn(&mut SettingsModal),
+            |modal| modal.draft.font.size = 20.0,
+        ] {
+            let mut window = over_broken_files();
+            window.activate("Apply");
+            assert!(message(&window).starts_with("Saved, but"), "setup");
+
+            change(&mut window.modal);
+            window.settle();
+
+            assert_eq!(window.modal.status_message, None);
+        }
+    }
+
+    #[test]
+    fn only_a_save_that_closes_the_window_leaves_a_warning_to_show() {
+        let mut window = over_broken_files();
+        window.activate("Apply");
+        assert_eq!(window.modal.take_closing_warning(), None, "Apply");
+
+        let mut window = over_broken_files();
+        window.activate("OK");
+        let warning = window.modal.take_closing_warning().expect("OK");
+        assert!(warning.starts_with("Saved, but"), "{warning}");
+        assert_eq!(window.modal.take_closing_warning(), None, "once");
+
+        let mut window = over_broken_files();
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+        window.answer("Save");
+        assert!(window.modal.take_closing_warning().is_some(), "the prompt");
+
+        // A sound save closes without one.
+        let (mut window, later) = renamed_under_a_later_preset();
+        std::fs::write(later, "[presets.work]\ndark_theme = \"yours\"\n").expect("write");
+        window.activate("OK");
+        assert_eq!(window.modal.take_closing_warning(), None);
     }
 }

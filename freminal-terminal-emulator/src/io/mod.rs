@@ -35,7 +35,7 @@ use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::{
     row_number::RowNumber, tchar::TChar, word_characters::WordCharacters,
 };
-use freminal_common::themes::ThemePalette;
+use freminal_common::themes::SharedTheme;
 
 use crate::reflow_log::ReflowGeneration;
 use crate::snapshot::{BufferExtent, OutputGeneration};
@@ -228,9 +228,8 @@ pub enum InputEvent {
     /// The user selected a new color theme in the Settings Modal.
     ///
     /// The PTY thread updates `handler.set_theme()` so subsequent snapshots
-    /// carry the new palette. All embedded themes are `'static` so this is
-    /// a zero-cost pointer update.
-    ThemeChange(&'static ThemePalette),
+    /// carry the new palette. Carrying it never copies the palette.
+    ThemeChange(SharedTheme),
     /// The terminal's effective colour scheme (the configured `[theme] mode`,
     /// or the OS preference when that mode is `auto`).
     ///

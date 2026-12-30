@@ -10,11 +10,12 @@
 use std::io::Write;
 
 use freminal_terminal_emulator::recording::{
-    BLOCK_HEADER_SIZE, EVENT_HEADER_SIZE, EventPayload, EventType, FLAG_DEFLATE_BLOCKS,
-    FOOTER_SIZE_V2, FOOTER_SIZE_V3, FREC_MAGIC, FREC_VERSION, FREC_VERSION_V2, FrecVersion,
-    HEADER_FIXED_SIZE, MAX_BLOCK_RAW_LEN, ParseError, ParseLimits, RecordingEvent,
-    RecordingMetadata, RecordingSplitDirection, SEEK_INDEX_ENTRY_SIZE, TopologySnapshot,
-    parse_recording_from_bytes, parse_recording_from_bytes_with_limits,
+    BLOCK_HEADER_SIZE, EVENT_HEADER_SIZE, EventPayload, EventQueued, EventType,
+    FLAG_DEFLATE_BLOCKS, FOOTER_SIZE_V2, FOOTER_SIZE_V3, FREC_MAGIC, FREC_VERSION, FREC_VERSION_V2,
+    FrecVersion, HEADER_FIXED_SIZE, MAX_BLOCK_RAW_LEN, MAX_NESTING_DEPTH, PaneNodeSnapshot,
+    PaneTreeSnapshot, ParseError, ParseLimits, RecordingEvent, RecordingHealth, RecordingMetadata,
+    RecordingSplitDirection, SEEK_INDEX_ENTRY_SIZE, TabSnapshot, TopologySnapshot, WindowSnapshot,
+    parse_recording_from_bytes, parse_recording_from_bytes_with_limits, start_recording,
 };
 
 fn metadata() -> RecordingMetadata {
@@ -397,6 +398,174 @@ fn v2_file_written_by_the_v2_writer_parses() {
 }
 
 // ---------------------------------------------------------------------------
+// v3 fixture with layout events, written by the v3 writer
+// ---------------------------------------------------------------------------
+
+// `fixtures/frec/v3_layout_events.frec` is also what the tests of
+// `sequence_decoder.py` read, and they expect its exact contents. After changing
+// `layout_fixture_events` or `layout_fixture_metadata`, regenerate it with
+//
+//   cargo test -p freminal-terminal-emulator --test recording_parse_bounds \
+//       regenerate_v3_layout_events_fixture -- --ignored
+//
+// and update the expected output in `test_sequence_decoder.py`.
+
+fn fixture_leaf(pane_id: u32, cols: u32, rows: u32) -> PaneNodeSnapshot {
+    PaneNodeSnapshot::Leaf {
+        pane_id,
+        cols,
+        rows,
+        cwd: (pane_id == 0).then(|| "/tmp".to_string()),
+        shell: Some("/bin/zsh".to_string()),
+        title: "zsh".to_string(),
+    }
+}
+
+fn fixture_split(
+    direction: RecordingSplitDirection,
+    ratio: f32,
+    first: PaneNodeSnapshot,
+    second: PaneNodeSnapshot,
+) -> PaneNodeSnapshot {
+    PaneNodeSnapshot::Split {
+        direction,
+        ratio,
+        first: Box::new(first),
+        second: Box::new(second),
+    }
+}
+
+const fn fixture_tab(
+    tab_id: u32,
+    node: PaneNodeSnapshot,
+    active_pane: u32,
+    zoomed_pane: Option<u32>,
+) -> TabSnapshot {
+    TabSnapshot {
+        tab_id,
+        window_id: 0,
+        pane_tree: PaneTreeSnapshot { node },
+        active_pane,
+        zoomed_pane,
+    }
+}
+
+const fn fixture_window(position: Option<(i32, i32)>, tabs: Vec<TabSnapshot>) -> WindowSnapshot {
+    WindowSnapshot {
+        window_id: 0,
+        position,
+        size: (1200, 800),
+        tabs,
+        active_tab: 0,
+    }
+}
+
+fn layout_fixture_metadata() -> RecordingMetadata {
+    let tab = fixture_tab(0, fixture_leaf(0, 120, 40), 0, None);
+    RecordingMetadata {
+        initial_topology: TopologySnapshot {
+            windows: vec![fixture_window(Some((10, 20)), vec![tab])],
+        },
+        ..metadata()
+    }
+}
+
+/// Pane 5 writes before any layout names it, then is split off pane 0, and ends
+/// up in a nested tree beside a second tab.
+fn layout_fixture_events() -> Vec<RecordingEvent> {
+    let two_panes = fixture_split(
+        RecordingSplitDirection::Horizontal,
+        0.5,
+        fixture_leaf(0, 60, 40),
+        fixture_leaf(5, 60, 40),
+    );
+    let three_panes = fixture_split(
+        RecordingSplitDirection::Horizontal,
+        0.5,
+        fixture_leaf(0, 60, 40),
+        fixture_split(
+            RecordingSplitDirection::Vertical,
+            0.25,
+            fixture_leaf(5, 60, 10),
+            fixture_leaf(6, 60, 30),
+        ),
+    );
+    let payloads = [
+        EventPayload::PtyOutput {
+            pane_id: 0,
+            data: b"\x1b[1mzero\r\n".to_vec(),
+        },
+        EventPayload::PtyOutput {
+            pane_id: 5,
+            data: b"early".to_vec(),
+        },
+        EventPayload::WindowLayout {
+            window: fixture_window(Some((10, 20)), vec![fixture_tab(0, two_panes, 5, None)]),
+        },
+        EventPayload::TerminalReset { pane_id: 0 },
+        EventPayload::ScrollbackClear { pane_id: 5 },
+        EventPayload::WindowLayout {
+            window: fixture_window(
+                None,
+                vec![
+                    fixture_tab(0, three_panes, 5, None),
+                    fixture_tab(1, fixture_leaf(7, 120, 40), 7, Some(7)),
+                ],
+            ),
+        },
+        EventPayload::PaneClose { pane_id: 6 },
+        EventPayload::WindowClose { window_id: 0 },
+    ];
+    payloads
+        .into_iter()
+        .zip(1_u64..)
+        .map(|(payload, n)| ev(n * 1000, payload))
+        .collect()
+}
+
+/// Record `layout_fixture_events` to `path` with the real writer.
+fn write_layout_fixture(path: &std::path::Path) {
+    let events = layout_fixture_events();
+    let (handle, mut join) =
+        start_recording(path, layout_fixture_metadata(), events.len()).expect("start recording");
+    for event in events {
+        assert_eq!(handle.try_send(event), EventQueued::Queued);
+    }
+    drop(handle);
+    join.join();
+    assert_eq!(join.health(), RecordingHealth::Writing);
+}
+
+fn assert_is_layout_fixture(bytes: &[u8]) {
+    let parsed = parse_recording_from_bytes(bytes).expect("layout recording parses");
+    assert_eq!(parsed.version, FrecVersion::V3);
+    assert_eq!(parsed.dropped_events, 0);
+    assert_eq!(parsed.metadata, layout_fixture_metadata());
+    assert_eq!(parsed.events, layout_fixture_events());
+}
+
+#[test]
+fn layout_events_written_by_the_writer_parse_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("layouts.frec");
+    write_layout_fixture(&path);
+    assert_is_layout_fixture(&std::fs::read(&path).expect("read recording"));
+}
+
+#[test]
+fn committed_layout_fixture_holds_the_expected_events() {
+    assert_is_layout_fixture(include_bytes!("fixtures/frec/v3_layout_events.frec"));
+}
+
+#[test]
+#[ignore = "rewrites the committed fixture; run it by name after changing its events"]
+fn regenerate_v3_layout_events_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/frec/v3_layout_events.frec");
+    write_layout_fixture(&path);
+}
+
+// ---------------------------------------------------------------------------
 // v3 builders
 // ---------------------------------------------------------------------------
 
@@ -559,47 +728,12 @@ fn first_half_payloads() -> Vec<EventPayload> {
             width_px: 1920,
             height_px: 1080,
         },
-        EventPayload::TabCreate {
-            window_id: 0,
-            tab_id: 1,
-            pane_id: 1,
-            cols: 80,
-            rows: 24,
-        },
-        EventPayload::TabClose {
-            window_id: 0,
-            tab_id: 1,
-        },
-        EventPayload::PaneSplit {
-            window_id: 0,
-            parent_pane: 0,
-            new_pane: 2,
-            direction: RecordingSplitDirection::Horizontal,
-            ratio: 0.5,
-            cols: 40,
-            rows: 24,
-        },
         EventPayload::PaneClose { pane_id: 2 },
     ]
 }
 
 fn second_half_payloads() -> Vec<EventPayload> {
     vec![
-        EventPayload::FocusChange {
-            window_id: 0,
-            tab_id: 0,
-            pane_id: 0,
-        },
-        EventPayload::ZoomToggle {
-            window_id: 0,
-            tab_id: 0,
-            pane_id: 0,
-            zoomed: true,
-        },
-        EventPayload::TabSwitch {
-            window_id: 0,
-            tab_id: 1,
-        },
         EventPayload::ThemeChange {
             theme_name: "Catppuccin Mocha".to_string(),
         },
@@ -664,7 +798,46 @@ fn second_half_payloads() -> Vec<EventPayload> {
             x: 200,
             y: 300,
         },
+        EventPayload::WindowLayout {
+            window: split_zoomed_window(),
+        },
+        EventPayload::TerminalReset { pane_id: 3 },
+        EventPayload::ScrollbackClear { pane_id: 4 },
     ]
+}
+
+/// A window with one tab split into two panes, the second of them zoomed.
+fn split_zoomed_window() -> WindowSnapshot {
+    let leaf = |pane_id| {
+        Box::new(PaneNodeSnapshot::Leaf {
+            pane_id,
+            cols: 40,
+            rows: 24,
+            cwd: None,
+            shell: Some("/bin/zsh".to_string()),
+            title: "zsh".to_string(),
+        })
+    };
+    WindowSnapshot {
+        window_id: 0,
+        position: Some((10, -20)),
+        size: (800, 600),
+        tabs: vec![TabSnapshot {
+            tab_id: 0,
+            window_id: 0,
+            pane_tree: PaneTreeSnapshot {
+                node: PaneNodeSnapshot::Split {
+                    direction: RecordingSplitDirection::Horizontal,
+                    ratio: 0.25,
+                    first: leaf(0),
+                    second: leaf(1),
+                },
+            },
+            active_pane: 1,
+            zoomed_pane: Some(1),
+        }],
+        active_tab: 0,
+    }
 }
 
 fn assert_parse_error(
@@ -720,7 +893,7 @@ fn v3_with_several_blocks_keeps_event_order() {
 #[test]
 fn v3_round_trips_every_event_type() {
     let events = every_event_type();
-    assert_eq!(events.len(), 23);
+    assert_eq!(events.len(), 20);
     let file = consistent_v3(std::slice::from_ref(&events));
     let parsed = parse_recording_from_bytes(&file).expect("parses");
     assert_eq!(parsed.events, events);
@@ -731,6 +904,197 @@ fn v3_reads_dropped_events_from_the_footer() {
     let file = build_v3(FLAG_DEFLATE_BLOCKS, &[], 0x0123_4567_89ab_cdef);
     let parsed = parse_recording_from_bytes(&file).expect("parses");
     assert_eq!(parsed.dropped_events, 0x0123_4567_89ab_cdef);
+}
+
+// ---------------------------------------------------------------------------
+// A pane tree nested too deep
+// ---------------------------------------------------------------------------
+
+/// Most nested splits a `WindowLayout` event and the header's topology can hold.
+const LAYOUT_SPLITS: usize = 121;
+const HEADER_SPLITS: usize = 119;
+
+/// A map header; every map written by hand here has fewer than sixteen entries.
+fn map(out: &mut Vec<u8>, entries: u8) {
+    out.push(0x80 | entries);
+}
+
+fn text(out: &mut Vec<u8>, value: &str) {
+    out.extend_from_slice(&pack(&value));
+}
+
+/// The `MessagePack` of a window whose one tab nests `depth` splits, each in the
+/// first child of the one above. Written byte by byte, because building or
+/// serialising such a tree would itself recurse `depth` times.
+fn nested_window(out: &mut Vec<u8>, depth: usize) {
+    /// A key and a value that is one byte: a small integer or `nil` (0xc0).
+    fn field(out: &mut Vec<u8>, key: &str, value: u8) {
+        text(out, key);
+        out.push(value);
+    }
+    fn leaf(out: &mut Vec<u8>) {
+        map(out, 1);
+        text(out, "Leaf");
+        map(out, 6);
+        field(out, "pane_id", 0);
+        field(out, "cols", 80);
+        field(out, "rows", 24);
+        field(out, "cwd", 0xc0);
+        field(out, "shell", 0xc0);
+        text(out, "title");
+        text(out, "");
+    }
+
+    map(out, 5);
+    field(out, "window_id", 0);
+    field(out, "position", 0xc0);
+    text(out, "size");
+    out.extend_from_slice(&[0x92, 0x01, 0x01]);
+    field(out, "active_tab", 0);
+    text(out, "tabs");
+    out.push(0x91);
+    map(out, 5);
+    field(out, "tab_id", 0);
+    field(out, "window_id", 0);
+    field(out, "active_pane", 0);
+    field(out, "zoomed_pane", 0xc0);
+    text(out, "pane_tree");
+    map(out, 1);
+    text(out, "node");
+    for _ in 0..depth {
+        map(out, 1);
+        text(out, "Split");
+        map(out, 4);
+        text(out, "direction");
+        text(out, "Horizontal");
+        text(out, "ratio");
+        out.extend_from_slice(&pack(&0.5_f32));
+        text(out, "second");
+        leaf(out);
+        text(out, "first");
+    }
+    leaf(out);
+}
+
+/// The payload of a `WindowLayout` event holding [`nested_window`].
+fn nested_layout_payload(depth: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    map(&mut out, 1);
+    text(&mut out, "WindowLayout");
+    map(&mut out, 1);
+    text(&mut out, "window");
+    nested_window(&mut out, depth);
+    out
+}
+
+/// A file whose header metadata has [`nested_window`] as its initial topology.
+fn v2_with_nested_header(depth: usize) -> Vec<u8> {
+    let mut metadata = Vec::new();
+    map(&mut metadata, 5);
+    text(&mut metadata, "freminal_version");
+    text(&mut metadata, "0");
+    text(&mut metadata, "created_at");
+    metadata.push(0);
+    text(&mut metadata, "term");
+    text(&mut metadata, "x");
+    text(&mut metadata, "scrollback_limit");
+    metadata.push(0);
+    text(&mut metadata, "initial_topology");
+    map(&mut metadata, 1);
+    text(&mut metadata, "windows");
+    metadata.push(0x91);
+    nested_window(&mut metadata, depth);
+
+    let mut frame = Frame::valid();
+    frame.declared_meta_len = u32::try_from(metadata.len()).expect("small");
+    frame.metadata = metadata;
+    frame.build()
+}
+
+/// A v3 file, consistent in every other way, holding one `WindowLayout` record.
+fn v3_with_layout_payload(payload: &[u8]) -> Vec<u8> {
+    let mut record = 5_u64.to_le_bytes().to_vec();
+    record.push(EventType::WindowLayout.to_u8());
+    record.extend_from_slice(&u32::try_from(payload.len()).expect("small").to_le_bytes());
+    record.extend_from_slice(payload);
+    let start = HEADER_FIXED_SIZE + pack(&metadata()).len();
+    build_v3_full(
+        FLAG_DEFLATE_BLOCKS,
+        &block(&record),
+        &[(5, u64::try_from(start).expect("small"))],
+        1,
+        0,
+    )
+}
+
+fn assert_too_deep(result: Result<impl std::fmt::Debug, ParseError>) {
+    assert_parse_error(
+        result,
+        |e| {
+            matches!(
+                e,
+                ParseError::Deserialize(rmp_serde::decode::Error::DepthLimitExceeded)
+            )
+        },
+        "DepthLimitExceeded",
+    );
+}
+
+#[test]
+fn v3_layout_nested_far_too_deep_is_an_error() {
+    // The control: the same hand-written bytes, nested a little, are a layout.
+    let shallow = v3_with_layout_payload(&nested_layout_payload(3));
+    let parsed = parse_recording_from_bytes(&shallow).expect("a shallow layout parses");
+    assert_eq!(
+        parsed.events[0].payload.event_type(),
+        EventType::WindowLayout
+    );
+
+    let deep = v3_with_layout_payload(&nested_layout_payload(200_000));
+    assert_too_deep(parse_recording_from_bytes(&deep));
+}
+
+#[test]
+fn header_nested_far_too_deep_is_an_error() {
+    let shallow = v2_with_nested_header(3);
+    let parsed = parse_recording_from_bytes(&shallow).expect("a shallow header parses");
+    assert_eq!(parsed.metadata.initial_topology.windows.len(), 1);
+
+    assert_too_deep(parse_recording_from_bytes(&v2_with_nested_header(200_000)));
+}
+
+#[test]
+fn layout_nesting_is_accepted_up_to_the_limit_and_no_further() {
+    assert_eq!(MAX_NESTING_DEPTH, 128);
+    let deepest = v3_with_layout_payload(&nested_layout_payload(LAYOUT_SPLITS));
+    parse_recording_from_bytes(&deepest).expect("the deepest accepted layout parses");
+    let one_more = v3_with_layout_payload(&nested_layout_payload(LAYOUT_SPLITS + 1));
+    assert_too_deep(parse_recording_from_bytes(&one_more));
+}
+
+#[test]
+fn header_nesting_is_accepted_up_to_the_limit_and_no_further() {
+    let deepest = v2_with_nested_header(HEADER_SPLITS);
+    parse_recording_from_bytes(&deepest).expect("the deepest accepted header parses");
+    assert_too_deep(parse_recording_from_bytes(&v2_with_nested_header(
+        HEADER_SPLITS + 1,
+    )));
+}
+
+#[test]
+fn committed_nested_reproducers_reach_the_depth_limit() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("fuzz")
+        .join("regressions")
+        .join("frec_parse");
+    for name in [
+        "layout-nested-stack-overflow",
+        "header-nested-stack-overflow",
+    ] {
+        let bytes = std::fs::read(dir.join(name)).expect("read reproducer");
+        assert_too_deep(parse_recording_from_bytes(&bytes));
+    }
 }
 
 // ---------------------------------------------------------------------------

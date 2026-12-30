@@ -75,7 +75,7 @@ use freminal_common::{
     host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
     pty_write::{FreminalTerminalSize, PtyWrite},
     term_name::TermName,
-    themes::ThemePalette,
+    themes::SharedTheme,
 };
 use kitty_keyboard_stack::KittyKeyboardStack;
 use pointer_shape_stack::PointerShapeStack;
@@ -890,13 +890,13 @@ impl TerminalHandler {
 
     /// Get the active theme palette.
     #[must_use]
-    pub const fn theme(&self) -> &'static ThemePalette {
+    pub const fn theme(&self) -> &SharedTheme {
         self.color_state.theme()
     }
 
     /// Set the active theme palette.
-    pub fn set_theme(&mut self, theme: &'static ThemePalette) {
-        self.color_state.set_theme(theme);
+    pub fn set_theme(&mut self, theme: impl Into<SharedTheme>) {
+        self.color_state.set_theme(theme.into());
     }
 
     /// Get the host-dependent capability facts.
@@ -6121,11 +6121,11 @@ mod tests {
     #[test]
     fn set_theme_changes_active_theme() {
         let mut handler = TerminalHandler::new(80, 24);
-        let original = handler.theme();
+        let original = handler.theme().clone();
         // Find a different theme
         let themes = freminal_common::themes::all_themes();
         let other = themes.iter().find(|t| t.name != original.name).unwrap();
-        handler.set_theme(other);
+        handler.set_theme(*other);
         assert_eq!(handler.theme().name, other.name);
     }
 

@@ -871,16 +871,16 @@ below capture _why_ the format is shaped this way.
    one `BufWriter<File>` to guarantee ordering and avoid multi-writer
    synchronization. PTY threads, GUI thread, and input thread all send to
    the channel; the writer drains it.
-5. **Mouse move debouncing.** `MouseMove` is coalesced to ~10 Hz with a
-   `coalesced_count` field so the information that the mouse was moving is
-   preserved without flooding the recording.
+5. **Mouse moves are not debounced.** The plan was to coalesce `MouseMove` to
+   ~10 Hz. That was never built: every move is written, and `coalesced_count`
+   is always 1.
 6. **Seek index retained despite no playback.** External tooling benefits
    enormously from random access — analyzing a long recording for a
    specific timestamp or topology event would otherwise require a full
    scan. The index is cheap to produce at finalization.
-7. **Topology events are first-class.** WindowCreate/TabCreate/PaneSplit etc
-   are distinct event types, not embedded in a metadata blob. This lets
-   analysis tools filter to topology-only with trivial code.
+7. **The layout is recorded as a result, not as actions.** The event types this
+   version defined for single changes were never written. See "Recording Layout
+   Changes (Task 259)".
 8. **`winit::window::WindowId` not serialized.** The opaque type is not
    serializable and could change representation across winit versions. A
    monotonic `u32` assigned per recording is stable and small.
@@ -8078,6 +8078,30 @@ passed: `--all-targets` turns dev-dependency features (`test-utils`) on for the 
 
 ---
 
+## Recording Layout Changes (Task 259)
+
+The events are in `FREC_FORMAT.md` ("Following the layout"). These are the reasons.
+
+- **One event carries a window's whole resulting layout** (`WindowLayout`), written when the live tree differs from
+  the last one recorded. The alternative was an event per action.
+  - An action such as moving a pane would make every reader reimplement Freminal's tree operations, and a test that
+    did the same would share their faults.
+  - The recorder drops events when its queue is full. A lost action leaves the tree wrong from then on; a lost layout
+    is repaired by the next one.
+  - About 25 places change the tree. Comparing needs no call at any of them, so a new one cannot be forgotten. Six
+    event types defined for single changes had never been written by any code, which is how the gap arose.
+- **What that gives up:** the cause of a change is not in the file, and a change undone within a frame is not seen.
+- **`LayoutRecorder` is an `Option` that is `Some` only while recording.** With no recording there is nothing to
+  compare with, so no tree is read. It must never hold a `RecordingHandle`: stopping waits until every handle is gone.
+- **Recording starts and stops at the end of a frame.** The window being drawn is out of the window map during its
+  frame, so a header built there lacked the window the user started the recording in.
+- **The format stays at version 3.** A version change makes readers refuse the whole file, while an unknown event type
+  can be stepped over.
+- **A reset that does nothing is not recorded.** A recording that claims a reset that did not happen misleads, which is
+  worse than one that lacks it.
+
+---
+
 ## Finishing a Recording on Fatal Exits (Task 234)
 
 Recordings are finished after `gui::run` returns, from the event loop's exit and from the panic
@@ -8491,6 +8515,71 @@ While an edited box holds something invalid, Apply, OK and the close prompt's Sa
 to it, because saving would silently keep the old value. A value that came from the file and was
 not edited is saved back as it was, even if the editor would refuse it, so that a config written by
 hand or by Nix never has to be repaired in order to change another setting.
+
+---
+
+## Custom Themes and Theme Preview (Task 79)
+
+A user's theme is a `[custom_themes.NAME]` table holding 22 colours. It can be named wherever a built-in
+theme can.
+
+### Interface colours are derived, never set
+
+A custom theme sets only what a terminal shows. The colours of menus, tabs and windows are derived, with
+main text forced to be readable (muted text keeps the lower limit it has under every theme), as are the
+cursor and selection colours it leaves out. A theme that made the Settings window unusable could not be put
+right from inside it. The cost is that a copy of a built-in theme which sets its interface colours can look
+slightly different there.
+
+### Themes are values, compared by palette
+
+`SharedTheme` is a built-in `&'static` palette or an `Arc` to one built at run time. Leaking run-time palettes
+would lose one for every frame of a slider drag. Two themes are compared by address and then by value, never
+by name, because editing a colour keeps the name. Each custom theme's `Arc` is built once, when the config is
+read or the theme is changed, so a lookup on a per-frame path costs one clone.
+
+### A built-in name is refused in Settings and accepted on load
+
+A config stops freminal only for something the user could have got wrong. A release that adds a built-in
+theme with the name of a user's own is not that, and on Windows the user would see no error. So such a name
+loads, with a warning in the log. Where it is the built-in's slug the user's theme is used.
+
+### A preview says what each window shows
+
+In `auto` mode windows can differ in their system preference, so a preview is either one theme pointed at, which
+every window shows, or what a draft resolves to for each preference. It holds palettes, not names. There
+is no separate revert: going back to what is committed ends the preview.
+
+What is pointed at is previewed after it has stayed the same for 200 ms. Moving across a list that alternates
+dark and light themes would otherwise flash every terminal, a photosensitivity risk. A pause of
+200 ms settles what is pointed at, and a preview starts no sooner than 500 ms after the last change of what
+is previewed. So any one second holds at most two starts and three
+ends, apart from a theme the user newly chooses or edits, which shows at once. The limit is on the rate itself:
+closing the routes to a flash one at a time was tried three times, and each time a review found another. A
+test with random input checks it.
+
+Only the user's own pointing starts a preview. One that ends for any other reason (Apply, Reload, a rename,
+rows moving under a resting pointer) stays ended until the pointer moves or a list is used with keys. A longer
+pause would not do: a key that repeats more slowly than the pause would still alternate two themes, and
+slow repeat is an accessibility setting.
+
+Settings writes only the user's file, and the `FREMINAL_CONFIG` file applied after it may name a theme the
+user has just renamed. So a save is first checked against the files the next start would read, and refused,
+naming the other file, if they would not load. If they load neither with the config already in use nor as they
+are on disk, they were broken before, and the save goes ahead with a warning: an unrelated fault must not
+stop every save. Both are asked, because a mistake made by hand in the user's file must not switch the check
+off, and an edit made to both files since they were read must not be lost. After a refusal the files must load
+before a save goes through, or a half-finished correction would count as broken before. A successful
+Reload Config, or reopening Settings, ends that.
+
+A missing theme does not fall back to a default, so a mistyped name is still reported at start.
+
+### One Tab stop for each list
+
+An inline list is one Tab stop with the arrow keys moving inside it. The 22 colours share one set of
+controls for the same reason: a set for each would be about 150 stops. Rows in several lists have accessible
+names that say which list they are in, which a screen reader can use once Task 89 connects egui's
+accessibility tree to the platform.
 
 ---
 

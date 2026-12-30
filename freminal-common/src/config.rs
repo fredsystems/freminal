@@ -17,11 +17,11 @@ use crate::buffer_states::modes::theme::ColorScheme;
 use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
+use crate::custom_theme::CustomThemesConfig;
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 pub use crate::parse_detail::ParseDetail;
 use crate::preset::PresetsConfig;
 use crate::term_name::{TermPlatform, validate_term_name};
-use crate::themes;
 
 // ---------------------------------------------------------------------------------------------
 //  Top-level Config Structure
@@ -36,7 +36,7 @@ pub struct Config {
     pub font: FontConfig,
     /// The cursor: its shape, blinking, trail animation and how it looks when a pane or window is not focused.
     pub cursor: CursorConfig,
-    /// The colour theme: which built-in palette to use, separately for dark and light, and whether to follow the operating system's light or dark preference.
+    /// The colour theme: which palette to use, built-in or one of `[custom_themes]`, separately for dark and light, and whether to follow the operating system's light or dark preference.
     pub theme: ThemeConfig,
     /// The program started in each new pane and the `TERM` value programs are told about.
     pub shell: ShellConfig,
@@ -79,6 +79,9 @@ pub struct Config {
     // "no presets", or deleting the last one would bring back those of an
     // earlier file such as the system config.
     pub presets: PresetsConfig,
+    /// Colour themes of your own, one `[custom_themes.NAME]` table each. `foreground`, `background` and `ansi` (16 colours) are required; `cursor`, `cursor_text`, `selection_bg` and `selection_fg` are optional. Every colour is written `"#rrggbb"`. A theme is named wherever a built-in one can be, by exactly the name of its table. A name must not be blank. One that a built-in theme has, whatever the case, is accepted with a warning in the log; where it is the built-in theme's name as written in `[theme]`, yours is used in its place. When more than one configuration file has a `[custom_themes]` section, the one read last is used on its own: themes from different files are not combined. There are none by default.
+    // Always written, even when empty, for the same reason as `presets`.
+    pub custom_themes: CustomThemesConfig,
     /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
@@ -133,6 +136,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             selection: SelectionConfig::default(),
             presets: PresetsConfig::default(),
+            custom_themes: CustomThemesConfig::default(),
             keybindings: KeybindingsConfig::default(),
             managed_by: None,
             startup: StartupConfig::default(),
@@ -2396,6 +2400,7 @@ struct ConfigPartial {
     pub keyboard: Option<KeyboardConfig>,
     pub selection: Option<SelectionConfig>,
     pub presets: Option<PresetsConfig>,
+    pub custom_themes: Option<CustomThemesConfig>,
     pub keybindings: Option<KeybindingsConfig>,
     pub managed_by: Option<String>,
     pub startup: Option<StartupConfig>,
@@ -2497,6 +2502,10 @@ impl Config {
         // remove a preset.
         if let Some(presets) = partial.presets {
             self.presets = presets;
+        }
+        // Replaced as a whole too, so that a later file can remove a theme.
+        if let Some(custom_themes) = partial.custom_themes {
+            self.custom_themes = custom_themes;
         }
         if let Some(keybindings) = partial.keybindings {
             // Merge override maps: later layers add to / overwrite earlier ones.
@@ -2610,13 +2619,13 @@ impl Config {
 
         // Validate the effective dark theme slug (also covers the deprecated `name` alias).
         let dark_slug = self.theme.effective_dark_name();
-        if themes::by_slug(dark_slug).is_none() {
+        if self.custom_themes.resolve(dark_slug).is_none() {
             return Err(ConfigError::Validation(format!(
                 "theme.dark_name (or legacy theme.name)=\"{dark_slug}\" is not a recognized theme slug"
             )));
         }
 
-        if themes::by_slug(&self.theme.light_name).is_none() {
+        if self.custom_themes.resolve(&self.theme.light_name).is_none() {
             return Err(ConfigError::Validation(format!(
                 "theme.light_name=\"{}\" is not a recognized theme slug",
                 self.theme.light_name
@@ -2624,6 +2633,10 @@ impl Config {
         }
 
         self.presets
+            .validate(&self.custom_themes)
+            .map_err(|error| ConfigError::Validation(error.to_string()))?;
+
+        self.custom_themes
             .validate()
             .map_err(|error| ConfigError::Validation(error.to_string()))?;
 
@@ -2695,6 +2708,16 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
+
+    /// What is about to be saved would not load together with another config
+    /// file, which is `path`.
+    #[error("{path} would not load: {problem}")]
+    BreaksNextStart {
+        path: PathBuf,
+        cause: BreakCause,
+        #[source]
+        problem: Box<Self>,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2749,20 +2772,287 @@ pub fn load_config_with_warnings(
 /// Returns `ConfigError` if any config file cannot be read or parsed, or if
 /// the final config is invalid.
 pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), ConfigError> {
-    let mut cfg = Config::default();
-    let mut warnings: Vec<String> = Vec::new();
+    load_layers_with(layers, load_partial)
+}
 
-    for path in layers {
-        let partial = load_partial(path, &mut warnings)?;
-        cfg.apply_partial(partial);
-    }
+/// Apply what `read` gives for each of `layers`, in order, to the defaults,
+/// and validate the result.
+fn load_layers_with(
+    layers: &[PathBuf],
+    read: impl FnMut(&Path, &mut Vec<String>) -> Result<ConfigPartial, ConfigError>,
+) -> Result<(Config, Vec<String>), ConfigError> {
+    let (mut cfg, mut warnings) = merge_layers_with(layers, read)?;
 
     cfg.shell.sanitize_term(&mut warnings);
     cfg.ui
         .warn_about_transparent_background_colors(&mut warnings);
     cfg.presets.warn_about_unusable_env(&mut warnings);
+    cfg.custom_themes.warn_about_built_in_names(&mut warnings);
     cfg.validate()?;
     Ok((cfg, warnings))
+}
+
+/// Apply what `read` gives for each of `layers`, in order, to the defaults.
+fn merge_layers_with(
+    layers: &[PathBuf],
+    mut read: impl FnMut(&Path, &mut Vec<String>) -> Result<ConfigPartial, ConfigError>,
+) -> Result<(Config, Vec<String>), ConfigError> {
+    let mut cfg = Config::default();
+    let mut warnings: Vec<String> = Vec::new();
+
+    for path in layers {
+        let partial = read(path, &mut warnings)?;
+        cfg.apply_partial(partial);
+    }
+
+    Ok((cfg, warnings))
+}
+
+/// How the other config files are judged before a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherFiles {
+    /// They may have been broken before this save, which is then not refused.
+    MayBeBroken,
+    /// A save has been refused for their sake, so they loaded until then.
+    /// Whatever they say now is not a reason to let one through.
+    MustLoad,
+}
+
+/// What [`check_next_start`] found of a save that may go ahead.
+#[derive(Debug)]
+pub enum NextStart {
+    /// The config files will load.
+    Loads,
+    /// They will not, and did not before this save either. The error is a
+    /// [`ConfigError::BreaksNextStart`].
+    AlreadyBroken(ConfigError),
+}
+
+/// Why a save would leave a config file that does not load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BreakCause {
+    /// The file uses something the change renames or removes.
+    Dependency,
+    /// The file has its own `[custom_themes]`, which replaces the user's
+    /// whole, so that this theme of theirs is not there.
+    CustomThemesReplaced { theme: String },
+    /// The files were edited since they were read, and load as they are: the
+    /// save would undo the edit.
+    EditedSinceRead,
+    /// The file does not load, whatever this change is: neither the config the
+    /// session runs nor the files as they are now load either.
+    DoesNotLoad,
+}
+
+/// Check that saving `new` leaves the config files loadable at the next start.
+///
+/// The save goes to the user config of `candidates`, and the files applied
+/// around it (the system config and the `FREMINAL_CONFIG` file) may depend on
+/// what it held: a theme it no longer defines, say. Nothing is written.
+///
+/// `committed` is the config the session was running or last saved. The files
+/// are already broken, which does not refuse the save unless `others` says
+/// otherwise, if they would not load with that in the user config and do not
+/// load as they are now. Candidates with no user config, as with `--config`,
+/// are never refused.
+///
+/// # Errors
+///
+/// [`ConfigError::BreaksNextStart`], naming the file that would no longer
+/// load.
+pub fn check_next_start(
+    new: &Config,
+    committed: &Config,
+    candidates: &ConfigLayerCandidates,
+    others: OtherFiles,
+) -> Result<NextStart, ConfigError> {
+    let Some(target) = candidates.user.as_deref() else {
+        return Ok(NextStart::Loads);
+    };
+    // A config that is invalid by itself is for `save_config` to report.
+    if new.validate().is_err() {
+        return Ok(NextStart::Loads);
+    }
+    let target = followed(target);
+    let layers: Vec<&Path> = [
+        candidates.system.as_deref(),
+        candidates.user.as_deref(),
+        candidates.freminal_config.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    // The file saved to will be there, whether or not it is yet.
+    .filter(|&path| is_same_file(path, &target) || path.is_file())
+    .collect();
+
+    let Err(problem) = load_with_saved(&layers, &target, new) else {
+        return Ok(NextStart::Loads);
+    };
+    let committed_loads = load_with_saved(&layers, &target, committed).is_ok();
+    let on_disk: Vec<PathBuf> = layers
+        .iter()
+        .filter(|path| path.is_file())
+        .map(|path| path.to_path_buf())
+        .collect();
+    let disk_loads = load_config_layers(&on_disk).is_ok();
+
+    // The `FREMINAL_CONFIG` file is at fault if the rest load without it.
+    let is_other = |path: &&Path| !is_same_file(path, &target);
+    let later = candidates.freminal_config.as_deref().filter(is_other);
+    let replaced = later
+        .and_then(|later| replaced_theme(&layers, &target, new, later).map(|theme| (later, theme)));
+    let (at_fault, cause) = if let Some((later, theme)) = replaced {
+        (Some(later), BreakCause::CustomThemesReplaced { theme })
+    } else {
+        // A file that cannot be read or parsed is the one the problem names.
+        let unreadable = match &problem {
+            ConfigError::Io { path, .. } | ConfigError::Parse { path, .. } => layers
+                .iter()
+                .copied()
+                .find(|&layer| layer == path)
+                .filter(is_other),
+            _ => None,
+        };
+        let at_fault = unreadable
+            .or_else(|| {
+                later.filter(|&later| {
+                    let without: Vec<&Path> =
+                        layers.iter().copied().filter(|&p| p != later).collect();
+                    load_with_saved(&without, &target, new).is_ok()
+                })
+            })
+            .or_else(|| candidates.system.as_deref().filter(is_other))
+            .or(later);
+        let cause = match (committed_loads, disk_loads) {
+            (true, _) => BreakCause::Dependency,
+            (false, true) => BreakCause::EditedSinceRead,
+            (false, false) => BreakCause::DoesNotLoad,
+        };
+        (at_fault, cause)
+    };
+    let Some(path) = at_fault else {
+        return Ok(NextStart::Loads);
+    };
+    let broken = ConfigError::BreaksNextStart {
+        path: std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+        cause,
+        problem: Box::new(problem),
+    };
+    if others == OtherFiles::MayBeBroken && !committed_loads && !disk_loads {
+        Ok(NextStart::AlreadyBroken(broken))
+    } else {
+        Err(broken)
+    }
+}
+
+/// A theme of `new` that would be named and not there because `later` has a
+/// `[custom_themes]` section of its own.
+fn replaced_theme(layers: &[&Path], target: &Path, new: &Config, later: &Path) -> Option<String> {
+    load_partial(later, &mut Vec::new()).ok()?.custom_themes?;
+    let contents = config_file_contents(new).ok()?;
+    let layers: Vec<PathBuf> = layers.iter().map(|path| path.to_path_buf()).collect();
+    let (merged, _) = merge_layers_with(&layers, |path, warnings| {
+        read_as_saved(path, target, &contents, warnings)
+    })
+    .ok()?;
+    let preset_themes = merged
+        .presets
+        .by_name
+        .values()
+        .flat_map(|preset| [preset.dark_theme.as_deref(), preset.light_theme.as_deref()])
+        .flatten();
+    [
+        merged.theme.effective_dark_name(),
+        merged.theme.light_name.as_str(),
+    ]
+    .into_iter()
+    .chain(preset_themes)
+    .find(|&name| {
+        merged.custom_themes.resolve(name).is_none() && new.custom_themes.get(name).is_some()
+    })
+    .map(str::to_owned)
+}
+
+/// Load `layers` as they would be with `saved` written to `target`.
+fn load_with_saved(layers: &[&Path], target: &Path, saved: &Config) -> Result<(), ConfigError> {
+    let contents = config_file_contents(saved)?;
+    let layers: Vec<PathBuf> = layers.iter().map(|path| path.to_path_buf()).collect();
+    load_layers_with(&layers, |path, warnings| {
+        read_as_saved(path, target, &contents, warnings)
+    })
+    .map(|_| ())
+}
+
+/// The layer `path` as it would be with `contents` written to `target`.
+fn read_as_saved(
+    path: &Path,
+    target: &Path,
+    contents: &str,
+    warnings: &mut Vec<String>,
+) -> Result<ConfigPartial, ConfigError> {
+    if !is_same_file(path, target) {
+        return load_partial(path, warnings);
+    }
+    parse_partial(contents).map_err(|error| ConfigError::Parse {
+        path: path.to_path_buf(),
+        detail: ParseDetail::new(&error, contents),
+    })
+}
+
+/// Whether writing to `target`, which [`followed`] gave, writes `path`.
+///
+/// Where both exist the files themselves are compared, so that a hard link, or
+/// another spelling on a file system that ignores case, is known for the same
+/// file. On Windows a hard link is not: the standard library gives no way to
+/// compare files there, only resolved paths.
+fn is_same_file(path: &Path, target: &Path) -> bool {
+    followed(path) == target || is_one_file(path, target)
+}
+
+#[cfg(unix)]
+fn is_one_file(first: &Path, second: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    matches!(
+        (fs::metadata(first), fs::metadata(second)),
+        (Ok(first), Ok(second)) if (first.dev(), first.ino()) == (second.dev(), second.ino())
+    )
+}
+
+#[cfg(not(unix))]
+fn is_one_file(first: &Path, second: &Path) -> bool {
+    matches!(
+        (fs::canonicalize(first), fs::canonicalize(second)),
+        (Ok(first), Ok(second)) if first == second
+    )
+}
+
+/// The file `path` leads to through symbolic links, whether or not it exists:
+/// writing to a link writes there.
+fn followed(path: &Path) -> PathBuf {
+    /// As many links as Linux follows in one path.
+    const MOST_LINKS: usize = 40;
+
+    let mut path = path.to_path_buf();
+    for _ in 0..MOST_LINKS {
+        let Ok(next) = fs::read_link(&path) else {
+            break;
+        };
+        // An absolute `next` replaces the directory.
+        path = match path.parent() {
+            Some(directory) => directory.join(next),
+            None => next,
+        };
+    }
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let directory = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    fs::canonicalize(directory).map_or_else(|_| path.clone(), |directory| directory.join(name))
 }
 
 /// The config files [`load_config_with_warnings`] reads for `explicit_path`.
@@ -2792,6 +3082,9 @@ pub struct ConfigFiles {
     pub explicit: Option<PathBuf>,
     /// The files to load, in order; empty when only the defaults apply.
     pub layers: Vec<PathBuf>,
+    /// The files `layers` were chosen from, which may name one that is not
+    /// there yet; empty with a `--config` path.
+    pub candidates: ConfigLayerCandidates,
 }
 
 impl ConfigFiles {
@@ -2799,8 +3092,19 @@ impl ConfigFiles {
     /// for it now (see [`config_layer_paths`]).
     #[must_use]
     pub fn discover(explicit: Option<PathBuf>) -> Self {
-        let layers = config_layer_paths(explicit.as_deref());
-        Self { explicit, layers }
+        // With a `--config` path nothing else is resolved: finding the user
+        // config path can create a directory.
+        let candidates = if explicit.is_some() {
+            ConfigLayerCandidates::default()
+        } else {
+            ConfigLayerCandidates::of_this_machine()
+        };
+        let layers = config_layer_paths_with(explicit.as_deref(), &candidates);
+        Self {
+            explicit,
+            layers,
+            candidates,
+        }
     }
 }
 
@@ -2901,8 +3205,7 @@ pub fn save_config(config: &Config, path: Option<&Path>) -> Result<(), ConfigErr
         create_dir_if_missing(parent);
     }
 
-    let toml_str =
-        toml::to_string_pretty(config).map_err(|e| ConfigError::Serialize(e.to_string()))?;
+    let toml_str = config_file_contents(config)?;
 
     let contents = if config.security.kitty_file_transfer_password.is_some()
         || config.presets.any_sets_env()
@@ -2915,6 +3218,11 @@ pub fn save_config(config: &Config, path: Option<&Path>) -> Result<(), ConfigErr
         path: target,
         source,
     })
+}
+
+/// The text [`save_config`] writes for `config`.
+fn config_file_contents(config: &Config) -> Result<String, ConfigError> {
+    toml::to_string_pretty(config).map_err(|e| ConfigError::Serialize(e.to_string()))
 }
 
 /// Serialize `config` to TOML for diff / dirty-check purposes.
@@ -3287,7 +3595,9 @@ pub(crate) mod test_env {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::custom_theme::{CustomTheme, ThemeColor};
     use crate::preset::{Preset, PresetEnv};
+    use crate::themes;
 
     /// Minimal wrapper used to assert the TOML key/value form of
     /// [`GutterPosition`] independent of the full [`Config`] document.
@@ -4841,6 +5151,19 @@ mode = "none"
             .presets
             .by_name
             .insert("work".to_owned(), preset.clone());
+        let gray = ThemeColor::new(1, 2, 3);
+        let custom_theme = CustomTheme {
+            foreground: gray,
+            background: gray,
+            ansi: [gray; 16],
+            cursor: Some(gray),
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        };
+        original
+            .custom_themes
+            .set("mine".to_owned(), custom_theme.clone());
         original
             .keybindings
             .overrides
@@ -5040,6 +5363,11 @@ mode = "none"
             Some(&preset),
             "presets section dropped"
         );
+        assert_eq!(
+            loaded.custom_themes.get("mine"),
+            Some(&custom_theme),
+            "custom_themes section dropped"
+        );
 
         // Exhaustiveness guard: this destructure has NO `..` rest pattern, so
         // adding a new field to `Config` breaks compilation here until the
@@ -5073,6 +5401,7 @@ mode = "none"
             keyboard: _,
             selection: _,
             presets: _,
+            custom_themes: _,
             keybindings: _,
             managed_by: _,
             startup: _,
@@ -7239,6 +7568,35 @@ path = "/tmp/my.frag"
     }
 
     #[test]
+    fn the_custom_theme_in_config_example_loads_and_can_be_named() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config_example.toml");
+        let contents = fs::read_to_string(&path).expect("read config_example.toml");
+        let block: String = contents
+            .lines()
+            .skip_while(|line| *line != "# [custom_themes.my-theme]")
+            .take_while(|line| line.starts_with('#'))
+            .flat_map(|line| [line.trim_start_matches("# "), "\n"])
+            .collect();
+
+        let cfg = Config::from_toml_str(&format!("{block}[theme]\ndark_name = \"my-theme\"\n"))
+            .expect("the example loads");
+
+        let theme = cfg.custom_themes.get("my-theme").expect("my-theme");
+        assert!(
+            theme.cursor.is_some()
+                && theme.cursor_text.is_some()
+                && theme.selection_bg.is_some()
+                && theme.selection_fg.is_some(),
+            "the example shows every key"
+        );
+        let shown = cfg
+            .custom_themes
+            .resolve(cfg.theme.effective_dark_name())
+            .expect("the theme resolves");
+        assert_eq!(shown.background, (0x1d, 0x21, 0x29));
+    }
+
+    #[test]
     fn load_config_with_warnings_reports_deprecated_routing_info() {
         use std::io::Write as _;
 
@@ -7878,5 +8236,581 @@ mod platform_directory_tests {
                 freminal.join("shell-integration")
             ))
         );
+    }
+}
+
+/// Whether a save would leave the config files loadable at the next start.
+#[cfg(test)]
+mod next_start_tests {
+    use super::*;
+    use crate::custom_theme::{CustomTheme, ThemeColor};
+    use crate::preset::Preset;
+
+    fn grey() -> CustomTheme {
+        let grey = ThemeColor::new(9, 9, 9);
+        CustomTheme {
+            foreground: grey,
+            background: grey,
+            ansi: [grey; 16],
+            cursor: None,
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        }
+    }
+
+    fn theme_toml(name: &str) -> String {
+        let ansi = ["\"#090909\""; 16].join(", ");
+        format!(
+            "[custom_themes.{name}]\nforeground = \"#090909\"\n\
+             background = \"#090909\"\nansi = [{ansi}]\n"
+        )
+    }
+
+    const PRESET: &str = "[presets.work]\ndark_theme = \"mine\"\n";
+    const DARK_NAME: &str = "[theme]\ndark_name = \"mine\"\n";
+
+    /// A system file, a user file and a `FREMINAL_CONFIG` file in a
+    /// directory of their own, each there only if it was given contents.
+    struct Files {
+        _dir: tempfile::TempDir,
+        candidates: ConfigLayerCandidates,
+    }
+
+    impl Files {
+        fn new(system: Option<&str>, user: Option<&str>, later: Option<&str>) -> Self {
+            let dir = crate::test_temp::tempdir().expect("tempdir");
+            let [system_path, user_path, later_path] =
+                ["system.toml", "user.toml", "later.toml"].map(|name| dir.path().join(name));
+            for (path, contents) in [
+                (&system_path, system),
+                (&user_path, user),
+                (&later_path, later),
+            ] {
+                if let Some(contents) = contents {
+                    fs::write(path, contents).expect("write");
+                }
+            }
+            Self {
+                candidates: ConfigLayerCandidates {
+                    system: Some(system_path),
+                    user: Some(user_path),
+                    freminal_config: Some(later_path),
+                },
+                _dir: dir,
+            }
+        }
+
+        fn user(&self) -> &Path {
+            self.candidates.user.as_deref().expect("a user path")
+        }
+
+        fn later(&self) -> &Path {
+            self.candidates.freminal_config.as_deref().expect("a path")
+        }
+
+        fn system(&self) -> &Path {
+            self.candidates.system.as_deref().expect("a path")
+        }
+
+        fn layers(&self) -> Vec<PathBuf> {
+            config_layer_paths_with(None, &self.candidates)
+        }
+
+        /// What a session started on these files is running.
+        fn running(&self) -> Config {
+            load_config_layers(&self.layers()).expect("they load").0
+        }
+
+        fn check(&self, new: &Config, committed: &Config) -> Result<NextStart, ConfigError> {
+            check_next_start(new, committed, &self.candidates, OtherFiles::MayBeBroken)
+        }
+    }
+
+    /// The file a refusal names.
+    fn refused(result: Result<NextStart, ConfigError>) -> PathBuf {
+        match result {
+            Err(ConfigError::BreaksNextStart { path, .. }) => path,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    /// Why a save was refused.
+    fn cause(result: Result<NextStart, ConfigError>) -> BreakCause {
+        match result {
+            Err(ConfigError::BreaksNextStart { cause, .. }) => cause,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    /// The file named for a save let through over broken files.
+    fn already_broken(result: Result<NextStart, ConfigError>) -> PathBuf {
+        match result {
+            Ok(NextStart::AlreadyBroken(ConfigError::BreaksNextStart { path, .. })) => path,
+            other => panic!("not already broken: {other:?}"),
+        }
+    }
+
+    fn renamed(config: &Config) -> Config {
+        let mut new = config.clone();
+        if let Some(theme) = new.custom_themes.remove("mine") {
+            new.custom_themes.set("yours".to_owned(), theme);
+        }
+        for preset in new.presets.by_name.values_mut() {
+            preset.dark_theme = Some("yours".to_owned());
+        }
+        if new.theme.dark_name == "mine" {
+            new.theme.dark_name = "yours".to_owned();
+        }
+        new
+    }
+
+    fn deleted(config: &Config) -> Config {
+        let mut new = config.clone();
+        new.custom_themes.remove("mine");
+        new.presets.by_name.clear();
+        if new.theme.dark_name == "mine" {
+            new.theme.dark_name = "nord".to_owned();
+        }
+        new
+    }
+
+    /// A copy of a theme, made and put in use as the dark theme.
+    fn copied(config: &Config) -> Config {
+        let mut new = config.clone();
+        new.custom_themes.set("copy".to_owned(), grey());
+        new.theme.dark_name = "copy".to_owned();
+        new
+    }
+
+    #[test]
+    fn a_rename_or_delete_a_later_file_depends_on_is_refused() {
+        for later in [PRESET, DARK_NAME] {
+            let files = Files::new(None, Some(&theme_toml("mine")), Some(later));
+            let running = files.running();
+            let before = fs::read(files.user()).expect("read");
+
+            for new in [renamed(&running), deleted(&running)] {
+                assert_eq!(refused(files.check(&new, &running)), files.later());
+            }
+            assert!(matches!(
+                files.check(&running, &running),
+                Ok(NextStart::Loads)
+            ));
+            assert_eq!(fs::read(files.user()).expect("read"), before);
+        }
+    }
+
+    #[test]
+    fn a_copy_a_later_file_would_take_away_is_refused() {
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(&theme_toml("theirs")));
+        let running = files.running();
+
+        let result = files.check(&copied(&running), &running);
+
+        assert_eq!(refused(result), files.later());
+    }
+
+    #[test]
+    fn the_error_names_the_file_and_the_problem() {
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+        let running = files.running();
+
+        let message = files
+            .check(&renamed(&running), &running)
+            .expect_err("refused")
+            .to_string();
+
+        assert_eq!(
+            message,
+            format!(
+                "{} would not load: Invalid configuration: \
+                 presets.work.dark_theme=\"mine\" is not a recognized theme slug",
+                files.later().display()
+            )
+        );
+    }
+
+    #[test]
+    fn the_cause_tells_a_dependency_from_a_replaced_section_and_an_edit() {
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+        let running = files.running();
+        let result = files.check(&renamed(&running), &running);
+        assert_eq!(cause(result), BreakCause::Dependency);
+
+        for later in [
+            theme_toml("theirs"),
+            format!("{PRESET}{}", theme_toml("mine")),
+        ] {
+            let files = Files::new(None, Some(&theme_toml("mine")), Some(&later));
+            let running = files.running();
+            let result = files.check(&copied(&running), &running);
+            assert_eq!(
+                cause(result),
+                BreakCause::CustomThemesReplaced {
+                    theme: "copy".to_owned()
+                }
+            );
+        }
+
+        // The same, where a preset is what names the theme.
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(&theme_toml("theirs")));
+        let running = files.running();
+        let mut new = running.clone();
+        new.custom_themes.set("copy".to_owned(), grey());
+        new.presets.by_name.insert(
+            "new".to_owned(),
+            Preset {
+                light_theme: Some("copy".to_owned()),
+                ..Preset::default()
+            },
+        );
+        assert_eq!(
+            cause(files.check(&new, &running)),
+            BreakCause::CustomThemesReplaced {
+                theme: "copy".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn hand_edits_to_both_files_that_load_are_not_undone() {
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+        let running = files.running();
+        fs::write(files.user(), theme_toml("fresh")).expect("write");
+        fs::write(files.later(), "[presets.work]\ndark_theme = \"fresh\"\n").expect("write");
+        assert!(load_config_layers(&files.layers()).is_ok(), "setup");
+        let mut new = running.clone();
+        new.font.size = 20.0;
+
+        let result = files.check(&new, &running);
+
+        assert_eq!(cause(result), BreakCause::EditedSinceRead);
+    }
+
+    #[test]
+    fn files_that_must_load_are_not_taken_for_broken_already() {
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+        let running = files.running();
+        fs::write(files.later(), "[presets.work]\ndark_theme = \"gone\"\n").expect("write");
+        let new = renamed(&running);
+        assert_eq!(already_broken(files.check(&new, &running)), files.later());
+
+        let result = check_next_start(&new, &running, &files.candidates, OtherFiles::MustLoad);
+
+        assert_eq!(refused(result), files.later());
+    }
+
+    #[test]
+    fn a_file_that_does_not_load_whatever_the_change_is_said_to_be_so() {
+        let system_keys = "[keybindings]\ncopy = \"no+such+key\"\n";
+        let user_keys = format!(
+            "{}[keybindings]\ncopy = \"Ctrl+Shift+C\"\n",
+            theme_toml("mine")
+        );
+        for broken in [
+            "[presets.work]\ndark_theme = \"yuors\"\n",
+            "[presets.work\n",
+        ] {
+            let files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+            let running = files.running();
+            fs::write(files.later(), broken).expect("write");
+            let mut new = running.clone();
+            new.font.size = 20.0;
+
+            let result = check_next_start(&new, &running, &files.candidates, OtherFiles::MustLoad);
+
+            match result {
+                Err(ConfigError::BreaksNextStart { path, cause, .. }) => {
+                    assert_eq!(path, files.later(), "{broken}");
+                    assert_eq!(cause, BreakCause::DoesNotLoad, "{broken}");
+                }
+                other => panic!("not refused: {other:?}"),
+            }
+        }
+
+        // The later file cannot be parsed, and the change also uncovers a bad
+        // binding in the system file: the problem found is the later file's.
+        let files = Files::new(Some(system_keys), Some(&user_keys), Some(PRESET));
+        let running = files.running();
+        fs::write(files.later(), "[presets.work\n").expect("write");
+        let mut new = running.clone();
+        new.keybindings.overrides.clear();
+        let result = check_next_start(&new, &running, &files.candidates, OtherFiles::MustLoad);
+        assert_eq!(refused(result), files.later());
+
+        // A system file that does not parse is named over a sound later one.
+        let files = Files::new(
+            None,
+            Some(&theme_toml("mine")),
+            Some("[font]\nsize = 14.0\n"),
+        );
+        let running = files.running();
+        fs::write(files.system(), "[font\n").expect("write");
+        let result = check_next_start(&running, &running, &files.candidates, OtherFiles::MustLoad);
+        assert_eq!(refused(result), files.system());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn freminal_config_hard_linked_to_the_user_file_sees_what_is_saved() {
+        let files = Files::new(None, Some(&theme_toml("mine")), None);
+        fs::hard_link(files.user(), files.later()).expect("link");
+
+        assert_the_saved_contents_are_used_both_times(&files);
+    }
+
+    /// The path to `path` from the working directory, which is not changed.
+    #[cfg(unix)]
+    fn from_here(path: &Path) -> PathBuf {
+        let here = env::current_dir().expect("a working directory");
+        let mut relative: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        relative.push(path.strip_prefix("/").expect("an absolute path"));
+        relative
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_named_by_a_relative_path_is_reported_by_an_absolute_one() {
+        let mut files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+        let running = files.running();
+        let relative = from_here(files.later());
+        assert!(relative.is_relative() && relative.is_file(), "setup");
+        files.candidates.freminal_config = Some(relative);
+
+        let path = refused(files.check(&renamed(&running), &running));
+
+        assert!(path.is_absolute(), "{path:?}");
+    }
+
+    #[test]
+    fn a_user_file_that_is_not_there_yet_is_still_checked() {
+        let files = Files::new(Some(&theme_toml("mine")), None, Some(PRESET));
+        let running = files.running();
+        assert!(
+            !files.layers().contains(&files.user().to_path_buf()),
+            "setup"
+        );
+
+        let result = files.check(&renamed(&running), &running);
+
+        assert_eq!(refused(result), files.later());
+    }
+
+    #[test]
+    fn the_system_file_is_named_when_it_is_the_one_that_would_not_load() {
+        // Key bindings are merged action by action, and a user file with
+        // none left has no section: the system file's bad one, which the user
+        // file was overriding, applies again.
+        let system = "[keybindings]\ncopy = \"no+such+key\"\n";
+        let user = "[keybindings]\ncopy = \"Ctrl+Shift+C\"\n";
+        let files = Files::new(Some(system), Some(user), None);
+        let running = files.running();
+        let mut new = running.clone();
+        new.keybindings.overrides.clear();
+
+        assert_eq!(refused(files.check(&new, &running)), files.system());
+
+        // And with a later file that is harmless.
+        fs::write(files.later(), "[font]\nsize = 14.0\n").expect("write");
+        assert_eq!(refused(files.check(&new, &running)), files.system());
+    }
+
+    /// With the user file applied twice over, the second time must be with
+    /// what is being saved too.
+    fn assert_the_saved_contents_are_used_both_times(files: &Files) {
+        let running = files.running();
+        // The new preset names a theme the old contents do not define.
+        let mut new = copied(&running);
+        new.presets.by_name.insert(
+            "new".to_owned(),
+            Preset {
+                dark_theme: Some("copy".to_owned()),
+                ..Preset::default()
+            },
+        );
+
+        assert!(matches!(files.check(&new, &running), Ok(NextStart::Loads)));
+    }
+
+    #[test]
+    fn freminal_config_naming_the_user_file_sees_what_is_saved() {
+        let mut files = Files::new(None, Some(&theme_toml("mine")), None);
+        files.candidates.freminal_config = files.candidates.user.clone();
+
+        assert_the_saved_contents_are_used_both_times(&files);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn freminal_config_linking_to_the_user_file_sees_what_is_saved() {
+        let files = Files::new(None, Some(&theme_toml("mine")), None);
+        std::os::unix::fs::symlink(files.user(), files.later()).expect("link");
+
+        assert_the_saved_contents_are_used_both_times(&files);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_user_file_that_is_not_there_yet_is_checked() {
+        let files = Files::new(Some(&theme_toml("mine")), None, None);
+        std::os::unix::fs::symlink(files.user(), files.later()).expect("link");
+        let running = files.running();
+
+        // Both layers will hold what is saved, which loads.
+        assert!(matches!(
+            files.check(&renamed(&running), &running),
+            Ok(NextStart::Loads)
+        ));
+        assert_eq!(followed(files.later()), followed(files.user()));
+    }
+
+    #[test]
+    fn files_that_are_broken_already_do_not_block_a_save() {
+        let broken: [(&str, &[u8]); 3] = [
+            ("a syntax error", b"[presets.work\n"),
+            (
+                "an unknown theme",
+                b"[presets.work]\ndark_theme = \"gone\"\n",
+            ),
+            ("not readable as text", b"\xff\xfe"),
+        ];
+        for (what, contents) in broken {
+            let files = Files::new(None, Some(&theme_toml("mine")), None);
+            let running = files.running();
+            fs::write(files.user(), "[font\n").expect("write");
+            fs::write(files.later(), contents).expect("write");
+
+            // Neither what the session runs nor what is there now loads.
+            let result = files.check(&renamed(&running), &running);
+
+            assert_eq!(already_broken(result), files.later(), "{what}");
+        }
+        // And one that is named but not there.
+        let files = Files::new(None, Some(&theme_toml("mine")), None);
+        let running = files.running();
+        assert!(matches!(
+            files.check(&renamed(&running), &running),
+            Ok(NextStart::Loads)
+        ));
+    }
+
+    #[test]
+    fn a_user_file_broken_by_hand_does_not_switch_the_check_off() {
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+        let running = files.running();
+        fs::write(files.user(), "[font\n").expect("write");
+
+        let result = files.check(&renamed(&running), &running);
+
+        assert_eq!(refused(result), files.later());
+    }
+
+    #[test]
+    fn a_config_that_is_invalid_by_itself_is_left_to_the_save() {
+        let files = Files::new(None, Some(&theme_toml("mine")), Some(PRESET));
+        let running = files.running();
+        let mut new = running.clone();
+        new.font.size = 0.0;
+
+        assert!(matches!(files.check(&new, &running), Ok(NextStart::Loads)));
+    }
+
+    #[test]
+    fn without_candidates_nothing_is_refused() {
+        let new = copied(&Config::default());
+
+        let result = check_next_start(
+            &new,
+            &Config::default(),
+            &ConfigLayerCandidates::default(),
+            OtherFiles::MayBeBroken,
+        );
+
+        assert!(matches!(result, Ok(NextStart::Loads)));
+    }
+
+    /// Every edit against every pair of healthy other files: a save is
+    /// refused exactly when the files it leaves would not load.
+    #[test]
+    fn a_save_is_refused_exactly_when_the_files_it_leaves_would_not_load() {
+        let font = "[font]\nsize = 14.0\n";
+        let their_theme = theme_toml("theirs");
+        let others = [
+            None,
+            Some(font),
+            Some(PRESET),
+            Some(DARK_NAME),
+            Some(&*their_theme),
+        ];
+        let edits: [fn(&Config) -> Config; 6] = [
+            Config::clone,
+            renamed,
+            deleted,
+            copied,
+            |config| {
+                let mut new = renamed(config);
+                new.presets.by_name.clear();
+                new
+            },
+            |config| {
+                let mut new = config.clone();
+                new.font.size = 20.0;
+                new
+            },
+        ];
+        let (mut saved, mut refusals) = (0, 0);
+        for system in others {
+            for later in others {
+                for (at, edit) in edits.iter().enumerate() {
+                    let user = theme_toml("mine");
+                    let files = Files::new(system, Some(&user), later);
+                    let Ok((running, _)) = load_config_layers(&files.layers()) else {
+                        continue;
+                    };
+                    let new = edit(&running);
+                    let verdict = files.check(&new, &running);
+                    save_config(&new, Some(files.user())).expect("the config saves");
+
+                    let loads = load_config_layers(&files.layers()).is_ok();
+
+                    assert_eq!(
+                        matches!(verdict, Ok(NextStart::Loads)),
+                        loads,
+                        "{system:?} {later:?} edit {at}"
+                    );
+                    if loads {
+                        saved += 1;
+                    } else {
+                        refusals += 1;
+                    }
+                }
+            }
+        }
+        assert!(saved > 20 && refusals > 5, "{saved} {refusals}");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn discovery_keeps_the_candidates_and_resolves_none_for_a_given_path() {
+        use super::test_env::{EnvVarGuard, lock_env};
+
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let later = dir.path().join("later.toml");
+        let _lock = lock_env();
+        let _later = EnvVarGuard::set(FREMINAL_CONFIG_ENV, &later);
+        let _home = EnvVarGuard::set("XDG_CONFIG_HOME", dir.path());
+
+        let found = ConfigFiles::discover(None);
+        let given = ConfigFiles::discover(Some(later.clone()));
+
+        assert_eq!(found.candidates.freminal_config.as_deref(), Some(&*later));
+        assert_eq!(
+            found.candidates.user,
+            Some(dir.path().join("freminal").join("config.toml"))
+        );
+        assert_eq!(found.candidates.system, system_config_path());
+        assert_eq!(given.candidates, ConfigLayerCandidates::default());
+        assert_eq!(given.layers, [later]);
     }
 }

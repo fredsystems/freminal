@@ -47,8 +47,8 @@ use freminal::gui::terminal::damage_bench::{
 };
 use freminal::gui::terminal::dirty_bench::{BenchImage, DirtyFrame, DirtyFrameScenario};
 use freminal::gui::window_bench::{
-    ChromeVerdict, DrainFixture, PlainRect, PointerPx, ProgramStatusFloodFixture, WindowFixture,
-    WindowShape,
+    ChromeVerdict, DrainFixture, PlainRect, PointerPx, ProgramStatusFloodFixture,
+    RecordingPassFixture, WindowFixture, WindowShape,
 };
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
@@ -71,10 +71,11 @@ use freminal_notify::PlainSink;
 use freminal_terminal_emulator::LineWidth;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::SelectionShape;
+use freminal_terminal_emulator::recording::parse_recording;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------
 // Shared resolved colours
@@ -2965,6 +2966,8 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 /// * `drain_window_commands_steady` / `drain_window_commands_reports`: one
 ///   frame's window-command drain over 4 tabs of 4 panes, with empty channels
 ///   and with one size report queued per pane.
+/// * `recording_pass_off` / `recording_pass_unchanged` /
+///   `recording_pass_changed`: the recording work at the end of one frame.
 fn bench_damage_decision(c: &mut Criterion) {
     const ROWS: usize = 50;
     let geometry = DamageGeometryPx {
@@ -3172,6 +3175,7 @@ fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, row
     });
 
     bench_window_command_drain(&mut group);
+    bench_recording_pass(&mut group);
 
     group.finish();
 }
@@ -3247,6 +3251,75 @@ fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
         ProgramStatusFloodFixture::evicting(PlainSink::nowhere).expect("the window builds");
     group.bench_function("program_status_watch_flood_evict_256", |b| {
         b.iter_custom(|iters| (0..iters).map(|_| evicting.frame()).sum());
+    });
+}
+
+/// Layout changes recorded into one file before the recording is replaced.
+/// Fewer than the recorder's queue holds (4096 events), so no pass can find the
+/// queue full and take the shorter path that writes nothing.
+const RECORDING_BATCH: u64 = 2048;
+
+/// Events in the finished recording at `path`, none of which was dropped.
+fn recorded_events(path: &std::path::Path) -> usize {
+    let parsed = parse_recording(path).expect("the recording parses");
+    assert_eq!(parsed.dropped_events, 0, "the recorder dropped events");
+    parsed.events.len()
+}
+
+/// The `damage_decision` ids for the recording work at the end of every frame,
+/// in one window of 4 tabs with 4 panes in the active tab, through the
+/// `window_bench` seam's `RecordingPassFixture`.
+///
+/// * `recording_pass_off`: no recording.
+/// * `recording_pass_unchanged`: recording, with no change to the layout.
+/// * `recording_pass_changed`: recording, with the active pane zoomed or
+///   unzoomed before each pass, so each pass writes the window's layout. Only
+///   the pass is timed. A recording takes `RECORDING_BATCH` changes and is
+///   then stopped, which waits for the writer, and checked: one event per
+///   pass after the first layout, none dropped.
+fn bench_recording_pass(group: &mut BenchmarkGroup<'_, WallTime>) {
+    let shape = WindowShape {
+        tabs: 4,
+        panes_in_active_tab: 4,
+        width: 1200.0,
+        height: 800.0,
+    };
+    let mut fixture =
+        RecordingPassFixture::new(shape, WindowId::for_test(1)).expect("the bundled font loads");
+
+    group.bench_function("recording_pass_off", |b| b.iter(|| fixture.pass()));
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = fixture
+        .start_recording(dir.path())
+        .expect("the recording starts");
+    group.bench_function("recording_pass_unchanged", |b| b.iter(|| fixture.pass()));
+    fixture.stop_recording();
+    assert_eq!(recorded_events(&path), 1);
+
+    group.bench_function("recording_pass_changed", |b| {
+        b.iter_custom(|iters| {
+            let mut elapsed = Duration::ZERO;
+            let mut left = iters;
+            while left > 0 {
+                let batch = left.min(RECORDING_BATCH);
+                let path = fixture
+                    .start_recording(dir.path())
+                    .expect("the recording starts");
+                for _ in 0..batch {
+                    fixture.toggle_zoom();
+                    let start = Instant::now();
+                    fixture.pass();
+                    elapsed += start.elapsed();
+                }
+                fixture.stop_recording();
+                let written = usize::try_from(batch).expect("a batch fits") + 1;
+                assert_eq!(recorded_events(&path), written);
+                std::fs::remove_file(&path).expect("the recording can be removed");
+                left -= batch;
+            }
+            elapsed
+        });
     });
 }
 

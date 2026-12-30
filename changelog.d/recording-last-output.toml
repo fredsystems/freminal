@@ -1,0 +1,4 @@
+kind = "fixed"
+area = "recording"
+summary = "The last output of a program that is ending is no longer missing from a recording."
+prs = [765]

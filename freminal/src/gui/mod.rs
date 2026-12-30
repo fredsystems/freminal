@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use conv2::ConvUtil;
 use egui;
 use freminal_common::args::Args;
-use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_windowing::{RepaintProxy, WindowId};
@@ -77,6 +76,7 @@ pub(crate) mod icons;
 mod kitty_clipboard;
 mod layout_ops;
 mod layout_picker;
+mod layout_recorder;
 mod link_open;
 #[cfg(test)]
 mod live_window;
@@ -108,6 +108,8 @@ mod session;
 mod session_backup;
 mod settings_dispatch;
 mod settings_presets;
+mod settings_scroll;
+mod settings_theme;
 mod spawn_error;
 #[doc(hidden)]
 pub mod tab_bar_bench;
@@ -118,6 +120,8 @@ mod tab_strip_entries;
 mod tab_strip_layout;
 #[cfg(test)]
 mod test_support;
+mod theme_editor;
+mod theme_editor_panel;
 mod toast;
 #[doc(hidden)]
 pub mod toast_layout_bench;
@@ -280,7 +284,7 @@ struct FreminalGui {
     /// state).
     /// Set whenever an edit in Settings previews a changed theme, cleared on
     /// Apply and when Settings closes without applying.
-    preview_theme: Option<&'static freminal_common::themes::ThemePalette>,
+    preview_theme: Option<visual_preview::PreviewedTheme>,
 
     /// The [`visual_preview::VisualPreview`] most recently applied to the
     /// running app, whether via `SettingsAction::Preview` or a full config
@@ -450,6 +454,23 @@ struct FreminalGui {
     /// and by `toggle_recording` for logging. Mirrors `recording_swap`:
     /// `Some` when a recording is active, `None` otherwise.
     recording_path: Option<std::path::PathBuf>,
+
+    /// Where a new recording's file goes instead of the platform recording
+    /// library; `None` means the library. Set only by tests and benchmarks,
+    /// which must not write into the user's own.
+    recording_dir_override: Option<std::path::PathBuf>,
+
+    /// What the running recording already knows of each window's layout;
+    /// `Some` exactly while a recording runs, so that without one there is
+    /// nothing to compare the layout with.
+    layout_recorder: Option<layout_recorder::LayoutRecorder>,
+
+    /// What is left of [`recording::FINAL_LAYOUT_WAIT`] for windows that end
+    /// before the next pass.
+    final_wait_left: std::time::Duration,
+
+    /// Whether recording was asked to be turned on or off during this frame.
+    recording_toggle: recording::RecordingToggle,
 
     /// A recording failure noticed but not yet announced; see
     /// [`recording::RecordingFailureNotice`].
@@ -743,6 +764,20 @@ impl StartupState {
     }
 }
 
+/// [`FreminalGui::recording_window_id`] over the two fields it uses, for a
+/// caller that holds another part of the app borrowed.
+fn assign_recording_window_id(
+    ids: &mut HashMap<WindowId, u32>,
+    next: &mut u32,
+    wid: WindowId,
+) -> u32 {
+    *ids.entry(wid).or_insert_with(|| {
+        let id = *next;
+        *next += 1;
+        id
+    })
+}
+
 impl FreminalGui {
     fn new(
         config: Config,
@@ -789,6 +824,7 @@ impl FreminalGui {
         let freminal_common::config::ConfigFiles {
             explicit: config_path,
             layers: config_layers,
+            candidates: config_candidates,
         } = config_files;
 
         // Push pending shader to the shared WindowPostRenderer.  The first
@@ -828,13 +864,7 @@ impl FreminalGui {
         // `config` is moved into the struct literal below.
         let gui_theme = config.chrome.profile.defaults();
 
-        // No window (and therefore no OS dark/light preference) exists yet
-        // at construction time, so seed with `Light` -- matching
-        // `SettingsModal::new()`'s own default `os_color_scheme`. This is
-        // corrected on the first `apply_new_config` / Settings preview,
-        // exactly like `SettingsModal::os_color_scheme` is.
-        let applied_preview =
-            visual_preview::VisualPreview::from_config(&config, ColorScheme::Light);
+        let applied_preview = visual_preview::VisualPreview::from_config(&config);
         let font_preview_debounce =
             visual_preview::DebouncedPreview::new(applied_preview.font.clone());
         let background_image_preview_debounce =
@@ -850,9 +880,11 @@ impl FreminalGui {
         ));
 
         let notify_wake = notify_wake::NotifyWake::default();
-        if let Some(recording) = recording_swap.load_full() {
+        // A `--recording-path` recording is already running here.
+        let layout_recorder = recording_swap.load_full().map(|recording| {
             recording.wake_on_failure(notify_wake.broadcast_waker());
-        }
+            layout_recorder::LayoutRecorder::default()
+        });
 
         let app = Self {
             windows: HashMap::new(),
@@ -868,7 +900,8 @@ impl FreminalGui {
             shader_preview_debounce,
             shader_error_route: visual_preview::ShaderErrorRoute::default(),
             args,
-            settings_modal: SettingsModal::new(config_path),
+            settings_modal: SettingsModal::new(config_path)
+                .with_layer_candidates(config_candidates),
             pane_id_gen: Arc::new(Mutex::new(panes::PaneIdGenerator::new(1))),
             initial_state: Some(InitialWindowState {
                 window_post,
@@ -888,6 +921,10 @@ impl FreminalGui {
             recording_swap,
             recording_join: None,
             recording_path: None,
+            recording_dir_override: None,
+            layout_recorder,
+            final_wait_left: recording::FINAL_LAYOUT_WAIT,
+            recording_toggle: recording::RecordingToggle::default(),
             recording_failure_notice: None,
             config_layers,
             recording_window_ids: HashMap::new(),
@@ -944,11 +981,11 @@ impl FreminalGui {
 
     /// Get or assign a recording-local u32 ID for the given OS `WindowId`.
     fn recording_window_id(&mut self, wid: WindowId) -> u32 {
-        *self.recording_window_ids.entry(wid).or_insert_with(|| {
-            let id = self.next_recording_window_id;
-            self.next_recording_window_id += 1;
-            id
-        })
+        assign_recording_window_id(
+            &mut self.recording_window_ids,
+            &mut self.next_recording_window_id,
+            wid,
+        )
     }
 
     /// Push an error toast onto the app-level toast stack.
@@ -1319,5 +1356,43 @@ mod fallback_index_sharing_tests {
                 "window {n} must share the app's index, not build its own"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod config_candidates_tests {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use clap::Parser;
+    use freminal_common::args::Args;
+    use freminal_common::config::{Config, ConfigFiles, ConfigLayerCandidates};
+
+    use super::FreminalGui;
+    use super::StartupState;
+    use super::renderer::WindowPostRenderer;
+
+    #[test]
+    fn settings_is_given_the_files_the_next_start_chooses_from() {
+        let candidates = ConfigLayerCandidates {
+            system: Some("system.toml".into()),
+            user: Some("user.toml".into()),
+            freminal_config: Some("later.toml".into()),
+        };
+        let files = ConfigFiles {
+            candidates: candidates.clone(),
+            ..ConfigFiles::default()
+        };
+
+        let gui = FreminalGui::with_startup_state(
+            Config::default(),
+            Args::parse_from(["freminal"]),
+            Arc::new(OnceLock::new()),
+            files,
+            Arc::new(Mutex::new(WindowPostRenderer::new())),
+            Arc::new(arc_swap::ArcSwapOption::empty()),
+            StartupState::default(),
+        );
+
+        assert_eq!(gui.settings_modal.layer_candidates(), &candidates);
     }
 }
