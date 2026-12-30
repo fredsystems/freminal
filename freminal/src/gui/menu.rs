@@ -1052,13 +1052,7 @@ impl super::FreminalGui {
             )
             .clicked()
         {
-            let tab = win.tabs.active_tab_mut();
-            let current = tab.active_pane;
-            if tab.zoomed_pane == Some(current) {
-                tab.zoomed_pane = None;
-            } else {
-                tab.zoomed_pane = Some(current);
-            }
+            win.tabs.active_tab_mut().toggle_zoom();
             ui.close();
         }
 
@@ -10949,6 +10943,65 @@ mod tests {
         ] {
             entry_menu_frame(&ctx, gui, win, entry, events);
         }
+    }
+
+    /// Click the entry labelled `label` in the "Pane" menu's contents, the
+    /// menu that also holds the preset switch.
+    fn click_pane_menu_entry(gui: &FreminalGui, win: &mut PerWindowState, label: &str) {
+        let ctx = egui::Context::default();
+        let entry = PresetEntry::Switch;
+        entry_menu_frame(&ctx, gui, win, entry, Vec::new());
+        let texts = entry_menu_frame(&ctx, gui, win, entry, Vec::new());
+        let at = place_of(&texts, label);
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![pointer_button(at, true)],
+            vec![pointer_button(at, false)],
+        ] {
+            entry_menu_frame(&ctx, gui, win, entry, events);
+        }
+    }
+
+    #[test]
+    fn the_zoom_entry_and_the_zoom_key_do_the_same() {
+        use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+
+        let (mut gui, mut win) = preset_app();
+        let first = win.tabs.active_tab().active_pane;
+        let second = PaneIdGenerator::new(100).next_id();
+        let (pane, rx) = crate::gui::app_impl::window_bench::detached_pane(second);
+        let tab = win.tabs.active_tab_mut();
+        tab.pane_tree
+            .split_with_id(first, SplitDirection::Horizontal, pane)
+            .expect("the split succeeds");
+        tab.active_pane = first;
+        for pane in tab.pane_tree.iter_panes_mut().expect("a tree") {
+            pane.view_state.record_sent_size((80, 24), (8, 16));
+        }
+        let state = |win: &PerWindowState| {
+            let tab = win.tabs.active_tab();
+            let sent: Vec<(usize, usize)> = tab
+                .pane_tree
+                .iter_panes()
+                .expect("a tree")
+                .iter()
+                .map(|pane| pane.view_state.last_sent_size)
+                .collect();
+            (tab.zoomed_pane, sent)
+        };
+        let zoomed = (Some(first), vec![(80, 24), (80, 24)]);
+        let unzoomed = (None, vec![(80, 24), (80, 24)]);
+
+        click_pane_menu_entry(&gui, &mut win, "Zoom Pane");
+        assert_eq!(state(&win), zoomed, "menu");
+        click_pane_menu_entry(&gui, &mut win, "Un-Zoom Pane");
+        assert_eq!(state(&win), unzoomed, "menu");
+
+        gui.apply_deferred_action(KeyAction::ZoomPane, &mut win, window_id());
+        assert_eq!(state(&win), zoomed, "key");
+        gui.apply_deferred_action(KeyAction::ZoomPane, &mut win, window_id());
+        assert_eq!(state(&win), unzoomed, "key");
+        assert!(rx.try_recv().is_err(), "neither sends a size");
     }
 
     #[test]

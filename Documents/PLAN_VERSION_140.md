@@ -502,12 +502,16 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   83.1.**
 - **`260.C3` — Zoom Pane differs between menu and key** (`menu.rs:1108`, `actions.rs:1224`). Only
   the key path calls `forget_sent_size` on every pane. Whether the menu path shows a wrong size was
-  not checked. Fix: one shared function, plus a test that both routes match. **Home: Task 96**,
-  which owns pane geometry.
+  not checked. **Home: Task 96. Refuted as a bug in 96.2:** the menu path was right. Each frame compares
+  every pane's grid with the size last sent, so forgetting the size only sent a second, identical
+  resize to panes whose size had not changed. The two copies became one function, without that step,
+  as a tidy-up.
 - **`260.C4` — Zoom Pane has no pane-count guard on the key path** (`actions.rs:1224`). A lone pane
   can be marked zoomed, and `spawn_split_pane` was not seen to clear the mark, so a later split may
-  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.** The split
-  half is fixed: a split now ends the zoom (`78.C22`). What is left is that a lone pane can be zoomed.
+  leave the new focused pane hidden. The split half is fixed: a split now ends the zoom (`78.C22`).
+  **Home: Task 96. Fixed in 96.2, and wider than recorded.** Three routes left a lone pane zoomed, each
+  reproduced by a failing test first: the key on a lone pane, the only other pane's program exiting,
+  and the only other pane being closed by hand.
 - **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Fixed in
   260.4.**
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
@@ -3571,6 +3575,7 @@ Each new test is shown to fail with the code it covers broken.
    | `damage_decision/cursor_only_*`         | 297          |
 
 2. **96.2 — Zoom.** Reproduce `260.C4`, both ways, then guard; one zoom function for the menu and the key.
+   **Done.** `Tab::toggle_zoom` and `Tab::end_zoom_that_hides_nothing`.
 3. **96.3 — Config.** The option, its `ConfigPartial` wiring, the example file, the Nix modules and the
    Settings control.
 4. **96.4 — Geometry (gate).** One function gives a pane's bar and content rectangles, and every caller
