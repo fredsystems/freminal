@@ -4252,10 +4252,10 @@ mod tests {
         tag.attributes
             .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
         tag.url = Some(std::sync::Arc::new(
-            freminal_common::buffer_states::url::Url {
-                id: Some("link".to_string()),
-                url: "https://example.com".to_string(),
-            },
+            freminal_common::buffer_states::url::Url::new(
+                Some("link".to_string()),
+                "https://example.com".to_string(),
+            ),
         ));
         tag
     }
