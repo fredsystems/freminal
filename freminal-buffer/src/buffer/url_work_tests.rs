@@ -13,18 +13,15 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    cell_width::WidthSource,
     fonts::{BlinkState, FontDecorationFlags, FontWeight},
     format_tag::FormatTag,
-    modes::irm::Irm,
     tchar::TChar,
     text_attributes::TextAttributes,
-    text_sizing::TextSizing,
     url::Url,
 };
 
+use crate::buffer::Buffer;
 use crate::buffer::flatten::{AutoUrlRange, URL_WORK, UrlWork, splice_auto_urls};
-use crate::buffer::{Buffer, MulticellBlock};
 
 fn link(name: &str) -> Arc<Url> {
     Arc::new(Url {
@@ -152,24 +149,31 @@ fn dense_urls(len: usize) -> String {
 
 #[test]
 fn splicing_many_urls_into_many_tags_steps_over_each_once() {
-    // A row of 200 blocks, 450 URLs in each. A walk of the tags for each URL
-    // takes at least ninety thousand times a hundred steps.
-    const BLOCKS: usize = 200;
-    const URLS_IN_BLOCK: usize = 450;
-    let mut buf = Buffer::new(BLOCKS, 2);
-    let text = TChar::from_multicell_text(&dense_urls(URLS_IN_BLOCK * 9), buf.clusters_mut())
-        .expect("the text fits in a block");
-    let block = MulticellBlock {
-        text,
-        width: 1,
-        source: WidthSource::Explicit,
-    };
-    buf.insert_multicells(TextSizing::default(), &[block; BLOCKS], Irm::Replace);
+    const COUNT: usize = 5_000;
+    let tags: Vec<FormatTag> = (0..COUNT)
+        .map(|start| FormatTag {
+            start: 2 * start,
+            end: 2 * start + 2,
+            ..FormatTag::default()
+        })
+        .collect();
+    let url = link("mailto:a");
+    let ranges: Vec<AutoUrlRange> = (0..COUNT)
+        .map(|start| AutoUrlRange {
+            char_start: 2 * start,
+            char_end: 2 * start + 1,
+            url: Arc::clone(&url),
+            touches_row_end: false,
+        })
+        .collect();
 
-    let work = flatten_work(&mut buf);
-    let urls = BLOCKS * URLS_IN_BLOCK;
-    assert!(work.splice_steps >= urls / 2, "setup: {work:?}");
-    assert!(work.splice_steps <= urls + 2 * BLOCKS, "{work:?}");
+    URL_WORK.set(UrlWork::default());
+    let spliced = splice_auto_urls(&tags, &ranges);
+    let work = URL_WORK.get();
+
+    assert_eq!(spliced.len(), 2 * COUNT);
+    // Walking the tags again for each URL takes over a thousand times this.
+    assert!(work.splice_steps <= 3 * COUNT, "{work:?}");
 }
 
 #[test]

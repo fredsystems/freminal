@@ -30,6 +30,30 @@
 use regex::bytes::Regex;
 use std::sync::LazyLock;
 
+/// The longest URL that becomes a link, in bytes.
+///
+/// RFC 9110 (section 4.1) recommends that senders and recipients support URIs
+/// of at least 8000 octets, and common web servers stop at about 8 KiB. A
+/// longer match gets no link. It is never shortened: a shortened URL is a
+/// different address, which is worse to open than nothing.
+pub const MAX_URL_BYTES: usize = 8192;
+
+/// The most text of one row that is searched for URLs, in bytes.
+///
+/// This is what bounds the search of a whole window, whose rows can all change
+/// at once. Ordinary text is far below it: a row of 400 columns holds at most
+/// 1600 bytes of single code points. A text sizing block can hold 4096 bytes in
+/// one cell, so without a bound a row could hold hundreds of kilobytes. A row
+/// over it has no detected links; OSC 8 links are not affected.
+pub const MAX_ROW_SCAN_BYTES: usize = 8192;
+
+/// The most text of one soft-wrapped line that is searched for URLs, in bytes.
+///
+/// A window of 400 by 100 ASCII cells is 40,000 bytes, so a line that fills an
+/// ordinary window is below it. A line over it has no detected links, because
+/// searching its rows apart would link the first piece of a wrapped URL.
+pub const MAX_WRAPPED_LINE_SCAN_BYTES: usize = 65_536;
+
 /// A detected URL range within a row's byte buffer.
 ///
 /// Offsets are half-open: `[byte_start, byte_end)`.
@@ -147,6 +171,8 @@ pub fn row_tail_could_be_wrapped_scheme(bytes: &[u8]) -> bool {
 /// `see https://example.com.` yield `https://example.com` and
 /// `(see https://example.com)` yields `https://example.com` (without the
 /// closing paren).
+///
+/// A URL longer than [`MAX_URL_BYTES`] is left out.
 #[must_use]
 pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
     let mut out = Vec::new();
@@ -154,7 +180,7 @@ pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
         let start = m.start();
         let raw_end = m.end();
         let end = trim_trailing(bytes, start, raw_end);
-        if end > start {
+        if end > start && end - start <= MAX_URL_BYTES {
             out.push(UrlMatch {
                 byte_start: start,
                 byte_end: end,

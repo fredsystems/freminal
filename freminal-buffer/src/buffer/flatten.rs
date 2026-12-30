@@ -68,6 +68,21 @@ use super::selection_unit::wrapped_head_of;
 use super::tags_same_format;
 use crate::buffer::Buffer;
 
+/// How the search of one row for URLs ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowUrlScan {
+    /// Detection was off when the row was flattened.
+    Off,
+    /// The row was searched.
+    Searched,
+    /// The row was searched and ends in part of a scheme, which a soft wrap may
+    /// have split (see [`url_detect::row_tail_could_be_wrapped_scheme`]).
+    SchemeMayWrap,
+    /// The row holds more than [`url_detect::MAX_ROW_SCAN_BYTES`], so it was
+    /// not searched and has no `bytes`.
+    TooLong,
+}
+
 /// A single auto-detected URL range within one row's flat character stream.
 ///
 /// Offsets are character indices into the row's `chars` vec (half-open
@@ -111,7 +126,8 @@ pub struct RowCacheEntry {
     /// Per-row format tags with **row-relative** offsets into `chars`.
     pub tags: Vec<FormatTag>,
     /// UTF-8 byte representation of `chars`, used for byte-based URL regex
-    /// matching. Empty when `auto_detect_urls` was disabled at flatten time.
+    /// matching. Empty when `auto_detect_urls` was disabled at flatten time,
+    /// or when the row is too long to search ([`RowUrlScan::TooLong`]).
     pub bytes: Vec<u8>,
     /// Parallel map from byte offset in `bytes` to character index in `chars`.
     /// `byte_to_char[i]` is the character index for the character that starts
@@ -125,8 +141,7 @@ pub struct RowCacheEntry {
     /// A boxed slice for the same reason as `wide_heads`; it is empty (and
     /// allocation-free) for nearly every row.
     pub auto_urls: Box<[AutoUrlRange]>,
-    /// Precomputed [`url_detect::row_tail_could_be_wrapped_scheme`] result
-    /// for this row's `bytes`. Always `false` when detection was disabled.
+    /// What the search of this row for URLs found out beyond `auto_urls`.
     ///
     /// Computed once here (at the same time as `auto_urls`, only when the
     /// row is actually rebuilt) rather than on every merge call, so the
@@ -135,7 +150,7 @@ pub struct RowCacheEntry {
     /// cached lookup instead of re-scanning every row's byte tail on every
     /// flatten — the tail-scan itself is cheap per call, but paying it again
     /// on every already-cached (non-dirty) row on every single frame is not.
-    pub tail_could_be_wrapped_scheme: bool,
+    pub url_scan: RowUrlScan,
     /// The row's DECDWL/DECDHL [`LineWidth`] as of the flatten that built
     /// this entry.
     ///
@@ -269,7 +284,7 @@ impl RowCacheEntry {
             bytes: Vec::new(),
             byte_to_char: Vec::new(),
             auto_urls: Box::default(),
-            tail_could_be_wrapped_scheme: false,
+            url_scan: RowUrlScan::Off,
             line_width: LineWidth::Normal,
             graphics: None,
             multicells: None,
@@ -2556,8 +2571,10 @@ impl Buffer {
     ///    ending just before it may previously have continued into it; that
     ///    group's floor is pulled back to its first row when it spans more
     ///    than one row, or, for a single-row group, when `previous` has a
-    ///    URL tag reaching the rebuilt row's start (a single row can only
-    ///    have been refined if a URL actually ran across that boundary).
+    ///    URL tag reaching the rebuilt row's start (a URL ran across that
+    ///    boundary) or when the row has links of its own (the line may have
+    ///    been too long to search, or its URL too long to link, which hid
+    ///    them).
     ///    This keeps the common case — the rebuilt row follows an ordinary
     ///    unwrapped line — at a floor of exactly the first rebuilt row.
     ///
@@ -2588,7 +2605,7 @@ impl Buffer {
         for row_idx in 0..row_count {
             // Invalidate cache entries that were built with a different
             // `auto_detect` mode than the one currently in effect. When
-            // auto_detect is true we need `bytes` populated; when false the
+            // auto_detect is true the row must have been searched; when false the
             // cache entry may still have them but that is harmless — we keep
             // the entry in that case.
             let rebuilt_this_row = {
@@ -2598,7 +2615,7 @@ impl Buffer {
                     || (auto_detect
                         && cache[row_idx]
                             .as_ref()
-                            .is_some_and(|e| e.bytes.is_empty() && !e.chars.is_empty()));
+                            .is_some_and(|e| e.url_scan == RowUrlScan::Off));
                 if needs_rebuild {
                     cache[row_idx] = Some(Box::new(Self::flatten_row(row, clusters, auto_detect)));
                     row.mark_clean();
@@ -2614,7 +2631,10 @@ impl Buffer {
                 // this row starts a new one — it is only advanced below.
                 let previous_group_may_have_continued = row_idx > 0
                     && (row_idx - group_start > 1
-                        || previous.is_some_and(|prev| prev.url_tag_reaches_row_start(row_idx)));
+                        || previous.is_some_and(|prev| prev.url_tag_reaches_row_start(row_idx))
+                        || cache[row_idx - 1]
+                            .as_ref()
+                            .is_some_and(|entry| !entry.auto_urls.is_empty()));
                 let floor = if auto_detect && (continues_group || previous_group_may_have_continued)
                 {
                     group_start
@@ -2656,9 +2676,17 @@ impl Buffer {
             //    that case `find_urls_bytes` found no match at all on this
             //    row, so signal 1 alone would miss it entirely (not just
             //    truncate it).
+            //
+            // A row too long to search is a signal as well: the line then has
+            // no links at all, which `redetect_urls_for_group` decides.
             if let Some(entry) = cache[row_idx].as_ref() {
                 let touches_end = entry.auto_urls.last().is_some_and(|r| r.touches_row_end);
-                if touches_end || entry.tail_could_be_wrapped_scheme {
+                if touches_end
+                    || matches!(
+                        entry.url_scan,
+                        RowUrlScan::SchemeMayWrap | RowUrlScan::TooLong
+                    )
+                {
                     group_has_url_signal = true;
                 }
             }
@@ -2705,11 +2733,7 @@ impl Buffer {
         let mut chars: Vec<TChar> = Vec::with_capacity(cell_count);
         let mut wide_heads: Vec<usize> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
-        // The byte mirror holds at least one byte per entry, so the same
-        // count is the right starting size when it is built at all.
-        let mirror_capacity = if auto_detect { cell_count } else { 0 };
-        let mut bytes: Vec<u8> = Vec::with_capacity(mirror_capacity);
-        let mut byte_to_char: Vec<u32> = Vec::with_capacity(mirror_capacity);
+        let mut url_text = RowUrlText::new(auto_detect, cell_count);
         let mut placeholder_cells: Vec<PlaceholderCell<'_>> = Vec::new();
 
         // The flatten of one cell, in the walk below. Written once and used by
@@ -2728,15 +2752,8 @@ impl Buffer {
                 }
 
                 // Build the byte mirror in the same pass when auto-detect is on.
-                if auto_detect {
-                    let tc_bytes = tc.as_bytes_with(clusters);
-                    // `char_idx` fits in u32 for any reasonable row width; saturate
-                    // defensively. Rows never exceed a few thousand cells.
-                    let char_idx_u32 = u32::try_from(char_idx).unwrap_or(u32::MAX);
-                    for &b in tc_bytes {
-                        bytes.push(b);
-                        byte_to_char.push(char_idx_u32);
-                    }
+                if url_text.scan == RowUrlScan::Searched {
+                    url_text.push(tc.as_bytes_with(clusters), char_idx);
                 }
 
                 let cell_tag = cell.tag();
@@ -2802,20 +2819,12 @@ impl Buffer {
             });
         }
 
-        // Run URL detection on the byte buffer, translate byte offsets into
-        // character indices via `byte_to_char`.
-        let auto_urls = if auto_detect && !bytes.is_empty() {
-            build_auto_urls(&bytes, &byte_to_char).into_boxed_slice()
-        } else {
-            Box::default()
-        };
-
-        // Precompute the partial-scheme-tail signal once here (see
-        // `RowCacheEntry::tail_could_be_wrapped_scheme`'s doc comment) so it
-        // is a cached O(1) read at merge time instead of a fresh byte scan
-        // on every flatten call.
-        let tail_could_be_wrapped_scheme =
-            auto_detect && url_detect::row_tail_could_be_wrapped_scheme(&bytes);
+        let auto_urls = url_text.search();
+        let RowUrlText {
+            bytes,
+            byte_to_char,
+            scan: url_scan,
+        } = url_text;
 
         RowCacheEntry {
             chars,
@@ -2824,7 +2833,7 @@ impl Buffer {
             bytes,
             byte_to_char,
             auto_urls,
-            tail_could_be_wrapped_scheme,
+            url_scan,
             line_width: row.line_width,
             graphics: RowGraphics::of(resolve_placeholder_cells(&placeholder_cells, clusters)),
             multicells,
@@ -3356,6 +3365,67 @@ fn byte_range_to_char_range(
     Some((char_start, char_end))
 }
 
+/// The text of one row as URL detection reads it, built while the row is
+/// flattened.
+struct RowUrlText {
+    /// See [`RowCacheEntry::bytes`].
+    bytes: Vec<u8>,
+    /// See [`RowCacheEntry::byte_to_char`].
+    byte_to_char: Vec<u32>,
+    /// See [`RowCacheEntry::url_scan`].
+    scan: RowUrlScan,
+}
+
+impl RowUrlText {
+    /// The empty text of a row of `cells` cells.
+    fn new(auto_detect: bool, cells: usize) -> Self {
+        // An entry is at least one byte, so the cell count is the right
+        // starting size when the text is built at all.
+        let (scan, capacity) = if auto_detect {
+            (RowUrlScan::Searched, cells)
+        } else {
+            (RowUrlScan::Off, 0)
+        };
+        Self {
+            bytes: Vec::with_capacity(capacity),
+            byte_to_char: Vec::with_capacity(capacity),
+            scan,
+        }
+    }
+
+    /// Append the text of the entry at `char_idx`, or give the row up when it
+    /// is too long to search.
+    #[inline]
+    fn push(&mut self, text: &[u8], char_idx: usize) {
+        if self.bytes.len() + text.len() > url_detect::MAX_ROW_SCAN_BYTES {
+            *self = Self {
+                bytes: Vec::new(),
+                byte_to_char: Vec::new(),
+                scan: RowUrlScan::TooLong,
+            };
+            return;
+        }
+        // `char_idx` fits in u32 for any reasonable row width; saturate
+        // defensively. Rows never exceed a few thousand cells.
+        let char_idx = u32::try_from(char_idx).unwrap_or(u32::MAX);
+        for &byte in text {
+            self.bytes.push(byte);
+            self.byte_to_char.push(char_idx);
+        }
+    }
+
+    /// Find the row's URLs, and note a scheme the end of the row may split.
+    fn search(&mut self) -> Box<[AutoUrlRange]> {
+        if self.scan != RowUrlScan::Searched || self.bytes.is_empty() {
+            return Box::default();
+        }
+        if url_detect::row_tail_could_be_wrapped_scheme(&self.bytes) {
+            self.scan = RowUrlScan::SchemeMayWrap;
+        }
+        build_auto_urls(&self.bytes, &self.byte_to_char).into_boxed_slice()
+    }
+}
+
 /// Convert the detected URL byte ranges into row-local character ranges.
 ///
 /// `bytes` is the row's UTF-8 byte buffer; `byte_to_char` maps each byte
@@ -3393,6 +3463,22 @@ fn build_auto_urls(bytes: &[u8], byte_to_char: &[u32]) -> Vec<AutoUrlRange> {
     }
 
     out
+}
+
+/// Whether the rows of a soft-wrapped line can be searched for URLs together.
+///
+/// Not when one of them was too long to search, because the text around it
+/// would join up without it, nor when they come to more than
+/// [`url_detect::MAX_WRAPPED_LINE_SCAN_BYTES`].
+fn line_can_be_searched(rows: &[RowCacheSlot]) -> bool {
+    let mut total = 0_usize;
+    for entry in rows.iter().flatten() {
+        if entry.url_scan == RowUrlScan::TooLong {
+            return false;
+        }
+        total = total.saturating_add(entry.bytes.len());
+    }
+    total <= url_detect::MAX_WRAPPED_LINE_SCAN_BYTES
 }
 
 /// What placing the detected URLs on their rows cost, for the tests that bound
@@ -3433,6 +3519,9 @@ fn record_url_work(record: impl FnOnce(&mut UrlWork)) {
 /// `byte_to_char` map) into per-row [`AutoUrlRange`]s that all share one
 /// `Arc<Url>` holding the full, untruncated URL text.
 ///
+/// A line that [`line_can_be_searched`] turns down gets no links at all: the
+/// rows' own matches could be the first piece of a longer URL.
+///
 /// Appends an entry for every row in the group (an empty `Vec` when no match
 /// touches that row), replacing whatever the row's own single-row detection
 /// found. Caller is expected to have already checked that the group actually
@@ -3446,6 +3535,17 @@ fn redetect_urls_for_group(
     group_end: usize,
     refined: &mut Vec<(usize, Vec<AutoUrlRange>)>,
 ) {
+    // Every row in the group gets an authoritative (possibly empty) refined
+    // entry, superseding its own single-row `auto_urls` — the group
+    // redetection reproduces equivalent matches for URLs fully contained in
+    // one row too, so nothing is lost by replacing wholesale.
+    let first_new_idx = refined.len();
+    refined.extend((group_start..group_end).map(|row_idx| (row_idx, Vec::new())));
+
+    if !line_can_be_searched(&cache[group_start..group_end]) {
+        return;
+    }
+
     let mut group_bytes: Vec<u8> = Vec::new();
     let mut row_byte_start: Vec<usize> = Vec::with_capacity(group_end - group_start);
     for entry in &cache[group_start..group_end] {
@@ -3457,13 +3557,6 @@ fn redetect_urls_for_group(
     let group_total_len = group_bytes.len();
 
     let matches = url_detect::find_urls_bytes(&group_bytes);
-
-    // Every row in the group gets an authoritative (possibly empty) refined
-    // entry, superseding its own single-row `auto_urls` — the group
-    // redetection reproduces equivalent matches for URLs fully contained in
-    // one row too, so nothing is lost by replacing wholesale.
-    let first_new_idx = refined.len();
-    refined.extend((group_start..group_end).map(|row_idx| (row_idx, Vec::new())));
 
     if matches.is_empty() {
         return;
