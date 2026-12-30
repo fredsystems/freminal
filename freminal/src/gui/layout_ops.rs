@@ -38,7 +38,7 @@ pub(super) struct LayoutPaneSpawn<'a> {
     pub(super) repaint_handle: &'a Arc<OnceLock<(RepaintProxy, WindowId)>>,
     pub(super) window_post: &'a Arc<Mutex<renderer::WindowPostRenderer>>,
     pub(super) initial_size: &'a super::pty::SpawnSize,
-    pub(super) theme: EffectiveTheme,
+    pub(super) theme: &'a EffectiveTheme,
     /// Who asked for the layout, which decides whether a preset's command is
     /// typed.
     pub(super) opening: LayoutOpening,
@@ -788,7 +788,7 @@ impl FreminalGui {
                     repaint_handle: &repaint_handle,
                     window_post: &window_post,
                     initial_size: &initial_size,
-                    theme,
+                    theme: &theme,
                     opening,
                 },
                 PaneSpawnSite::LayoutPane,
@@ -802,7 +802,7 @@ impl FreminalGui {
                 win.tabs = new_tabs;
                 // The panes started with this theme; the push also tells each
                 // the window's colour scheme.
-                win.send_effective_theme(&self.config.theme, self.preview_theme);
+                win.send_effective_theme(&self.config, self.preview_theme.as_ref());
                 // The old tabs' recency, targets and in-flight resizes name
                 // panes that no longer exist; the new tabs are sized afresh,
                 // like a new window's.
@@ -993,7 +993,7 @@ impl FreminalGui {
         let effective = self.shown_theme(os_color_scheme);
         rendering::set_egui_options(
             ctx,
-            effective.palette,
+            &effective.palette,
             self.config.ui.background_opacity,
             &self.gui_theme,
         );
@@ -1032,7 +1032,7 @@ impl FreminalGui {
                 repaint_handle: &repaint_handle,
                 window_post: &window_post,
                 initial_size: &initial_size,
-                theme: effective,
+                theme: &effective,
                 opening,
             },
             first_pane_site,
@@ -1370,7 +1370,7 @@ mod spawn_site_tests {
     use crate::gui::test_support::{gui_with_layout_library, gui_with_windows};
     use freminal_common::args::Args;
     use freminal_common::buffer_states::modes::theme::ColorScheme;
-    use freminal_common::config::{Config, GutterPosition, ThemeConfig, ThemeMode};
+    use freminal_common::config::{Config, GutterPosition, ThemeMode};
     use freminal_common::layout::{
         LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedTabGroup,
         ResolvedWindow,
@@ -1426,6 +1426,14 @@ mod spawn_site_tests {
         }
     }
 
+    /// What a window in dark mode shows with no theme configured.
+    static DEFAULT_DARK: EffectiveTheme = EffectiveTheme {
+        palette: freminal_common::themes::SharedTheme::BuiltIn(
+            &freminal_common::themes::CATPPUCCIN_MOCHA,
+        ),
+        color_scheme: ColorScheme::Dark,
+    };
+
     /// A layout spawn into a detached window with the default theme.
     fn test_spawn<'a>(
         repaint_handle: &'a Arc<OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
@@ -1436,7 +1444,7 @@ mod spawn_site_tests {
             repaint_handle,
             window_post,
             initial_size,
-            theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+            theme: &DEFAULT_DARK,
             opening: LayoutOpening::Requested,
         }
     }
@@ -2583,7 +2591,7 @@ mod spawn_site_tests {
             .unwrap_or_else(|| panic!("window 1 exists"));
         win.os_color_scheme = ColorScheme::Dark;
 
-        win.send_effective_theme(&gui.config.theme, None);
+        win.send_effective_theme(&gui.config, None);
 
         let mut count = 0;
         for tab in &win.tabs {
@@ -2890,7 +2898,7 @@ mod spawn_site_tests {
     /// Give the pane at `index` of the fixture tab the preset `name`, or none.
     fn switch_preset(gui: &mut FreminalGui, index: usize, name: Option<&str>) {
         let preset = name.map_or_else(PanePreset::default, |name| {
-            PanePreset::named(name, &gui.config.presets)
+            PanePreset::named(name, &gui.config)
         });
         let theme = gui.shown_theme(ColorScheme::Dark);
         let win = gui

@@ -8494,6 +8494,71 @@ hand or by Nix never has to be repaired in order to change another setting.
 
 ---
 
+## Custom Themes and Theme Preview (Task 79)
+
+A user's theme is a `[custom_themes.NAME]` table holding 22 colours. It can be named wherever a built-in
+theme can.
+
+### Interface colours are derived, never set
+
+A custom theme sets only what a terminal shows. The colours of menus, tabs and windows are derived, with
+main text forced to be readable (muted text keeps the lower limit it has under every theme), as are the
+cursor and selection colours it leaves out. A theme that made the Settings window unusable could not be put
+right from inside it. The cost is that a copy of a built-in theme which sets its interface colours can look
+slightly different there.
+
+### Themes are values, compared by palette
+
+`SharedTheme` is a built-in `&'static` palette or an `Arc` to one built at run time. Leaking run-time palettes
+would lose one for every frame of a slider drag. Two themes are compared by address and then by value, never
+by name, because editing a colour keeps the name. Each custom theme's `Arc` is built once, when the config is
+read or the theme is changed, so a lookup on a per-frame path costs one clone.
+
+### A built-in name is refused in Settings and accepted on load
+
+A config stops freminal only for something the user could have got wrong. A release that adds a built-in
+theme with the name of a user's own is not that, and on Windows the user would see no error. So such a name
+loads, with a warning in the log. Where it is the built-in's slug the user's theme is used.
+
+### A preview says what each window shows
+
+In `auto` mode windows can differ in their system preference, so a preview is either one theme pointed at, which
+every window shows, or what a draft resolves to for each preference. It holds palettes, not names. There
+is no separate revert: going back to what is committed ends the preview.
+
+What is pointed at is previewed after it has stayed the same for 200 ms. Moving across a list that alternates
+dark and light themes would otherwise flash every terminal, a photosensitivity risk. A pause of
+200 ms settles what is pointed at, and a preview starts no sooner than 500 ms after the last change of what
+is previewed. So any one second holds at most two starts and three
+ends, apart from a theme the user newly chooses or edits, which shows at once. The limit is on the rate itself:
+closing the routes to a flash one at a time was tried three times, and each time a review found another. A
+test with random input checks it.
+
+Only the user's own pointing starts a preview. One that ends for any other reason (Apply, Reload, a rename,
+rows moving under a resting pointer) stays ended until the pointer moves or a list is used with keys. A longer
+pause would not do: a key that repeats more slowly than the pause would still alternate two themes, and
+slow repeat is an accessibility setting.
+
+Settings writes only the user's file, and the `FREMINAL_CONFIG` file applied after it may name a theme the
+user has just renamed. So a save is first checked against the files the next start would read, and refused,
+naming the other file, if they would not load. If they load neither with the config already in use nor as they
+are on disk, they were broken before, and the save goes ahead with a warning: an unrelated fault must not
+stop every save. Both are asked, because a mistake made by hand in the user's file must not switch the check
+off, and an edit made to both files since they were read must not be lost. After a refusal the files must load
+before a save goes through, or a half-finished correction would count as broken before. A successful
+Reload Config, or reopening Settings, ends that.
+
+A missing theme does not fall back to a default, so a mistyped name is still reported at start.
+
+### One Tab stop for each list
+
+An inline list is one Tab stop with the arrow keys moving inside it. The 22 colours share one set of
+controls for the same reason: a set for each would be about 150 stops. Rows in several lists have accessible
+names that say which list they are in, which a screen reader can use once Task 89 connects egui's
+accessibility tree to the platform.
+
+---
+
 ## Workspace Lint Configuration (issue 552)
 
 ### Where the lints live

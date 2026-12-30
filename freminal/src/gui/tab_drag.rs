@@ -1329,7 +1329,7 @@ mod tests {
         let mut entries = StripEntries::build(
             &tabs,
             &look,
-            || &themes::CATPPUCCIN_MOCHA,
+            || (&themes::CATPPUCCIN_MOCHA).into(),
             StripBuffers::default,
         );
         entries.measure_chips(10.0, |_| chip_width);
@@ -1694,7 +1694,7 @@ mod tests {
         let entries = StripEntries::build(
             &tabs,
             &look,
-            || &themes::CATPPUCCIN_MOCHA,
+            || (&themes::CATPPUCCIN_MOCHA).into(),
             StripBuffers::default,
         );
         assert_eq!(
@@ -1734,7 +1734,7 @@ mod tests {
         let gone = StripEntries::build(
             &tabs,
             &look,
-            || &themes::CATPPUCCIN_MOCHA,
+            || (&themes::CATPPUCCIN_MOCHA).into(),
             StripBuffers::default,
         );
         assert!(!drag.follows(&gone, &tabs, 0.5));
@@ -1751,7 +1751,7 @@ mod tests {
         let entries = StripEntries::build(
             &moved,
             &look,
-            || &themes::CATPPUCCIN_MOCHA,
+            || (&themes::CATPPUCCIN_MOCHA).into(),
             StripBuffers::default,
         );
         assert!(!drag.follows(&entries, &moved, 0.5));

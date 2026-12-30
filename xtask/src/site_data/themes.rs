@@ -22,8 +22,8 @@ pub(super) fn themes() -> Vec<output::Theme> {
 /// One palette as its published shape.
 fn theme(palette: &ThemePalette) -> output::Theme {
     output::Theme {
-        slug: palette.slug.to_owned(),
-        name: palette.name.to_owned(),
+        slug: palette.slug.to_string(),
+        name: palette.name.to_string(),
         default: palette.slug == DEFAULT_THEME.slug,
         foreground: hex(palette.foreground),
         background: hex(palette.background),
@@ -65,7 +65,7 @@ mod tests {
     #[test]
     fn follows_the_order_of_the_theme_table() {
         let exported: Vec<String> = themes().into_iter().map(|theme| theme.slug).collect();
-        let table: Vec<&str> = all_themes().iter().map(|palette| palette.slug).collect();
+        let table: Vec<&str> = all_themes().iter().map(|palette| &*palette.slug).collect();
 
         assert_eq!(exported, table);
     }
@@ -99,7 +99,7 @@ mod tests {
             .map(|theme| theme.slug.as_str())
             .collect();
 
-        assert_eq!(defaults, [DEFAULT_THEME.slug]);
+        assert_eq!(defaults, std::slice::from_ref(&DEFAULT_THEME.slug));
     }
 
     #[test]

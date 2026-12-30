@@ -18,7 +18,7 @@ use freminal_common::{
         TransparentColorIndex, TransparentColorOverrides, TransparentColorSetting,
         default_palette_rgb,
     },
-    themes::ThemePalette,
+    themes::{SharedTheme, ThemePalette},
 };
 
 /// The colour inputs of one terminal and the resolved colours derived from them.
@@ -47,7 +47,7 @@ use freminal_common::{
 #[derive(Debug)]
 pub(super) struct ColorState {
     /// Active colour theme for default palette lookups.
-    theme: &'static ThemePalette,
+    theme: SharedTheme,
     /// Mutable 256-colour palette with optional per-index overrides (OSC 4).
     palette: ColorPalette,
     /// Dynamic colour settings (OSC 10/11/12/17/19, OSC 21).
@@ -75,7 +75,7 @@ impl ColorState {
     /// A state with `theme`, no palette overrides and no dynamic overrides.
     pub(super) fn new(theme: &'static ThemePalette) -> Self {
         Self {
-            theme,
+            theme: SharedTheme::BuiltIn(theme),
             palette: ColorPalette::default(),
             dynamic: DynamicColorOverrides::default(),
             resolved: None,
@@ -157,17 +157,17 @@ impl ColorState {
     }
 
     /// The active theme.
-    pub(super) const fn theme(&self) -> &'static ThemePalette {
-        self.theme
+    pub(super) const fn theme(&self) -> &SharedTheme {
+        &self.theme
     }
 
     /// Switch to `theme`. An identical theme does not invalidate the cache.
     ///
-    /// "Identical" is pointer equality or, failing that, value equality: a
+    /// "Identical" is [`SharedTheme`] equality, which falls back to values: a
     /// `&'static` taken from a `const` theme does not have a stable address,
     /// so pointer equality alone would miss genuinely identical themes.
-    pub(super) fn set_theme(&mut self, theme: &'static ThemePalette) {
-        let unchanged = std::ptr::eq(self.theme, theme) || *self.theme == *theme;
+    pub(super) fn set_theme(&mut self, theme: SharedTheme) {
+        let unchanged = self.theme == theme;
         self.theme = theme;
         if !unchanged {
             self.resolved = None;
@@ -181,7 +181,7 @@ impl ColorState {
 
     /// The effective RGB value of palette entry `idx` (override or default).
     pub(super) fn palette_rgb(&self, idx: u8) -> (u8, u8, u8) {
-        self.palette.rgb(idx, self.theme)
+        self.palette.rgb(idx, &self.theme)
     }
 
     /// Override palette entry `idx` (OSC 4).
@@ -189,7 +189,7 @@ impl ColorState {
     /// The override is always stored (it must survive a later theme change),
     /// but the cache is invalidated only if the *effective* colour changes.
     pub(super) fn set_palette(&mut self, idx: u8, (r, g, b): (u8, u8, u8)) {
-        let effective_before = self.palette.rgb(idx, self.theme);
+        let effective_before = self.palette.rgb(idx, &self.theme);
         self.palette.set(idx, r, g, b);
         if effective_before != (r, g, b) {
             self.resolved = None;
@@ -200,9 +200,9 @@ impl ColorState {
     ///
     /// Invalidates only if the effective colour changes.
     pub(super) fn reset_palette(&mut self, idx: u8) {
-        let effective_before = self.palette.rgb(idx, self.theme);
+        let effective_before = self.palette.rgb(idx, &self.theme);
         self.palette.reset(idx);
-        if self.palette.rgb(idx, self.theme) != effective_before {
+        if self.palette.rgb(idx, &self.theme) != effective_before {
             self.resolved = None;
         }
     }
@@ -210,7 +210,7 @@ impl ColorState {
     /// Clear every palette override (OSC 104 without an index, RIS, DECSTR).
     pub(super) fn reset_palette_all(&mut self) {
         let effective_change = (0..=u8::MAX)
-            .any(|idx| self.palette.rgb(idx, self.theme) != default_palette_rgb(idx, self.theme));
+            .any(|idx| self.palette.rgb(idx, &self.theme) != default_palette_rgb(idx, &self.theme));
         self.palette.reset_all();
         if effective_change {
             self.resolved = None;
@@ -226,7 +226,7 @@ impl ColorState {
     /// The colour `slot` currently shows: its explicit colour, else the
     /// theme's value for an unset slot. `None` when the slot is dynamic, or
     /// unset with no single default colour.
-    pub(super) const fn effective_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
+    pub(super) fn effective_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
         match self.dynamic.get(slot) {
             ColorSetting::Fixed(rgb) => Some(rgb),
             ColorSetting::Default => self.theme_dynamic(slot),
@@ -239,7 +239,7 @@ impl ColorState {
     /// `None` for the slots whose default is not one fixed colour: the text
     /// under the cursor keeps its own colour, and the visual bell uses the
     /// automatic flash.
-    pub(super) const fn theme_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
+    pub(super) fn theme_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
         match slot {
             DynamicColorSlot::Foreground => Some(self.theme.foreground),
             DynamicColorSlot::Background => Some(self.theme.background),
@@ -320,8 +320,9 @@ impl ColorState {
         let palette_differs = self.palette != entry.palette;
         // Only compare the 256 effective colours when the overrides differ.
         let palette_shows_change = palette_differs
-            && (0..=u8::MAX)
-                .any(|idx| self.palette.rgb(idx, self.theme) != entry.palette.rgb(idx, self.theme));
+            && (0..=u8::MAX).any(|idx| {
+                self.palette.rgb(idx, &self.theme) != entry.palette.rgb(idx, &self.theme)
+            });
         let content_before = self.content_contribution();
         if palette_differs {
             self.palette.clone_from(&entry.palette);
@@ -339,7 +340,7 @@ impl ColorState {
             return Arc::clone(cached);
         }
         let fresh = Arc::new(ResolvedColors::resolve(
-            self.theme,
+            &self.theme,
             &self.palette,
             &self.dynamic,
         ));
@@ -363,8 +364,8 @@ impl ColorState {
 
     /// The four colours the dynamic settings contribute to
     /// [`ResolvedColors`], computed without touching the palette.
-    const fn content_contribution(&self) -> DynamicContent {
-        DynamicContent::resolve(self.theme, &self.dynamic)
+    fn content_contribution(&self) -> DynamicContent {
+        DynamicContent::resolve(&self.theme, &self.dynamic)
     }
 
     /// Apply `mutate` to the settings, dropping the cache only if the
@@ -604,17 +605,17 @@ mod tests {
     fn set_theme_different_builds_new_arc() {
         let mut s = state();
         let before = s.resolved();
-        s.set_theme(&DRACULA);
+        s.set_theme((&DRACULA).into());
         let after = s.resolved();
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(after.foreground, DRACULA.foreground);
-        assert!(std::ptr::eq(s.theme(), &DRACULA));
+        assert!(std::ptr::eq(&raw const **s.theme(), &DRACULA));
     }
 
     #[test]
     fn set_theme_same_keeps_arc() {
         let mut s = state();
-        assert!(!changed_by(&mut s, |s| s.set_theme(&CATPPUCCIN_MOCHA)));
+        assert!(!changed_by(&mut s, |s| s.set_theme((&CATPPUCCIN_MOCHA).into())));
     }
 
     #[test]

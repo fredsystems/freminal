@@ -1107,8 +1107,7 @@ impl super::FreminalGui {
                     self.pending_focus_settings = true;
                 } else if !self.settings_modal.is_open && !self.pending_settings_window {
                     let families = win.terminal_widget.monospace_families();
-                    self.settings_modal
-                        .open(&self.config, families, win.os_color_scheme);
+                    self.settings_modal.open(&self.config, families);
                     self.settings_owner = Some(window_id);
                     self.pending_settings_window = true;
                 }
