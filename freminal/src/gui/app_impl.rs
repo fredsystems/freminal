@@ -74,8 +74,8 @@ use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::window_overlay::{
-    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, focus_pressed_surface,
-    pointer_reach,
+    KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, TerminalHold,
+    focus_pressed_surface, pointer_reach,
 };
 use super::{FreminalGui, PaneBorderDrag};
 
@@ -2464,9 +2464,14 @@ impl freminal_windowing::App for FreminalGui {
         // `Open` on the frame they close, so they need no sample.
         let picker_cover = self.picker_cover(&win);
         let preset_picker_cover = self.preset_picker_cover(&win);
+        let command_palette_cover = self.command_palette_cover(&win);
         // And what had the keyboard ahead of the panes: it keeps it for the
         // frame that closes it (see `keyboard_owner`).
         let held_overlay = self.overlay_ahead_of_panes(&win);
+        // And whether any overlay, a filterable list included, is open: the
+        // terminals are held back for the frame that closes one (see
+        // `hold_terminals`).
+        let overlays_at_start = self.overlays_as_frame_begins(&win);
 
         // Every pane's program-status records, loaded once for the frame. The
         // tab bar's badges, the chrome sample and the attention drain below all
@@ -2516,9 +2521,7 @@ impl freminal_windowing::App for FreminalGui {
             &status_look,
         );
 
-        // Tab bar: shown when multiple tabs are open, or when the
-        // config option `tabs.show_single_tab` is enabled.
-        let show_tab_bar = win.tabs.tab_count() > 1 || self.config.tabs.show_single_tab;
+        let show_tab_bar = self.tab_bar_visibility(&win) == TabBarVisibility::Shown;
         // What the tab bar drew, like `drawn_menu_dropdown`: a hidden bar has
         // no popup open.
         let mut drawn_tab_bar_popup = chrome_damage::TabBarPopup::Closed;
@@ -2881,16 +2884,13 @@ impl freminal_windowing::App for FreminalGui {
             // These are all cached TAIL chrome (each uses its own
             // `egui::Window`/`Area`, a distinct layer from the terminal
             // band's `LayerId::background()`).
-            // Floating "Save Layout" name-entry prompt.  Shown whenever the
-            // user clicked "Save Layout" in the Layouts menu.  Returns true
-            // exactly once (the frame the user confirms), at which point we
-            // enqueue the SaveLayout action for dispatch.
-            if self.show_save_layout_prompt(ctx) {
-                all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
-            }
+            // Floating "Save Layout" name-entry prompt, opened from the Layouts
+            // menu or by the Save Layout action. A name confirmed here is saved
+            // with the deferred actions, after the panes have been drawn.
+            let confirmed_layout_name = self.show_save_layout_prompt(ctx, &win);
 
-            // A tab drag covers the two filterable lists, for the frame that
-            // ends it as well.
+            // A tab drag covers the filterable lists, for the frame that ends
+            // it as well.
             let tab_drag = TabDrag {
                 before_bar: tab_drag_before_bar,
                 drawn: drawn_tab_bar_drag,
@@ -2915,6 +2915,17 @@ impl freminal_windowing::App for FreminalGui {
                 ctx,
                 &mut win,
                 picker_cover.with_drag(tab_drag),
+                drawn_menu_dropdown,
+                drawn_tab_bar_popup,
+            );
+
+            // Command palette.  It yields to every other overlay, so it is
+            // drawn after them; what it chooses is applied with the menu
+            // actions below.
+            self.show_command_palette(
+                ctx,
+                &mut win,
+                command_palette_cover.with_drag(tab_drag),
                 drawn_menu_dropdown,
                 drawn_tab_bar_popup,
             );
@@ -3003,13 +3014,15 @@ impl freminal_windowing::App for FreminalGui {
             // to the PTY instead of to what has the keyboard. A dragged tab
             // also forces every frame of the drag to present in full.
             //
-            // `modal_open` holds them for a filterable list that is open but
-            // hidden behind a pane's surface. The layout picker and the preset
-            // list have a window extent (old and new, from egui's area rect)
-            // that is knowable but not wired into chrome damage, so they are
-            // boundable with work and fall back to a full present through
+            // `hold_terminals` also holds them for a filterable list that is
+            // open but hidden behind a pane's surface, and for the frame that
+            // closes an overlay. The filterable lists have a
+            // window extent (old and new, from egui's area rect) that is
+            // knowable but not wired into chrome damage, so they are boundable
+            // with work and fall back to a full present through
             // `ChromeSignals::any_overlay_open`.
-            let ui_overlay_open = keyboard.holds_every_terminal() || self.modal_open(&win);
+            let terminal_hold = self.hold_terminals(&win, keyboard, overlays_at_start);
+            let ui_overlay_open = terminal_hold != TerminalHold::Free;
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -3588,7 +3601,7 @@ impl freminal_windowing::App for FreminalGui {
                             &mut pane.render_cache,
                             &pane.input_tx,
                             &pane.search_buffer_rx,
-                            ui_overlay_open,
+                            terminal_hold,
                             border_drag_active,
                             window_fill,
                             self.config.ui.background_image_opacity,
@@ -3697,7 +3710,7 @@ impl freminal_windowing::App for FreminalGui {
                     // `show()` has already advanced the one-frame release
                     // tails, so the cache holds its decision for this frame;
                     // reading it keeps the drain and the widget on one
-                    // definition, including the trailing frame after a dialog
+                    // definition, including the frame in which a dialog
                     // closes.
                     // An overlay (rename/paste/close/broadcast dialog, menu,
                     // welcome/about window, save-layout, or a per-pane
@@ -4432,6 +4445,9 @@ impl freminal_windowing::App for FreminalGui {
             });
             win.pending_terminal_band_range = band_shape_start..band_shape_end;
 
+            if let Some(name) = confirmed_layout_name {
+                self.save_layout_to_library(&name, &mut win);
+            }
             // Handle key actions that couldn't be dispatched at the input
             // layer because they require full GUI state.
             for action in all_deferred_actions {
@@ -5268,7 +5284,26 @@ pub(super) struct ChromeStyleFrame {
     pub(super) restyle: ChromeRestyle,
 }
 
+/// Whether a window draws its tab bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabBarVisibility {
+    /// The bar is drawn.
+    Shown,
+    /// The bar is not drawn.
+    Hidden,
+}
+
 impl FreminalGui {
+    /// Whether `win` draws its tab bar: with more than one tab, or when the
+    /// config option `tabs.show_single_tab` is enabled.
+    pub(super) const fn tab_bar_visibility(&self, win: &PerWindowState) -> TabBarVisibility {
+        if win.tabs.tab_count() > 1 || self.config.tabs.show_single_tab {
+            TabBarVisibility::Shown
+        } else {
+            TabBarVisibility::Hidden
+        }
+    }
+
     /// Follow an operating-system light/dark change that `win`'s frame saw.
     pub(super) fn follow_os_scheme_in_frame(&self, win: &mut PerWindowState, scheme: ColorScheme) {
         win.follow_os_color_scheme(scheme, &self.config.theme, self.preview_theme);
@@ -5940,6 +5975,7 @@ impl FreminalGui {
             refused_resets: Vec::new(),
             layout_picker: super::layout_picker::LayoutPicker::default(),
             preset_picker: super::preset_picker::PresetPicker::default(),
+            command_palette: super::command_palette::CommandPalette::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
             pending_force_close: false,

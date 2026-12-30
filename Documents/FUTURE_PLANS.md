@@ -1980,6 +1980,132 @@ Paste from the menu of the one without focus.
 
 ---
 
+### B.119 — A Key Bound to Force Close Never Works
+
+**Severity: Low** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+`force_close` can be bound (it has no default key) and is meant to confirm the close prompt on screen. While
+that prompt is open, `FreminalGui::modal_open` holds back every terminal, and the key bindings are read by the
+terminal widget. So the key does nothing in the only situation it exists for. Ctrl+Enter, which the prompt reads
+by itself, does work. The command palette leaves the action out for the same reason.
+
+**Approach:** let the close prompt read the binding itself, as it reads Ctrl+Enter, and only once it has been
+drawn. Or remove the action, if Ctrl+Enter is enough: say so in the changelog, and keep a configuration file that
+binds it loading. Test: with the key bound and the prompt shown, the key closes what the prompt names; with a paste
+prompt shown it does nothing.
+**Trigger:** the next work on the consent prompts (B.107, B.109). **Scope:** Small.
+
+---
+
+### B.120 — The Save Layout Prompt Belongs to the Application, Not to a Window
+
+**Severity: Low to Medium** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+`pending_save_layout` is a field of `FreminalGui`, and every window draws the prompt while it is set. With two windows
+open, asking for it in one opens it in both, and each holds its terminals back. It has been so since the prompt was
+added (`293f5a8d`, 2026-04-20).
+
+About and Welcome are application state too (`about_window_open`, `welcome`). Closing any of the three in one window
+closes it in the others, which then hold their terminals back for the frame that finds it gone, so text typed there in
+that frame is lost. Found by reading, not tried. Moving the state into the window fixes both.
+
+**Approach:** move it into `PerWindowState`, as the layout and preset pickers are, so that the prompt opens only in the
+window that asked. Test: two windows, the prompt asked for in the second; the first shows
+nothing and keeps its keyboard, whichever draws first.
+**Trigger:** the next work on layouts. **Scope:** Small.
+
+---
+
+### B.121 — Actions Offered as Available That Do Nothing
+
+**Severity: Low** | **Reference: Task 83, `R83.9`; older than Task 83, found by reading, not tried**
+
+`FreminalGui::action_applicability` promises only that an action it calls `Applies` _may_ do something. The command
+palette shows that answer for every action at once, so an available row can do nothing when chosen. All 72 actions
+were read against what they do. Task 83 corrected Rename Tab, Previous Command, Next Command and Fold All. **These are
+left, and each does nothing the user can see in the state named:**
+
+| Action                                 | Does nothing when                                                                          | To decide it                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| Next Tab, Previous Tab                 | every other tab is in a collapsed group                                                    | `TabManager::is_hidden`                                                        |
+| Switch to Tab 1–9                      | that tab is already active                                                                 | the active index                                                               |
+| Move Tab Left, Move Tab Right          | the active tab is first, or last                                                           | the active index                                                               |
+| Add Tab to New Group                   | the tab bar is hidden: the group is made, but its editor closes unseen                     | as for Rename Tab                                                              |
+| Remove Tab from Group                  | the tab bar is hidden: the tab leaves the group unseen                                     | as for Rename Tab                                                              |
+| Focus Pane, four directions            | a pane is zoomed, or none lies that way                                                    | the zoomed pane and the published layout                                       |
+| Resize Pane, four directions           | a pane is zoomed (the change shows later), no split has that axis, or it is at its limit   | a read-only query on `PaneTree`                                                |
+| Force Close                            | the prompt shown is not a close prompt, or has not been drawn (see B.119)                  | a query on the consent queue that takes nothing                                |
+| Zoom In, Zoom Out, Zoom Reset          | the font size is at 96 or 4, or is not zoomed                                              | the pane's effective font size                                                 |
+| Search Next, Search Previous           | there is one match and it is already centred, or its row has gone                          | the pane's search state                                                        |
+| Fold Previous Command, Unfold All      | no fold would be drawn or removed (rows gone, or on the other screen)                      | `compute_fold_ranges`                                                          |
+| Clear Scrollback                       | there is no scrollback and no image                                                        | the snapshot                                                                   |
+| Copy, the two command-output copies    | the text is blank, or its rows have gone                                                   | **not known to the GUI:** the text is on the PTY thread                        |
+| Paste, Paste Unsafe                    | the clipboard has no text                                                                  | **not known to the GUI:** the clipboard is read asynchronously                 |
+
+**And one the other way round, greyed although its key does something.** Fold All is greyed when no finished block
+would draw a new fold. If one of those blocks has not been recorded as folded yet, the key records it, folds nothing
+the user can see, and **clears the selection** (`ViewState::fold_all`). The answer is right, since there is nothing to
+fold; it is the key that should leave the selection alone. Whoever audits this table should check both directions.
+
+**Not in the list, on purpose:** Reload Config with no file, and Reset Terminal in a pane whose program has exited,
+change nothing but are **available and explain themselves**. Each raises a message that says why, which a greyed row
+could not. The rule (`R83.13`): grey an action when it is inert, silent, and the state is knowable; leave it available
+when it acts, when it explains, or when its state cannot be determined.
+
+**Approach:** correct the ones whose state is at hand, each with a test of the state where it does nothing and of the
+nearest one where it works. The menus ask the same function, so their entries change with it. **Copy and Paste stay
+available, and need a message instead.** They are available only because the GUI cannot tell, and are silent when they
+find nothing. A message would move them from "cannot be determined" to "explains", and that is what done looks like.
+Greying Paste would need the clipboard read on every frame.
+**Trigger:** any work on one of these actions. **Scope:** Small for each.
+
+---
+
+### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
+
+**Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
+
+Open a list, click another tab, close the list there, go back to the first tab and type `abc`: the shell gets `bc`.
+Reproduced by test. A pane that is not drawn keeps the last value of `previous_live_suppression`
+(`terminal/widget.rs`), so its first frame back is held as if the list had just closed. The field's own comment says so.
+
+**Approach:** clear that value for a pane that was not drawn in the previous frame. A menu that closes, or a border drag
+that ends, while the pane is on screen must still hold the frame after it. Test: the steps above, expecting `abc`.
+**Trigger:** the next change to how long a terminal is held back; Task 266 works in the same place. **Scope:** Small.
+
+---
+
+### B.126 — The Palette's Tests Cannot See a Wiring Mistake in `App::update`
+
+**Severity: Medium** | **Reference: Task 83, whole-branch review; the test harness is new in Task 83**
+
+The test harness in `command_palette.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
+order of `App::update` by hand** instead of running it. Every test there inherits that. They exercise the real
+functions, joined up by the harness and not by the app.
+
+**A green run there means** that the palette, the lists, the dialogs and the terminals behave when called in the right
+order with the right values. **It does not mean the app calls them so.** These faults in `App::update` pass every one of
+those tests:
+
+- a sample taken too late (an overlay cover, or which overlays were open as the frame began, read after one has drawn);
+- a surface drawn in another place in the order, or not drawn;
+- a wrong or stale value passed to `keyboard_owner`, `hold_terminals` or the terminal widget;
+- a queued or deferred action applied at another point in the frame, or never.
+
+It also has no pane-border sensors and no keypad or media keys, and drops the answers of the Save Layout and consent
+prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
+app. It was found by reading; no test noticed.
+
+The harness in `window_overlay.rs` sees less still: it draws no terminal, so a green run there says who has the
+keyboard, never what reaches the shell.
+
+**Approach:** move the part of `App::update` between the start-of-frame samples and the drawing of the panes into a
+function that needs neither a GL context nor a window handle, and have the app and both harnesses call it. Proof that it
+worked: move one sample below the draws in that function, and a palette test fails.
+**Trigger:** the next change to what is drawn, or who has the keyboard, in `App::update`. **Scope:** Medium.
+
+---
+
 ### B.122 — Why the Full Repaint After a Pane Move Is Not Worth Bounding
 
 **Severity: Low (cost only; what is drawn is right)** | **Reference: Task 265 (265.6); older than Task 265. From

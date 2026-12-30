@@ -11,13 +11,24 @@
 //! menu with a stricter rule of its own states that rule separately, as
 //! [`ClosePaneMenuEntry`] does.
 
+use freminal_common::config::FreminalToastCategory;
 use freminal_common::keybindings::KeyAction;
 
 use super::FreminalGui;
+use super::app_impl::TabBarVisibility;
+use super::panes::PaneLife;
 use super::terminal::input::pane_action_applicability;
 use super::window::PerWindowState;
+use super::window_overlay::pane_overlay_open;
 
 /// Whether invoking an action now would do something useful.
+///
+/// Give a new action [`Self::DoesNothing`] when it would be inert and silent
+/// and the state is knowable here. Otherwise it is available: because it acts
+/// ([`Self::Applies`]), because it says why it does not
+/// ([`Self::OnlyExplains`]), or because the state cannot be determined here
+/// ([`Self::Applies`] too: Copy of a selection of blank text, Paste with an
+/// empty clipboard).
 ///
 /// [`Self::DoesNothing`] means no useful effect, not no effect at all. With a
 /// single tab, Next Tab and Previous Tab stay on that tab, but their keys still
@@ -28,6 +39,10 @@ use super::window::PerWindowState;
 pub(super) enum ActionApplicability {
     /// Invoking the action can have a useful effect.
     Applies,
+    /// Invoking the action changes nothing, but shows a message that says
+    /// why. Something that offers actions by name lists it as available; the
+    /// menus, which explain in their own way, grey it out.
+    OnlyExplains,
     /// Invoking the action has no useful effect.
     DoesNothing,
 }
@@ -87,7 +102,10 @@ pane_decided_actions! {
         ScrollToBottom,
         ResetTerminal,
         FoldPreviousCommand,
+        FoldAll,
         UnfoldAll,
+        PrevCommand,
+        NextCommand,
         CopyLastCommandOutput,
         CopyCommandOutputAtCursor,
     }
@@ -148,6 +166,10 @@ impl FreminalGui {
     /// Whether invoking `action` in `win` now would do something useful.
     ///
     /// The match names every action, so a new one has to say when it applies.
+    // As long as there are actions: splitting the match would need a catch-all
+    // arm, and a new action could then go without an answer unnoticed. An arm
+    // that needs more than a condition belongs in a function of its own.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn action_applicability(
         &self,
         action: KeyAction,
@@ -200,7 +222,7 @@ impl FreminalGui {
                 ActionApplicability::when(active_tab_pane_count(win) > 1)
             }
             // With no file read at startup there is nothing to read again.
-            KeyAction::ReloadConfig => ActionApplicability::when(!self.config_layers().is_empty()),
+            KeyAction::ReloadConfig => self.reload_applicability(),
             // It answers a close prompt, so it needs a prompt.
             KeyAction::ForceClose => ActionApplicability::when(win.consent.is_open()),
             KeyAction::Copy => in_active_pane(win, PaneDecidedAction::Copy),
@@ -212,11 +234,21 @@ impl FreminalGui {
             KeyAction::ScrollLineDown => in_active_pane(win, PaneDecidedAction::ScrollLineDown),
             KeyAction::ScrollToTop => in_active_pane(win, PaneDecidedAction::ScrollToTop),
             KeyAction::ScrollToBottom => in_active_pane(win, PaneDecidedAction::ScrollToBottom),
-            KeyAction::ResetTerminal => in_active_pane(win, PaneDecidedAction::ResetTerminal),
+            KeyAction::ResetTerminal => self.reset_applicability(win),
             KeyAction::FoldPreviousCommand => {
                 in_active_pane(win, PaneDecidedAction::FoldPreviousCommand)
             }
+            KeyAction::FoldAll => in_active_pane(win, PaneDecidedAction::FoldAll),
             KeyAction::UnfoldAll => in_active_pane(win, PaneDecidedAction::UnfoldAll),
+            KeyAction::PrevCommand => in_active_pane(win, PaneDecidedAction::PrevCommand),
+            KeyAction::NextCommand => in_active_pane(win, PaneDecidedAction::NextCommand),
+            // The inline editor is in the tab bar.
+            KeyAction::RenameTab => {
+                ActionApplicability::when(self.tab_bar_visibility(win) == TabBarVisibility::Shown)
+            }
+            // The palette yields to the focused pane's search bar and history
+            // list, so it would not be seen.
+            KeyAction::OpenCommandPalette => ActionApplicability::when(!pane_overlay_open(win)),
             KeyAction::CopyLastCommandOutput => {
                 in_active_pane(win, PaneDecidedAction::CopyLastCommandOutput)
             }
@@ -228,19 +260,16 @@ impl FreminalGui {
                 ActionApplicability::when(tabs.active_tab().active_pane().is_some())
             }
             // These have no behaviour yet.
-            KeyAction::OpenCommandPalette
-            | KeyAction::EnterHintsMode
-            | KeyAction::ToggleLigatures => ActionApplicability::DoesNothing,
+            KeyAction::EnterHintsMode | KeyAction::ToggleLigatures => {
+                ActionApplicability::DoesNothing
+            }
             KeyAction::NewTab
             | KeyAction::NewTabWithPreset
-            | KeyAction::RenameTab
             | KeyAction::AddTabToNewGroup
             | KeyAction::Paste
             | KeyAction::PasteUnsafe
             | KeyAction::SelectAll
             | KeyAction::OpenSearch
-            | KeyAction::PrevCommand
-            | KeyAction::NextCommand
             | KeyAction::ZoomIn
             | KeyAction::ZoomOut
             | KeyAction::ZoomReset
@@ -249,7 +278,6 @@ impl FreminalGui {
             | KeyAction::NewWindow
             | KeyAction::QuitAll
             | KeyAction::ClearScrollback
-            | KeyAction::FoldAll
             | KeyAction::ToggleRecording
             | KeyAction::ShowCommandHistory
             | KeyAction::SplitVertical
@@ -260,6 +288,37 @@ impl FreminalGui {
             | KeyAction::SaveLayout => ActionApplicability::Applies,
         }
     }
+
+    /// With no config file there is nothing to read again, and reloading
+    /// says so.
+    fn reload_applicability(&self) -> ActionApplicability {
+        if self.config_layers().is_empty() {
+            ActionApplicability::OnlyExplains
+        } else {
+            ActionApplicability::Applies
+        }
+    }
+
+    /// Reset Terminal is refused in a pane whose program has ended, with a
+    /// toast saying so where the config asks for one.
+    fn reset_applicability(&self, win: &PerWindowState) -> ActionApplicability {
+        let answer = in_active_pane(win, PaneDecidedAction::ResetTerminal);
+        let held = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .is_some_and(|pane| pane.life == PaneLife::Held);
+        let toasts = self
+            .config
+            .notifications
+            .routing_for_category(FreminalToastCategory::HeldPaneReset)
+            .wants_toast();
+        if answer == ActionApplicability::DoesNothing && held && toasts {
+            ActionApplicability::OnlyExplains
+        } else {
+            answer
+        }
+    }
 }
 
 #[cfg(test)]
@@ -268,10 +327,12 @@ mod tests {
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_windowing::WindowId;
 
-    use super::ActionApplicability::{Applies, DoesNothing};
+    use super::ActionApplicability::{Applies, DoesNothing, OnlyExplains};
     use super::*;
-    use crate::gui::panes::{PaneIdGenerator, PaneLife, SplitDirection};
+    use crate::gui::panes::{PaneIdGenerator, SplitDirection};
     use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
+    use crate::gui::window_overlay::PaneSurface;
+    use freminal_common::config::FreminalToastRouting;
 
     fn app(tabs: u64) -> (FreminalGui, PerWindowState) {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[tabs]);
@@ -426,7 +487,8 @@ mod tests {
     fn reload_needs_a_config_file_and_force_close_a_prompt() {
         let actions = [KeyAction::ReloadConfig, KeyAction::ForceClose];
         let (mut gui, mut win) = app(1);
-        assert_all(&gui, &win, &actions, DoesNothing);
+        assert_all(&gui, &win, &[KeyAction::ReloadConfig], OnlyExplains);
+        assert_all(&gui, &win, &[KeyAction::ForceClose], DoesNothing);
         gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
         win.consent.open_close(crate::gui::consent::ClosePrompt {
             scope: crate::gui::close_guard::CloseScope::Pane(crate::gui::panes::PaneId::first()),
@@ -503,6 +565,11 @@ mod tests {
             pane.life = life;
             pane.arc_swap.store(std::sync::Arc::new(snap.clone()));
             for &decided in PaneDecidedAction::ALL {
+                // A refused reset that raises a toast is the window's own
+                // answer (see `reset_applicability`).
+                if decided == PaneDecidedAction::ResetTerminal && life == PaneLife::Held {
+                    continue;
+                }
                 let pane = win
                     .tabs
                     .active_tab()
@@ -534,14 +601,11 @@ mod tests {
                 KeyAction::NewTabWithPreset,
                 KeyAction::SwitchPreset,
                 KeyAction::SwitchToTab1,
-                KeyAction::RenameTab,
                 KeyAction::AddTabToNewGroup,
                 KeyAction::Paste,
                 KeyAction::PasteUnsafe,
                 KeyAction::SelectAll,
                 KeyAction::OpenSearch,
-                KeyAction::PrevCommand,
-                KeyAction::NextCommand,
                 KeyAction::ZoomIn,
                 KeyAction::ZoomOut,
                 KeyAction::ZoomReset,
@@ -551,9 +615,9 @@ mod tests {
                 KeyAction::QuitAll,
                 KeyAction::ClearScrollback,
                 KeyAction::ResetTerminal,
-                KeyAction::FoldAll,
                 KeyAction::ToggleRecording,
                 KeyAction::ShowCommandHistory,
+                KeyAction::OpenCommandPalette,
                 KeyAction::SplitVertical,
                 KeyAction::SplitHorizontal,
                 KeyAction::ClosePane,
@@ -562,6 +626,47 @@ mod tests {
                 KeyAction::SaveLayout,
             ]
         );
+    }
+
+    #[test]
+    fn a_refused_reset_applies_as_an_explanation_only_where_a_toast_is_raised() {
+        for (routing, expected) in [
+            (FreminalToastRouting::Toast, OnlyExplains),
+            (FreminalToastRouting::Disabled, DoesNothing),
+        ] {
+            let (mut gui, mut win) = app(1);
+            gui.config.notifications.routing_held_pane_reset = routing;
+            win.tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("the active tab has an active pane")
+                .life = PaneLife::Held;
+            assert_all(&gui, &win, &[KeyAction::ResetTerminal], expected);
+        }
+    }
+
+    #[test]
+    fn renaming_a_tab_needs_the_tab_bar() {
+        let (mut gui, win) = app(1);
+        assert_all(&gui, &win, &[KeyAction::RenameTab], DoesNothing);
+        gui.config.tabs.show_single_tab = true;
+        assert_all(&gui, &win, &[KeyAction::RenameTab], Applies);
+        let (gui, win) = app(2);
+        assert_all(&gui, &win, &[KeyAction::RenameTab], Applies);
+    }
+
+    #[test]
+    fn the_palette_does_not_apply_under_the_focused_panes_search_bar_or_history() {
+        for surface in [PaneSurface::SearchBar, PaneSurface::CommandHistory] {
+            let (gui, mut win) = app(1);
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("the active tab has an active pane");
+            surface.open(&mut pane.view_state);
+            assert_all(&gui, &win, &[KeyAction::OpenCommandPalette], DoesNothing);
+        }
     }
 
     /// The entries of the Session, Tab and Pane menus that are greyed out,

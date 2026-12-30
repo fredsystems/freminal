@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "layouts"
+summary = "The Save Layout prompt keeps taking the name after Enter with no name, Tab or a click elsewhere."
+details = """
+Before, what you typed next was lost until you clicked the name field again.
+"""
+prs = [759]

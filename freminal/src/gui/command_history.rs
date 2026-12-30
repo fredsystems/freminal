@@ -888,6 +888,8 @@ mod tests {
         ));
     }
 
+    use crate::gui::test_support::tap;
+
     // ── CommandHistoryState ─────────────────────────────────────────
 
     #[test]
@@ -982,8 +984,31 @@ mod tests {
         live.key(Key::ArrowUp);
         assert_eq!(live.key(Key::Enter), submit("cmd-050"));
         // A command past the limit is found by narrowing to it.
-        let events = vec![typed("cmd-000"), press(Key::Enter)];
+        let mut events = vec![typed("cmd-000")];
+        events.extend(tap(Key::Enter));
         assert_eq!(live.frame(events).0, submit("cmd-000"));
+    }
+
+    #[test]
+    fn an_enter_held_since_before_the_palette_opened_chooses_nothing() {
+        let mut live = Live::over(&["pwd", "ls"]);
+        live.state.close();
+        // The key goes down while the palette is closed and stays down.
+        let raw_input = egui::RawInput {
+            events: vec![press(Key::Enter)],
+            ..Default::default()
+        };
+        live.ctx
+            .run_ui(raw_input, |_| {})
+            .drop_without_applying_deltas();
+        live.state.open();
+
+        for _ in 0..3 {
+            assert_eq!(live.key(Key::Enter), PaletteAction::None);
+            assert!(live.state.is_open);
+        }
+
+        assert_eq!(live.frame(tap(Key::Enter)).0, submit("ls"));
     }
 
     // ── a pane that is not focused ──────────────────────────────────
@@ -1225,9 +1250,9 @@ mod tests {
         live.key(Key::ArrowDown);
         live.seed.retain(|cmd| cmd != "ls");
         assert_eq!(live.key(Key::Enter), PaletteAction::None);
-        assert_eq!(live.key(Key::Enter), PaletteAction::None);
+        assert_eq!(live.frame(tap(Key::Enter)).0, PaletteAction::None);
         live.key(Key::ArrowDown);
-        assert_eq!(live.key(Key::Enter), submit("top"));
+        assert_eq!(live.frame(tap(Key::Enter)).0, submit("top"));
     }
 
     #[test]
@@ -1354,13 +1379,19 @@ mod tests {
                     repeat: false,
                     modifiers,
                 };
+                // The release of the tap, then the modified press.
+                let events = tap(key).into_iter().take(1).chain([event]).collect();
                 assert_eq!(
-                    live.frame(vec![event]).0,
+                    live.frame(events).0,
                     PaletteAction::None,
                     "{modifiers:?} {key:?}"
                 );
                 // The next plain Enter still takes the first row.
-                assert_eq!(live.key(Key::Enter), submit("ls"), "{modifiers:?} {key:?}");
+                assert_eq!(
+                    live.frame(tap(Key::Enter)).0,
+                    submit("ls"),
+                    "{modifiers:?} {key:?}"
+                );
             }
         }
     }

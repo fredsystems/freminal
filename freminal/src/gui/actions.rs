@@ -9,6 +9,8 @@ use freminal_common::config::{FreminalToastCategory, KittyClipboardReadPolicy};
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
+use super::action_applicability::ActionApplicability;
+use super::app_impl::TabBarVisibility;
 use super::group_editor::GroupEditor;
 use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::reflow_anchors::follow_reflow;
@@ -1286,6 +1288,11 @@ impl super::FreminalGui {
                 self.toggle_recording();
             }
             KeyAction::RenameTab => {
+                // With no tab bar the editor could not be seen, and would
+                // hold the keyboard until the next frame closed it.
+                if self.action_applicability(action, win) == ActionApplicability::DoesNothing {
+                    return;
+                }
                 // Begin an inline rename on the active tab.  The tab bar
                 // renders a TextEdit in place of the label while
                 // `renaming_tab` is set; Enter commits, Escape cancels.
@@ -1299,6 +1306,12 @@ impl super::FreminalGui {
             KeyAction::AddTabToNewGroup => {
                 let index = win.tabs.active_index();
                 win.add_tab_to_new_group(index);
+                // The group's editor is in the tab bar. The group is made
+                // all the same; its editor is not left to hold the keyboard
+                // unseen.
+                if self.tab_bar_visibility(win) == TabBarVisibility::Hidden {
+                    win.close_group_editor();
+                }
             }
             KeyAction::RemoveTabFromGroup => {
                 // An ungrouped tab has nothing to leave: stay quiet rather
@@ -1459,90 +1472,19 @@ impl super::FreminalGui {
             }
             // Opening an open picker resets its filter and selection.
             KeyAction::LoadLayout => win.layout_picker.open(),
-            KeyAction::SaveLayout => {
-                // The name is provided by the inline prompt in the Layouts menu
-                // via `pending_save_layout`.  Take it now; fall back to empty
-                // string so `save_layout` derives a name from the path stem.
-                let name = self.pending_save_layout.take().unwrap_or_default();
-
-                // Determine where to write the layout file.
-                let Some(layout_dir) = self.layout_library_dir.clone() else {
-                    error!("SaveLayout: cannot determine layout library directory");
-                    self.push_error_toast(
-                        "Failed to save layout",
-                        Some("Cannot determine layout library directory".to_string()),
-                    );
-                    return;
-                };
-                // Derive a filename from the user-supplied name, falling back
-                // to a unix timestamp when the name is blank.
-                let filename = if name.is_empty() {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs());
-                    format!("layout-{now}.toml")
-                } else {
-                    // Sanitise: replace spaces/slashes with underscores.
-                    let safe: String = name
-                        .chars()
-                        .map(|c| {
-                            if c.is_alphanumeric() || c == '-' || c == '_' {
-                                c
-                            } else {
-                                '_'
-                            }
-                        })
-                        .collect();
-                    format!("{safe}.toml")
-                };
-                if layout_file_name(&filename) == LayoutFileName::UsedByAutoSave {
-                    self.push_error_toast(
-                        "Layout not saved",
-                        Some(format!(
-                            "Freminal saves your last session as \"{name}\". \
-                             Choose another name."
-                        )),
-                    );
+            // The layout is saved once the prompt has a name for it.
+            KeyAction::SaveLayout => self.open_save_layout_prompt(),
+            // Opening an open palette resets its filter and selection. Where
+            // it would not be seen, it is not opened.
+            KeyAction::OpenCommandPalette => {
+                if self.action_applicability(action, win) == ActionApplicability::DoesNothing {
                     return;
                 }
-                let path = layout_dir.join(filename);
-                // Ensure the directory exists.
-                if let Err(e) = std::fs::create_dir_all(&layout_dir) {
-                    error!("SaveLayout: cannot create layout library dir: {e}");
-                    self.push_error_toast(
-                        "Failed to save layout",
-                        Some(format!("Cannot create {}: {e}", layout_dir.display())),
-                    );
-                    return;
-                }
-                match self.save_layout(&path, &name, Some(win)) {
-                    Ok(()) => {
-                        tracing::info!("Layout saved to {}", path.display());
-                        // Refresh the layout library so the new file appears in the menu.
-                        self.discovered_layouts =
-                            freminal_common::layout::discover_layouts(&layout_dir);
-                        self.route_freminal_toast(
-                            freminal_common::config::FreminalToastCategory::Layout,
-                            crate::gui::toast::ToastKind::Info,
-                            "Layout saved",
-                            Some(format!("{}", path.display())),
-                            crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-                        );
-                    }
-                    Err(e) => {
-                        error!("SaveLayout: failed to write {}: {e}", path.display());
-                        self.push_error_toast(
-                            "Failed to save layout",
-                            Some(format!("{}: {e}", path.display())),
-                        );
-                    }
-                }
+                win.command_palette.open(win.tabs.active_tab().active_pane);
             }
             // These have no behaviour yet. A user may already have bound one,
             // so it must do nothing quietly and cost no frame.
-            KeyAction::OpenCommandPalette
-            | KeyAction::EnterHintsMode
-            | KeyAction::ToggleLigatures => {
+            KeyAction::EnterHintsMode | KeyAction::ToggleLigatures => {
                 trace!("{action:?} is not available yet");
                 return;
             }
@@ -1552,6 +1494,75 @@ impl super::FreminalGui {
                      dispatch_deferred_action, which owns the window handle)"
                 );
                 return;
+            }
+        }
+
+        win.follow_up.request();
+    }
+
+    /// Save every open window as a layout called `name` in the layout library,
+    /// where `win` is the window the name was asked in.
+    pub(super) fn save_layout_to_library(&mut self, name: &str, win: &mut PerWindowState) {
+        // Determine where to write the layout file.
+        let Some(layout_dir) = self.layout_library_dir.clone() else {
+            error!("SaveLayout: cannot determine layout library directory");
+            self.push_error_toast(
+                "Failed to save layout",
+                Some("Cannot determine layout library directory".to_string()),
+            );
+            return;
+        };
+        // Sanitise: replace spaces/slashes with underscores.
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let filename = format!("{safe}.toml");
+        if layout_file_name(&filename) == LayoutFileName::UsedByAutoSave {
+            self.push_error_toast(
+                "Layout not saved",
+                Some(format!(
+                    "Freminal saves your last session as \"{name}\". \
+                     Choose another name."
+                )),
+            );
+            return;
+        }
+        let path = layout_dir.join(filename);
+        // Ensure the directory exists.
+        if let Err(e) = std::fs::create_dir_all(&layout_dir) {
+            error!("SaveLayout: cannot create layout library dir: {e}");
+            self.push_error_toast(
+                "Failed to save layout",
+                Some(format!("Cannot create {}: {e}", layout_dir.display())),
+            );
+            return;
+        }
+        match self.save_layout(&path, name, Some(win)) {
+            Ok(()) => {
+                tracing::info!("Layout saved to {}", path.display());
+                // Refresh the layout library so the new file appears in the menu.
+                self.discovered_layouts = freminal_common::layout::discover_layouts(&layout_dir);
+                self.route_freminal_toast(
+                    freminal_common::config::FreminalToastCategory::Layout,
+                    crate::gui::toast::ToastKind::Info,
+                    "Layout saved",
+                    Some(format!("{}", path.display())),
+                    crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+                );
+            }
+            Err(e) => {
+                error!("SaveLayout: failed to write {}: {e}", path.display());
+                self.push_error_toast(
+                    "Failed to save layout",
+                    Some(format!("{}: {e}", path.display())),
+                );
             }
         }
 
@@ -2675,6 +2686,8 @@ mod follow_up_tests {
     #[test]
     fn deferred_actions_that_change_displayed_state_each_request_a_frame() {
         let (mut gui, mut win) = app_with_window(2);
+        // `CloseTab` leaves one tab, and renaming needs the bar to be shown.
+        gui.config.tabs.show_single_tab = true;
 
         for action in [
             KeyAction::OpenSettings,
@@ -3072,11 +3085,7 @@ mod follow_up_tests {
     fn actions_without_behaviour_yet_request_nothing() {
         let (mut gui, mut win) = app_with_window(1);
 
-        for action in [
-            KeyAction::OpenCommandPalette,
-            KeyAction::EnterHintsMode,
-            KeyAction::ToggleLigatures,
-        ] {
+        for action in [KeyAction::EnterHintsMode, KeyAction::ToggleLigatures] {
             assert_eq!(
                 follow_up_after(&mut gui, &mut win, action),
                 FollowUpFrame::NotNeeded,
@@ -5024,7 +5033,42 @@ mod save_layout_tests {
     use freminal_common::keybindings::KeyAction;
     use freminal_windowing::WindowId;
 
+    use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::test_support::{gui_with_layout_library, gui_with_windows};
+
+    #[test]
+    fn the_save_layout_action_asks_for_a_name_and_writes_nothing() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+
+        gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+
+        assert_eq!(gui.pending_save_layout.as_deref(), Some(""));
+        let files = std::fs::read_dir(dir.path()).expect("list").count();
+        assert_eq!(files, 0, "nothing is saved before a name is given");
+        assert_eq!(
+            win.follow_up,
+            FollowUpFrame::Needed,
+            "the prompt appears without further input"
+        );
+    }
+
+    #[test]
+    fn the_save_layout_action_keeps_a_name_being_typed() {
+        let (mut gui, _, _dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        gui.pending_save_layout = Some("half a na".to_owned());
+
+        gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+
+        assert_eq!(gui.pending_save_layout.as_deref(), Some("half a na"));
+    }
 
     #[test]
     fn save_layout_writes_into_the_injected_library_and_rediscovers_it() {
@@ -5033,9 +5077,7 @@ mod save_layout_tests {
             .windows
             .remove(&WindowId::for_test(1))
             .expect("window 1 exists");
-        gui.pending_save_layout = Some("my work".to_owned());
-
-        gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+        gui.save_layout_to_library("my work", &mut win);
 
         let saved = dir.path().join("my_work.toml");
         assert!(saved.is_file(), "the layout is saved in the library");
@@ -5055,9 +5097,7 @@ mod save_layout_tests {
                 .windows
                 .remove(&WindowId::for_test(1))
                 .expect("window 1 exists");
-            gui.pending_save_layout = Some(name.to_owned());
-
-            gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+            gui.save_layout_to_library(name, &mut win);
 
             assert_eq!(std::fs::read_to_string(&session).unwrap(), "the user's");
             let files = std::fs::read_dir(dir.path()).expect("list").count();
@@ -5073,9 +5113,7 @@ mod save_layout_tests {
             .windows
             .remove(&WindowId::for_test(1))
             .expect("window 1 exists");
-        gui.pending_save_layout = Some("mine".to_owned());
-
-        gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+        gui.save_layout_to_library("mine", &mut win);
 
         assert!(gui.discovered_layouts.is_empty());
         assert_eq!(gui.toasts.borrow().len(), 1, "an error toast explains why");
