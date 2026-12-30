@@ -3292,6 +3292,15 @@ By the orchestrator, 2026-12-29.
   - It dates from 2026-04-20 (`53f78df3`), when asking once was chosen on purpose, so as not to override a click on
     Save or Cancel. Tests cover a click on each. v0.13.4 has the same code: read, not run.
   - _A cost:_ Tab no longer moves to the two buttons. Enter saves and Escape cancels.
+- **`R83.27`** — **not** fixed here, but in **Task 267:** a dialog covered by a prompt still answers keys. Ctrl+Enter that
+  confirms a paste or a close also confirms a name typed in the Save Layout prompt beneath, Escape cancels both, and
+  typing under a prompt with no text field goes into the name. The tab rename and tab group editors do the same.
+  - Measured on this branch through the test harness; `main` has the same code, read and not run. **That the save then
+    replaces a layout of the same name is also read, not reproduced.**
+  - Not `R83.26`, which was one dialog losing its own focus, and not Task 266, which is about keys that get past a
+    surface to the shell. Here one key answers two dialogs.
+  - Two smaller faults found with it: Escape that closes a menu over the Save Layout prompt also cancels the prompt,
+    and text that arrives in the same frame as an Enter with no name is dropped.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
   no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they
