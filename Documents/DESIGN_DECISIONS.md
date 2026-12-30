@@ -8501,10 +8501,11 @@ theme can.
 
 ### Interface colours are derived, never set
 
-A custom theme sets only what a terminal shows. The colours of menus, tabs and windows are derived, with text
-forced to be readable, as are the cursor and selection colours it leaves out. A theme that made the
-Settings window unusable could not be put right from inside it. The cost is that a copy of a built-in theme
-which sets its interface colours can look slightly different there.
+A custom theme sets only what a terminal shows. The colours of menus, tabs and windows are derived, with
+main text forced to be readable (muted text keeps the lower limit it has under every theme), as are the
+cursor and selection colours it leaves out. A theme that made the Settings window unusable could not be put
+right from inside it. The cost is that a copy of a built-in theme which sets its interface colours can look
+slightly different there.
 
 ### Themes are values, compared by palette
 
@@ -8527,8 +8528,12 @@ is no separate revert: going back to what is committed ends the preview.
 
 What is pointed at is previewed after it has stayed the same for 200 ms. Moving across a list that alternates
 dark and light themes would otherwise flash every terminal, a photosensitivity risk. The pause bounds
-that to five changes a second. Apply and Reload end what is pointed at and it settles again, or a held key
-would alternate two themes.
+that to five changes a second.
+
+Only the user's own pointing starts a preview. One that ends for any other reason (Apply, Reload, a rename,
+rows moving under a resting pointer) stays ended until the pointer moves or a list is used with keys. A longer
+pause would not do: a key that repeats more slowly than the pause would still alternate two themes, and
+slow repeat is an accessibility setting.
 
 ### One Tab stop for each list
 

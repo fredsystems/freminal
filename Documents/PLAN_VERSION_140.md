@@ -2081,10 +2081,11 @@ ansi = [
    come first, "mine (custom)" is selected, and there is no plain "Dracula". **On `main`:** cannot be tried.
 3. **Do:** point at the custom dracula, then move off and press Cancel. **Expect:** the terminal turns dark
    green, then dark red again. **On `main`:** cannot be tried.
-4. **Do:** in the file, change `mine`'s background to `#0d0d3a`, save, and choose Reload Config from the menu.
+4. **Do:** with Settings closed, in the file, change `mine`'s background to `#0d0d3a`, save, and choose Reload Config from the menu.
    **Expect:** open terminals turn dark blue at once. **On `main`:** cannot be tried.
 
-_The theme editor (79.8)._ Carry on from there. It is at the bottom of the Theme tab, under "Your themes".
+_The theme editor (79.8)._ Carry on from there, and open Settings, Theme tab again. The editor is at the
+bottom of it, under "Your themes".
 None of this is on `main`, which has no custom themes, so every step fails there, except step 7.
 
 1. **Do:** press Tab until "Copy the dark theme" is highlighted, and press Enter. **Expect:** "mine copy" is
@@ -2110,10 +2111,6 @@ does the sample say enough about a theme that is not in use?
 _A question only the maintainer can answer:_ does the 200 ms pause before a preview feel right? It is there
 so that crossing the list cannot flash the terminals (`79.C6`), and it bounds the changes pointing causes to
 five a second. A shorter pause weakens that bound.
-
-_Accepted, not a flash:_ switching the mode or resetting to defaults can move the rows a little under a
-resting pointer, and the theme now under it is previewed. It happens once, after the pause, like pointing at
-any row.
 
 _Left out on purpose,_ because automated tests cover them:
 
@@ -2152,8 +2149,8 @@ From the review of 79.1 to 79.4 (2026-12-29):
   its theme to every pane without a preset theme of its own, and the lists alternate dark and light themes, a photosensitivity risk.
   _Fixed:_ what is pointed at is previewed after staying the same for 200 ms, so pointing causes at most
   five changes a second. Choosing still shows at once. A second review found that holding Enter on Apply
-  with the pointer on a row still flashed, because the preview returned at once after each Apply. It now
-  settles again after Apply and Reload. Enter and Space held on each button were tried, and none alternates.
+  with the pointer on a row still flashed, because the preview returned at once after each Apply. It was
+  made to settle again after Apply and Reload, which was not enough (`79.C14`). Enter and Space held on each button were tried, and none alternates.
 - **`79.C7` — A focus request on a row Tab skips did nothing** (`row.rs`, `settings_theme.rs`). It would
   have met Task 89's screen reader users. _Fixed:_ each row offers the focus and the
   lists obey, in order with any keys of the same frame.
@@ -2173,14 +2170,36 @@ From the review of 79.1 to 79.4 (2026-12-29):
   look the same in a list. _Fix:_ the editor trims a new name and refuses one that then matches another;
   a config that already holds both still loads. _Fixed in 79.7._
 
+From the review of the whole branch by two reviewers (2026-12-29). All are new with this task unless it says
+otherwise, and all are fixed in one commit:
+
+- **`79.C13` — After a refused hex value, moving Hue went on to change Saturation** (`theme_editor_panel.rs`).
+  The message going away gave each control's id to the next. _Fixed:_ every control has an id of its own.
+- **`79.C14` — A preview could still flash the terminals** (`settings_theme.rs`): while the theme under the
+  pointer was being renamed, and with Enter held on Apply at a key repeat slower than the 200 ms. This was
+  the part of `79.C6` left open. _Fixed:_ only the user's own pointing starts a preview.
+- **`79.C15` — A reload that changed the list of themes moved the focus to another theme**
+  (`settings_theme.rs`), which was then previewed. _Fixed:_ a row is known by its theme, not its place.
+- **`79.C16` — The theme lists took keys behind "Save before closing?"** (`settings_theme.rs`), so Save could
+  write a theme nobody chose. _Fixed_ for the lists. Other controls behind that prompt still answer Enter,
+  also on `main`; that belongs with Task 267, and the orchestrator has been asked to add it there.
+- **`79.C17` — Tests of this task took up to 26 s** alone and over 60 s under load, against a limit of 120 s.
+  _Fixed:_ the harness stops when nothing is left to happen. The slowest now takes about 4 s.
+- **`79.C18` — A reload called every config warning a "Config deprecation"** (`settings_dispatch.rs`). Also on
+  `main`. _Fixed:_ "Config warning".
+- **`79.C19` — Deleting a theme could be refused for a reason the user cannot see** (`theme_editor.rs`), with
+  the old `[theme] name` key overriding `dark_name`. _Fixed:_ only the theme in use counts.
+- **`79.C20` — `SettingsModal` kept a colour scheme nothing read** (`settings.rs`). _Fixed:_ removed.
+- Wording in the documentation, the design note and the hands-on steps. _Fixed._
+
 Accepted:
 
 - A pane whose preset sets a custom theme does not preview an edit of that theme's colours; it gets them on
   Apply. A pane whose preset sets its theme never previews (`R79.1` changes only the global theme).
 - A misspelled optional key in a theme is ignored, as in presets.
-- Switching the mode or resetting to defaults can move the rows a little under a resting pointer, and the
-  theme now under it is then previewed. This is not a missed case of `79.C6`: it happens once, after the
-  200 ms, like pointing at any row.
+- After Apply, Reload or a rename, a theme under a resting pointer is not previewed again until the pointer
+  moves. Rows that move under a resting pointer preview nothing either, which replaces an earlier entry here.
+- After a reload, focus in the list of the user's own themes goes to the first of them.
 
 ---
 

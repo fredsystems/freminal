@@ -205,12 +205,6 @@ pub struct SettingsModal {
     /// string is displayed as a banner explaining why editing is disabled.
     read_only_reason: Option<String>,
 
-    /// The OS colour-scheme preference at the time the modal was last opened or
-    /// `show_standalone()` was called.  Used to resolve
-    /// `ThemeMode::Auto` to the correct active slug when constructing a
-    /// [`VisualPreview`].
-    os_color_scheme: ColorScheme,
-
     /// The [`VisualPreview`] matching the currently committed config —
     /// re-baselined by [`Self::open()`], [`Self::sync_from_config()`], and
     /// [`Self::commit_draft()`]. Closing the modal without applying returns
@@ -348,7 +342,6 @@ impl SettingsModal {
             config_path,
             log_dir_display: String::new(),
             read_only_reason: None,
-            os_color_scheme: ColorScheme::Light,
             committed_preview: VisualPreview::from_config(&Config::default()),
             monospace_families: Vec::new(),
             key_recording: KeyRecordingState::Idle,
@@ -514,21 +507,11 @@ impl SettingsModal {
     ///
     /// `monospace_families` is the sorted, deduplicated list of the family names
     /// the font picker offers, as decided by `FontManager::enumerate_monospace_families`.
-    ///
-    /// `os_color_scheme` reflects the current OS light/dark preference and is used to
-    /// resolve `ThemeMode::Auto` to the correct active slug for the committed
-    /// `VisualPreview` baseline.
-    pub fn open(
-        &mut self,
-        live_config: &Config,
-        monospace_families: Vec<String>,
-        os_color_scheme: ColorScheme,
-    ) {
+    pub fn open(&mut self, live_config: &Config, monospace_families: Vec<String>) {
         self.draft = live_config.clone();
         self.active_tab = SettingsTab::Font;
         self.status_message = None;
         self.monospace_families = monospace_families;
-        self.os_color_scheme = os_color_scheme;
         self.committed_preview = VisualPreview::from_config(live_config);
         self.log_dir_display = config::log_dir().map_or_else(
             || "(unable to determine log directory)".to_string(),
@@ -570,10 +553,9 @@ impl SettingsModal {
         &mut self,
         live_config: &Config,
         monospace_families: Vec<String>,
-        os_color_scheme: ColorScheme,
         tab: SettingsTab,
     ) {
-        self.open(live_config, monospace_families, os_color_scheme);
+        self.open(live_config, monospace_families);
         self.active_tab = tab;
     }
 
@@ -591,15 +573,7 @@ impl SettingsModal {
     /// When `SettingsAction::Applied` is returned, the caller should:
     ///   1. Replace its live config with `self.applied_config()`.
     ///   2. Hot-reload any settings that can change at runtime.
-    ///
-    /// `os_color_scheme` is used to resolve `ThemeMode::Auto` for the
-    /// `VisualPreview` snapshot.
-    pub fn show_standalone(
-        &mut self,
-        ctx: &egui::Context,
-        os_color_scheme: ColorScheme,
-    ) -> SettingsAction {
-        self.os_color_scheme = os_color_scheme;
+    pub fn show_standalone(&mut self, ctx: &egui::Context) -> SettingsAction {
         if !self.is_open {
             return SettingsAction::None;
         }
@@ -669,16 +643,18 @@ impl SettingsModal {
         }
 
         let result = self.resolve_frame_action(action, &preview_before);
-        if result == SettingsAction::Applied && self.is_open {
-            // The next frame starts the wait for what is still pointed at.
-            ctx.request_repaint();
-        }
         if self.has_pending_click() {
             // A click was held back so this frame's edit could be previewed
             // first; schedule the frame that delivers it.
             ctx.request_repaint();
         }
         result
+    }
+
+    /// The theme pointed at that is previewed.
+    #[cfg(test)]
+    pub(super) fn theme_pointed(&self) -> Option<&str> {
+        self.theme_pointing.theme()
     }
 
     /// Whether a click handled during the last frame is still waiting to be
@@ -839,6 +815,8 @@ impl SettingsModal {
             SettingsTab::Theme => {
                 let access = if self.read_only_reason.is_some() {
                     ThemeAccess::ReadOnly
+                } else if self.pending_close == PendingClose::Asking {
+                    ThemeAccess::BehindPrompt
                 } else {
                     ThemeAccess::Editable
                 };
@@ -4008,7 +3986,7 @@ mod tests {
         let mut live = Config::default();
         live.tab_title.policy = TabTitlePolicy::Suffix;
         live.tab_title.separator = String::from(" / ");
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert_eq!(modal.draft.tab_title.policy, TabTitlePolicy::Suffix);
         assert_eq!(modal.draft.tab_title.separator, " / ");
@@ -4076,7 +4054,7 @@ mod tests {
         let mut live = Config::default();
         live.font.size = 20.0;
         live.scrollback.limit = 500;
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!((modal.draft.font.size - 20.0).abs() < f32::EPSILON);
@@ -4088,7 +4066,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut live = Config::default();
         live.font.size = 42.0;
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         modal.reset_draft_to_defaults();
         assert!((modal.draft.font.size - 12.0).abs() < f32::EPSILON);
@@ -4105,7 +4083,7 @@ mod tests {
         let mut live = Config::default();
         // Open with a non-default profile so a reset has something to change.
         live.chrome.profile = StyleProfile::Retro;
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         assert_eq!(modal.draft.chrome.profile, StyleProfile::Retro);
 
         modal.reset_draft_to_defaults();
@@ -4120,7 +4098,7 @@ mod tests {
         let mut action = None;
         egui::Context::default()
             .run_ui(egui::RawInput::default(), |ui| {
-                action = Some(modal.show_standalone(ui.ctx(), ColorScheme::Light));
+                action = Some(modal.show_standalone(ui.ctx()));
             })
             .drop_without_applying_deltas();
         assert_eq!(action, Some(SettingsAction::None));
@@ -4141,12 +4119,7 @@ mod tests {
     fn open_to_tab_selects_requested_tab() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open_to_tab(
-            &cfg,
-            Vec::new(),
-            ColorScheme::Light,
-            SettingsTab::Keybindings,
-        );
+        modal.open_to_tab(&cfg, Vec::new(), SettingsTab::Keybindings);
         assert!(modal.is_open);
         assert_eq!(modal.active_tab, SettingsTab::Keybindings);
     }
@@ -4155,7 +4128,7 @@ mod tests {
     fn set_active_tab_switches_without_reopening() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert_eq!(modal.active_tab, SettingsTab::Font);
         modal.set_active_tab(SettingsTab::Keybindings);
         assert_eq!(modal.active_tab, SettingsTab::Keybindings);
@@ -4211,7 +4184,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut cfg = Config::default();
         cfg.command_blocks.gutter = GutterPosition::Off;
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert_eq!(modal.draft.command_blocks.gutter, GutterPosition::Off);
         modal.draft.command_blocks.gutter = GutterPosition::Left;
         let applied = modal.draft.clone();
@@ -4335,7 +4308,7 @@ mod tests {
     fn notification_settings_persist_through_draft() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         modal.draft.notifications.enabled = true;
         modal.draft.notifications.command_finished_template = "{command}".to_owned();
         modal.draft.bell.on_command_finished = true;
@@ -4611,7 +4584,7 @@ mod tests {
         assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
 
         let saved = modal.applied_config().clone();
-        modal.open(&saved, Vec::new(), ColorScheme::Light);
+        modal.open(&saved, Vec::new());
         word_frame(&ctx, &mut modal, Vec::new(), WORD_LABEL);
 
         assert_eq!(modal.word_characters_text, "ab");
@@ -4706,7 +4679,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut config = Config::default();
         config.selection.word_characters = WordCharacterSet::new(":");
-        modal.open(&config, Vec::new(), ColorScheme::Light);
+        modal.open(&config, Vec::new());
         let ctx = egui::Context::default();
 
         word_frame(&ctx, &mut modal, Vec::new(), WORD_LABEL);
@@ -4718,7 +4691,7 @@ mod tests {
     fn progress_enabled_persists_through_draft() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(modal.draft.progress.enabled, "default is enabled");
         modal.draft.progress.enabled = false;
         let applied = modal.draft.clone();
@@ -4729,7 +4702,7 @@ mod tests {
     fn test_notification_button_sets_pending_flag() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(!modal.pending_test_notification);
         // Simulate the button click side-effect.
         modal.pending_test_notification = true;
@@ -4746,7 +4719,7 @@ mod tests {
     #[test]
     fn edit_and_test_paste_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
         let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
@@ -4771,7 +4744,7 @@ mod tests {
     #[test]
     fn edit_and_test_notification_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
         let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
@@ -4792,7 +4765,7 @@ mod tests {
     #[test]
     fn edit_and_delete_layout_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
         let path = std::path::PathBuf::from("layout.toml");
         let preview_before = VisualPreview::from_config(&modal.draft);
@@ -4816,7 +4789,7 @@ mod tests {
     #[test]
     fn closing_in_the_frame_of_an_edit_and_a_click_reverts_and_drops_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
         let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
@@ -4841,7 +4814,7 @@ mod tests {
     #[test]
     fn apply_and_a_click_in_one_frame_returns_applied_then_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_test_notification = true;
 
@@ -4863,7 +4836,7 @@ mod tests {
     #[test]
     fn apply_that_closes_the_session_returns_applied_and_drops_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
         modal.pending_test_paste = true;
@@ -4880,7 +4853,7 @@ mod tests {
     #[test]
     fn click_without_edit_is_delivered_immediately() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
 
         let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_test_paste = true;
@@ -4894,11 +4867,11 @@ mod tests {
     #[test]
     fn open_discards_a_held_back_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         modal.pending_test_paste = true;
         modal.pending_test_notification = true;
         modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         assert!(!modal.has_pending_click());
     }
 
@@ -4906,7 +4879,7 @@ mod tests {
     fn test_paste_button_sets_pending_flag() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(!modal.pending_test_paste);
         // Simulate the button click side-effect.
         modal.pending_test_paste = true;
@@ -4922,7 +4895,7 @@ mod tests {
     fn draft_paste_guard_reflects_edits() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Light);
+        modal.open(&cfg, Vec::new());
         assert!(modal.draft_paste_guard().enabled);
         // Edits to the draft are visible through the accessor used by the
         // "Test Paste" dispatch.
@@ -4942,7 +4915,7 @@ mod tests {
         // reflect unsaved draft edits, honour the mode, and the OS colour-scheme arg.
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), ColorScheme::Dark);
+        modal.open(&cfg, Vec::new());
 
         // Defaults: dark mode in light/dark resolves to the dark/light name.
         assert_eq!(modal.draft.theme.mode, ThemeMode::Dark);
@@ -4983,7 +4956,7 @@ mod tests {
             managed_by: Some("home-manager".to_string()),
             ..Config::default()
         };
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!(modal.read_only_reason.is_some());
@@ -5004,7 +4977,7 @@ mod tests {
 
         let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!(
@@ -5025,7 +4998,7 @@ mod tests {
 
         let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(modal.is_open);
         assert!(
@@ -5048,7 +5021,7 @@ mod tests {
             "Fira Code".to_string(),
             "JetBrains Mono".to_string(),
         ];
-        modal.open(&live, families.clone(), ColorScheme::Light);
+        modal.open(&live, families.clone());
 
         assert_eq!(modal.monospace_families, families);
     }
@@ -5056,10 +5029,10 @@ mod tests {
     #[test]
     fn sync_from_config_updates_draft_and_committed_preview() {
         let mut modal = SettingsModal::new(None);
-        // Seed the modal with an initial config via open() so os_color_scheme
-        // and committed_preview are initialised.
+        // Seed the modal with an initial config via open() so committed_preview
+        // is initialised.
         let initial = Config::default();
-        modal.open(&initial, Vec::new(), ColorScheme::Light);
+        modal.open(&initial, Vec::new());
         let initial_opacity = modal.committed_preview.background_opacity;
 
         // Build a mutated config and sync.  Use a distinguishable opacity
@@ -5082,7 +5055,7 @@ mod tests {
     fn is_dirty_false_after_open_and_true_after_edit() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
 
         assert!(
             !modal.is_dirty(),
@@ -5103,7 +5076,7 @@ mod tests {
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         let mut modal = SettingsModal::new(Some(path));
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         modal.read_only_reason = None;
         (modal, dir)
     }
@@ -5337,7 +5310,7 @@ mod tests {
         let path = dir.path().join("unwritable");
         std::fs::create_dir(&path).expect("create blocking dir");
         let mut modal = SettingsModal::new(Some(path));
-        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        modal.open(&Config::default(), Vec::new());
         modal.read_only_reason = None;
 
         modal.draft.ui.background_opacity = 0.5;
@@ -5360,7 +5333,7 @@ mod tests {
     fn request_close_closes_when_clean_and_defers_when_dirty() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         // Force writable state: on some CI environments the default config
         // path is not writable, which would otherwise short-circuit the
         // guard into read-only mode.
@@ -5371,7 +5344,7 @@ mod tests {
         assert!(!modal.is_open);
 
         // Dirty modal defers and sets the Asking state.
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         modal.read_only_reason = None;
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
@@ -5384,7 +5357,7 @@ mod tests {
     fn request_close_bypasses_guard_in_read_only_mode() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         // Force read-only and dirty.  Even when the draft differs, read-only
         // mode cannot apply anyway, so closing without a prompt is correct.
         modal.read_only_reason = Some("test: read-only".to_string());
@@ -5402,7 +5375,7 @@ mod tests {
         // Never opened.
         assert!(!modal.has_unsaved_changes());
 
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         modal.read_only_reason = None;
 
         // Open but clean.
@@ -5424,7 +5397,7 @@ mod tests {
     fn has_unsaved_changes_false_after_close() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), ColorScheme::Light);
+        modal.open(&live, Vec::new());
         modal.read_only_reason = None;
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
@@ -5816,7 +5789,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.custom_themes.set("mine".to_owned(), grey_theme(40));
         cfg.theme.dark_name = "mine".to_owned();
-        modal.open(&cfg, Vec::new(), ColorScheme::Dark);
+        modal.open(&cfg, Vec::new());
         assert_eq!(
             modal.draft_active_theme(ColorScheme::Dark).background,
             (40, 40, 40)
@@ -5841,7 +5814,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut cfg = Config::default();
         cfg.custom_themes.set("mine".to_owned(), grey_theme(40));
-        modal.open(&cfg, Vec::new(), ColorScheme::Dark);
+        modal.open(&cfg, Vec::new());
         modal.theme_pointing.point_at("mine");
         let before = modal.visual_preview();
 

@@ -517,6 +517,15 @@ impl FreminalGui {
         &self.config_layers
     }
 
+    /// Log what loading a config warned about, and show each in a toast so
+    /// that an interactive reload makes it visible.
+    fn report_config_warnings(&self, warnings: &[String]) {
+        for warning in warnings {
+            warn!("{warning}");
+            self.push_info_toast("Config warning", Some(warning.clone()));
+        }
+    }
+
     /// Re-read the config files from disk and apply every change live.
     ///
     /// Invoked by the "Reload Config" menu entry and the `reload_config`
@@ -561,12 +570,7 @@ impl FreminalGui {
         if let Some(settings_window_id) = self.settings_window_id {
             handle.request_repaint(settings_window_id);
         }
-        // Surface any config deprecation warnings as a toast so an
-        // interactive reload makes them visible (they are also logged).
-        for warning in &config_warnings {
-            warn!("{warning}");
-            self.push_info_toast("Config deprecation", Some(warning.clone()));
-        }
+        self.report_config_warnings(&config_warnings);
         self.route_freminal_toast(
             freminal_common::config::FreminalToastCategory::ConfigReload,
             crate::gui::toast::ToastKind::Info,
@@ -2415,9 +2419,7 @@ mod tests {
         };
         let mut action = SettingsAction::None;
         let mut output = ctx.run_ui(input, |ui| {
-            action = gui
-                .settings_modal
-                .show_standalone(ui.ctx(), ColorScheme::Light);
+            action = gui.settings_modal.show_standalone(ui.ctx());
         });
         let tree = output.platform_output.accesskit_update.take();
         output.drop_without_applying_deltas();
@@ -2470,8 +2472,7 @@ mod tests {
             ctx.enable_accesskit();
             let mut clock = 0.0;
             gui.settings_modal = SettingsModal::new(Some(dir.path().join("config.toml")));
-            gui.settings_modal
-                .open(config, Vec::new(), ColorScheme::Light);
+            gui.settings_modal.open(config, Vec::new());
             gui.settings_modal.set_active_tab(SettingsTab::Theme);
             gui.applied_preview = gui.settings_modal.committed_preview().clone();
             let mut tree = None;
@@ -2581,49 +2582,85 @@ mod tests {
         vec![vec!["theme Nord".to_owned()]; 2]
     }
 
-    /// Point at a theme, then do `again` thirty times, 33 ms apart. No pane is
-    /// sent the theme pointed at until 200 ms after the last.
-    fn repeated_replacements_keep_the_preview_waiting(
+    /// How far apart the repeats of a held key come, from the fastest to
+    /// slower than a preview waits, and how many of each make three seconds.
+    const REPEATS: [(f64, usize); 6] = [
+        (0.05, 60),
+        (0.1, 30),
+        (0.22, 14),
+        (0.25, 12),
+        (0.3, 10),
+        (0.5, 6),
+    ];
+
+    /// A key of a held press.
+    fn repeated(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// The themes each pane is sent over `times` of doing `again` every `gap`
+    /// seconds, a theme sent again not counted.
+    fn changes_while_repeating(
         session: &mut ThemeSession,
+        (gap, times): (f64, usize),
+        mut again: impl FnMut(&mut ThemeSession),
+    ) -> Vec<Vec<String>> {
+        let mut changes = session.sent();
+        for _ in 0..times {
+            again(session);
+            session.frame_after(gap, Vec::new());
+            for (all, new) in changes.iter_mut().zip(session.sent()) {
+                all.extend(new);
+            }
+        }
+        for pane in &mut changes {
+            pane.retain(|sent| sent.starts_with("theme "));
+            pane.dedup();
+        }
+        changes
+    }
+
+    /// Point at Nord, then check that doing `again` at any of [`REPEATS`]
+    /// ends the preview once and for all, and that moving the pointer brings
+    /// it back.
+    fn repeating_ends_the_preview_once(
+        ready: impl Fn(&mut ThemeSession),
         again: impl Fn(&mut ThemeSession),
     ) {
-        let nord = "theme Nord".to_owned();
-        for n in 0..30 {
-            again(session);
-            let sent = session.sent();
-            assert!(
-                !sent.iter().flatten().any(|theme| *theme == nord),
-                "{n}: {sent:?}"
-            );
+        for repeat @ (gap, _) in REPEATS {
+            let mut session = ThemeSession::open();
+            let row = session.node("Nord, dark theme").1;
+            session.hover(row);
+            assert_eq!(session.sent(), nord_everywhere(), "{gap}");
+            ready(&mut session);
+
+            let changes = changes_while_repeating(&mut session, repeat, &again);
+
+            for pane in &changes {
+                assert!(pane.len() <= 1, "{gap}: {changes:?}");
+                assert!(!pane.contains(&"theme Nord".to_owned()), "{gap}");
+            }
+            session.hover(row + egui::vec2(1.0, 0.0));
+            assert_eq!(session.sent(), nord_everywhere(), "{gap}");
         }
-        for n in 0..6 {
-            session.frame_after(0.033, Vec::new());
-            assert_eq!(session.sent(), vec![Vec::<String>::new(); 2], "{n}");
-        }
-        session.frame_after(0.033, Vec::new());
-        session.frame_after(0.033, Vec::new());
-        assert_eq!(session.sent(), nord_everywhere());
     }
 
     #[test]
     fn a_held_apply_does_not_alternate_with_the_theme_pointed_at() {
-        let mut session = ThemeSession::open();
-        session.hover(session.node("Nord, dark theme").1);
-        assert_eq!(session.sent(), nord_everywhere());
-        session.request(egui::accesskit::Action::Focus, "Apply");
-        let apply = session.node("Apply").0;
-
-        repeated_replacements_keep_the_preview_waiting(&mut session, |session| {
-            let press = egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: true,
-                modifiers: egui::Modifiers::NONE,
-            };
-            session.frame_after(0.033, vec![press]);
-        });
-        assert_eq!(session.tree.focus, apply, "every press was on Apply");
+        repeating_ends_the_preview_once(
+            |session| session.request(egui::accesskit::Action::Focus, "Apply"),
+            |session| {
+                let apply = session.node("Apply").0;
+                assert_eq!(session.tree.focus, apply, "every press is on Apply");
+                session.frame_after(0.001, vec![repeated(egui::Key::Enter)]);
+            },
+        );
     }
 
     /// The background each window draws its chrome with.
@@ -2666,21 +2703,75 @@ mod tests {
 
     #[test]
     fn a_held_reload_does_not_alternate_with_the_theme_pointed_at() {
-        let mut session = ThemeSession::open();
-        session.hover(session.node("Nord, dark theme").1);
-        assert_eq!(session.sent(), nord_everywhere());
+        repeating_ends_the_preview_once(
+            |_| {},
+            |session| {
+                // What Reload Config does to the app and to Settings.
+                session
+                    .gui
+                    .apply_config_state(session.gui.config.clone(), None);
+                session
+                    .gui
+                    .settings_modal
+                    .sync_from_config(&session.gui.config);
+            },
+        );
+    }
 
-        repeated_replacements_keep_the_preview_waiting(&mut session, |session| {
-            // What Reload Config does to the app and to Settings.
-            session
-                .gui
-                .apply_config_state(session.gui.config.clone(), None);
-            session
-                .gui
-                .settings_modal
-                .sync_from_config(&session.gui.config);
-            session.frame_after(0.033, Vec::new());
-        });
+    #[test]
+    fn a_theme_named_like_a_built_in_is_reported_as_a_config_warning() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let grey = "\"#808080\"";
+        let ansi = [grey; 16].join(", ");
+        std::fs::write(
+            &path,
+            format!(
+                "[custom_themes.nord]\nforeground = {grey}\nbackground = {grey}\n\
+                 ansi = [{ansi}]\n"
+            ),
+        )
+        .expect("write the config");
+        let (_, warnings) =
+            freminal_common::config::load_config_layers(&[path]).expect("the config loads");
+        assert_eq!(warnings.len(), 1, "setup: {warnings:?}");
+        let (gui, _) = gui_with_windows(&preset_config(ThemeMode::Dark, &[]), &[1]);
+
+        gui.report_config_warnings(&warnings);
+
+        assert_eq!(
+            gui.toasts.borrow().last_text(),
+            Some(("Config warning", Some(warnings[0].as_str())))
+        );
+    }
+
+    #[test]
+    fn renaming_the_theme_pointed_at_ends_the_preview_once() {
+        for (gap, times) in REPEATS {
+            let mut config = preset_config(ThemeMode::Dark, &[]);
+            config.custom_themes.set("mine".to_owned(), grey_theme(40));
+            config.theme.dark_name = "nord".to_owned();
+            let mut session = ThemeSession::open_with(&config);
+            session.request(egui::accesskit::Action::Focus, "Theme name");
+            let row = session.node("mine (custom), dark theme").1;
+            session.hover(row);
+            assert_eq!(backgrounds(&session.panes), vec![vec![40]; 2], "{gap}");
+
+            let mut changes = 0;
+            for _ in 0..times {
+                session.frame_after(gap, vec![egui::Event::Text("x".to_owned())]);
+                for pane in backgrounds(&session.panes) {
+                    assert!(!pane.contains(&40), "{gap}: the preview came back");
+                    changes += pane.len();
+                }
+            }
+
+            assert!(changes <= 2, "{gap}: {changes} changes to two panes");
+            assert!(
+                session.gui.settings_modal.is_dirty(),
+                "the theme was renamed"
+            );
+        }
     }
 
     #[test]
@@ -2717,10 +2808,11 @@ mod tests {
             chrome(&session.gui),
             ["Catppuccin Latte", "Catppuccin Mocha"]
         );
-        // The row is still pointed at, and has to settle again.
-        session.frame_after(0.1, Vec::new());
-        assert_eq!(session.sent(), vec![Vec::<String>::new(); 2]);
+        // The pointer rests on the row, so nothing is previewed again.
         session.frame_after(0.25, Vec::new());
+        session.frame_after(0.25, Vec::new());
+        assert_eq!(session.sent(), vec![Vec::<String>::new(); 2]);
+        session.hover(nord + egui::vec2(1.0, 0.0));
         assert_eq!(session.sent(), nord_everywhere());
         assert_eq!(chrome(&session.gui), ["Nord", "Nord"]);
     }
@@ -3173,7 +3265,7 @@ mod tests {
         gui.toggle_menu_bar();
 
         let mut modal = SettingsModal::new(None);
-        modal.open(&gui.config, Vec::new(), ColorScheme::Light);
+        modal.open(&gui.config, Vec::new());
         assert!(
             !modal.applied_config().ui.hide_menu_bar,
             "the draft, which Apply saves, carries the configured value"
@@ -3244,8 +3336,7 @@ mod tests {
         let (mut gui, panes) = three_looks(ThemeMode::Dark);
         let window_id = WindowId::for_test(1);
         let sink = RecordingSink::default();
-        gui.settings_modal
-            .open(&gui.config, Vec::new(), ColorScheme::Light);
+        gui.settings_modal.open(&gui.config, Vec::new());
         gui.applied_preview = gui.settings_modal.committed_preview().clone();
         let committed = gui.applied_preview.clone();
 
@@ -3303,8 +3394,7 @@ mod tests {
         let panes = windows.remove(0);
         let window_id = WindowId::for_test(1);
         give_preset(&mut gui, window_id, panes[1].0, "both");
-        gui.settings_modal
-            .open(&gui.config, Vec::new(), ColorScheme::Dark);
+        gui.settings_modal.open(&gui.config, Vec::new());
         gui.applied_preview = gui.settings_modal.committed_preview().clone();
         let mut win = gui.windows.remove(&window_id).expect("the window");
         win.os_color_scheme = ColorScheme::Dark;

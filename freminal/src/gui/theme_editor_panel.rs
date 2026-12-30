@@ -13,7 +13,7 @@
 
 use egui::{
     Align2, Color32, DragValue, Id, Rect, Response, Sense, Slider, Stroke, StrokeKind, TextEdit,
-    TextStyle, Ui, pos2, vec2,
+    TextStyle, Ui, UiBuilder, pos2, vec2,
 };
 use freminal_common::custom_theme::ThemeColor;
 use freminal_common::themes::ThemePalette;
@@ -105,14 +105,22 @@ pub(super) fn show(
     ui.heading("Your themes");
     ui.label(PURPOSE);
     ui.add_space(4.0);
-    let copy_dark = show_copy_buttons(ui, draft, editor);
+    let copy_dark = stable(ui, "custom_theme_copy", |ui| {
+        show_copy_buttons(ui, draft, editor)
+    });
 
     let Some(selected) = editor.ensure_selected(draft.custom_themes) else {
+        // A reload took the theme whose row had the focus.
+        if theme_list.has_focus() || color_list.has_focus() {
+            copy_dark.request_focus();
+        }
         return;
     };
     ui.add_space(8.0);
     show_theme_list(ui, draft, editor, shape, theme_list, &selected);
-    show_theme_buttons(ui, draft, editor, &copy_dark);
+    stable(ui, "custom_theme_buttons", |ui| {
+        show_theme_buttons(ui, draft, editor, &copy_dark);
+    });
     ui.add_space(8.0);
 
     // Asked once, after the buttons that can ask for a box.
@@ -131,6 +139,14 @@ pub(super) fn show(
     show_color_list(ui, draft, editor, shape, color_list, &name, &palette);
     ui.add_space(8.0);
     show_controls(ui, draft, editor, &name, focus);
+}
+
+/// Draw `add` with ids that follow `salt` alone. egui otherwise numbers a
+/// widget by what was drawn before it, so that a message coming or going would
+/// hand the focus or a drag to another control.
+fn stable<R>(ui: &mut Ui, salt: impl egui::AsIdSalt, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let scope = UiBuilder::new().scope_id(Id::unique(salt));
+    ui.scope_builder(scope, add).inner
 }
 
 /// The buttons that copy a theme in use. Returns the one for the dark theme,
@@ -189,20 +205,22 @@ fn show_theme_list(
     let names: Vec<String> = draft.custom_themes.names().map(str::to_owned).collect();
     let at = names.iter().position(|name| name == selected).unwrap_or(0);
     ui.label("Theme to edit:");
-    ui.push_id(LIST_SALTS[0], |ui| {
-        let list = one_stop_list(ui, &names, at, input, |ui, row, name, stop| {
-            let state = if row == at {
-                RowState::Selected
-            } else {
-                RowState::Idle
-            };
-            let label = RowLabel::named(name.as_str(), format!("{name}, edit"));
-            item_row_with_stop(ui, shape, state, stop, label, |_| {})
-        });
-        if let Some(name) = list.picked() {
-            editor.select(name);
-        }
+    let rows: Vec<Id> = names
+        .iter()
+        .map(|name| Id::unique((LIST_SALTS[0], editor.box_id(name))))
+        .collect();
+    let list = one_stop_list(ui, &names, &rows, at, input, |ui, row, name, stop| {
+        let state = if row == at {
+            RowState::Selected
+        } else {
+            RowState::Idle
+        };
+        let label = RowLabel::named(name.as_str(), format!("{name}, edit"));
+        item_row_with_stop(ui, shape, state, stop, label, |_| {})
     });
+    if let Some(name) = list.picked() {
+        editor.select(name);
+    }
 }
 
 /// The buttons that copy and delete the theme being edited. Deleting the last
@@ -406,34 +424,36 @@ fn show_color_list(
         .position(|&slot| slot == editor.slot())
         .unwrap_or(0);
     ui.label("Colours:");
-    ui.push_id(LIST_SALTS[1], |ui| {
-        let list = one_stop_list(ui, SLOTS, chosen, input, |ui, row, &slot, stop| {
-            let state = if row == chosen {
-                RowState::Selected
-            } else {
-                RowState::Idle
-            };
-            let color = slot.color(palette);
-            let value = match slot.source(theme) {
-                ColorSource::Automatic => "automatic".to_owned(),
-                ColorSource::Required | ColorSource::Manual => color.to_string(),
-            };
-            let label = RowLabel::named(
-                slot.display_name(),
-                format!("{}, {value}", slot.display_name()),
-            );
-            item_row_with_stop(ui, shape, state, stop, label, |ui| {
-                ui.label(value);
-                let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                let line = outline(ui);
-                ui.painter()
-                    .rect(swatch, 2.0, color32(color), line, StrokeKind::Inside);
-            })
-        });
-        if let Some(&slot) = list.picked() {
-            editor.choose_slot(slot);
-        }
+    let rows: Vec<Id> = SLOTS
+        .iter()
+        .map(|&slot| Id::unique((LIST_SALTS[1], slot)))
+        .collect();
+    let list = one_stop_list(ui, SLOTS, &rows, chosen, input, |ui, row, &slot, stop| {
+        let state = if row == chosen {
+            RowState::Selected
+        } else {
+            RowState::Idle
+        };
+        let color = slot.color(palette);
+        let value = match slot.source(theme) {
+            ColorSource::Automatic => "automatic".to_owned(),
+            ColorSource::Required | ColorSource::Manual => color.to_string(),
+        };
+        let label = RowLabel::named(
+            slot.display_name(),
+            format!("{}, {value}", slot.display_name()),
+        );
+        item_row_with_stop(ui, shape, state, stop, label, |ui| {
+            ui.label(value);
+            let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            let line = outline(ui);
+            ui.painter()
+                .rect(swatch, 2.0, color32(color), line, StrokeKind::Inside);
+        })
     });
+    if let Some(&slot) = list.picked() {
+        editor.choose_slot(slot);
+    }
 }
 
 /// The controls of the chosen colour of the theme `name`.
@@ -455,11 +475,12 @@ fn show_controls(
     };
     let id = editor.box_id(name);
     ui.label(egui::RichText::new(color_name).strong());
-    ui.push_id((id, slot), |ui| {
+    stable(ui, ("custom_theme_controls", id, slot), |ui| {
         if source != ColorSource::Required {
             let mut automatic = source == ColorSource::Automatic;
-            let response =
-                keep_in_view(ui.checkbox(&mut automatic, "Choose automatically")).clickable();
+            let response = stable(ui, ("custom_theme_automatic", id, slot), |ui| {
+                keep_in_view(ui.checkbox(&mut automatic, "Choose automatically")).clickable()
+            });
             set_name(ui, &response, format!("{color_name}, choose automatically"));
             if response.changed() {
                 if automatic {
@@ -476,20 +497,25 @@ fn show_controls(
             .is_some_and(|theme| slot.source(theme) == ColorSource::Automatic);
         ui.add_enabled_ui(!automatic, |ui| {
             let mut text = editor.color_text(draft.custom_themes, name, slot);
-            ui.horizontal(|ui| {
-                ui.label("Hex:");
-                let hex_id = Id::unique(("custom_theme_hex", id, slot));
-                let response = text_box(ui, hex_id, &mut text, (ThemeBox::Color(slot), focus));
-                set_name(ui, &response, format!("{color_name}, hex colour"));
-                if response.changed() {
-                    editor.type_color(draft.custom_themes, name, slot, &text);
-                }
+            stable(ui, ("custom_theme_hex_row", id, slot), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Hex:");
+                    let hex_id = Id::unique(("custom_theme_hex", id, slot));
+                    let response = text_box(ui, hex_id, &mut text, (ThemeBox::Color(slot), focus));
+                    set_name(ui, &response, format!("{color_name}, hex colour"));
+                    if response.changed() {
+                        editor.type_color(draft.custom_themes, name, slot, &text);
+                    }
+                });
             });
             if let Some(problem) = editor.color_problem(name, slot) {
                 ui.colored_label(ui.visuals().warn_fg_color, problem);
             }
             for component in [Component::Hue, Component::Saturation, Component::Value] {
-                show_component(ui, draft, editor, name, component);
+                let row = ("custom_theme_number", id, slot, component.label());
+                stable(ui, row, |ui| {
+                    show_component(ui, draft, editor, name, component);
+                });
             }
         });
     });
@@ -1418,5 +1444,196 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    // ── Ids that follow nothing drawn before ─────────────────────────
+
+    /// The editor on the background of `mine`, its hex box refused.
+    fn refused_background() -> Window {
+        let mut window = Window::open(&two_themes());
+        choose_color(&mut window, "Background");
+        focus_on(&mut window, "Background, hex colour");
+        retype(&mut window, "bad");
+        assert!(window.shows("Write a colour as \"#rrggbb\"."), "setup");
+        window
+    }
+
+    fn hex_text(window: &Window) -> String {
+        window
+            .node(window.control("Background, hex colour"))
+            .value()
+            .expect("a text")
+            .to_owned()
+    }
+
+    /// The hex box shows the colour of the theme again, and nothing is wrong.
+    fn assert_put_right(window: &Window) {
+        assert_eq!(
+            hex_text(window),
+            theme(window, "mine").background.to_string()
+        );
+        assert!(!window.shows("Write a colour as \"#rrggbb\"."));
+    }
+
+    #[test]
+    fn keys_on_a_slider_stay_on_it_as_a_refused_text_is_put_right() {
+        let mut window = refused_background();
+        focus_on(&mut window, "Background, hue slider");
+        let saturation = number(&window, "Background, saturation");
+
+        for _ in 0..6 {
+            window.key(Key::ArrowRight);
+            assert_eq!(focused(&window), "Background, hue slider");
+        }
+
+        assert_eq!(number(&window, "Background, hue"), 216.0);
+        assert_eq!(number(&window, "Background, saturation"), saturation);
+        assert_put_right(&window);
+    }
+
+    #[test]
+    fn a_number_typed_after_a_refused_text_is_the_one_typed_into() {
+        let mut window = refused_background();
+        focus_on(&mut window, "Background, hue");
+        let saturation = number(&window, "Background, saturation");
+
+        retype(&mut window, "120");
+
+        assert_eq!(focused(&window), "Background, hue");
+        assert_eq!(number(&window, "Background, hue"), 120.0);
+        assert_eq!(number(&window, "Background, saturation"), saturation);
+        assert_put_right(&window);
+    }
+
+    #[test]
+    fn a_drag_goes_on_with_its_slider_as_a_refused_text_is_put_right() {
+        let mut window = refused_background();
+        let slider = window.bounds(window.control("Background, hue slider"));
+        let saturation = number(&window, "Background, saturation");
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let at = |part: f32| {
+            egui::pos2(
+                slider.width().mul_add(part, slider.left()),
+                slider.center().y,
+            )
+        };
+        window.frame(vec![Event::PointerMoved(at(0.1))]);
+        window.frame(vec![button(at(0.1), true)]);
+
+        let mut hues = Vec::new();
+        for part in [0.3, 0.6, 0.9] {
+            window.frame(vec![Event::PointerMoved(at(part))]);
+            window.settle();
+            hues.push(number(&window, "Background, hue"));
+        }
+        window.frame(vec![button(at(0.9), false)]);
+
+        assert!(hues[0] < hues[1] && hues[1] < hues[2], "{hues:?}");
+        assert_eq!(number(&window, "Background, saturation"), saturation);
+        assert_put_right(&window);
+    }
+
+    #[test]
+    fn a_message_coming_or_going_moves_no_control_to_a_new_id() {
+        let mut window = Window::open(&two_themes());
+        let watched = [
+            DARK_COPY,
+            "Duplicate",
+            "Delete",
+            "mine, edit",
+            "other, edit",
+            "Text, #eeeeee",
+            "Background, #204060",
+        ];
+        let ids = |window: &Window| watched.map(|name| window.control(name));
+        let first = ids(&window);
+
+        // The delete refusal, under the buttons.
+        window.activate("Delete");
+        assert!(window.shows("Not deleted. \"mine\" is used by the dark theme."));
+        assert_eq!(ids(&window), first);
+
+        // The name problem, above the colours.
+        focus_on(&mut window, "Theme name");
+        retype(&mut window, "nord");
+        assert!(window.shows("A built-in theme has this name. It is still called \"mine\"."));
+        assert_eq!(ids(&window), first);
+
+        // A colour with a checkbox of its own, and one without.
+        for color in ["Cursor", "Text"] {
+            choose_color(&mut window, color);
+            assert_eq!(ids(&window), first, "{color}");
+        }
+    }
+
+    #[test]
+    fn losing_every_custom_theme_to_a_reload_leaves_the_focus_on_a_copy_button() {
+        let mut window = Window::open(&two_themes());
+        focus_on(&mut window, "mine, edit");
+
+        window.modal.sync_from_config(&config::Config::default());
+        window.settle();
+
+        assert_eq!(focused(&window), DARK_COPY);
+    }
+
+    #[test]
+    fn the_editors_lists_take_nothing_while_the_close_prompt_asks() {
+        let mut window = Window::open(&two_themes());
+        focus_on(&mut window, "Theme name");
+        retype(&mut window, "renamed");
+        focus_on(&mut window, "Text, #eeeeee");
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+        let row = window.focus();
+
+        window.key(Key::ArrowDown);
+        window.key(Key::Enter);
+        window.activate("other, edit");
+
+        assert_eq!(window.focus(), row);
+        assert_eq!(
+            window.node(row).toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert_eq!(
+            window.node(window.control("renamed, edit")).toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+    }
+
+    #[test]
+    fn a_preview_on_its_way_out_does_not_come_back_with_a_name() {
+        let mut window = Window::open(&two_themes());
+        let row = window.control("other (custom), dark theme");
+        window.hover(window.bounds(row).center());
+        assert_eq!(window.modal.theme_pointed(), Some("other"));
+        arrow_to(&mut window, |name| name.ends_with(", edit"), "other, edit");
+        window.key(Key::Enter);
+        focus_on(&mut window, "Nord, dark theme");
+        window.hover(window.bounds(row).center() + egui::vec2(1.0, 0.0));
+        assert_eq!(window.modal.theme_pointed(), Some("other"), "setup");
+        // The focus leaves the lists for the name box, so the preview is due
+        // to end.
+        let request = ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: window.control("Theme name"),
+            data: None,
+        };
+        window.frame(vec![Event::AccessKitActionRequest(request)]);
+        window.frame(Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("other"), "not yet");
+
+        // Renamed, and back, before it has ended.
+        window.frame(vec![Event::Text("x".to_owned())]);
+        window.frame(Vec::new());
+
+        assert_eq!(window.modal.theme_pointed(), None);
     }
 }

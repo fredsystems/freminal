@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "config"
+summary = "Reloading the config no longer calls every warning about it a deprecation."

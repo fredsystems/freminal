@@ -472,8 +472,8 @@ impl DeleteRefusal {
 /// Everything in the config that means the theme `name`.
 fn users_of(name: &str, theme: &ThemeConfig, presets: &PresetsConfig) -> Vec<ThemeUser> {
     let mut users = Vec::new();
-    // `dark_name` counts even where the deprecated `name` overrides it.
-    if theme.dark_name == name || theme.effective_dark_name() == name {
+    // Not `dark_name`, which the deprecated `name` may override.
+    if theme.effective_dark_name() == name {
         users.push(ThemeUser::DarkTheme);
     }
     if theme.light_name == name {
@@ -791,8 +791,14 @@ impl ThemeEditor {
         if draft.custom_themes.remove(name).is_none() {
             return Ok(());
         }
-        // Overridden by `dark_name`, so not in use, but it must not be left
-        // naming a theme that is gone.
+        // Neither key may be left naming a theme that is gone. A `dark_name`
+        // that does so without being in use is overridden by `name`, whose
+        // theme stays in use when it is written there instead.
+        if draft.theme.dark_name == name
+            && let Some(legacy) = draft.theme.name.take()
+        {
+            draft.theme.dark_name = legacy;
+        }
         if draft.theme.name.as_deref() == Some(name) {
             draft.theme.name = None;
         }
@@ -1656,17 +1662,22 @@ mod tests {
     }
 
     #[test]
-    fn an_overridden_dark_name_still_stops_a_delete() {
+    fn an_overridden_dark_name_gives_way_to_the_name_in_force() {
         // The deprecated `name` is in force, and `dark_name` still names the
-        // theme that replaces the built-in one.
+        // theme that replaces the built-in one, which nothing shows.
         let mut config = config(&["catppuccin-mocha"]);
         config.theme.name = Some("nord".to_owned());
+        assert_eq!(config.theme.effective_dark_name(), "nord", "setup");
 
-        let refusal = ThemeEditor::new()
+        ThemeEditor::new()
             .delete(&mut draft(&mut config), "catppuccin-mocha")
-            .expect_err("named");
+            .expect("not in use");
 
-        assert_eq!(refusal.users, [ThemeUser::DarkTheme]);
+        assert_eq!(config.theme.effective_dark_name(), "nord");
+        assert_eq!(config.theme.dark_name, "nord");
+        assert_eq!(config.theme.name, None);
+        assert!(config.custom_themes.is_empty());
+        loads(&config);
     }
 
     #[test]
@@ -1739,13 +1750,28 @@ mod tests {
         shown
     }
 
+    // In three parts, to keep each well inside the time a test is given.
     #[test]
     fn no_sequence_of_changes_leaves_a_config_that_does_not_load() {
+        assert_every_change_leaves_a_config_that_loads(0..50);
+    }
+
+    #[test]
+    fn no_later_sequence_of_changes_leaves_a_config_that_does_not_load() {
+        assert_every_change_leaves_a_config_that_loads(50..100);
+    }
+
+    #[test]
+    fn no_last_sequence_of_changes_leaves_a_config_that_does_not_load() {
+        assert_every_change_leaves_a_config_that_loads(100..150);
+    }
+
+    fn assert_every_change_leaves_a_config_that_loads(seeds: std::ops::Range<u64>) {
         let start = ["mine", "dracula", "catppuccin-mocha", "Nord", " spaced "];
         let typed = [
             "", "  ", "nord", "new", " new ", "New", "mine", "spaced", "dracula", "x y",
         ];
-        for seed in 0..150 {
+        for seed in seeds {
             let mut picks = Picks(seed);
             let mut config = config(&start);
             if picks.index(2) == 0 {
@@ -1770,8 +1796,14 @@ mod tests {
                         }
                     }
                     3 => {
+                        let dark = config.theme.effective_dark_name().to_owned();
                         // Refused while in use, which is as good here.
                         let _ = editor.delete(&mut draft(&mut config), &target);
+                        assert_eq!(
+                            config.theme.effective_dark_name(),
+                            dark,
+                            "seed {seed} step {step}"
+                        );
                     }
                     4 => {
                         config.theme.name = None;

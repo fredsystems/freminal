@@ -2017,7 +2017,7 @@ impl freminal_windowing::App for FreminalGui {
             // Sync discovered layout list into the modal each frame so the
             // Startup tab always shows fresh data.
             self.settings_modal.discovered_layouts = self.discovered_layouts.clone();
-            let settings_action = self.settings_modal.show_standalone(ctx, os_scheme);
+            let settings_action = self.settings_modal.show_standalone(ctx);
             self.handle_settings_action(&settings_action, handle, window_id);
 
             // Check whether a stashed debounced-preview value -- font,
@@ -2586,7 +2586,6 @@ impl freminal_windowing::App for FreminalGui {
                 self.settings_modal.open_to_tab(
                     &self.config,
                     families,
-                    win.os_color_scheme,
                     crate::gui::settings::SettingsTab::Keybindings,
                 );
                 self.settings_owner = Some(window_id);

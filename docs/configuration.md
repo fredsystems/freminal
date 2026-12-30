@@ -107,7 +107,8 @@ Open the Settings window with one of these:
 Appearance changes such as the theme and the font preview live as you make them, so you can see
 them before you commit. On the Theme tab you do not have to choose a theme to see it: rest the pointer
 on one, or move to it with the arrow keys, and your open terminals show it until you move away. The
-Theme tab is also where you [make themes of your own](#custom-themes).
+Theme tab is also where you [make themes of your own](#custom-themes). A terminal whose
+[preset](#presets) sets the theme it shows keeps that one.
 
 The buttons at the bottom of the window decide what happens to your changes:
 
@@ -188,7 +189,8 @@ make can be used wherever a built-in one can: for `dark_name` and `light_name` i
 Open the Theme tab of the [Settings window](#change-settings-in-the-settings-window) and scroll to
 Your themes, below the two lists.
 
-1. Choose Copy the dark theme or Copy the light theme. The copy takes the place of the theme it was
+1. In the dark or the light list, choose the theme to start from. Then choose Copy the dark theme or
+   Copy the light theme, to match. The copy takes the place of the theme it was
    copied from, so open terminals that use it show your changes as you make them.
 2. Type a name for it.
 3. Choose one of the 22 colours in the list and change it, either as a hex value such as `#1d2129` or
@@ -202,7 +204,7 @@ Renaming a theme also changes the settings and presets that name it. A theme tha
 cannot be deleted; freminal tells you what uses it.
 
 You choose only the colours of the terminal. Freminal works out those of its menus, tabs and windows from
-them, and makes sure that the text in them can be read. Some built-in themes set those separately, so a copy
+them, and makes sure that their main text can be read. Some built-in themes set those separately, so a copy
 of one can look a little different there.
 
 ### Write a theme in the config file
@@ -224,15 +226,15 @@ ansi = [
 ]
 ```
 
-| Key            | What it colours                                 | When left out                  |
-| -------------- | ----------------------------------------------- | ------------------------------ |
-| `foreground`   | Text                                            | Required                       |
-| `background`   | The background                                  | Required                       |
-| `ansi`         | The 16 ANSI colours, normal ones then bright    | Required                       |
-| `cursor`       | The cursor                                      | The text colour                |
-| `cursor_text`  | The text under the cursor                       | The background, if readable    |
-| `selection_bg` | The background of selected text                 | Worked out from the other two  |
-| `selection_fg` | Selected text                                   | A colour that can be read      |
+| Key            | What it colours                              | When left out                                |
+| -------------- | -------------------------------------------- | -------------------------------------------- |
+| `foreground`   | Text                                         | Required                                     |
+| `background`   | The background                               | Required                                     |
+| `ansi`         | The 16 ANSI colours, normal ones then bright | Required                                     |
+| `cursor`       | The cursor                                   | The text colour                              |
+| `cursor_text`  | The text under the cursor                    | The background, or a colour that can be read |
+| `selection_bg` | The background of selected text              | Worked out from the text and background      |
+| `selection_fg` | Selected text                                | A colour that can be read                    |
 
 The order in `ansi` is black, red, green, yellow, blue, magenta, cyan and white, then the bright form of
 each. Name the theme elsewhere exactly as you wrote it in its table, capitals included. After you edit the

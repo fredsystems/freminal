@@ -206,8 +206,8 @@ impl Serialize for Entry {
 
 /// The palette `theme`, called `name`, is shown as.
 ///
-/// The colours of the interface are all left to be derived, with text forced to
-/// be readable, and so are the selection colours that are not given: a theme
+/// The colours of the interface are all left to be derived, with main text forced
+/// to be readable, and so are the selection colours that are not given: a theme
 /// that made the Settings window unusable could not be put right from inside it.
 fn palette_of(name: &str, theme: &CustomTheme) -> ThemePalette {
     let foreground = theme.foreground.rgb();

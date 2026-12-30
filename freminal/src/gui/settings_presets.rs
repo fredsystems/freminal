@@ -942,7 +942,6 @@ mod tests {
 
     use egui::accesskit::{Node, NodeId, TreeUpdate};
     use egui::{Event, Key, Modifiers};
-    use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{self, Config};
 
     use super::*;
@@ -1000,7 +999,7 @@ mod tests {
         /// Open Settings again on what the file now holds.
         fn reopen(&mut self) {
             let loaded = self.load();
-            self.modal.open(&loaded, Vec::new(), ColorScheme::Light);
+            self.modal.open(&loaded, Vec::new());
             self.modal.set_active_tab(SettingsTab::Presets);
             self.settle();
         }
@@ -1021,7 +1020,7 @@ mod tests {
             };
             let modal = &mut self.modal;
             let mut output = self.ctx.run_ui(input, |ui| {
-                let _ = modal.show_standalone(ui.ctx(), ColorScheme::Light);
+                let _ = modal.show_standalone(ui.ctx());
             });
             let mut texts = Vec::new();
             for clipped in &output.shapes {
