@@ -4,13 +4,15 @@
 // https://opensource.org/licenses/MIT.
 
 //! Whether focus may follow the mouse on a frame: one answer for all panes,
-//! and what has to be recorded at a frame's end to give it.
+//! and what has to be recorded at a frame's end to give it. Also what a pane's
+//! title bar adds to taking the focus: the pointer on it, and a press on it.
 
 use super::chrome_damage::ChromeTabSnapshot;
 use super::panes::{HoverFocus, PaneId, TabBarPointer};
 use super::tabs::TabId;
+use super::terminal::SplitBorderHover;
 use super::window::PerWindowState;
-use super::window_overlay::TerminalHold;
+use super::window_overlay::{PointerReach, TerminalHold, pointer_reach, primary_press_position};
 
 /// Whether a pointer position still means what it meant when the last frame
 /// was drawn.
@@ -55,6 +57,54 @@ pub(super) fn panes_under_pointer(
         PanesUnderPointer::AsLastFrame
     } else {
         PanesUnderPointer::Changed
+    }
+}
+
+/// Whether the pointer at `pos` is on a pane: on its `content`, or on its
+/// title bar at `bar`.
+pub(super) fn pointer_over_pane(
+    pos: Option<egui::Pos2>,
+    content: egui::Rect,
+    bar: Option<egui::Rect>,
+) -> bool {
+    pos.is_some_and(|pos| content.contains(pos) || bar.is_some_and(|bar| bar.contains(pos)))
+}
+
+/// Whether this frame's primary press was on a pane's title bar and is meant
+/// for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TitleBarPress {
+    /// The bar was pressed.
+    Pressed,
+    /// It was not, or something else takes the press.
+    Absent,
+}
+
+/// Whether this frame presses the title bar of `pane` at `bar`.
+///
+/// The press counts where it was made, not where the pointer is by now. It
+/// does not count while an overlay holds the terminals back, while a divider
+/// between panes has the pointer (its sensor reaches over the bar's edge, and
+/// is the whole of a border drag), or when a dialog or another pane's search
+/// bar or list covers the position.
+pub(super) fn title_bar_press(
+    ctx: &egui::Context,
+    bar: Option<egui::Rect>,
+    pane: PaneId,
+    terminals: TerminalHold,
+    divider: SplitBorderHover,
+) -> TitleBarPress {
+    let counts = bar.is_some_and(|bar| {
+        terminals == TerminalHold::Free
+            && divider == SplitBorderHover::Clear
+            && primary_press_position(ctx).is_some_and(|at| {
+                bar.contains(at) && pointer_reach(ctx, Some(at), pane) == PointerReach::Reaches
+            })
+    });
+    if counts {
+        TitleBarPress::Pressed
+    } else {
+        TitleBarPress::Absent
     }
 }
 
@@ -104,6 +154,243 @@ pub(super) fn hover_focus_this_frame(
     match panes {
         PanesUnderPointer::Changed => HoverFocus::PanesChanged,
         PanesUnderPointer::AsLastFrame => HoverFocus::Follows,
+    }
+}
+
+#[cfg(test)]
+mod title_bar_tests {
+    //! What a title bar adds to taking the focus, over frames of a real
+    //! `egui::Context`.
+
+    use super::{TitleBarPress, pointer_over_pane, title_bar_press};
+    use crate::gui::panes::{HoverFocus, PaneId, PaneIdGenerator, should_focus_inactive_pane};
+    use crate::gui::terminal::SplitBorderHover;
+    use crate::gui::window_overlay::{PaneSurface, TerminalHold};
+
+    /// A bar across the top of a pane, and the content below it.
+    const BAR: egui::Rect = egui::Rect {
+        min: egui::pos2(100.0, 40.0),
+        max: egui::pos2(300.0, 60.0),
+    };
+    const CONTENT: egui::Rect = egui::Rect {
+        min: egui::pos2(100.0, 60.0),
+        max: egui::pos2(300.0, 200.0),
+    };
+    const ON_BAR: egui::Pos2 = egui::pos2(150.0, 50.0);
+    const ON_CONTENT: egui::Pos2 = egui::pos2(150.0, 100.0);
+    const ELSEWHERE: egui::Pos2 = egui::pos2(500.0, 400.0);
+
+    fn ids() -> (PaneId, PaneId) {
+        let mut ids = PaneIdGenerator::new(0);
+        (ids.next_id(), ids.next_id())
+    }
+
+    fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn press(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            button(pos, egui::PointerButton::Primary, true),
+        ]
+    }
+
+    /// What the frame after `events` decides about the bar, with `cover`
+    /// drawn over the bar in an area of that id.
+    fn decide(
+        events: Vec<egui::Event>,
+        bar: Option<egui::Rect>,
+        pane: PaneId,
+        terminals: TerminalHold,
+        divider: SplitBorderHover,
+        cover: Option<egui::Id>,
+    ) -> TitleBarPress {
+        let ctx = egui::Context::default();
+        let mut decided = TitleBarPress::Absent;
+        // The first two frames put the cover's layer in place.
+        for events in [Vec::new(), Vec::new(), events] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                if let Some(id) = cover {
+                    egui::Area::new(id)
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(BAR.min)
+                        .show(ui.ctx(), |ui| {
+                            ui.allocate_exact_size(BAR.size(), egui::Sense::click());
+                        });
+                }
+                decided = title_bar_press(ui.ctx(), bar, pane, terminals, divider);
+            })
+            .drop_without_applying_deltas();
+        }
+        decided
+    }
+
+    fn free(events: Vec<egui::Event>) -> TitleBarPress {
+        decide(
+            events,
+            Some(BAR),
+            ids().0,
+            TerminalHold::Free,
+            SplitBorderHover::Clear,
+            None,
+        )
+    }
+
+    #[test]
+    fn a_primary_press_on_the_bar_counts() {
+        assert_eq!(free(press(ON_BAR)), TitleBarPress::Pressed);
+    }
+
+    #[test]
+    fn nothing_but_a_primary_press_on_the_bar_counts() {
+        assert_eq!(free(Vec::new()), TitleBarPress::Absent);
+        assert_eq!(free(press(ON_CONTENT)), TitleBarPress::Absent);
+        assert_eq!(free(press(ELSEWHERE)), TitleBarPress::Absent);
+        assert_eq!(
+            free(vec![egui::Event::PointerMoved(ON_BAR)]),
+            TitleBarPress::Absent
+        );
+        for other in [egui::PointerButton::Middle, egui::PointerButton::Secondary] {
+            assert_eq!(
+                free(vec![button(ON_BAR, other, true)]),
+                TitleBarPress::Absent,
+                "{other:?}"
+            );
+        }
+        assert_eq!(
+            free(vec![button(ON_BAR, egui::PointerButton::Primary, false)]),
+            TitleBarPress::Absent,
+            "a release"
+        );
+        assert_eq!(
+            free(vec![
+                egui::Event::PointerMoved(ON_BAR),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 3.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ]),
+            TitleBarPress::Absent,
+            "the wheel"
+        );
+    }
+
+    #[test]
+    fn the_press_counts_where_it_was_made() {
+        let mut left = press(ON_BAR);
+        left.push(egui::Event::PointerMoved(ELSEWHERE));
+        assert_eq!(free(left), TitleBarPress::Pressed);
+
+        let mut arrived = press(ELSEWHERE);
+        arrived.push(egui::Event::PointerMoved(ON_BAR));
+        assert_eq!(free(arrived), TitleBarPress::Absent);
+    }
+
+    #[test]
+    fn a_pane_without_a_bar_has_nothing_to_press() {
+        let decided = decide(
+            press(ON_BAR),
+            None,
+            ids().0,
+            TerminalHold::Free,
+            SplitBorderHover::Clear,
+            None,
+        );
+        assert_eq!(decided, TitleBarPress::Absent);
+    }
+
+    #[test]
+    fn a_press_while_the_terminals_are_held_does_not_count() {
+        for hold in [TerminalHold::Held, TerminalHold::HeldForThisFrame] {
+            let decided = decide(
+                press(ON_BAR),
+                Some(BAR),
+                ids().0,
+                hold,
+                SplitBorderHover::Clear,
+                None,
+            );
+            assert_eq!(decided, TitleBarPress::Absent, "{hold:?}");
+        }
+    }
+
+    #[test]
+    fn a_press_a_divider_has_does_not_count() {
+        let decided = decide(
+            press(ON_BAR),
+            Some(BAR),
+            ids().0,
+            TerminalHold::Free,
+            SplitBorderHover::Over,
+            None,
+        );
+        assert_eq!(decided, TitleBarPress::Absent);
+    }
+
+    #[test]
+    fn a_press_on_something_over_the_bar_is_not_the_bars() {
+        let (pane, neighbour) = ids();
+        let covered = |id| {
+            decide(
+                press(ON_BAR),
+                Some(BAR),
+                pane,
+                TerminalHold::Free,
+                SplitBorderHover::Clear,
+                Some(id),
+            )
+        };
+        assert_eq!(covered(egui::Id::unique("a dialog")), TitleBarPress::Absent);
+        for surface in PaneSurface::ALL {
+            assert_eq!(covered(surface.area_id(neighbour)), TitleBarPress::Absent);
+            // The pane's own surface does not take the pane's focus away.
+            assert_eq!(covered(surface.area_id(pane)), TitleBarPress::Pressed);
+        }
+    }
+
+    #[test]
+    fn the_pointer_is_over_a_pane_on_its_content_or_its_bar() {
+        let over = |pos, bar| pointer_over_pane(pos, CONTENT, bar);
+        assert!(over(Some(ON_BAR), Some(BAR)));
+        assert!(over(Some(ON_CONTENT), Some(BAR)));
+        assert!(over(Some(ON_CONTENT), None));
+        assert!(!over(Some(ON_BAR), None));
+        assert!(!over(Some(ELSEWHERE), Some(BAR)));
+        assert!(!over(None, Some(BAR)));
+    }
+
+    #[test]
+    fn hovering_the_bar_focuses_unless_something_holds_hovering_back() {
+        let focuses = |hover| {
+            let over = pointer_over_pane(Some(ON_BAR), CONTENT, Some(BAR));
+            should_focus_inactive_pane(false, true, over, hover)
+        };
+        assert!(focuses(HoverFocus::Follows));
+        for held in [
+            HoverFocus::OverlayOpen,
+            HoverFocus::TabBarHasPointer,
+            HoverFocus::PointerStill,
+            HoverFocus::PanesChanged,
+        ] {
+            assert!(!focuses(held), "{held:?}");
+        }
     }
 }
 

@@ -20,7 +20,10 @@ use tracing::{debug, error, trace, warn};
 
 use super::actions::PendingClosePane;
 use super::chrome_damage;
-use super::chrome_paint::pane_border::{KeyboardAudience, PaneBorderInk, broadcast_label};
+use super::chrome_paint::pane_border::{
+    KeyboardAudience, PaneBorderInk, below_title_bar, broadcast_label,
+};
+use super::chrome_paint::pane_title_bar::{PaneStanding, title_bar};
 use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
@@ -32,7 +35,8 @@ use super::frame_drain::{
 use super::geometry_interop;
 use super::hidden_sizing;
 use super::hover_focus::{
-    hover_focus_this_frame, panes_under_pointer, record_active_pane_at_frame_end, shown_pane,
+    TitleBarPress, hover_focus_this_frame, panes_under_pointer, pointer_over_pane,
+    record_active_pane_at_frame_end, shown_pane, title_bar_press,
 };
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
 use super::menu_bar_visibility::MenuBarVisibility;
@@ -3670,15 +3674,14 @@ impl FreminalGui {
             for (pane_id, pane_rect) in &pane_layout {
                 // The interior of the pane rect once room is left for the
                 // borders and any title bar: what the terminal draws into.
-                let content_rect = geometry_interop::rect_to_egui(
-                    pane_grid::pane_rects(
-                        geometry_interop::rect_from_egui(*pane_rect),
-                        central_rect,
-                        tab_layout.borders,
-                        &grid_metrics,
-                    )
-                    .content,
+                let areas = pane_grid::pane_rects(
+                    geometry_interop::rect_from_egui(*pane_rect),
+                    central_rect,
+                    tab_layout.borders,
+                    &grid_metrics,
                 );
+                let content_rect = geometry_interop::rect_to_egui(areas.content);
+                let bar_rect = areas.title_bar.map(geometry_interop::rect_to_egui);
 
                 // Look up the pane mutably for render.
                 let pane_id = *pane_id;
@@ -4057,8 +4060,16 @@ impl FreminalGui {
                 // The pointer is over at most one pane at a time, so this cannot
                 // flicker between panes within a frame.
                 let pointer_pos = ui.ctx().pointer_hover_pos();
-                let pointer_over_content =
-                    pointer_pos.is_some_and(|pos| content_rect.contains(pos));
+                let pointer_on_pane = pointer_over_pane(pointer_pos, content_rect, bar_rect);
+                // The title bar is outside what the terminal senses, so a
+                // press on it is found here.
+                let bar_press = title_bar_press(
+                    ui.ctx(),
+                    bar_rect,
+                    pane_id,
+                    terminal_hold,
+                    split_border_hover,
+                );
                 // A dialog, or another pane's search bar or list hanging over
                 // this pane, takes the pointer: neither a click nor a hover
                 // on it is meant for the pane.
@@ -4077,13 +4088,14 @@ impl FreminalGui {
                 // move (`hover_focus`).
                 let should_focus = !is_active
                     && !border_drag_active
-                    && reach == PointerReach::Reaches
-                    && crate::gui::panes::should_focus_inactive_pane(
-                        left_clicked,
-                        self.config.tabs.focus_follows_mouse,
-                        pointer_over_content,
-                        hover_focus,
-                    );
+                    && (bar_press == TitleBarPress::Pressed
+                        || reach == PointerReach::Reaches
+                            && crate::gui::panes::should_focus_inactive_pane(
+                                left_clicked,
+                                self.config.tabs.focus_follows_mouse,
+                                pointer_on_pane,
+                                hover_focus,
+                            ));
                 if should_focus {
                     // Switches the active pane (with the focus event pair)
                     // and requests the frame that draws the new border.
@@ -4477,6 +4489,18 @@ impl FreminalGui {
                 let painter = ui.painter();
                 let ink = PaneBorderInk::of(&self.chrome_palette(&win), keyboard_audience);
 
+                // The title bars, in the borders' colours. A tab of one pane,
+                // or a zoomed one, has none.
+                for (pane_id, rect, text) in win.pane_title_bars.bars() {
+                    let standing = if pane_id == active_pane_id {
+                        PaneStanding::Focused
+                    } else {
+                        PaneStanding::Unfocused
+                    };
+                    let id = egui::Id::unique(("pane_title_bar", pane_id));
+                    title_bar(ui, id, rect, text, ink, standing);
+                }
+
                 // Rect of the currently focused pane; used to decide which
                 // divider segments border it. Converted once here (rather
                 // than per-border below) since `active_highlight_segment`
@@ -4580,7 +4604,8 @@ impl FreminalGui {
             if keyboard_audience == KeyboardAudience::EveryPane {
                 for (pane_id, pane_rect) in &pane_layout {
                     let label_id = egui::Id::unique(("broadcast_label", *pane_id));
-                    broadcast_label(ui, label_id, *pane_rect);
+                    let bar = win.pane_title_bars.rect_of(*pane_id);
+                    broadcast_label(ui, label_id, below_title_bar(*pane_rect, bar));
                 }
             }
 

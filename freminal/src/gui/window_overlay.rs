@@ -273,12 +273,10 @@ pub(super) fn pointer_reach(
     }
 }
 
-/// The surface of `pane` that a primary press of this frame is on, by the layer
-/// under it: a dialog, menu or picker drawn over the surface takes the press.
-pub(super) fn pressed_surface(ctx: &egui::Context, pane: PaneId) -> Option<PaneSurface> {
-    // Where the button went down, which the pointer may have left by the end of
-    // the frame.
-    let at = ctx.input(|input| {
+/// Where the primary button went down in this frame, if it did. The pointer
+/// may have left that position by the end of the frame.
+pub(super) fn primary_press_position(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.input(|input| {
         input.events.iter().find_map(|event| match event {
             egui::Event::PointerButton {
                 pos,
@@ -288,7 +286,13 @@ pub(super) fn pressed_surface(ctx: &egui::Context, pane: PaneId) -> Option<PaneS
             } => Some(*pos),
             _ => None,
         })
-    })?;
+    })
+}
+
+/// The surface of `pane` that a primary press of this frame is on, by the layer
+/// under it: a dialog, menu or picker drawn over the surface takes the press.
+pub(super) fn pressed_surface(ctx: &egui::Context, pane: PaneId) -> Option<PaneSurface> {
+    let at = primary_press_position(ctx)?;
     let layer = ctx.layer_id_at(at)?;
     PaneSurface::ALL
         .into_iter()

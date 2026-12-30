@@ -4026,6 +4026,8 @@ All by the orchestrator, 2026-12-30.
   `R96.13`; all were caught.
 - **`R96.17`** — the hidden-pane counts that moved in 96.5 without a change to their code are reported and not
   pursued.
+- **`R96.18`** — `96.C5` may change the call that draws the menu bar. Both bars are fixed or neither: a torn
+  read fixed in one of them reads as done to whoever comes next.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4090,7 +4092,21 @@ Each new test is shown to fail with the code it covers broken.
    **Not covered by a test:** where `update()` calls this, and the tab-bar visibility it passes, for the
    reason given under 96.4. The hands-on step "a title changes in an inactive pane" checks it.
 6. **96.6 — Painting.** The bar, its text cut before layout, a click that focuses, and the broadcast label
-   below the bar.
+   below the bar. **Done.** The bar is a solid strip in its pane's border colour, so the focused pane's is a
+   strip of the accent colour, and all of them turn yellow under broadcast. The text is black or white,
+   whichever contrasts more with the strip, which always gives at least 4.5:1.
+   What a later reader will doubt, each pinned by a test:
+   - A title of 100,000 characters lays out 70 in a bar 200 points wide.
+   - Control, bidirectional and invisible characters in a title are not painted. The title as the program
+     gave it is still what the damage check compares.
+   - The bar takes a primary press where it was made, unless a dialog, another pane's search bar or list, or
+     a divider has it. Focus following the mouse counts the bar as part of its pane.
+   - A program's own pointer shape does not apply over the bar. The pointer-motion check took the whole pane
+     for content, so moving between the two would have drawn no frame and kept the wrong pointer. The test
+     failed before the fix.
+
+   **Not covered by a test:** the lines of `update()` that paint the bars, choose the focused one, place the
+   label and act on the press, for the reason given under 96.4. The hands-on steps check them.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
 
 ### Task 96 cost of the geometry
@@ -4169,6 +4185,21 @@ Nobody has seen any of this on screen. Completed in 96.7.
   _Expect:_ the lock appears in the menu bar with the prompt and goes when the prompt ends, without touching
   the mouse. _On `main`:_ the same; this step guards against losing it.
 
+- **The bars themselves.** Split a tab three ways and run `htop` in one pane. _Expect:_ each pane has one row
+  at its top, the focused pane's in the accent colour; text is readable on both colours, one line, and ends
+  in `…` when the pane is too narrow. The `htop` pane shows what its shell last set as the title, or its
+  folder, because `htop` sets none. Repeat with a light theme and with the Retro style. Zoom a pane, then
+  close all but one: the bar goes both times. _On `main`:_ there is no bar.
+- **Focus from a bar.** Click the bar of an unfocused pane, then turn on focus following the mouse and move
+  onto another bar. _Expect:_ both focus the pane. A middle click, a right click and the wheel on a bar do
+  nothing. Dragging the divider just above a bar still resizes. _On `main`:_ there is no bar.
+- **The pointer over a bar.** In a split pane run `printf '\033]22;crosshair\033\\'` and move slowly between
+  its bar and its content. _Expect:_ a plain arrow on the bar and a crosshair on the content, changing at the
+  edge. _On `main`:_ there is no bar.
+- **Broadcast.** Turn on broadcast input in a split tab. _Expect:_ every bar is yellow, and the `BROADCAST`
+  label is just below the bar and covers none of its text. Zoom a pane: the label is back in the corner.
+  _On `main`:_ the label is in the corner of each pane.
+
 ### Task 96 cleanup entries
 
 - **`96.C1` — The pane grid can be a row off at a fractional display scale** (`pane_grid`,
@@ -4205,7 +4236,22 @@ Nobody has seen any of this on screen. Completed in 96.7.
   updated after each burst of a program's output, so this needs two bursts within one frame. _Impact:_ as
   `96.C3`, far less likely. _Scope:_ hand both bars the recorded value instead of letting them read it.
   _Verify:_ change the state between recording and drawing and expect the recorded lock to be drawn.
-  **Home: 96.7.** It needs the call of `show_menu_bar` in `app_impl.rs`, outside this task's agreed regions.
+  **Home: 96.7** (`R96.18`).
+- **`96.C6` — A new chrome font can leave old text on screen** (`apply_config_changes_no_ctx` and
+  `flush_egui_fonts_if_dirty`, `terminal/widget.rs`; `ChromeSignals`, `chrome_damage.rs`). Found reviewing
+  96.6; from reading, not reproduced. When the font family changes, the panes present their own content and
+  nothing reports that the chrome's text changed too. _Impact:_ the menu bar, the tab labels and the pane
+  title bars may keep the old typeface until something presents the whole window. **The menu bar and tab
+  labels are the same on `main`.** Usually hidden, because leaving the Settings window gives the terminal
+  window the focus, which presents everything. _Scope:_ a chrome signal on the frame that first draws in the
+  new typeface, which egui makes the one after the fonts are set. _Verify:_ reproduce first: change the
+  family with the focus unchanged and expect a full present. **Home: 96.7, if it is granted the lines it
+  needs in `app_impl.rs` and does not need `terminal/widget.rs`; otherwise Task 267.**
+- **`96.C7` — A press on a bar can be lost if the pointer reaches a divider in the same frame**
+  (`title_bar_press`, `hover_focus.rs`). Found reviewing 96.6; from reading. The press is judged where it was
+  made, but whether a divider has it is judged by where the pointer is now. _Impact:_ one click that does not
+  focus. _Scope:_ judge both at the press. _Verify:_ press on the bar and move onto the divider in one frame,
+  and the reverse. **Home: 96.7.**
 
 ---
 

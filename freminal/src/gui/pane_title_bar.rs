@@ -15,8 +15,9 @@
 //! [`ChromeDamage`](freminal_windowing::ChromeDamage) signal, which can only
 //! say that the chrome changed and so presents the whole window.
 //!
-//! The record holds each bar's pane, rectangle and text, and nothing else.
-//! What else changes how a bar looks already presents the whole window:
+//! The record holds each bar's pane, rectangle and text, the text as it came
+//! and as it is shown, and nothing else.
+//! Most of what else changes how a bar looks presents the whole window:
 //!
 //! * which pane is focused (`active_pane_changed` forces the frame's damage to
 //!   full);
@@ -24,12 +25,19 @@
 //! * the display scale (`ppp_changed`);
 //! * broadcast input (`broadcast_state_changed`);
 //! * the window's focus (`focus_changed`).
+//!
+//! The chrome font family is not among them. A new family, previewed or
+//! applied, redraws the chrome's text in the new face without a signal of its
+//! own, as it does for the menu bar and the tab labels, so a bar whose
+//! rectangle and text stay the same is presented when something else next
+//! damages it.
 
 use freminal_common::geometry::Rect;
 
 use super::geometry_interop;
 use super::pane_grid::{PaneBorders, PaneGridMetrics, pane_rects};
 use super::panes::PaneId;
+use super::program_status_badge::sanitize_for_display;
 use super::tabs::Tab;
 
 /// The title a pane has until a program or a layout gives it one, and what a
@@ -86,8 +94,13 @@ struct DrawnBar {
     pane: PaneId,
     /// Where the bar is, in logical points.
     rect: egui::Rect,
-    /// What it says.
+    /// What it says, as the pane gave it: what the next frame's is compared
+    /// with.
     text: String,
+    /// What is painted: [`Self::text`] without its control and formatting
+    /// characters, which a program in the pane can put in its title. Made when
+    /// the text changes, not on every frame.
+    shown: String,
 }
 
 /// The title bars one window drew, and the rectangles that changed with them
@@ -159,6 +172,22 @@ impl PaneTitleBars {
         &self.damaged
     }
 
+    /// The bars of this frame, in layout order: each one's pane, where it is,
+    /// and the text to paint on it.
+    pub(super) fn bars(&self) -> impl Iterator<Item = (PaneId, egui::Rect, &str)> {
+        self.drawn
+            .iter()
+            .map(|bar| (bar.pane, bar.rect, bar.shown.as_str()))
+    }
+
+    /// Where the bar of `pane` is this frame, or `None` when it has none.
+    pub(super) fn rect_of(&self, pane: PaneId) -> Option<egui::Rect> {
+        self.drawn
+            .iter()
+            .find(|bar| bar.pane == pane)
+            .map(|bar| bar.rect)
+    }
+
     /// Make the bar of `pane` the one at `index`, with `rect` and `text`,
     /// noting what that changes. The bars before `index` are this frame's;
     /// those from `index` on are still the last frame's.
@@ -177,6 +206,7 @@ impl PaneTitleBars {
                         pane,
                         rect,
                         text: text.to_owned(),
+                        shown: sanitize_for_display(text),
                     },
                 );
                 self.damaged.push(rect);
@@ -195,8 +225,12 @@ impl PaneTitleBars {
             bar.rect = rect;
         }
         self.damaged.push(rect);
-        bar.text.clear();
-        bar.text.push_str(text);
+        if bar.text != text {
+            bar.text.clear();
+            bar.text.push_str(text);
+            bar.shown.clear();
+            bar.shown.push_str(&sanitize_for_display(text));
+        }
     }
 }
 
@@ -458,6 +492,57 @@ mod tests {
         assert_eq!(refresh(&mut bars, &tab), Vec::new());
         tab.zoomed_pane = None;
         assert_eq!(refresh(&mut bars, &tab), vec![left_bar(), right_bar()]);
+    }
+
+    fn shown(bars: &PaneTitleBars) -> Vec<&str> {
+        bars.bars().map(|(_, _, text)| text).collect()
+    }
+
+    #[test]
+    fn what_is_painted_has_no_control_or_formatting_characters() {
+        let (mut bars, mut tab, left, right) = drawn();
+        // An escape, a right-to-left override, a zero-width space, a newline.
+        let title = "a\u{1b}[31mb\u{202e}c\u{200b}d\n";
+        set_title(&mut tab, right, title);
+        refresh(&mut bars, &tab);
+        assert_eq!(
+            shown(&bars),
+            vec![format!("pane-{left}"), "a[31mbcd".to_owned()]
+        );
+        assert_eq!(texts(&bars)[1], title, "compared as the pane gave it");
+        assert_eq!(refresh(&mut bars, &tab), Vec::new());
+
+        set_title(&mut tab, right, "e\u{7}f");
+        refresh(&mut bars, &tab);
+        assert_eq!(shown(&bars)[1], "ef");
+    }
+
+    #[test]
+    fn a_bar_that_appears_is_already_clear_of_control_characters() {
+        let (mut tab, _, right) = split_tab();
+        set_title(&mut tab, right, "x\u{1b}y");
+        let mut bars = PaneTitleBars::default();
+        refresh(&mut bars, &tab);
+        assert_eq!(shown(&bars)[1], "xy");
+    }
+
+    #[test]
+    fn a_bar_that_only_moves_is_not_cleaned_again() {
+        let (mut bars, tab, ..) = drawn();
+        "kept".clone_into(&mut bars.drawn[1].shown);
+        let narrow = rect((0.0, 0.0), (600.0, 600.0));
+        refresh_in(&mut bars, &tab, narrow, PaneTitleBar::Split);
+        assert_eq!(shown(&bars)[1], "kept");
+    }
+
+    #[test]
+    fn each_pane_finds_its_own_bar() {
+        let (bars, _, left, right) = drawn();
+        let drawn: Vec<_> = bars.bars().map(|(pane, rect, _)| (pane, rect)).collect();
+        assert_eq!(drawn, vec![(left, left_bar()), (right, right_bar())]);
+        assert_eq!(bars.rect_of(left), Some(left_bar()));
+        assert_eq!(bars.rect_of(right), Some(right_bar()));
+        assert_eq!(bars.rect_of(PaneIdGenerator::new(9).next_id()), None);
     }
 
     #[test]
