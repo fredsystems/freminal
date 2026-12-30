@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cluster_table::ClusterTable,
@@ -456,7 +457,7 @@ impl Buffer {
             // so a lower default here would silently discard primary
             // scrollback on a resize while the alternate screen is up.
             scrollback_limit,
-            auto_detect_urls: true,
+            url_detection: UrlDetection::Enabled,
             // Throwaway, like the epoch counter below: nothing reads it.
             word_characters: Arc::new(WordCharacters::default()),
             kind,

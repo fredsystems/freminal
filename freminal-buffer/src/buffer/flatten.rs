@@ -39,6 +39,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cluster_table::ClusterTable,
@@ -127,13 +128,13 @@ pub struct RowCacheEntry {
     /// Per-row format tags with **row-relative** offsets into `chars`.
     pub tags: Vec<FormatTag>,
     /// UTF-8 byte representation of `chars`, used for byte-based URL regex
-    /// matching. Empty when `auto_detect_urls` was disabled at flatten time,
+    /// matching. Empty when URL detection was disabled at flatten time,
     /// or when the row is too long to search ([`RowUrlScan::TooLong`]).
     pub bytes: Vec<u8>,
     /// Parallel map from byte offset in `bytes` to character index in `chars`.
     /// `byte_to_char[i]` is the character index for the character that starts
     /// at byte `i` (entries for continuation bytes of a multi-byte codepoint
-    /// repeat the starting character index). Empty when `auto_detect_urls`
+    /// repeat the starting character index). Empty when URL detection
     /// was disabled.
     pub byte_to_char: Vec<u32>,
     /// Auto-detected URL ranges (character indices). Empty when detection
@@ -700,10 +701,10 @@ pub(in crate::buffer) struct MergeWindowFp {
     /// Number of rows in the flatten window, i.e. the difference of the
     /// bounds returned by `Buffer::visible_window_bounds`.
     len: usize,
-    /// `Buffer::auto_detect_urls` at the time of the merge. A toggle changes
+    /// `Buffer::url_detection` at the time of the merge. A toggle changes
     /// what `RowCacheEntry::auto_urls`/`bytes` contain for every row, so it
     /// must invalidate a cached merge exactly like a window-bounds change.
-    auto_detect: bool,
+    detection: UrlDetection,
 }
 
 /// Incremental cache of the last full merge over a
@@ -1284,7 +1285,7 @@ impl Buffer {
         // evicted placeholder. A no-op when nothing in the window is
         // compressed (the common live-view case).
         self.ensure_decompressed(visible_start..visible_end);
-        let auto_detect = self.auto_detect_urls;
+        let detection = self.url_detection;
         let window = MergeWindow {
             fp: self.merge_window_fp(visible_start, visible_end),
             placements: self.placement_basis(visible_start, visible_end),
@@ -1300,7 +1301,7 @@ impl Buffer {
             rows_slice,
             cache_slice,
             &self.clusters,
-            auto_detect,
+            detection,
             window,
             merge_cache,
             epoch_counter,
@@ -1440,14 +1441,14 @@ impl Buffer {
         // `scroll_offset` can pull compressed scrollback rows into this
         // window.
         self.ensure_decompressed(visible_start..visible_end);
-        let auto_detect = self.auto_detect_urls;
+        let detection = self.url_detection;
         let (rows, cache, _) = self.rows.split_mut();
         let (chars, tags, row_offsets, url_tag_indices, widths) =
             Self::rows_as_tchars_and_tags_cached(
                 &mut rows[visible_start..visible_end],
                 &mut cache[visible_start..visible_end],
                 &self.clusters,
-                auto_detect,
+                detection,
             );
         (chars, tags, row_offsets, url_tag_indices, widths)
     }
@@ -1564,7 +1565,7 @@ impl Buffer {
         MergeWindowFp {
             start: self.rows.number_of(start),
             len: end.saturating_sub(start),
-            auto_detect: self.auto_detect_urls,
+            detection: self.url_detection,
         }
     }
 
@@ -1747,7 +1748,7 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        auto_detect: bool,
+        detection: UrlDetection,
         window: MergeWindow,
         merge_cache: &mut Option<MergeCache>,
         epoch_counter: &mut u64,
@@ -1766,11 +1767,7 @@ impl Buffer {
         let reuse_available = previous.is_some();
 
         let (refined_auto_urls, merge_floor) = Self::refresh_row_cache_and_refine_wrapped_urls(
-            rows,
-            cache,
-            clusters,
-            auto_detect,
-            previous,
+            rows, cache, clusters, detection, previous,
         );
 
         let boundary = match (merge_floor, refined_auto_urls.first().map(|(idx, _)| *idx)) {
@@ -1800,7 +1797,7 @@ impl Buffer {
                 rows,
                 cache,
                 clusters,
-                auto_detect,
+                detection,
                 cached.as_slices(),
                 "no-op incremental merge",
             );
@@ -1860,7 +1857,7 @@ impl Buffer {
                 rows,
                 cache,
                 clusters,
-                auto_detect,
+                detection,
                 (&chars, &tags, &row_offsets, &url_tag_indices, &widths),
                 "incremental fast-path merge",
             );
@@ -1895,14 +1892,8 @@ impl Buffer {
         // is skipped, and none does. That is every edit of the first line, so
         // recomputing there would search each wrapped line twice.
         let full_refined_auto_urls = if reuse_available && merge_floor != Some(0) {
-            Self::refresh_row_cache_and_refine_wrapped_urls(
-                rows,
-                cache,
-                clusters,
-                auto_detect,
-                None,
-            )
-            .0
+            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, clusters, detection, None)
+                .0
         } else {
             refined_auto_urls
         };
@@ -2054,17 +2045,12 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        auto_detect: bool,
+        detection: UrlDetection,
         actual: MergedSlices<'_>,
         context: &str,
     ) {
-        let (oracle_refined, _) = Self::refresh_row_cache_and_refine_wrapped_urls(
-            rows,
-            cache,
-            clusters,
-            auto_detect,
-            None,
-        );
+        let (oracle_refined, _) =
+            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, clusters, detection, None);
         let oracle = Self::merge_row_caches_full(cache, &oracle_refined);
         assert_eq!(
             actual,
@@ -2085,7 +2071,7 @@ impl Buffer {
         _rows: &mut [Row],
         _cache: &mut [RowCacheSlot],
         _clusters: &ClusterTable,
-        _auto_detect: bool,
+        _detection: UrlDetection,
         _actual: MergedSlices<'_>,
         _context: &str,
     ) {
@@ -2140,14 +2126,14 @@ impl Buffer {
         // reached here) never needs it.
         self.ensure_decompressed(0..visible_start);
 
-        let auto_detect = self.auto_detect_urls;
+        let detection = self.url_detection;
         let (rows, cache, _) = self.rows.split_mut();
         let (chars, tags, row_offsets, url_tag_indices, widths) =
             Self::rows_as_tchars_and_tags_cached(
                 &mut rows[..visible_start],
                 &mut cache[..visible_start],
                 &self.clusters,
-                auto_detect,
+                detection,
             );
 
         // This reads cold scrollback history in bulk.
@@ -2193,8 +2179,8 @@ impl Buffer {
     /// slice (starting at 0).  The merge step below re-computes global offsets
     /// each time, so the cache never stores stale absolute positions.
     ///
-    /// `auto_detect` controls whether the per-row byte buffer and auto-URL
-    /// detection are populated at flatten time. When `false`, `bytes`,
+    /// `detection` controls whether the per-row byte buffer and auto-URL
+    /// detection are populated at flatten time. When disabled, `bytes`,
     /// `byte_to_char`, and `auto_urls` on each cache entry are empty.
     ///
     /// At merge time, any `AutoUrlRange` whose covered character range does
@@ -2213,7 +2199,7 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        auto_detect: bool,
+        detection: UrlDetection,
     ) -> FlattenVectors {
         // ── Step 1 (+ 1.5): ensure every row has an up-to-date cache entry,
         // and fix up auto-detected URLs that wrap across rows. See
@@ -2224,13 +2210,8 @@ impl Buffer {
         // reused from (see that parameter's doc comment), so
         // redetection gating must stay disabled — every group with URL
         // signal is always redetected, matching the pre-Part-C behavior.
-        let (refined_auto_urls, _merge_floor) = Self::refresh_row_cache_and_refine_wrapped_urls(
-            rows,
-            cache,
-            clusters,
-            auto_detect,
-            None,
-        );
+        let (refined_auto_urls, _merge_floor) =
+            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, clusters, detection, None);
 
         // ── Step 2: merge per-row results into the global flat vectors. This
         // is a pure function of `(cache, refined_auto_urls)` — see
@@ -2596,7 +2577,7 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        auto_detect: bool,
+        detection: UrlDetection,
         previous: Option<MergedWindow<'_>>,
     ) -> (Vec<(usize, Vec<AutoUrlRange>)>, Option<usize>) {
         let row_count = rows.len();
@@ -2616,20 +2597,20 @@ impl Buffer {
 
         for row_idx in 0..row_count {
             // Invalidate cache entries that were built with a different
-            // `auto_detect` mode than the one currently in effect. When
-            // auto_detect is true the row must have been searched; when false the
+            // `detection` mode than the one currently in effect. When
+            // detection is enabled the row must have been searched; when disabled the
             // cache entry may still have them but that is harmless — we keep
             // the entry in that case.
             let rebuilt_this_row = {
                 let row = &mut rows[row_idx];
                 let needs_rebuild = row.dirty
                     || cache[row_idx].is_none()
-                    || (auto_detect
+                    || (detection == UrlDetection::Enabled
                         && cache[row_idx]
                             .as_ref()
                             .is_some_and(|e| e.url_scan == RowUrlScan::Off));
                 if needs_rebuild {
-                    cache[row_idx] = Some(Box::new(Self::flatten_row(row, clusters, auto_detect)));
+                    cache[row_idx] = Some(Box::new(Self::flatten_row(row, clusters, detection)));
                     row.mark_clean();
                 }
                 needs_rebuild
@@ -2647,7 +2628,8 @@ impl Buffer {
                         || cache[row_idx - 1]
                             .as_ref()
                             .is_some_and(|entry| !entry.auto_urls.is_empty()));
-                let floor = if auto_detect && (continues_group || previous_group_may_have_continued)
+                let floor = if detection == UrlDetection::Enabled
+                    && (continues_group || previous_group_may_have_continued)
                 {
                     group_start
                 } else {
@@ -2656,7 +2638,7 @@ impl Buffer {
                 merge_floor = Some(floor);
             }
 
-            if !auto_detect {
+            if detection == UrlDetection::Disabled {
                 continue;
             }
 
@@ -2705,7 +2687,7 @@ impl Buffer {
         }
         // Finalize the last group (the loop above only finalizes a group
         // once it sees the *next* group start).
-        if auto_detect
+        if detection == UrlDetection::Enabled
             && row_count - group_start > 1
             && group_has_url_signal
             && must_redetect(merge_floor, row_count)
@@ -2735,17 +2717,17 @@ impl Buffer {
     /// this row).  The caller is responsible for re-basing them into global
     /// offsets when merging multiple rows.
     ///
-    /// When `auto_detect` is `true`, also builds the UTF-8 byte buffer and
+    /// When `detection` is enabled, also builds the UTF-8 byte buffer and
     /// the byte→char map in the same cell loop, and runs
     /// [`url_detect::find_urls_bytes`] to populate `auto_urls`.
-    fn flatten_row(row: &Row, clusters: &ClusterTable, auto_detect: bool) -> RowCacheEntry {
+    fn flatten_row(row: &Row, clusters: &ClusterTable, detection: UrlDetection) -> RowCacheEntry {
         // At most one entry per stored cell, so `chars` does not reallocate
         // while the row is walked.
         let cell_count = row.characters().len();
         let mut chars: Vec<TChar> = Vec::with_capacity(cell_count);
         let mut wide_heads: Vec<usize> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
-        let mut url_text = RowUrlText::new(auto_detect, cell_count);
+        let mut url_text = RowUrlText::new(detection, cell_count);
         let mut placeholder_cells: Vec<PlaceholderCell<'_>> = Vec::new();
 
         // The flatten of one cell, in the walk below. Written once and used by
@@ -3390,13 +3372,12 @@ struct RowUrlText {
 
 impl RowUrlText {
     /// The empty text of a row of `cells` cells.
-    fn new(auto_detect: bool, cells: usize) -> Self {
+    fn new(detection: UrlDetection, cells: usize) -> Self {
         // An entry is at least one byte, so the cell count is the right
         // starting size when the text is built at all.
-        let (scan, capacity) = if auto_detect {
-            (RowUrlScan::Searched, cells)
-        } else {
-            (RowUrlScan::Off, 0)
+        let (scan, capacity) = match detection {
+            UrlDetection::Enabled => (RowUrlScan::Searched, cells),
+            UrlDetection::Disabled => (RowUrlScan::Off, 0),
         };
         Self {
             bytes: Vec::with_capacity(capacity),
@@ -3555,7 +3536,7 @@ fn record_url_work(record: impl FnOnce(&mut UrlWork)) {
 /// touches that row), replacing whatever the row's own single-row detection
 /// found. Caller is expected to have already checked that the group actually
 /// contains URL-looking content before calling this (this function does not
-/// check `auto_detect` or the join flags itself — it operates purely on the
+/// check `detection` or the join flags itself — it operates purely on the
 /// cache), and to call groups in ascending `group_start` order so `refined`
 /// stays sorted by `row_idx`.
 fn redetect_urls_for_group(
@@ -3934,6 +3915,7 @@ mod scrollback_eviction_tests {
     use crate::buffer::Buffer;
     use crate::row::Row;
     use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::url_detection::UrlDetection;
 
     fn text(s: &str) -> Vec<TChar> {
         s.chars().map(TChar::from).collect()
@@ -4041,7 +4023,11 @@ mod scrollback_eviction_tests {
     #[test]
     fn url_in_compacted_scrollback_row_detected_after_eviction_rebuild() {
         let mut buf = Buffer::new(40, 3).with_scrollback_limit(50);
-        assert!(buf.auto_detect_urls(), "test relies on default auto-detect");
+        assert_eq!(
+            buf.url_detection(),
+            UrlDetection::Enabled,
+            "test relies on default auto-detect"
+        );
 
         buf.insert_text(&text("see http://example.com for info"));
         buf.handle_lf();
@@ -4085,6 +4071,7 @@ mod wrapped_url_tests {
     use crate::buffer::Buffer;
     use crate::row::RowJoin;
     use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::url_detection::UrlDetection;
 
     fn text(s: &str) -> Vec<TChar> {
         s.chars().map(TChar::from).collect()
@@ -4107,7 +4094,7 @@ mod wrapped_url_tests {
         // the row boundary: "see " (4) + first part of the URL fills row 0,
         // the remainder wraps onto row 1.
         let mut buf = Buffer::new(20, 3);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
         let url = "https://example.com/a/very/long/path";
         buf.insert_text(&text(&format!("see {url} end")));
 
@@ -4132,7 +4119,7 @@ mod wrapped_url_tests {
         // A long URL that wraps twice (spans three physical rows), to
         // exercise the multi-row chaining (not just a single adjacent pair).
         let mut buf = Buffer::new(15, 5);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
         let url = "https://example.com/a/very/long/path/that/keeps/going/and/going";
         buf.insert_text(&text(url));
 
@@ -4156,7 +4143,7 @@ mod wrapped_url_tests {
         // would misidentify that '.' as sentence punctuation and strip it,
         // even though it is a real path separator continued on the next row.
         let mut buf = Buffer::new(26, 3);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
         let url = "https://example.com/index.html";
         buf.insert_text(&text(url));
 
@@ -4186,7 +4173,7 @@ mod wrapped_url_tests {
         // into one URL.
         let url_a = "https://a.example.com/xxxxx"; // 28 chars
         let mut buf = Buffer::new(28, 3);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
         buf.insert_text(&text(url_a));
         buf.handle_lf();
         buf.handle_cr();
@@ -4218,7 +4205,7 @@ mod wrapped_url_tests {
         // any URL tags (and must not panic in the group-redetect pre-check
         // skip path).
         let mut buf = Buffer::new(10, 5);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
         buf.insert_text(&text(
             "the quick brown fox jumps over the lazy dog again and again",
         ));
@@ -4241,7 +4228,7 @@ mod wrapped_url_tests {
         // fire here — this is what `row_tail_could_be_wrapped_scheme` (the
         // partial-scheme-prefix signal) exists for.
         let mut buf = Buffer::new(8, 4);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
         let url = "https://example.com";
         buf.insert_text(&text(&format!("see {url}")));
 
@@ -4272,6 +4259,7 @@ mod wrapped_url_tests {
 #[cfg(test)]
 mod incremental_merge_equivalence_tests {
     use crate::buffer::Buffer;
+    use freminal_common::buffer_states::url_detection::UrlDetection;
     use freminal_common::buffer_states::{
         fonts::FontWeight, format_tag::FormatTag, tchar::TChar, url::Url,
     };
@@ -4297,8 +4285,9 @@ mod incremental_merge_equivalence_tests {
     /// slicing `visible_as_tchars_and_tags` uses in production.
     fn build_mixed_content_buffer() -> Buffer {
         let mut buf = Buffer::new(20, 6).with_scrollback_limit(50);
-        assert!(
-            buf.auto_detect_urls(),
+        assert_eq!(
+            buf.url_detection(),
+            UrlDetection::Enabled,
             "test relies on default auto-detect being enabled"
         );
 
@@ -4374,7 +4363,7 @@ mod incremental_merge_equivalence_tests {
 
         let (visible_start, visible_end) = buf.visible_window_bounds(0, 0);
         buf.ensure_decompressed(visible_start..visible_end);
-        let auto_detect = buf.auto_detect_urls;
+        let detection = buf.url_detection;
         // `previous = None`: this test replays Step 1 + Step 2
         // directly (bypassing `merge_cache` entirely), so gating must stay
         // disabled here too — same as the real `merge_row_caches_full`
@@ -4384,7 +4373,7 @@ mod incremental_merge_equivalence_tests {
             &mut rows[visible_start..visible_end],
             &mut cache[visible_start..visible_end],
             &buf.clusters,
-            auto_detect,
+            detection,
             None,
         );
         let (achars, atags, arow_offsets, aurl_tag_indices, _awidths) =
@@ -4551,6 +4540,7 @@ mod incremental_merge_equivalence_tests {
 mod incremental_merge_tests {
     use crate::buffer::Buffer;
     use crate::row::RowJoin;
+    use freminal_common::buffer_states::url_detection::UrlDetection;
     use freminal_common::buffer_states::{
         fonts::FontWeight, format_tag::FormatTag, row_number::RowNumber, tchar::TChar, url::Url,
     };
@@ -4599,13 +4589,13 @@ mod incremental_merge_tests {
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
         let (visible_start, visible_end) = buf.visible_window_bounds(0, 0);
         buf.ensure_decompressed(visible_start..visible_end);
-        let auto_detect = buf.auto_detect_urls;
+        let detection = buf.url_detection;
         let (rows, cache, _) = buf.rows.split_mut();
         let (refined, _merge_floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[visible_start..visible_end],
             &mut cache[visible_start..visible_end],
             &buf.clusters,
-            auto_detect,
+            detection,
             None,
         );
         let (chars, tags, row_offsets, url_tag_indices, _widths) =
@@ -4698,7 +4688,7 @@ mod incremental_merge_tests {
     #[test]
     fn wrapped_url_group_dirty_last_row_redetects_whole_group() {
         let mut buf = Buffer::new(20, 4);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
 
         // Row 0: unrelated content.
         buf.insert_text(&text("unrelated row"));
@@ -4754,7 +4744,7 @@ mod incremental_merge_tests {
     #[test]
     fn static_wrapped_url_group_repeated_flatten_is_stable() {
         let mut buf = Buffer::new(20, 4);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
         buf.insert_text(&text("unrelated row"));
         buf.handle_lf();
         buf.handle_cr();
@@ -5487,6 +5477,7 @@ mod row_epoch_tests {
     };
     use crate::row::{LineWidth, RowJoin};
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+    use freminal_common::buffer_states::url_detection::UrlDetection;
     use freminal_common::buffer_states::{fonts::FontWeight, format_tag::FormatTag, tchar::TChar};
     use std::collections::HashSet;
 
@@ -5720,7 +5711,7 @@ mod row_epoch_tests {
         // Rows 1-3: a URL that DECAWM soft-wraps across all three rows,
         // forming one wrapped-URL group.
         let mut buf = Buffer::new(20, 4);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
 
         buf.insert_text(&text("unrelated row"));
         buf.handle_lf();
@@ -6338,6 +6329,7 @@ mod incremental_url_refinement_tests {
     use super::*;
     use crate::buffer::Buffer;
     use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::url_detection::UrlDetection;
 
     fn text(s: &str) -> Vec<TChar> {
         s.chars().map(TChar::from).collect()
@@ -6366,7 +6358,7 @@ mod incremental_url_refinement_tests {
     #[test]
     fn clean_wrapped_url_group_below_a_rebuilt_row_keeps_its_full_url() {
         let mut buf = Buffer::new(20, 4);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
 
         buf.insert_text(&text("head"));
         buf.handle_lf();
@@ -6399,7 +6391,7 @@ mod incremental_url_refinement_tests {
     #[test]
     fn rebuilt_continuation_row_invalidates_stale_url_on_earlier_group_rows() {
         let mut buf = Buffer::new(20, 3);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
 
         buf.insert_text(&text("head"));
         buf.handle_lf();
@@ -6435,7 +6427,7 @@ mod incremental_url_refinement_tests {
     #[test]
     fn rebuilt_row_that_stops_continuing_invalidates_url_on_the_row_before() {
         let mut buf = Buffer::new(20, 3);
-        assert!(buf.auto_detect_urls());
+        assert_eq!(buf.url_detection(), UrlDetection::Enabled);
 
         buf.insert_text(&text("head"));
         buf.handle_lf();
@@ -6475,14 +6467,14 @@ mod incremental_url_refinement_tests {
         let _ = buf.visible_as_tchars_and_tags(0);
 
         buf.rows[5].mark_dirty();
-        let auto_detect = buf.auto_detect_urls;
+        let detection = buf.url_detection;
         let previous = buf.merge_cache.as_ref().map(MergedWindow::from_cache);
         let (rows, cache, _) = buf.rows.split_mut();
         let (refined, floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[..8],
             &mut cache[..8],
             &buf.clusters,
-            auto_detect,
+            detection,
             previous,
         );
         assert!(refined.is_empty(), "no wrapped group, nothing to refine");
@@ -6497,14 +6489,14 @@ mod incremental_url_refinement_tests {
         buf.insert_text(&text("one"));
         let _ = buf.visible_as_tchars_and_tags(0);
 
-        let auto_detect = buf.auto_detect_urls;
+        let detection = buf.url_detection;
         let previous = buf.merge_cache.as_ref().map(MergedWindow::from_cache);
         let (rows, cache, _) = buf.rows.split_mut();
         let (_refined, floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             rows,
             cache,
             &buf.clusters,
-            auto_detect,
+            detection,
             previous,
         );
         assert_eq!(floor, None);
@@ -6570,7 +6562,7 @@ mod widths_tests {
         buf.insert_text(&text("a中b😀c"));
 
         let (rows, _cache, _) = buf.rows.split_mut();
-        let entry = Buffer::flatten_row(&rows[0], &buf.clusters, false);
+        let entry = Buffer::flatten_row(&rows[0], &buf.clusters, UrlDetection::Disabled);
 
         assert_eq!(entry.chars.len(), 5, "continuation cells are skipped");
         assert_eq!(&entry.wide_heads[..], &[1, 3]);
@@ -6614,13 +6606,13 @@ mod widths_tests {
         // The full scrollback flatten shares the merge path.
         let visible_start = buf.visible_window_start(0);
         buf.ensure_decompressed(0..visible_start);
-        let auto_detect = buf.auto_detect_urls;
+        let detection = buf.url_detection;
         let (rows, cache, _) = buf.rows.split_mut();
         let (chars, _tags, _offsets, _urls, widths) = Buffer::rows_as_tchars_and_tags_cached(
             &mut rows[..visible_start],
             &mut cache[..visible_start],
             &buf.clusters,
-            auto_detect,
+            detection,
         );
         assert!(chars.iter().any(|tc| matches!(tc, TChar::NewLine)));
         assert_parallel(&chars, &widths);

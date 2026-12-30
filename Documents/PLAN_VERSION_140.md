@@ -6105,7 +6105,7 @@ detection off. One URL of 8,009 bytes, just under the limit, in 8,001 colored ce
   dictionary and the skill table. They were restored from the hook's saved patch. The final review compares the first
   two with what was intended; the skill edit was then removed from the branch.
 
-### Lazy detection: does shaping depend on URLs?
+### Lazy detection and URL-dependent shaping
 
 **Yes, in rare cases** (measured with the bundled font and ligatures on, which is the default). A run of text is split
 where a URL starts or ends, so a ligature cannot form across the edge. Every pair of printable ASCII characters was tried
@@ -6148,6 +6148,10 @@ change under the pointer, so a lazy design must keep its result out of the forma
   _Impact:_ step 3 again, bounded by the limits. _Status:_ **fixed** here: the comparison remembers every pair it has
   read in the row. A test counts the comparisons with one, two and three links between the pieces, because a first fix
   that remembered two pairs failed with two.
+- **`268.C7` — URL detection's state was a bare `bool`.** Found by the pull request's review, in `RowUrlText::new`. The
+  same `bool` ran from the config through the settings event, the pane's initial state and the buffer to every flatten
+  function. _Impact:_ none at run time; bool parameters are not allowed. _Status:_ **fixed** here: `UrlDetection` in
+  `freminal-common`, made from the config once by `UrlDetection::from_config`. The config option stays a `bool`.
 
 **Note for Task 270's merge.** `url_work_tests.rs` builds `Url { id: None, url: … }` directly, in `link`. Task 270
 makes a field of `Url` private, so that line must become `Url::new(None, name.to_string())`. Whichever task merges
