@@ -2114,18 +2114,18 @@ colours or cursor, or the next change to the recording format. **Scope:** Small.
 
 ### B.135 — A Held Key Can Confirm Two Prompts in a Row
 
-**Severity: Medium, needs a ruling** | **Reference: Task 267, `267.C3`; also on `main`, by reading**
+**Severity: Medium, ruled (`R267.2`), not started** | **Reference: Task 267, `267.C3`; also on `main`, by reading**
 
 Hold Ctrl+Enter on a close prompt with a paste prompt queued behind it: the first press confirms the close, and a repeat a
 few frames later confirms the paste, which the user may not have read. Reproduced by probe. The close and paste prompts
 count repeats on purpose. The permission prompts wait a moment before they can be confirmed.
 
-**Question:** should every prompt need a press of its own? **Recommended: yes.** A prompt then ignores a key that was
-already down when it appeared, as the lists and the dialogs of Task 267 do. The cost is that holding the key no longer
-clears a queue of prompts.
+**Ruled: every prompt needs a press of its own.** Clearing a queue by holding the key is a convenience; confirming a paste
+the user has not read is the hazard the paste guard exists to prevent. A prompt then ignores a key that was already down
+when it appeared, as the lists and the dialogs of Task 267 do.
 **Approach:** in `freminal/src/gui/consent/`, count only first presses. Test: a held key confirms the first of two queued
 prompts and not the second; a new press confirms that one.
-**Trigger:** the ruling, or the next change to the prompts. **Scope:** Small.
+**Trigger:** the next change to the prompts. **Scope:** Small.
 
 ---
 
@@ -2138,7 +2138,7 @@ was killed once at nextest's 120-second limit. **The cause was load from other l
 with a load average of 129 on 32 cores, and every long test in that run took about four times its usual time.
 
 **Measured:** 38 seconds run by itself, with other lanes still building (load average 67 afterwards), and 29 seconds
-inside a full suite run earlier that day. That is about three times the headroom, enough on a machine that is not
+inside a full suite run earlier that day. Later runs under lighter load took 20 to 22 seconds. The headroom is three times or more, enough on a machine that is not
 overloaded.
 
 **What to keep from it:** this is the first test to be killed when a machine is overloaded, so look at the load before

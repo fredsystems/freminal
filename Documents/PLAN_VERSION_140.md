@@ -5982,10 +5982,11 @@ fix for another — **except items 1 and 4, which share one fix, and item 5, whi
   _Known cost:_ a user who presses a shortcut and `Ctrl+V` in one frame pastes nothing and must paste again. It
   is rare, visible and recoverable, since the clipboard still holds the text. A command run by a pasted newline
   is not.
-  _Two more costs of the same kind, accepted by the lead and open to overruling:_ a shortcut tapped twice in one slow
+  _Two more costs, accepted by the maintainer:_ a shortcut tapped twice in one slow
   frame runs once, because the second tap is a key that is not text. And a key first pressed in the single frame after a
   menu closes does nothing until it is let go; before, its press was lost but its repeats arrived. Letting the repeats
-  through would send a program repeats and a release for a press it never saw, which is item 4.
+  through would send a program repeats and a release for a press it never saw, which is item 4, and that is a worse fault
+  than a lost keystroke.
 - **`R266.12` — a surface that cannot take typing in its first frame is reported, not worked around.** Holding
   the text for another frame is a different design and the maintainer's call.
 - **`R266.13` — tab rename and the tab group editor ask for focus before their field is drawn.** They were the two
@@ -6173,6 +6174,12 @@ trust-boundary fault — but it is data loss and that is why it is scheduled rat
 removed the test binary while the hook was running it, and 683 tests failed with "No such file or directory". It was not
 a fault in the code. A reviewer runs cargo in a copy of the worktree with a target directory of its own.
 
+### Task 267 Rulings after the review
+
+- **`R267.1` — B-numbers are given out by the orchestrator.** `B.136` and `B.137` are Task 96's; this lane's next is `B.138`.
+- **`R267.2` — every prompt needs its own key press.** A repeat must not answer a question about running pasted text that
+  the user has not read, which is what the paste guard is for. It stays in the backlog as `B.135`.
+
 ### Task 267 Cleanup
 
 From the whole-branch review. All but the test in `C4` are also on `main`, by reading.
@@ -6182,11 +6189,11 @@ From the whole-branch review. All but the test in `C4` are also on `main`, by re
   are kept from the menus. _Fix:_ keep Space from them too. **Scheduled here,** before the final report.
 - **`267.C2` — one Enter answers a prompt and also runs an entry of the terminal's right-click menu.** _Found:_ by probe,
   with Select All; its entries include Paste. _Cause:_ `render_context_menu` in `terminal/widget.rs` knows nothing of the
-  prompt. _Approach:_ draw the menu disabled while an overlay is open. _Verify:_ Enter and Space, with a prompt over a
-  focused entry. **Scheduled here, straight after `main` is merged in,** because three tasks are changing that file.
+  prompt. _Fix:_ the menu is drawn disabled while anything holds the terminal, a menu or a tab drag included. A click ran
+  the entry too, and no longer does. _Verified_ by test for prompts and lists, with keys and clicks; for menus and drags
+  it follows from the same value and is not tested. **Fixed.**
 - **`267.C3` — a held Ctrl+Enter confirms one prompt and then the next one queued.** _Found:_ by probe, with a close prompt
-  and then a paste prompt. **Home:** `FUTURE_PLANS.md` `B.135`, because counting repeats there is deliberate and changing
-  it needs a ruling.
+  and then a paste prompt. **Home:** `FUTURE_PLANS.md` `B.135`. **`R267.2`:** every prompt is to need a press of its own.
 - **`267.C4` — nothing tests that the rename editor forgets it was covered.** _Found:_ removing that line broke no test,
   though another field taking the focus then no longer cancels a rename. **Scheduled here,** before the final report.
 

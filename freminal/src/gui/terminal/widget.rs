@@ -1127,6 +1127,13 @@ enum ContextMenuAction {
     },
 }
 
+/// Where the context menu sends what is chosen in it.
+#[derive(Clone, Copy)]
+struct ContextMenuSends<'a> {
+    input_tx: &'a Sender<InputEvent>,
+    primary_selection: PrimarySelectionPolicy,
+}
+
 /// Render the right-click context menu when `view_state.context_menu_pos`
 /// is `Some`.
 ///
@@ -1148,17 +1155,16 @@ fn render_context_menu(
     ui: &Ui,
     snap: &TerminalSnapshot,
     view_state: &mut ViewState,
-    input_tx: &Sender<InputEvent>,
+    sends: ContextMenuSends<'_>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
-    primary_selection: PrimarySelectionPolicy,
+    hold: TerminalHold,
 ) {
     let Some(menu_pos) = view_state.context_menu_pos else {
         return;
     };
 
     let mut action: Option<ContextMenuAction> = None;
-    let mut close = false;
 
     let area_id = ui.scope_id().with("terminal_context_menu");
 
@@ -1166,33 +1172,24 @@ fn render_context_menu(
     // state. The `InnerResponse.response` gives us `clicked_elsewhere()`
     // which uses egui's own layer-aware hit testing — far more reliable
     // than manually checking `area_rect` from memory.
-    let area_response = render_context_menu_area(
-        ui,
-        snap,
-        view_state,
-        menu_pos,
-        area_id,
-        &mut action,
-        &mut close,
-    );
+    let area_response =
+        render_context_menu_area(ui, snap, view_state, menu_pos, area_id, &mut action, hold);
 
-    // Use egui's built-in `clicked_elsewhere()` for dismiss detection.
-    // This checks `any_click` (fires on pointer *release*, not press),
-    // so the opening right-click press does not cause a false dismissal
-    // on the same frame.
-    if area_response.response.clicked_elsewhere() {
-        close = true;
-    }
+    // Choosing an entry closes the menu, and so does a click outside it.
+    // egui's `clicked_elsewhere()` checks `any_click` (which fires on pointer
+    // release, not press), so the opening right-click press does not dismiss
+    // the menu in its own frame.
+    let close = action.is_some() || area_response.response.clicked_elsewhere();
 
     dispatch_context_menu_action(
         action,
         ui,
         view_state,
         snap,
-        input_tx,
+        sends.input_tx,
         deferred_actions,
         copied,
-        primary_selection,
+        sends.primary_selection,
     );
 
     if close {
@@ -1206,6 +1203,9 @@ fn render_context_menu(
 /// Returns the outer `InnerResponse` from `Area::show()` so the caller can
 /// use `response.clicked_elsewhere()` for dismiss detection.
 ///
+/// While the terminal is held the entries are disabled, so that the keys and
+/// clicks meant for what holds it do not run one of them as well.
+///
 /// Separated from [`render_context_menu`] to stay within the 100-line
 /// function limit.
 fn render_context_menu_area(
@@ -1215,7 +1215,7 @@ fn render_context_menu_area(
     menu_pos: Pos2,
     area_id: egui::Id,
     action: &mut Option<ContextMenuAction>,
-    close: &mut bool,
+    hold: TerminalHold,
 ) -> egui::InnerResponse<()> {
     let has_selection = view_state.selection.has_selection();
 
@@ -1268,32 +1268,32 @@ fn render_context_menu_area(
                 // be applied explicitly here.
                 egui::containers::menu::menu_style(ui.style_mut());
 
+                if hold != TerminalHold::Free {
+                    ui.disable();
+                }
+
                 // Copy — disabled when no text is selected.
                 if ui
                     .add_enabled(has_selection, egui::Button::new("Copy"))
                     .clicked()
                 {
                     *action = Some(ContextMenuAction::Copy);
-                    *close = true;
                 }
 
                 if ui.button("Paste").clicked() {
                     *action = Some(ContextMenuAction::Paste);
-                    *close = true;
                 }
 
                 ui.separator();
 
                 if ui.button("Select All").clicked() {
                     *action = Some(ContextMenuAction::SelectAll);
-                    *close = true;
                 }
 
                 ui.separator();
 
                 if ui.button("New Terminal").clicked() {
                     *action = Some(ContextMenuAction::NewTerminal);
-                    *close = true;
                 }
 
                 // "Open URL" — only shown when the clicked cell is a URL.
@@ -1308,11 +1308,9 @@ fn render_context_menu_area(
                     );
                     if ui.add_enabled(openable, egui::Button::new(label)).clicked() {
                         *action = Some(ContextMenuAction::OpenUrl(url.clone()));
-                        *close = true;
                     }
                     if ui.button("Copy URL").clicked() {
                         *action = Some(ContextMenuAction::CopyUrl(url.clone()));
-                        *close = true;
                     }
                 }
 
@@ -1325,7 +1323,6 @@ fn render_context_menu_area(
                     ui.separator();
                     if ui.button("Copy Command Output").clicked() {
                         *action = Some(ContextMenuAction::CopyCommandOutput { start_row, end_row });
-                        *close = true;
                     }
                 }
             });
@@ -6509,10 +6506,13 @@ impl FreminalTerminalWidget {
             ui,
             snap,
             view_state,
-            input_tx,
+            ContextMenuSends {
+                input_tx,
+                primary_selection,
+            },
             &mut deferred_actions,
             &mut copied_to_clipboard,
-            primary_selection,
+            hold,
         );
 
         let copy_notice = if copied_to_clipboard {

@@ -273,6 +273,8 @@ pub(super) struct Live {
     pub(super) win: PerWindowState,
     pub(super) panes: WindowPanes,
     pub(super) queued: Queued,
+    /// How many times a frame has asked for the clipboard to be pasted.
+    paste_requests: usize,
     /// Samples to report over what the menu bar and tab bar drew.
     pub(super) menu: MenuDropdown,
     pub(super) tab_popup: TabBarPopup,
@@ -299,6 +301,7 @@ impl Live {
             win,
             panes: panes.remove(0),
             queued: Queued::Applied,
+            paste_requests: 0,
             menu: MenuDropdown::Closed,
             tab_popup: TabBarPopup::Closed,
             time: 0.0,
@@ -336,6 +339,7 @@ impl Live {
             gui,
             win,
             queued: apply,
+            paste_requests,
             menu: forced_menu,
             tab_popup: forced_popup,
             ..
@@ -411,6 +415,12 @@ impl Live {
             gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
         });
         let texts = painted_texts(&mut output);
+        *paste_requests += output
+            .viewport_output
+            .values()
+            .flat_map(|viewport| &viewport.commands)
+            .filter(|command| matches!(command, egui::ViewportCommand::RequestPaste))
+            .count();
         output.drop_without_applying_deltas();
         Ran {
             queued,
@@ -3901,6 +3911,261 @@ mod tests {
                 assert!(open(&under.live), "{title}");
                 assert_eq!(per_pane(&under.live), nothing(), "{title}");
             }
+        }
+
+        /// An entry of the terminal's right-click menu.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Entry {
+            SelectAll,
+            Paste,
+        }
+
+        const ENTRIES: [Entry; 2] = [Entry::SelectAll, Entry::Paste];
+        const COVERS: [Cover; 3] = [Cover::Close, Cover::Paste, Cover::Broadcast];
+
+        impl Entry {
+            const fn label(self) -> &'static str {
+                match self {
+                    Self::SelectAll => "Select All",
+                    Self::Paste => "Paste",
+                }
+            }
+        }
+
+        /// What the entries have done.
+        #[derive(Debug, PartialEq, Eq)]
+        struct Done {
+            selected: bool,
+            pastes_asked: usize,
+        }
+
+        const NOTHING_DONE: Done = Done {
+            selected: false,
+            pastes_asked: 0,
+        };
+
+        const fn done_by(entry: Entry) -> Done {
+            Done {
+                selected: matches!(entry, Entry::SelectAll),
+                pastes_asked: match entry {
+                    Entry::SelectAll => 0,
+                    Entry::Paste => 1,
+                },
+            }
+        }
+
+        fn done(live: &Live) -> Done {
+            let pane = live.win.tabs.active_tab().active_pane();
+            let view = &pane.expect("an active pane").view_state;
+            Done {
+                selected: view.selection.has_selection(),
+                pastes_asked: live.paste_requests,
+            }
+        }
+
+        /// A window whose terminal shows text, with its right-click menu open
+        /// below where a prompt is drawn.
+        fn with_context_menu() -> Live {
+            let mut live = Live::new(2);
+            live.program_prints(b"hello");
+            let at = egui::pos2(100.0, 500.0);
+            live.frame(vec![Event::PointerMoved(at)]);
+            live.frame(vec![secondary(at, true)]);
+            live.frame(vec![secondary(at, false)]);
+            live.settle();
+            assert!(context_menu_open(&live), "setup: the menu is open");
+            live
+        }
+
+        fn key_events(key: Key, modifiers: Modifiers) -> Vec<Event> {
+            let mut events = tap_released(key, modifiers);
+            if key == Key::Space {
+                events.insert(1, text(" "));
+            }
+            events
+        }
+
+        const KEYS: [(Key, Modifiers); 3] = [
+            (Key::Enter, Modifiers::NONE),
+            (Key::Space, Modifiers::NONE),
+            (Key::Enter, CTRL),
+        ];
+
+        /// The key that confirms `cover`.
+        fn confirms(cover: Cover) -> Vec<Event> {
+            let modifiers = match cover {
+                Cover::Close | Cover::Paste => CTRL,
+                Cover::Broadcast => Modifiers::NONE,
+            };
+            tap_released(Key::Enter, modifiers)
+        }
+
+        /// When the input reaches the window, against the prompt over the menu.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum When {
+            Up,
+            Arriving,
+            Answered,
+        }
+
+        const WHENS: [When; 3] = [When::Up, When::Arriving, When::Answered];
+
+        fn under_prompt(live: &mut Live, cover: Cover, when: When, input: Vec<Event>) {
+            open_prompt(live, cover);
+            if when != When::Arriving {
+                live.settle();
+                assert!(live.win.consent.is_open(), "setup: {cover:?}");
+            }
+            let mut events = if when == When::Answered {
+                confirms(cover)
+            } else {
+                Vec::new()
+            };
+            events.extend(input);
+            live.frame(events);
+            live.settle();
+            if when == When::Answered {
+                assert!(!live.win.consent.is_open(), "setup: {cover:?} answered");
+            }
+        }
+
+        /// Answer a prompt left open, after which the menu is still there and
+        /// `entry` works by `Enter`.
+        fn then_the_entry_works(live: &mut Live, entry: Entry, context: &str) {
+            if live.win.consent.is_open() {
+                live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                live.settle();
+                assert!(!live.win.consent.is_open(), "setup: {context}");
+            }
+            assert!(context_menu_open(live), "the menu stays: {context}");
+            assert_eq!(done(live), NOTHING_DONE, "{context}");
+            focus_entry(live, entry.label());
+            live.frame(tap_released(Key::Enter, Modifiers::NONE));
+            live.settle();
+            assert_eq!(done(live), done_by(entry), "afterwards: {context}");
+            assert!(!context_menu_open(live), "afterwards: {context}");
+        }
+
+        #[test]
+        fn a_prompt_over_a_focused_menu_entry_leaves_it_alone() {
+            let mut failures = Vec::new();
+            for entry in ENTRIES {
+                for cover in COVERS {
+                    for when in WHENS {
+                        for (key, modifiers) in KEYS {
+                            let context = format!(
+                                "{entry:?} under {cover:?} {when:?}: {key:?} {modifiers:?}"
+                            );
+                            let mut live = with_context_menu();
+                            focus_entry(&mut live, entry.label());
+                            live.keys_sent();
+                            under_prompt(&mut live, cover, when, key_events(key, modifiers));
+                            assert_eq!(per_pane(&live), nothing(), "{context}");
+                            if done(&live) == NOTHING_DONE {
+                                then_the_entry_works(&mut live, entry, &context);
+                            } else {
+                                failures.push(format!("{context}: {:?}", done(&live)));
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn a_click_on_a_menu_entry_under_a_prompt_does_nothing() {
+            let mut failures = Vec::new();
+            for entry in ENTRIES {
+                for cover in COVERS {
+                    for when in WHENS {
+                        let context = format!("{entry:?} under {cover:?} {when:?}");
+                        let mut live = with_context_menu();
+                        let at = live.settle().at(entry.label());
+                        live.frame(vec![Event::PointerMoved(at)]);
+                        live.keys_sent();
+                        let click = vec![button(at, true), button(at, false)];
+                        under_prompt(&mut live, cover, when, click);
+                        assert_eq!(per_pane(&live), nothing(), "{context}");
+                        if done(&live) != NOTHING_DONE {
+                            failures.push(format!("{context}: {:?}", done(&live)));
+                        } else if context_menu_open(&live) {
+                            then_the_entry_works(&mut live, entry, &context);
+                        } else {
+                            failures.push(format!("{context}: the menu closed"));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn with_no_prompt_a_menu_entry_works_by_key_and_by_click() {
+            for entry in ENTRIES {
+                for (key, modifiers) in KEYS {
+                    let context = format!("{entry:?}: {key:?} {modifiers:?}");
+                    let mut live = with_context_menu();
+                    focus_entry(&mut live, entry.label());
+                    live.frame(key_events(key, modifiers));
+                    live.settle();
+                    assert_eq!(done(&live), done_by(entry), "{context}");
+                    assert!(!context_menu_open(&live), "{context}");
+                }
+                let mut live = with_context_menu();
+                let at = live.settle().at(entry.label());
+                live.click(at);
+                live.settle();
+                assert_eq!(done(&live), done_by(entry), "{entry:?}: click");
+                assert!(!context_menu_open(&live), "{entry:?}: click");
+            }
+        }
+
+        // A list that was open as the frame began and closes in it holds the
+        // terminals for that frame alone. A list opens at the end of a frame,
+        // so in its first one the menu was still enabled in the frame before.
+        #[test]
+        fn a_click_on_a_menu_entry_as_a_list_closes_does_nothing() {
+            let mut failures = Vec::new();
+            for entry in ENTRIES {
+                for list in [
+                    KeyAction::OpenCommandPalette,
+                    KeyAction::NewTabWithPreset,
+                    KeyAction::LoadLayout,
+                ] {
+                    for drawn in [ListDrawn::NotYet, ListDrawn::Before] {
+                        let context = format!("{entry:?} as {list:?} closes, drawn {drawn:?}");
+                        let mut live = with_context_menu();
+                        let at = live.settle().at(entry.label());
+                        live.frame(vec![Event::PointerMoved(at)]);
+                        open_unsettled(&mut live, list);
+                        if drawn == ListDrawn::Before {
+                            live.settle();
+                        }
+                        assert!(live.gui.modal_open(&live.win), "setup: {context}");
+                        assert!(context_menu_open(&live), "setup: {context}");
+                        let mut events = vec![button(at, true), button(at, false)];
+                        events.extend(tap_released(Key::Escape, Modifiers::NONE));
+                        live.frame(events);
+                        assert!(!live.gui.modal_open(&live.win), "setup: {context}");
+                        live.settle();
+                        assert_eq!(per_pane(&live), nothing(), "{context}");
+                        if done(&live) == NOTHING_DONE {
+                            then_the_entry_works(&mut live, entry, &context);
+                        } else {
+                            failures.push(format!("{context}: {:?}", done(&live)));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// Whether a list has had a frame of its own.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum ListDrawn {
+            NotYet,
+            Before,
         }
     }
 }
