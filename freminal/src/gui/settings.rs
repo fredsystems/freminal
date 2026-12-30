@@ -4,6 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use super::chrome_paint::surface::ChromeShape;
+use super::effective_theme::EffectiveTheme;
 use super::font_manager;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
@@ -25,6 +26,7 @@ use freminal_common::config_reference::SettingsGroup;
 pub use freminal_common::config_reference::SettingsTab;
 use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
+use freminal_common::themes::SharedTheme;
 use std::path::PathBuf;
 
 /// The result of showing the settings modal for one frame.
@@ -342,7 +344,7 @@ impl SettingsModal {
             log_dir_display: String::new(),
             read_only_reason: None,
             os_color_scheme: ColorScheme::Light,
-            committed_preview: VisualPreview::from_config(&Config::default(), ColorScheme::Light),
+            committed_preview: VisualPreview::from_config(&Config::default()),
             monospace_families: Vec::new(),
             key_recording: KeyRecordingState::Idle,
             discovered_layouts: Vec::new(),
@@ -378,7 +380,7 @@ impl SettingsModal {
         self.draft = live_config.clone();
         // The reload replaced what was previewed.
         self.theme_pointing.withdraw();
-        self.committed_preview = VisualPreview::from_config(live_config, self.os_color_scheme);
+        self.committed_preview = VisualPreview::from_config(live_config);
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
@@ -519,7 +521,7 @@ impl SettingsModal {
         self.status_message = None;
         self.monospace_families = monospace_families;
         self.os_color_scheme = os_color_scheme;
-        self.committed_preview = VisualPreview::from_config(live_config, os_color_scheme);
+        self.committed_preview = VisualPreview::from_config(live_config);
         self.log_dir_display = config::log_dir().map_or_else(
             || "(unable to determine log directory)".to_string(),
             |p| p.display().to_string(),
@@ -685,9 +687,15 @@ impl SettingsModal {
     /// What to preview: the draft, with the theme pointed at standing in for
     /// the drafted one.
     fn visual_preview(&self) -> VisualPreview {
-        let draft = VisualPreview::from_config(&self.draft, self.os_color_scheme);
-        match self.theme_pointing.theme() {
-            Some(slug) => draft.with_pointed_theme(slug),
+        let draft = VisualPreview::from_config(&self.draft);
+        // Looked up in the draft each time, so that an edited colour of the
+        // pointed theme is previewed.
+        let pointed = self
+            .theme_pointing
+            .theme()
+            .and_then(|name| self.draft.custom_themes.resolve(name));
+        match pointed {
+            Some(palette) => draft.with_pointed_theme(palette),
             None => draft,
         }
     }
@@ -790,25 +798,13 @@ impl SettingsModal {
         &self.draft.notifications
     }
 
-    /// Returns the active theme slug for the draft (unsaved) config, so the
-    /// settings window can style its own chrome with the theme the user is
-    /// currently previewing instead of the committed config's theme. Without
-    /// this the settings window keeps showing the old theme until Apply.
+    /// The active theme of the draft (unsaved) config, so the settings window
+    /// can style its own chrome with the theme the user is currently
+    /// previewing instead of the committed config's theme. Without this the
+    /// settings window keeps showing the old theme until Apply.
     #[must_use]
-    pub(super) fn draft_active_theme_slug(&self, os_color_scheme: ColorScheme) -> String {
-        self.draft.theme.active_slug(os_color_scheme).to_string()
-    }
-
-    /// The OS colour-scheme preference last observed by this modal (via
-    /// `open()` or the most recent `show_standalone()` call).
-    ///
-    /// Used by callers that need to construct a [`VisualPreview`] reference
-    /// outside of the preview flow itself -- e.g. after "Reload Config" --
-    /// with the same OS preference the Settings window's own preview
-    /// snapshots use.
-    #[must_use]
-    pub(super) const fn os_color_scheme(&self) -> ColorScheme {
-        self.os_color_scheme
+    pub(super) fn draft_active_theme(&self, os_color_scheme: ColorScheme) -> SharedTheme {
+        EffectiveTheme::resolve(&self.draft, os_color_scheme).palette
     }
 
     /// The draft `[paste_guard]` config, so the "Test Paste" button can preview
@@ -838,6 +834,7 @@ impl SettingsModal {
                 settings_theme::show(
                     ui,
                     &mut self.draft.theme,
+                    &self.draft.custom_themes,
                     &mut self.theme_pointing,
                     shape,
                     access,
@@ -850,8 +847,12 @@ impl SettingsModal {
                 } else {
                     PresetsAccess::Editable
                 };
-                self.presets_editor
-                    .show(ui, &mut self.draft.presets, access);
+                self.presets_editor.show(
+                    ui,
+                    &mut self.draft.presets,
+                    &self.draft.custom_themes,
+                    access,
+                );
                 self.presets_editor
                     .update_status(&self.draft.presets, &mut self.status_message);
             }
@@ -3277,8 +3278,7 @@ impl SettingsModal {
             Ok(()) => {
                 self.status_message = None;
                 self.baseline_toml = Self::serialize_for_baseline(&self.draft);
-                self.committed_preview =
-                    VisualPreview::from_config(&self.draft, self.os_color_scheme);
+                self.committed_preview = VisualPreview::from_config(&self.draft);
                 self.pending_close = PendingClose::None;
                 SettingsAction::Applied
             }
@@ -4713,13 +4713,13 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_paste = true;
 
         let first = modal.resolve_frame_action(SettingsAction::None, &preview_before);
-        let expected = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let expected = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             first,
             SettingsAction::Preview(expected, PreviewTrigger::Edit)
@@ -4727,7 +4727,7 @@ mod tests {
         assert!(modal.has_pending_click(), "the click must not be dropped");
 
         // Next frame samples its baseline from the already-edited draft.
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         let second = modal.resolve_frame_action(SettingsAction::None, &preview_before);
         assert_eq!(second, SettingsAction::TestPaste);
         assert!(!modal.has_pending_click());
@@ -4738,7 +4738,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_notification = true;
@@ -4747,7 +4747,7 @@ mod tests {
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::Preview(_, PreviewTrigger::Edit)
         ));
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::TestNotification
@@ -4760,7 +4760,7 @@ mod tests {
         modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
         let path = std::path::PathBuf::from("layout.toml");
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_delete_layout = Some(path.clone());
@@ -4769,7 +4769,7 @@ mod tests {
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::Preview(_, PreviewTrigger::Edit)
         ));
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::DeleteLayout(path)
@@ -4783,7 +4783,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_notification = true;
@@ -4807,7 +4807,7 @@ mod tests {
     fn apply_and_a_click_in_one_frame_returns_applied_then_the_click() {
         let mut modal = SettingsModal::new(None);
         modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_test_notification = true;
 
         assert_eq!(
@@ -4829,7 +4829,7 @@ mod tests {
     fn apply_that_closes_the_session_returns_applied_and_drops_the_click() {
         let mut modal = SettingsModal::new(None);
         modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
         modal.pending_test_paste = true;
         modal.is_open = false;
@@ -4847,7 +4847,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let preview_before = VisualPreview::from_config(&modal.draft);
         modal.pending_test_paste = true;
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
@@ -4901,7 +4901,7 @@ mod tests {
     }
 
     #[test]
-    fn draft_active_theme_slug_follows_draft_edits() {
+    fn draft_active_theme_follows_draft_edits() {
         // The settings window styles its own chrome from this accessor so a
         // theme picked in the dropdown previews live (before Apply). It must
         // reflect unsaved draft edits, honour the mode, and the OS colour-scheme arg.
@@ -4912,31 +4912,31 @@ mod tests {
         // Defaults: dark mode in light/dark resolves to the dark/light name.
         assert_eq!(modal.draft.theme.mode, ThemeMode::Dark);
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Dark),
+            modal.draft_active_theme(ColorScheme::Dark).slug,
             "catppuccin-mocha"
         );
 
         // Editing the draft dark theme is reflected immediately.
         modal.draft.theme.dark_name = "dracula".to_string();
-        assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
+        assert_eq!(modal.draft_active_theme(ColorScheme::Dark).slug, "dracula");
 
         // In Light mode the light name wins regardless of the OS colour-scheme arg.
         modal.draft.theme.mode = ThemeMode::Light;
         modal.draft.theme.light_name = "catppuccin-latte".to_string();
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Dark),
+            modal.draft_active_theme(ColorScheme::Dark).slug,
             "catppuccin-latte"
         );
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Light),
+            modal.draft_active_theme(ColorScheme::Light).slug,
             "catppuccin-latte"
         );
 
         // In Auto mode the OS colour-scheme arg selects the dark vs light name.
         modal.draft.theme.mode = ThemeMode::Auto;
-        assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
+        assert_eq!(modal.draft_active_theme(ColorScheme::Dark).slug, "dracula");
         assert_eq!(
-            modal.draft_active_theme_slug(ColorScheme::Light),
+            modal.draft_active_theme(ColorScheme::Light).slug,
             "catppuccin-latte"
         );
     }
@@ -5039,7 +5039,7 @@ mod tests {
         );
         assert_eq!(
             modal.committed_preview,
-            VisualPreview::from_config(&reloaded, modal.os_color_scheme)
+            VisualPreview::from_config(&reloaded)
         );
     }
 
@@ -5122,7 +5122,7 @@ mod tests {
         );
         assert_eq!(
             modal.committed_preview,
-            VisualPreview::from_config(&modal.draft, modal.os_color_scheme),
+            VisualPreview::from_config(&modal.draft),
             "the applied state is the new revert target"
         );
     }
@@ -5140,7 +5140,7 @@ mod tests {
 
         modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
         assert!(modal.is_dirty());
-        let previewed = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        let previewed = VisualPreview::from_config(&modal.draft);
         assert_eq!(
             previewed
                 .diff_from(&modal.committed_preview)
@@ -5760,5 +5760,66 @@ mod tests {
         assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
         let saved = config::load_config(Some(&path)).expect("the saved config loads");
         assert_eq!(saved.security.kitty_file_transfer_password, None);
+    }
+
+    fn grey_theme(level: u8) -> freminal_common::custom_theme::CustomTheme {
+        let grey = freminal_common::custom_theme::ThemeColor::new(level, level, level);
+        freminal_common::custom_theme::CustomTheme {
+            foreground: grey,
+            background: grey,
+            ansi: [grey; 16],
+            cursor: None,
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        }
+    }
+
+    #[test]
+    fn the_drafted_custom_theme_styles_the_window_and_is_previewed() {
+        let mut modal = SettingsModal::new(None);
+        let mut cfg = Config::default();
+        cfg.custom_themes.set("mine".to_owned(), grey_theme(40));
+        cfg.theme.dark_name = "mine".to_owned();
+        modal.open(&cfg, Vec::new(), ColorScheme::Dark);
+        assert_eq!(
+            modal.draft_active_theme(ColorScheme::Dark).background,
+            (40, 40, 40)
+        );
+
+        modal
+            .draft
+            .custom_themes
+            .set("mine".to_owned(), grey_theme(41));
+
+        assert_eq!(
+            modal.draft_active_theme(ColorScheme::Dark).background,
+            (41, 41, 41)
+        );
+        assert_ne!(modal.visual_preview(), modal.committed_preview);
+    }
+
+    /// The pointed theme is looked up in the draft each time, so that a colour
+    /// edited while it is pointed at is previewed.
+    #[test]
+    fn an_edited_colour_of_the_pointed_theme_is_previewed() {
+        let mut modal = SettingsModal::new(None);
+        let mut cfg = Config::default();
+        cfg.custom_themes.set("mine".to_owned(), grey_theme(40));
+        modal.open(&cfg, Vec::new(), ColorScheme::Dark);
+        modal.theme_pointing.point_at("mine");
+        let before = modal.visual_preview();
+
+        modal
+            .draft
+            .custom_themes
+            .set("mine".to_owned(), grey_theme(41));
+        let after = modal.visual_preview();
+
+        assert_ne!(before, after);
+        assert_eq!(
+            after.theme.palette(ColorScheme::Light).background,
+            (41, 41, 41)
+        );
     }
 }

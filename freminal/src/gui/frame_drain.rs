@@ -1266,7 +1266,7 @@ mod tests {
             test_pane_with(ids.next_id(), event_rx, command_rx)
         });
         let mut first = panes.next().expect("two panes");
-        first.preset = PanePreset::named("p", &config.presets);
+        first.preset = PanePreset::named("p", &config);
         let second = panes.next().expect("two panes");
         let mut tabs = TabManager::new(Tab::new(TabId::first(), first));
         tabs.add_tab(Tab::new(TabId::offset(1), second));

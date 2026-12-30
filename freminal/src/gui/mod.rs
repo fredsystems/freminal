@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use conv2::ConvUtil;
 use egui;
 use freminal_common::args::Args;
-use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_windowing::{RepaintProxy, WindowId};
@@ -280,7 +279,7 @@ struct FreminalGui {
     /// state).
     /// Set whenever an edit in Settings previews a changed theme, cleared on
     /// Apply and when Settings closes without applying.
-    preview_theme: Option<freminal_common::themes::SharedTheme>,
+    preview_theme: Option<visual_preview::PreviewedTheme>,
 
     /// The [`visual_preview::VisualPreview`] most recently applied to the
     /// running app, whether via `SettingsAction::Preview` or a full config
@@ -828,13 +827,7 @@ impl FreminalGui {
         // `config` is moved into the struct literal below.
         let gui_theme = config.chrome.profile.defaults();
 
-        // No window (and therefore no OS dark/light preference) exists yet
-        // at construction time, so seed with `Light` -- matching
-        // `SettingsModal::new()`'s own default `os_color_scheme`. This is
-        // corrected on the first `apply_new_config` / Settings preview,
-        // exactly like `SettingsModal::os_color_scheme` is.
-        let applied_preview =
-            visual_preview::VisualPreview::from_config(&config, ColorScheme::Light);
+        let applied_preview = visual_preview::VisualPreview::from_config(&config);
         let font_preview_debounce =
             visual_preview::DebouncedPreview::new(applied_preview.font.clone());
         let background_image_preview_debounce =

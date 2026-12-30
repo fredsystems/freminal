@@ -14,24 +14,29 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use freminal_common::buffer_states::modes::theme::ColorScheme;
-use freminal_common::config::BellMode;
+use freminal_common::config::{BellMode, Config};
 use freminal_common::layout::ResolvedLeaf;
-use freminal_common::preset::{HiddenValue, Preset, PresetsConfig};
+use freminal_common::preset::{HiddenValue, Preset};
 use freminal_common::term_name::{TermName, TermPlatform};
-use freminal_common::themes::{self, SharedTheme};
+use freminal_common::themes::SharedTheme;
 
 use super::effective_theme::EffectiveTheme;
 use super::restored_session::LayoutOpening;
+use super::visual_preview::PreviewedTheme;
 
-/// What the panes of a window show where its committed theme is `committed`:
-/// a theme being previewed stands in for the global palette, and the colour
-/// scheme stays the committed one. A pane's preset still has the last word.
+/// What the panes of a window show where its committed theme is `committed`
+/// and the operating system prefers `os_preference`: what is being previewed
+/// stands in for the global palette, and the colour scheme stays the committed
+/// one. A pane's preset still has the last word.
 pub(super) fn previewing(
     committed: EffectiveTheme,
-    preview: Option<&SharedTheme>,
+    preview: Option<&PreviewedTheme>,
+    os_preference: ColorScheme,
 ) -> EffectiveTheme {
     EffectiveTheme {
-        palette: preview.cloned().unwrap_or(committed.palette),
+        palette: preview.map_or(committed.palette, |preview| {
+            preview.palette(os_preference).clone()
+        }),
         ..committed
     }
 }
@@ -64,12 +69,12 @@ impl PanePreset {
     /// The preset called `name`. When there is none, the name is kept and
     /// nothing is overridden, so that a later [`Self::refresh`] with a config
     /// that has the preset brings it back.
-    pub(super) fn named(name: &str, presets: &PresetsConfig) -> Self {
+    pub(super) fn named(name: &str, config: &Config) -> Self {
         let mut preset = Self {
             name: Some(name.to_owned()),
             ..Self::default()
         };
-        preset.refresh(presets);
+        preset.refresh(config);
         preset
     }
 
@@ -78,13 +83,14 @@ impl PanePreset {
         self.name.as_deref()
     }
 
-    /// Resolve the same name again, against `presets`.
-    pub(super) fn refresh(&mut self, presets: &PresetsConfig) {
-        let preset = self.name.as_deref().and_then(|name| presets.get(name));
-        let theme = |slug: Option<&String>| {
-            slug.and_then(|slug| themes::by_slug(slug))
-                .map(SharedTheme::from)
-        };
+    /// Resolve the same name again, against `config`'s presets and themes.
+    pub(super) fn refresh(&mut self, config: &Config) {
+        let preset = self
+            .name
+            .as_deref()
+            .and_then(|name| config.presets.get(name));
+        let theme =
+            |name: Option<&String>| name.and_then(|name| config.custom_themes.resolve(name));
         self.dark_theme = theme(preset.and_then(|p| p.dark_theme.as_ref()));
         self.light_theme = theme(preset.and_then(|p| p.light_theme.as_ref()));
         self.bell = preset.and_then(|p| p.bell);
@@ -271,13 +277,13 @@ impl<'a> PresetForPane<'a> {
     /// config refuses a blank name.
     pub(super) fn look_up(
         name: Option<&'a str>,
-        presets: &PresetsConfig,
+        config: &Config,
         leaf: Option<&ResolvedLeaf>,
     ) -> Self {
         let name = name.filter(|name| !name.is_empty());
-        let configured = name.and_then(|name| presets.get(name));
+        let configured = name.and_then(|name| config.presets.get(name));
         Self {
-            preset: name.map_or_else(PanePreset::default, |name| PanePreset::named(name, presets)),
+            preset: name.map_or_else(PanePreset::default, |name| PanePreset::named(name, config)),
             launch: PaneLaunch::new(TermPlatform::current(), configured, leaf),
             unconfigured: name.filter(|_| configured.is_none()),
         }
@@ -329,7 +335,7 @@ pub(super) mod test_support {
         pane_id: PaneId,
         name: &str,
     ) {
-        let preset = PanePreset::named(name, &gui.config.presets);
+        let preset = PanePreset::named(name, &gui.config);
         pane_mut(gui, window_id, pane_id).preset = preset;
     }
 
@@ -404,7 +410,7 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
 
     use freminal_common::buffer_states::modes::theme::ColorScheme;
-    use freminal_common::config::{BellMode, Config, ThemeConfig};
+    use freminal_common::config::{BellMode, Config};
     use freminal_common::layout::ResolvedLeaf;
     use freminal_common::preset::{Preset, PresetEnv};
     use freminal_common::term_name::{TermName, TermPlatform};
@@ -550,8 +556,8 @@ mod tests {
             Config::default(),
             &[("dim", looks(Some("dracula"), None, Some(BellMode::None)))],
         );
-        let preset = PanePreset::named("dim", &config.presets);
-        let dark = EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark);
+        let preset = PanePreset::named("dim", &config);
+        let dark = EffectiveTheme::resolve(&Config::default(), ColorScheme::Dark);
         let light = EffectiveTheme {
             color_scheme: ColorScheme::Light,
             ..dark.clone()
@@ -594,14 +600,14 @@ mod tests {
             &[("late", looks(None, None, Some(BellMode::None)))],
         );
 
-        let mut preset = PanePreset::named("late", &empty.presets);
+        let mut preset = PanePreset::named("late", &empty);
         assert_eq!(preset.name(), Some("late"));
         assert_eq!(preset.bell_mode(BellMode::Visual), BellMode::Visual);
 
-        preset.refresh(&configured.presets);
+        preset.refresh(&configured);
         assert_eq!(preset.bell_mode(BellMode::Visual), BellMode::None);
 
-        preset.refresh(&empty.presets);
+        preset.refresh(&empty);
         assert_eq!(preset.name(), Some("late"));
         assert_eq!(preset.bell_mode(BellMode::Visual), BellMode::Visual);
     }

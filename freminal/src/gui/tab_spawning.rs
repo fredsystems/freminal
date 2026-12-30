@@ -124,8 +124,9 @@ impl FreminalGui {
     /// previewed. A pane's preset still has the last word.
     pub(super) fn shown_theme(&self, os_preference: ColorScheme) -> EffectiveTheme {
         previewing(
-            EffectiveTheme::resolve(&self.config.theme, os_preference),
+            EffectiveTheme::resolve(&self.config, os_preference),
             self.preview_theme.as_ref(),
+            os_preference,
         )
     }
 
@@ -188,7 +189,7 @@ impl FreminalGui {
             preset,
             launch,
             unconfigured,
-        } = PresetForPane::look_up(preset_name, &self.config.presets, None);
+        } = PresetForPane::look_up(preset_name, &self.config, None);
         let theme = preset.theme(self.shown_theme(win.os_color_scheme));
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
@@ -340,7 +341,7 @@ impl FreminalGui {
         // A preset removed since the focused pane took it is not reported: the
         // pane being split already shows the global settings.
         let PresetForPane { preset, launch, .. } =
-            PresetForPane::look_up(preset_name, &self.config.presets, None);
+            PresetForPane::look_up(preset_name, &self.config, None);
         let theme = preset.theme(self.shown_theme(win.os_color_scheme));
 
         let initial_size = Self::initial_size_for_split(win, direction);
@@ -507,7 +508,7 @@ impl FreminalGui {
             preset,
             launch,
             unconfigured,
-        } = PresetForPane::look_up(leaf.preset.as_deref(), &self.config.presets, Some(leaf));
+        } = PresetForPane::look_up(leaf.preset.as_deref(), &self.config, Some(leaf));
 
         let channels = match pty::spawn_pty_tab(
             &self.args,
@@ -602,7 +603,7 @@ mod tests {
         config.selection.word_characters = WordCharacterSet::new(":,");
         let (gui, _) = gui_with_windows(&config, &[1]);
 
-        let theme = EffectiveTheme::resolve(&config.theme, ColorScheme::Dark);
+        let theme = EffectiveTheme::resolve(&config, ColorScheme::Dark);
         let seed = gui.pane_initial_state(theme);
 
         assert_eq!(seed.theme.name, "Solarized Light");
@@ -686,7 +687,7 @@ mod spawn_site_tests {
     use crate::gui::window::PerWindowState;
     use freminal_common::args::Args;
     use freminal_common::buffer_states::modes::theme::ColorScheme;
-    use freminal_common::config::{Config, ThemeConfig, load_config_layers};
+    use freminal_common::config::{Config, load_config_layers};
     use freminal_common::layout::ResolvedLeaf;
     use freminal_common::layout::{ResolvedNode, ResolvedTab, ResolvedWindow};
     use freminal_common::preset::{Preset, PresetEnv};
@@ -795,7 +796,7 @@ mod spawn_site_tests {
                 repaint_handle: &repaint_handle,
                 window_post: &window_post,
                 initial_size: &size,
-                theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                theme: &EffectiveTheme::resolve(&Config::default(), ColorScheme::Dark),
                 opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::LayoutPane,
@@ -1018,7 +1019,7 @@ mod spawn_site_tests {
                     repaint_handle: &repaint_handle,
                     window_post: &window_post,
                     initial_size: &size,
-                    theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                    theme: &EffectiveTheme::resolve(&Config::default(), ColorScheme::Dark),
                     opening: LayoutOpening::Requested,
                 },
                 site,
@@ -1062,7 +1063,7 @@ mod spawn_site_tests {
                 repaint_handle: &repaint_handle,
                 window_post: &window_post,
                 initial_size: &size,
-                theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                theme: &EffectiveTheme::resolve(&Config::default(), ColorScheme::Dark),
                 opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::LayoutPane,
@@ -1105,7 +1106,7 @@ mod spawn_site_tests {
                 repaint_handle: &repaint_handle,
                 window_post: &window_post,
                 initial_size: &size,
-                theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                theme: &EffectiveTheme::resolve(&Config::default(), ColorScheme::Dark),
                 opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::StartupLayoutFirstPane,
@@ -1154,7 +1155,7 @@ mod spawn_site_tests {
             gui.config.clone(),
             &[("work", split_preset(&shell, &marker))],
         );
-        let preset = PanePreset::named("work", &gui.config.presets);
+        let preset = PanePreset::named("work", &gui.config);
         let focused = win.tabs.active_tab().active_pane;
         if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(focused) {
             pane.preset = preset;
@@ -1177,7 +1178,7 @@ mod spawn_site_tests {
         assert!(!marker.exists(), "a split types no preset command");
 
         // The window's OS preference is light, and so is the seed palette.
-        let expected = EffectiveTheme::resolve(&gui.config.theme, win.os_color_scheme);
+        let expected = EffectiveTheme::resolve(&gui.config, win.os_color_scheme);
         let expected = pane.preset.palette(expected).name.clone();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
@@ -1194,7 +1195,7 @@ mod spawn_site_tests {
     #[test]
     fn a_split_of_a_pane_whose_preset_is_gone_uses_the_global_shell() {
         let (gui, mut win) = gui_with_one_window();
-        let preset = PanePreset::named("gone", &gui.config.presets);
+        let preset = PanePreset::named("gone", &gui.config);
         let focused = win.tabs.active_tab().active_pane;
         if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(focused) {
             pane.preset = preset;

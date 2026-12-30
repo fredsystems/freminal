@@ -15,15 +15,17 @@
 //! An environment value may be a token or a password. Nothing here puts one in
 //! a message, and none of the types holding one implements `Debug`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use egui::{ComboBox, Key, TextEdit, Ui};
+use egui::{ComboBox, Key, Response, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText};
 use freminal_common::config::BellMode;
+use freminal_common::custom_theme::CustomThemesConfig;
 use freminal_common::preset::{EnvFault, Preset, PresetEnv, PresetsConfig};
-use freminal_common::themes;
 
 use super::hover_cursor::HoverAffordance;
 use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
+use super::settings_theme::{theme_choices, theme_label};
 
 /// The choice that leaves a key out of the preset.
 const GLOBAL_CHOICE: &str = "Use the global setting";
@@ -191,7 +193,10 @@ impl NameProblem {
     /// be used.
     fn of(name: &str, presets: &PresetsConfig) -> Option<Self> {
         // A preset with nothing set can only fail for its name.
-        if Preset::default().validate(name).is_err() {
+        if Preset::default()
+            .validate(name, &CustomThemesConfig::default())
+            .is_err()
+        {
             Some(Self::Blank)
         } else {
             presets.get(name).is_some().then_some(Self::Taken)
@@ -313,10 +318,16 @@ impl PresetsEditor {
     }
 
     /// Draw the tab.
-    pub(super) fn show(&mut self, ui: &mut Ui, presets: &mut PresetsConfig, access: PresetsAccess) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        presets: &mut PresetsConfig,
+        custom_themes: &CustomThemesConfig,
+        access: PresetsAccess,
+    ) {
         match access {
-            PresetsAccess::Editable => self.show_editable(ui, presets),
-            PresetsAccess::ReadOnly => show_read_only(ui, presets),
+            PresetsAccess::Editable => self.show_editable(ui, presets, custom_themes),
+            PresetsAccess::ReadOnly => show_read_only(ui, presets, custom_themes),
         }
     }
 
@@ -401,14 +412,19 @@ impl PresetsEditor {
         self.next_id
     }
 
-    fn show_editable(&mut self, ui: &mut Ui, presets: &mut PresetsConfig) {
+    fn show_editable(
+        &mut self,
+        ui: &mut Ui,
+        presets: &mut PresetsConfig,
+        custom_themes: &CustomThemesConfig,
+    ) {
         show_notes(ui);
         ui.add_space(8.0);
         self.show_list(ui, presets);
         ui.add_space(8.0);
         if let Some(name) = self.selected.clone() {
             ui.separator();
-            self.show_selected(ui, presets, &name);
+            self.show_selected(ui, presets, custom_themes, &name);
         }
         self.settle(presets);
     }
@@ -539,7 +555,13 @@ impl PresetsEditor {
     }
 
     /// The editor for the preset `name`.
-    fn show_selected(&mut self, ui: &mut Ui, presets: &mut PresetsConfig, name: &str) {
+    fn show_selected(
+        &mut self,
+        ui: &mut Ui,
+        presets: &mut PresetsConfig,
+        custom_themes: &CustomThemesConfig,
+        name: &str,
+    ) {
         self.fill_boxes(presets, name);
         self.show_name(ui, presets, name);
         // The name box may just have renamed the preset.
@@ -553,7 +575,7 @@ impl PresetsEditor {
             return;
         };
         let id = boxes.id;
-        show_themes_and_bell(ui, preset, id);
+        show_themes_and_bell(ui, preset, custom_themes, id);
         show_optional_text(ui, "Shell:", ("preset_shell", id), &mut boxes.shell);
         show_optional_text(ui, "Command:", ("preset_command", id), &mut boxes.command);
         ui.add_space(8.0);
@@ -714,10 +736,6 @@ fn show_notes(ui: &mut Ui) {
     );
 }
 
-fn theme_name(slug: &str) -> &str {
-    themes::by_slug(slug).map_or(slug, |theme| &theme.name)
-}
-
 const fn bell_name(mode: BellMode) -> &'static str {
     match mode {
         BellMode::Visual => "Visual",
@@ -727,11 +745,20 @@ const fn bell_name(mode: BellMode) -> &'static str {
     }
 }
 
-fn show_themes_and_bell(ui: &mut Ui, preset: &mut Preset, id: u64) {
+fn show_themes_and_bell(
+    ui: &mut Ui,
+    preset: &mut Preset,
+    custom_themes: &CustomThemesConfig,
+    id: u64,
+) {
+    let choices = theme_choices(custom_themes);
     let themes = || {
-        themes::all_themes()
-            .iter()
-            .map(|theme| (theme.slug.to_string(), &*theme.name))
+        choices.iter().map(|choice| {
+            (
+                choice.theme.slug.to_string(),
+                Cow::from(choice.label.as_str()),
+            )
+        })
     };
     for (label, salt, current) in [
         ("Dark theme:", "preset_dark_theme", &mut preset.dark_theme),
@@ -741,8 +768,10 @@ fn show_themes_and_bell(ui: &mut Ui, preset: &mut Preset, id: u64) {
             &mut preset.light_theme,
         ),
     ] {
-        let shown = current.as_deref().map_or(GLOBAL_CHOICE, theme_name);
-        let shown = shown.to_owned();
+        let shown = current.as_deref().map_or_else(
+            || GLOBAL_CHOICE.to_owned(),
+            |name| theme_label(name, custom_themes),
+        );
         show_choice(ui, label, (salt, id), &shown, current, themes());
     }
     let shown = preset.bell.map_or(GLOBAL_CHOICE, bell_name);
@@ -758,7 +787,9 @@ fn show_themes_and_bell(ui: &mut Ui, preset: &mut Preset, id: u64) {
         ("preset_bell", id),
         shown,
         &mut preset.bell,
-        modes.into_iter().map(|mode| (mode, bell_name(mode))),
+        modes
+            .into_iter()
+            .map(|mode| (mode, Cow::from(bell_name(mode)))),
     );
 }
 
@@ -772,24 +803,27 @@ enum ListFocus {
 /// A combo box over "use the global setting" and `options`, usable from the
 /// keyboard: picking an entry or pressing Escape closes the list and returns
 /// the focus to the box, and tabbing out of the list closes it.
-fn show_choice<T: PartialEq>(
+fn show_choice<'a, T: PartialEq>(
     ui: &mut Ui,
     label: &str,
     salt: (&str, u64),
     shown: &str,
     current: &mut Option<T>,
-    options: impl Iterator<Item = (T, &'static str)>,
+    options: impl Iterator<Item = (T, Cow<'a, str>)>,
 ) {
     let label = ui.label(label);
+    let room = ui.available_width();
     let mut picked = false;
     let mut in_list = ListFocus::Outside;
     let combo = ComboBox::from_id_salt(salt)
+        .truncate()
         .selected_text(shown)
         .show_ui(ui, |ui| {
             let options = options.map(|(value, name)| (Some(value), name));
-            for (value, name) in std::iter::once((None, GLOBAL_CHOICE)).chain(options) {
+            let global = (None, Cow::from(GLOBAL_CHOICE));
+            for (value, name) in std::iter::once(global).chain(options) {
                 // A click closes the list by itself; Enter and Space do not.
-                let entry = keep_in_view(ui.selectable_value(current, value, name)).clickable();
+                let entry = keep_in_view(list_entry(ui, room, current, value, &name)).clickable();
                 // Asked now: Tab moves the focus on as the next entry is added.
                 if entry.has_focus() {
                     in_list = ListFocus::Inside;
@@ -826,6 +860,36 @@ fn show_choice<T: PartialEq>(
     }
 }
 
+/// One entry of a combo box's open list, on one line no wider than `room`.
+///
+/// The list is as wide as its widest entry. A name of any length, or with a
+/// line break in it, is cut with an ellipsis; assistive technology still reads
+/// the whole of it.
+fn list_entry<T: PartialEq>(
+    ui: &mut Ui,
+    room: f32,
+    current: &mut Option<T>,
+    value: Option<T>,
+    name: &str,
+) -> Response {
+    let whole = WidgetText::from(name).into_galley(
+        ui,
+        Some(TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let widest = 4.0_f32.mul_add(-ui.spacing().button_padding.x, room);
+    if whole.rows.len() == 1 && whole.size().x <= widest {
+        return ui.selectable_value(current, value, name);
+    }
+    ui.scope(|ui| {
+        ui.set_max_width(widest);
+        ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+        ui.selectable_value(current, value, name)
+    })
+    .inner
+}
+
 /// The box of an [`OptionalText`], and under it why it is refused.
 fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut OptionalText) {
     let label = ui.label(label);
@@ -836,7 +900,7 @@ fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut O
 }
 
 /// Every preset and what it sets, for a config that cannot be changed.
-fn show_read_only(ui: &mut Ui, presets: &PresetsConfig) {
+fn show_read_only(ui: &mut Ui, presets: &PresetsConfig, custom_themes: &CustomThemesConfig) {
     if presets.is_empty() {
         ui.label(PURPOSE);
     } else {
@@ -846,8 +910,11 @@ fn show_read_only(ui: &mut Ui, presets: &PresetsConfig) {
     for (name, preset) in presets.iter() {
         ui.strong(name);
         ui.indent(("preset_read_only", name), |ui| {
-            let theme = |slug: &Option<String>| {
-                slug.as_deref().map_or(GLOBAL_CHOICE, theme_name).to_owned()
+            let theme = |name: &Option<String>| {
+                name.as_deref().map_or_else(
+                    || GLOBAL_CHOICE.to_owned(),
+                    |name| theme_label(name, custom_themes),
+                )
             };
             ui.label(format!("Dark theme: {}", theme(&preset.dark_theme)));
             ui.label(format!("Light theme: {}", theme(&preset.light_theme)));
@@ -1076,6 +1143,31 @@ mod tests {
             self.key(Key::Enter);
             assert_eq!(self.focused_name(), name, "the focus returns to the box");
             assert_eq!(self.painted.len(), closed, "Enter closes the list");
+        }
+
+        /// Every `text` painted is one line high and inside the window.
+        fn assert_one_line(&self, text: &str) {
+            let places: Vec<egui::Rect> = self
+                .painted
+                .iter()
+                .zip(&self.places)
+                .filter_map(|(painted, place)| (painted == text).then_some(*place))
+                .collect();
+            assert!(!places.is_empty(), "{text:?} is not painted");
+            for place in places {
+                // Two lines of this text are taller than this.
+                assert!(place.height() < 18.0, "{place:?}");
+                assert!(place.right() <= self.size.x, "{place:?}");
+            }
+        }
+
+        /// What the focused widget holds.
+        fn focused_value(&self) -> String {
+            let tree = self.tree.as_ref().expect("an accessibility tree");
+            self.node(tree.focus)
+                .and_then(|node| node.value())
+                .unwrap_or_default()
+                .to_owned()
         }
 
         fn shows(&self, text: &str) -> bool {
@@ -1954,5 +2046,59 @@ mod tests {
         }
         assert_eq!(window.file(), before);
         assert!(!window.modal.has_unsaved_changes());
+    }
+
+    #[test]
+    fn a_preset_offers_and_saves_a_custom_theme() {
+        let ansi = ["\"#808080\""; 16].join(", ");
+        let toml = format!(
+            "{WORK}[custom_themes.mine]\nforeground = \"#e0e0e0\"\n\
+             background = \"#123456\"\nansi = [{ansi}]\n"
+        );
+        let mut window = Window::open(&toml);
+
+        window.choose("Light theme:", "mine (custom)");
+
+        assert!(window.shows("mine (custom)"));
+        window.apply();
+        assert_eq!(
+            window
+                .load()
+                .presets
+                .get("work")
+                .and_then(|p| p.light_theme.as_deref()),
+            Some("mine")
+        );
+
+        let managed = format!(
+            "managed_by = \"Home Manager\"\n{}",
+            toml.replace("\"dracula\"", "\"mine\"")
+        );
+        assert!(Window::open(&managed).shows("Dark theme: mine (custom)"));
+    }
+
+    #[test]
+    fn a_long_theme_name_stays_on_one_line_inside_the_window() {
+        let ansi = ["\"#808080\""; 16].join(", ");
+        let long = "x".repeat(200);
+        for (key, name) in [(long.as_str(), long.clone()), ("a\\nb", "a\nb".to_owned())] {
+            let toml = format!(
+                "{WORK}[custom_themes.\"{key}\"]\nforeground = \"#e0e0e0\"\n\
+                 background = \"#123456\"\nansi = [{ansi}]\n"
+            );
+            let label = format!("{name} (custom)");
+            let mut window = Window::open(&toml);
+
+            // The open list.
+            window.tab_to("Light theme:");
+            window.key(Key::Space);
+            window.assert_one_line(&label);
+            window.tab_to(&label);
+            window.key(Key::Enter);
+
+            // The closed box, still called by the whole name.
+            window.assert_one_line(&label);
+            assert_eq!(window.focused_value(), label);
+        }
     }
 }

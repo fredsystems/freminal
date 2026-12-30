@@ -7499,7 +7499,7 @@ mod tests {
     /// The fill the group `id` is drawn in under the window's theme.
     fn group_fill(gui: &FreminalGui, win: &PerWindowState, id: TabGroupId) -> egui::Color32 {
         let color: TabGroupColor = win.tabs.group(id).expect("the group").color;
-        let palette = win.effective_theme(&gui.config.theme).palette;
+        let palette = win.effective_theme(&gui.config).palette;
         crate::gui::colors::rgb_to_color32(palette.tab_group_colors(color).fill)
     }
 
@@ -10228,7 +10228,7 @@ mod tests {
     fn a_swatch_click_sets_the_colour_and_keeps_the_editor_open() {
         let (gui, mut win, id, ctx) = window_with_open_editor();
         let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        let palette = win.effective_theme(&gui.config.theme).palette;
+        let palette = win.effective_theme(&gui.config).palette;
         let fill =
             crate::gui::colors::rgb_to_color32(palette.tab_group_colors(TabGroupColor::Cyan).fill);
         let swatch = frame
@@ -10271,7 +10271,7 @@ mod tests {
         id: TabGroupId,
     ) {
         let frame = bar_frame(ctx, gui, win, 1400.0, Vec::new());
-        let palette = win.effective_theme(&gui.config.theme).palette;
+        let palette = win.effective_theme(&gui.config).palette;
         let fill =
             crate::gui::colors::rgb_to_color32(palette.tab_group_colors(TabGroupColor::Cyan).fill);
         let swatch = frame

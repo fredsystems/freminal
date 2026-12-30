@@ -39,6 +39,7 @@ use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;
+use super::pane_preset::previewing;
 use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
 use super::pane_visibility;
 use super::panes;
@@ -1698,9 +1699,12 @@ impl freminal_windowing::App for FreminalGui {
             // theme being previewed in Settings, not just the committed config.
             let theme = self.windows.get(&window_id).map_or_else(
                 || {
-                    self.preview_theme.clone().unwrap_or_else(|| {
-                        EffectiveTheme::resolve(&self.config.theme, ColorScheme::Light).palette
-                    })
+                    previewing(
+                        EffectiveTheme::resolve(&self.config, ColorScheme::Light),
+                        self.preview_theme.as_ref(),
+                        ColorScheme::Light,
+                    )
+                    .palette
                 },
                 |win| self.chrome_palette(win),
             );
@@ -1998,12 +2002,10 @@ impl freminal_windowing::App for FreminalGui {
             // Style from the *draft* (unsaved) theme so selecting a new theme
             // in the picker repaints the settings window live, instead of
             // staying on the committed theme until Apply + re-open.
-            let active_slug = self.settings_modal.draft_active_theme_slug(os_scheme);
-            let theme = freminal_common::themes::by_slug(&active_slug)
-                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+            let theme = self.settings_modal.draft_active_theme(os_scheme);
             let visuals = crate::gui::chrome_style::build_visuals(
                 &self.gui_theme,
-                theme,
+                &theme,
                 self.config.ui.background_opacity,
             );
             let gui_theme = self.gui_theme;
@@ -5306,7 +5308,7 @@ impl FreminalGui {
 
     /// Follow an operating-system light/dark change that `win`'s frame saw.
     pub(super) fn follow_os_scheme_in_frame(&self, win: &mut PerWindowState, scheme: ColorScheme) {
-        win.follow_os_color_scheme(scheme, &self.config.theme, self.preview_theme.as_ref());
+        win.follow_os_color_scheme(scheme, &self.config, self.preview_theme.as_ref());
     }
 
     /// Bring the egui style of `win` up to the theme its chrome is drawn in.
@@ -5772,7 +5774,7 @@ impl FreminalGui {
         let proxy = handle.event_loop_proxy();
         let _ = repaint_handle.set((proxy, window_id));
 
-        let theme = EffectiveTheme::resolve(&self.config.theme, os_color_scheme);
+        let theme = EffectiveTheme::resolve(&self.config, os_color_scheme);
         rendering::set_egui_options(
             ctx,
             &theme.palette,

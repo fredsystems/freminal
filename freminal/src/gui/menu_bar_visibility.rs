@@ -192,8 +192,8 @@ mod tests {
 
         // The draft predates the toggle; previewing it reports no menu bar
         // change, so nothing rewrites the toggled state.
-        let diff = VisualPreview::from_config(modal.applied_config(), ColorScheme::Light)
-            .diff_from(&gui.applied_preview);
+        let diff =
+            VisualPreview::from_config(modal.applied_config()).diff_from(&gui.applied_preview);
         assert_eq!(diff.hide_menu_bar, None);
         assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Hidden);
     }

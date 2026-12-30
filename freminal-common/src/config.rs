@@ -22,7 +22,6 @@ use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 pub use crate::parse_detail::ParseDetail;
 use crate::preset::PresetsConfig;
 use crate::term_name::{TermPlatform, validate_term_name};
-use crate::themes;
 
 // ---------------------------------------------------------------------------------------------
 //  Top-level Config Structure
@@ -37,7 +36,7 @@ pub struct Config {
     pub font: FontConfig,
     /// The cursor: its shape, blinking, trail animation and how it looks when a pane or window is not focused.
     pub cursor: CursorConfig,
-    /// The colour theme: which built-in palette to use, separately for dark and light, and whether to follow the operating system's light or dark preference.
+    /// The colour theme: which palette to use, built-in or one of `[custom_themes]`, separately for dark and light, and whether to follow the operating system's light or dark preference.
     pub theme: ThemeConfig,
     /// The program started in each new pane and the `TERM` value programs are told about.
     pub shell: ShellConfig,
@@ -80,7 +79,7 @@ pub struct Config {
     // "no presets", or deleting the last one would bring back those of an
     // earlier file such as the system config.
     pub presets: PresetsConfig,
-    /// Colour themes of your own, one `[custom_themes.NAME]` table each. `foreground`, `background` and `ansi` (16 colours) are required; `cursor`, `cursor_text`, `selection_bg` and `selection_fg` are optional. Every colour is written `"#rrggbb"`. A name must not be blank or that of a built-in theme, whatever the case. When more than one configuration file has a `[custom_themes]` section, the one read last is used on its own: themes from different files are not combined. There are none by default.
+    /// Colour themes of your own, one `[custom_themes.NAME]` table each. `foreground`, `background` and `ansi` (16 colours) are required; `cursor`, `cursor_text`, `selection_bg` and `selection_fg` are optional. Every colour is written `"#rrggbb"`. A theme is named wherever a built-in one can be, by exactly the name of its table. A name must not be blank. One that a built-in theme has, whatever the case, is accepted with a warning in the log; where it is the built-in theme's name as written in `[theme]`, yours is used in its place. When more than one configuration file has a `[custom_themes]` section, the one read last is used on its own: themes from different files are not combined. There are none by default.
     // Always written, even when empty, for the same reason as `presets`.
     pub custom_themes: CustomThemesConfig,
     /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
@@ -2620,13 +2619,13 @@ impl Config {
 
         // Validate the effective dark theme slug (also covers the deprecated `name` alias).
         let dark_slug = self.theme.effective_dark_name();
-        if themes::by_slug(dark_slug).is_none() {
+        if self.custom_themes.resolve(dark_slug).is_none() {
             return Err(ConfigError::Validation(format!(
                 "theme.dark_name (or legacy theme.name)=\"{dark_slug}\" is not a recognized theme slug"
             )));
         }
 
-        if themes::by_slug(&self.theme.light_name).is_none() {
+        if self.custom_themes.resolve(&self.theme.light_name).is_none() {
             return Err(ConfigError::Validation(format!(
                 "theme.light_name=\"{}\" is not a recognized theme slug",
                 self.theme.light_name
@@ -2634,7 +2633,7 @@ impl Config {
         }
 
         self.presets
-            .validate()
+            .validate(&self.custom_themes)
             .map_err(|error| ConfigError::Validation(error.to_string()))?;
 
         self.custom_themes
@@ -2775,6 +2774,7 @@ pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), C
     cfg.ui
         .warn_about_transparent_background_colors(&mut warnings);
     cfg.presets.warn_about_unusable_env(&mut warnings);
+    cfg.custom_themes.warn_about_built_in_names(&mut warnings);
     cfg.validate()?;
     Ok((cfg, warnings))
 }
@@ -3303,6 +3303,7 @@ mod tests {
     use super::*;
     use crate::custom_theme::{CustomTheme, ThemeColor};
     use crate::preset::{Preset, PresetEnv};
+    use crate::themes;
 
     /// Minimal wrapper used to assert the TOML key/value form of
     /// [`GutterPosition`] independent of the full [`Config`] document.
@@ -4868,8 +4869,7 @@ mode = "none"
         };
         original
             .custom_themes
-            .by_name
-            .insert("mine".to_owned(), custom_theme.clone());
+            .set("mine".to_owned(), custom_theme.clone());
         original
             .keybindings
             .overrides

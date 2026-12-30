@@ -5,16 +5,18 @@
 
 //! Custom themes: colour themes written in the configuration file.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use serde::de::{Error as _, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-use crate::preset::TableOnly;
-use crate::themes;
+use crate::preset::{TableOnly, printable};
+use crate::themes::{self, SharedTheme, ThemePalette};
 
 /// How many ANSI colours a theme has: eight normal and eight bright.
 const ANSI_COLORS: usize = 16;
@@ -172,6 +174,88 @@ pub enum CustomThemeError {
     },
 }
 
+/// A custom theme and the palette made from it. The palette is built once, so
+/// that every holder shares one and a lookup costs no more than its `Arc`.
+#[derive(Debug, Clone)]
+struct Entry {
+    theme: CustomTheme,
+    palette: Arc<ThemePalette>,
+}
+
+impl Entry {
+    fn new(name: &str, theme: CustomTheme) -> Self {
+        let palette = Arc::new(palette_of(name, &theme));
+        Self { theme, palette }
+    }
+}
+
+/// The palette is made from the theme and the name, which is the map's key.
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.theme == other.theme
+    }
+}
+
+impl Eq for Entry {}
+
+impl Serialize for Entry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.theme.serialize(serializer)
+    }
+}
+
+/// The palette `theme`, called `name`, is shown as.
+///
+/// The colours of the interface are all left to be derived, with text forced to
+/// be readable, and so are the selection colours that are not given: a theme
+/// that made the Settings window unusable could not be put right from inside it.
+fn palette_of(name: &str, theme: &CustomTheme) -> ThemePalette {
+    let foreground = theme.foreground.rgb();
+    let background = theme.background.rgb();
+    let mut palette = ThemePalette {
+        name: Cow::Owned(name.to_owned()),
+        slug: Cow::Owned(name.to_owned()),
+        foreground,
+        background,
+        cursor: theme.cursor.map_or(foreground, ThemeColor::rgb),
+        cursor_text: background,
+        selection_bg: background,
+        selection_fg: foreground,
+        ansi: theme.ansi.map(ThemeColor::rgb),
+        gutter_success: None,
+        gutter_failure: None,
+        gutter_running: None,
+        chrome_surface: None,
+        chrome_surface_variant: None,
+        chrome_surface_hover: None,
+        chrome_surface_active: None,
+        chrome_border: None,
+        chrome_text: None,
+        chrome_text_muted: None,
+        chrome_accent: None,
+        chrome_on_accent: None,
+    };
+    palette.cursor_text = theme.cursor_text.map_or_else(
+        // The background, unless it cannot be read on the cursor.
+        || {
+            if themes::contrast_ratio(background, palette.cursor) >= themes::WCAG_AA_TEXT {
+                background
+            } else {
+                palette.chrome_text_on(palette.cursor)
+            }
+        },
+        ThemeColor::rgb,
+    );
+    let selection_fg = theme.selection_fg.map(ThemeColor::rgb);
+    palette.selection_bg = theme.selection_bg.map_or_else(
+        || themes::derived_selection_bg(foreground, background, selection_fg),
+        ThemeColor::rgb,
+    );
+    palette.selection_fg =
+        selection_fg.unwrap_or_else(|| palette.chrome_text_on(palette.selection_bg));
+    palette
+}
+
 /// The custom themes, by name.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(transparent))]
@@ -179,7 +263,8 @@ pub enum CustomThemeError {
 #[serde(transparent)]
 pub struct CustomThemesConfig {
     /// Theme name to theme.
-    pub by_name: BTreeMap<String, CustomTheme>,
+    #[cfg_attr(feature = "schema", schemars(with = "BTreeMap<String, CustomTheme>"))]
+    by_name: BTreeMap<String, Entry>,
 }
 
 impl<'de> Deserialize<'de> for CustomThemesConfig {
@@ -187,12 +272,11 @@ impl<'de> Deserialize<'de> for CustomThemesConfig {
         let tables: BTreeMap<String, CustomThemeTable> = deserializer.deserialize_any(
             TableOnly::new("custom_themes must be a table of custom themes"),
         )?;
-        Ok(Self {
-            by_name: tables
-                .into_iter()
-                .map(|(name, CustomThemeTable(theme))| (name, theme))
-                .collect(),
-        })
+        let mut themes = Self::default();
+        for (name, CustomThemeTable(theme)) in tables {
+            themes.set(name, theme);
+        }
+        Ok(themes)
     }
 }
 
@@ -203,39 +287,98 @@ impl CustomThemesConfig {
         self.by_name.is_empty()
     }
 
+    /// The names of the custom themes, in order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.by_name.keys().map(String::as_str)
+    }
+
     /// The theme called `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&CustomTheme> {
-        self.by_name.get(name)
+        self.by_name.get(name).map(|entry| &entry.theme)
+    }
+
+    /// Add the theme `theme` as `name`, or replace the one of that name.
+    pub fn set(&mut self, name: String, theme: CustomTheme) {
+        // An unchanged theme keeps its palette, and its holders theirs.
+        if self.get(&name) != Some(&theme) {
+            let entry = Entry::new(&name, theme);
+            self.by_name.insert(name, entry);
+        }
+    }
+
+    /// Take the theme called `name` out.
+    pub fn remove(&mut self, name: &str) -> Option<CustomTheme> {
+        self.by_name.remove(name).map(|entry| entry.theme)
+    }
+
+    /// The palette of the theme a config means by `name`: the custom theme of
+    /// exactly that name, or else the built-in theme of that slug.
+    #[must_use]
+    pub fn resolve(&self, name: &str) -> Option<SharedTheme> {
+        self.by_name
+            .get(name)
+            .map(|entry| SharedTheme::from(Arc::clone(&entry.palette)))
+            .or_else(|| themes::by_slug(name).map(SharedTheme::from))
     }
 
     /// Check every theme's name. The colours are checked as they are read.
     ///
+    /// A name that a built-in theme has is not refused here: a release may add
+    /// a built-in theme with the name of a user's own.
+    ///
     /// # Errors
     ///
-    /// The first [`CustomThemeError`], in name order.
+    /// [`CustomThemeError::BlankName`].
     pub fn validate(&self) -> Result<(), CustomThemeError> {
-        self.by_name.keys().try_for_each(|name| {
-            if name.trim().is_empty() {
-                return Err(CustomThemeError::BlankName);
-            }
-            // Spaces around a name do not show in a list of themes.
-            let shown = name.trim();
-            let built_in = themes::all_themes().iter().any(|theme| {
-                shown.eq_ignore_ascii_case(&theme.slug) || shown.eq_ignore_ascii_case(&theme.name)
-            });
-            if built_in {
-                return Err(CustomThemeError::BuiltInName { name: name.clone() });
-            }
-            Ok(())
-        })
+        if self.names().any(|name| name.trim().is_empty()) {
+            return Err(CustomThemeError::BlankName);
+        }
+        Ok(())
     }
+
+    /// Say which custom themes have the name of a built-in theme, and what
+    /// that means for each. Such a theme is accepted, unlike in an editor.
+    pub(crate) fn warn_about_built_in_names(&self, warnings: &mut Vec<String>) {
+        for name in self.names() {
+            if check_name_is_not_built_in(name).is_ok() {
+                continue;
+            }
+            let effect = if themes::by_slug(name).is_some() {
+                "it is used in place of the built-in theme of this name"
+            } else {
+                "a built-in theme has the same name, and both can be chosen"
+            };
+            warnings.push(format!("custom_themes.{}: {effect}", printable(name)));
+        }
+    }
+}
+
+/// Refuse a name that is a built-in theme's slug or display name, whatever the
+/// case.
+///
+/// # Errors
+///
+/// [`CustomThemeError::BuiltInName`].
+pub fn check_name_is_not_built_in(name: &str) -> Result<(), CustomThemeError> {
+    // Spaces around a name do not show in a list of themes.
+    let shown = name.trim();
+    let built_in = themes::all_themes().iter().any(|theme| {
+        shown.eq_ignore_ascii_case(&theme.slug) || shown.eq_ignore_ascii_case(&theme.name)
+    });
+    if built_in {
+        return Err(CustomThemeError::BuiltInName {
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{Config, load_config_layers, save_config};
+    use crate::themes::ChromeRole;
 
     const ANSI: &str = "\"#000000\", \"#010101\", \"#020202\", \"#030303\", \
                         \"#040404\", \"#050505\", \"#060606\", \"#070707\", \
@@ -322,12 +465,7 @@ mod tests {
             let (cfg, _warnings) =
                 load_config_layers(&[system.clone(), user.clone()]).expect("load");
 
-            let loaded: Vec<&str> = cfg
-                .custom_themes
-                .by_name
-                .keys()
-                .map(String::as_str)
-                .collect();
+            let loaded: Vec<&str> = cfg.custom_themes.names().collect();
             assert_eq!(loaded, names, "{later}");
         }
     }
@@ -340,7 +478,7 @@ mod tests {
         std::fs::write(&system, table("system")).expect("write");
         let (mut cfg, _warnings) = load_config_layers(std::slice::from_ref(&system)).expect("load");
 
-        cfg.custom_themes.by_name.clear();
+        cfg.custom_themes.remove("system").expect("system");
         save_config(&cfg, Some(&user)).expect("save");
         let (loaded, _warnings) = load_config_layers(&[system, user]).expect("load");
 
@@ -485,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_of_a_built_in_theme_is_rejected_in_any_case() {
+    fn the_name_of_a_built_in_theme_is_recognised_in_any_case() {
         for name in [
             "dracula",
             "DRACULA",
@@ -496,31 +634,257 @@ mod tests {
             " dracula",
         ] {
             assert_eq!(
-                rejection(&table(&format!("\"{name}\""))),
-                format!(
-                    "Invalid configuration: custom_themes.{name}: a built-in theme has this \
-                     name; use a different one"
-                ),
+                check_name_is_not_built_in(name),
+                Err(CustomThemeError::BuiltInName {
+                    name: name.to_owned()
+                }),
             );
         }
-        for name in ["Dracula 2", " mine "] {
-            let cfg = load(&table(&format!("\"{name}\"")));
-            assert!(cfg.custom_themes.get(name).is_some(), "{name:?}");
+        for name in ["Dracula 2", " mine ", "drac"] {
+            assert_eq!(check_name_is_not_built_in(name), Ok(()), "{name:?}");
         }
     }
 
     #[test]
-    fn a_theme_with_a_built_in_name_is_not_saved() {
-        let dir = crate::test_temp::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        let mut cfg = load(&table("mine"));
-        let theme = cfg.custom_themes.by_name.remove("mine").expect("mine");
-        cfg.custom_themes
-            .by_name
-            .insert("Dracula".to_owned(), theme);
+    fn the_warning_says_what_a_built_in_name_does_on_one_line() {
+        let mut themes = CustomThemesConfig::default();
+        for name in ["Dracula", "dracula\n", "nord", "mine"] {
+            themes.set(name.to_owned(), colors(200, 20, 100));
+        }
+        let mut warnings = Vec::new();
 
-        assert!(save_config(&cfg, Some(&path)).is_err());
-        assert!(!path.exists());
+        themes.warn_about_built_in_names(&mut warnings);
+
+        assert_eq!(
+            warnings,
+            [
+                "custom_themes.Dracula: a built-in theme has the same name, and both can be chosen",
+                "custom_themes.dracula\\n: a built-in theme has the same name, and both can be chosen",
+                "custom_themes.nord: it is used in place of the built-in theme of this name",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_theme_with_a_built_in_name_loads_with_one_warning_and_is_saved() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let system = dir.path().join("system.toml");
+        let user = dir.path().join("user.toml");
+        std::fs::write(&system, format!("{}{}", table("dracula"), table("mine"))).expect("write");
+        std::fs::write(&user, "[font]\nsize = 14.0\n").expect("write");
+
+        let (cfg, warnings) = load_config_layers(&[system, user.clone()]).expect("load");
+
+        assert_eq!(
+            warnings,
+            ["custom_themes.dracula: it is used in place of the built-in theme of this name"]
+        );
+        assert_eq!(
+            cfg.custom_themes.resolve("dracula").expect("dracula").name,
+            "dracula"
+        );
+        save_config(&cfg, Some(&user)).expect("save");
+        let (loaded, _warnings) = load_config_layers(&[user]).expect("load");
+        assert_eq!(loaded.custom_themes, cfg.custom_themes);
+    }
+
+    #[test]
+    fn the_theme_section_and_presets_name_custom_themes_exactly() {
+        let toml = format!(
+            "[theme]\ndark_name = \"Mine\"\nlight_name = \"Mine\"\n\
+             [presets.work]\ndark_theme = \"Mine\"\nlight_theme = \"Mine\"\n{}",
+            table("Mine")
+        );
+        let cfg = load(&toml);
+        assert_eq!(cfg.theme.dark_name, "Mine");
+
+        for (from, to, shown) in [
+            (
+                "dark_name = \"Mine\"",
+                "dark_name = \"mine\"",
+                "theme.dark_name (or legacy theme.name)=\"mine\" is not a recognized theme slug",
+            ),
+            (
+                "light_name = \"Mine\"",
+                "light_name = \"Mine \"",
+                "theme.light_name=\"Mine \" is not a recognized theme slug",
+            ),
+            (
+                "dark_theme = \"Mine\"",
+                "dark_theme = \"mine\"",
+                "presets.work.dark_theme=\"mine\" is not a recognized theme slug",
+            ),
+            (
+                "light_theme = \"Mine\"",
+                "light_theme = \"Theirs\"",
+                "presets.work.light_theme=\"Theirs\" is not a recognized theme slug",
+            ),
+        ] {
+            let message = rejection(&toml.replace(from, to));
+
+            assert!(message.contains(shown), "{message}");
+        }
+    }
+
+    fn colors(foreground: u8, background: u8, ansi: u8) -> CustomTheme {
+        let grey = |level| ThemeColor::new(level, level, level);
+        CustomTheme {
+            foreground: grey(foreground),
+            background: grey(background),
+            ansi: [grey(ansi); 16],
+            cursor: None,
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        }
+    }
+
+    fn one_theme(name: &str, theme: CustomTheme) -> CustomThemesConfig {
+        let mut themes = CustomThemesConfig::default();
+        themes.set(name.to_owned(), theme);
+        themes
+    }
+
+    fn palette(themes: &CustomThemesConfig, name: &str) -> Arc<ThemePalette> {
+        match themes.resolve(name).expect("a theme") {
+            SharedTheme::Owned(palette) => palette,
+            SharedTheme::BuiltIn(_) => panic!("a custom theme"),
+        }
+    }
+
+    #[test]
+    fn lookups_of_one_theme_share_one_palette() {
+        let mut themes = one_theme("mine", colors(200, 20, 100));
+        // Held throughout, so that no other palette can take its address.
+        let first = palette(&themes, "mine");
+
+        assert!(Arc::ptr_eq(&first, &palette(&themes, "mine")));
+        assert!(Arc::ptr_eq(&first, &palette(&themes.clone(), "mine")));
+        themes.set("mine".to_owned(), colors(200, 20, 100));
+        assert!(Arc::ptr_eq(&first, &palette(&themes, "mine")));
+
+        themes.set("mine".to_owned(), colors(200, 20, 101));
+        let changed = palette(&themes, "mine");
+        assert_eq!(changed.ansi[0], (101, 101, 101));
+        assert_ne!(changed, first);
+    }
+
+    #[test]
+    fn a_custom_theme_is_looked_up_before_a_built_in_one() {
+        let themes = one_theme("dracula", colors(200, 20, 100));
+
+        assert_eq!(
+            themes.resolve("dracula").expect("dracula").background,
+            (20, 20, 20)
+        );
+        assert_eq!(themes.resolve("nord").expect("nord").name, "Nord");
+        // A built-in theme is known by its slug alone.
+        for name in ["Nord", "Dracula", "mine"] {
+            assert!(themes.resolve(name).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_palette_takes_its_name_and_given_colours_from_the_theme() {
+        let color = |level| Some(ThemeColor::new(level, 0, 0));
+        let theme = CustomTheme {
+            cursor: color(1),
+            cursor_text: color(2),
+            selection_bg: color(3),
+            selection_fg: color(4),
+            ..colors(200, 20, 100)
+        };
+
+        let palette = one_theme("My Own", theme).resolve("My Own").expect("mine");
+
+        assert_eq!(palette.name, "My Own");
+        assert_eq!(palette.slug, "My Own");
+        assert_eq!(palette.foreground, (200, 200, 200));
+        assert_eq!(palette.background, (20, 20, 20));
+        assert_eq!(palette.ansi, [(100, 100, 100); 16]);
+        assert_eq!(palette.cursor, (1, 0, 0));
+        assert_eq!(palette.cursor_text, (2, 0, 0));
+        assert_eq!(palette.selection_bg, (3, 0, 0));
+        assert_eq!(palette.selection_fg, (4, 0, 0));
+    }
+
+    #[test]
+    fn a_missing_cursor_colour_is_the_text_colour() {
+        let palette = one_theme("mine", colors(200, 20, 100))
+            .resolve("mine")
+            .expect("mine");
+
+        assert_eq!(palette.cursor, palette.foreground);
+        assert_eq!(palette.cursor_text, palette.background);
+    }
+
+    #[test]
+    fn derived_colours_are_readable_however_poor_the_theme() {
+        use crate::themes::{
+            ACTIVE_MIN_SEPARATION, BORDER_MIN_SEPARATION, MIN_CHROME_CONTRAST, WCAG_AA_TEXT,
+            contrast_ratio,
+        };
+
+        let greys = [0, 40, 90, 117, 119, 127, 128, 150, 200, 255];
+        for background in greys {
+            for foreground in greys {
+                for fixed in [None, Some(background), Some(foreground)] {
+                    let fixed = fixed.map(|level| ThemeColor::new(level, level, level));
+                    // The same colour everywhere, and a selection text colour
+                    // that the theme gives.
+                    for selection_fg in [None, fixed] {
+                        let theme = CustomTheme {
+                            selection_fg,
+                            ..colors(foreground, background, foreground)
+                        };
+                        let palette = one_theme("mine", theme).resolve("mine").expect("mine");
+                        let case = format!("fg {foreground} bg {background} {selection_fg:?}");
+                        let role = |role| palette.chrome_role(role);
+                        let surface = role(ChromeRole::Surface);
+
+                        for fill in [
+                            ChromeRole::Surface,
+                            ChromeRole::SurfaceVariant,
+                            ChromeRole::SurfaceHover,
+                            ChromeRole::SurfaceActive,
+                        ] {
+                            let fill = role(fill);
+                            let text = palette.chrome_text_on(fill);
+                            assert!(contrast_ratio(text, fill) >= WCAG_AA_TEXT, "{case}");
+                        }
+                        let accent = role(ChromeRole::Accent);
+                        assert!(
+                            contrast_ratio(role(ChromeRole::OnAccent), accent) >= WCAG_AA_TEXT,
+                            "{case}"
+                        );
+                        for (chrome, floor) in [
+                            (ChromeRole::Accent, ACTIVE_MIN_SEPARATION),
+                            (ChromeRole::SurfaceActive, ACTIVE_MIN_SEPARATION),
+                            (ChromeRole::Border, BORDER_MIN_SEPARATION),
+                            (ChromeRole::TextMuted, MIN_CHROME_CONTRAST),
+                        ] {
+                            assert!(contrast_ratio(role(chrome), surface) >= floor, "{case}");
+                        }
+                        assert!(
+                            contrast_ratio(palette.selection_fg, palette.selection_bg)
+                                >= WCAG_AA_TEXT,
+                            "{case}: selected text"
+                        );
+                        assert!(
+                            contrast_ratio(palette.cursor_text, palette.cursor) >= WCAG_AA_TEXT,
+                            "{case}: text under the cursor"
+                        );
+                        if selection_fg.is_none() {
+                            assert!(
+                                contrast_ratio(palette.selection_bg, palette.background)
+                                    >= ACTIVE_MIN_SEPARATION,
+                                "{case}: the selection shows"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

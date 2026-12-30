@@ -617,7 +617,7 @@ fn relative_luminance(rgb: (u8, u8, u8)) -> f32 {
 }
 
 /// WCAG contrast ratio between two colors, in `[1.0, 21.0]`.
-fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+pub(crate) fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
     let la = relative_luminance(a);
     let lb = relative_luminance(b);
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
@@ -626,7 +626,7 @@ fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
 
 /// WCAG AA contrast ratio for normal text (4.5:1). The legibility floor that
 /// [`ThemePalette::chrome_text_on`] enforces.
-const WCAG_AA_TEXT: f32 = 4.5;
+pub(crate) const WCAG_AA_TEXT: f32 = 4.5;
 
 /// Minimum contrast a tab group's fill must keep against the tab bar surface
 /// (the WCAG threshold for graphical objects), so the chip and line are always
@@ -644,7 +644,7 @@ const UNFOCUSED_BORDER_MAX_CONTRAST: f32 = 2.0;
 /// Minimum contrast ratio a derived chrome color must keep against its
 /// surface. ~2.2:1 is below text-legibility thresholds but enough to keep
 /// borders and muted text visibly separated from the surface.
-const MIN_CHROME_CONTRAST: f32 = 2.2;
+pub(crate) const MIN_CHROME_CONTRAST: f32 = 2.2;
 
 /// Minimum contrast a resting/hover fill must keep from the panel surface so
 /// the widget reads as a distinct fill rather than blending into the panel.
@@ -653,10 +653,10 @@ const FILL_MIN_SEPARATION: f32 = 1.18;
 /// Minimum contrast the active/selected fill must keep from the panel surface
 /// (stronger than [`FILL_MIN_SEPARATION`] so the active tab clearly stands
 /// out — fixes fills that sit too close to the background).
-const ACTIVE_MIN_SEPARATION: f32 = 1.35;
+pub(crate) const ACTIVE_MIN_SEPARATION: f32 = 1.35;
 
 /// Minimum contrast a border must keep from the surface it outlines.
-const BORDER_MIN_SEPARATION: f32 = 1.4;
+pub(crate) const BORDER_MIN_SEPARATION: f32 = 1.4;
 
 /// Ensure `color` contrasts `surface` by at least [`MIN_CHROME_CONTRAST`],
 /// nudging it away from the surface (toward black on light surfaces, toward
@@ -724,6 +724,26 @@ fn ensure_separation(
     // Push the fill away from the surface: toward white on dark themes (fills
     // sit "above" the panel), toward black on light themes.
     ensure_contrast_to(fill, surface, surface_is_dark, threshold)
+}
+
+/// A selection background for a theme that gives none: a tint of `background`
+/// that stands out from it, and on which `selection_fg` can be read where the
+/// theme gives that.
+pub(crate) fn derived_selection_bg(
+    foreground: (u8, u8, u8),
+    background: (u8, u8, u8),
+    selection_fg: Option<(u8, u8, u8)>,
+) -> (u8, u8, u8) {
+    let tint = ensure_separation(
+        blend(background, foreground, 0.25),
+        background,
+        is_dark(background),
+        ACTIVE_MIN_SEPARATION,
+    );
+    selection_fg.map_or(tint, |text| {
+        let toward_white = contrast_ratio((255, 255, 255), text) >= contrast_ratio((0, 0, 0), text);
+        ensure_contrast_to(tint, text, toward_white, WCAG_AA_TEXT)
+    })
 }
 
 // ---------------------------------------------------------------------------

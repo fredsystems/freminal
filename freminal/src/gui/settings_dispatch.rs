@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
-use freminal_common::themes::SharedTheme;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::WindowId;
 use tracing::{error, warn};
@@ -22,10 +21,10 @@ use super::osc99::{Osc99Filter, Osc99Registry};
 use super::pane_preset::ThemePush;
 use super::settings::SettingsAction;
 use super::visual_preview::{
-    self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger, ThemeSource,
-    VisualPreview, VisualPreviewDiff,
+    self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger,
+    PreviewedTheme, VisualPreview, VisualPreviewDiff,
 };
-use super::window::PerWindowState;
+use super::window::{PerWindowState, ThemeResend};
 
 /// The windowing layer's Option-as-Alt setting for the configured
 /// `[keyboard] macos_option_as_alt` policy.
@@ -251,17 +250,20 @@ impl FreminalGui {
 
         // Apply theme and preset changes to all windows.
         for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
-            win.refresh_pane_presets(&new_cfg.presets);
-
-            let os_scheme = win.os_color_scheme;
-            let global_changed = new_cfg.theme.active_slug(os_scheme)
-                != self.config.theme.active_slug(os_scheme)
-                || win.color_scheme(new_cfg.theme.mode) != win.color_scheme(self.config.theme.mode);
-            if global_changed || presets_changed || preview_showing.is_some() {
-                let effective = win.effective_theme(&new_cfg.theme);
-                win.send_theme(&ThemePush::Effective(effective));
-                win.invalidate_theme_caches();
-            }
+            // Compared by palette, not by name: a custom theme can change its
+            // colours under the name it had.
+            let before = win.effective_theme(&self.config);
+            let after = win.effective_theme(&new_cfg);
+            let resend = if preview_showing.is_some()
+                || presets_changed
+                || before.palette != after.palette
+                || before.color_scheme != after.color_scheme
+            {
+                ThemeResend::EveryPane
+            } else {
+                ThemeResend::ChangedPanes
+            };
+            win.commit_theme(&new_cfg, &before, resend);
         }
 
         // Apply font changes to all windows.
@@ -418,8 +420,7 @@ impl FreminalGui {
         // `SettingsAction::Preview`, so this is normally a no-op; it matters
         // when a config changes without going through that flow at all --
         // e.g. "Reload Config", which also calls this function.
-        self.applied_preview =
-            VisualPreview::from_config(&self.config, self.settings_modal.os_color_scheme());
+        self.applied_preview = VisualPreview::from_config(&self.config);
 
         // Discard any pending font-preview debounce stash and re-baseline it
         // to the just-committed font. `font_manager`
@@ -723,61 +724,42 @@ impl FreminalGui {
     /// Preview a theme change, or end the theme preview.
     ///
     /// An edit drives chrome styling immediately via `preview_theme` and
-    /// sends the theme to the panes, so the terminal buffer re-themes too.
-    /// An edit that goes back to the committed theme and theme mode, with
-    /// nothing pointed at, is a revert. Any other edit is previewed in every
-    /// window.
+    /// sends each window's theme to its panes, so the terminal buffer
+    /// re-themes too. An edit that goes back to what is committed, with
+    /// nothing pointed at, is a revert.
     ///
-    /// A revert gives each window back its own effective theme: in `auto`
-    /// mode windows with different OS preferences have different committed
-    /// palettes, so the one theme of the Settings window's preference is not
-    /// it. It goes by whether a preview is showing, not by `diff`, which is
-    /// empty when the committed theme was the last one previewed while the
-    /// windows with the other preference still show it.
+    /// A revert gives each window back its own effective theme. It goes by
+    /// whether a preview is showing, not by `diff`, which is empty when the
+    /// committed theme was the last one previewed.
     fn change_preview_theme(
         &mut self,
         diff: &VisualPreviewDiff,
         trigger: PreviewTrigger,
         current: Option<&mut PerWindowState>,
     ) -> ThemePanes {
-        let committed = self
-            .config
-            .theme
-            .active_slug(self.settings_modal.os_color_scheme());
-        let trigger = match (diff.theme_source, &diff.theme_slug) {
-            (ThemeSource::Config, Some(slug))
-                if slug == committed && diff.theme_mode == self.config.theme.mode =>
-            {
+        let trigger = match &diff.theme {
+            Some(theme) if *theme == PreviewedTheme::from_config(&self.config) => {
                 PreviewTrigger::Revert
             }
             _ => trigger,
         };
         match trigger {
             PreviewTrigger::Edit => {
-                let Some(slug) = &diff.theme_slug else {
+                let Some(theme) = &diff.theme else {
                     return ThemePanes::Untouched;
                 };
-                let Some(theme) = freminal_common::themes::by_slug(slug).map(SharedTheme::from)
-                else {
-                    error!(
-                        "Settings preview: unknown theme slug '{slug}'; leaving chrome unchanged"
-                    );
-                    return ThemePanes::Untouched;
-                };
-                // Drive chrome styling from this preview theme immediately
-                // and deterministically (the per-frame style hook reads
+                // Drive chrome styling from this preview immediately and
+                // deterministically (the per-frame style hook reads
                 // `self.preview_theme`), independent of the PTY round-trip.
                 self.preview_theme = Some(theme.clone());
-                self.push_theme_preview(&theme, current.as_deref());
+                self.push_theme_preview(theme, current.as_deref());
             }
             PreviewTrigger::Revert => {
                 if self.preview_theme.take().is_none() {
                     return ThemePanes::Untouched;
                 }
                 for win in with_current(self.windows.values_mut(), current) {
-                    win.send_theme(&ThemePush::Effective(
-                        win.effective_theme(&self.config.theme),
-                    ));
+                    win.send_theme(&ThemePush::Effective(win.effective_theme(&self.config)));
                     win.invalidate_theme_caches();
                 }
             }
@@ -785,14 +767,14 @@ impl FreminalGui {
         ThemePanes::Sent
     }
 
-    /// Send a previewed theme to the panes of every window, so the terminal
+    /// Send what is previewed to the panes of every window, so the terminal
     /// *buffer* re-themes too (its renderer reads the snapshot's theme, set on
     /// the PTY side). A pane whose preset sets the theme for its window's
     /// committed colour scheme keeps it.
-    fn push_theme_preview(&self, palette: &SharedTheme, current: Option<&PerWindowState>) {
+    fn push_theme_preview(&self, preview: &PreviewedTheme, current: Option<&PerWindowState>) {
         for win in with_current(self.windows.values(), current) {
             win.send_theme(&ThemePush::Preview {
-                palette: palette.clone(),
+                palette: preview.palette(win.os_color_scheme).clone(),
                 scheme: win.color_scheme(self.config.theme.mode),
             });
         }
@@ -1576,8 +1558,8 @@ mod tests {
     use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 
     use super::{
-        Osc99FilterInstall, PreviewTrigger, ThemePanes, VisualPreview, apply_pending_osc99_filter,
-        install_osc99_filter, option_as_alt_for, with_current,
+        Osc99FilterInstall, PreviewTrigger, PreviewedTheme, ThemePanes, VisualPreview,
+        apply_pending_osc99_filter, install_osc99_filter, option_as_alt_for, with_current,
     };
     use crate::gui::osc99::{Osc99Filter, Osc99FilterVerdict, Osc99Registry};
 
@@ -1805,8 +1787,9 @@ mod tests {
     use crate::gui::test_support::RecordingSink;
     use freminal_common::config::CursorShapeConfig;
     use freminal_common::config::ThemeMode;
+    use freminal_common::custom_theme::{CustomTheme, ThemeColor};
     use freminal_common::preset::Preset;
-    use freminal_common::themes;
+    use freminal_common::themes::{self, SharedTheme};
 
     fn preset_config(mode: ThemeMode, presets: &[(&str, Preset)]) -> Config {
         let mut config = Config::default();
@@ -1923,11 +1906,24 @@ mod tests {
 
     /// Preview the theme `slug` the way an edit in Settings does.
     fn preview(gui: &mut crate::gui::FreminalGui, slug: &str) -> ThemePanes {
-        let next = VisualPreview {
-            theme_slug: slug.to_owned(),
-            ..gui.applied_preview.clone()
-        };
+        let next = shown_everywhere(&gui.applied_preview, slug);
         change_theme(gui, next, PreviewTrigger::Edit)
+    }
+
+    /// `preview` as a draft that names `slug` for both preferences has it.
+    fn shown_everywhere(preview: &VisualPreview, slug: &str) -> VisualPreview {
+        let PreviewedTheme::Configured { mode, .. } = preview.theme else {
+            panic!("a drafted theme to change");
+        };
+        let palette = SharedTheme::from(themes::by_slug(slug).expect("a built-in theme"));
+        VisualPreview {
+            theme: PreviewedTheme::Configured {
+                mode,
+                dark_os: palette.clone(),
+                light_os: palette,
+            },
+            ..preview.clone()
+        }
     }
 
     /// End the Settings session without applying, as Cancel does.
@@ -1963,7 +1959,7 @@ mod tests {
         if let Some(win) = gui.windows.get_mut(&WindowId::for_test(2)) {
             win.os_color_scheme = ColorScheme::Dark;
         }
-        let committed = VisualPreview::from_config(&config, ColorScheme::Light);
+        let committed = VisualPreview::from_config(&config);
         gui.applied_preview = committed.clone();
         let panes = windows
             .into_iter()
@@ -1995,7 +1991,11 @@ mod tests {
     }
 
     fn point_at(gui: &mut crate::gui::FreminalGui, slug: &str) -> ThemePanes {
-        let next = gui.applied_preview.clone().with_pointed_theme(slug);
+        let palette = themes::by_slug(slug).expect("a built-in theme");
+        let next = gui
+            .applied_preview
+            .clone()
+            .with_pointed_theme(palette.into());
         change_theme(gui, next, PreviewTrigger::Edit)
     }
 
@@ -2007,7 +2007,8 @@ mod tests {
             drop(seen(window));
         }
 
-        assert_eq!(preview(&mut gui, &committed.theme_slug), ThemePanes::Sent);
+        let outcome = change_theme(&mut gui, committed.clone(), PreviewTrigger::Edit);
+        assert_eq!(outcome, ThemePanes::Sent);
 
         assert!(gui.preview_theme.is_none());
         for (window, expected) in panes.iter().zip(OWN_THEMES) {
@@ -2022,7 +2023,7 @@ mod tests {
     fn draft_mode(gui: &mut crate::gui::FreminalGui, mode: ThemeMode) -> ThemePanes {
         let mut draft = gui.config.clone();
         draft.theme.mode = mode;
-        let next = VisualPreview::from_config(&draft, ColorScheme::Light);
+        let next = VisualPreview::from_config(&draft);
         change_theme(gui, next, PreviewTrigger::Edit)
     }
 
@@ -2094,7 +2095,8 @@ mod tests {
     #[test]
     fn leaving_a_row_of_the_committed_theme_gives_each_window_its_own() {
         let (mut gui, committed, panes) = two_schemes();
-        let _ = point_at(&mut gui, &committed.theme_slug);
+        // The light window's committed theme.
+        let _ = point_at(&mut gui, "catppuccin-latte");
         for window in &panes {
             drop(seen(window));
         }
@@ -2116,7 +2118,7 @@ mod tests {
         for window in &panes {
             drop(seen(window));
         }
-        assert_eq!(point_at(&mut gui, &committed.theme_slug), ThemePanes::Sent);
+        assert_eq!(point_at(&mut gui, "catppuccin-latte"), ThemePanes::Sent);
         for window in &panes {
             assert_eq!(
                 seen(window),
@@ -2129,6 +2131,211 @@ mod tests {
         for (window, expected) in panes.iter().zip(OWN_THEMES) {
             assert_eq!(seen(window), expected);
         }
+    }
+
+    /// A custom theme that can be told by its background, `level`.
+    fn grey_theme(level: u8) -> CustomTheme {
+        let grey = ThemeColor::new(level, level, level);
+        CustomTheme {
+            foreground: ThemeColor::new(255, 255, 255),
+            background: grey,
+            ansi: [grey; 16],
+            cursor: None,
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        }
+    }
+
+    /// The background levels of the themes waiting on each of `panes`.
+    fn backgrounds(panes: &[crossbeam_channel::Receiver<InputEvent>]) -> Vec<Vec<u8>> {
+        panes
+            .iter()
+            .map(|rx| {
+                rx.try_iter()
+                    .filter_map(|event| match event {
+                        InputEvent::ThemeChange(palette) => Some(palette.background.0),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The dark theme is the custom theme `global`, the preset `own` sets the
+    /// custom theme `mine`, and neither colour of `spare` is used by anything.
+    fn custom_config(global: u8, mine: u8, spare: u8) -> Config {
+        let mut config =
+            preset_config(ThemeMode::Dark, &[("own", looks(Some("mine"), None, None))]);
+        for (name, level) in [("global", global), ("mine", mine), ("spare", spare)] {
+            config.custom_themes.set(name.to_owned(), grey_theme(level));
+        }
+        config.theme.dark_name = "global".to_owned();
+        config
+    }
+
+    /// One window of two panes under [`custom_config`]: the first has no
+    /// preset, and the second has `own`.
+    fn global_and_own() -> (
+        crate::gui::FreminalGui,
+        Vec<crossbeam_channel::Receiver<InputEvent>>,
+    ) {
+        let (mut gui, mut windows) = gui_with_windows(&custom_config(10, 20, 30), &[2]);
+        let panes = windows.remove(0);
+        give_preset(&mut gui, WindowId::for_test(1), panes[1].0, "own");
+        (gui, panes.into_iter().map(|(_, rx)| rx).collect())
+    }
+
+    /// Apply and Reload both commit through `apply_config_state`.
+    #[test]
+    fn new_colours_under_the_same_name_reach_every_pane_that_shows_them() {
+        let (mut gui, panes) = global_and_own();
+
+        gui.apply_config_state(custom_config(10, 20, 30), None);
+        assert_eq!(backgrounds(&panes), [Vec::<u8>::new(), vec![]]);
+
+        gui.apply_config_state(custom_config(10, 20, 31), None);
+        assert_eq!(backgrounds(&panes), [Vec::<u8>::new(), vec![]]);
+
+        // Used by a preset only.
+        gui.apply_config_state(custom_config(10, 21, 31), None);
+        assert_eq!(backgrounds(&panes), [vec![], vec![21]]);
+
+        gui.apply_config_state(custom_config(11, 21, 31), None);
+        assert_eq!(backgrounds(&panes), [vec![11], vec![21]]);
+    }
+
+    /// The first window prefers light and the second dark.
+    #[test]
+    fn a_changed_light_theme_reaches_only_the_windows_that_prefer_light() {
+        fn auto_config(light: u8) -> Config {
+            let mut config = preset_config(ThemeMode::Auto, &[]);
+            for (name, level) in [("night", 10), ("day", light)] {
+                config.custom_themes.set(name.to_owned(), grey_theme(level));
+            }
+            config.theme.dark_name = "night".to_owned();
+            config.theme.light_name = "day".to_owned();
+            config
+        }
+
+        let (mut gui, mut windows) = gui_with_windows(&auto_config(20), &[2, 1]);
+        for (id, scheme) in [(1, ColorScheme::Light), (2, ColorScheme::Dark)] {
+            gui.windows
+                .get_mut(&WindowId::for_test(id))
+                .expect("the window")
+                .os_color_scheme = scheme;
+        }
+        let dark: Vec<_> = windows.remove(1).into_iter().map(|(_, rx)| rx).collect();
+        let light: Vec<_> = windows.remove(0).into_iter().map(|(_, rx)| rx).collect();
+
+        gui.apply_config_state(auto_config(21), None);
+
+        assert_eq!(backgrounds(&light), [vec![21], vec![21]]);
+        assert_eq!(backgrounds(&dark), [Vec::<u8>::new()]);
+    }
+
+    /// Draft `edit` over the committed config, as the Settings window does.
+    fn draft(gui: &mut crate::gui::FreminalGui, edit: impl FnOnce(&mut Config)) -> ThemePanes {
+        let mut draft = gui.config.clone();
+        edit(&mut draft);
+        change_theme(
+            gui,
+            VisualPreview::from_config(&draft),
+            PreviewTrigger::Edit,
+        )
+    }
+
+    #[test]
+    fn an_edited_colour_previews_and_cancel_restores_it() {
+        let (mut gui, panes) = global_and_own();
+        let committed = gui.applied_preview.clone();
+
+        let outcome = draft(&mut gui, |config| {
+            config
+                .custom_themes
+                .set("global".to_owned(), grey_theme(12));
+        });
+        assert_eq!(outcome, ThemePanes::Sent);
+        assert_eq!(backgrounds(&panes), [vec![12], vec![]]);
+        assert_eq!(gui.shown_theme(ColorScheme::Dark).palette.background.0, 12);
+
+        assert_eq!(cancel(&mut gui, &committed), ThemePanes::Sent);
+        assert_eq!(backgrounds(&panes), [vec![10], vec![20]]);
+    }
+
+    #[test]
+    fn a_theme_drafted_for_the_other_preference_shows_in_its_windows() {
+        let (mut gui, committed, panes) = two_schemes();
+
+        // The Settings window prefers light, and the dark theme is drafted.
+        let _ = draft(&mut gui, |config| {
+            config.theme.dark_name = "nord".to_owned();
+        });
+
+        assert_eq!(
+            panes.iter().map(|window| seen(window)).collect::<Vec<_>>(),
+            [
+                [vec!["theme Catppuccin Latte".to_owned()], vec![]],
+                [vec!["theme Nord".to_owned()], vec![]],
+            ]
+        );
+        assert_eq!(
+            gui.chrome_palette(&gui.windows[&WindowId::for_test(2)])
+                .slug,
+            "nord"
+        );
+        let _ = cancel(&mut gui, &committed);
+        for (window, expected) in panes.iter().zip(OWN_THEMES) {
+            assert_eq!(seen(window), expected);
+        }
+    }
+
+    /// Tell the window `n` that its operating system now prefers `scheme`.
+    fn follow(gui: &mut crate::gui::FreminalGui, n: u64, scheme: ColorScheme) {
+        let id = WindowId::for_test(n);
+        let mut win = gui.windows.remove(&id).expect("the window");
+        gui.follow_os_scheme_in_frame(&mut win, scheme);
+        gui.windows.insert(id, win);
+    }
+
+    #[test]
+    fn an_os_switch_during_a_preview_shows_what_is_drafted_for_it() {
+        let (mut gui, _, panes) = two_schemes();
+        let _ = draft(&mut gui, |config| {
+            config.theme.dark_name = "nord".to_owned();
+        });
+        for window in &panes {
+            drop(seen(window));
+        }
+
+        follow(&mut gui, 1, ColorScheme::Dark);
+
+        // The second pane's preset keeps its own theme.
+        assert_eq!(
+            seen(&panes[0]),
+            [
+                vec!["theme Nord", "scheme Dark"],
+                vec!["theme Dracula", "scheme Dark"]
+            ]
+        );
+    }
+
+    /// The committed mode does not follow the operating system, and the
+    /// drafted one does.
+    #[test]
+    fn a_drafted_auto_mode_follows_an_os_switch() {
+        let (mut gui, panes) = three_looks(ThemeMode::Dark);
+        let _ = draft(&mut gui, |config| {
+            config.theme.mode = ThemeMode::Auto;
+            config.theme.light_name = "solarized-light".to_owned();
+        });
+        drop(seen(&panes));
+
+        follow(&mut gui, 1, ColorScheme::Light);
+        assert_eq!(seen(&panes)[1], ["theme Solarized Light", "scheme Dark"]);
+
+        follow(&mut gui, 1, ColorScheme::Dark);
+        assert_eq!(seen(&panes)[1], ["theme Catppuccin Mocha", "scheme Dark"]);
     }
 
     #[test]
@@ -2970,8 +3177,7 @@ mod tests {
         gui.applied_preview = gui.settings_modal.committed_preview().clone();
         let committed = gui.applied_preview.clone();
 
-        let mut next = committed.clone();
-        next.theme_slug = "nord".to_owned();
+        let mut next = shown_everywhere(&committed, "nord");
         next.cursor.shape = CursorShapeConfig::Bar;
         next.background_opacity = 0.5;
         next.ligatures = match committed.ligatures {
@@ -3032,10 +3238,7 @@ mod tests {
         win.os_color_scheme = ColorScheme::Dark;
         gui.windows.insert(window_id, win);
 
-        let next = VisualPreview {
-            theme_slug: "nord".to_owned(),
-            ..gui.applied_preview.clone()
-        };
+        let next = shown_everywhere(&gui.applied_preview, "nord");
         gui.apply_visual_preview(&next, PreviewTrigger::Edit, &RecordingSink::default(), None);
         let ctx = egui::Context::default();
         let _ = chrome_frame(&mut gui, &ctx, None);

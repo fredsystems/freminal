@@ -802,7 +802,7 @@ impl FreminalGui {
                 win.tabs = new_tabs;
                 // The panes started with this theme; the push also tells each
                 // the window's colour scheme.
-                win.send_effective_theme(&self.config.theme, self.preview_theme.as_ref());
+                win.send_effective_theme(&self.config, self.preview_theme.as_ref());
                 // The old tabs' recency, targets and in-flight resizes name
                 // panes that no longer exist; the new tabs are sized afresh,
                 // like a new window's.
@@ -2591,7 +2591,7 @@ mod spawn_site_tests {
             .unwrap_or_else(|| panic!("window 1 exists"));
         win.os_color_scheme = ColorScheme::Dark;
 
-        win.send_effective_theme(&gui.config.theme, None);
+        win.send_effective_theme(&gui.config, None);
 
         let mut count = 0;
         for tab in &win.tabs {
@@ -2898,7 +2898,7 @@ mod spawn_site_tests {
     /// Give the pane at `index` of the fixture tab the preset `name`, or none.
     fn switch_preset(gui: &mut FreminalGui, index: usize, name: Option<&str>) {
         let preset = name.map_or_else(PanePreset::default, |name| {
-            PanePreset::named(name, &gui.config.presets)
+            PanePreset::named(name, &gui.config)
         });
         let theme = gui.shown_theme(ColorScheme::Dark);
         let win = gui

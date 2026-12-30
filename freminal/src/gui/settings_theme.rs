@@ -5,13 +5,17 @@
 
 //! The Theme tab of the Settings window: the light or dark mode, and the theme
 //! used in each.
+//!
+//! The themes offered, here and in the Presets tab, are the custom ones of the
+//! draft followed by the built-in ones.
 
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Action;
 use egui::{Event, FocusDirection, Id, Key, Response, Ui};
 use freminal_common::config::{ThemeConfig, ThemeMode};
-use freminal_common::themes::{self, ThemePalette};
+use freminal_common::custom_theme::CustomThemesConfig;
+use freminal_common::themes::{self, SharedTheme, ThemePalette};
 
 use super::chrome_paint::row::{RowLabel, RowState, TabStop, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
@@ -34,6 +38,50 @@ pub(super) enum ThemeAccess {
     Editable,
     /// The config is managed or read-only: the caller has disabled the tab.
     ReadOnly,
+}
+
+/// One theme that can be chosen.
+#[derive(Debug, Clone)]
+pub(super) struct ThemeChoice {
+    /// The theme. Its slug is what a config calls it by.
+    pub(super) theme: SharedTheme,
+    /// What it is called on screen.
+    pub(super) label: String,
+}
+
+/// The themes that can be chosen: the custom ones by name, then the built-in
+/// ones. A built-in theme whose slug a custom one has cannot be named in a
+/// config, so it is left out.
+pub(super) fn theme_choices(custom: &CustomThemesConfig) -> Vec<ThemeChoice> {
+    let built_in = themes::all_themes()
+        .iter()
+        .filter(|theme| custom.get(&theme.slug).is_none())
+        .map(|&theme| ThemeChoice {
+            theme: theme.into(),
+            label: theme.name.to_string(),
+        });
+    custom
+        .names()
+        .filter_map(|name| {
+            custom.resolve(name).map(|theme| ThemeChoice {
+                theme,
+                label: theme_label(name, custom),
+            })
+        })
+        .chain(built_in)
+        .collect()
+}
+
+/// What the theme a config calls `name` is called on screen. A name that is no
+/// theme is shown as it is.
+pub(super) fn theme_label(name: &str, custom: &CustomThemesConfig) -> String {
+    if custom.get(name).is_none() {
+        themes::by_slug(name).map_or_else(|| name.to_owned(), |theme| theme.name.to_string())
+    } else if themes::by_slug(name).is_some() {
+        format!("{name} (custom, replaces the built-in)")
+    } else {
+        format!("{name} (custom)")
+    }
 }
 
 /// Which of the two theme lists is being drawn.
@@ -81,10 +129,10 @@ enum Follows {
 /// What the user chose in this frame. A choice is shown at once, and ends any
 /// wait for what is pointed at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chosen {
+enum Chosen<'a> {
     Nothing,
     Mode,
-    Theme(&'static str),
+    Theme(&'a str),
 }
 
 /// What the Theme tab is pointed at, by the pointer or the keyboard. That theme
@@ -95,7 +143,7 @@ pub(super) struct ThemePointing {
     /// The row that had the keyboard focus on the last frame.
     focused_row: Option<Id>,
     /// The pointed theme that is previewed, and the one waiting to be.
-    preview: DebouncedPreview<Option<&'static str>>,
+    preview: DebouncedPreview<Option<String>>,
     /// Where the seconds of egui's clock are counted from.
     epoch: Instant,
 }
@@ -112,9 +160,15 @@ impl Default for ThemePointing {
 }
 
 impl ThemePointing {
-    /// The slug of the pointed theme to preview.
-    pub(super) const fn theme(&self) -> Option<&'static str> {
-        *self.preview.applied()
+    /// Preview the theme `name` as pointing at it would, without the frames.
+    #[cfg(test)]
+    pub(super) fn point_at(&mut self, name: &str) {
+        self.preview.apply_immediately(Some(name.to_owned()));
+    }
+
+    /// What a config would call the pointed theme to preview.
+    pub(super) fn theme(&self) -> Option<&str> {
+        self.preview.applied().as_deref()
     }
 
     /// Stop previewing. What is still pointed at has to settle again. For when
@@ -123,12 +177,7 @@ impl ThemePointing {
         self.preview.apply_immediately(None);
     }
 
-    fn update(
-        &mut self,
-        ui: &Ui,
-        lists: [&ListUse<'static, &'static ThemePalette>; 2],
-        chosen: Chosen,
-    ) {
+    fn update(&mut self, ui: &Ui, lists: [&ListUse<'_, ThemeChoice>; 2], chosen: Chosen<'_>) {
         let focused = lists.iter().find_map(|list| list.focused);
         let hovered = lists.iter().find_map(|list| list.hovered);
         let focused_row = focused.map(|(id, _)| id);
@@ -146,16 +195,16 @@ impl ThemePointing {
         if lists.iter().any(|list| list.keyed.is_some()) {
             self.follows = Follows::Keyboard;
         }
-        let focused = focused.map(|(_, theme)| &*theme.slug);
+        let focused = focused.map(|(_, choice)| &*choice.theme.slug);
         let target = match self.follows {
             Follows::Neither => None,
-            Follows::Pointer => hovered.map(|theme| &*theme.slug).or(focused),
+            Follows::Pointer => hovered.map(|choice| &*choice.theme.slug).or(focused),
             Follows::Keyboard => focused,
         };
         self.preview_target(ui, target, chosen);
     }
 
-    fn preview_target(&mut self, ui: &Ui, target: Option<&'static str>, chosen: Chosen) {
+    fn preview_target(&mut self, ui: &Ui, target: Option<&str>, chosen: Chosen<'_>) {
         match chosen {
             Chosen::Nothing => {}
             Chosen::Mode => self.preview.apply_immediately(None),
@@ -163,8 +212,9 @@ impl ThemePointing {
             // is pointed at.
             Chosen::Theme(slug) => self
                 .preview
-                .apply_immediately(target.filter(|&target| target == slug)),
+                .apply_immediately(target.filter(|&target| target == slug).map(str::to_owned)),
         }
+        let target = target.map(str::to_owned);
         if target == *self.preview.applied() {
             self.preview.apply_immediately(target);
             return;
@@ -192,6 +242,7 @@ fn pointer_used(ui: &Ui) -> bool {
 pub(super) fn show(
     ui: &mut Ui,
     theme: &mut ThemeConfig,
+    custom: &CustomThemesConfig,
     pointing: &mut ThemePointing,
     shape: ChromeShape,
     access: ThemeAccess,
@@ -222,14 +273,24 @@ pub(super) fn show(
         chose: keys.chose[list],
     });
 
+    let choices = theme_choices(custom);
     // Not `dark_name`: the deprecated `name` key wins over its default.
-    let dark = themes::by_slug(theme.effective_dark_name());
-    let sample = dark.filter(|_| theme.mode != ThemeMode::Light);
-    let dark_list = show_list(ui, shape, ThemeList::Dark, dark_keys, dark, sample);
+    let dark = custom.resolve(theme.effective_dark_name());
+    let sample = dark.as_deref().filter(|_| theme.mode != ThemeMode::Light);
+    let dark_list = show_list(
+        ui,
+        shape,
+        ThemeList::Dark,
+        dark_keys,
+        &choices,
+        dark.as_deref(),
+        sample,
+    );
     if let Some(picked) = dark_list.picked() {
+        let picked = &picked.theme;
         chosen = Chosen::Theme(&picked.slug);
         // Choosing the theme in use changes nothing, however it is named.
-        if dark.is_none_or(|dark| dark.slug != picked.slug) {
+        if dark.as_ref().is_none_or(|dark| dark.slug != picked.slug) {
             str::clone_into(&picked.slug, &mut theme.dark_name);
             // Left set, `name` would override a choice of the default theme.
             theme.name = None;
@@ -237,12 +298,21 @@ pub(super) fn show(
     }
     ui.add_space(8.0);
 
-    let light = themes::by_slug(&theme.light_name);
-    let sample = light.filter(|_| theme.mode == ThemeMode::Light);
-    let light_list = show_list(ui, shape, ThemeList::Light, light_keys, light, sample);
+    let light = custom.resolve(&theme.light_name);
+    let sample = light.as_deref().filter(|_| theme.mode == ThemeMode::Light);
+    let light_list = show_list(
+        ui,
+        shape,
+        ThemeList::Light,
+        light_keys,
+        &choices,
+        light.as_deref(),
+        sample,
+    );
     if let Some(picked) = light_list.picked() {
+        let picked = &picked.theme;
         chosen = Chosen::Theme(&picked.slug);
-        if light.is_none_or(|light| light.slug != picked.slug) {
+        if light.as_ref().is_none_or(|light| light.slug != picked.slug) {
             str::clone_into(&picked.slug, &mut theme.light_name);
         }
     }
@@ -273,32 +343,35 @@ fn show_mode_selector(ui: &mut Ui, mode: &mut ThemeMode) {
 
 /// One list of every theme under its label, with the colour `sample` between
 /// them.
-fn show_list(
+fn show_list<'a>(
     ui: &mut Ui,
     shape: ChromeShape,
     list: ThemeList,
     input: ListInput,
+    choices: &'a [ThemeChoice],
     chosen: Option<&ThemePalette>,
     sample: Option<&ThemePalette>,
-) -> ListUse<'static, &'static ThemePalette> {
+) -> ListUse<'a, ThemeChoice> {
     ui.label(list.label());
     ui.add_space(4.0);
     if let Some(theme) = sample {
         show_theme_preview(ui, theme);
         ui.add_space(4.0);
     }
-    let themes = themes::all_themes();
-    let chosen_at =
-        chosen.and_then(|chosen| themes.iter().position(|theme| theme.slug == chosen.slug));
+    let chosen_at = chosen.and_then(|chosen| {
+        choices
+            .iter()
+            .position(|choice| choice.theme.slug == chosen.slug)
+    });
     ui.push_id(list.id_salt(), |ui| {
         let chosen_row = chosen_at.unwrap_or(0);
-        one_stop_list(ui, themes, chosen_row, input, |ui, at, theme, stop| {
+        one_stop_list(ui, choices, chosen_row, input, |ui, at, choice, stop| {
             let state = if chosen_at == Some(at) {
                 RowState::Selected
             } else {
                 RowState::Idle
             };
-            let label = RowLabel::named(&*theme.name, list.row_name(&theme.name));
+            let label = RowLabel::named(&*choice.label, list.row_name(&choice.label));
             item_row_with_stop(ui, shape, state, stop, label, |_| {})
         })
     })
@@ -627,7 +700,7 @@ mod tests {
 
     use super::*;
     use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
-    use crate::gui::visual_preview::{PreviewTrigger, ThemeSource, VisualPreview};
+    use crate::gui::visual_preview::{PreviewTrigger, PreviewedTheme, VisualPreview};
 
     /// A window tall enough for both lists, and one that is not.
     const TALL: egui::Vec2 = egui::vec2(900.0, 4000.0);
@@ -962,13 +1035,29 @@ mod tests {
 
         /// The theme last previewed, and where it came from.
         fn previewed(&self) -> Option<(&str, ThemeSource)> {
-            self.preview()
-                .map(|(preview, _)| (preview.theme_slug.as_str(), preview.theme_source))
+            self.preview().map(|(preview, _)| shown(preview))
         }
 
         fn saved(&self) -> String {
             std::fs::read_to_string(&self.path).expect("read the config")
         }
+    }
+
+    /// Where a previewed theme came from.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ThemeSource {
+        Config,
+        Pointed,
+    }
+
+    /// The theme `preview` shows in a window that prefers dark, as the
+    /// Settings window of these tests does, and where it came from.
+    fn shown(preview: &VisualPreview) -> (&str, ThemeSource) {
+        let source = match preview.theme {
+            PreviewedTheme::Pointed(_) => ThemeSource::Pointed,
+            PreviewedTheme::Configured { .. } => ThemeSource::Config,
+        };
+        (&preview.theme.palette(ColorScheme::Dark).slug, source)
     }
 
     /// What is previewed while the theme at `slug` is pointed at.
@@ -1198,8 +1287,7 @@ mod tests {
         assert!(window.saved().contains("dracula"), "{}", window.saved());
         assert!(!window.saved().contains("nord"), "{}", window.saved());
         let committed = window.modal.committed_preview();
-        assert_eq!(committed.theme_slug, "dracula");
-        assert_eq!(committed.theme_source, ThemeSource::Config);
+        assert_eq!(shown(committed), drafted("dracula"));
         assert_eq!(window.previewed(), Some(pointed("nord")));
     }
 
@@ -1211,7 +1299,13 @@ mod tests {
 
         let (preview, trigger) = window.preview().expect("a preview");
         assert_eq!(trigger, PreviewTrigger::Edit);
-        assert_eq!(preview.theme_mode, ThemeMode::Dark);
+        assert!(matches!(
+            preview.theme,
+            PreviewedTheme::Configured {
+                mode: ThemeMode::Dark,
+                ..
+            }
+        ));
         assert_eq!(window.previewed(), Some(drafted(DEFAULT)));
     }
 
@@ -1221,10 +1315,9 @@ mod tests {
             .actions
             .iter()
             .filter_map(|action| match action {
-                SettingsAction::Preview(preview, _)
-                    if preview.theme_source == ThemeSource::Pointed =>
-                {
-                    Some(preview.theme_slug.as_str())
+                SettingsAction::Preview(preview, _) => {
+                    let (slug, source) = shown(preview);
+                    (source == ThemeSource::Pointed).then_some(slug)
                 }
                 _ => None,
             })
@@ -2210,5 +2303,152 @@ mod tests {
         assert_eq!(window.theme().light_name, "nord");
         assert_eq!(window.theme().name.as_deref(), Some("gruvbox-dark"));
         assert_eq!(window.theme().dark_name, "catppuccin-mocha");
+    }
+
+    /// A custom theme whose colours are all `level`, but for its background.
+    fn custom_table(name: &str, background: &str) -> String {
+        let ansi = ["\"#808080\""; 16].join(", ");
+        format!(
+            "[custom_themes.\"{name}\"]\nforeground = \"#e0e0e0\"\n\
+             background = \"{background}\"\nansi = [{ansi}]\n"
+        )
+    }
+
+    /// Three custom themes: one with the display name of a built-in theme, one
+    /// with a built-in theme's slug and one with a name of its own.
+    fn custom_themes_toml() -> String {
+        [
+            custom_table("mine", "#123456"),
+            custom_table("dracula", "#201020"),
+            custom_table("Nord", "#102010"),
+        ]
+        .concat()
+    }
+
+    const CUSTOM_LABELS: [&str; 3] = [
+        "Nord (custom)",
+        "dracula (custom, replaces the built-in)",
+        "mine (custom)",
+    ];
+
+    fn labels() -> Vec<String> {
+        CUSTOM_LABELS
+            .into_iter()
+            .map(str::to_owned)
+            .chain(
+                themes::all_themes()
+                    .iter()
+                    .filter(|theme| theme.slug != "dracula")
+                    .map(|theme| theme.name.to_string()),
+            )
+            .collect()
+    }
+
+    fn label_of(window: &Window, row: NodeId) -> &str {
+        window.node(row).label().expect("a named row")
+    }
+
+    #[test]
+    fn custom_themes_come_first_by_name_and_one_replaces_its_built_in() {
+        let window = Window::open(&custom_themes_toml());
+
+        for (list, suffix) in [(DARK, ", dark theme"), (LIGHT, ", light theme")] {
+            let rows: Vec<NodeId> = labels()
+                .iter()
+                .map(|label| window.control(&format!("{label}{suffix}")))
+                .collect();
+            let tops: Vec<f32> = rows.iter().map(|&row| window.bounds(row).top()).collect();
+            assert!(tops.is_sorted(), "{tops:?}");
+            for label in labels() {
+                assert!(window.painted(&label, list).place.is_positive(), "{label}");
+            }
+        }
+        assert!(!window.shows("Dracula"));
+    }
+
+    #[test]
+    fn a_custom_theme_is_chosen_by_keys_and_saved() {
+        let mut window = Window::open(&custom_themes_toml());
+        let mine = window.control("mine (custom), dark theme");
+        let first = window.control("Nord (custom), dark theme");
+
+        window.enter_dark_list_at_the_top(first);
+        window.key(Key::ArrowDown);
+        window.key(Key::ArrowDown);
+        assert_eq!(window.focus(), mine);
+        window.frame_after(1.0, Vec::new());
+        assert_eq!(window.previewed(), Some(pointed("mine")));
+        window.key(Key::Enter);
+
+        assert_eq!(window.theme().dark_name, "mine");
+        assert!(window.is_selected(mine));
+        window.activate("Apply");
+        assert!(
+            window.saved().contains("dark_name = \"mine\""),
+            "{}",
+            window.saved()
+        );
+    }
+
+    #[test]
+    fn each_list_stays_one_tab_stop_with_custom_rows() {
+        let mut window = Window::open(&custom_themes_toml());
+        window.enter_dark_list_at_the_top(window.control("Nord (custom), dark theme"));
+
+        window.key(Key::Tab);
+
+        let focused = label_of(&window, window.focus()).to_owned();
+        assert!(focused.ends_with(", light theme"), "{focused}");
+    }
+
+    #[test]
+    fn pointing_at_a_custom_row_previews_its_palette() {
+        let mut window = Window::open(&custom_themes_toml());
+
+        window.hover_row(LIGHT, "dracula (custom, replaces the built-in)");
+
+        let (preview, _) = window.preview().expect("a preview");
+        assert_eq!(shown(preview), pointed("dracula"));
+        assert_eq!(
+            preview.theme.palette(ColorScheme::Light).background,
+            (0x20, 0x10, 0x20)
+        );
+    }
+
+    #[test]
+    fn a_configured_custom_theme_is_the_selected_row_and_sample() {
+        let toml = format!("[theme]\ndark_name = \"mine\"\n{}", custom_themes_toml());
+        let window = Window::open(&toml);
+
+        assert!(window.is_selected(window.control("mine (custom), dark theme")));
+        assert!(window.fills.contains(&color((0x12, 0x34, 0x56))));
+    }
+
+    #[test]
+    fn a_long_name_or_one_with_control_characters_keeps_a_row_one_line() {
+        let long = "x".repeat(200);
+        let toml = [
+            custom_table(&long, "#123456"),
+            custom_table("a\\nb", "#201020"),
+            custom_table("c\\td", "#102010"),
+        ]
+        .concat();
+        let window = Window::open(&toml);
+        let plain = window.control("Nord, dark theme");
+        let height = window.bounds(plain).height();
+        let line = window.painted("Nord", DARK).place.height();
+
+        for name in [long.as_str(), "a\nb", "c\td"] {
+            let label = format!("{name} (custom)");
+            for (list, suffix) in [(DARK, ", dark theme"), (LIGHT, ", light theme")] {
+                let row = window.control(&format!("{label}{suffix}"));
+                let bounds = window.bounds(row);
+                assert!((bounds.height() - height).abs() < 0.5, "{name:?}");
+                assert!(bounds.right() <= window.size.x, "{name:?}");
+                let painted = window.painted(&label, list);
+                assert!(painted.place.height() < 1.5 * line, "{name:?}");
+                assert!(painted.place.right() <= bounds.right(), "{name:?}");
+            }
+        }
     }
 }

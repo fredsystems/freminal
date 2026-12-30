@@ -13,7 +13,7 @@
 //!
 //! Reverting a live preview is **not** a separate concept: closing the
 //! Settings window without applying simply previews the committed config
-//! again (`VisualPreview::from_config(&committed_config, os_preference)`).
+//! again (`VisualPreview::from_config(&committed_config)`).
 //! There is deliberately no `Revert*` variant anywhere in this file or in
 //! [`super::settings::SettingsAction`] -- treating revert as "preview the
 //! old state" is what makes a forgotten revert structurally impossible.
@@ -23,10 +23,11 @@
 //! directly with nothing to put it back. That bug class cannot recur here,
 //! because there is no per-option revert to forget.
 //!
-//! The theme is where applying a revert differs: the snapshot's theme slug is
-//! resolved with the Settings window's OS preference, while each window's
-//! committed theme follows its own, so ending a theme preview gives every
-//! window its own theme back instead of that one.
+//! The theme is where a snapshot is not one value for the whole app: in `auto`
+//! mode windows differ by their OS preference, so [`PreviewedTheme`] says what
+//! a window of either preference shows. A theme pointed at is shown by every
+//! window, and ending a theme preview gives every window its committed theme
+//! back.
 //!
 //! The font family/size/line-height triplet ([`FontPreview`]),
 //! and with it the one genuine exception to "every preview applies
@@ -54,6 +55,7 @@
 //! error) — see [`ShaderErrorRoute`] for how a preview-time failure is kept
 //! off the terminal windows' toast stack without weakening the toast
 //! behaviour a committed (Apply) failure still gets.
+use super::effective_theme::EffectiveTheme;
 use super::ligature_shaping::LigatureShaping;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::{
@@ -61,6 +63,9 @@ use freminal_common::config::{
     UnfocusedCursorStyle,
 };
 use freminal_common::gui_theme::StyleProfile;
+use freminal_common::themes::SharedTheme;
+#[cfg(test)]
+use freminal_common::themes::ThemePalette;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -228,13 +233,71 @@ impl ShaderPathChange {
     }
 }
 
-/// Where the theme of a [`VisualPreview`] came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ThemeSource {
-    /// The config, committed or drafted.
-    Config,
-    /// A row of the Theme tab that is pointed at and not chosen.
-    Pointed,
+/// The theme a preview shows, for a window of either operating-system
+/// preference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PreviewedTheme {
+    /// A row of the Theme tab that is pointed at and not chosen: every window
+    /// shows it.
+    Pointed(SharedTheme),
+    /// What a config, committed or drafted, shows: each window by its own
+    /// preference. The palettes are resolved, so that the same name with other
+    /// colours is another theme.
+    Configured {
+        /// The theme mode. Another mode is another theme choice, even where
+        /// it shows the same palettes.
+        mode: ThemeMode,
+        /// What a window whose operating system prefers dark shows.
+        dark_os: SharedTheme,
+        /// What a window whose operating system prefers light shows.
+        light_os: SharedTheme,
+    },
+}
+
+impl PreviewedTheme {
+    /// What `config` shows.
+    pub(super) fn from_config(config: &Config) -> Self {
+        Self::Configured {
+            mode: config.theme.mode,
+            dark_os: EffectiveTheme::resolve(config, ColorScheme::Dark).palette,
+            light_os: EffectiveTheme::resolve(config, ColorScheme::Light).palette,
+        }
+    }
+
+    /// What a window whose operating system prefers `os_preference` shows.
+    pub(super) const fn palette(&self, os_preference: ColorScheme) -> &SharedTheme {
+        match (self, os_preference) {
+            (Self::Pointed(palette), _)
+            | (
+                Self::Configured {
+                    dark_os: palette, ..
+                },
+                ColorScheme::Dark,
+            )
+            | (
+                Self::Configured {
+                    light_os: palette, ..
+                },
+                ColorScheme::Light,
+            ) => palette,
+        }
+    }
+}
+
+/// Stands for a pointed-at theme, which is what a test that sets a preview by
+/// hand means by one palette.
+#[cfg(test)]
+impl From<&'static ThemePalette> for PreviewedTheme {
+    fn from(palette: &'static ThemePalette) -> Self {
+        Self::Pointed(palette.into())
+    }
+}
+
+#[cfg(test)]
+impl From<std::sync::Arc<ThemePalette>> for PreviewedTheme {
+    fn from(palette: std::sync::Arc<ThemePalette>) -> Self {
+        Self::Pointed(palette.into())
+    }
 }
 
 /// The subset of [`Config`] that can be reflected live in the running app
@@ -254,18 +317,8 @@ pub(super) enum ThemeSource {
 /// debounced rather than applied immediately.
 #[derive(Debug, Clone)]
 pub struct VisualPreview {
-    /// The resolved active theme slug (`ThemeConfig::active_slug`), already
-    /// resolved against the OS dark/light preference for `ThemeMode::Auto`.
-    pub(super) theme_slug: String,
-
-    /// Where [`Self::theme_slug`] came from. A theme pointed at is previewed in
-    /// every window even when it is the committed one.
-    pub(super) theme_source: ThemeSource,
-
-    /// The theme mode (`ThemeConfig::mode`). Another mode is another theme
-    /// preview even when it resolves to the same slug: the windows with the
-    /// other OS preference may not.
-    pub(super) theme_mode: ThemeMode,
+    /// The theme, resolved.
+    pub(super) theme: PreviewedTheme,
 
     /// Background opacity (`UiConfig::background_opacity`).
     pub(super) background_opacity: f32,
@@ -332,9 +385,7 @@ impl PartialEq for VisualPreview {
     /// own epsilon-aware `PartialEq` (size, line height) for the same
     /// reason.
     fn eq(&self, other: &Self) -> bool {
-        self.theme_slug == other.theme_slug
-            && self.theme_source == other.theme_source
-            && self.theme_mode == other.theme_mode
+        self.theme == other.theme
             && (self.background_opacity - other.background_opacity).abs() < f32::EPSILON
             && self.transparent_background_colors == other.transparent_background_colors
             && self.profile == other.profile
@@ -353,13 +404,10 @@ impl PartialEq for VisualPreview {
 }
 
 impl VisualPreview {
-    /// Resolve the live-previewable subset of `config`, using `os_preference`
-    /// to resolve `ThemeMode::Auto` to a concrete slug.
-    pub(super) fn from_config(config: &Config, os_preference: ColorScheme) -> Self {
+    /// Resolve the live-previewable subset of `config`.
+    pub(super) fn from_config(config: &Config) -> Self {
         Self {
-            theme_slug: config.theme.active_slug(os_preference).to_string(),
-            theme_source: ThemeSource::Config,
-            theme_mode: config.theme.mode,
+            theme: PreviewedTheme::from_config(config),
             background_opacity: config.ui.background_opacity,
             transparent_background_colors: config.ui.transparent_background_colors.clone(),
             profile: config.chrome.profile,
@@ -383,11 +431,10 @@ impl VisualPreview {
         }
     }
 
-    /// This preview with the theme at `slug`, pointed at, in place of its own.
-    pub(super) fn with_pointed_theme(self, slug: &str) -> Self {
+    /// This preview with `palette`, pointed at, in place of its own theme.
+    pub(super) fn with_pointed_theme(self, palette: SharedTheme) -> Self {
         Self {
-            theme_slug: slug.to_owned(),
-            theme_source: ThemeSource::Pointed,
+            theme: PreviewedTheme::Pointed(palette),
             ..self
         }
     }
@@ -404,12 +451,7 @@ impl VisualPreview {
     /// `settings_dispatch.rs`).
     pub(super) fn diff_from(&self, previous: &Self) -> VisualPreviewDiff {
         VisualPreviewDiff {
-            theme_slug: (self.theme_slug != previous.theme_slug
-                || self.theme_source != previous.theme_source
-                || self.theme_mode != previous.theme_mode)
-                .then(|| self.theme_slug.clone()),
-            theme_source: self.theme_source,
-            theme_mode: self.theme_mode,
+            theme: (self.theme != previous.theme).then(|| self.theme.clone()),
             background_opacity: ((self.background_opacity - previous.background_opacity).abs()
                 > f32::EPSILON)
                 .then_some(self.background_opacity),
@@ -463,13 +505,9 @@ impl VisualPreview {
 /// two snapshots, and the new value each one should take on.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct VisualPreviewDiff {
-    /// `Some(new_slug)` if the active theme, where it came from, or the theme
-    /// mode changed.
-    pub(super) theme_slug: Option<String>,
-    /// Where the new theme came from.
-    pub(super) theme_source: ThemeSource,
-    /// The theme mode of the new preview.
-    pub(super) theme_mode: ThemeMode,
+    /// `Some(new_theme)` if what a window shows, where it came from, or the
+    /// theme mode changed.
+    pub(super) theme: Option<PreviewedTheme>,
     /// `Some(new_opacity)` if the background opacity changed.
     pub(super) background_opacity: Option<f32>,
     /// `Some(new_list)` if the configured transparent background colours
@@ -841,6 +879,7 @@ mod tests {
         BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition, ThemeMode,
         UnfocusedCursorStyle,
     };
+    use freminal_common::custom_theme::{CustomTheme, ThemeColor};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -855,32 +894,62 @@ mod tests {
     #[test]
     fn from_config_resolves_dark_mode_directly() {
         let cfg = config_with_theme(ThemeMode::Dark, "nord", "catppuccin-latte");
-        let preview = VisualPreview::from_config(&cfg, ColorScheme::Light);
-        assert_eq!(preview.theme_slug, "nord");
+        let preview = VisualPreview::from_config(&cfg);
+        assert_eq!(shown_slugs(&preview), ["nord", "nord"]);
     }
 
     #[test]
     fn from_config_resolves_light_mode_directly() {
         let cfg = config_with_theme(ThemeMode::Light, "nord", "catppuccin-latte");
-        let preview = VisualPreview::from_config(&cfg, ColorScheme::Dark);
-        assert_eq!(preview.theme_slug, "catppuccin-latte");
+        let preview = VisualPreview::from_config(&cfg);
+        assert_eq!(
+            shown_slugs(&preview),
+            ["catppuccin-latte", "catppuccin-latte"]
+        );
     }
 
     #[test]
     fn from_config_auto_mode_honours_os_color_scheme() {
         let cfg = config_with_theme(ThemeMode::Auto, "nord", "catppuccin-latte");
 
-        let dark = VisualPreview::from_config(&cfg, ColorScheme::Dark);
-        assert_eq!(
-            dark.theme_slug, "nord",
-            "Auto mode with a dark OS must resolve to the dark theme"
-        );
+        let preview = VisualPreview::from_config(&cfg);
 
-        let light = VisualPreview::from_config(&cfg, ColorScheme::Light);
+        assert_eq!(shown_slugs(&preview), ["nord", "catppuccin-latte"]);
+    }
+
+    /// What a window preferring dark, and one preferring light, shows.
+    fn shown_slugs(preview: &VisualPreview) -> [&str; 2] {
+        [ColorScheme::Dark, ColorScheme::Light].map(|os| &*preview.theme.palette(os).slug)
+    }
+
+    #[test]
+    fn new_colours_under_the_same_name_are_another_theme() {
+        let mut cfg = config_with_theme(ThemeMode::Dark, "mine", "catppuccin-latte");
+        cfg.custom_themes.set("mine".to_owned(), grey_theme(10));
+        let before = VisualPreview::from_config(&cfg);
+
+        cfg.custom_themes.set("mine".to_owned(), grey_theme(20));
+        let after = VisualPreview::from_config(&cfg);
+
+        assert_ne!(before, after);
+        assert_eq!(after.diff_from(&before).theme, Some(after.theme.clone()));
         assert_eq!(
-            light.theme_slug, "catppuccin-latte",
-            "Auto mode with a light OS must resolve to the light theme"
+            after.theme.palette(ColorScheme::Dark).background,
+            (20, 20, 20)
         );
+    }
+
+    fn grey_theme(level: u8) -> CustomTheme {
+        let grey = ThemeColor::new(level, level, level);
+        CustomTheme {
+            foreground: grey,
+            background: grey,
+            ansi: [grey; 16],
+            cursor: None,
+            cursor_text: None,
+            selection_bg: None,
+            selection_fg: None,
+        }
     }
 
     #[test]
@@ -888,7 +957,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.ui.background_opacity = 0.42;
         cfg.chrome.profile = StyleProfile::Retro;
-        let preview = VisualPreview::from_config(&cfg, ColorScheme::Light);
+        let preview = VisualPreview::from_config(&cfg);
         assert!((preview.background_opacity - 0.42).abs() < f32::EPSILON);
         assert_eq!(preview.profile, StyleProfile::Retro);
     }
@@ -909,7 +978,7 @@ mod tests {
         cfg.ui.background_image_mode = BackgroundImageMode::Tile;
         cfg.ui.hide_menu_bar = true;
 
-        let preview = VisualPreview::from_config(&cfg, ColorScheme::Light);
+        let preview = VisualPreview::from_config(&cfg);
         assert_eq!(preview.cursor.shape, CursorShapeConfig::Bar);
         assert!(!preview.cursor.blink);
         assert!(preview.cursor.trail);
@@ -930,7 +999,7 @@ mod tests {
         cfg.font.size = 16.5;
         cfg.font.line_height = 1.2;
 
-        let preview = VisualPreview::from_config(&cfg, ColorScheme::Light);
+        let preview = VisualPreview::from_config(&cfg);
         assert_eq!(preview.font.family.as_deref(), Some("JetBrains Mono"));
         assert!((preview.font.size - 16.5).abs() < f32::EPSILON);
         assert!((preview.font.line_height - 1.2).abs() < f32::EPSILON);
@@ -947,7 +1016,7 @@ mod tests {
         cfg.tabs.position = TabBarPosition::Bottom;
         cfg.progress.enabled = false;
 
-        let preview = VisualPreview::from_config(&cfg, ColorScheme::Light);
+        let preview = VisualPreview::from_config(&cfg);
         assert_eq!(
             preview.background_image_path,
             Some(PathBuf::from("/tmp/bg.png"))
@@ -1012,7 +1081,7 @@ mod tests {
 
     #[test]
     fn eq_uses_epsilon_for_opacity() {
-        let mut a = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let mut a = VisualPreview::from_config(&Config::default());
         let mut b = a.clone();
         a.background_opacity = 0.5;
         // Bit-different but well within float rounding of the same logical
@@ -1023,7 +1092,7 @@ mod tests {
 
     #[test]
     fn eq_uses_epsilon_for_background_image_opacity() {
-        let mut a = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let mut a = VisualPreview::from_config(&Config::default());
         let mut b = a.clone();
         a.background_image_opacity = 0.5;
         b.background_image_opacity = 0.5 + f32::EPSILON / 2.0;
@@ -1038,7 +1107,7 @@ mod tests {
         // same binade the existing epsilon tests use.  This is purely
         // exercising `FontPreview`'s `PartialEq`, not asserting anything
         // about realistic font sizes.
-        let mut a = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let mut a = VisualPreview::from_config(&Config::default());
         let mut b = a.clone();
         a.font.size = 0.5;
         b.font.size = 0.5 + f32::EPSILON / 2.0;
@@ -1049,8 +1118,7 @@ mod tests {
 
     #[test]
     fn diff_from_reports_only_changed_fields() {
-        let mut before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
-        before.theme_slug = "catppuccin-mocha".to_string();
+        let mut before = VisualPreview::from_config(&Config::default());
         before.background_opacity = 1.0;
         before.profile = StyleProfile::Modern;
 
@@ -1058,7 +1126,7 @@ mod tests {
         after.background_opacity = 0.5;
 
         let diff = after.diff_from(&before);
-        assert_eq!(diff.theme_slug, None);
+        assert_eq!(diff.theme, None);
         assert_eq!(diff.background_opacity, Some(0.5));
         assert_eq!(diff.profile, None);
         assert_eq!(diff.cursor_shape, None);
@@ -1084,7 +1152,7 @@ mod tests {
     /// must not mask or be masked by the others.
     #[test]
     fn diff_from_reports_each_cheap_visual_field_independently() {
-        let before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let before = VisualPreview::from_config(&Config::default());
 
         let mut after = before.clone();
         after.cursor.shape = CursorShapeConfig::Underline;
@@ -1120,7 +1188,7 @@ mod tests {
         assert_eq!(diff.background_image_mode, Some(BackgroundImageMode::Tile));
         assert_eq!(diff.hide_menu_bar, Some(after.hide_menu_bar));
         // Untouched top-level fields must stay unreported.
-        assert_eq!(diff.theme_slug, None);
+        assert_eq!(diff.theme, None);
         assert_eq!(diff.background_opacity, None);
         assert_eq!(diff.profile, None);
         assert_eq!(diff.font_family, None);
@@ -1132,7 +1200,7 @@ mod tests {
     /// be masked by (or mask) each other or the cheap fields.
     #[test]
     fn diff_from_reports_each_font_field_independently() {
-        let before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let before = VisualPreview::from_config(&Config::default());
 
         let mut after = before.clone();
         after.font.family = Some("Fira Code".to_string());
@@ -1147,7 +1215,7 @@ mod tests {
         assert_eq!(diff.font_size, Some(after.font.size));
         assert_eq!(diff.font_line_height, Some(after.font.line_height));
         // Untouched fields must stay unreported.
-        assert_eq!(diff.theme_slug, None);
+        assert_eq!(diff.theme, None);
         assert_eq!(diff.ligatures, None);
         assert_eq!(diff.hide_menu_bar, None);
     }
@@ -1158,7 +1226,7 @@ mod tests {
     /// case.
     #[test]
     fn diff_from_reports_font_family_reset_to_default() {
-        let mut before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let mut before = VisualPreview::from_config(&Config::default());
         before.font.family = Some("Fira Code".to_string());
 
         let mut after = before.clone();
@@ -1170,9 +1238,9 @@ mod tests {
 
     #[test]
     fn diff_from_reports_no_changes_when_equal() {
-        let preview = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let preview = VisualPreview::from_config(&Config::default());
         let diff = preview.diff_from(&preview);
-        assert_eq!(diff.theme_slug, None);
+        assert_eq!(diff.theme, None);
         assert_eq!(diff.background_opacity, None);
         assert_eq!(diff.transparent_background_colors, None);
         assert_eq!(diff.profile, None);
@@ -1199,7 +1267,7 @@ mod tests {
     /// be masked by (or mask) each other or the other fields.
     #[test]
     fn diff_from_reports_each_background_shader_gutter_and_tab_bar_field_independently() {
-        let before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let before = VisualPreview::from_config(&Config::default());
 
         let mut after = before.clone();
         after.background_image_path = Some(PathBuf::from("/tmp/bg.png"));
@@ -1223,7 +1291,7 @@ mod tests {
         assert_eq!(diff.tab_bar_position, Some(TabBarPosition::Bottom));
         assert_eq!(diff.progress_enabled, Some(after.progress_enabled));
         // Untouched fields must stay unreported.
-        assert_eq!(diff.theme_slug, None);
+        assert_eq!(diff.theme, None);
         assert_eq!(diff.hide_menu_bar, None);
         assert_eq!(diff.font_family, None);
     }
@@ -1234,7 +1302,7 @@ mod tests {
     /// `diff_from_reports_font_family_reset_to_default`.
     #[test]
     fn diff_from_reports_background_image_path_reset_to_cleared() {
-        let mut before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let mut before = VisualPreview::from_config(&Config::default());
         before.background_image_path = Some(PathBuf::from("/tmp/bg.png"));
 
         let mut after = before.clone();
@@ -1250,7 +1318,7 @@ mod tests {
     /// Same shape again, for the shader path.
     #[test]
     fn diff_from_reports_shader_path_reset_to_cleared() {
-        let mut before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let mut before = VisualPreview::from_config(&Config::default());
         before.shader_path = Some(PathBuf::from("/tmp/shader.glsl"));
 
         let mut after = before.clone();
@@ -1271,11 +1339,11 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_profile() {
         let mut committed = Config::default();
         committed.chrome.profile = StyleProfile::Modern;
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews Retro without applying.
         committed.chrome.profile = StyleProfile::Retro;
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         let preview_diff = previewed_preview.diff_from(&committed_preview);
         assert_eq!(
@@ -1304,11 +1372,11 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_cursor_shape() {
         let mut committed = Config::default();
         committed.cursor.shape = CursorShapeConfig::Block;
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews Bar without applying.
         committed.cursor.shape = CursorShapeConfig::Bar;
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         let preview_diff = previewed_preview.diff_from(&committed_preview);
         assert_eq!(
@@ -1332,11 +1400,11 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_unfocused_cursor_style() {
         let mut committed = Config::default();
         committed.cursor.unfocused_style = UnfocusedCursorStyle::Hollow;
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews Hidden without applying.
         committed.cursor.unfocused_style = UnfocusedCursorStyle::Hidden;
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         let preview_diff = previewed_preview.diff_from(&committed_preview);
         assert_eq!(
@@ -1357,7 +1425,7 @@ mod tests {
     fn from_config_captures_transparent_background_colors() {
         let mut cfg = Config::default();
         cfg.ui.transparent_background_colors = vec!["red@0.5".to_owned(), "#00ff00".to_owned()];
-        let preview = VisualPreview::from_config(&cfg, ColorScheme::Light);
+        let preview = VisualPreview::from_config(&cfg);
         assert_eq!(
             preview.transparent_background_colors,
             cfg.ui.transparent_background_colors
@@ -1366,7 +1434,7 @@ mod tests {
 
     #[test]
     fn diff_from_reports_transparent_background_colors_independently() {
-        let before = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let before = VisualPreview::from_config(&Config::default());
         let mut after = before.clone();
         after.transparent_background_colors = vec!["red@0.5".to_owned()];
 
@@ -1376,7 +1444,7 @@ mod tests {
             Some(vec!["red@0.5".to_owned()])
         );
         assert_eq!(diff.background_opacity, None);
-        assert_eq!(diff.theme_slug, None);
+        assert_eq!(diff.theme, None);
         assert_eq!(diff.hide_menu_bar, None);
         assert_eq!(after.diff_from(&after).transparent_background_colors, None);
     }
@@ -1386,8 +1454,8 @@ mod tests {
     fn diff_from_reports_transparent_background_colors_cleared() {
         let mut configured = Config::default();
         configured.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
-        let before = VisualPreview::from_config(&configured, ColorScheme::Light);
-        let after = VisualPreview::from_config(&Config::default(), ColorScheme::Light);
+        let before = VisualPreview::from_config(&configured);
+        let after = VisualPreview::from_config(&Config::default());
 
         assert_eq!(
             after.diff_from(&before).transparent_background_colors,
@@ -1399,11 +1467,11 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_transparent_background_colors() {
         let mut committed = Config::default();
         committed.ui.transparent_background_colors = vec!["blue".to_owned()];
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews another list without applying.
         committed.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         assert_eq!(
             previewed_preview
@@ -1427,11 +1495,11 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_hide_menu_bar_setting() {
         let mut committed = Config::default();
         committed.ui.hide_menu_bar = false;
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews "hidden" without applying.
         committed.ui.hide_menu_bar = true;
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         let preview_diff = previewed_preview.diff_from(&committed_preview);
         assert_eq!(
@@ -1456,11 +1524,11 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_font_size() {
         let mut committed = Config::default();
         committed.font.size = 12.0;
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews a larger size without applying.
         committed.font.size = 18.0;
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         let preview_diff = previewed_preview.diff_from(&committed_preview);
         assert_eq!(
@@ -1484,11 +1552,11 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_gutter_position() {
         let mut committed = Config::default();
         committed.command_blocks.gutter = GutterPosition::Left;
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews "Off" without applying.
         committed.command_blocks.gutter = GutterPosition::Off;
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         let preview_diff = previewed_preview.diff_from(&committed_preview);
         assert_eq!(
@@ -1512,12 +1580,12 @@ mod tests {
     fn reverting_to_committed_config_restores_the_original_shader_path() {
         let mut committed = Config::default();
         committed.shader.path = Some(PathBuf::from("/tmp/good.glsl"));
-        let committed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let committed_preview = VisualPreview::from_config(&committed);
 
         // The user previews a different (possibly broken) shader without
         // applying.
         committed.shader.path = Some(PathBuf::from("/tmp/broken.glsl"));
-        let previewed_preview = VisualPreview::from_config(&committed, ColorScheme::Light);
+        let previewed_preview = VisualPreview::from_config(&committed);
 
         let preview_diff = previewed_preview.diff_from(&committed_preview);
         assert_eq!(

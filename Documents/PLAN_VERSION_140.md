@@ -1913,6 +1913,13 @@ if a test needs loosening, or if a paired preview and revert action appears.
   (`R79.19`). Also `79.C10`. _Tests:_ new colours under the same name reach every pane on Apply and
   Reload, those with a preset included; Cancel restores the old ones. _Stop:_ a lookup cannot reach the
   config.
+  **Done 2026-12-29.** A custom theme's palette is built once, when the config is read or the theme is set,
+  and shared from there. A name means the custom theme spelled exactly so, or else the built-in slug. The
+  lists show custom themes first, marked "(custom)", or "(custom, replaces the built-in)" with that built-in
+  left out, so `R79.19` leaves no known gap. Cursor text defaults to the background, or to a readable colour
+  where the background cannot be read on the cursor. The selection helper is in `themes.rs`, which was not
+  listed; files that only took a new signature are `tab_spawning.rs`, `preset_picker.rs`, `layout_ops.rs`,
+  `group_editor.rs`, `mod.rs` and tests in `menu.rs`, `frame_drain.rs` and `menu_bar_visibility.rs`.
 - **79.6 — The rest of the config checklist.** _Files:_ `config_example.toml`,
   `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix theme options are fixed lists
   today and must accept custom names. _Tests:_ `cargo xtask site-data`, the Nix linters, and a real
@@ -1990,7 +1997,7 @@ comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
 ### Task 79 hands-on steps
 
 For the maintainer's one validation run of v0.14.0. **Nobody has seen any of this on screen yet**: it has
-been checked only by automated tests. The steps cover 79.1 to 79.2; the theme editor's are added with 79.8.
+been checked only by automated tests. The steps cover 79.1 to 79.5; the theme editor's are added with 79.8.
 
 _Setup._ Put this in a file, for example `/tmp/theme-test.toml`:
 
@@ -2026,6 +2033,39 @@ steps in order. Everything said about `main` comes from reading its code; the st
 7. **Do:** open Settings again, point at a few themes without clicking, then press Cancel. **Expect:**
    Settings closes without asking about unsaved changes. **On `main`:** passes; pointing does nothing there.
 
+_Custom themes (79.5)._ Quit, put this in the same file instead, and start freminal the same way:
+
+```toml
+[theme]
+mode = "dark"
+dark_name = "mine"
+
+[custom_themes.mine]
+foreground = "#f0e6d2"
+background = "#3a0d0d"
+ansi = [
+  "#000000", "#cc4444", "#44cc44", "#cccc44", "#4444cc", "#cc44cc", "#44cccc", "#cccccc",
+  "#555555", "#ff6666", "#66ff66", "#ffff66", "#6666ff", "#ff66ff", "#66ffff", "#ffffff",
+]
+
+[custom_themes.dracula]
+foreground = "#d2f0d2"
+background = "#0d3a0d"
+ansi = [
+  "#000000", "#cc4444", "#44cc44", "#cccc44", "#4444cc", "#cc44cc", "#44cccc", "#cccccc",
+  "#555555", "#ff6666", "#66ff66", "#ffff66", "#6666ff", "#ff66ff", "#66ffff", "#ffffff",
+]
+```
+
+1. **Do:** look at the terminal, the tab bar and the menus, and select some text. **Expect:** a dark red
+   background, and everything readable. **On `main`:** fails; the unknown theme name stops freminal.
+2. **Do:** open Settings, Theme tab. **Expect:** "dracula (custom, replaces the built-in)" and "mine (custom)"
+   come first, "mine (custom)" is selected, and there is no plain "Dracula". **On `main`:** cannot be tried.
+3. **Do:** point at the custom dracula, then move off and press Cancel. **Expect:** the terminal turns dark
+   green, then dark red again. **On `main`:** cannot be tried.
+4. **Do:** in the file, change `mine`'s background to `#0d0d3a`, save, and choose Reload Config from the menu.
+   **Expect:** open terminals turn dark blue at once. **On `main`:** cannot be tried.
+
 _A question only the maintainer can answer:_ does the 200 ms pause before a preview feel right? It is there
 so that crossing the list cannot flash the terminals (`79.C6`), and it bounds the changes pointing causes to
 five a second. A shorter pause weakens that bound.
@@ -2039,7 +2079,7 @@ _Left out on purpose,_ because automated tests cover them:
 - A pane whose preset sets the theme it shows keeps it while others preview.
 - The old `[theme] name` key: Settings shows that theme, and another can be chosen (`79.C1`, `79.C8`).
 - A config managed by another tool: nothing can be chosen or previewed, and Page Up and Page Down scroll.
-- Two windows with different light or dark preferences in `auto` mode (`79.C2`).
+- Two windows with different light or dark preferences in `auto` mode (`79.C2`, `79.C10`).
 - Enter or Space held on a button while the pointer rests on a theme (`79.C6`).
 
 ### Task 79 cleanup entries
@@ -2085,14 +2125,15 @@ From the review of 79.1 to 79.4 (2026-12-29):
   (`settings_dispatch.rs`, `window.rs`). The preview holds one theme, that of the Settings window's
   preference. So a theme drafted for the other one is not shown in the windows that would use it, and
   after an OS switch during a preview they keep the old preview. Also on `main`. _Fix:_ preview each
-  window's own drafted theme. _Verified by_ `two_schemes` tests of both cases. _Home:_ 79.5, which
-  replaces that field.
+  window's own drafted theme. _Verified by_ `two_schemes` tests of both cases. _Fixed in 79.5._
 - **`79.C11` — Two custom themes can differ only by spaces around their names** (`custom_theme.rs`), and
   look the same in a list. _Fix:_ the editor trims a new name and refuses one that then matches another;
   a config that already holds both still loads. _Home:_ 79.7.
 
 Accepted:
 
+- A pane whose preset sets a custom theme does not preview an edit of that theme's colours; it gets them on
+  Apply. A pane whose preset sets its theme never previews (`R79.1` changes only the global theme).
 - A misspelled optional key in a theme is ignored, as in presets.
 - Switching the mode or resetting to defaults can move the rows a little under a resting pointer, and the
   theme now under it is then previewed. This is not a missed case of `79.C6`: it happens once, after the
