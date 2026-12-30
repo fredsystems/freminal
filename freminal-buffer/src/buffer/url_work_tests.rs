@@ -228,3 +228,28 @@ fn a_url_cut_into_many_tags_is_compared_once_a_row_with_the_last_frame() {
     // Once in the merge, and once more in the cross-check debug builds do.
     assert!(work.url_texts_compared <= 2 * ROWS, "{work:?}");
 }
+
+#[test]
+fn an_edit_of_the_first_line_searches_each_wrapped_line_once() {
+    const WIDTH: usize = 40;
+    const LINES: usize = 4;
+    let mut buf = Buffer::new(WIDTH, 2 * LINES);
+    let url = |nth: usize| format!("https://example.com/{nth}/{}", "a".repeat(WIDTH));
+    for nth in 0..LINES {
+        let line: Vec<TChar> = url(nth).chars().map(TChar::from).collect();
+        buf.insert_text(&line);
+        if nth + 1 < LINES {
+            buf.handle_lf();
+            buf.handle_cr();
+        }
+    }
+    let _ = buf.visible_as_tchars_and_tags(0);
+
+    buf.set_cursor_pos(Some(30), Some(0));
+    buf.insert_text(&[TChar::from('b')]);
+    let work = flatten_work(&mut buf);
+    assert_eq!(work.lines_searched, LINES, "{work:?}");
+
+    let merged = buf.visible_as_tchars_and_tags(0);
+    assert_eq!(merged, buf.visible_as_tchars_and_tags_full_merge(0));
+}

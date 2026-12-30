@@ -98,6 +98,18 @@ fn a_row_at_the_limit_is_searched_and_one_byte_more_is_not() {
 }
 
 #[test]
+fn a_row_of_single_byte_cells_has_the_same_limit() {
+    let link = "https://example.com ";
+    let mut buf = Buffer::new(MAX_ROW_SCAN_BYTES, 2);
+    buf.insert_text(&text(&format!("{link:b<MAX_ROW_SCAN_BYTES$}")));
+    assert_eq!(links(&mut buf), vec!["https://example.com"]);
+
+    let mut buf = Buffer::new(MAX_ROW_SCAN_BYTES + 1, 2);
+    buf.insert_text(&text(&format!("{link:b<MAX_ROW_SCAN_BYTES$}b")));
+    assert_eq!(links(&mut buf), Vec::<String>::new());
+}
+
+#[test]
 fn a_row_over_the_limit_leaves_other_lines_their_links() {
     let mut buf = Buffer::new(40, 3);
     write_blocks(&mut buf, &url_of(MAX_ROW_SCAN_BYTES + 1), 1024);

@@ -1881,8 +1881,11 @@ impl Buffer {
         // full, from-scratch merge must not consume that gated result —
         // recompute Step 1 with gating disabled first. When
         // `reuse_available` was already `false`, `refined_auto_urls` is
-        // already fully (ungated) correct and reused as-is.
-        let full_refined_auto_urls = if reuse_available {
+        // already fully (ungated) correct and reused as-is. So it is when the
+        // merge floor is row 0: only a group that ends at or before the floor
+        // is skipped, and none does. That is every edit of the first line, so
+        // recomputing there would search each wrapped line twice.
+        let full_refined_auto_urls = if reuse_available && merge_floor != Some(0) {
             Self::refresh_row_cache_and_refine_wrapped_urls(
                 rows,
                 cache,
@@ -3395,27 +3398,42 @@ impl RowUrlText {
 
     /// Append the text of the entry at `char_idx`, or give the row up when it
     /// is too long to search.
+    ///
+    /// One byte is appended without looking at the limit, because this runs for
+    /// every cell of every changed row. [`Self::search`] looks again, and until
+    /// then such a row is over the limit by at most a byte a cell.
     #[inline]
     fn push(&mut self, text: &[u8], char_idx: usize) {
-        if self.bytes.len() + text.len() > url_detect::MAX_ROW_SCAN_BYTES {
-            *self = Self {
-                bytes: Vec::new(),
-                byte_to_char: Vec::new(),
-                scan: RowUrlScan::TooLong,
-            };
-            return;
-        }
         // `char_idx` fits in u32 for any reasonable row width; saturate
         // defensively. Rows never exceed a few thousand cells.
         let char_idx = u32::try_from(char_idx).unwrap_or(u32::MAX);
-        for &byte in text {
+        if let &[byte] = text {
             self.bytes.push(byte);
             self.byte_to_char.push(char_idx);
+        } else if self.bytes.len() + text.len() > url_detect::MAX_ROW_SCAN_BYTES {
+            self.give_up();
+        } else {
+            self.bytes.extend_from_slice(text);
+            self.byte_to_char
+                .extend(std::iter::repeat_n(char_idx, text.len()));
         }
+    }
+
+    /// Drop the text of a row that is too long to search.
+    #[cold]
+    fn give_up(&mut self) {
+        *self = Self {
+            bytes: Vec::new(),
+            byte_to_char: Vec::new(),
+            scan: RowUrlScan::TooLong,
+        };
     }
 
     /// Find the row's URLs, and note a scheme the end of the row may split.
     fn search(&mut self) -> Box<[AutoUrlRange]> {
+        if self.bytes.len() > url_detect::MAX_ROW_SCAN_BYTES {
+            self.give_up();
+        }
         if self.scan != RowUrlScan::Searched || self.bytes.is_empty() {
             return Box::default();
         }
@@ -3492,12 +3510,14 @@ pub(in crate::buffer) struct UrlWork {
     pub group_row_visits: usize,
     /// Pairs of URLs whose text [`SameUrls`] read.
     pub url_texts_compared: usize,
+    /// Soft-wrapped lines [`redetect_urls_for_group`] searched.
+    pub lines_searched: usize,
 }
 
 #[cfg(test)]
 thread_local! {
     pub(in crate::buffer) static URL_WORK: std::cell::Cell<UrlWork> =
-        const { std::cell::Cell::new(UrlWork { splice_steps: 0, group_row_visits: 0, url_texts_compared: 0 }) };
+        const { std::cell::Cell::new(UrlWork { splice_steps: 0, group_row_visits: 0, url_texts_compared: 0, lines_searched: 0 }) };
 }
 
 #[cfg(test)]
@@ -3556,6 +3576,8 @@ fn redetect_urls_for_group(
     }
     let group_total_len = group_bytes.len();
 
+    #[cfg(test)]
+    record_url_work(|work| work.lines_searched += 1);
     let matches = url_detect::find_urls_bytes(&group_bytes);
 
     if matches.is_empty() {

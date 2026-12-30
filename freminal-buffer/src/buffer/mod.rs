@@ -35,7 +35,7 @@ pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;
 pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
-pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
+pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry, RowUrlScan};
 pub use history_epoch::HistoryEpoch;
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use multicell::MulticellBlock;
