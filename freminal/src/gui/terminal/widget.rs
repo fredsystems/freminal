@@ -4129,6 +4129,13 @@ impl FreminalTerminalWidget {
         } else {
             KeyIdentityTable::default()
         };
+        // The keys queued past egui are taken after this frame's input, and
+        // need to know where in it focus was lost.
+        if is_active_pane {
+            ui.input(|input_state| {
+                self.held_keys.note_focus_loss(&input_state.raw.events);
+            });
+        }
 
         if suppressors.any() {
             let request_scroll_repaint = if suppressors.scroll_passes_through(pane_focus_now) {

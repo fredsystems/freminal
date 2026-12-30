@@ -439,7 +439,13 @@ impl Live {
     /// Queue keypad `Enter`, which egui never sees, for the next frame to
     /// deliver.
     pub(super) fn queue_keypad_enter(&mut self, stroke: KeyStroke) {
-        let mut record = TestKey::ENTER.record(stroke, EventIndex::new(0));
+        self.queue_keypad_enter_at(stroke, 0);
+    }
+
+    /// [`Self::queue_keypad_enter`], as queued when `events_before` events
+    /// were in that frame.
+    pub(super) fn queue_keypad_enter_at(&mut self, stroke: KeyStroke, events_before: usize) {
+        let mut record = TestKey::ENTER.record(stroke, EventIndex::new(events_before));
         record.physical_key = PhysicalKey::Code(KeyCode::NumpadEnter);
         record.location = KeyLocation::Numpad;
         self.win.pending_raw_keys.push(RawKeyEvent { record });
@@ -1447,6 +1453,331 @@ mod tests {
             assert_eq!(live.keys_sent(), [], "{moved:?}");
             keypad(&mut live, KeyStroke::Press);
             assert_eq!(live.keys_sent(), [typed(b"\r")], "{moved:?}");
+        }
+    }
+
+    // Each letter is a frame of its own, from the very next one on.
+    #[test]
+    fn what_is_typed_from_the_frame_after_a_surface_closes_arrives_whole() {
+        let mut failures = Vec::new();
+        for (key, name, surfaces) in [
+            (TestKey::ESCAPE, "Escape", &ESCAPE_CLOSES[..]),
+            (TestKey::ENTER, "Enter", &ENTER_CLOSES[..]),
+        ] {
+            for &surface in surfaces {
+                let context = format!("{surface:?} closed by {name}");
+                let mut live = under(surface, b"");
+                live.stroke(key, KeyStroke::Press);
+                assert!(!is_open(&live), "setup: {context}");
+                for letter in ['a', 'b', 'c'] {
+                    live.stroke(TestKey::letter(letter), KeyStroke::Press);
+                }
+                let mut expected = vec![typed(b"a"), typed(b"b"), typed(b"c")];
+                if matches!(surface, Surface::Pane(PaneSurface::CommandHistory)) && name == "Enter"
+                {
+                    expected.insert(0, typed(b"ls"));
+                }
+                let sent = live.keys_sent();
+                if sent != expected {
+                    failures.push(format!("{context}: {sent:?}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    // The very next frame is the first one the terminal is free in.
+    #[test]
+    fn a_key_released_in_the_frame_after_it_closes_a_surface_is_never_the_programs() {
+        let [legacy, events] = PROGRAMS;
+        for (key, surfaces, programs) in [
+            (
+                TestKey::ESCAPE,
+                &ESCAPE_CLOSES[..],
+                [(legacy, &b"\x1b"[..]), (events, &b"\x1b[27u"[..])],
+            ),
+            (
+                TestKey::ENTER,
+                &ENTER_CLOSES[..],
+                [(legacy, &b"\r"[..]), (events, &b"\x1b[13u"[..])],
+            ),
+        ] {
+            for &surface in surfaces {
+                for (program, again) in programs {
+                    let context = format!("{surface:?}, program printed {program:?}");
+                    let mut live = under(surface, program);
+                    live.stroke(key, KeyStroke::Press);
+                    assert!(!is_open(&live), "setup: the key closes it: {context}");
+                    live.stroke(key, KeyStroke::Release);
+                    let answer = match (surface, key.key) {
+                        (Surface::Pane(PaneSurface::CommandHistory), Key::Enter) => {
+                            vec![typed(b"ls")]
+                        }
+                        _ => Vec::new(),
+                    };
+                    assert_eq!(live.keys_sent(), answer, "released: {context}");
+                    live.stroke(key, KeyStroke::Press);
+                    assert_eq!(live.keys_sent(), [typed(again)], "again: {context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_keypad_key_released_in_the_frame_after_a_surface_closes_is_never_the_programs() {
+        let [_, events] = PROGRAMS;
+        for surface in ESCAPE_CLOSES {
+            let mut live = under(surface, events);
+            live.queue_keypad_enter(KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            assert!(!is_open(&live), "setup: Escape closes {surface:?}");
+            keypad(&mut live, KeyStroke::Release);
+            assert_eq!(live.keys_sent(), [], "{surface:?}");
+        }
+    }
+
+    /// The program asks for every mouse event, in the SGR encoding.
+    const MOUSE_REPORTS: &[u8] = b"\x1b[?1003h\x1b[?1006h";
+
+    /// A window of two tabs, in a program that reports the mouse, with the
+    /// tab group editor open. Returns what it painted.
+    fn group_editor_over_mouse_reports() -> (Live, Ran) {
+        let mut live = Live::new(2);
+        live.program_prints(MOUSE_REPORTS);
+        sent_to_panes(&live);
+        live.click(egui::pos2(100.0, 700.0));
+        live.settle();
+        assert_eq!(
+            String::from_utf8_lossy(&sent_to_panes(&live))
+                .matches('<')
+                .count(),
+            2,
+            "setup: a press and a release are reported"
+        );
+        open_unsettled(&mut live, KeyAction::AddTabToNewGroup);
+        let shown = live.settle();
+        assert!(live.win.group_editor.is_some(), "setup: it is open");
+        sent_to_panes(&live);
+        (live, shown)
+    }
+
+    #[test]
+    fn the_click_outside_that_closes_the_group_editor_reaches_no_program() {
+        let (mut live, _) = group_editor_over_mouse_reports();
+        let outside = egui::pos2(900.0, 700.0);
+        live.frame(vec![Event::PointerMoved(outside)]);
+        live.frame(vec![button(outside, true)]);
+        assert!(
+            live.win.group_editor.is_none(),
+            "setup: the press closes it"
+        );
+        live.frame(vec![button(outside, false)]);
+        assert_eq!(String::from_utf8_lossy(&sent_to_panes(&live)), "");
+        for letter in ['a', 'b', 'c'] {
+            live.stroke(TestKey::letter(letter), KeyStroke::Press);
+        }
+        assert_eq!(String::from_utf8_lossy(&sent_to_panes(&live)), "abc");
+    }
+
+    fn secondary(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    // The right-click closes the editor and opens a tab's menu, in one frame
+    // or in two.
+    #[test]
+    fn a_menu_opened_by_the_click_that_closes_the_group_editor_holds_the_terminal() {
+        for frames in [1, 2] {
+            let (mut live, shown) = group_editor_over_mouse_reports();
+            let tab = shown.at("tab-b");
+            live.frame(vec![Event::PointerMoved(tab)]);
+            if frames == 1 {
+                live.frame(vec![secondary(tab, true), secondary(tab, false)]);
+            } else {
+                live.frame(vec![secondary(tab, true)]);
+                live.frame(vec![secondary(tab, false)]);
+            }
+            assert!(
+                live.win.group_editor.is_none(),
+                "setup: it closes: {frames}"
+            );
+            // The very next frame, and a later one.
+            live.stroke(TestKey::letter('a'), KeyStroke::Press);
+            let menu = live.settle();
+            assert!(menu.shows("Rename Tab\u{2026}"), "setup: open: {frames}");
+            live.stroke(TestKey::letter('b'), KeyStroke::Press);
+            assert_eq!(
+                String::from_utf8_lossy(&sent_to_panes(&live)),
+                "",
+                "{frames}"
+            );
+
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+            let closed = live.settle();
+            assert!(
+                !closed.shows("Rename Tab\u{2026}"),
+                "setup: closed: {frames}"
+            );
+            live.stroke(TestKey::letter('c'), KeyStroke::Press);
+            assert_eq!(
+                String::from_utf8_lossy(&sent_to_panes(&live)),
+                "c",
+                "{frames}"
+            );
+        }
+    }
+
+    /// Whether a key went down before or after the focus loss of its frame.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PressedAt {
+        BeforeFocusLoss,
+        AfterFocusLoss,
+    }
+
+    fn focus_lost_and_regained() -> Vec<Event> {
+        vec![Event::WindowFocused(false), Event::WindowFocused(true)]
+    }
+
+    // A key pressed before the window lost focus is released in another
+    // window, so it is not remembered. One pressed after it is.
+    #[test]
+    fn a_key_and_a_focus_loss_in_one_held_frame_are_taken_in_order() {
+        for (pressed, expected) in [
+            (PressedAt::BeforeFocusLoss, vec![typed(b"a")]),
+            (PressedAt::AfterFocusLoss, Vec::new()),
+        ] {
+            let mut live = running(b"");
+            live.gui.about_window_open = true;
+            live.settle();
+            let a = TestKey::letter('a');
+            let mut events = match pressed {
+                PressedAt::BeforeFocusLoss => Vec::new(),
+                PressedAt::AfterFocusLoss => focus_lost_and_regained(),
+            };
+            let record = a.push_events(KeyStroke::Press, &mut events);
+            if pressed == PressedAt::BeforeFocusLoss {
+                events.extend(focus_lost_and_regained());
+            }
+            live.win.pending_key_records.push(record);
+            live.frame(events);
+            live.gui.about_window_open = false;
+            live.settle();
+            assert_eq!(live.keys_sent(), [], "setup: {pressed:?}");
+            live.stroke(a, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), expected, "{pressed:?}");
+        }
+    }
+
+    /// Queue keypad `Enter` as pressed at `pressed` in a frame of
+    /// [`focus_lost_and_regained`].
+    fn queue_keypad_enter_around_focus_loss(live: &mut Live, pressed: PressedAt) {
+        let events_before = match pressed {
+            PressedAt::BeforeFocusLoss => 0,
+            PressedAt::AfterFocusLoss => focus_lost_and_regained().len(),
+        };
+        live.queue_keypad_enter_at(KeyStroke::Press, events_before);
+    }
+
+    const BOTH_ORDERS: [PressedAt; 2] = [PressedAt::BeforeFocusLoss, PressedAt::AfterFocusLoss];
+
+    fn repeat_after(pressed: PressedAt) -> Vec<Sent> {
+        match pressed {
+            PressedAt::BeforeFocusLoss => vec![typed(b"\r")],
+            PressedAt::AfterFocusLoss => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_keypad_key_and_a_focus_loss_in_one_held_frame_are_taken_in_order() {
+        for pressed in BOTH_ORDERS {
+            let mut live = running(b"");
+            live.gui.about_window_open = true;
+            live.settle();
+            queue_keypad_enter_around_focus_loss(&mut live, pressed);
+            live.frame(focus_lost_and_regained());
+            live.gui.about_window_open = false;
+            live.settle();
+            assert_eq!(live.keys_sent(), [], "setup: {pressed:?}");
+            keypad(&mut live, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), repeat_after(pressed), "{pressed:?}");
+        }
+    }
+
+    // The terminal is free as this frame begins: only the queue past egui is
+    // held back, by the menu that opens in it.
+    #[test]
+    fn a_keypad_key_and_a_focus_loss_as_a_menu_opens_are_taken_in_order() {
+        for pressed in BOTH_ORDERS {
+            let mut live = running(b"");
+            let at = egui::pos2(300.0, 300.0);
+            live.frame(vec![Event::PointerMoved(at)]);
+            queue_keypad_enter_around_focus_loss(&mut live, pressed);
+            let mut events = focus_lost_and_regained();
+            events.push(secondary(at, true));
+            live.frame(events);
+            assert!(context_menu_open(&live), "setup: {pressed:?}");
+            live.frame(vec![secondary(at, false)]);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+            live.settle();
+            live.win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("an active pane")
+                .view_state
+                .context_menu_pos = None;
+            live.settle();
+            assert_eq!(live.keys_sent(), [], "setup: {pressed:?}");
+            keypad(&mut live, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), repeat_after(pressed), "{pressed:?}");
+        }
+    }
+
+    // Where an earlier frame lost focus says nothing about a key of a later
+    // one, whether that one begins held back or free.
+    #[test]
+    fn an_earlier_focus_loss_does_not_count_against_a_later_keypad_key() {
+        for held_by in ["about window", "right-click menu"] {
+            let mut live = running(b"");
+            // Lost while held back, so that both ways of taking a frame have
+            // had a loss to remember.
+            live.gui.about_window_open = true;
+            live.settle();
+            live.frame(focus_lost_and_regained());
+            if held_by == "right-click menu" {
+                // The last frame held back loses focus too, and the next
+                // ones are free.
+                live.gui.about_window_open = false;
+                live.frame(focus_lost_and_regained());
+                assert_eq!(live.keys_sent(), [], "setup: {held_by}");
+                let at = egui::pos2(300.0, 300.0);
+                live.frame(vec![Event::PointerMoved(at)]);
+                live.queue_keypad_enter(KeyStroke::Press);
+                live.frame(vec![secondary(at, true)]);
+                assert!(context_menu_open(&live), "setup: {held_by}");
+                live.frame(vec![secondary(at, false)]);
+                live.win
+                    .tabs
+                    .active_tab_mut()
+                    .active_pane_mut()
+                    .expect("an active pane")
+                    .view_state
+                    .context_menu_pos = None;
+            } else {
+                keypad(&mut live, KeyStroke::Press);
+                live.gui.about_window_open = false;
+            }
+            live.settle();
+            assert_eq!(live.keys_sent(), [], "setup: {held_by}");
+            keypad(&mut live, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), [], "{held_by}");
         }
     }
 }

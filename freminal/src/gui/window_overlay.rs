@@ -174,7 +174,8 @@ pub(super) enum KeyboardOwner {
     Overlay(WindowOverlay),
     /// A menu-bar dropdown.
     Menu,
-    /// The tab bar's popup.
+    /// The tab bar's popup. An editor in the bar that is still open is an
+    /// [`Self::Overlay`].
     TabBarPopup,
     /// A tab being dragged, or cancelled with its press still held.
     TabDrag,
@@ -576,12 +577,19 @@ impl FreminalGui {
     /// Who has the keyboard in `win`, the first of:
     ///
     /// - an open dialog or editor, a menu, the tab bar's popup, a tab drag;
-    /// - a dialog or a drag that is ending in this frame;
+    /// - a dialog, an editor or a drag that is ending in this frame;
     /// - a surface of the focused pane;
     /// - an open filterable list;
     /// - the focused pane's terminal.
     ///
     /// A pane a zoom hides draws nothing, so its surfaces are passed over.
+    ///
+    /// The group editor is drawn by the tab bar, which reports its popup open
+    /// in the frame the editor closes, as that frame painted it. That report
+    /// does not count as a popup here: the editor is ending, and holds that
+    /// frame alone, so that what is typed in the next one arrives. A popup
+    /// opened in that same frame is covered by it, and its own report in the
+    /// frames after holds those.
     pub(super) fn keyboard_owner(
         &self,
         win: &PerWindowState,
@@ -593,7 +601,11 @@ impl FreminalGui {
         if samples.menu == MenuDropdown::Open {
             return KeyboardOwner::Menu;
         }
-        if samples.tab_popup == TabBarPopup::Open {
+        // An editor that is still open was returned above, so one that was open
+        // as the frame began has closed.
+        if samples.tab_popup == TabBarPopup::Open
+            && samples.held != Some(WindowOverlay::TabGroupEditor)
+        {
             return KeyboardOwner::TabBarPopup;
         }
         if samples.drag.drawn == TabBarDragState::Dragging {
@@ -950,6 +962,38 @@ mod tests {
             OverlayCover::Covered
         );
         assert!(!gui.modal_open(&win));
+    }
+
+    // The tab bar reports its popup open in the frame the group editor
+    // closes, which only that report's history tells apart.
+    #[test]
+    fn a_popup_report_from_the_group_editor_that_has_closed_is_a_closing_overlay() {
+        let (gui, win) = quiet_window();
+        let owner = |held| {
+            gui.keyboard_owner(
+                &win,
+                KeyboardSamples {
+                    held,
+                    menu: MenuDropdown::Closed,
+                    tab_popup: TabBarPopup::Open,
+                    drag: TabDrag {
+                        before_bar: TabBarDragState::Idle,
+                        drawn: TabBarDragState::Idle,
+                    },
+                },
+            )
+        };
+        assert_eq!(
+            owner(Some(WindowOverlay::TabGroupEditor)),
+            KeyboardOwner::ClosingOverlay(WindowOverlay::TabGroupEditor)
+        );
+        for held in [
+            None,
+            Some(WindowOverlay::TabRenameEditor),
+            Some(WindowOverlay::About),
+        ] {
+            assert_eq!(owner(held), KeyboardOwner::TabBarPopup, "{held:?}");
+        }
     }
 
     // ── one frame, in the order `App::update` runs it ───────────────

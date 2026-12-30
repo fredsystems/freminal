@@ -53,6 +53,17 @@ pub(in crate::gui) struct HeldKeys {
     /// Keys that went down while the terminal was held back. Their repeats
     /// and their release are dropped.
     withheld: Vec<PhysicalKey>,
+    /// Where, among the events of the frame being taken, the window last lost
+    /// focus. The queue past egui is taken after the terminal's frame, so it
+    /// is kept until then. See [`Self::note_focus_loss`].
+    focus_lost_at: Option<usize>,
+}
+
+/// Where among `events` the window last lost focus.
+fn last_focus_loss(events: &[Event]) -> Option<usize> {
+    events
+        .iter()
+        .rposition(|event| matches!(event, Event::WindowFocused(false)))
 }
 
 impl HeldKeys {
@@ -118,16 +129,29 @@ impl HeldKeys {
         events: &[Event],
         identities: &KeyIdentityTable,
     ) {
-        let focus_lost_at = events
-            .iter()
-            .rposition(|event| matches!(event, Event::WindowFocused(false)));
+        let focus_lost_at = last_focus_loss(events);
         if focus_lost_at.is_some() {
             self.forget_all();
         }
         for record in identities.records() {
-            if focus_lost_at.is_none_or(|lost_at| record.queued_at.get() > lost_at) {
-                self.withhold(record);
-            }
+            self.withhold_queued(record, focus_lost_at);
+        }
+    }
+
+    /// Note where the frame of `events` last lost focus, for the queue past
+    /// egui ([`RawKeyQueue::withhold`]). Call it in every frame that queue may
+    /// be taken in, whether the terminal is free or held back: a surface that
+    /// opens in a free frame holds that queue back.
+    pub(in crate::gui) fn note_focus_loss(&mut self, events: &[Event]) {
+        self.focus_lost_at = last_focus_loss(events);
+    }
+
+    /// [`Self::withhold`] a record of a frame that last lost focus at
+    /// `focus_lost_at`. One queued before that is not remembered: its release
+    /// goes to another window.
+    fn withhold_queued(&mut self, record: &KeyRecord, focus_lost_at: Option<usize>) {
+        if focus_lost_at.is_none_or(|lost_at| record.queued_at.get() > lost_at) {
+            self.withhold(record);
         }
     }
 
@@ -159,6 +183,7 @@ impl HeldKeys {
         Self {
             bound: keys,
             withheld: Vec::new(),
+            focus_lost_at: None,
         }
     }
 
@@ -185,10 +210,11 @@ impl<'a> RawKeyQueue<'a> {
     }
 
     /// Empty the queue while the terminal is held back, remembering every key
-    /// that went down in it.
+    /// that went down in it since the frame last lost focus.
     pub(in crate::gui) fn withhold(self) {
+        let focus_lost_at = self.held_keys.focus_lost_at;
         for event in self.pending.drain(..) {
-            self.held_keys.withhold(&event.record);
+            self.held_keys.withhold_queued(&event.record, focus_lost_at);
         }
     }
 

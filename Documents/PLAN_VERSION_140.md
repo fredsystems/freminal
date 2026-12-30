@@ -5277,6 +5277,8 @@ asserted as the exact bytes, with a terminal drawn.
   the frame whose shortcut opens search or history is item 3's, and 266.5 has to cover it (read, not run).
 - **266.4 — Item 5, only after 266.2 and 266.2b.** _Scope:_ `group_editor.rs`, and `window_overlay.rs` if the
   hold needs it. `abc` after the editor closes is `abc`.
+  **Done** in `window_overlay.rs`: the closing frame alone is held, and the redraw report is untouched. With the
+  extra frame gone and `HeldKeys` disabled, the group editor leaks releases and repeats; with it, none.
 - **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.
 - **266.6 — Callgrind, changelog, hands-on steps.**
 
@@ -5291,7 +5293,7 @@ asserted as the exact bytes, with a terminal drawn.
   266.2b's implementer; read, not run. The other keys are put in order with the focus loss; the keypad queue is
   not, although its records carry their position. _Impact:_ very low: if the key is still down when the window
   has focus again, its repeats are dropped until it is pressed anew. _Approach:_ skip a record queued before the
-  frame's last focus loss, as for the other keys. _Verify:_ by test, in both orders. **Home:** with 266.4.
+  frame's last focus loss, as for the other keys. _Verify:_ by test, in both orders. **Fixed** with 266.4.
 - **`266.C2` — a held Paste key can paste into the terminal after a surface closes.** _Found:_ 266.2's
   implementer; read, not run. **Home:** `FUTURE_PLANS.md` `B.133`, because the fix is in `freminal-windowing`,
   which this task does not touch, and because the record of withheld keys cannot see it.
