@@ -483,12 +483,11 @@ type PlaceholderCell<'a> = (usize, TChar, &'a FormatTag);
 
 /// Split the tag that holds the boundary before character `at` into two, so a
 /// tag ends at `at` and the next starts there. Nothing changes when a tag
-/// boundary is already there, or `at` is outside every tag.
+/// boundary is already there, or `at` is outside every tag. The tags ascend
+/// and do not overlap, so the one to split is found by binary search.
 fn split_tag_at(tags: &mut Vec<FormatTag>, at: usize) {
-    let Some(index) = tags.iter().position(|tag| tag.start < at && at < tag.end) else {
-        return;
-    };
-    let Some(head) = tags.get_mut(index) else {
+    let index = tags.partition_point(|tag| tag.end <= at);
+    let Some(head) = tags.get_mut(index).filter(|tag| tag.start < at) else {
         return;
     };
     let mut tail = head.clone();
@@ -1076,8 +1075,8 @@ impl RowRenderBasis<'_> {
     }
 }
 
-/// Compares the URLs of two windows' tags, reading the text of each pair of
-/// URLs once however many tags in a row carry it.
+/// Compares the URLs of two windows' tags, reading the text of a detected URL
+/// once a row however many tags carry it.
 ///
 /// A URL detected again is a new allocation with the old text, so the pointers
 /// differ and only the text tells. Terminal output chooses both the length of a
@@ -1085,8 +1084,11 @@ impl RowRenderBasis<'_> {
 /// the two.
 #[derive(Default)]
 struct SameUrls<'a> {
-    /// The last pair whose text was read and found equal.
-    equal: Option<(&'a Arc<Url>, &'a Arc<Url>)>,
+    /// The last two pairs whose text was read and found equal, the one used
+    /// last first. Two are needed because OSC 8 links can cut a detected URL
+    /// into pieces: between two pieces come other pairs, one of which may be
+    /// new each time.
+    equal: [Option<(&'a Arc<Url>, &'a Arc<Url>)>; 2],
 }
 
 impl<'a> SameUrls<'a> {
@@ -1094,18 +1096,22 @@ impl<'a> SameUrls<'a> {
         let (Some(a), Some(b)) = (a, b) else {
             return a.is_none() && b.is_none();
         };
-        if Arc::ptr_eq(a, b)
-            || self
-                .equal
-                .is_some_and(|(x, y)| Arc::ptr_eq(a, x) && Arc::ptr_eq(b, y))
-        {
+        if Arc::ptr_eq(a, b) {
+            return true;
+        }
+        let known = self
+            .equal
+            .iter()
+            .position(|pair| pair.is_some_and(|(x, y)| Arc::ptr_eq(a, x) && Arc::ptr_eq(b, y)));
+        if let Some(known) = known {
+            self.equal.swap(0, known);
             return true;
         }
         #[cfg(test)]
         record_url_work(|work| work.url_texts_compared += 1);
         let same = a == b;
         if same {
-            self.equal = Some((a, b));
+            self.equal = [Some((a, b)), self.equal[0]];
         }
         same
     }

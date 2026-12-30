@@ -230,6 +230,36 @@ fn a_url_cut_into_many_tags_is_compared_once_a_row_with_the_last_frame() {
 }
 
 #[test]
+fn a_url_cut_up_by_osc8_links_is_compared_once_a_row_with_the_last_frame() {
+    const WIDTH: usize = 100;
+    const LINKS: usize = 40;
+    // Every second character of the URL's tail is an OSC 8 link, opened anew.
+    let write = |buf: &mut Buffer| {
+        buf.set_cursor_pos(Some(0), Some(0));
+        let url = "https://example.com/".chars().chain(['a'; 2 * LINKS]);
+        for (nth, character) in url.enumerate() {
+            let osc8 = nth >= 20 && nth % 2 == 1;
+            buf.set_format(FormatTag {
+                url: osc8.then(|| link("https://declared.example")),
+                ..FormatTag::default()
+            });
+            buf.insert_text(&[TChar::from(character)]);
+        }
+    };
+    let mut buf = Buffer::new(WIDTH, 2);
+    write(&mut buf);
+    let (_chars, _tags, _offsets, url_tags) = buf.visible_as_tchars_and_tags(0);
+    assert_eq!(url_tags.len(), 2 * LINKS, "setup");
+
+    write(&mut buf);
+    let work = flatten_work(&mut buf);
+    // Each OSC 8 link is a pair of its own; the detected URL is one more.
+    assert!(work.url_texts_compared > LINKS, "setup: {work:?}");
+    // Once in the merge, and once more in the cross-check debug builds do.
+    assert!(work.url_texts_compared <= 2 * (LINKS + 1), "{work:?}");
+}
+
+#[test]
 fn an_edit_of_the_first_line_searches_each_wrapped_line_once() {
     const WIDTH: usize = 40;
     const LINES: usize = 4;

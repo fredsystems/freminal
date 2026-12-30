@@ -150,6 +150,20 @@ fn a_wrapped_line_at_the_limit_is_searched_and_one_byte_more_is_not() {
 }
 
 #[test]
+fn a_wrapped_line_over_the_limit_keeps_links_that_reach_no_row_end() {
+    let columns = 100;
+    let link = "https://example.com ";
+    let len = MAX_WRAPPED_LINE_SCAN_BYTES + 1;
+    let mut buf = Buffer::new(columns, len.div_ceil(40 * columns) + 1);
+    write_blocks(
+        &mut buf,
+        &format!("{link}{}", "b".repeat(len - link.len())),
+        40,
+    );
+    assert_eq!(links(&mut buf), vec!["https://example.com"]);
+}
+
+#[test]
 fn a_wrapped_line_with_a_row_over_the_limit_does_not_join_the_text_around_it() {
     let mut buf = Buffer::new(8, 5);
     // Row 0 is the start of a URL, row 1 is too long to search, row 2 is text.

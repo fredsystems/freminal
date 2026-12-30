@@ -2,6 +2,6 @@ kind = "changed"
 area = "terminal"
 summary = "Plain-text URLs longer than 8192 bytes are no longer made clickable."
 details = """
-Text is also not searched for URLs when one row holds more than 8192 bytes or one wrapped line more than
-65,536. The text can still be selected and copied, and links that a program marks itself (OSC 8) work as before.
+Text is also not searched for URLs when one row holds more than 8192 bytes. A wrapped line of more than 65,536
+bytes gets no links when a URL may run from one of its rows into the next. The text can still be selected and copied, and links that a program marks itself (OSC 8) work as before.
 """

@@ -1508,13 +1508,14 @@ fn bench_flatten_wrapped_url_heavy(c: &mut Criterion) {
 //
 // Terminal output chooses how much text a cell holds (a text sizing block
 // holds up to 4096 bytes) and how many URLs are in it. Each ID updates every
-// row of a populated window and flattens it, which is the most one update can
-// cost. The cost is bounded by the limits in `url_detect`; `prose` is the
-// ordinary screen to read the others against.
+// row of a populated window and flattens it. Each row is a line of its own;
+// rows that wrap into one another are not covered. The cost is bounded by the
+// limits in `url_detect`; `prose` is the ordinary screen to read the others
+// against.
 //
 // - `prose`: 200x50 of ordinary text, no URLs.
-// - `dense_urls`: every row at the row limit, filled with the shortest URLs.
-// - `closers`: every row at the row limit, one URL ending in closing brackets.
+// - `dense_urls`: every row just under the row limit, filled with the shortest URLs.
+// - `closers`: every row just under the row limit, one URL ending in closing brackets.
 // - `over_limit`: every row far past the row limit.
 // ---------------------------------------------------------------
 fn bench_flatten_url_hostile(c: &mut Criterion) {

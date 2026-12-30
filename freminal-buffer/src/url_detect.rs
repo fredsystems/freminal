@@ -34,8 +34,8 @@ use std::sync::LazyLock;
 ///
 /// RFC 9110 (section 4.1) recommends that senders and recipients support URIs
 /// of at least 8000 octets, and common web servers stop at about 8 KiB. A
-/// longer match gets no link. It is never shortened: a shortened URL is a
-/// different address, which is worse to open than nothing.
+/// longer match gets no link. It is never shortened to fit: a shortened URL is
+/// a different address, which is worse to open than nothing.
 pub const MAX_DETECTED_URL_BYTES: usize = 8192;
 
 /// The most text of one row that is searched for URLs, in bytes.
@@ -50,8 +50,10 @@ pub const MAX_ROW_SCAN_BYTES: usize = 8192;
 /// The most text of one soft-wrapped line that is searched for URLs, in bytes.
 ///
 /// A window of 400 by 100 ASCII cells is 40,000 bytes, so a line that fills an
-/// ordinary window is below it. A line over it has no detected links, because
-/// searching its rows apart would link the first piece of a wrapped URL.
+/// ordinary window is below it. The rows of a line are searched together only
+/// when a URL may run from one into the next. When such a line is over the
+/// limit it has no detected links, because searching its rows apart would link
+/// the first piece of a wrapped URL. Otherwise each row keeps its own links.
 pub const MAX_WRAPPED_LINE_SCAN_BYTES: usize = 65_536;
 
 /// A detected URL range within a row's byte buffer.
