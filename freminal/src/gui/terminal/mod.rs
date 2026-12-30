@@ -14,6 +14,7 @@ pub(crate) mod coords;
 pub mod cursor_appearance;
 pub(crate) mod cursor_blink;
 pub(crate) mod frame_dirty;
+mod held_keys;
 pub(crate) mod input;
 mod key_event_builder;
 pub(crate) mod key_identity;

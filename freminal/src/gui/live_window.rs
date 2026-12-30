@@ -710,6 +710,7 @@ pub(super) fn sent_to_panes(live: &Live) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::keybindings::{BindingKey, BindingModifiers, KeyCombo};
 
     /// A window with nothing open whose program printed `output`.
     fn running(output: &[u8]) -> Live {
@@ -812,5 +813,323 @@ mod tests {
         assert_eq!(saved_layouts(&live), Vec::<std::ffi::OsString>::new());
         live.stroke(TestKey::ENTER, KeyStroke::Press);
         assert_eq!(saved_layouts(&live), ["dev.toml"]);
+    }
+
+    /// A record of the left Super key, which egui has no event for.
+    fn super_press() -> KeyRecord {
+        let mut record = TestKey::ENTER.record(KeyStroke::Press, EventIndex::new(0));
+        record.physical_key = PhysicalKey::Code(KeyCode::SuperLeft);
+        record.logical_key = WinitKey::Named(NamedKey::Super);
+        record.key_without_modifiers = record.logical_key.clone();
+        record.text = None;
+        record.text_with_all_modifiers = None;
+        record.sides.super_key = freminal_windowing::ModifierSide::Left;
+        record
+    }
+
+    fn ctrl_wheel_up() -> Event {
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::CTRL,
+        }
+    }
+
+    // Ctrl+Super+wheel is not the zoom gesture, under the search bar as in a
+    // plain terminal.
+    #[test]
+    fn a_wheel_with_super_held_does_not_zoom() {
+        for surface in [None, Some(PaneSurface::SearchBar)] {
+            let mut live = Live::new(1);
+            if let Some(surface) = surface {
+                let tab = live.win.tabs.active_tab_mut();
+                let pane = tab.active_pane_mut().expect("the tab has an active pane");
+                surface.open(&mut pane.view_state);
+                live.settle();
+            }
+            let zoom = |live: &Live| {
+                let pane = live.win.tabs.active_tab().active_pane();
+                pane.expect("the tab has an active pane")
+                    .view_state
+                    .zoom_delta
+            };
+            live.frame(vec![ctrl_wheel_up()]);
+            assert!(zoom(&live) > 0.0, "setup: Ctrl+wheel zooms: {surface:?}");
+            let before = zoom(&live);
+            live.win.pending_key_records.push(super_press());
+            live.frame(vec![ctrl_wheel_up()]);
+            assert!(
+                (zoom(&live) - before).abs() < f32::EPSILON,
+                "Super is held: {surface:?}"
+            );
+        }
+    }
+
+    /// What can hold the terminals back and then close.
+    #[derive(Debug, Clone, Copy)]
+    enum Surface {
+        /// A list or a dialog, opened as its action opens it.
+        Action(KeyAction),
+        /// A surface of the focused pane.
+        Pane(PaneSurface),
+    }
+
+    const PALETTE: Surface = Surface::Action(KeyAction::OpenCommandPalette);
+    const PRESETS: Surface = Surface::Action(KeyAction::NewTabWithPreset);
+    const LAYOUTS: Surface = Surface::Action(KeyAction::LoadLayout);
+    const SAVE_LAYOUT: Surface = Surface::Action(KeyAction::SaveLayout);
+    const RENAME: Surface = Surface::Action(KeyAction::RenameTab);
+    const GROUP: Surface = Surface::Action(KeyAction::AddTabToNewGroup);
+    const SEARCH: Surface = Surface::Pane(PaneSurface::SearchBar);
+    const HISTORY: Surface = Surface::Pane(PaneSurface::CommandHistory);
+
+    /// Every surface `Escape` closes.
+    const ESCAPE_CLOSES: [Surface; 8] = [
+        PALETTE,
+        PRESETS,
+        LAYOUTS,
+        SAVE_LAYOUT,
+        RENAME,
+        GROUP,
+        SEARCH,
+        HISTORY,
+    ];
+
+    /// Every surface `Enter` closes.
+    const ENTER_CLOSES: [Surface; 5] = [PALETTE, PRESETS, RENAME, GROUP, HISTORY];
+
+    /// No event types, and every key as an escape code with event types.
+    const PROGRAMS: [&[u8]; 2] = [b"", b"\x1b[=10;1u"];
+
+    fn is_open(live: &Live) -> bool {
+        let tab = live.win.tabs.active_tab();
+        let view = &tab.active_pane().expect("an active pane").view_state;
+        live.gui.modal_open(&live.win) || view.search_state.is_open || view.command_history.is_open
+    }
+
+    /// A window whose program printed `output`, with `surface` open.
+    fn under(surface: Surface, output: &[u8]) -> Live {
+        // Two tabs, so that the tab bar is there to rename in.
+        let mut live = Live::new(2);
+        live.program_prints(output);
+        // A list's answer must not start a program or write a file.
+        live.queued = Queued::Recorded;
+        live.gui
+            .config
+            .presets
+            .by_name
+            .insert("dim".to_owned(), freminal_common::preset::Preset::default());
+        match surface {
+            Surface::Action(action) => open_unsettled(&mut live, action),
+            Surface::Pane(pane_surface) => {
+                let tab = live.win.tabs.active_tab_mut();
+                let pane = tab.active_pane_mut().expect("an active pane");
+                pane_surface.open(&mut pane.view_state);
+            }
+        }
+        live.settle();
+        assert!(is_open(&live), "setup: {surface:?} is open");
+        assert_eq!(live.keys_sent(), [], "setup: {surface:?}");
+        live
+    }
+
+    /// Hold `key` down until past the frame it closes `surface` in, let it go,
+    /// and press it again. The program is sent `answer` and then only the
+    /// second press, as `again`.
+    fn held_key_closes(
+        surface: Surface,
+        program: &[u8],
+        key: TestKey,
+        answer: &[Sent],
+        again: &[u8],
+    ) {
+        let context = format!("{surface:?}, program printed {program:?}");
+        let mut live = under(surface, program);
+        live.stroke(key, KeyStroke::Press);
+        assert!(!is_open(&live), "setup: the key closes it: {context}");
+        for _ in 0..4 {
+            live.stroke(key, KeyStroke::Repeat);
+        }
+        live.stroke(key, KeyStroke::Release);
+        assert_eq!(live.keys_sent(), answer, "held: {context}");
+        live.stroke(key, KeyStroke::Press);
+        assert_eq!(live.keys_sent(), [typed(again)], "again: {context}");
+    }
+
+    #[test]
+    fn the_escape_that_closes_a_surface_is_never_the_programs() {
+        let [legacy, events] = PROGRAMS;
+        for surface in ESCAPE_CLOSES {
+            held_key_closes(surface, legacy, TestKey::ESCAPE, &[], b"\x1b");
+            held_key_closes(surface, events, TestKey::ESCAPE, &[], b"\x1b[27u");
+        }
+    }
+
+    // A repeated `Enter` after the history list would run the command it
+    // inserted.
+    #[test]
+    fn the_enter_that_closes_a_surface_is_never_the_programs() {
+        let [legacy, events] = PROGRAMS;
+        for surface in ENTER_CLOSES {
+            let answer = match surface {
+                Surface::Pane(PaneSurface::CommandHistory) => vec![typed(b"ls")],
+                _ => Vec::new(),
+            };
+            held_key_closes(surface, legacy, TestKey::ENTER, &answer, b"\r");
+            held_key_closes(surface, events, TestKey::ENTER, &answer, b"\x1b[13u");
+        }
+    }
+
+    #[test]
+    fn a_press_after_a_lost_release_is_sent_with_its_repeats() {
+        for surface in ESCAPE_CLOSES {
+            let mut live = under(surface, b"");
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            live.settle();
+            assert_eq!(live.keys_sent(), [], "{surface:?}");
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Repeat);
+            assert_eq!(
+                live.keys_sent(),
+                [typed(b"\x1b"), typed(b"\x1b")],
+                "{surface:?}"
+            );
+        }
+    }
+
+    // A key the program saw pressed stays the program's while a surface comes
+    // and goes above it.
+    #[test]
+    fn a_key_held_through_a_surface_keeps_repeating_after_it() {
+        for surface in ["about window", "command palette"] {
+            let mut live = running(b"\x1b[=10;1u");
+            let a = TestKey::letter('a');
+            live.stroke(a, KeyStroke::Press);
+            assert_eq!(live.keys_sent(), [typed(b"\x1b[97u")], "{surface}");
+
+            if surface == "about window" {
+                live.gui.about_window_open = true;
+            } else {
+                open_unsettled(&mut live, KeyAction::OpenCommandPalette);
+            }
+            live.settle();
+            live.stroke(a, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), [], "under the {surface}");
+
+            if surface == "about window" {
+                live.gui.about_window_open = false;
+            } else {
+                live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+                live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+            }
+            live.settle();
+            assert!(!is_open(&live), "setup: the {surface} closed");
+            live.stroke(a, KeyStroke::Repeat);
+            live.stroke(a, KeyStroke::Release);
+            assert_eq!(
+                live.keys_sent(),
+                [typed(b"\x1b[97;1:2u"), report(b"\x1b[97;1:3u")],
+                "after the {surface}"
+            );
+        }
+    }
+
+    /// When the window loses focus and gets it back.
+    #[derive(Debug, Clone, Copy)]
+    enum FocusLoss {
+        Never,
+        UnderTheSurface,
+        AfterItCloses,
+    }
+
+    // The release of a key held while the window lost focus goes to another
+    // window, so what was remembered of it is forgotten.
+    #[test]
+    fn losing_focus_forgets_a_withheld_key() {
+        for (loss, expected) in [
+            (FocusLoss::Never, Vec::new()),
+            (FocusLoss::UnderTheSurface, vec![typed(b"a")]),
+            (FocusLoss::AfterItCloses, vec![typed(b"a")]),
+        ] {
+            let mut live = running(b"");
+            let a = TestKey::letter('a');
+            let lose_focus = |live: &mut Live| {
+                live.frame(vec![Event::WindowFocused(false)]);
+                live.frame(vec![Event::WindowFocused(true)]);
+            };
+            live.gui.about_window_open = true;
+            live.settle();
+            live.stroke(a, KeyStroke::Press);
+            if matches!(loss, FocusLoss::UnderTheSurface) {
+                lose_focus(&mut live);
+            }
+            live.gui.about_window_open = false;
+            live.settle();
+            if matches!(loss, FocusLoss::AfterItCloses) {
+                lose_focus(&mut live);
+            }
+            assert_eq!(live.keys_sent(), [], "setup: {loss:?}");
+            live.stroke(a, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), expected, "{loss:?}");
+        }
+    }
+
+    // A key already down when the window gains focus has no press to see.
+    #[test]
+    fn a_key_first_seen_repeating_is_sent() {
+        let mut live = running(b"\x1b[=10;1u");
+        let a = TestKey::letter('a');
+        live.stroke(a, KeyStroke::Repeat);
+        live.stroke(a, KeyStroke::Release);
+        assert_eq!(
+            live.keys_sent(),
+            [typed(b"\x1b[97;1:2u"), report(b"\x1b[97;1:3u")]
+        );
+    }
+
+    /// A window where the `a` key alone zooms in.
+    fn with_a_bound(output: &[u8]) -> Live {
+        let mut live = running(output);
+        let combo = KeyCombo::new(BindingKey::A, BindingModifiers::NONE);
+        let _ = live.gui.binding_map.bind(combo, KeyAction::ZoomIn);
+        live
+    }
+
+    fn zoom(live: &Live) -> f32 {
+        let pane = live.win.tabs.active_tab().active_pane();
+        pane.expect("an active pane").view_state.zoom_delta
+    }
+
+    #[test]
+    fn a_bound_keys_release_is_dropped_after_a_surface_came_and_went() {
+        let mut live = with_a_bound(b"\x1b[=10;1u");
+        let a = TestKey::letter('a');
+        live.stroke(a, KeyStroke::Press);
+        assert!(zoom(&live) > 0.0, "setup: the key is bound");
+        live.gui.about_window_open = true;
+        live.settle();
+        live.gui.about_window_open = false;
+        live.settle();
+        live.stroke(a, KeyStroke::Release);
+        assert_eq!(live.keys_sent(), []);
+    }
+
+    #[test]
+    fn a_shortcut_pressed_under_a_surface_does_not_run_when_it_repeats_after() {
+        let mut live = with_a_bound(b"");
+        let a = TestKey::letter('a');
+        live.gui.about_window_open = true;
+        live.settle();
+        live.stroke(a, KeyStroke::Press);
+        live.gui.about_window_open = false;
+        live.settle();
+        live.stroke(a, KeyStroke::Repeat);
+        assert!(zoom(&live).abs() < f32::EPSILON, "the action did not run");
+        assert_eq!(live.keys_sent(), []);
+        live.stroke(a, KeyStroke::Release);
+        live.stroke(a, KeyStroke::Press);
+        assert!(zoom(&live) > 0.0, "a fresh press runs it");
     }
 }

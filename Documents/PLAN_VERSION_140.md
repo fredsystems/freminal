@@ -5238,10 +5238,14 @@ fix for another — **except items 1 and 4, which share one fix, and item 5, whi
   either is edited, because Tasks 96 and 259 need `app_impl.rs` too. Whoever merges second re-runs the
   whole check set.
 - **`R266.6` — Task 267's overwrite gate is met.** See there.
+- **`R266.7` — one added argument to the `deliver_pending_raw_keys` call in `app_impl.rs`,** and nothing more
+  there without asking first. It carries the window's record of withheld keys, for 266.2b.
 
 ### Task 266 Subtasks
 
-Every new test is proved by breaking the code it covers, one break at a time. What reaches the shell is
+Every new test is proved by breaking the code it covers, one break at a time, **in a separate copy of the
+tree**, so that an interruption cannot leave a break in the worktree. One did, in 266.2. The full diff is
+still read before each commit. What reaches the shell is
 asserted as the exact bytes, with a terminal drawn.
 
 - **266.1 — The frame harness as its own test module.** _Scope:_ `gui/command_palette.rs` (tests only), a new
@@ -5254,6 +5258,8 @@ asserted as the exact bytes, with a terminal drawn.
   repeats and their release are dropped, before the binding map is asked. A fresh press or the window
   losing focus clears an entry. A key the program saw pressed keeps repeating. A bound key's release stays
   dropped when a surface was open in between.
+  **Done.** `HeldKeys` replaces the bound-key list. Tested for held Enter and Escape on all eight surfaces, to
+  the exact bytes, with a legacy program and with one reporting event types. 11 breaks, each caught.
 - **266.2b — Items 1 and 4, keypad and media keys.** _Scope:_ as 266.2, and the one call of
   `deliver_pending_raw_keys` in `app_impl.rs`, which has to pass the same record. Same rule, other queue.
 - **266.3 — Item 2.** _Scope:_ `widget.rs`. Keypad and media keys are held back when a surface of the pane was
@@ -5262,6 +5268,23 @@ asserted as the exact bytes, with a terminal drawn.
   hold needs it. `abc` after the editor closes is `abc`.
 - **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.
 - **266.6 — Callgrind, changelog, hands-on steps.**
+
+### Task 266 Cleanup
+
+- **`266.C1` — Ctrl+Super+wheel zoomed under the search bar.** _Found:_ 266.2, `terminal/widget.rs`. In a plain
+  terminal Super keeps the wheel from zooming. With the search bar open the scroll code was handed the key
+  table after the pane had taken it out, so it never saw Super held. _Fix:_ hand it the table that was taken.
+  _Verified:_ the test fails for the search bar without the fix and passes for the plain terminal.
+  **Fixed with 266.2.**
+- **`266.C2` — a held Paste key can paste into the terminal after a surface closes.** _Found:_ 266.2's
+  implementer; read, not run. The windowing layer takes the keyboard's Paste key, macOS Cmd+V and Windows
+  Shift+Insert whole and injects a paste for each repeat, read from the clipboard asynchronously. No key
+  record is tied to that paste, so the record of withheld keys never sees it. _Impact:_ low. The key has to
+  be held while something else closes the surface, such as a click, because pressing another key ends the
+  repeat; the paste guard still applies. _Approach:_ start no paste for a repeat whose press went to a
+  different widget. _Scope:_ `freminal-windowing` (`paste.rs`, `event_loop.rs`), outside this task's files.
+  _Verify:_ a held Paste key across a closing surface pastes nothing more. **Home:** a `FUTURE_PLANS.md`
+  entry, once its number is allocated.
 
 ---
 

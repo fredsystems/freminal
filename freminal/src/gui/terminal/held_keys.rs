@@ -1,0 +1,339 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! The keys that are down and that the program in the terminal must not hear
+//! about again.
+//!
+//! A press the program never saw must not be followed by its repeats or its
+//! release: the `Enter` or `Escape` that closes a list would otherwise repeat
+//! into the shell (and run a command), and a program reporting key event
+//! types would be sent a release with no press before it. Two things take a
+//! press away from the program:
+//!
+//! - the binding map consumed it;
+//! - the terminal was held back when the key went down, because a dialog, a
+//!   list or another surface had the keyboard.
+//!
+//! The record is the window's, not a pane's: what takes a press can change
+//! which pane is active, and the rest of the keystroke then reaches a pane
+//! that never saw the press.
+//!
+//! Only presses that arrived while the terminal was held back are remembered.
+//! Ignoring any repeat whose press the terminal never saw would also drop a
+//! key that is already held when the window gains focus.
+
+use egui::Event;
+use freminal_windowing::{KeyRecord, KeyRepeat, KeyTransition};
+use winit::keyboard::PhysicalKey;
+
+use super::key_identity::KeyIdentityTable;
+
+/// Whether the program may be told about a key record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum KeyAdmission {
+    /// The record goes on to the binding map and the encoder.
+    Admitted,
+    /// The program never saw the press this record belongs to.
+    Dropped,
+}
+
+/// The keys of one window whose press did not reach the program and whose
+/// release has not arrived.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(in crate::gui) struct HeldKeys {
+    /// Keys whose press the binding map consumed. Their repeats are still put
+    /// to the binding map; their release is dropped.
+    bound: Vec<PhysicalKey>,
+    /// Keys that went down while the terminal was held back. Their repeats
+    /// and their release are dropped.
+    withheld: Vec<PhysicalKey>,
+}
+
+impl HeldKeys {
+    /// Take one record while the terminal is free, before the binding map is
+    /// asked about it.
+    ///
+    /// A first press starts a new keystroke, so whatever was remembered of an
+    /// earlier one (its release may have gone elsewhere) is forgotten.
+    pub(in crate::gui) fn admit(&mut self, record: &KeyRecord) -> KeyAdmission {
+        let key = record.physical_key;
+        match (record.transition, record.repeat) {
+            (KeyTransition::Release, _) => {
+                if self.forget(key) {
+                    KeyAdmission::Dropped
+                } else {
+                    KeyAdmission::Admitted
+                }
+            }
+            (KeyTransition::Press, KeyRepeat::First) => {
+                self.forget(key);
+                KeyAdmission::Admitted
+            }
+            (KeyTransition::Press, KeyRepeat::Repeat) => {
+                if self.withheld.contains(&key) {
+                    KeyAdmission::Dropped
+                } else {
+                    KeyAdmission::Admitted
+                }
+            }
+        }
+    }
+
+    /// Take one record while the terminal is held back.
+    ///
+    /// A first press is remembered whatever its origin: one winit synthesises
+    /// at a focus gain describes a key that is down, which now answers the
+    /// surface that has the keyboard. A repeat changes nothing, so a key the
+    /// program saw pressed keeps repeating once the terminal is free again.
+    pub(in crate::gui) fn withhold(&mut self, record: &KeyRecord) {
+        let key = record.physical_key;
+        match (record.transition, record.repeat) {
+            (KeyTransition::Release, _) => {
+                self.forget(key);
+            }
+            (KeyTransition::Press, KeyRepeat::First) => {
+                self.bound.retain(|held| *held != key);
+                if !self.withheld.contains(&key) {
+                    self.withheld.push(key);
+                }
+            }
+            (KeyTransition::Press, KeyRepeat::Repeat) => {}
+        }
+    }
+
+    /// Take the whole of a frame in which the terminal is held back: every
+    /// record of `identities`, the table resolved against `events`, in the
+    /// order it arrived.
+    ///
+    /// A focus loss forgets every key, as the releases go to another window,
+    /// so only the records queued after the frame's last one are withheld.
+    pub(in crate::gui) fn withhold_frame(
+        &mut self,
+        events: &[Event],
+        identities: &KeyIdentityTable,
+    ) {
+        let focus_lost_at = events
+            .iter()
+            .rposition(|event| matches!(event, Event::WindowFocused(false)));
+        if focus_lost_at.is_some() {
+            self.forget_all();
+        }
+        for record in identities.records() {
+            if focus_lost_at.is_none_or(|lost_at| record.queued_at.get() > lost_at) {
+                self.withhold(record);
+            }
+        }
+    }
+
+    /// Remember that the binding map consumed the press of `key`.
+    pub(in crate::gui) fn bind(&mut self, key: PhysicalKey) {
+        if !self.bound.contains(&key) {
+            self.bound.push(key);
+        }
+    }
+
+    /// Forget every key: the window lost focus, so their releases go to
+    /// another window.
+    pub(in crate::gui) fn forget_all(&mut self) {
+        self.bound.clear();
+        self.withheld.clear();
+    }
+
+    /// Forget `key`, and say whether it was remembered.
+    fn forget(&mut self, key: PhysicalKey) -> bool {
+        let before = self.bound.len() + self.withheld.len();
+        self.bound.retain(|held| *held != key);
+        self.withheld.retain(|held| *held != key);
+        self.bound.len() + self.withheld.len() != before
+    }
+
+    /// A record in which the binding map consumed the presses of `keys`.
+    #[cfg(test)]
+    pub(in crate::gui) const fn with_bound(keys: Vec<PhysicalKey>) -> Self {
+        Self {
+            bound: keys,
+            withheld: Vec::new(),
+        }
+    }
+
+    /// The keys whose press the binding map consumed.
+    #[cfg(test)]
+    pub(in crate::gui) fn bound_keys(&self) -> &[PhysicalKey] {
+        &self.bound
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freminal_windowing::{EmittedEvents, EventIndex, KeyOrigin, SideModifiers};
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey};
+
+    use super::*;
+
+    const A: PhysicalKey = PhysicalKey::Code(KeyCode::KeyA);
+
+    /// Which way a key is going.
+    #[derive(Debug, Clone, Copy)]
+    enum Stroke {
+        Press,
+        Repeat,
+        Release,
+    }
+
+    fn record(code: KeyCode, stroke: Stroke) -> KeyRecord {
+        let (transition, repeat) = match stroke {
+            Stroke::Press => (KeyTransition::Press, KeyRepeat::First),
+            Stroke::Repeat => (KeyTransition::Press, KeyRepeat::Repeat),
+            Stroke::Release => (KeyTransition::Release, KeyRepeat::First),
+        };
+        KeyRecord {
+            physical_key: PhysicalKey::Code(code),
+            location: KeyLocation::Standard,
+            logical_key: Key::Named(NamedKey::Enter),
+            key_without_modifiers: Key::Named(NamedKey::Enter),
+            text: None,
+            text_with_all_modifiers: None,
+            transition,
+            repeat,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers::default(),
+            emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    fn a(stroke: Stroke) -> KeyRecord {
+        record(KeyCode::KeyA, stroke)
+    }
+
+    fn withholding_a() -> HeldKeys {
+        let mut held = HeldKeys::default();
+        held.withhold(&a(Stroke::Press));
+        held
+    }
+
+    #[test]
+    fn a_withheld_key_drops_its_repeats_and_its_release_only() {
+        let mut held = withholding_a();
+        assert_eq!(held.admit(&a(Stroke::Repeat)), KeyAdmission::Dropped);
+        assert_eq!(held.admit(&a(Stroke::Repeat)), KeyAdmission::Dropped);
+        assert_eq!(held.admit(&a(Stroke::Release)), KeyAdmission::Dropped);
+        assert_eq!(held, HeldKeys::default());
+        assert_eq!(held.admit(&a(Stroke::Release)), KeyAdmission::Admitted);
+    }
+
+    #[test]
+    fn another_key_is_not_affected() {
+        let mut held = withholding_a();
+        for stroke in [Stroke::Repeat, Stroke::Release] {
+            assert_eq!(
+                held.admit(&record(KeyCode::KeyB, stroke)),
+                KeyAdmission::Admitted,
+                "{stroke:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_press_clears_both_lists() {
+        for mut held in [withholding_a(), HeldKeys::with_bound(vec![A])] {
+            assert_eq!(held.admit(&a(Stroke::Press)), KeyAdmission::Admitted);
+            assert_eq!(held, HeldKeys::default());
+        }
+    }
+
+    #[test]
+    fn a_bound_key_repeats_but_its_release_is_dropped() {
+        let mut held = HeldKeys::default();
+        held.bind(A);
+        held.bind(A);
+        assert_eq!(held.bound_keys(), [A]);
+        assert_eq!(held.admit(&a(Stroke::Repeat)), KeyAdmission::Admitted);
+        assert_eq!(held.admit(&a(Stroke::Release)), KeyAdmission::Dropped);
+        assert_eq!(held, HeldKeys::default());
+    }
+
+    #[test]
+    fn a_press_while_held_back_is_remembered_once_and_replaces_a_binding() {
+        let mut held = HeldKeys::with_bound(vec![A]);
+        held.withhold(&a(Stroke::Press));
+        held.withhold(&a(Stroke::Press));
+        assert_eq!(held, withholding_a());
+    }
+
+    #[test]
+    fn a_synthesised_press_while_held_back_is_withheld() {
+        let mut synthesised = a(Stroke::Press);
+        synthesised.origin = KeyOrigin::FocusSynthesized;
+        let mut held = HeldKeys::default();
+        held.withhold(&synthesised);
+        assert_eq!(held, withholding_a());
+    }
+
+    #[test]
+    fn a_repeat_while_held_back_changes_nothing() {
+        let mut held = HeldKeys::default();
+        held.withhold(&a(Stroke::Repeat));
+        assert_eq!(held, HeldKeys::default());
+        assert_eq!(held.admit(&a(Stroke::Repeat)), KeyAdmission::Admitted);
+    }
+
+    #[test]
+    fn a_release_while_held_back_clears_both_lists() {
+        for mut held in [withholding_a(), HeldKeys::with_bound(vec![A])] {
+            held.withhold(&a(Stroke::Release));
+            assert_eq!(held, HeldKeys::default());
+        }
+    }
+
+    #[test]
+    fn forgetting_all_clears_both_lists() {
+        let mut held = withholding_a();
+        held.bind(PhysicalKey::Code(KeyCode::KeyB));
+        held.forget_all();
+        assert_eq!(held, HeldKeys::default());
+    }
+
+    #[test]
+    fn a_focus_loss_forgets_what_was_queued_before_it() {
+        let events = [
+            Event::WindowFocused(false),
+            Event::WindowFocused(true),
+            Event::WindowFocused(false),
+            Event::WindowFocused(true),
+        ];
+        // Queued before the last loss, and after it.
+        let queued = |code, queued_at| {
+            let mut queued = record(code, Stroke::Press);
+            queued.queued_at = EventIndex::new(queued_at);
+            queued
+        };
+        let identities = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![queued(KeyCode::KeyB, 2), queued(KeyCode::KeyA, 3)],
+        );
+        let mut held = HeldKeys::with_bound(vec![PhysicalKey::Code(KeyCode::KeyC)]);
+        held.withhold(&record(KeyCode::KeyD, Stroke::Press));
+        held.withhold_frame(&events, &identities);
+        assert_eq!(held, withholding_a());
+    }
+
+    #[test]
+    fn a_frame_withholds_every_record_in_order() {
+        let identities = KeyIdentityTable::build(
+            &[],
+            SideModifiers::default(),
+            vec![
+                a(Stroke::Press),
+                record(KeyCode::KeyB, Stroke::Press),
+                record(KeyCode::KeyB, Stroke::Release),
+            ],
+        );
+        let mut held = HeldKeys::default();
+        held.withhold_frame(&[], &identities);
+        assert_eq!(held, withholding_a());
+    }
+}

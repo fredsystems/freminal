@@ -38,6 +38,9 @@
 //! fixtures do) takes the same steps through [`build_key_event_from_egui`].
 //! Every other kind of event is left to the caller.
 //!
+//! Before any of that, the record of a key the program never saw pressed is
+//! dropped: see [`HeldKeys`].
+//!
 //! A repeat is dropped while DECARM is not set, whatever key it is.
 //!
 //! A pane whose child has ended (a held pane) has nobody to read a key. Every
@@ -73,6 +76,7 @@ use crate::gui::panes::{PaneId, PaneInputGate, PaneLife};
 use crate::gui::tabs::Tab;
 
 use super::alt_text::HostPlatform;
+use super::held_keys::{HeldKeys, KeyAdmission};
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
 use super::key_identity::KeyIdentityTable;
@@ -92,12 +96,12 @@ pub(super) enum KeyOutcome {
     /// close.
     ClosesHeldPane,
     /// The event produced no bytes: it was consumed with its record's first
-    /// event, a bound key's release, a dropped repeat, or a key the encoder
-    /// has nothing to say about.
+    /// event, the repeat or release of a key the program never saw pressed, a
+    /// dropped repeat, or a key the encoder has nothing to say about.
     Dropped,
 }
 
-/// What the keyboard path reads for one frame, and the bound keys it carries
+/// What the keyboard path reads for one frame, and the held keys it carries
 /// from frame to frame.
 pub(super) struct KeyInput<'a> {
     /// The frame's egui events.
@@ -122,8 +126,8 @@ pub(super) struct KeyInput<'a> {
     /// The pane's life: a key meant for a held pane's ended child closes the
     /// pane instead of being sent.
     pub(super) pane_life: &'a mut PaneLife,
-    /// The keys whose press was a binding and whose release has not arrived.
-    pub(super) bound_keys: Vec<PhysicalKey>,
+    /// The keys that are down whose press the program never saw.
+    pub(super) held_keys: HeldKeys,
 }
 
 impl KeyInput<'_> {
@@ -147,15 +151,15 @@ impl KeyInput<'_> {
         }
     }
 
-    /// Forget the keys whose press was bound: the release of a key held while
-    /// the window lost focus goes to another window.
-    pub(super) fn forget_bound_keys(&mut self) {
-        self.bound_keys.clear();
+    /// Forget the held keys: the release of a key held while the window lost
+    /// focus goes to another window.
+    pub(super) fn forget_held_keys(&mut self) {
+        self.held_keys.forget_all();
     }
 
-    /// The bound keys still awaiting their release.
-    pub(super) fn into_bound_keys(self) -> Vec<PhysicalKey> {
-        self.bound_keys
+    /// The held keys still awaiting their release.
+    pub(super) fn into_held_keys(self) -> HeldKeys {
+        self.held_keys
     }
 
     /// An event that belongs to a record: acted on at the record's first
@@ -169,22 +173,16 @@ impl KeyInput<'_> {
             return KeyOutcome::Dropped;
         };
         let record = identity.record();
-        match record.transition {
-            KeyTransition::Release => {
-                if self.forget_bound_key(record) {
-                    return KeyOutcome::Dropped;
-                }
-            }
-            KeyTransition::Press => {
-                let bound = identities
-                    .events_of_record(record_index)
-                    .find_map(|i| self.events.get(i).and_then(|e| self.bound_action(e)));
-                if let Some(action) = bound {
-                    if !self.bound_keys.contains(&record.physical_key) {
-                        self.bound_keys.push(record.physical_key);
-                    }
-                    return KeyOutcome::Bound(action);
-                }
+        if self.held_keys.admit(record) == KeyAdmission::Dropped {
+            return KeyOutcome::Dropped;
+        }
+        if record.transition == KeyTransition::Press {
+            let bound = identities
+                .events_of_record(record_index)
+                .find_map(|i| self.events.get(i).and_then(|e| self.bound_action(e)));
+            if let Some(action) = bound {
+                self.held_keys.bind(record.physical_key);
+                return KeyOutcome::Bound(action);
             }
         }
         self.encode_and_send(record, identities.sides_at(index), KeyName::Event(event))
@@ -223,24 +221,10 @@ impl KeyInput<'_> {
         {
             return KeyOutcome::Dropped;
         }
-        if record.transition == KeyTransition::Release && self.forget_bound_key(record) {
+        if self.held_keys.admit(record) == KeyAdmission::Dropped {
             return KeyOutcome::Dropped;
         }
         self.encode_and_send(record, record.sides, KeyName::Record(record))
-    }
-
-    /// Forget the bound press of `record`'s key, and say whether there was one:
-    /// the release of a bound key is not forwarded.
-    fn forget_bound_key(&mut self, record: &KeyRecord) -> bool {
-        let Some(held) = self
-            .bound_keys
-            .iter()
-            .position(|key| *key == record.physical_key)
-        else {
-            return false;
-        };
-        self.bound_keys.swap_remove(held);
-        true
     }
 
     /// Describe `record` as a key event under `sides`, falling back to its text
@@ -772,7 +756,7 @@ mod tests {
         modes: EncodeModes,
         repeat_characters: Decarm,
         frame_modifiers: Modifiers,
-        bound_keys: Vec<PhysicalKey>,
+        held_keys: HeldKeys,
         life: PaneLife,
     }
 
@@ -786,7 +770,7 @@ mod tests {
                 modes: EncodeModes::from_snapshot(&TerminalSnapshot::empty()),
                 repeat_characters: Decarm::RepeatKey,
                 frame_modifiers: Modifiers::NONE,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
                 life: PaneLife::Running,
             }
         }
@@ -829,10 +813,10 @@ mod tests {
                 platform: HostPlatform::Other,
                 option_policy: MacosOptionAsAlt::None,
                 pane_life: &mut life,
-                bound_keys: std::mem::take(&mut self.bound_keys),
+                held_keys: std::mem::take(&mut self.held_keys),
             };
             let outcomes = run_frame(&mut input, self.events.len());
-            self.bound_keys = input.into_bound_keys();
+            self.held_keys = input.into_held_keys();
             self.life = life;
             let sent = rx
                 .try_iter()
@@ -1125,7 +1109,7 @@ mod tests {
         assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::Paste)]);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(
-            harness.bound_keys,
+            harness.held_keys.bound_keys(),
             vec![PhysicalKey::Code(KeyCode::KeyV)],
             "the key is remembered so its release is not forwarded"
         );
@@ -1168,7 +1152,7 @@ mod tests {
             vec![KeyOutcome::Bound(KeyAction::Paste), KeyOutcome::Dropped]
         );
         assert_eq!(sent, Vec::<Vec<u8>>::new());
-        assert_eq!(harness.bound_keys, Vec::<PhysicalKey>::new());
+        assert_eq!(harness.held_keys, HeldKeys::default());
     }
 
     #[test]
@@ -1290,7 +1274,7 @@ mod tests {
         );
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(
-            harness.bound_keys,
+            harness.held_keys.bound_keys(),
             Vec::<PhysicalKey>::new(),
             "the release forgets the key"
         );
@@ -1309,10 +1293,16 @@ mod tests {
         let mut harness = Harness::new(events, vec![a_record(ALT_SIDES, 0, 1)])
             .bound(bind(alt_a(), KeyAction::NextTab));
         let _ = harness.run();
-        assert_eq!(harness.bound_keys, vec![PhysicalKey::Code(KeyCode::KeyA)]);
+        assert_eq!(
+            harness.held_keys.bound_keys(),
+            [PhysicalKey::Code(KeyCode::KeyA)]
+        );
         // The same key pressed again (a repeat) is not remembered twice.
         let _ = harness.run();
-        assert_eq!(harness.bound_keys, vec![PhysicalKey::Code(KeyCode::KeyA)]);
+        assert_eq!(
+            harness.held_keys.bound_keys(),
+            [PhysicalKey::Code(KeyCode::KeyA)]
+        );
     }
 
     #[test]
@@ -1320,7 +1310,7 @@ mod tests {
         let mut harness = press_then_release(ALT)
             .flags(2 | 8)
             .bound(bind(alt_a(), KeyAction::NextTab));
-        harness.bound_keys = vec![PhysicalKey::Code(KeyCode::KeyA)];
+        harness.held_keys = HeldKeys::with_bound(vec![PhysicalKey::Code(KeyCode::KeyA)]);
         let tx = crossbeam_channel::unbounded().0;
         let mut input = KeyInput {
             events: &harness.events,
@@ -1335,10 +1325,34 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: std::mem::take(&mut harness.bound_keys),
+            held_keys: std::mem::take(&mut harness.held_keys),
         };
-        input.forget_bound_keys();
-        assert_eq!(input.into_bound_keys(), Vec::<PhysicalKey>::new());
+        input.forget_held_keys();
+        assert_eq!(input.into_held_keys(), HeldKeys::default());
+    }
+
+    #[test]
+    fn a_withheld_key_with_no_event_is_not_sent_repeating_or_released() {
+        let hyper = |transition, repeat| {
+            let mut hyper = hyper_press(0);
+            hyper.transition = transition;
+            hyper.repeat = repeat;
+            hyper
+        };
+        let records = vec![
+            hyper(KeyTransition::Press, KeyRepeat::Repeat),
+            hyper(KeyTransition::Release, KeyRepeat::First),
+        ];
+        // All keys as escape codes, with event types: both would be sent.
+        let mut sent_normally = Harness::new(Vec::new(), records.clone()).flags(2 | 8);
+        assert_eq!(sent_normally.run().1.len(), 2, "setup");
+
+        let mut harness = Harness::new(Vec::new(), records).flags(2 | 8);
+        harness
+            .held_keys
+            .withhold(&hyper(KeyTransition::Press, KeyRepeat::First));
+        assert_eq!(harness.run().1, Vec::<Vec<u8>>::new());
+        assert_eq!(harness.held_keys, HeldKeys::default());
     }
 
     /// A press of `a` that is a repeat, as the windowing layer records it.
@@ -1445,7 +1459,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = input.handle(0);
         let _ = input.handle(1);
@@ -1553,7 +1567,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = input.handle(0);
         let _ = input.handle(1);
@@ -1663,7 +1677,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = run_frame(&mut input, harness.events.len());
         drop(input);
@@ -1931,7 +1945,7 @@ mod tests {
         harness = harness.flags(8);
         let (_, sent) = harness.run();
         assert_eq!(sent, vec![b"\x1b[97;3u".to_vec()]);
-        assert_eq!(harness.bound_keys, Vec::<PhysicalKey>::new());
+        assert_eq!(harness.held_keys, HeldKeys::default());
     }
 
     #[test]
@@ -2006,7 +2020,7 @@ mod tests {
                 platform: HostPlatform::Other,
                 option_policy: MacosOptionAsAlt::None,
                 pane_life: &mut PaneLife::Running,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             };
             assert_eq!(
                 input.handle_unemitted(position),
@@ -2036,7 +2050,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = input.handle_unemitted(0);
         let received: Vec<_> = other_rx.try_iter().collect();
@@ -2456,7 +2470,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut life,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         assert_eq!(input.handle_unemitted(0), KeyOutcome::ClosesHeldPane);
         drop(input);

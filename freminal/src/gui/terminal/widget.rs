@@ -82,6 +82,7 @@ use super::{
         },
         main_cursor_color,
     },
+    held_keys::HeldKeys,
     input::{
         InputCarryState, PaneFocus, ResetRefusal, WriteInputParams, scroll_overlay_passthrough,
         write_input_to_terminal,
@@ -3445,14 +3446,14 @@ pub struct FreminalTerminalWidget {
     /// pane is shown, and the active pane takes it out in `show`, so `show`
     /// never reads a previous pass's table.
     key_identities: KeyIdentityTable,
-    /// The physical keys whose press the binding map consumed and whose
-    /// release has not arrived (`InputCarryState`).
+    /// The keys that are down whose press no program saw
+    /// (`InputCarryState`).
     ///
-    /// It belongs to the window, not to a pane: a binding can change which
-    /// pane is active, and the key's release then reaches the new active pane,
-    /// which never saw the press. Every pane's input path reads this one
-    /// list, so that release is still not forwarded.
-    bound_keys: Vec<winit::keyboard::PhysicalKey>,
+    /// It belongs to the window, not to a pane: what takes a press can change
+    /// which pane is active, and the rest of the keystroke then reaches the
+    /// new active pane, which never saw the press. Every pane's input path
+    /// reads this one record.
+    held_keys: HeldKeys,
 }
 
 /// Hot-reloadable feature toggles [`FreminalTerminalWidget`] caches from
@@ -3602,7 +3603,7 @@ impl FreminalTerminalWidget {
             chrome_fonts,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         }
     }
 
@@ -4103,7 +4104,7 @@ impl FreminalTerminalWidget {
                         view_state,
                         logical_cell_h,
                         cache.previous_scroll_amount,
-                        &self.key_identities,
+                        &key_identities,
                     )
                 });
                 cache.previous_scroll_amount = result.carry;
@@ -4127,12 +4128,15 @@ impl FreminalTerminalWidget {
                 cache.request_repaint_after(std::time::Duration::from_millis(16));
             }
 
-            // A key held through a suppressed frame is forgotten with the
-            // rest of the frame's input: its release never reaches this
-            // path. Only the active pane's input is the window's keyboard
-            // input, so only its suppression forgets the window's keys.
+            // The frame's keys are not the program's, but their repeats and
+            // releases can arrive once the terminal is free, so the keys that
+            // go down now are remembered. Only the active pane's input is the
+            // window's keyboard input.
             if is_active_pane {
-                self.bound_keys.clear();
+                ui.input(|input_state| {
+                    self.held_keys
+                        .withhold_frame(&input_state.raw.events, &key_identities);
+                });
             }
             cache.previous_mouse_state = None;
             // The same holds for a press the Shift override took: its release
@@ -4203,7 +4207,7 @@ impl FreminalTerminalWidget {
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         scroll_amount: cache.previous_scroll_amount,
-                        bound_keys: std::mem::take(&mut self.bound_keys),
+                        held_keys: std::mem::take(&mut self.held_keys),
                     },
                 })
             });
@@ -4211,7 +4215,7 @@ impl FreminalTerminalWidget {
             middle_click_paste = result.middle_click_paste;
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_scroll_amount = result.carry.scroll_amount;
-            self.bound_keys = result.carry.bound_keys;
+            self.held_keys = result.carry.held_keys;
             deferred_actions = result.deferred_actions;
             reset_refused = result.reset_refused;
         }
@@ -13007,12 +13011,15 @@ mod show_frame_tests {
             ctrl_shift_h_record(KeyTransition::Press),
         );
         assert_eq!(
-            harness.widget.bound_keys,
-            vec![PhysicalKey::Code(KeyCode::KeyH)]
+            harness.widget.held_keys.bound_keys(),
+            [PhysicalKey::Code(KeyCode::KeyH)]
         );
 
         harness.show_frame(&snap, vec![egui::Event::WindowFocused(false)]);
-        assert_eq!(harness.widget.bound_keys, Vec::<PhysicalKey>::new());
+        assert_eq!(
+            harness.widget.held_keys.bound_keys(),
+            Vec::<PhysicalKey>::new()
+        );
     }
 
     /// A second `show` with no `set_key_identities` between the two (no
