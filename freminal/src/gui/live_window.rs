@@ -1132,4 +1132,125 @@ mod tests {
         live.stroke(a, KeyStroke::Press);
         assert!(zoom(&live) > 0.0, "a fresh press runs it");
     }
+
+    #[test]
+    fn a_keypad_enter_in_the_frame_escape_closes_the_search_bar_is_not_sent() {
+        let mut live = under(SEARCH, b"");
+        live.queue_keypad_enter(KeyStroke::Press);
+        live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+        assert!(!is_open(&live), "setup: Escape closes the search bar");
+        assert_eq!(live.keys_sent(), []);
+    }
+
+    // The history list is left open by the terminal's frame and closes when it
+    // is drawn, and the other surfaces hold every terminal back.
+    #[test]
+    fn a_keypad_enter_in_the_frame_escape_closes_a_list_or_dialog_is_not_sent() {
+        for surface in ESCAPE_CLOSES {
+            if matches!(surface, Surface::Pane(PaneSurface::SearchBar)) {
+                continue;
+            }
+            let mut live = under(surface, b"");
+            live.queue_keypad_enter(KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            assert!(!is_open(&live), "setup: Escape closes {surface:?}");
+            assert_eq!(live.keys_sent(), [], "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn a_keypad_enter_in_the_frame_enter_closes_the_history_list_is_not_sent() {
+        let mut live = under(HISTORY, b"");
+        live.queue_keypad_enter(KeyStroke::Press);
+        live.stroke(TestKey::ENTER, KeyStroke::Press);
+        assert!(!is_open(&live), "setup: Enter closes the history list");
+        assert_eq!(live.keys_sent(), [typed(b"ls")]);
+    }
+
+    fn context_menu_open(live: &Live) -> bool {
+        let pane = live.win.tabs.active_tab().active_pane();
+        pane.expect("an active pane")
+            .view_state
+            .context_menu_pos
+            .is_some()
+    }
+
+    /// How the right-click menu is closed.
+    #[derive(Debug, Clone, Copy)]
+    enum MenuClose {
+        ClickOutside,
+        ClickEntry,
+    }
+
+    /// A window whose right-click menu has been closed by a click, with keypad
+    /// `Enter` queued in the frame that closes it.
+    fn keypad_enter_as_the_menu_closes(close: MenuClose) -> Live {
+        let mut live = running(b"");
+        live.win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("an active pane")
+            .view_state
+            .context_menu_pos = Some(egui::pos2(300.0, 300.0));
+        let shown = live.settle();
+        let at = match close {
+            MenuClose::ClickOutside => egui::pos2(900.0, 700.0),
+            MenuClose::ClickEntry => shown.at("Select All"),
+        };
+        live.frame(vec![Event::PointerMoved(at)]);
+        live.frame(vec![button(at, true)]);
+        assert!(context_menu_open(&live), "setup: open until the release");
+        assert_eq!(live.keys_sent(), [], "setup: {close:?}");
+        live.queue_keypad_enter(KeyStroke::Press);
+        live.frame(vec![button(at, false)]);
+        assert!(!context_menu_open(&live), "setup: {close:?} closes it");
+        live
+    }
+
+    #[test]
+    fn a_keypad_enter_in_the_frame_a_click_closes_the_right_click_menu_is_not_sent() {
+        for close in [MenuClose::ClickOutside, MenuClose::ClickEntry] {
+            let live = keypad_enter_as_the_menu_closes(close);
+            assert_eq!(live.keys_sent(), [], "{close:?}");
+        }
+    }
+
+    #[test]
+    fn a_keypad_enter_in_the_frame_a_right_click_opens_the_menu_is_not_sent() {
+        let mut live = running(b"");
+        let at = egui::pos2(300.0, 300.0);
+        live.frame(vec![Event::PointerMoved(at)]);
+        assert!(!context_menu_open(&live), "setup: no menu yet");
+        live.queue_keypad_enter(KeyStroke::Press);
+        live.frame(vec![Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(context_menu_open(&live), "setup: the right-click opens it");
+        assert_eq!(live.keys_sent(), []);
+    }
+
+    #[test]
+    fn a_keypad_enter_after_the_search_bar_has_closed_is_sent() {
+        let mut live = under(SEARCH, b"");
+        live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+        assert!(!is_open(&live), "setup: Escape closes the search bar");
+        live.queue_keypad_enter(KeyStroke::Press);
+        live.frame(Vec::new());
+        assert_eq!(live.keys_sent(), [typed(b"\r")]);
+    }
+
+    #[test]
+    fn a_keypad_enter_after_the_right_click_menu_has_closed_is_sent() {
+        for close in [MenuClose::ClickOutside, MenuClose::ClickEntry] {
+            let mut live = keypad_enter_as_the_menu_closes(close);
+            live.keys_sent();
+            live.queue_keypad_enter(KeyStroke::Press);
+            live.frame(Vec::new());
+            assert_eq!(live.keys_sent(), [typed(b"\r")], "{close:?}");
+        }
+    }
 }

@@ -5264,6 +5264,8 @@ asserted as the exact bytes, with a terminal drawn.
   `deliver_pending_raw_keys` in `app_impl.rs`, which has to pass the same record. Same rule, other queue.
 - **266.3 — Item 2.** _Scope:_ `widget.rs`. Keypad and media keys are held back when a surface of the pane was
   open as the pane was drawn, or is open now.
+  **Done,** without `app_impl.rs`: the pane's render cache remembers it. 7 breaks, each caught. A keypad key in
+  the frame whose shortcut opens search or history is item 3's, and 266.5 has to cover it (read, not run).
 - **266.4 — Item 5, only after 266.2 and 266.2b.** _Scope:_ `group_editor.rs`, and `window_overlay.rs` if the
   hold needs it. `abc` after the editor closes is `abc`.
 - **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.

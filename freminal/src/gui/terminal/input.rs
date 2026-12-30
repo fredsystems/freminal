@@ -203,7 +203,8 @@ pub(super) fn resend_scroll_window(
 ///
 /// `suppression` is the pane's decision for this frame
 /// (`PaneRenderCache::raw_key_suppression`), which includes the one-frame tail
-/// after an overlay closes or a border drag ends. A held-back key is
+/// after an overlay closes or a border drag ends, and a search bar, command
+/// history or right-click menu that closed in this frame. A held-back key is
 /// discarded, not kept for later: it was pressed while something else owned
 /// the keyboard, and replaying it afterwards would type it into the terminal
 /// out of context.
@@ -280,7 +281,9 @@ pub(in crate::gui) fn deliver_pending_raw_keys(
 /// (`PaneRenderCache::raw_key_suppression`), which carries the decision `show()`
 /// made this frame, so the one-frame tail after an overlay closes or a
 /// border drag ends holds raw keys back exactly as it holds back the pane's
-/// other input.
+/// other input. It also carries whether a search bar, command history or
+/// context menu was open as `show()` took the frame's input, so one that
+/// `show()` then closed still holds them back.
 ///
 /// ## Focus-synthesized keys
 ///

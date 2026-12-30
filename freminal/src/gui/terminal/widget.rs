@@ -2005,6 +2005,13 @@ pub struct PaneRenderCache {
     /// `show`, by which point the latch above already describes the current
     /// frame, so it reads this instead of recomputing the decision.
     input_suppression: InputSuppression,
+    /// Whether one of the pane's own surfaces was open when the most recent
+    /// `show` took the frame's input.
+    ///
+    /// Written by every `show`. The raw-key drain runs after `show`, which may
+    /// have closed the surface, so the pane's `ViewState` alone no longer says
+    /// who had the keyboard.
+    surfaces_at_input: OwnSurfaces,
     /// Fingerprint of the search-highlight state from the most recently
     /// rendered frame (see `SearchState::render_epoch`).
     pub(super) previous_search_epoch: u64,
@@ -2227,6 +2234,27 @@ pub(in crate::gui) enum InputSuppression {
     Accepting,
 }
 
+/// Whether any of a pane's own surfaces is open: its search bar, command
+/// history or right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnSurfaces {
+    Open,
+    Closed,
+}
+
+impl OwnSurfaces {
+    const fn of(view_state: &ViewState) -> Self {
+        if view_state.search_state.is_open
+            || view_state.command_history.is_open
+            || view_state.context_menu_pos.is_some()
+        {
+            Self::Open
+        } else {
+            Self::Closed
+        }
+    }
+}
+
 impl PaneRenderCache {
     /// Decide whether terminal input is held back this frame, record it, and
     /// advance the one-frame release tail.
@@ -2257,19 +2285,15 @@ impl PaneRenderCache {
 
     /// Whether queued raw keys must be dropped rather than sent: the pane's
     /// input suppression as `show` decided it this frame, or one of the pane's
-    /// own overlays (search, command history, context menu) owning the
-    /// keyboard.
+    /// own surfaces (search, command history, context menu) owning the
+    /// keyboard, either as `show` took the frame's input or now.
     pub(in crate::gui) const fn raw_key_suppression(
         &self,
         view_state: &ViewState,
     ) -> InputSuppression {
-        if view_state.search_state.is_open
-            || view_state.command_history.is_open
-            || view_state.context_menu_pos.is_some()
-        {
-            InputSuppression::Suppressed
-        } else {
-            self.input_suppression
+        match (self.surfaces_at_input, OwnSurfaces::of(view_state)) {
+            (OwnSurfaces::Closed, OwnSurfaces::Closed) => self.input_suppression,
+            _ => InputSuppression::Suppressed,
         }
     }
 
@@ -2306,6 +2330,7 @@ impl PaneRenderCache {
             previous_text_blink_fast_visible: true,
             previous_live_suppression: InputSuppression::Accepting,
             input_suppression: InputSuppression::Accepting,
+            surfaces_at_input: OwnSurfaces::Closed,
             previous_search_epoch: 0,
             previous_hover_cell: None,
             previous_command_block_hover_rows: None,
@@ -3840,6 +3865,8 @@ impl FreminalTerminalWidget {
         let context_menu_open = view_state.context_menu_pos.is_some();
         let search_open = view_state.search_state.is_open;
         let command_history_open = view_state.command_history.is_open;
+        // Recorded before anything below can close one of them.
+        cache.surfaces_at_input = OwnSurfaces::of(view_state);
         if !suppress_input
             && !context_menu_open
             && !search_open
