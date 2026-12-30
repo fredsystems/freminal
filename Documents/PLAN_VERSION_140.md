@@ -3310,6 +3310,8 @@ By the orchestrator, 2026-12-29.
 - **`R83.29`** — that change is a rename and a deletion. Task 265's tests changed in their import lines only; a changed
   assertion, setup or expected value would have meant that the types were not interchangeable. One test is new:
   hover focus is held back in the frame an overlay closes, and in that frame only.
+- **`R83.30`** — `codecov/patch` failed on that pull request with 94.11% of the changed lines covered, against the
+  project's 94.99%. The one line missed is in `App::update`, which no test runs: `FUTURE_PLANS.md` B.126.
 - **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
   own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
   no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they
