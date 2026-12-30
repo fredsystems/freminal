@@ -12,7 +12,7 @@ use criterion::{
 };
 
 use conv2::{ApproxFrom, RoundToZero};
-use freminal_buffer::buffer::{Buffer, ImagePlacementMode, PlaceImageRequest};
+use freminal_buffer::buffer::{Buffer, ImagePlacementMode, MulticellBlock, PlaceImageRequest};
 use freminal_buffer::compact_row::CompactRow;
 use freminal_buffer::compressed_block::CompressedBlock;
 use freminal_buffer::image_store::{
@@ -20,13 +20,14 @@ use freminal_buffer::image_store::{
 };
 use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::{Row, RowJoin};
+use freminal_buffer::url_detect::MAX_ROW_SCAN_BYTES;
 use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
 use freminal_common::buffer_states::ftcs::MarkerKey;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
-    cluster_table::ClusterTable, cursor::StateColors, format_tag::FormatTag,
-    modes::declrmm::Declrmm, tchar::TChar, terminal_output::RectangleParams,
-    text_attributes::TextAttributes,
+    cell_width::WidthSource, cluster_table::ClusterTable, cursor::StateColors,
+    format_tag::FormatTag, modes::declrmm::Declrmm, modes::irm::Irm, tchar::TChar,
+    terminal_output::RectangleParams, text_attributes::TextAttributes, text_sizing::TextSizing,
 };
 use freminal_common::colors::TerminalColor;
 
@@ -1503,6 +1504,93 @@ fn bench_flatten_wrapped_url_heavy(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: URL auto-detection on text made to be expensive
+//
+// Terminal output chooses how much text a cell holds (a text sizing block
+// holds up to 4096 bytes) and how many URLs are in it. Each ID updates every
+// row of a populated window and flattens it. Each row is a line of its own;
+// rows that wrap into one another are not covered. The cost is bounded by the
+// limits in `url_detect`; `prose` is the ordinary screen to read the others
+// against.
+//
+// - `prose`: 200x50 of ordinary text, no URLs.
+// - `dense_urls`: every row just under the row limit, filled with the shortest URLs.
+// - `closers`: every row just under the row limit, one URL ending in closing brackets.
+// - `over_limit`: every row far past the row limit.
+// ---------------------------------------------------------------
+fn bench_flatten_url_hostile(c: &mut Criterion) {
+    const WIDTH: usize = 200;
+    const HEIGHT: usize = 50;
+    const BLOCK_BYTES: usize = 4096;
+
+    /// `unit` repeated to `len` bytes after `start`.
+    fn filled(start: &str, unit: &str, len: usize) -> String {
+        let mut text = start.to_string();
+        while text.len() < len {
+            text.push_str(unit);
+        }
+        text.truncate(len);
+        text
+    }
+
+    /// A window whose every row starts with `blocks` blocks of `text`.
+    fn window(text: &str, blocks: usize) -> Buffer {
+        let mut buf = Buffer::new(WIDTH, HEIGHT);
+        let text = TChar::from_multicell_text(text, buf.clusters_mut()).expect("fits in a block");
+        let block = MulticellBlock {
+            text,
+            width: 1,
+            source: WidthSource::Explicit,
+        };
+        for row in 0..HEIGHT {
+            buf.set_cursor_pos(Some(0), Some(row));
+            buf.insert_multicells(TextSizing::default(), &vec![block; blocks], Irm::Replace);
+        }
+        buf
+    }
+
+    let prose = || {
+        let line: Vec<TChar> = filled("", "the quick brown fox ", WIDTH - 1)
+            .chars()
+            .map(TChar::from)
+            .collect();
+        let mut buf = Buffer::new(WIDTH, HEIGHT);
+        for row in 0..HEIGHT {
+            buf.set_cursor_pos(Some(0), Some(row));
+            buf.insert_text(&line);
+        }
+        buf
+    };
+    // Two blocks and the row's ordinary cells stay in the limit.
+    let half_row = (MAX_ROW_SCAN_BYTES - WIDTH) / 2;
+    let dense = filled("", "mailto:a ", half_row);
+    let closers = filled("https://x", ")", half_row);
+    let over = filled("", "mailto:a ", BLOCK_BYTES);
+
+    let mut group = c.benchmark_group("bench_flatten_url_hostile");
+    for (id, mut buf) in [
+        ("prose", prose()),
+        ("dense_urls", window(&dense, 2)),
+        ("closers", window(&closers, 2)),
+        ("over_limit", window(&over, 100)),
+    ] {
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let mut letters = ['x', 'y'].into_iter().cycle();
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                let letter = TChar::from(letters.next().unwrap_or('x'));
+                for row in 0..HEIGHT {
+                    buf.set_cursor_pos(Some(150), Some(row));
+                    buf.insert_text(&[letter]);
+                }
+                std::hint::black_box(buf.visible_as_tchars_and_tags(0));
+            });
+        });
+    }
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Benchmark: command-block record/finish cycle
 //
 // Measures the cost of recording 10,000 start/finish command-block cycles.
@@ -2908,6 +2996,7 @@ criterion_group!(
         bench_scrollback_flatten,
         bench_flatten_url_heavy,
         bench_flatten_wrapped_url_heavy,
+        bench_flatten_url_hostile,
         bench_insert_with_color_changes,
         bench_cursor_ops,
         bench_move_cursor_relative,

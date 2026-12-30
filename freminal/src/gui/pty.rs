@@ -24,6 +24,7 @@ use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
 use freminal_common::buffer_states::row_number::RowNumber;
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::buffer_states::word_characters::WordCharacters;
 use freminal_common::config::ShellIntegrationConfig;
@@ -2075,7 +2076,7 @@ pub struct PtyTabInitialState {
     pub theme: freminal_common::themes::SharedTheme,
     /// Auto-detect plain URLs in terminal output
     /// (`InputEvent::AutoDetectUrls` is the live-apply equivalent).
-    pub auto_detect_urls: bool,
+    pub url_detection: UrlDetection,
     /// Cursor shape/blink style, resolved from `config.cursor` via
     /// [`CursorVisualStyle::from_config`](freminal_common::cursor::CursorVisualStyle::from_config)
     /// (`InputEvent::CursorConfigChange` is the live-apply equivalent).
@@ -2115,7 +2116,7 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
     // surfaces auto-detected URLs in `FormatTag.url` entries.
     handler
         .buffer_mut()
-        .set_auto_detect_urls(initial_state.auto_detect_urls);
+        .set_url_detection(initial_state.url_detection);
 
     // Seed the double-click word rule; the live equivalent replaces it the
     // same way.
@@ -2823,12 +2824,12 @@ fn spawn_pty_consumer_thread(
                             }
                             deliver_gui_reply(emulator, &window_cmd_budget, &reply);
                         }
-                        InputEvent::AutoDetectUrls(enabled) => {
+                        InputEvent::AutoDetectUrls(detection) => {
                             emulator
                                 .internal
                                 .handler
                                 .buffer_mut()
-                                .set_auto_detect_urls(enabled);
+                                .set_url_detection(detection);
                         }
                         InputEvent::WordCharactersChange(rule) => {
                             emulator
@@ -3629,9 +3630,9 @@ mod tests {
     }
 
     #[test]
-    fn apply_initial_state_seeds_theme_auto_detect_urls_cursor_style_and_host_capabilities() {
+    fn apply_initial_state_seeds_theme_url_detection_cursor_style_and_host_capabilities() {
         // Regression test for cursor-style seeding (and the pre-existing theme /
-        // auto_detect_urls seeding this PR's cursor_style change follows the
+        // URL detection seeding this PR's cursor_style change follows the
         // shape of): `spawn_pty_tab` cannot be unit-tested directly (it
         // spawns a real child process), but the seeding logic it delegates
         // to can be, against a bare `TerminalHandler`.
@@ -3648,7 +3649,8 @@ mod tests {
         // Seed the opposite of whatever the fresh handler's default is, so
         // this test proves `apply_initial_state` actually changed the value
         // rather than happening to match a pre-existing default.
-        let seeded_auto_detect_urls = !handler.buffer_mut().auto_detect_urls();
+        let seeded_url_detection = UrlDetection::Disabled;
+        assert_ne!(handler.buffer_mut().url_detection(), seeded_url_detection);
         assert_eq!(
             handler.host_capabilities(),
             HostCapabilities::default(),
@@ -3672,7 +3674,7 @@ mod tests {
             &mut handler,
             PtyTabInitialState {
                 theme: (&DRACULA).into(),
-                auto_detect_urls: seeded_auto_detect_urls,
+                url_detection: seeded_url_detection,
                 cursor_style: CursorVisualStyle::VerticalLineCursorBlink,
                 host_capabilities: seeded_host_capabilities,
                 file_transfer_password: FileTransferPassword::new("seed-pw".to_owned()),
@@ -3704,10 +3706,7 @@ mod tests {
             handler.buffer_mut().word_characters(),
             &seeded_word_characters
         ));
-        assert_eq!(
-            handler.buffer_mut().auto_detect_urls(),
-            seeded_auto_detect_urls
-        );
+        assert_eq!(handler.buffer_mut().url_detection(), seeded_url_detection);
         assert_eq!(
             handler.cursor_visual_style(),
             CursorVisualStyle::VerticalLineCursorBlink
@@ -3821,7 +3820,9 @@ mod tests {
         assert!(!input_event_needs_repaint(&InputEvent::ReflowApplied(
             ReflowGeneration::ZERO.next()
         )));
-        assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
+        assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(
+            UrlDetection::Enabled
+        )));
         assert!(input_event_needs_repaint(
             &InputEvent::WordCharactersChange(Arc::default())
         ));
@@ -3855,7 +3856,7 @@ mod tests {
             InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
             InputEvent::FileTransferBypassChange(None),
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
-            InputEvent::AutoDetectUrls(true),
+            InputEvent::AutoDetectUrls(UrlDetection::Enabled),
             InputEvent::WordCharactersChange(Arc::default()),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::BackgroundTransparencyChange(Box::default()),
@@ -8551,7 +8552,7 @@ mod tests {
             InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
             InputEvent::ThemeChange((&DRACULA).into()),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
-            InputEvent::AutoDetectUrls(true),
+            InputEvent::AutoDetectUrls(UrlDetection::Enabled),
             InputEvent::WordCharactersChange(Arc::default()),
             InputEvent::RequestSearchBuffer,
             InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
@@ -9136,7 +9137,7 @@ mod tests {
             100,
             PtyTabInitialState {
                 theme: (&freminal_common::themes::CATPPUCCIN_MOCHA).into(),
-                auto_detect_urls: false,
+                url_detection: UrlDetection::Disabled,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
@@ -9217,7 +9218,7 @@ mod tests {
             100,
             PtyTabInitialState {
                 theme: (&freminal_common::themes::CATPPUCCIN_MOCHA).into(),
-                auto_detect_urls: false,
+                url_detection: UrlDetection::Disabled,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
@@ -9811,7 +9812,7 @@ mod tests {
             10_000,
             PtyTabInitialState {
                 theme: (&freminal_common::themes::CATPPUCCIN_MOCHA).into(),
-                auto_detect_urls: false,
+                url_detection: UrlDetection::Disabled,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
