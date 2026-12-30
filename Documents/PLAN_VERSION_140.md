@@ -3725,6 +3725,8 @@ _Scope:_ `freminal/src/gui/pty.rs`, `Documents/FUTURE_PLANS.md` (B.101 only).
 - This fixes the recording half of B.101 here and not in a cleanup sweep, as `R81.49` intended. The other
   two places B.101 names keep their triggers.
 
+**Done.** Includes `259.C3`.
+
 #### 259.3 — The layout recorder
 
 _Scope:_ a new `freminal/src/gui/layout_recorder.rs`, `freminal/src/gui/mod.rs` (the module line),
@@ -3737,6 +3739,8 @@ header and a `WindowLayout` are built by the same code.
 - Titles, sizes, directories and the window's pixel geometry do not cause an event. A pane's size in a layout
   is the one it was last told, not the one in a snapshot that may not have been published yet.
 
+**Done**, in one commit with 259.4: until something calls the recorder it is unused code, which the lints refuse.
+
 #### 259.4 — Wiring
 
 _Scope:_ `freminal/src/gui/app_impl.rs`, `recording.rs`, `frame_drain.rs`, `mod.rs` and `layout_ops.rs` in
@@ -3748,10 +3752,15 @@ _Scope:_ `freminal/src/gui/app_impl.rs`, `recording.rs`, `frame_drain.rs`, `mod.
 - The recorder never holds a recording handle: stopping a recording waits until every handle is gone.
 - Stopping a recording records the layout once more first, so a change made in that frame, or a layout the
   queue had no room for, is not lost.
+- Starting and stopping take effect at the end of the frame, when every window is in the map again (`259.C5`).
 - The `PaneClose` written in `frame_drain.rs` goes; the recorder writes it.
 - Tests drive each action (split, close by key, menu and child exit, focus, zoom, divider, the four moves,
   stack, and tab open, close, switch and reorder) and require the last recorded layout to equal the live
   tree.
+
+**Done.** Includes `259.C5`, `259.C6` and `259.C7`. `App::update` cannot run in a test, so the call at the end of
+a real frame is only read; the hands-on checklist covers it. Splits and new tabs are put in the tree by the
+tests themselves, because the real ones start a shell.
 
 #### 259.5 — Cost
 
@@ -3792,11 +3801,25 @@ A `reviewer` over the whole branch, every finding fixed or scheduled, then `carg
 - **`259.C3` — a program's last output can be missing from its recording.** _Surface:_ 259.2, by reading.
   _Impact:_ output still queued when the child's exit is noticed goes to the screen (`drain_after_child_exit`)
   and not to the recording. _Fix:_ one helper records and applies a chunk, on both paths. _Verification:_ a test
-  with output queued behind the exit, for a pane that closes and for one that is held. _Scheduled:_ 259.2.
+  with output queued behind the exit, for a pane that closes and for one that is held. _Fixed_ in 259.2.
 - **`259.C4` — the notice in a held pane is not in the recording.** _Surface:_ 259.2, by reading. _Impact:_ the
   screen shows how the child ended, and no event explains that text. It is Freminal's own and not the
   program's, so recording it as output would mislead. _Fix:_ `FREC_FORMAT.md` says so. _Verification:_ reading.
   _Scheduled:_ 259.7.
+- **`259.C5` — a recording started from the GUI lacks the window it was started in.** _Surface:_ 259.4, by
+  reading. The recon above says such a recording stores the whole tree; that is wrong for this window.
+  _Impact:_ `update()` takes the window being drawn out of the map, and the header is built from the map in the
+  middle of that frame. With one window open the header describes nothing. _Fix:_ the toggle is carried out at
+  the end of the frame. _Verification:_ a test that toggles with the window out of the map: with
+  the old code the header had no window. _Fixed_ in 259.4.
+- **`259.C6` — a startup layout's first window may be announced twice.** _Surface:_ 259.4, by reading.
+  _Impact:_ two `WindowCreate` events for one window. _Fix:_ each way of building a window writes it once.
+  _Verification:_ from reading, and a step in the hands-on checklist: the code needs a real window. _Fixed_ in
+  259.4.
+- **`259.C7` — starting a recording can destroy the one before it.** _Surface:_ 259.4, by reading. _Impact:_ a
+  file is named after the second it was started in and an existing file is truncated, so stopping and starting
+  again within one second loses the first recording. _Fix:_ the name is reserved, with a number added when it
+  is taken. _Verification:_ a test with two recordings in the same second. _Fixed_ in 259.4.
 
 ---
 

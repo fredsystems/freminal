@@ -813,7 +813,7 @@ impl super::FreminalGui {
             .add(self.menu_button_for(label, KeyAction::ToggleRecording))
             .clicked()
         {
-            self.toggle_recording();
+            self.request_recording_toggle();
             ui.close();
         }
 

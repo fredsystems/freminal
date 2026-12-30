@@ -136,7 +136,6 @@ mod hover_focus_tests {
     use crate::gui::window_overlay::{PointerReach, TerminalHold, pointer_reach};
     use freminal_common::config::Config;
     use freminal_common::keybindings::KeyAction;
-    use freminal_terminal_emulator::recording::RecordingSwap;
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_windowing::WindowId;
 
@@ -369,11 +368,8 @@ mod hover_focus_tests {
             .find_mut(dying)
             .expect("the pane exists")
             .life = PaneLife::CloseRequested;
-        let outcome = close_dead_panes_and_record_visibility(
-            &mut f.win,
-            &RecordingSwap::default(),
-            &mut RestoredSession::new(),
-        );
+        let outcome =
+            close_dead_panes_and_record_visibility(&mut f.win, &mut RestoredSession::new());
         assert!(matches!(outcome, DeadPaneOutcome::Continue));
         let replacement = f.active();
         assert_ne!(replacement, dying);
@@ -456,11 +452,8 @@ mod hover_focus_tests {
             .find_mut(first)
             .expect("the pane exists")
             .life = PaneLife::CloseRequested;
-        let outcome = close_dead_panes_and_record_visibility(
-            &mut f.win,
-            &RecordingSwap::default(),
-            &mut RestoredSession::new(),
-        );
+        let outcome =
+            close_dead_panes_and_record_visibility(&mut f.win, &mut RestoredSession::new());
         assert!(matches!(outcome, DeadPaneOutcome::Continue));
         assert_eq!(f.active(), second);
 
