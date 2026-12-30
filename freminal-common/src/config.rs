@@ -158,7 +158,7 @@ pub struct FontConfig {
     pub family: Option<String>,
     /// The font size in points. Default: `12.0`.
     pub size: f32,
-    /// Enable OpenType ligatures (`liga`, `clig`).  Default: `true`.
+    /// Enable OpenType ligatures (`liga`, `clig`, `calt`).  Default: `true`.
     pub ligatures: bool,
     /// Line-height multiplier applied to the font's tight `ascent + descent`
     /// ink box to derive the row pitch. Values above `1.0` add leading (blank

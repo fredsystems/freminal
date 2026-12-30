@@ -434,7 +434,7 @@ in
           type = types.nullOr types.bool;
           default = null;
           description = ''
-            Enable OpenType ligatures (liga, clig).
+            Enable OpenType ligatures (liga, clig, calt).
             Null uses the default (true).
           '';
         };
