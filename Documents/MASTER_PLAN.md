@@ -69,7 +69,8 @@ written by that task's lead when it starts. **Tasks 268–272 were added to v0.1
 2026-12-30**, after a read-only audit of URL detection (commissioned to answer whether Task 83a's
 expanded detection was worth doing) found unbounded work on untrusted terminal output. Task 268 fixes
 two quadratics and adds caps; Task 269 builds the fuzzing that should have found them and did not;
-Tasks 270 and 272 fix OSC 8 hyperlink hashing, comparison and scrollback memory; Task 271 fixes line
+Task 270 fixes OSC 8 hyperlink hashing and comparison, and absorbed Task 272's
+scrollback-memory fix when the caps alone proved insufficient (`R270.5`; Task 272 keeps its number); Task 271 fixes line
 feeds inside left/right margins. Three carry security advisories, drafted and published with their
 fixes. The audit's own answer to the Task 83a question is still open. Every version not yet activated (v0.15.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
@@ -388,7 +389,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 269 | Fuzz Coverage of Buffer Consumers           | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
 | 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | In progress | None (from Task 269)          |
 | 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Stub        | Task 213; from Task 269       |
-| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | Stub        | Task 270 (shared files)       |
+| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | In progress | Lands in Task 270 (R270.5)    |
 
 ---
 
