@@ -6008,7 +6008,7 @@ trust-boundary fault — but it is data loss and that is why it is scheduled rat
 task (`R270.5`)** and keeps its number: "Task 272" below means that part of the work.
 
 Every styled run carries its link, and three places did work over the link's whole text for each run. The
-sender chooses both the number of runs and the length of the link (up to the 1 MB OSC limit).
+sender chooses both the number of runs and the length of the link (up to the 1 MiB limit on an OSC 8 sequence).
 
 | Place                                                 | Thread   | Work repeated for each run    |
 | ----------------------------------------------------- | -------- | ----------------------------- |
