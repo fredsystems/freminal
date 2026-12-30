@@ -5,7 +5,9 @@
 
 //! Tests: the limits on how much text is searched for URLs.
 //!
-//! Text past a limit has no detected links. No URL is ever shortened to fit.
+//! A URL or a row past its limit has no detected links. A wrapped line past its
+//! limit has none when a URL may run from one of its rows into the next. No URL
+//! is shortened to fit.
 
 use freminal_common::buffer_states::{
     cell_width::WidthSource, modes::irm::Irm, tchar::TChar, text_sizing::TextSizing,

@@ -79,7 +79,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
-| 268 | URL Detection Freezes a Pane or App  | Medium | In progress   | None (security fix)   |
+| 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -6003,7 +6003,7 @@ trust-boundary fault — but it is data loss and that is why it is scheduled rat
 
 ---
 
-## Task 268 — URL Detection Freezes a Pane or the App
+## Task 268 — URL Detection Cost and Caps
 
 **New, 2026-12-30, found by an audit of what URL detection costs. In released versions**, so it gets a
 security advisory, written by the orchestrator and published by the maintainer. There is no backport to
@@ -6028,7 +6028,7 @@ Three steps were quadratic on the pane's PTY thread, and one on the GUI thread:
 - **`R268.2`** — limits of 8,192 bytes for one URL, 8,192 for one row and 65,536 for one wrapped line. Text over
   a limit gets no link. A URL is never shortened to fit, because a shortened URL is a different address. The line limit
   applies only when a URL may run from one row into the next; otherwise each row keeps its own links. `268.C4` is a
-  shortening that has nothing to do with the limits.
+  shortening at the window's edge, which these limits do not prevent.
 - **`R268.3`** — detection is not tied to a held modifier: the right-click menu offers "Open URL" and "Copy URL"
   without one. The plain click that sometimes opens a link is therefore a separate defect, looked at after this task.
 - **`R268.4`** — no cache is added. Each row already keeps its URLs until it changes. Only wrapped lines are searched
@@ -6055,15 +6055,15 @@ billion instructions a second, and the range covers 1.0 to 2.5 billion.
 
 | Update                                             | Instructions | Weak target (derived) |
 | -------------------------------------------------- | ------------ | --------------------- |
-| One changed cell in ordinary text                  | 313,470      | 0.2 ms                |
-| Full redraw of ordinary text                       | 1,555,952    | 1 ms                  |
+| One changed cell in ordinary text                  | 315,233      | 0.2 ms                |
+| Full redraw of ordinary text                       | 1,556,273    | 1 ms                  |
 | One batch of an ordinary output flood (266 KB)     | 69.5 million | 46 ms (28 to 70)      |
 | Worst capped redraw found, crafted for the purpose | 88.7 million | 59 ms (35 to 89)      |
 
 - **Ordinary redraws got 6% cheaper** (1,659,538 before).
-- **The last row is the worst found for crafted input in one pane**, on that pane's own thread. The pane recovers when the output stops. A key typed
-  meanwhile can wait for the update in progress and then its own, so its echo takes up to 70 to 180 ms on the
-  weak target (derived). The cost grows with the number of rows.
+- **The last row is the worst found, not a proven maximum**, for crafted input in one pane, on that pane's own
+  thread. The pane recovers when the output stops. A key typed meanwhile can wait for the update in progress and then
+  its own, so its echo takes up to 70 to 180 ms on the weak target (derived). The cost grows with the number of rows.
 - **Continuous output can hold a pane there.** Up to 65 reads of 4,096 bytes join one update (read, not run), but
   nothing limits how often updates run. Rewriting all 50 rows takes only 441 bytes. That is 1.3 times the cost of an
   ordinary flood.
@@ -6137,18 +6137,21 @@ change under the pointer, so a lazy design must keep its result out of the forma
   review **from reading; there is no reproduction, so reproduce it before fixing it.** _Surface:_
   `redetect_urls_for_group` in `flatten.rs` sees only the rows in the window. _Impact:_ when the view is scrolled back so
   that a URL's last rows are below the window, the visible part is a link that opens the wrong address. The address
-  opened is the visible text. Older than this task. _Fix:_ give no link to a match that reaches the window's end when
+  opened is the visible text. A URL over 8,192 bytes, which has no link at the bottom, can gain such a link when scrolled
+  back. Older than this task. _Fix:_ give no link to a match that reaches the window's end when
   the next row continues the line, or join the rows below. _Verified by:_ a test that scrolls a wrapped URL partly out of
   view. _Scheduled:_ v0.14.0, as its own item, because it changes when links appear.
 - **`268.C5` — Splitting tags at text sizing blocks searched from the row's start for each block.** Found by the final
   review. _Impact:_ quadratic in the blocks of a row, bounded by the window's width. _Status:_ **fixed** here with a
   binary search in `split_tag_at`.
-- **Note for Task 270's merge.** `url_work_tests.rs` builds `Url { id: None, url: … }` directly, in `link`. Task 270
-  makes a field of `Url` private, so that line must become `Url::new(None, name.to_string())`. Whichever task merges
-  second makes the change. `flatten.rs` also builds a `Url` for each detected link.
 - **`268.C6` — A detected URL cut up by OSC 8 links was still compared once per piece.** Found by the final review.
-  _Impact:_ step 3 again, bounded by the limits. _Status:_ **fixed** here: the comparison remembers two pairs, and a
-  test counts the comparisons.
+  _Impact:_ step 3 again, bounded by the limits. _Status:_ **fixed** here: the comparison remembers every pair it has
+  read in the row. A test counts the comparisons with one, two and three links between the pieces, because a first fix
+  that remembered two pairs failed with two.
+
+**Note for Task 270's merge.** `url_work_tests.rs` builds `Url { id: None, url: … }` directly, in `link`. Task 270
+makes a field of `Url` private, so that line must become `Url::new(None, name.to_string())`. Whichever task merges
+second makes the change. `flatten.rs` also builds a `Url` for each detected link.
 
 ---
 

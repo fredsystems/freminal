@@ -1773,8 +1773,9 @@ emit OSC 8 are made clickable by the same hover/click machinery as OSC 8.
 - Toggling `ui.auto_detect_urls` invalidates every cache entry.
 - **The work is bounded, because output is untrusted.** Finding and placing URLs is linear in the text, and `url_detect`
   has three limits: 8,192 bytes for one URL (RFC 9110 recommends supporting at least 8,000), 8,192 for one row and
-  65,536 for one soft-wrapped line whose rows are searched together. The row and line limits exist because a text sizing block can hold 4,096 bytes
-  in one cell. Text over a limit gets no link. It is not shortened to fit, since a shortened URL is a different address.
+  65,536 for one soft-wrapped line whose rows are searched together, which happens only when a URL may run from one
+  into the next. The row and line limits exist because a text sizing block can hold 4,096 bytes in one cell. Text over
+  a limit gets no link. It is not shortened to fit, since a shortened URL is a different address.
 - **There is no limit per snapshot.** It would make links come and go with unrelated output. With the limits above,
   the costliest text found takes the pane's thread about 1.3 times as long as an ordinary flood in a 200x50 window.
 

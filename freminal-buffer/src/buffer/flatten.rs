@@ -36,6 +36,7 @@
 //! (e.g. an OSC 8 hyperlink), auto-detected URLs are suppressed within that
 //! range — OSC 8 always wins.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
@@ -1075,8 +1076,8 @@ impl RowRenderBasis<'_> {
     }
 }
 
-/// Compares the URLs of two windows' tags, reading the text of a detected URL
-/// once a row however many tags carry it.
+/// Compares the URLs of two windows' tags, reading the text of each pair of
+/// URLs once a row however many tags carry it.
 ///
 /// A URL detected again is a new allocation with the old text, so the pointers
 /// differ and only the text tells. Terminal output chooses both the length of a
@@ -1084,11 +1085,13 @@ impl RowRenderBasis<'_> {
 /// the two.
 #[derive(Default)]
 struct SameUrls<'a> {
-    /// The last two pairs whose text was read and found equal, the one used
-    /// last first. Two are needed because OSC 8 links can cut a detected URL
-    /// into pieces: between two pieces come other pairs, one of which may be
-    /// new each time.
-    equal: [Option<(&'a Arc<Url>, &'a Arc<Url>)>; 2],
+    /// The pair found equal last. The tags of one URL mostly follow each other.
+    last: Option<(&'a Arc<Url>, &'a Arc<Url>)>,
+    /// Every pair whose text was read and found equal, by address. OSC 8 links
+    /// can cut a detected URL into pieces with any number of other pairs in
+    /// between, so remembering a fixed number of pairs is not enough. The
+    /// windows being compared keep the URLs alive, so an address stays theirs.
+    equal: HashSet<(*const Url, *const Url)>,
 }
 
 impl<'a> SameUrls<'a> {
@@ -1096,24 +1099,24 @@ impl<'a> SameUrls<'a> {
         let (Some(a), Some(b)) = (a, b) else {
             return a.is_none() && b.is_none();
         };
-        if Arc::ptr_eq(a, b) {
+        if Arc::ptr_eq(a, b)
+            || self
+                .last
+                .is_some_and(|(x, y)| Arc::ptr_eq(a, x) && Arc::ptr_eq(b, y))
+        {
             return true;
         }
-        let known = self
-            .equal
-            .iter()
-            .position(|pair| pair.is_some_and(|(x, y)| Arc::ptr_eq(a, x) && Arc::ptr_eq(b, y)));
-        if let Some(known) = known {
-            self.equal.swap(0, known);
-            return true;
+        let pair = (Arc::as_ptr(a), Arc::as_ptr(b));
+        if self.equal.insert(pair) {
+            #[cfg(test)]
+            record_url_work(|work| work.url_texts_compared += 1);
+            if a != b {
+                self.equal.remove(&pair);
+                return false;
+            }
         }
-        #[cfg(test)]
-        record_url_work(|work| work.url_texts_compared += 1);
-        let same = a == b;
-        if same {
-            self.equal = [Some((a, b)), self.equal[0]];
-        }
-        same
+        self.last = Some((a, b));
+        true
     }
 }
 

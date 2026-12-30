@@ -231,32 +231,41 @@ fn a_url_cut_into_many_tags_is_compared_once_a_row_with_the_last_frame() {
 
 #[test]
 fn a_url_cut_up_by_osc8_links_is_compared_once_a_row_with_the_last_frame() {
-    const WIDTH: usize = 100;
-    const LINKS: usize = 40;
-    // Every second character of the URL's tail is an OSC 8 link, opened anew.
-    let write = |buf: &mut Buffer| {
-        buf.set_cursor_pos(Some(0), Some(0));
-        let url = "https://example.com/".chars().chain(['a'; 2 * LINKS]);
-        for (nth, character) in url.enumerate() {
-            let osc8 = nth >= 20 && nth % 2 == 1;
-            buf.set_format(FormatTag {
-                url: osc8.then(|| link("https://declared.example")),
-                ..FormatTag::default()
-            });
-            buf.insert_text(&[TChar::from(character)]);
-        }
-    };
-    let mut buf = Buffer::new(WIDTH, 2);
-    write(&mut buf);
-    let (_chars, _tags, _offsets, url_tags) = buf.visible_as_tchars_and_tags(0);
-    assert_eq!(url_tags.len(), 2 * LINKS, "setup");
+    const PIECES: usize = 20;
+    // The merge compares the row once; debug builds cross-check it once more.
+    let passes = if cfg!(debug_assertions) { 2 } else { 1 };
+    for links_between in 1..=3 {
+        let links = PIECES * links_between;
+        // The URL's tail is one plain character and then `links_between` that
+        // are an OSC 8 link each, opened anew, over and over. The links differ,
+        // because neighbours with one address become one tag.
+        let write = |buf: &mut Buffer| {
+            buf.set_cursor_pos(Some(0), Some(0));
+            buf.set_format(FormatTag::default());
+            let head: Vec<TChar> = "https://example.com/".chars().map(TChar::from).collect();
+            buf.insert_text(&head);
+            for nth in 0..PIECES * (links_between + 1) {
+                let declared = nth % (links_between + 1) != 0;
+                buf.set_format(FormatTag {
+                    url: declared.then(|| link(&format!("https://declared.example/{nth}"))),
+                    ..FormatTag::default()
+                });
+                buf.insert_text(&[TChar::from('a')]);
+            }
+        };
+        let mut buf = Buffer::new(110, 2);
+        write(&mut buf);
+        let _ = buf.visible_as_tchars_and_tags(0);
 
-    write(&mut buf);
-    let work = flatten_work(&mut buf);
-    // Each OSC 8 link is a pair of its own; the detected URL is one more.
-    assert!(work.url_texts_compared > LINKS, "setup: {work:?}");
-    // Once in the merge, and once more in the cross-check debug builds do.
-    assert!(work.url_texts_compared <= 2 * (LINKS + 1), "{work:?}");
+        write(&mut buf);
+        let work = flatten_work(&mut buf);
+        assert!(work.url_texts_compared > PIECES, "setup: {work:?}");
+        // Each OSC 8 link is a pair of its own; the detected URL is one more.
+        assert!(
+            work.url_texts_compared <= passes * (links + 1),
+            "{links_between} links between pieces: {work:?}"
+        );
+    }
 }
 
 #[test]
