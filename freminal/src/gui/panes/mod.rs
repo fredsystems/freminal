@@ -46,6 +46,7 @@ use freminal_common::geometry::{Point, Rect, point};
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
+use super::layout_recorder::recording_id;
 use super::pane_exit::{ChildInput, PaneDeath};
 use super::pane_preset::PanePreset;
 use super::pane_visibility::PaneVisibilityHandle;
@@ -1625,6 +1626,21 @@ impl PaneTree {
             node: build_pane_node_snapshot(root, &cwd_fn, &shell_fn),
         })
     }
+
+    /// Whether this tree has the splits and panes `recorded` describes: the
+    /// same shape, directions, ratios (bit for bit) and pane ids. What a leaf
+    /// says about its pane beyond the id is not compared.
+    ///
+    /// An empty tree (impossible outside a method body) matches anything, so
+    /// that it cannot make a caller record a layout on every frame.
+    pub(super) fn matches_recording_snapshot(
+        &self,
+        recorded: &freminal_terminal_emulator::recording::PaneTreeSnapshot,
+    ) -> bool {
+        self.root
+            .as_ref()
+            .is_none_or(|root| node_matches_snapshot(root, &recorded.node))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1733,23 +1749,76 @@ fn collect_layout_panes<F>(
     }
 }
 
+/// A split's direction as a recording stores it.
+const fn recording_direction(
+    direction: SplitDirection,
+) -> freminal_terminal_emulator::recording::RecordingSplitDirection {
+    use freminal_terminal_emulator::recording::RecordingSplitDirection;
+
+    match direction {
+        SplitDirection::Horizontal => RecordingSplitDirection::Horizontal,
+        SplitDirection::Vertical => RecordingSplitDirection::Vertical,
+    }
+}
+
+/// [`PaneTree::matches_recording_snapshot`] for one subtree.
+fn node_matches_snapshot(
+    node: &PaneNode,
+    recorded: &freminal_terminal_emulator::recording::PaneNodeSnapshot,
+) -> bool {
+    use freminal_terminal_emulator::recording::PaneNodeSnapshot;
+
+    match (node, recorded) {
+        (
+            PaneNode::Leaf(pane),
+            PaneNodeSnapshot::Leaf {
+                pane_id,
+                cols: _,
+                rows: _,
+                cwd: _,
+                shell: _,
+                title: _,
+            },
+        ) => recording_id(pane.id.raw()) == *pane_id,
+        (
+            PaneNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            },
+            PaneNodeSnapshot::Split {
+                direction: recorded_direction,
+                ratio: recorded_ratio,
+                first: recorded_first,
+                second: recorded_second,
+            },
+        ) => {
+            recording_direction(*direction) == *recorded_direction
+                && ratio.to_bits() == recorded_ratio.to_bits()
+                && node_matches_snapshot(first, recorded_first)
+                && node_matches_snapshot(second, recorded_second)
+        }
+        (PaneNode::Leaf(_), PaneNodeSnapshot::Split { .. })
+        | (PaneNode::Split { .. }, PaneNodeSnapshot::Leaf { .. }) => false,
+    }
+}
+
 /// Recursively walk a `PaneNode` tree and produce a `PaneNodeSnapshot`
-/// for inclusion in a FREC recording's initial topology.
+/// for a FREC recording's header or layout event.
 ///
 /// `cwd_fn` / `shell_fn` are called at every leaf to populate the
 /// corresponding fields on `PaneNodeSnapshot::Leaf`.  Split nodes have no
 /// direct callback equivalents — their `direction` and `ratio` are copied
 /// straight from the tree node.
 ///
-/// Cols/rows are read from the pane's latest `TerminalSnapshot` via
-/// `Pane::arc_swap`.  If the snapshot reports zero dimensions (shouldn't
-/// happen in practice but is possible during construction), they are
-/// recorded as-is rather than substituted with defaults, so a downstream
-/// reader can detect the anomaly.
-///
-/// The pane ID is truncated from `u64` to `u32` using `try_from`, falling
-/// back to `u32::MAX` on overflow, matching the existing recording emit
-/// sites in `tab_spawning.rs` and `app_impl.rs`.
+/// Cols/rows are the size the pane was last told (`last_sent_size`), falling
+/// back to its latest `TerminalSnapshot` when nothing has been sent or the
+/// sent size was forgotten.  The published snapshot can be older than a
+/// `PaneResize` the recording already holds, and a reader would then go back to
+/// a size the pane no longer has; a size that was sent but not yet applied is
+/// followed by its own `PaneResize`.  A zero size from the snapshot is
+/// recorded as-is, so a downstream reader can detect the anomaly.
 fn build_pane_node_snapshot<C, S>(
     node: &PaneNode,
     cwd_fn: &C,
@@ -1759,17 +1828,21 @@ where
     C: Fn(PaneId) -> Option<String>,
     S: Fn(PaneId) -> Option<String>,
 {
-    use freminal_terminal_emulator::recording::{PaneNodeSnapshot, RecordingSplitDirection};
+    use freminal_terminal_emulator::recording::PaneNodeSnapshot;
 
     match node {
         PaneNode::Leaf(pane) => {
-            let snap = pane.arc_swap.load();
-            let cols = u32::try_from(snap.term_width).unwrap_or(u32::MAX);
-            let rows = u32::try_from(snap.height).unwrap_or(u32::MAX);
+            let (cols, rows) = match pane.view_state.last_sent_size {
+                (0, 0) => {
+                    let snap = pane.arc_swap.load();
+                    (snap.term_width, snap.height)
+                }
+                sent => sent,
+            };
             PaneNodeSnapshot::Leaf {
-                pane_id: u32::try_from(pane.id.raw()).unwrap_or(u32::MAX),
-                cols,
-                rows,
+                pane_id: recording_id(pane.id.raw()),
+                cols: u32::try_from(cols).unwrap_or(u32::MAX),
+                rows: u32::try_from(rows).unwrap_or(u32::MAX),
                 cwd: cwd_fn(pane.id),
                 shell: shell_fn(pane.id),
                 title: pane.title.clone(),
@@ -1780,18 +1853,12 @@ where
             ratio,
             first,
             second,
-        } => {
-            let rec_dir = match direction {
-                SplitDirection::Horizontal => RecordingSplitDirection::Horizontal,
-                SplitDirection::Vertical => RecordingSplitDirection::Vertical,
-            };
-            PaneNodeSnapshot::Split {
-                direction: rec_dir,
-                ratio: *ratio,
-                first: Box::new(build_pane_node_snapshot(first, cwd_fn, shell_fn)),
-                second: Box::new(build_pane_node_snapshot(second, cwd_fn, shell_fn)),
-            }
-        }
+        } => PaneNodeSnapshot::Split {
+            direction: recording_direction(*direction),
+            ratio: *ratio,
+            first: Box::new(build_pane_node_snapshot(first, cwd_fn, shell_fn)),
+            second: Box::new(build_pane_node_snapshot(second, cwd_fn, shell_fn)),
+        },
     }
 }
 

@@ -1,0 +1,9 @@
+kind = "added"
+area = "recording"
+summary = "Recordings now follow every change to the tabs and panes: splits, moves, closes, focus, zoom, tab order and divider positions."
+prs = [765]
+details = """
+Each change is stored as the window's whole new layout, and `sequence_decoder.py` prints it on one line. Before, the
+layout was stored at most once, at the start, and not at all with `--recording-path`. Each pane's size
+when it opens is recorded too.
+"""

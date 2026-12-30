@@ -76,6 +76,7 @@ pub(crate) mod icons;
 mod kitty_clipboard;
 mod layout_ops;
 mod layout_picker;
+mod layout_recorder;
 mod link_open;
 mod match_rank;
 mod menu;
@@ -452,6 +453,23 @@ struct FreminalGui {
     /// `Some` when a recording is active, `None` otherwise.
     recording_path: Option<std::path::PathBuf>,
 
+    /// Where a new recording's file goes instead of the platform recording
+    /// library; `None` means the library. Set only by tests and benchmarks,
+    /// which must not write into the user's own.
+    recording_dir_override: Option<std::path::PathBuf>,
+
+    /// What the running recording already knows of each window's layout;
+    /// `Some` exactly while a recording runs, so that without one there is
+    /// nothing to compare the layout with.
+    layout_recorder: Option<layout_recorder::LayoutRecorder>,
+
+    /// What is left of [`recording::FINAL_LAYOUT_WAIT`] for windows that end
+    /// before the next pass.
+    final_wait_left: std::time::Duration,
+
+    /// Whether recording was asked to be turned on or off during this frame.
+    recording_toggle: recording::RecordingToggle,
+
     /// A recording failure noticed but not yet announced; see
     /// [`recording::RecordingFailureNotice`].
     recording_failure_notice: Option<recording::RecordingFailureNotice>,
@@ -744,6 +762,20 @@ impl StartupState {
     }
 }
 
+/// [`FreminalGui::recording_window_id`] over the two fields it uses, for a
+/// caller that holds another part of the app borrowed.
+fn assign_recording_window_id(
+    ids: &mut HashMap<WindowId, u32>,
+    next: &mut u32,
+    wid: WindowId,
+) -> u32 {
+    *ids.entry(wid).or_insert_with(|| {
+        let id = *next;
+        *next += 1;
+        id
+    })
+}
+
 impl FreminalGui {
     fn new(
         config: Config,
@@ -846,9 +878,11 @@ impl FreminalGui {
         ));
 
         let notify_wake = notify_wake::NotifyWake::default();
-        if let Some(recording) = recording_swap.load_full() {
+        // A `--recording-path` recording is already running here.
+        let layout_recorder = recording_swap.load_full().map(|recording| {
             recording.wake_on_failure(notify_wake.broadcast_waker());
-        }
+            layout_recorder::LayoutRecorder::default()
+        });
 
         let app = Self {
             windows: HashMap::new(),
@@ -885,6 +919,10 @@ impl FreminalGui {
             recording_swap,
             recording_join: None,
             recording_path: None,
+            recording_dir_override: None,
+            layout_recorder,
+            final_wait_left: recording::FINAL_LAYOUT_WAIT,
+            recording_toggle: recording::RecordingToggle::default(),
             recording_failure_notice: None,
             config_layers,
             recording_window_ids: HashMap::new(),
@@ -941,11 +979,11 @@ impl FreminalGui {
 
     /// Get or assign a recording-local u32 ID for the given OS `WindowId`.
     fn recording_window_id(&mut self, wid: WindowId) -> u32 {
-        *self.recording_window_ids.entry(wid).or_insert_with(|| {
-            let id = self.next_recording_window_id;
-            self.next_recording_window_id += 1;
-            id
-        })
+        assign_recording_window_id(
+            &mut self.recording_window_ids,
+            &mut self.next_recording_window_id,
+            wid,
+        )
     }
 
     /// Push an error toast onto the app-level toast stack.

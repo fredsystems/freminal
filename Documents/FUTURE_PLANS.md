@@ -2062,6 +2062,56 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.130 — Stopping a Recording Waits Without Limit for a Stuck Disk
+
+**Severity: Low** | **Reference: Task 259 (cleanup entry 259.C12); older than that task; read, not run**
+
+`stop_recording` joins the writer thread on the GUI thread. If the writer is blocked on its file, for example on a
+network folder that has gone away, every window freezes until it returns. Quitting has a limit of 2 seconds for the same
+wait; stopping has none.
+
+**Approach:** wait on another thread, and raise the "stopped" or "failed" toast when it reports. A recording started
+in the meantime must not be confused with the one still finishing. **Trigger:** a report of a freeze on stopping, or the
+next change to how a recording is finished. **Scope:** Small to medium.
+
+---
+
+### B.129 — The Dev Shells Load `msgpack` for a Different Python
+
+**Severity: Low** | **Reference: Task 259 (cleanup entry 259.C9)**
+
+`flake.nix` takes `msgpack` from `python313Packages`, and `python3` in both the default and the `ci` shell is 3.14.
+The compiled part of the package does not load there, so `sequence_decoder.py` uses its slower Python code. The
+output is the same. `fonttools`, in the default shell, is taken from the same set.
+
+**Approach:** name the Python version once in `flake.nix`, take `python3` and both packages from it, and check that
+`msgpack` loads its compiled part. **Trigger:** the next change to `flake.nix`. **Scope:** Small.
+
+---
+
+### B.128 — A Recording Does Not Say What the Screen Looked Like
+
+**Severity: Low** | **Reference: Task 259 (`R259.3`)**
+
+Changing the theme, the cursor style or URL detection reaches a running pane's PTY thread
+(`InputEvent::ThemeChange`, `CursorConfigChange` and `AutoDetectUrls`) and writes nothing to a recording. So the
+**content** of a recorded session can be reconstructed, meaning its text and its layout, but its **appearance**
+cannot: a reader does not know which theme or cursor was in use, at the start or after a change.
+
+`ThemeChange` (0x0C) is defined in the format and never written. So are `WindowResize`, `WindowFocus`,
+`ClipboardPaste`, `BellEvent` and `WindowMove`. Task 259 removed the unwritten types that a layout replaces; nothing
+replaces these six.
+
+The names a user gives to tabs, and tab groups, are missing in the same way: a `WindowLayout` holds the tabs by number
+only.
+
+**Approach:** record the appearance when a recording starts and when it changes, as one event holding the
+resulting settings, and add tab names and groups to `TabSnapshot`, whose readers ignore fields they do not know.
+Then write or remove each of the six types. **Trigger:** a bug report that needs a recording's
+colours or cursor, or the next change to the recording format. **Scope:** Small.
+
+---
+
 ### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
 
 **Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
@@ -2459,25 +2509,18 @@ reflow (B.10). **Scope:** Medium.
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C27, `R81.49`)**
 
-A terminal is never narrower than two columns (`MIN_COLUMNS`). Three places do not use that value. None of them
-loses text.
+A terminal is never narrower than two columns (`MIN_COLUMNS`). Two places do not use that value. Neither
+loses text. A third, the width a resize is recorded with, was fixed in Task 259.
 
 - **The size shown while resizing** (`start_resize_overlay` in `freminal/src/gui/app_impl.rs`) has its own
   minimum of 1. A window under two cells wide shows 1 column while the screen has 2.
-- **Recordings** (`InputEvent::Resize` in `freminal/src/gui/pty.rs`) store the width that was asked for, before
-  `handle_resize_event` raises it. **This is harmless today:** every resize the GUI sends comes from
-  `pane_grid`, which never gives fewer than 2. Nothing at that point enforces it, so a new sender asking for
-  less would record a width the terminal never had, and nothing would fail.
-
-- **The size a new pane is recorded as starting at** (`reported_spawn_grid` and `spawn_grid` in
+- **The size a new pane is noted as starting at** (`reported_spawn_grid` and `spawn_grid` in
   `freminal/src/gui/pty.rs`) is read before `TerminalEmulator::new` raises it. A pane asked to start at 1
   column is noted as 1 while it has 2, so the next frame sends one resize that changes nothing. The comments
   there say the two sizes are the same.
 
-**Approach:** take the starting size from the emulator after it is built, use `MIN_COLUMNS` for the readout, and record the width the emulator has after the resize.
-**Home of the recording half:** Task 259 (GUI-originated changes in recordings, v0.14.0), which works in the
-same code and should take it when it runs. **Trigger for the
-other two:** the next change to the resize readout or to how a pane is spawned.
+**Approach:** take the starting size from the emulator after it is built, and use `MIN_COLUMNS` for the readout.
+**Trigger:** the next change to the resize readout or to how a pane is spawned.
 Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 
 ---

@@ -421,6 +421,16 @@ fn input_outcome(
 /// screen and the modes.
 const RESET_TERMINAL_BYTES: &[u8] = b"\x18\x18\x1b<\x1bc";
 
+/// What a "Reset Terminal" request did to the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+enum TerminalResetOutcome {
+    /// The terminal was reset.
+    Reset,
+    /// Nothing changed: the pane is held and its child has ended.
+    IgnoredChildEnded,
+}
+
 /// Reset `emulator` to its power-on state, as the user's "Reset Terminal"
 /// action asks.
 ///
@@ -442,16 +452,17 @@ const RESET_TERMINAL_BYTES: &[u8] = b"\x18\x18\x1b<\x1bc";
 /// of the cleared screen after the reset, with the cursor in place, so the
 /// shell's line editor carries on from where it was. The reset itself is
 /// unchanged, and nothing is written to the child.
-fn reset_terminal(emulator: &mut TerminalEmulator, child_life: ChildLife) {
+fn reset_terminal(emulator: &mut TerminalEmulator, child_life: ChildLife) -> TerminalResetOutcome {
     if child_life == ChildLife::Ended {
         tracing::debug!("Reset Terminal ignored: the pane's child has ended");
-        return;
+        return TerminalResetOutcome::IgnoredChildEnded;
     }
     let prompt = emulator.capture_prompt_for_reset();
     emulator.handle_incoming_data(RESET_TERMINAL_BYTES);
     if let Some(prompt) = prompt {
         emulator.restore_prompt_after_reset(prompt);
     }
+    TerminalResetOutcome::Reset
 }
 
 /// Whether the PTY consumer thread asks the GUI to wake after publishing a
@@ -2452,6 +2463,45 @@ pub fn spawn_pty_tab(
     })
 }
 
+/// If a recording is on, record the size `emulator` has now for pane
+/// `pane_id`.
+///
+/// The recording handle is loaded for this one event and dropped again:
+/// stopping a recording waits until every handle is gone.
+fn record_pane_size(emulator: &mut TerminalEmulator, recording_swap: &RecordingSwap, pane_id: u32) {
+    let Some(rec) = recording_swap.load_full() else {
+        return;
+    };
+    let (cols, rows) = emulator.win_size();
+    rec.emit(EventPayload::PaneResize {
+        pane_id,
+        cols: cols.try_into().unwrap_or(u32::MAX),
+        rows: rows.try_into().unwrap_or(u32::MAX),
+    });
+}
+
+/// Record one read of the program's output, if a recording is on, then apply
+/// it to `emulator`.
+///
+/// Every path that takes output off the read channel goes through here, so
+/// none can put output on the screen that the recording lacks. As in
+/// [`record_pane_size`], the recording handle is held for this one event only.
+fn record_and_apply_output(
+    emulator: &mut TerminalEmulator,
+    read: &PtyRead,
+    recording_swap: &RecordingSwap,
+    pane_id: u32,
+) {
+    let data = &read.buf[0..read.read_amount];
+    if let Some(rec) = recording_swap.load_full() {
+        rec.emit(EventPayload::PtyOutput {
+            pane_id,
+            data: data.to_vec(),
+        });
+    }
+    emulator.handle_incoming_data(data);
+}
+
 /// Spawn the PTY consumer thread that owns a `TerminalEmulator`.
 ///
 /// This thread:
@@ -2575,6 +2625,10 @@ fn spawn_pty_consumer_thread(
 
             let mut emulator = terminal;
 
+            // The size the pane starts at, ahead of anything it is sent or
+            // prints.
+            record_pane_size(&mut emulator, &recording_swap, recording_pane_id);
+
             // Both are replaced by `never()` once a held pane's child has
             // ended, so the loop keeps serving `input_rx` without spinning on
             // exhausted channels.
@@ -2693,16 +2747,12 @@ fn spawn_pty_consumer_thread(
                             if child_life == ChildLife::Ended => {}
                         InputEvent::Resize(w, h, pw, ph) => {
                             // Only ever the last of a run of queued resizes
-                            // (`coalesce_queued_resizes`), so the
-                            // recording holds the size the emulator applied.
-                            if let Some(rec) = recording_swap.load_full() {
-                                rec.emit(EventPayload::PaneResize {
-                                    pane_id: recording_pane_id,
-                                    cols: w.try_into().unwrap_or(u32::MAX),
-                                    rows: h.try_into().unwrap_or(u32::MAX),
-                                });
-                            }
+                            // (`coalesce_queued_resizes`), so superseded sizes
+                            // are never recorded. What is recorded is the size
+                            // the emulator has afterwards: a width below its
+                            // minimum is raised to that minimum.
                             emulator.handle_resize_event(w, h, pw, ph);
+                            record_pane_size(emulator, &recording_swap, recording_pane_id);
                         }
                         InputEvent::Key(bytes)
                         | InputEvent::KeyReport(bytes)
@@ -2861,8 +2911,27 @@ fn spawn_pty_consumer_thread(
                             // resets its local `ViewState::scroll_offset` in
                             // parallel).
                             emulator.clear_scrollback();
+                            // Recorded on the alternate screen and in a held
+                            // pane too: the clear happens there as well (it
+                            // drops images even on the alternate screen).
+                            if let Some(rec) = recording_swap.load_full() {
+                                rec.emit(EventPayload::ScrollbackClear {
+                                    pane_id: recording_pane_id,
+                                });
+                            }
                         }
-                        InputEvent::ResetTerminal => reset_terminal(emulator, child_life),
+                        InputEvent::ResetTerminal => {
+                            match reset_terminal(emulator, child_life) {
+                                TerminalResetOutcome::Reset => {
+                                    if let Some(rec) = recording_swap.load_full() {
+                                        rec.emit(EventPayload::TerminalReset {
+                                            pane_id: recording_pane_id,
+                                        });
+                                    }
+                                }
+                                TerminalResetOutcome::IgnoredChildEnded => {}
+                            }
+                        }
                     }
 
                     outcome
@@ -2943,14 +3012,12 @@ fn spawn_pty_consumer_thread(
                                 // still emitted to the recorder individually, in
                                 // arrival order, exactly as before.
                                 drain_pty_reads(read, &pty_read_rx, |read: PtyRead| {
-                                    let data = &read.buf[0..read.read_amount];
-                                    if let Some(rec) = recording_swap.load_full() {
-                                        rec.emit(EventPayload::PtyOutput {
-                                            pane_id: recording_pane_id,
-                                            data: data.to_vec(),
-                                        });
-                                    }
-                                    emulator.handle_incoming_data(data);
+                                    record_and_apply_output(
+                                        &mut emulator,
+                                        &read,
+                                        &recording_swap,
+                                        recording_pane_id,
+                                    );
                                 });
                                 // The idle deadline is re-armed after the
                                 // trailing `post_event` at the bottom of the loop.
@@ -3009,8 +3076,11 @@ fn spawn_pty_consumer_thread(
                             // of piling up behind a held packet.
                             finish_before_pane_ends(&mut emulator);
                             drain_after_child_exit(&pty_read_rx, |read| {
-                                emulator.handle_incoming_data(
-                                    &read.buf[0..read.read_amount],
+                                record_and_apply_output(
+                                    &mut emulator,
+                                    &read,
+                                    &recording_swap,
+                                    recording_pane_id,
                                 );
                             });
                             finish_before_pane_ends(&mut emulator);
@@ -4227,7 +4297,10 @@ mod tests {
         // Nothing queued by setup may be mistaken for a reply to the reset.
         let _ = write_rx.try_iter().count();
 
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         assert!(
             write_rx.try_recv().is_err(),
@@ -4275,7 +4348,10 @@ mod tests {
         emu.handle_incoming_data(b"[process exited]\x1b[?1000h\x1b[?1004h");
         let _ = write_rx.try_iter().count();
 
-        reset_terminal(&mut emu, ChildLife::Ended);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Ended),
+            TerminalResetOutcome::IgnoredChildEnded
+        );
 
         assert!(write_rx.try_recv().is_err(), "nothing is written");
         assert_eq!(visible_text(&emu.build_snapshot()), "[processexited]");
@@ -4283,7 +4359,10 @@ mod tests {
         assert_eq!(private_mode_status(&mut emu, &write_rx, 1004), 1);
 
         // The same request on a live pane does reset both.
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
         assert_eq!(visible_text(&emu.build_snapshot()), "");
         assert_eq!(emu.internal.modes.mouse_tracking, MouseTrack::default());
         assert_eq!(private_mode_status(&mut emu, &write_rx, 1004), 2);
@@ -4296,7 +4375,10 @@ mod tests {
         let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
         emu.handle_resize_event(20, 4, 8, 16);
         emu.handle_incoming_data(b"\x1b[?1000h");
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
         emu.handle_incoming_data(b"\x1b[?1004h");
 
         assert_eq!(
@@ -4387,7 +4469,10 @@ mod tests {
         ];
         for (what, left_in) in cases {
             let (mut emu, write_rx) = emulator_left_in(left_in);
-            reset_terminal(&mut emu, ChildLife::Running);
+            assert_eq!(
+                reset_terminal(&mut emu, ChildLife::Running),
+                TerminalResetOutcome::Reset
+            );
             assert_reset_to_ansi_ground(&mut emu, &write_rx, what);
         }
     }
@@ -4406,7 +4491,10 @@ mod tests {
         ];
         for (what, left_in) in cases {
             let (mut emu, write_rx) = emulator_left_in(left_in);
-            reset_terminal(&mut emu, ChildLife::Running);
+            assert_eq!(
+                reset_terminal(&mut emu, ChildLife::Running),
+                TerminalResetOutcome::Reset
+            );
             assert_reset_to_ansi_ground(&mut emu, &write_rx, what);
         }
     }
@@ -4434,7 +4522,10 @@ mod tests {
         ];
         for (what, left_in) in cases {
             let (mut emu, write_rx) = emulator_left_in(left_in);
-            reset_terminal(&mut emu, ChildLife::Running);
+            assert_eq!(
+                reset_terminal(&mut emu, ChildLife::Running),
+                TerminalResetOutcome::Reset
+            );
             assert_reset_to_ansi_ground(&mut emu, &write_rx, what);
         }
     }
@@ -4727,14 +4818,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn consumer_thread_records_one_pane_resize_for_the_applied_size() {
+    /// A recording that is on, written to a file of its own.
+    struct TestRecording {
+        _dir: freminal_common::test_temp::TempDir,
+        path: std::path::PathBuf,
+        swap: RecordingSwap,
+        join: freminal_terminal_emulator::recording::RecordingJoinHandle,
+    }
+
+    fn test_recording() -> TestRecording {
         use freminal_terminal_emulator::recording::{
-            RecordingMetadata, TopologySnapshot, parse_recording, start_recording,
+            RecordingMetadata, TopologySnapshot, empty_recording_swap, start_recording,
         };
 
         let dir = freminal_common::test_temp::tempdir().unwrap();
-        let path = dir.path().join("coalesce.frec");
+        let path = dir.path().join("pane.frec");
         let metadata = RecordingMetadata {
             freminal_version: "test".to_string(),
             created_at: 0,
@@ -4742,9 +4840,54 @@ mod tests {
             initial_topology: TopologySnapshot { windows: vec![] },
             scrollback_limit: 10_000,
         };
-        let (handle, mut join) = start_recording(&path, metadata, 64).unwrap();
-        let swap = freminal_terminal_emulator::recording::empty_recording_swap();
+        let (handle, join) = start_recording(&path, metadata, 64).unwrap();
+        let swap = empty_recording_swap();
         swap.store(Some(Arc::new(handle)));
+        TestRecording {
+            _dir: dir,
+            path,
+            swap,
+            join,
+        }
+    }
+
+    impl TestRecording {
+        /// Stop the recording and read every event back from the file. This
+        /// returns only once nothing else holds the recording handle.
+        fn finish(mut self) -> Vec<EventPayload> {
+            use freminal_terminal_emulator::recording::parse_recording;
+
+            self.swap.store(None);
+            self.join.join();
+            parse_recording(&self.path)
+                .unwrap()
+                .events
+                .into_iter()
+                .map(|event| event.payload)
+                .collect()
+        }
+    }
+
+    /// The `PaneResize` the headless consumer's pane (id 7) records.
+    const fn recorded_size(cols: u32, rows: u32) -> EventPayload {
+        EventPayload::PaneResize {
+            pane_id: 7,
+            cols,
+            rows,
+        }
+    }
+
+    /// The `PtyOutput` the headless consumer's pane (id 7) records.
+    fn recorded_output(text: &str) -> EventPayload {
+        EventPayload::PtyOutput {
+            pane_id: 7,
+            data: text.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn consumer_thread_records_one_pane_resize_for_the_applied_size() {
+        let recording = test_recording();
 
         let saw = run_consumer_over(
             vec![
@@ -4752,27 +4895,31 @@ mod tests {
                 InputEvent::Resize(71, 21, 8, 16),
                 InputEvent::Resize(72, 22, 8, 16),
             ],
-            Arc::clone(&swap),
+            Arc::clone(&recording.swap),
         );
         assert_eq!(saw, vec![ChildSaw::Resize(72)]);
 
-        swap.store(None);
-        join.join();
+        // The starting size, then only the last of the queued resizes.
+        assert_eq!(
+            recording.finish(),
+            vec![recorded_size(100, 100), recorded_size(72, 22)]
+        );
+    }
 
-        let resizes: Vec<_> = parse_recording(&path)
-            .unwrap()
-            .events
-            .into_iter()
-            .filter_map(|e| match e.payload {
-                EventPayload::PaneResize {
-                    pane_id,
-                    cols,
-                    rows,
-                } => Some((pane_id, cols, rows)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(resizes, vec![(7, 72, 22)]);
+    #[test]
+    fn a_resize_below_the_minimum_width_is_recorded_at_the_width_applied() {
+        let recording = test_recording();
+
+        let saw = run_consumer_over(
+            vec![InputEvent::Resize(1, 20, 8, 16)],
+            Arc::clone(&recording.swap),
+        );
+        assert_eq!(saw, vec![ChildSaw::Resize(2)]);
+
+        assert_eq!(
+            recording.finish(),
+            vec![recorded_size(100, 100), recorded_size(2, 20)]
+        );
     }
 
     /// `PtyInput` is recorded verbatim while echoing and with its
@@ -4780,39 +4927,20 @@ mod tests {
     /// the real bytes in both cases.
     #[test]
     fn consumer_thread_redacts_recorded_pty_input_only_while_echo_is_off() {
-        use freminal_terminal_emulator::recording::{
-            RecordingMetadata, TopologySnapshot, parse_recording, start_recording,
-        };
-
         for (echo_off, expected_recorded) in [(false, b"secret".to_vec()), (true, Vec::new())] {
-            let dir = freminal_common::test_temp::tempdir().unwrap();
-            let path = dir.path().join("input.frec");
-            let metadata = RecordingMetadata {
-                freminal_version: "test".to_string(),
-                created_at: 0,
-                term: "xterm-256color".to_string(),
-                initial_topology: TopologySnapshot { windows: vec![] },
-                scrollback_limit: 10_000,
-            };
-            let (handle, mut join) = start_recording(&path, metadata, 64).unwrap();
-            let swap = freminal_terminal_emulator::recording::empty_recording_swap();
-            swap.store(Some(Arc::new(handle)));
+            let recording = test_recording();
 
             let saw = run_consumer_over_with_echo(
                 vec![InputEvent::Key(b"secret".to_vec())],
-                Arc::clone(&swap),
+                Arc::clone(&recording.swap),
                 Arc::new(AtomicBool::new(echo_off)),
             );
             assert_eq!(saw, vec![ChildSaw::Write(b"secret".to_vec())]);
 
-            swap.store(None);
-            join.join();
-
-            let inputs: Vec<_> = parse_recording(&path)
-                .unwrap()
-                .events
+            let inputs: Vec<_> = recording
+                .finish()
                 .into_iter()
-                .filter_map(|e| match e.payload {
+                .filter_map(|payload| match payload {
                     EventPayload::PtyInput { pane_id, data } => Some((pane_id, data)),
                     _ => None,
                 })
@@ -4837,6 +4965,17 @@ mod tests {
 
     /// Start a headless consumer thread with a fake child-exit channel.
     fn exit_harness(exit_policy: PaneExitPolicy) -> ExitHarness {
+        exit_harness_recording_to(
+            exit_policy,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+        )
+    }
+
+    /// As [`exit_harness`], recording to whatever `recording_swap` holds.
+    fn exit_harness_recording_to(
+        exit_policy: PaneExitPolicy,
+        recording_swap: RecordingSwap,
+    ) -> ExitHarness {
         let (terminal, write_rx) = TerminalEmulator::new_headless(None);
         let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
         let (input_tx, input_rx) = unbounded::<InputEvent>();
@@ -4861,7 +5000,7 @@ mod tests {
             Arc::clone(&arc_swap),
             Arc::new(OnceLock::new()),
             pty_dead_tx,
-            freminal_terminal_emulator::recording::empty_recording_swap(),
+            recording_swap,
             7,
             exit_policy,
             command_event_tx,
@@ -4989,6 +5128,163 @@ mod tests {
         h.search_buffer_rx
             .recv_timeout(EXIT_WAIT)
             .expect("a corpus")
+    }
+
+    /// Wait until the published snapshot shows exactly `text`.
+    fn wait_for_visible_text(h: &ExitHarness, text: &str) {
+        let deadline = std::time::Instant::now() + EXIT_WAIT;
+        while visible_text(&h.arc_swap.load()) != text {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the screen never showed {text:?}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn the_starting_size_is_recorded_before_any_output() {
+        let recording = test_recording();
+        let h = exit_harness_recording_to(PaneExitPolicy::Close, Arc::clone(&recording.swap));
+
+        h.pty_read_tx.send(pty_read("A")).unwrap();
+        wait_for_visible_text(&h, "A");
+
+        assert_eq!(
+            recording.finish(),
+            vec![recorded_size(100, 100), recorded_output("A")]
+        );
+    }
+
+    #[test]
+    fn a_terminal_reset_is_recorded_at_its_place_in_the_output() {
+        let recording = test_recording();
+        let h = exit_harness_recording_to(PaneExitPolicy::Close, Arc::clone(&recording.swap));
+
+        h.pty_read_tx.send(pty_read("A")).unwrap();
+        wait_for_visible_text(&h, "A");
+        h.input_tx.send(InputEvent::ResetTerminal).unwrap();
+        // Input is handled in order: the reply means the reset is done.
+        let _corpus = corpus_from(&h);
+        h.pty_read_tx.send(pty_read("B")).unwrap();
+        wait_for_visible_text(&h, "B");
+
+        assert_eq!(
+            recording.finish(),
+            vec![
+                recorded_size(100, 100),
+                recorded_output("A"),
+                EventPayload::TerminalReset { pane_id: 7 },
+                recorded_output("B"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_scrollback_clear_is_recorded_at_its_place_in_the_output() {
+        let recording = test_recording();
+        let h = exit_harness_recording_to(PaneExitPolicy::Close, Arc::clone(&recording.swap));
+
+        h.pty_read_tx.send(pty_read("A")).unwrap();
+        wait_for_visible_text(&h, "A");
+        h.input_tx.send(InputEvent::ClearScrollback).unwrap();
+        // Input is handled in order: the reply means the clear is done.
+        let _corpus = corpus_from(&h);
+        h.pty_read_tx.send(pty_read("B")).unwrap();
+        // Clearing the scrollback leaves the screen as it was.
+        wait_for_visible_text(&h, "AB");
+
+        assert_eq!(
+            recording.finish(),
+            vec![
+                recorded_size(100, 100),
+                recorded_output("A"),
+                EventPayload::ScrollbackClear { pane_id: 7 },
+                recorded_output("B"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_held_pane_records_a_scrollback_clear_but_not_an_ignored_reset() {
+        let recording = test_recording();
+        let h = exit_harness_recording_to(PaneExitPolicy::Hold, Arc::clone(&recording.swap));
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(
+            h.pty_dead_rx.recv_timeout(EXIT_WAIT),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
+        h.input_tx.send(InputEvent::ResetTerminal).unwrap();
+        h.input_tx.send(InputEvent::ClearScrollback).unwrap();
+        // Input is handled in order: the reply means both are done.
+        let _corpus = corpus_from(&h);
+
+        assert_eq!(
+            recording.finish(),
+            vec![
+                recorded_size(100, 100),
+                EventPayload::ScrollbackClear { pane_id: 7 },
+            ]
+        );
+    }
+
+    /// Output still queued when the child's exit is noticed reaches the screen
+    /// by the exit drain, and belongs in the recording like any other.
+    ///
+    /// A waiting image-file request makes the consumer stop listening for
+    /// reads, so what is queued behind it can only be taken by the drain,
+    /// whatever order the channels would otherwise be served in.
+    #[test]
+    fn output_drained_after_the_child_exits_is_recorded() {
+        use freminal_common::host_capabilities::KittyFileTransmission;
+
+        let request = format!(
+            "A\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
+            freminal_common::base64::encode(b"/nonexistent/image.png")
+        );
+        for (policy, death) in [
+            (PaneExitPolicy::Close, PaneDeath::Closed(ChildInput::Never)),
+            (PaneExitPolicy::Hold, PaneDeath::Held(ChildInput::Never)),
+        ] {
+            let recording = test_recording();
+            let h = exit_harness_recording_to(policy, Arc::clone(&recording.swap));
+            h.input_tx
+                .send(InputEvent::HostCapabilitiesChange(HostCapabilities {
+                    kitty_file_transmission: KittyFileTransmission::Ask,
+                    ..HostCapabilities::default()
+                }))
+                .unwrap();
+            // Input is handled in order: the reply means the policy is set.
+            let _corpus = corpus_from(&h);
+            h.pty_read_tx.send(pty_read(&request)).unwrap();
+            // Published after the whole read was handled, so reads are held.
+            wait_for_visible_text(&h, "A");
+
+            // Only the first byte of this read is output.
+            h.pty_read_tx
+                .send(PtyRead {
+                    buf: b"B--".to_vec(),
+                    read_amount: 1,
+                })
+                .unwrap();
+            h.pty_read_tx.send(pty_read("C")).unwrap();
+            // Closed, so the drain ends without waiting for more.
+            drop(h.pty_read_tx);
+            h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+            assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(death));
+
+            assert_eq!(
+                recording.finish(),
+                vec![
+                    recorded_size(100, 100),
+                    recorded_output(&request),
+                    recorded_output("B"),
+                    recorded_output("C"),
+                ],
+                "{policy:?}"
+            );
+        }
     }
 
     /// The GUI's own changes to the buffer make a corpus cut before them
@@ -9605,7 +9901,10 @@ mod tests {
         let (mut emu, _write_rx) = emulator_at_a_prompt();
         let _ = emu.build_snapshot();
 
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         let snap = emu.build_snapshot();
         assert_eq!(visible_text(&snap), "$abc");
@@ -9621,7 +9920,10 @@ mod tests {
         emu.handle_incoming_data(b"\x1b[?1003h\x1b[?2004h");
         assert_ne!(emu.internal.modes.mouse_tracking, MouseTrack::default());
 
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         assert_eq!(emu.internal.modes.mouse_tracking, MouseTrack::default());
         assert_eq!(emu.internal.modes.bracketed_paste, RlBracket::default());
@@ -9633,7 +9935,10 @@ mod tests {
         use freminal_common::buffer_states::command_block::CommandStatus;
 
         let (mut emu, _write_rx) = emulator_at_a_prompt();
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         emu.handle_incoming_data(
             format!(
@@ -9656,7 +9961,10 @@ mod tests {
         emu.handle_resize_event(30, 6, 8, 16);
         emu.handle_incoming_data(b"earlier\r\n$ abc");
 
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         let snap = emu.build_snapshot();
         assert_eq!(visible_text(&snap), "");
@@ -9668,7 +9976,10 @@ mod tests {
         let (mut emu, _write_rx) = emulator_at_a_prompt();
         emu.handle_incoming_data(format!("\r\n\x1b]133;C;aid={PROMPT_AID}\x07running").as_bytes());
 
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         let snap = emu.build_snapshot();
         assert_eq!(visible_text(&snap), "");
@@ -9679,7 +9990,10 @@ mod tests {
     fn restoring_a_prompt_writes_nothing_to_the_child() {
         let (mut emu, write_rx) = emulator_at_a_prompt();
 
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         assert_eq!(visible_text(&emu.build_snapshot()), "$abc");
         assert!(
@@ -9697,7 +10011,10 @@ mod tests {
         let before = emu.build_snapshot();
         assert_eq!(visible_text(&before), "earlier$abc");
 
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
         let after = emu.build_snapshot();
 
         assert_eq!(visible_text(&after), "$abc");
@@ -9737,7 +10054,10 @@ mod tests {
             emu.capture_prompt_for_reset().is_none(),
             "a reset that will not take effect yet has nothing to restore"
         );
-        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(
+            reset_terminal(&mut emu, ChildLife::Running),
+            TerminalResetOutcome::Reset
+        );
 
         let handler = &emu.internal.handler;
         assert_eq!(

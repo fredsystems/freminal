@@ -56,7 +56,8 @@ shortcut stops it.
 
 A toast tells you when the recording starts and stops, and shows the file path. A recording
 started this way is saved in your recordings folder, in a file named `freminal-<number>.frec`,
-where the number is the time the recording started in seconds since 1 January 1970.
+where the number is the time the recording started in seconds since 1 January 1970. If that name is
+taken, freminal adds `-1`, `-2` and so on, so it never overwrites an earlier recording there.
 
 | Platform | Recordings folder                                    |
 | -------- | ---------------------------------------------------- |
@@ -100,16 +101,20 @@ Every event carries the time since the recording started. Panes are identified b
 - Each key you pressed, by name and with its modifiers.
 - Mouse movement, button presses and scrolling.
 - Text selections you make with the mouse.
-- Pane size changes and panes closing.
-- Windows opening and closing.
+- Each pane's size when it opens and whenever it changes.
+- The layout of a window whenever it changes: its tabs and their order, how each tab is split and
+  how the space is divided, and which tab and pane are active or zoomed.
+- Panes closing, and windows opening and closing.
+- Reset Terminal and Clear Scrollback, at their place in the pane's output.
 
 The file also begins with a header: the freminal version, when the recording was made, the `TERM`
 value, the scrollback limit and the layout at the start. A recording started with
 `--recording-path` begins before any window exists, so its starting layout is empty and the
 windows appear as events.
 
-Tab changes, splits, focus changes, zooming, theme changes, window moves and window resizes are
-not written as events. Freminal does not play recordings back itself.
+A layout event says what the window looks like after a change, not what caused it. Names you give to
+tabs, tab groups, theme changes, window moves and window resizes are not written as events. Freminal
+does not play recordings back itself.
 
 If a pane produces output faster than freminal can write it, some events can be dropped rather
 than slowing the terminal down. Freminal counts them, and the decoder's summary reports how many
@@ -157,14 +162,24 @@ E0 PtyOutput: 'user@host:~$ '
 E1 KeyboardInput: window_id=0 pane_id=0 key_name='l' modifiers=0 encoded='l'
 ```
 
+A layout is one line too:
+
+```text
+E9 WindowLayout: window=0 size=1200x800 tab 0 (active): [0.500 pane 0 60x40 | pane 1* 60x40]
+```
+
+Here tab 0 is split in half, with pane 0 on the left and pane 1 on the right. A `/` in place of the
+`|` means the first pane is above the second. The `*` marks the focused pane, and `zoomed=1` after the
+panes means that pane 1 is zoomed.
+
 Add options to change what you see:
 
 | Option              | What it does                                                                  |
 | ------------------- | ----------------------------------------------------------------------------- |
-| `--summary`         | Print the header, duration, layout, a count of each event and dropped events. |
+| `--summary`         | Print the header, duration, layouts, a count of each event and dropped ones.  |
 | `--show-timing`     | Put the time since the start, in seconds, before each event.                  |
 | `--convert-escape`  | Show each escape character as `ESC` so control sequences are visible.         |
-| `--pane N`          | Show only the events for pane `N`.                                            |
+| `--pane N`          | Show only the events for pane `N` and the layouts that contain it.            |
 | `--events-only`     | Hide terminal output, bytes sent to a pane, and mouse movement.               |
 | `--raw-pty=out.bin` | Write the terminal output, in order, to a file (add `--pane N` for one pane). |
 | `--framed`          | With `--raw-pty`, put each chunk's size (a 4-byte number) before it.          |
