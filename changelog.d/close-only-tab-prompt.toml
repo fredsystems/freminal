@@ -1,0 +1,4 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "The Close Tab key no longer asks for confirmation in a window with one tab, where confirming did nothing."
+prs = [759]

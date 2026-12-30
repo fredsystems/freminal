@@ -6,15 +6,21 @@
 //! A filterable list with one highlighted row: which entries a query keeps,
 //! which keys the list takes, what each key does, and how it is drawn.
 //!
+//! An entry may be listed but [`Availability::Unavailable`]: it stays in its
+//! place, greyed, and is never the highlight, so neither Enter nor a click can
+//! choose it. When the entry that would be highlighted by position is such a
+//! one, nothing is highlighted: moving on to another would let Enter act on an
+//! entry other than the one the query or the position points at.
+//!
 //! The rows may change while a list is open, so the highlight and a pointer
 //! click follow the item itself (its [`RowKey`]), never its position: Enter or
 //! a click must not run an entry the user was not looking at.
 //!
 //! [`show_list_content`] draws the filter field, the rows and the footer into
 //! whatever holds the list: the command-history palette puts it in its own
-//! overlay, and the layout picker and the preset list in the centred window of
-//! [`show_list_window`]. Each supplies what a row holds. The decisions under
-//! it draw nothing, so they are testable without a frame.
+//! overlay, and the layout picker, the preset list and the command palette in
+//! the centred window of [`show_list_window`]. Each supplies what a row holds.
+//! The decisions under it draw nothing, so they are testable without a frame.
 //!
 //! A frame goes in this order: take the keys with [`take_list_keys`] before
 //! adding the filter field, so Enter and the arrows do not also act on it;
@@ -25,7 +31,10 @@ use std::ffi::OsString;
 
 use egui::{Align2, Color32, Frame, Key};
 
+use super::chrome_paint::row::{RowState, item_row};
+use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
+use super::match_rank::rank_by_label;
 use super::window_overlay::window_layer;
 
 /// Whether the keyboard moved the selection this frame.
@@ -59,12 +68,71 @@ pub(super) enum RowKey {
     Named(OsString),
 }
 
+/// Whether an entry can be chosen as things stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Availability {
+    /// It can be highlighted and chosen.
+    Available,
+    /// It is listed, greyed, and can be neither highlighted nor chosen.
+    Unavailable,
+}
+
 /// An entry a list can show.
 pub(super) trait ListItem {
     /// The text the filter matches.
     fn label(&self) -> &str;
     /// The entry's identity, unique among the entries of one list.
     fn key(&self) -> RowKey;
+    /// Whether the entry can be chosen now. It may differ from frame to frame.
+    fn availability(&self) -> Availability {
+        Availability::Available
+    }
+}
+
+/// Which entries the filter text keeps, and in what order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Matching {
+    /// Those whose label contains the text, in the order of the entries.
+    #[default]
+    Substring,
+    /// Those whose label matches the text in any of the ways of
+    /// [`super::match_rank`], the best match first.
+    Ranked,
+}
+
+/// What a row looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum RowDrawing {
+    /// A plain strip holding whatever the list's `row` closure draws.
+    #[default]
+    Plain,
+    /// An item of the chrome in this shape: the entry's label, and at the
+    /// right whatever the list's `row` closure draws.
+    Item(ChromeShape),
+}
+
+/// Which scrolling list [`show_rows`] draws, and how its rows look. An
+/// identity alone stands for a list of [`RowDrawing::Plain`] rows.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RowList<'a> {
+    /// The identity of the scrolling list.
+    pub(super) id: &'a str,
+    /// What its rows look like.
+    pub(super) drawing: RowDrawing,
+    /// The position of a row to scroll into view although it is not
+    /// highlighted: the one the filter text points at, when it cannot be
+    /// chosen, so that the user sees why `Enter` does nothing.
+    pub(super) show: Option<usize>,
+}
+
+impl<'a> From<&'a str> for RowList<'a> {
+    fn from(id: &'a str) -> Self {
+        Self {
+            id,
+            drawing: RowDrawing::Plain,
+            show: None,
+        }
+    }
 }
 
 /// What the highlight holds on to from one frame to the next.
@@ -76,8 +144,10 @@ pub(super) enum Anchor {
     Position,
     /// The row of this entry, wherever it is now.
     Row(RowKey),
-    /// The highlighted entry was removed. Nothing is highlighted until the
-    /// user moves or types, so that Enter cannot run a neighbour of it.
+    /// The highlighted entry was removed or became unavailable, or the entry
+    /// at the position to highlight is unavailable. Nothing is highlighted
+    /// until the user moves or types, so that Enter cannot run a neighbour of
+    /// it.
     Removed,
 }
 
@@ -110,6 +180,27 @@ pub(super) fn filter_by_label<T>(
         .collect()
 }
 
+/// Indices into `items` of the entries `query` keeps, matched as `matching`
+/// says, in the order the list shows them.
+fn matching_rows<T: ListItem>(items: &[T], query: &str, matching: Matching) -> Vec<usize> {
+    match matching {
+        Matching::Substring => filter_by_label(items, query, ListItem::label),
+        Matching::Ranked => rank_by_label(items, query, ListItem::label),
+    }
+}
+
+/// Whether each row of `filtered` can be chosen, in the order shown.
+fn availability_of<T: ListItem>(items: &[T], filtered: &[usize]) -> Vec<Availability> {
+    filtered
+        .iter()
+        .map(|&index| {
+            items
+                .get(index)
+                .map_or(Availability::Unavailable, ListItem::availability)
+        })
+        .collect()
+}
+
 /// A one-row move of the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -117,19 +208,26 @@ enum Step {
     Down,
 }
 
-/// The selection after moving one row in a list of `len` rows, wrapping at
-/// both ends. With nothing selected, Down goes to the first row and Up to the
-/// last. An empty list selects row 0.
-const fn step_selection(selected: Option<usize>, len: usize, step: Step) -> usize {
-    if len == 0 {
-        return 0;
+/// The selection after moving from `selected` to the nearest available row in
+/// the direction of `step`, wrapping at both ends. With nothing selected, Down
+/// goes to the first available row and Up to the last. `None` when no row is
+/// available.
+fn step_selection(selected: Option<usize>, rows: &[Availability], step: Step) -> Option<usize> {
+    let len = rows.len();
+    let mut row = selected;
+    for _ in 0..len {
+        let next = match (step, row) {
+            (Step::Up, Some(row)) if row > 0 && row < len => row - 1,
+            (Step::Up, _) => len - 1,
+            (Step::Down, Some(row)) => (row + 1) % len,
+            (Step::Down, None) => 0,
+        };
+        if rows.get(next) == Some(&Availability::Available) {
+            return Some(next);
+        }
+        row = Some(next);
     }
-    match (step, selected) {
-        (Step::Up, Some(row)) if row > 0 && row < len => row - 1,
-        (Step::Up, _) => len - 1,
-        (Step::Down, Some(row)) => (row + 1) % len,
-        (Step::Down, None) => 0,
-    }
+    None
 }
 
 /// `selected` pulled back inside a list of `len` rows, for when a narrower
@@ -138,31 +236,32 @@ pub(super) fn clamp_selection(selected: usize, len: usize) -> usize {
     selected.min(len.saturating_sub(1))
 }
 
-/// What `key` does with `selected` highlighted in a filtered list of `len`.
-const fn key_effect(key: ListKey, selected: Option<usize>, len: usize) -> ListEffect {
+/// What `key` does with `selected` highlighted in a filtered list of `rows`.
+fn key_effect(key: ListKey, selected: Option<usize>, rows: &[Availability]) -> ListEffect {
+    let step =
+        |step| step_selection(selected, rows, step).map_or(ListEffect::None, ListEffect::Select);
     match key {
         ListKey::Escape => ListEffect::Close,
-        ListKey::Up | ListKey::Down if len == 0 => ListEffect::None,
-        ListKey::Up => ListEffect::Select(step_selection(selected, len, Step::Up)),
-        ListKey::Down => ListEffect::Select(step_selection(selected, len, Step::Down)),
+        ListKey::Up => step(Step::Up),
+        ListKey::Down => step(Step::Down),
         ListKey::Enter => match selected {
-            Some(row) if row < len => ListEffect::Choose(row),
+            Some(row) if rows.get(row) == Some(&Availability::Available) => ListEffect::Choose(row),
             Some(_) | None => ListEffect::None,
         },
     }
 }
 
-/// Play `keys`, in press order, against a list of `len` rows with `selected`
+/// Play `keys`, in press order, against a list of `rows` with `selected`
 /// highlighted, if any row is. Returns the resulting selection and the decision
 /// that ended the sequence (a choice or a close), or [`ListEffect::None`] if
 /// none did. Keys after the deciding one are dropped.
 pub(super) fn resolve_keys(
     keys: &[ListKey],
     mut selected: Option<usize>,
-    len: usize,
+    rows: &[Availability],
 ) -> (Option<usize>, ListEffect) {
     for &key in keys {
-        match key_effect(key, selected, len) {
+        match key_effect(key, selected, rows) {
             ListEffect::None => {}
             ListEffect::Select(row) => selected = Some(row),
             decisive @ (ListEffect::Choose(_) | ListEffect::Close) => return (selected, decisive),
@@ -185,19 +284,29 @@ const fn list_key(key: Key) -> Option<ListKey> {
 /// Remove the list's key presses from this frame's input and return them in
 /// press order. Only presses with no modifiers at all are taken, so
 /// Shift+Enter and the like stay with whoever else wants them.
+///
+/// The auto-repeat of a held `Enter` is removed too, but chooses nothing: the
+/// `Enter` that opened a list, held a moment too long, would otherwise run an
+/// entry nobody had looked at. A held arrow keeps moving the highlight.
 pub(super) fn take_list_keys(input: &mut egui::InputState) -> Vec<ListKey> {
     let mut taken = Vec::new();
     input.events.retain(|event| {
         if let egui::Event::Key {
             key,
             pressed: true,
+            repeat,
             modifiers,
             ..
         } = event
             && modifiers.is_none()
             && let Some(list_key) = list_key(*key)
         {
-            taken.push(list_key);
+            match (list_key, *repeat) {
+                (ListKey::Enter, true) => {}
+                (ListKey::Up | ListKey::Down | ListKey::Escape, _) | (ListKey::Enter, false) => {
+                    taken.push(list_key);
+                }
+            }
             return false;
         }
         true
@@ -242,21 +351,34 @@ pub(super) struct ListState {
     pub(super) reveal: Reveal,
     /// What typing in the filter does to the highlight.
     pub(super) on_filter: FilterHighlight,
+    /// Which entries the filter text keeps, and in what order.
+    pub(super) matching: Matching,
+    /// What the rows look like.
+    pub(super) drawing: RowDrawing,
     /// What the highlight holds on to.
     pub(super) anchor: Anchor,
 }
 
 impl ListState {
     /// The highlighted position among `filtered`, the rows of this frame. An
-    /// anchored entry that is no longer among them has been removed.
+    /// anchored entry that is no longer among them has been removed. An
+    /// unavailable row is never the highlight.
     fn highlighted<T: ListItem>(&self, items: &[T], filtered: &[usize]) -> Option<usize> {
-        match &self.anchor {
+        let position = match &self.anchor {
             Anchor::Position => Some(clamp_selection(self.selected, filtered.len())),
             Anchor::Row(key) => filtered
                 .iter()
                 .position(|&index| items.get(index).is_some_and(|item| item.key() == *key)),
             Anchor::Removed => None,
-        }
+        };
+        // A list with no rows keeps its position: the rows may not have
+        // arrived yet.
+        position.filter(|&position| {
+            filtered
+                .get(position)
+                .and_then(|&index| items.get(index))
+                .is_none_or(|item| item.availability() == Availability::Available)
+        })
     }
 
     /// Highlight `selected` of `filtered`, holding on to the entry there.
@@ -429,7 +551,8 @@ pub(super) fn show_list_content<T: ListItem>(
         ListInput::Leaves if response.has_focus() => response.surrender_focus(),
         ListInput::Takes | ListInput::Leaves => {}
     }
-    if response.changed() {
+    let typed = response.changed();
+    if typed {
         // New text is the user asking for a different list, so the
         // highlight goes by position again.
         state.anchor = Anchor::Position;
@@ -440,14 +563,15 @@ pub(super) fn show_list_content<T: ListItem>(
     }
     // Derive the rows from the text as it stands now, so the keys and
     // the list drawn below agree with the field above.
-    let mut filtered = filter_by_label(items, &state.query, ListItem::label);
+    let mut filtered = matching_rows(items, &state.query, state.matching);
     if let RowLimit::Capped(limit) = window.row_limit {
         filtered.truncate(limit);
     }
     let before = state.highlighted(items, &filtered);
     // The highlighted entry may have moved because the rows did.
     let shifted = matches!(state.anchor, Anchor::Row(_)) && before != Some(state.selected);
-    let (selected, decision) = resolve_keys(&keys, before, filtered.len());
+    let rows = availability_of(items, &filtered);
+    let (selected, decision) = resolve_keys(&keys, before, &rows);
     state.highlight(selected, items, &filtered);
     let selection_move = if selected == before && !shifted && state.reveal == Reveal::NotNeeded {
         SelectionMove::Unchanged
@@ -480,9 +604,17 @@ pub(super) fn show_list_content<T: ListItem>(
     } else if filtered.is_empty() {
         ui.label("No matches.");
     } else {
+        // With nothing highlighted after typing, the row at the position to
+        // highlight is one that cannot be chosen.
+        let show =
+            (typed && selected.is_none()).then(|| clamp_selection(state.selected, filtered.len()));
         let (_, clicked) = show_rows(
             ui,
-            window.list_id,
+            RowList {
+                id: window.list_id,
+                drawing: state.drawing,
+                show,
+            },
             items,
             &filtered,
             selected,
@@ -500,18 +632,19 @@ pub(super) fn show_list_content<T: ListItem>(
     outcome
 }
 
-/// Draw the scrolling list of `filtered` rows with `selected` highlighted, and
-/// return the scroll area with the highlighted row's rectangle, and the index
-/// of the item clicked.
+/// Draw the scrolling `list` of `filtered` rows with `selected` highlighted,
+/// and return the scroll area with the highlighted row's rectangle, and the
+/// index of the item clicked. An unavailable row is greyed and reports no
+/// click.
 ///
 /// When the keyboard just moved the selection (`selection_move`) the
 /// highlighted row is scrolled into view by the least amount that shows it,
 /// so stepping through a long list keeps the highlight visible without the
 /// list jumping. A mouse wheel or click never triggers it, so the list stays
 /// where the user scrolled it.
-pub(super) fn show_rows<T: ListItem>(
+pub(super) fn show_rows<'a, T: ListItem>(
     ui: &mut egui::Ui,
-    list_id: &str,
+    list: impl Into<RowList<'a>>,
     items: &[T],
     filtered: &[usize],
     selected: Option<usize>,
@@ -521,9 +654,10 @@ pub(super) fn show_rows<T: ListItem>(
     egui::scroll_area::ScrollAreaOutput<Option<egui::Rect>>,
     Option<usize>,
 ) {
+    let list = list.into();
     let mut clicked = None;
     let scroll = egui::ScrollArea::vertical()
-        .id_salt(list_id)
+        .id_salt(list.id)
         .max_height(360.0)
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -540,20 +674,67 @@ pub(super) fn show_rows<T: ListItem>(
                 // Named after the entry, so that a press or a release is
                 // credited to the entry the user saw, wherever it is now.
                 let id = ui.unique_id().with(("list_row", item.key()));
-                let response = list_row(ui, id, selection, |ui| row(ui, item));
+                let response = match list.drawing {
+                    RowDrawing::Plain => plain_row(ui, id, selection, item, row),
+                    RowDrawing::Item(shape) => chrome_row(ui, id, shape, selection, item, row),
+                };
                 if selection == RowSelection::Selected {
                     selected_rect = Some(response.rect);
                     if selection_move == SelectionMove::Moved {
                         response.scroll_to_me(None);
                     }
                 }
-                if response.clicked() {
+                if list.show == Some(position) {
+                    response.scroll_to_me(None);
+                }
+                if response.clicked() && item.availability() == Availability::Available {
                     clicked = Some(index);
                 }
             }
             selected_rect
         });
     (scroll, clicked)
+}
+
+/// Draw `item` as a [`RowDrawing::Plain`] row, greyed if it is unavailable.
+fn plain_row<T: ListItem>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    selection: RowSelection,
+    item: &T,
+    row: &impl Fn(&mut egui::Ui, &T),
+) -> egui::Response {
+    let content = |ui: &mut egui::Ui| row(ui, item);
+    match item.availability() {
+        Availability::Available => list_row(ui, id, selection, content),
+        Availability::Unavailable => {
+            ui.add_enabled_ui(false, |ui| list_row(ui, id, selection, content))
+                .inner
+        }
+    }
+}
+
+/// Draw `item` as a [`RowDrawing::Item`] row of `shape`.
+fn chrome_row<T: ListItem>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    shape: ChromeShape,
+    selection: RowSelection,
+    item: &T,
+    row: &impl Fn(&mut egui::Ui, &T),
+) -> egui::Response {
+    let state = match (item.availability(), selection) {
+        (Availability::Unavailable, _) => RowState::Disabled,
+        (Availability::Available, RowSelection::Selected) => RowState::Selected,
+        (Availability::Available, RowSelection::Unselected) => RowState::Idle,
+    };
+    // The row takes its identity from the `Ui` it is allocated in, which
+    // egui would otherwise number by position.
+    let scope = egui::UiBuilder::new().scope_id(id);
+    ui.scope_builder(scope, |ui| {
+        item_row(ui, shape, state, item.label(), |ui| row(ui, item))
+    })
+    .inner
 }
 
 /// Draw one row around `content` and return its response; a click on it
@@ -579,7 +760,9 @@ fn list_row(
         })
         .response
         .rect;
-    ui.interact(rect, id, egui::Sense::click()).clickable()
+    let enabled = ui.is_enabled();
+    ui.interact(rect, id, egui::Sense::click())
+        .clickable_when(enabled)
 }
 
 #[cfg(test)]
@@ -599,25 +782,36 @@ mod tests {
         );
     }
 
+    /// `len` rows that can all be chosen.
+    fn all(len: usize) -> Vec<Availability> {
+        vec![Availability::Available; len]
+    }
+
     #[test]
     fn selection_wraps_at_both_ends() {
-        assert_eq!(step_selection(Some(0), 3, Step::Down), 1);
-        assert_eq!(step_selection(Some(2), 3, Step::Down), 0);
-        assert_eq!(step_selection(Some(1), 3, Step::Up), 0);
-        assert_eq!(step_selection(Some(0), 3, Step::Up), 2);
-        assert_eq!(step_selection(Some(0), 0, Step::Down), 0);
+        assert_eq!(step_selection(Some(0), &all(3), Step::Down), Some(1));
+        assert_eq!(step_selection(Some(2), &all(3), Step::Down), Some(0));
+        assert_eq!(step_selection(Some(1), &all(3), Step::Up), Some(0));
+        assert_eq!(step_selection(Some(0), &all(3), Step::Up), Some(2));
+        assert_eq!(step_selection(Some(0), &all(0), Step::Down), None);
     }
 
     #[test]
     fn up_from_past_the_end_selects_the_last_row() {
-        assert_eq!(step_selection(Some(7), 3, Step::Up), 2);
+        assert_eq!(step_selection(Some(7), &all(3), Step::Up), Some(2));
     }
 
     #[test]
     fn with_nothing_highlighted_enter_does_nothing_and_the_arrows_start_at_an_end() {
-        assert_eq!(key_effect(ListKey::Enter, None, 3), ListEffect::None);
-        assert_eq!(key_effect(ListKey::Down, None, 3), ListEffect::Select(0));
-        assert_eq!(key_effect(ListKey::Up, None, 3), ListEffect::Select(2));
+        assert_eq!(key_effect(ListKey::Enter, None, &all(3)), ListEffect::None);
+        assert_eq!(
+            key_effect(ListKey::Down, None, &all(3)),
+            ListEffect::Select(0)
+        );
+        assert_eq!(
+            key_effect(ListKey::Up, None, &all(3)),
+            ListEffect::Select(2)
+        );
     }
 
     #[test]
@@ -629,30 +823,49 @@ mod tests {
 
     #[test]
     fn keys_map_to_effects() {
-        assert_eq!(key_effect(ListKey::Escape, Some(0), 0), ListEffect::Close);
-        assert_eq!(key_effect(ListKey::Down, Some(0), 3), ListEffect::Select(1));
-        assert_eq!(key_effect(ListKey::Up, Some(0), 3), ListEffect::Select(2));
         assert_eq!(
-            key_effect(ListKey::Enter, Some(1), 3),
+            key_effect(ListKey::Escape, Some(0), &all(0)),
+            ListEffect::Close
+        );
+        assert_eq!(
+            key_effect(ListKey::Down, Some(0), &all(3)),
+            ListEffect::Select(1)
+        );
+        assert_eq!(
+            key_effect(ListKey::Up, Some(0), &all(3)),
+            ListEffect::Select(2)
+        );
+        assert_eq!(
+            key_effect(ListKey::Enter, Some(1), &all(3)),
             ListEffect::Choose(1)
         );
     }
 
     #[test]
     fn navigation_and_enter_do_nothing_on_an_empty_list() {
-        assert_eq!(key_effect(ListKey::Up, Some(0), 0), ListEffect::None);
-        assert_eq!(key_effect(ListKey::Down, Some(0), 0), ListEffect::None);
-        assert_eq!(key_effect(ListKey::Enter, Some(0), 0), ListEffect::None);
+        assert_eq!(key_effect(ListKey::Up, Some(0), &all(0)), ListEffect::None);
+        assert_eq!(
+            key_effect(ListKey::Down, Some(0), &all(0)),
+            ListEffect::None
+        );
+        assert_eq!(
+            key_effect(ListKey::Enter, Some(0), &all(0)),
+            ListEffect::None
+        );
     }
 
     #[test]
     fn keys_after_the_deciding_one_are_dropped() {
         assert_eq!(
-            resolve_keys(&[ListKey::Down, ListKey::Enter, ListKey::Down], Some(0), 3),
+            resolve_keys(
+                &[ListKey::Down, ListKey::Enter, ListKey::Down],
+                Some(0),
+                &all(3)
+            ),
             (Some(1), ListEffect::Choose(1))
         );
         assert_eq!(
-            resolve_keys(&[ListKey::Escape, ListKey::Enter], Some(2), 3),
+            resolve_keys(&[ListKey::Escape, ListKey::Enter], Some(2), &all(3)),
             (Some(2), ListEffect::Close)
         );
     }
@@ -689,5 +902,449 @@ mod tests {
             vec![ListKey::Down, ListKey::Escape]
         );
         assert_eq!(input.events, left);
+    }
+
+    /// The keys taken, and the events left, in each of two frames with `key`
+    /// going down in the first and still down in the second, so that egui
+    /// marks the second press a repeat.
+    fn held_over_two_frames(key: Key) -> Vec<(Vec<ListKey>, Vec<egui::Event>)> {
+        let ctx = egui::Context::default();
+        (0..2)
+            .map(|_| {
+                let raw = egui::RawInput {
+                    events: vec![key_event(key, true, Modifiers::NONE)],
+                    ..egui::RawInput::default()
+                };
+                let mut seen = (Vec::new(), Vec::new());
+                let output = ctx.run_ui(raw, |ui| {
+                    seen = ui.input_mut(|input| {
+                        let taken = take_list_keys(input);
+                        (taken, input.events.clone())
+                    });
+                });
+                output.drop_without_applying_deltas();
+                seen
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_repeat_of_a_held_enter_is_removed_and_chooses_nothing() {
+        assert_eq!(
+            held_over_two_frames(Key::Enter),
+            vec![(vec![ListKey::Enter], Vec::new()), (Vec::new(), Vec::new())]
+        );
+    }
+
+    #[test]
+    fn a_held_arrow_keeps_repeating() {
+        for (key, list_key) in [(Key::ArrowUp, ListKey::Up), (Key::ArrowDown, ListKey::Down)] {
+            assert_eq!(
+                held_over_two_frames(key),
+                vec![(vec![list_key], Vec::new()), (vec![list_key], Vec::new())],
+                "{key:?}"
+            );
+        }
+    }
+
+    /// An entry whose availability a test sets.
+    #[derive(Debug, Clone, Copy)]
+    struct Entry(&'static str, Availability);
+
+    impl ListItem for Entry {
+        fn label(&self) -> &str {
+            self.0
+        }
+
+        fn key(&self) -> RowKey {
+            RowKey::Named(self.0.into())
+        }
+
+        fn availability(&self) -> Availability {
+            self.1
+        }
+    }
+
+    const fn on(name: &'static str) -> Entry {
+        Entry(name, Availability::Available)
+    }
+
+    const fn off(name: &'static str) -> Entry {
+        Entry(name, Availability::Unavailable)
+    }
+
+    const DRAWINGS: [RowDrawing; 3] = [
+        RowDrawing::Plain,
+        RowDrawing::Item(ChromeShape::Soft),
+        RowDrawing::Item(ChromeShape::Hard),
+    ];
+
+    const WINDOW: ListWindow = ListWindow {
+        title: "Test list",
+        list_id: "test_list",
+        footer: "footer",
+        notes: &[],
+        row_limit: RowLimit::Unlimited,
+    };
+
+    /// What one frame of a list gave.
+    struct Seen {
+        outcome: ListOutcome,
+        /// Each text painted where it can be seen, where its middle is and
+        /// its colour.
+        texts: Vec<(String, egui::Pos2, egui::Color32)>,
+    }
+
+    impl Seen {
+        fn at(&self, wanted: &str) -> egui::Pos2 {
+            self.find(wanted)
+                .unwrap_or_else(|| panic!("{wanted} is not in view: {:?}", self.texts))
+        }
+
+        fn find(&self, wanted: &str) -> Option<egui::Pos2> {
+            self.texts
+                .iter()
+                .find(|(text, ..)| text == wanted)
+                .map(|&(_, pos, _)| pos)
+        }
+
+        fn colour(&self, wanted: &str) -> egui::Color32 {
+            self.texts
+                .iter()
+                .find(|(text, ..)| text == wanted)
+                .map_or_else(
+                    || panic!("{wanted} is not in view: {:?}", self.texts),
+                    |&(.., colour)| colour,
+                )
+        }
+    }
+
+    /// A list kept open in one context from frame to frame.
+    struct Open {
+        ctx: egui::Context,
+        state: ListState,
+        time: f64,
+    }
+
+    impl Open {
+        /// Opened, and drawn until its field has the focus.
+        fn new(state: ListState, items: &[Entry]) -> Self {
+            let mut open = Self {
+                ctx: egui::Context::default(),
+                state,
+                time: 0.0,
+            };
+            open.settle(items);
+            open
+        }
+
+        fn frame(&mut self, items: &[Entry], events: Vec<egui::Event>) -> Seen {
+            // Scrolling to a row is animated, so frames advance time.
+            self.time += 0.1;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(self.time),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut outcome = ListOutcome::Idle;
+            let state = &mut self.state;
+            // An item row draws the label itself, and a plain row holds only
+            // what the closure draws.
+            let drawing = state.drawing;
+            let mut output = self.ctx.run_ui(raw, |ui| {
+                outcome = show_list_window(
+                    ui.ctx(),
+                    WINDOW,
+                    state,
+                    items,
+                    || "none".to_owned(),
+                    |ui, item: &Entry| {
+                        if drawing == RowDrawing::Plain {
+                            ui.label(item.0);
+                        }
+                    },
+                );
+            });
+            let texts = std::mem::take(&mut output.shapes)
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text) => {
+                        let middle = text.galley.rect.translate(text.pos.to_vec2()).center();
+                        // A glyph has the colour it was laid out in, which
+                        // fading rewrites, or else the shape's.
+                        let shape_colour = text.override_text_color.unwrap_or(text.fallback_color);
+                        let colour = text
+                            .galley
+                            .rows
+                            .first()
+                            .and_then(|row| row.row.visuals.mesh.vertices.first())
+                            .map(|vertex| vertex.color)
+                            .filter(|&own| own != egui::Color32::PLACEHOLDER)
+                            .unwrap_or(shape_colour);
+                        clipped.clip_rect.contains(middle).then(|| {
+                            let colour = colour.gamma_multiply(text.opacity_factor);
+                            (text.galley.text().to_owned(), middle, colour)
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            Seen { outcome, texts }
+        }
+
+        /// Frames enough for the window to size itself and a scroll to finish.
+        fn settle(&mut self, items: &[Entry]) -> Seen {
+            for _ in 0..30 {
+                self.frame(items, Vec::new());
+            }
+            self.frame(items, Vec::new())
+        }
+
+        fn press(&mut self, items: &[Entry], key: Key) -> ListOutcome {
+            let events = vec![key_event(key, true, Modifiers::NONE)];
+            let outcome = self.frame(items, events).outcome;
+            // Released, so that the next press is not taken for a repeat.
+            let release = vec![key_event(key, false, Modifiers::NONE)];
+            self.frame(items, release);
+            outcome
+        }
+
+        /// `text` typed and `Enter` pressed in the same frame.
+        fn type_and_enter(&mut self, items: &[Entry], text: &str) -> ListOutcome {
+            let events = vec![
+                egui::Event::Text(text.to_owned()),
+                key_event(Key::Enter, true, Modifiers::NONE),
+            ];
+            self.frame(items, events).outcome
+        }
+
+        /// The label of the entry `Enter` chooses, if it chooses one.
+        fn enter(&mut self, items: &[Entry]) -> Option<&'static str> {
+            match self.press(items, Key::Enter) {
+                ListOutcome::Chosen(index) => Some(items[index].0),
+                ListOutcome::Idle => None,
+                ListOutcome::Closed => panic!("Enter closed the list"),
+            }
+        }
+    }
+
+    fn ranked(drawing: RowDrawing) -> ListState {
+        ListState {
+            matching: Matching::Ranked,
+            on_filter: FilterHighlight::ReturnsToFirst,
+            drawing,
+            ..ListState::default()
+        }
+    }
+
+    fn drawn(drawing: RowDrawing) -> ListState {
+        ListState {
+            drawing,
+            ..ListState::default()
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn ranking_changes_which_entry_enter_chooses_in_the_frame_the_text_arrives() {
+        let items = [on("Reset Tab"), on("Tab New")];
+        for (matching, chosen) in [(Matching::Substring, 0), (Matching::Ranked, 1)] {
+            let state = ListState {
+                matching,
+                ..ListState::default()
+            };
+            let mut open = Open::new(state, &items);
+            assert_eq!(
+                open.type_and_enter(&items, "tab"),
+                ListOutcome::Chosen(chosen),
+                "{matching:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unavailable_best_match_never_falls_through_to_the_next_match() {
+        let items = [on("Reset Tab"), off("Tab New")];
+        for drawing in DRAWINGS {
+            let mut open = Open::new(ranked(drawing), &items);
+            assert_eq!(open.type_and_enter(&items, "tab"), ListOutcome::Idle);
+            assert_eq!(open.state.anchor, Anchor::Removed, "{drawing:?}");
+            open.frame(&items, vec![key_event(Key::Enter, false, Modifiers::NONE)]);
+            assert_eq!(open.enter(&items), None, "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn an_unavailable_best_match_is_scrolled_into_view_and_not_highlighted() {
+        let names: Vec<&'static str> = (0..60).map(|i| &*format!("row-{i:02}").leak()).collect();
+        let mut items = vec![off("row")];
+        items.extend(names.iter().map(|name| on(name)));
+        for drawing in DRAWINGS {
+            let mut open = Open::new(ranked(drawing), &items);
+            open.settle(&items);
+            open.press(&items, Key::ArrowUp);
+            let seen = open.settle(&items);
+            assert!(seen.find("row").is_none(), "setup: {drawing:?}");
+
+            // Not the whole label, which the filter field would then show too.
+            open.frame(&items, vec![egui::Event::Text("ro".to_owned())]);
+            let seen = open.settle(&items);
+            assert!(seen.find("row").is_some(), "{drawing:?}");
+            assert_eq!(open.state.anchor, Anchor::Removed, "{drawing:?}");
+            assert_eq!(open.enter(&items), None, "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_opened_on_an_unavailable_first_row_highlights_nothing() {
+        let items = [off("a"), on("b"), on("c")];
+        let mut open = Open::new(ListState::default(), &items);
+        assert_eq!(open.enter(&items), None);
+        open.press(&items, Key::ArrowDown);
+        assert_eq!(open.enter(&items), Some("b"), "Down goes to the first");
+
+        let mut open = Open::new(ListState::default(), &items);
+        open.press(&items, Key::ArrowUp);
+        assert_eq!(open.enter(&items), Some("c"), "Up goes to the last");
+    }
+
+    #[test]
+    fn typing_highlights_by_position_again_and_never_the_row_after() {
+        // With the highlight kept at its position, the second row of the
+        // narrowed list cannot be chosen, and the third must not be instead.
+        let items = [on("xa"), off("xb"), on("xc"), on("y")];
+        let mut open = Open::new(ListState::default(), &items);
+        open.press(&items, Key::ArrowUp);
+        open.press(&items, Key::ArrowUp);
+        assert_eq!(open.state.selected, 2, "setup");
+        open.state.selected = 1;
+        assert_eq!(open.type_and_enter(&items, "x"), ListOutcome::Idle);
+    }
+
+    #[test]
+    fn the_arrows_skip_unavailable_rows_and_wrap() {
+        let items = [on("a"), off("b"), on("c"), off("d")];
+        let mut open = Open::new(ListState::default(), &items);
+        for (key, chosen) in [
+            (Key::ArrowDown, "c"),
+            (Key::ArrowDown, "a"),
+            (Key::ArrowUp, "c"),
+            (Key::ArrowUp, "a"),
+        ] {
+            open.press(&items, key);
+            assert_eq!(open.enter(&items), Some(chosen), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_highlighted_row_that_becomes_unavailable_loses_the_highlight_until_a_move_or_text() {
+        let before = [on("a"), on("b"), on("c")];
+        let after = [on("a"), off("b"), on("c")];
+        let lost = || {
+            let mut open = Open::new(ListState::default(), &before);
+            open.press(&before, Key::ArrowDown);
+            assert_eq!(open.enter(&after), None);
+            // Becoming available again does not bring the highlight back.
+            assert_eq!(open.enter(&before), None);
+            open
+        };
+
+        let mut open = lost();
+        open.press(&after, Key::ArrowDown);
+        assert_eq!(open.enter(&after), Some("a"));
+
+        let mut open = lost();
+        assert_eq!(open.type_and_enter(&after, "c"), ListOutcome::Chosen(2));
+    }
+
+    #[test]
+    fn with_no_row_available_the_arrows_and_enter_do_nothing() {
+        let items = [off("a"), off("b")];
+        let mut open = Open::new(ListState::default(), &items);
+        for key in [Key::ArrowDown, Key::ArrowUp, Key::Enter] {
+            assert_eq!(open.press(&items, key), ListOutcome::Idle, "{key:?}");
+            assert_eq!(open.state.anchor, Anchor::Removed, "{key:?}");
+        }
+        assert_eq!(open.press(&items, Key::Escape), ListOutcome::Closed);
+    }
+
+    #[test]
+    fn a_list_with_no_rows_yet_highlights_the_first_that_arrives() {
+        let mut open = Open::new(ListState::default(), &[]);
+        assert_eq!(open.enter(&[on("a")]), Some("a"));
+    }
+
+    /// Where the rows of the entries "a" and "b" are, in that order.
+    fn row_places(drawing: RowDrawing) -> (egui::Pos2, egui::Pos2) {
+        let items = [on("a"), on("b")];
+        let seen = Open::new(drawn(drawing), &items).settle(&items);
+        (seen.at("a"), seen.at("b"))
+    }
+
+    #[test]
+    fn a_click_on_a_row_chooses_it_unless_it_is_unavailable() {
+        for drawing in DRAWINGS {
+            let items = [on("a"), off("b")];
+            let (first, second) = row_places(drawing);
+            for (at, outcome) in [(first, ListOutcome::Chosen(0)), (second, ListOutcome::Idle)] {
+                let mut open = Open::new(drawn(drawing), &items);
+                open.frame(&items, vec![egui::Event::PointerMoved(at)]);
+                open.frame(&items, vec![button(at, true)]);
+                let seen = open.frame(&items, vec![button(at, false)]);
+                assert_eq!(seen.outcome, outcome, "{drawing:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_row_is_credited_to_its_entry_not_to_what_moved_into_its_place() {
+        let before = [on("a"), on("b")];
+        let reordered = [on("b"), on("a")];
+        for drawing in DRAWINGS {
+            let (first, _) = row_places(drawing);
+            let mut open = Open::new(drawn(drawing), &before);
+            open.frame(&before, vec![egui::Event::PointerMoved(first)]);
+            open.frame(&before, vec![button(first, true)]);
+            open.frame(&reordered, Vec::new());
+            // Released where the press was, which is now over "b".
+            let seen = open.frame(&reordered, vec![button(first, false)]);
+            assert_eq!(seen.outcome, ListOutcome::Chosen(1), "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn an_unavailable_row_is_greyed() {
+        let items = [on("a"), on("b"), off("c")];
+        for drawing in DRAWINGS {
+            let seen = Open::new(drawn(drawing), &items).settle(&items);
+            assert_ne!(seen.colour("b"), seen.colour("c"), "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn the_highlighted_item_row_is_scrolled_into_view() {
+        let names: Vec<&'static str> = (0..60).map(|i| &*format!("row-{i:02}").leak()).collect();
+        let items: Vec<Entry> = names.iter().map(|name| on(name)).collect();
+        for drawing in &DRAWINGS[1..] {
+            let mut open = Open::new(drawn(*drawing), &items);
+            let seen = open.settle(&items);
+            assert!(seen.find("row-59").is_none(), "setup: {drawing:?}");
+            open.press(&items, Key::ArrowUp);
+            let seen = open.settle(&items);
+            assert!(seen.find("row-59").is_some(), "{drawing:?}");
+        }
     }
 }

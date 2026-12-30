@@ -641,6 +641,35 @@ fn request_output_range_copy(
     }
 }
 
+/// The retained index of the topmost row in view.
+const fn window_start(snap: &TerminalSnapshot) -> usize {
+    snap.total_rows
+        .saturating_sub(snap.term_height)
+        .saturating_sub(snap.scroll_offset)
+}
+
+/// The retained indices of the prompt rows that are still in the buffer.
+fn prompt_indices(snap: &TerminalSnapshot) -> impl Iterator<Item = usize> + '_ {
+    snap.prompt_rows
+        .iter()
+        .filter_map(|&row| snap.retained_index_of(row))
+}
+
+/// Whether folding every finished command block would draw a fold that is not
+/// drawn now.
+fn would_fold_more(view_state: &ViewState, snap: &TerminalSnapshot) -> bool {
+    let mut folded = view_state.folded_blocks.clone();
+    folded.extend(
+        snap.command_blocks
+            .iter()
+            .filter(|block| block.end_row.is_some())
+            .map(|block| block.id),
+    );
+    compute_fold_ranges(&snap.command_blocks, snap.row_base, &folded)
+        .iter()
+        .any(|range| !view_state.folded_blocks.contains(&range.command_block_id))
+}
+
 /// Whether `action`, run by [`dispatch_binding_action`] or on the pane's search
 /// matches with the same arguments, would do anything useful in this pane.
 ///
@@ -670,7 +699,16 @@ pub(in crate::gui) fn pane_action_applicability(
         PaneDecidedAction::ScrollToBottom => scroll_offset != 0,
         PaneDecidedAction::ResetTerminal => pane_life.accepts_reports(),
         PaneDecidedAction::FoldPreviousCommand => find_fold_target(snap).is_some(),
+        PaneDecidedAction::FoldAll => would_fold_more(view_state, snap),
         PaneDecidedAction::UnfoldAll => !view_state.folded_blocks.is_empty(),
+        PaneDecidedAction::PrevCommand => {
+            let start = window_start(snap);
+            prompt_indices(snap).any(|row| row < start)
+        }
+        PaneDecidedAction::NextCommand => {
+            let start = window_start(snap);
+            snap.scroll_offset > 0 && prompt_indices(snap).any(|row| row > start)
+        }
         PaneDecidedAction::CopyLastCommandOutput => find_last_copyable_block(snap).is_some(),
         PaneDecidedAction::CopyCommandOutputAtCursor => find_block_at_cursor(snap)
             .is_some_and(|block| block_output_range(block, snap.row_base).is_some()),
@@ -3781,13 +3819,13 @@ mod raw_key_tests {
     }
 
     #[test]
-    fn a_raw_key_queued_on_the_frame_a_dialog_closes_is_dropped_and_the_next_is_sent() {
+    fn a_raw_key_queued_in_the_frame_after_a_menu_closes_is_dropped_and_the_next_is_sent() {
         use crate::gui::terminal::widget::InputSuppression;
         let mut harness = crate::gui::test_support::ShowHarness::new();
         let snap = harness.feed(b"");
 
-        // A dialog is open, then closes itself: `ui_overlay_open` is false on
-        // the next frame while the widget still holds input back.
+        // A menu is open, then closes: nothing holds the next frame, but the
+        // widget still holds input back in it.
         harness.show_frame_with_overlay(&snap, InputSuppression::Suppressed);
         harness.show_frame_with_overlay(&snap, InputSuppression::Accepting);
         let mut pending = queued_media_key();
@@ -9136,10 +9174,22 @@ mod logical_row_seam_tests {
             let offset_before = view_state.scroll_offset;
             let folded_before = view_state.folded_blocks.clone();
             let (tx, rx) = crossbeam_channel::unbounded();
-            // The search actions run in the GUI layer; this is what they do there.
+            // The search and command jumps run in the GUI layer; this is what
+            // they do there.
             match action {
                 KeyAction::SearchNext => view_state.search_state.next_match(),
                 KeyAction::SearchPrev => view_state.search_state.prev_match(),
+                KeyAction::PrevCommand | KeyAction::NextCommand => {
+                    let jump = if action == KeyAction::PrevCommand {
+                        crate::gui::search::jump_to_prev_command
+                    } else {
+                        crate::gui::search::jump_to_next_command
+                    };
+                    if let Some(offset) = jump(view_state, snap) {
+                        tx.send(scroll_event(snap, &view_state.folded_blocks, offset))
+                            .unwrap_or_else(|e| panic!("send: {e}"));
+                    }
+                }
                 _ => {
                     dispatch_binding_action(action, view_state, &tx, snap, life, &mut Vec::new());
                 }
@@ -9147,16 +9197,26 @@ mod logical_row_seam_tests {
             if matches!(action, KeyAction::SearchNext | KeyAction::SearchPrev) {
                 crate::gui::search::scroll_to_match_and_send(view_state, snap, &tx);
             }
-            // Unfold All re-sends the scroll window whatever is folded; the
-            // window is the one already in effect.
+            // Fold All and Unfold All re-send the scroll window whatever is
+            // folded; the window is the one already in effect.
             let sent = rx.try_iter().count();
             assert_eq!(
                 sent,
-                usize::from(action == KeyAction::UnfoldAll),
+                usize::from(matches!(action, KeyAction::FoldAll | KeyAction::UnfoldAll)),
                 "{action:?}"
             );
             assert_eq!(view_state.scroll_offset, offset_before, "{action:?}");
-            assert_eq!(view_state.folded_blocks, folded_before, "{action:?}");
+            // Fold All also records finished blocks that draw no fold, so what
+            // must stay as it was is what is drawn.
+            let drawn = |folded| compute_fold_ranges(&snap.command_blocks, snap.row_base, folded);
+            assert_eq!(
+                drawn(&view_state.folded_blocks),
+                drawn(&folded_before),
+                "{action:?}"
+            );
+            if action != KeyAction::FoldAll {
+                assert_eq!(view_state.folded_blocks, folded_before, "{action:?}");
+            }
             assert!(!view_state.copy_request.is_in_flight(), "{action:?}");
         }
         applying
@@ -9220,11 +9280,16 @@ mod logical_row_seam_tests {
             [
                 KeyAction::ResetTerminal,
                 KeyAction::FoldPreviousCommand,
+                KeyAction::FoldAll,
                 KeyAction::CopyLastCommandOutput,
             ]
         );
 
         vs.toggle_fold(block.id);
+        assert!(
+            !applying(&mut vs, &snap, PaneLife::Running).contains(&KeyAction::FoldAll),
+            "the only finished block is folded already"
+        );
         vs.selection.anchor = Some(logical(1, 105));
         vs.selection.end = Some(logical(6, 107));
         vs.search_state
@@ -9252,6 +9317,64 @@ mod logical_row_seam_tests {
             applying(&mut ViewState::new(), &snap, PaneLife::Running)
                 .contains(&KeyAction::CopyCommandOutputAtCursor)
         );
+    }
+
+    /// 100 rows in a window of 24, with prompts on the rows at `prompts` (and
+    /// on one that is no longer in the buffer), scrolled `offset` rows up.
+    fn prompted(offset: usize, prompts: &[u64]) -> (ViewState, TerminalSnapshot) {
+        let mut snap = snapshot_at_base(100);
+        snap.total_rows = 100;
+        snap.max_scroll_offset = 76;
+        snap.scroll_offset = offset;
+        let rows: Vec<RowNumber> = std::iter::once(RowNumber::new(3))
+            .chain(prompts.iter().map(|&row| RowNumber::new(100 + row)))
+            .collect();
+        snap.prompt_rows = std::sync::Arc::from(rows);
+        let mut vs = ViewState::new();
+        vs.scroll_offset = offset;
+        (vs, snap)
+    }
+
+    #[test]
+    fn command_jumps_apply_where_there_is_a_prompt_to_go_to() {
+        // The window starts at row 76 minus the offset.
+        for (offset, prompts, previous, next) in [
+            (0, &[][..], false, false),
+            (0, &[10][..], true, false),
+            // A prompt on the screen: nothing below it to scroll to.
+            (0, &[90][..], false, false),
+            (20, &[10][..], true, false),
+            (20, &[70][..], false, true),
+            // The window starts on the only prompt.
+            (20, &[56][..], false, false),
+            (20, &[10, 70][..], true, true),
+        ] {
+            let (mut vs, snap) = prompted(offset, prompts);
+            let applying = applying(&mut vs, &snap, PaneLife::Running);
+            assert_eq!(
+                (
+                    applying.contains(&KeyAction::PrevCommand),
+                    applying.contains(&KeyAction::NextCommand)
+                ),
+                (previous, next),
+                "{offset} {prompts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fold_all_applies_only_to_a_block_that_would_draw_a_fold() {
+        let mut unfinished = finished_block();
+        unfinished.end_row = None;
+        // It ends before its output starts, so folding it draws nothing.
+        let mut empty = finished_block();
+        empty.end_row = Some(RowNumber::new(102));
+        for block in [unfinished, empty] {
+            let mut snap = snapshot_at_base(100);
+            snap.command_blocks = std::sync::Arc::from(vec![block]);
+            let applying = applying(&mut ViewState::new(), &snap, PaneLife::Running);
+            assert!(!applying.contains(&KeyAction::FoldAll));
+        }
     }
 
     /// `CopyLastCommandOutput` resolves the block's boundary rows against the

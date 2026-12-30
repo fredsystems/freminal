@@ -483,7 +483,7 @@ mod tests {
     use super::*;
     use crate::gui::pane_preset::PanePreset;
     use crate::gui::pane_preset::test_support::{looks, with_presets};
-    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::test_support::{gui_with_windows, tap};
 
     fn three() -> Config {
         with_presets(
@@ -642,6 +642,40 @@ mod tests {
         );
 
         assert_eq!(got.chosen.as_deref(), Some("Ops"));
+    }
+
+    /// Hold Enter from before the list that `action` opens is open: it chooses
+    /// nothing, and a fresh press then does.
+    #[track_caller]
+    fn assert_held_enter_chooses_nothing(action: KeyAction) {
+        let (mut gui, mut win) = open_list(&three());
+        win.preset_picker.close();
+        let ctx = egui::Context::default();
+        // The key goes down while the list is closed and stays down.
+        frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+        gui.apply_deferred_action(action, &mut win, window_id());
+
+        for _ in 0..3 {
+            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            assert_eq!(got.outcome, PresetPickerOutcome::Idle);
+            assert!(win.preset_picker.is_open());
+        }
+
+        let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
+        assert_ne!(got.outcome, PresetPickerOutcome::Idle);
+        assert!(!win.preset_picker.is_open());
+    }
+
+    // One test for each list, so that each is seen to fail by itself.
+
+    #[test]
+    fn an_enter_held_since_before_the_new_tab_list_opened_chooses_nothing() {
+        assert_held_enter_chooses_nothing(KeyAction::NewTabWithPreset);
+    }
+
+    #[test]
+    fn an_enter_held_since_before_the_switch_list_opened_chooses_nothing() {
+        assert_held_enter_chooses_nothing(KeyAction::SwitchPreset);
     }
 
     #[test]
@@ -853,18 +887,20 @@ mod tests {
 
             gui.config = only(&gui.config, &["Dev", "devops"]);
             for _ in 0..2 {
-                let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+                let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
                 assert_eq!(got.outcome, PresetPickerOutcome::Idle);
                 assert!(win.preset_picker.is_open());
             }
 
             // It stays so when the preset comes back.
             gui.config = three();
-            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
             assert_eq!(got.outcome, PresetPickerOutcome::Idle);
 
             gui.config = only(&gui.config, &["Dev", "devops"]);
-            let got = frame(&ctx, &gui, &mut win, vec![key(moves), key(Key::Enter)]);
+            let mut events = vec![key(moves)];
+            events.extend(tap(Key::Enter));
+            let got = frame(&ctx, &gui, &mut win, events);
             assert_eq!(got.chosen.as_deref(), Some(expected), "{moves:?}");
         }
     }
@@ -1012,7 +1048,7 @@ mod tests {
             assert!(win.preset_picker.is_open());
 
             set(&mut win, false);
-            let got = frame(&ctx, &gui, &mut win, vec![key(Key::Enter)]);
+            let got = frame(&ctx, &gui, &mut win, tap(Key::Enter));
             assert_eq!(got.chosen.as_deref(), Some("Dev"));
         }
     }
@@ -1027,7 +1063,7 @@ mod tests {
         let run = |gui: &mut FreminalGui, win: &mut PerWindowState, events| {
             let output = ctx.run_ui(raw(events), |ui| {
                 let cover = gui.preset_picker_cover(win);
-                gui.show_save_layout_prompt(ui.ctx());
+                gui.show_save_layout_prompt(ui.ctx(), win);
                 gui.show_preset_picker(
                     ui.ctx(),
                     win,

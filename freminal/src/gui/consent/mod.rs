@@ -174,12 +174,30 @@ impl ConsentRequest {
         }
     }
 
-    /// Whether a held key's auto-repeat counts as a press. A protocol prompt
-    /// ignores it: one held key must not answer a run of prompts.
-    const fn key_repeat(&self) -> KeyRepeat {
+    /// Whether the auto-repeat of a held `Escape` counts as a press.
+    ///
+    /// Decided apart from [`Self::enter_repeat`]: cancelling costs nothing,
+    /// and a user with a stuck key must be able to get out. A protocol prompt
+    /// still ignores it, so that one held key does not answer a run of
+    /// prompts.
+    const fn escape_repeat(&self) -> KeyRepeat {
         match self {
             Self::Broadcast(_) | Self::Close(_) | Self::Paste(_) => KeyRepeat::Counted,
             Self::Protocol(_) => KeyRepeat::Ignored,
+        }
+    }
+
+    /// Whether the auto-repeat of a held `Enter`, the confirming key, counts
+    /// as a press.
+    ///
+    /// Confirming cannot be taken back. The broadcast prompt confirms on a
+    /// bare `Enter`, so the press that opened it, held a moment too long,
+    /// must not also answer it. A protocol prompt ignores the repeat too, so
+    /// that one held key does not answer a run of prompts.
+    const fn enter_repeat(&self) -> KeyRepeat {
+        match self {
+            Self::Close(_) | Self::Paste(_) => KeyRepeat::Counted,
+            Self::Broadcast(_) | Self::Protocol(_) => KeyRepeat::Ignored,
         }
     }
 
@@ -632,9 +650,11 @@ impl ConsentQueue {
         self.drawn_head = Some(head.id);
         self.drawn_layer = Some(layer);
 
-        let repeat = head.request.key_repeat();
-        let escape = key_state(ctx, egui::Key::Escape, repeat);
-        let mut confirm_chord = head.request.confirm_chord().state(ctx, repeat);
+        let escape = key_state(ctx, egui::Key::Escape, head.request.escape_repeat());
+        let mut confirm_chord = head
+            .request
+            .confirm_chord()
+            .state(ctx, head.request.enter_repeat());
         // Only a protocol prompt waits to be armed; the guards answer at once.
         let arming = match head.request.kind() {
             RequestKind::Protocol => {
@@ -750,6 +770,7 @@ mod tests {
     use super::*;
     use crate::gui::close_guard::CloseScope;
     use crate::gui::tabs::TabId;
+    use crate::gui::test_support::tap;
     use freminal_common::buffer_states::consent::ConsentAnswer;
 
     fn prompt(tab: u64) -> BroadcastPrompt {
@@ -1431,19 +1452,46 @@ mod tests {
         );
     }
 
-    /// A key released and pressed again, which egui sees as a fresh press even
-    /// when the key was already down from an earlier frame.
-    fn tap(pressed: egui::Key) -> Vec<egui::Event> {
-        vec![
-            egui::Event::Key {
-                key: pressed,
-                physical_key: Some(pressed),
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-            key(pressed),
-        ]
+    /// A broadcast prompt opened while `held` was already down, after the
+    /// frame that first draws it.
+    fn broadcast_under_a_held_key(held: egui::Key) -> (ConsentQueue, egui::Context) {
+        let mut queue = ConsentQueue::default();
+        let ctx = egui::Context::default();
+        headless_frame(&mut queue, &ctx, vec![key(held)]);
+        queue.open_broadcast(prompt(1));
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, Vec::new()),
+            ConsentOutcome::Idle
+        );
+        (queue, ctx)
+    }
+
+    #[test]
+    fn a_held_enter_does_not_confirm_a_broadcast_prompt_and_a_fresh_one_does() {
+        let (mut queue, ctx) = broadcast_under_a_held_key(egui::Key::Enter);
+
+        for _ in 0..3 {
+            assert_eq!(
+                headless_frame(&mut queue, &ctx, vec![key(egui::Key::Enter)]),
+                ConsentOutcome::Idle
+            );
+            assert!(queue.is_open());
+        }
+
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, tap(egui::Key::Enter)),
+            ConsentOutcome::Confirmed(request(1))
+        );
+    }
+
+    #[test]
+    fn a_held_escape_still_cancels_a_broadcast_prompt() {
+        let (mut queue, ctx) = broadcast_under_a_held_key(egui::Key::Escape);
+
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            ConsentOutcome::Cancelled(request(1))
+        );
     }
 
     fn ctrl_enter_events(repeat: bool) -> Vec<egui::Event> {

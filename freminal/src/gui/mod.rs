@@ -59,6 +59,7 @@ mod clipboard_reads;
 mod close_guard;
 mod command_blocks;
 mod command_history;
+mod command_palette;
 mod consent;
 mod effective_theme;
 mod follow_up_frame;
@@ -77,6 +78,7 @@ mod kitty_clipboard;
 mod layout_ops;
 mod layout_picker;
 mod link_open;
+mod match_rank;
 mod menu;
 mod menu_bar_visibility;
 mod notifications;
@@ -492,9 +494,6 @@ struct FreminalGui {
     /// The string holds the name being typed; an empty string is a valid
     /// initial state (user hasn't typed yet).
     pending_save_layout: Option<String>,
-    /// True only on the first frame after the save-layout prompt opens.
-    /// Used to focus the text field exactly once instead of every frame.
-    save_layout_prompt_just_opened: bool,
 
     /// When `true`, the Help menu "About" dialog is visible.  Rendered as a
     /// small floating `egui::Window` each frame while this is set.
@@ -896,7 +895,6 @@ impl FreminalGui {
             discovered_layouts,
             pending_load_layout: None,
             pending_save_layout: None,
-            save_layout_prompt_just_opened: false,
             about_window_open: false,
             welcome: welcome_overlay,
             pending_open_keybindings: false,

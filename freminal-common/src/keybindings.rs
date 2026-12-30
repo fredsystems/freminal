@@ -877,13 +877,19 @@ pub enum KeyAction {
     ///
     /// Default binding: `Ctrl+Shift+M`.  Deliberately NOT `Ctrl+R`
     /// (collides with the shell's reverse-i-search), NOT `Ctrl+Shift+R`
-    /// (taken by `toggle_recording`), NOT `Ctrl+Shift+P` (reserved
-    /// for the forthcoming command palette).
+    /// (taken by `toggle_recording`), NOT `Ctrl+Shift+P` (the command
+    /// palette).
     ShowCommandHistory,
-    /// Open the command palette, a searchable list of every action.
+    /// Open the command palette, a searchable list of the actions with the
+    /// shortcut of each.
     ///
-    /// Not available yet: the action is accepted in `[keybindings]` but does
-    /// nothing. No default binding; `Ctrl+Shift+P` is reserved for it.
+    /// Type to filter, Up and Down to move, Enter to run, Escape to close.
+    /// Many actions that would do nothing at the moment are greyed out, though
+    /// Freminal cannot always tell. The palette acts on the pane that had
+    /// focus when it opened, and closes if that pane loses focus or something
+    /// else takes the keyboard.
+    ///
+    /// Default binding: `Ctrl+Shift+P`.
     OpenCommandPalette,
     /// Label the links and other patterns on screen so one can be picked by
     /// typing its label.
@@ -985,7 +991,11 @@ pub enum KeyAction {
     ///
     /// No default binding.
     LoadLayout,
-    /// Save the current session topology as a layout file.
+    /// Save every open window as a layout.
+    ///
+    /// Asks for a name first, as Save Layout in the Layouts menu does.
+    ///
+    /// No default binding.
     SaveLayout,
 
     // -- Configuration ---------------------------------------------------
@@ -1691,12 +1701,15 @@ fn register_misc_bindings(map: &mut BindingMap) {
         KeyAction::ShowCommandHistory,
     );
 
-    // `OpenCommandPalette`, `EnterHintsMode` and `ToggleLigatures` do nothing
-    // yet and are deliberately unbound: a bound key is always consumed, so
-    // binding one now would take the key from the running program and give
-    // nothing back. Two combos are reserved for when they work:
-    //   - Ctrl+Shift+P — the command palette.
-    //   - Ctrl+Shift+E — hints mode, as in kitty.
+    map.bind(
+        KeyCombo::new(BindingKey::P, BindingModifiers::CTRL_SHIFT),
+        KeyAction::OpenCommandPalette,
+    );
+
+    // `EnterHintsMode` and `ToggleLigatures` do nothing yet and are
+    // deliberately unbound: a bound key is always consumed, so binding one now
+    // would take the key from the running program and give nothing back.
+    // Ctrl+Shift+E is reserved for hints mode, as in kitty.
     // `ToggleLigatures` stays unbound, like the fold actions above.
 }
 
@@ -2622,12 +2635,13 @@ mod tests {
         //        + ToggleRecording(1) + UnfoldAll(1)
         //        + CopyLastCommandOutput(1) + ShowCommandHistory(1)
         //        + ToggleBroadcastInput(1) + ResetTerminal(1)
+        //        + OpenCommandPalette(1)
         //        + NewTabWithPreset(1) + SwitchPreset(1)
-        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1) = 57
+        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1) = 58
         assert_eq!(
             map.len(),
-            57,
-            "default binding map should have exactly 57 bindings"
+            58,
+            "default binding map should have exactly 58 bindings"
         );
     }
 
@@ -2692,11 +2706,6 @@ mod tests {
     #[test]
     fn actions_without_behaviour_yet_round_trip_and_take_no_key() {
         let cases = [
-            (
-                KeyAction::OpenCommandPalette,
-                "open_command_palette",
-                "Command Palette",
-            ),
             (KeyAction::EnterHintsMode, "enter_hints_mode", "Hints Mode"),
             (
                 KeyAction::ToggleLigatures,
@@ -2712,13 +2721,11 @@ mod tests {
             assert!(KeyAction::ALL.contains(&action));
             assert!(map.combo_for(action).is_none(), "{action:?} is bound");
         }
-        // The combos kept for them still reach the running program.
-        for key in [BindingKey::P, BindingKey::E] {
-            assert_eq!(
-                map.lookup(&KeyCombo::new(key, BindingModifiers::CTRL_SHIFT)),
-                None
-            );
-        }
+        // The combo kept for hints mode still reaches the running program.
+        assert_eq!(
+            map.lookup(&KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT)),
+            None
+        );
     }
 
     #[test]
