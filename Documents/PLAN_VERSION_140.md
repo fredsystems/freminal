@@ -3439,10 +3439,7 @@ at the end.
 
 - **Fixed since by Task 266,** with its own steps below: a held key going on into the shell, typing in the shortcut's
   frame, a keypad key in a closing frame, a release with no press, and the tab group editor's first letter.
-- **A dialog under a prompt answers keys too** (Task 267). If a prompt comes up over Save Layout, or over the editor of a
-  tab's or a group's name, one key can act on both. With a layout name typed, Ctrl+Enter on the prompt also confirms that
-  name, and by reading that replaces a layout of the same name without asking. **Try it only with a name you do not mind
-  losing.** The same code was there before: from reading.
+- **Fixed since by Task 267,** also with its own steps: a dialog under a prompt answering the prompt's keys.
 - **A tab left with a list open loses the first letter** typed on returning to it (`FUTURE_PLANS.md` B.127). Also before,
   with the layout list.
 - **An action that is not grey may still do nothing**, such as Zoom Reset at the normal size (`FUTURE_PLANS.md` B.121).
@@ -5245,6 +5242,10 @@ fix for another — **except items 1 and 4, which share one fix, and item 5, whi
   _Known cost:_ a user who presses a shortcut and `Ctrl+V` in one frame pastes nothing and must paste again. It
   is rare, visible and recoverable, since the clipboard still holds the text. A command run by a pasted newline
   is not.
+  _Two more costs of the same kind, accepted by the lead and open to overruling:_ a shortcut tapped twice in one slow
+  frame runs once, because the second tap is a key that is not text. And a key first pressed in the single frame after a
+  menu closes does nothing until it is let go; before, its press was lost but its repeats arrived. Letting the repeats
+  through would send a program repeats and a release for a press it never saw, which is item 4.
 - **`R266.12` — a surface that cannot take typing in its first frame is reported, not worked around.** Holding
   the text for another frame is a different design and the maintainer's call.
 - **`R266.13` — tab rename and the tab group editor ask for focus before their field is drawn.** They were the two
@@ -5321,8 +5322,9 @@ frame at a time, the step passes without proving anything.
 1. **A held Enter.** _Do:_ with `cat` running, open each of these and hold Enter for two seconds to close it: command
    history, the layout list, Rename Tab, the tab group editor. _Expect:_ `cat` shows no empty lines, only the command
    chosen from history. Release Enter and press it again: one empty line. _Before:_ **fails,** measured by test.
-2. **A held Escape, and keypad Enter.** _Do:_ the same with Escape, with `cat -v` running, also for the search bar and the
-   right-click menu. Then hold keypad Enter and press Escape to close the list. _Expect:_ no `^[` and no empty lines.
+2. **A held Escape, and keypad Enter.** _Do:_ the same with Escape, with `cat -v` running, also for the search bar. Then
+   hold keypad Enter and press Escape to close the list, and hold it again and click to close the right-click menu, which
+   Escape does not close. _Expect:_ no `^[` and no empty lines.
    _Before:_ **fails,** measured by test.
 3. **First letters.** _Do:_ open Rename Tab and type at once; the same for the tab group editor. Close the editor with
    Enter and type `abc` at once. _Expect:_ every letter in the name, and `abc` in the shell. _Before:_ **fails,** measured
@@ -5367,6 +5369,10 @@ press (`266.C3`), which tests cover. A held Paste key (`B.133`) and the missing 
 - **`266.C2` — a held Paste key can paste into the terminal after a surface closes.** _Found:_ 266.2's
   implementer; read, not run. **Home:** `FUTURE_PLANS.md` `B.133`, because the fix is in `freminal-windowing`,
   which this task does not touch, and because the record of withheld keys cannot see it.
+
+- **`266.C5` — opening an editor with Space types the space into its name.** _Found:_ whole-branch review, by probe: the
+  group is named with a single space. _Cause, from reading:_ the early focus of `R266.13`. _Fix:_ the press that opens an
+  editor is not text for it. **Scheduled here,** before the final report.
 
 ---
 
@@ -5416,10 +5422,68 @@ trust-boundary fault — but it is data loss and that is why it is scheduled rat
 
 ### Task 267 Subtasks
 
-- **267.1 — The rule, for all three dialogs.** _Scope:_ `menu.rs`, `group_editor.rs`, `window_overlay.rs`. The
-  overwrite of an existing layout is a regression test, against a library of the test's own.
-- **267.2 — The two smaller faults.** _Scope:_ `menu.rs`.
+- **267.1 — The rule, for all three dialogs.** **Done.** _Scope:_ `menu.rs`, `group_editor.rs`, `window_overlay.rs`.
+  The overwrite of an existing layout is a regression test, against a library of the test's own. A covered dialog is
+  drawn disabled, so it is greyed out. `what_the_dialogs_do_with_a_key_agrees_with_the_owner` listed seven cases of the
+  fault as expected; it now expects none, and counts the cases that act so that it cannot pass on silence.
+- **267.2 — The two smaller faults.** **Done,** in the same commit, because both use its helpers. _Scope:_ `menu.rs`.
 - **267.3 — Changelog, hands-on steps, whole-branch review, full verification.**
+
+**Procedure, for any lane: a reviewer and a commit hook must not share a target directory.** Here the reviewer's build
+removed the test binary while the hook was running it, and 683 tests failed with "No such file or directory". It was not
+a fault in the code. A reviewer runs cargo in a copy of the worktree with a target directory of its own.
+
+### Task 267 Cleanup
+
+From the whole-branch review. All but the test in `C4` are also on `main`, by reading.
+
+- **`267.C1` — Space still works a menu under a prompt.** _Found:_ by probe: with a tab-bar menu entry focused, Space runs
+  it while the prompt stays up. _Cause:_ egui clicks a focused widget on Space as well as Enter, and only Enter and Escape
+  are kept from the menus. _Fix:_ keep Space from them too. **Scheduled here,** before the final report.
+- **`267.C2` — one Enter answers a prompt and also runs an entry of the terminal's right-click menu.** _Found:_ by probe,
+  with Select All; its entries include Paste. _Cause:_ `render_context_menu` in `terminal/widget.rs` knows nothing of the
+  prompt. _Approach:_ draw the menu disabled while an overlay is open. _Verify:_ Enter and Space, with a prompt over a
+  focused entry. **Scheduled here, straight after `main` is merged in,** because three tasks are changing that file.
+- **`267.C3` — a held Ctrl+Enter confirms one prompt and then the next one queued.** _Found:_ by probe, with a close prompt
+  and then a paste prompt. **Home:** `FUTURE_PLANS.md` `B.135`, because counting repeats there is deliberate and changing
+  it needs a ruling.
+- **`267.C4` — nothing tests that the rename editor forgets it was covered.** _Found:_ removing that line broke no test,
+  though another field taking the focus then no longer cancels a rename. **Scheduled here,** before the final report.
+
+**Left as it is:** letters typed while a menu is open over Save Layout go into the name. The menu uses Enter, Escape and
+Space, not letters, and the prompt is not covered by it.
+
+### Task 267 hands-on steps
+
+**No one has tried any of this by hand yet** (2026-12-30). It is known from tests that draw frames without a window.
+"Before" is `main` at `11dad194`, and v0.13.4.
+
+**Setup.** Save a layout called `dev` first and keep a copy of `dev.toml` elsewhere, because on an older build step 1
+replaces it.
+To raise a prompt over a dialog, copy some text, run the line below, and open the dialog while it sleeps. The program
+asks to read the clipboard, which prompts by default; Escape denies and Ctrl+Enter allows, after a moment. That this
+line raises the prompt is **from reading**.
+
+```sh
+sleep 5; printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'
+```
+
+1. **A prompt over Save Layout.** _Do:_ type `dev` in Save Layout and wait for the prompt. Type letters, press Enter, then
+   Escape. Again, answering with the prompt's confirm key. _Expect:_ Save Layout goes grey and keeps `dev`, only the
+   prompt answers, and `dev.toml` is unchanged. Then Enter saves. _Before:_ **fails:** the file is replaced. Measured by
+   test.
+2. **The same over Rename Tab and the tab group editor.** _Expect:_ the name typed so far stays, and typing goes on in the
+   field as soon as the prompt is gone. _Before:_ **fails.** Measured by test.
+3. **Clicks.** _Do:_ with the prompt up, click the greyed dialog's buttons and the terminal beside it. _Expect:_ nothing
+   happens. _Before:_ **fails.** Measured by test.
+4. **A held key.** _Do:_ answer the prompt with its key and keep holding it for two seconds. _Expect:_ the dialog
+   underneath stays open. _Before:_ **fails.** Measured by test.
+5. **A menu over Save Layout.** _Do:_ open Save Layout, then a menu, and press Escape twice. _Expect:_ the first closes the
+   menu, the second the prompt. _Before:_ **fails:** one Escape does both. Measured by test.
+6. **An empty Enter.** _Do:_ in an empty Save Layout press Enter and at once type `dev`. _Expect:_ `dev`. _Before:_ fails only
+   if the `d` comes in the same frame as the Enter.
+7. **How it looks.** _Do:_ look at a greyed dialog under a prompt, in a light and a dark theme. _Expect:_ it is readable and
+   plainly inactive. **This is a visible change;** no test judges it.
 
 ---
 

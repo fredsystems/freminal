@@ -2061,6 +2061,45 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.135 — A Held Key Can Confirm Two Prompts in a Row
+
+**Severity: Medium, needs a ruling** | **Reference: Task 267, `267.C3`; also on `main`, by reading**
+
+Hold Ctrl+Enter on a close prompt with a paste prompt queued behind it: the first press confirms the close, and a repeat a
+few frames later confirms the paste, which the user may not have read. Reproduced by probe. The close and paste prompts
+count repeats on purpose. The permission prompts wait a moment before they can be confirmed.
+
+**Question:** should every prompt need a press of its own? **Recommended: yes.** A prompt then ignores a key that was
+already down when it appeared, as the lists and the dialogs of Task 267 do. The cost is that holding the key no longer
+clears a queue of prompts.
+**Approach:** in `freminal/src/gui/consent/`, count only first presses. Test: a held key confirms the first of two queued
+prompts and not the second; a new press confirms that one.
+**Trigger:** the ruling, or the next change to the prompts. **Scope:** Small.
+
+---
+
+### B.134 — A Long Glyph Test Has Thin Headroom Under Its Time Limit
+
+**Severity: Low** | **Reference: Task 267. Not a flaky test and not a fault in the test**
+
+`instances_sample_their_own_glyph_from_a_small_gpu_atlas` (`freminal/src/gui/terminal/widget/atlas_gpu_texture_tests.rs`)
+was killed once at nextest's 120-second limit. **The cause was load from other lanes:** five were building on one machine,
+with a load average of 129 on 32 cores, and every long test in that run took about four times its usual time.
+
+**Measured:** 38 seconds run by itself, with other lanes still building (load average 67 afterwards), and 29 seconds
+inside a full suite run earlier that day. That is about three times the headroom, enough on a machine that is not
+overloaded.
+
+**What to keep from it:** this is the first test to be killed when a machine is overloaded, so look at the load before
+looking at the test. If it is killed at low load, that is a new finding, and is root-caused then.
+
+**Approach, only if the time is wanted back:** it runs 24 cases, eight seeds in three atlas sizes. **Not** a longer limit
+and not a retry. `.config/nextest.toml` says the slowest test takes about 2 seconds; several take 10 to 30, so correct
+that comment.
+**Trigger:** the next change to these tests or the nextest settings. **Scope:** Small.
+
+---
+
 ### B.133 — A Held Paste Key Can Paste Into the Terminal After a Surface Closes
 
 **Severity: Low** | **Reference: Task 266, `266.C2`; read, not run**
@@ -2093,6 +2132,11 @@ closed by a click pastes nothing more; released and pressed again, it pastes.
 A program can ask for key releases (the kitty keyboard protocol's event types). Press a key into it, open a surface
 (a list, a dialog, the search bar) while the key is down, and let the key go: the program saw the press and never gets
 the release, so for it the key is still down. Reproduced by test with Enter and the command palette.
+
+**The same happens when the chord that switches tabs is let go,** with a second half. Hold Ctrl and Shift, press the key for
+Next Tab, and let go a moment later: the old tab's program never gets the releases, and the new tab's program gets both for
+keys it never saw pressed. Reproduced by probe; on `main` too, by reading. Task 266 covers a release that falls in the
+shortcut's own frame, not one that comes later.
 
 **The tension, which is the reason this is its own entry.** Sending the release means sending input while the terminal
 is held back, and stopping exactly that is what Task 266 and the hold itself are for. Any fix has to be narrow enough

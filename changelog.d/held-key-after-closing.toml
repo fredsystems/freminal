@@ -3,6 +3,6 @@ area = "keyboard"
 summary = "Holding Enter or Escape while it closes a list, prompt or menu no longer types it into the shell as well."
 details = """
 A held Enter ran whatever was at the prompt, including the command just chosen from the command history. Keypad and
-media keys had the same fault. A program that asks for key releases is also no longer sent one for a key it never saw
-pressed.
+media keys had the same fault. A program that asks for key releases is also no longer sent one for a key pressed while
+a list, prompt or menu was open.
 """

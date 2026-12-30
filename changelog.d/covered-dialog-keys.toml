@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "layouts"
+summary = "Answering a prompt no longer also answers the Save Layout, tab rename or tab group dialog underneath it."
+details = """
+With a layout name already typed, confirming a paste or a close with Ctrl+Enter also saved the layout, and replaced an
+existing one of the same name without asking. A dialog with a prompt over it is now greyed out and takes no keys or
+clicks until the prompt is gone. It keeps what was typed into it.
+"""
