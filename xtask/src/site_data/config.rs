@@ -210,7 +210,7 @@ const NOT_SECTIONS: [(&str, &str); 2] = [
 /// The sections that are free-form maps and so have no options of their own,
 /// each with what follows its doc comment to say where their contents are
 /// described.
-const SECTION_POINTERS: [(&str, &str); 2] = [
+const SECTION_POINTERS: [(&str, &str); 3] = [
     // A map from action names to key combinations.
     (
         "keybindings",
@@ -220,6 +220,11 @@ const SECTION_POINTERS: [(&str, &str); 2] = [
     (
         "presets",
         " Each preset may set `dark_theme`, `light_theme`, `bell`, `shell`, `command` and `env`. See [Presets](/docs/configuration/#presets).",
+    ),
+    // A map from theme names to themes. Its doc comment names the keys.
+    (
+        "custom_themes",
+        " See [Custom themes](/docs/configuration/#custom-themes).",
     ),
 ];
 
@@ -1074,6 +1079,9 @@ mod tests {
             section.home_manager.as_deref(),
             Some("programs.freminal.settings.custom_themes")
         );
+        assert!(section
+            .description
+            .ends_with("See [Custom themes](/docs/configuration/#custom-themes)."));
         // A custom theme can be named too, so no list of values is published.
         for path in ["theme.dark_name", "theme.light_name"] {
             let option = option_of(&file, path);

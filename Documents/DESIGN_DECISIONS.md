@@ -8494,6 +8494,51 @@ hand or by Nix never has to be repaired in order to change another setting.
 
 ---
 
+## Custom Themes and Theme Preview (Task 79)
+
+A user's theme is a `[custom_themes.NAME]` table holding 22 colours. It can be named wherever a built-in
+theme can.
+
+### Interface colours are derived, never set
+
+A custom theme sets only what a terminal shows. The colours of menus, tabs and windows are derived, with text
+forced to be readable, as are the cursor and selection colours it leaves out. A theme that made the
+Settings window unusable could not be put right from inside it. The cost is that a copy of a built-in theme
+which sets its interface colours can look slightly different there.
+
+### Themes are values, compared by palette
+
+`SharedTheme` is a built-in `&'static` palette or an `Arc` to one built at run time. Leaking run-time palettes
+would lose one for every frame of a slider drag. Two themes are compared by address and then by value, never
+by name, because editing a colour keeps the name. Each custom theme's `Arc` is built once, when the config is
+read or the theme is changed, so a lookup on a per-frame path costs one clone.
+
+### A built-in name is refused in Settings and accepted on load
+
+A config stops freminal only for something the user could have got wrong. A release that adds a built-in
+theme with the name of a user's own is not that, and on Windows the user would see no error. So such a name
+loads, with a warning in the log. Where it is the built-in's slug the user's theme is used.
+
+### A preview says what each window shows
+
+In `auto` mode windows can differ in their system preference, so a preview is either one theme pointed at, which
+every window shows, or what a draft resolves to for each preference. It holds palettes, not names. There
+is no separate revert: going back to what is committed ends the preview.
+
+What is pointed at is previewed after it has stayed the same for 200 ms. Moving across a list that alternates
+dark and light themes would otherwise flash every terminal, a photosensitivity risk. The pause bounds
+that to five changes a second. Apply and Reload end what is pointed at and it settles again, or a held key
+would alternate two themes.
+
+### One Tab stop for each list
+
+An inline list is one Tab stop with the arrow keys moving inside it. The 22 colours share one set of
+controls for the same reason: a set for each would be about 150 stops. Rows in several lists have accessible
+names that say which list they are in, which a screen reader can use once Task 89 connects egui's
+accessibility tree to the platform.
+
+---
+
 ## Workspace Lint Configuration (issue 552)
 
 ### Where the lints live

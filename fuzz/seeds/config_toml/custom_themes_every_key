@@ -1,0 +1,21 @@
+[theme]
+dark_name = "mine"
+light_name = "dracula"
+
+[custom_themes.mine]
+foreground = "#d8dee9"
+background = "#1D2129"
+ansi = ["#000000", "#010305", "#02060a", "#03090f", "#040c14", "#050f19", "#06121e", "#071523", "#081828", "#091b2d", "#0a1e32", "#0b2137", "#0c243c", "#0d2741", "#0e2a46", "#0f2d4b"]
+cursor = "#ff0000"
+cursor_text = "#00ff00"
+selection_bg = "#0000ff"
+selection_fg = "#ffffff"
+
+[custom_themes.dracula]
+foreground = "#d8dee9"
+background = "#1D2129"
+ansi = ["#000000", "#010305", "#02060a", "#03090f", "#040c14", "#050f19", "#06121e", "#071523", "#081828", "#091b2d", "#0a1e32", "#0b2137", "#0c243c", "#0d2741", "#0e2a46", "#0f2d4b"]
+
+[presets.work]
+dark_theme = "mine"
+light_theme = "dracula"

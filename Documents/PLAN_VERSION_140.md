@@ -1951,6 +1951,10 @@ if a test needs loosening, or if a paired preview and revert action appears.
   `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, a `config_toml` fuzz seed, this section. _Tests:_
   each changelog sentence checked against the diff; `fuzz-replay`; `lint-markdown`. _Stop:_ the review
   names a new class of fault that is also on `main`.
+  **Documentation done 2026-12-29.** The configuration page has a Custom themes section, which the exported
+  reference links to. The `config_toml` fuzz target now looks up every theme a loaded config names, since
+  loading alone never reached that code; it has four new seeds and new dictionary words, and one minute of
+  fuzzing found nothing. The editor is not fuzzed: a program in the terminal cannot reach it.
 
 ### Task 79 rulings
 

@@ -105,7 +105,11 @@ Open the Settings window with one of these:
 - Press `Ctrl+Shift+,` (`Cmd+Shift+,` on macOS), the default for the `open_settings` action.
 
 Appearance changes such as the theme and the font preview live as you make them, so you can see
-them before you commit. The buttons at the bottom decide what happens next:
+them before you commit. On the Theme tab you do not have to choose a theme to see it: rest the pointer
+on one, or move to it with the arrow keys, and your open terminals show it until you move away. The
+Theme tab is also where you [make themes of your own](#custom-themes).
+
+The buttons at the bottom of the window decide what happens to your changes:
 
 - **Apply** writes your changes to the config file and keeps the window open, so you can keep
   adjusting.
@@ -172,6 +176,73 @@ To use another shortcut, bind the `open_command_palette` action:
 [keybindings]
 open_command_palette = "Ctrl+Alt+P"
 ```
+
+## Custom themes
+
+You can make colour themes of your own, in the Settings window or in the config file. A theme you
+make can be used wherever a built-in one can: for `dark_name` and `light_name` in `[theme]`, and in a
+[preset](#presets).
+
+### Make a theme in the Settings window
+
+Open the Theme tab of the [Settings window](#change-settings-in-the-settings-window) and scroll to
+Your themes, below the two lists.
+
+1. Choose Copy the dark theme or Copy the light theme. The copy takes the place of the theme it was
+   copied from, so open terminals that use it show your changes as you make them.
+2. Type a name for it.
+3. Choose one of the 22 colours in the list and change it, either as a hex value such as `#1d2129` or
+   by hue, saturation and value. A sample shows all of them together.
+4. Click Apply or OK to save it.
+
+The cursor and selection colours can be left for freminal to choose, by turning on Choose
+automatically.
+
+Renaming a theme also changes the settings and presets that name it. A theme that something still uses
+cannot be deleted; freminal tells you what uses it.
+
+You choose only the colours of the terminal. Freminal works out those of its menus, tabs and windows from
+them, and makes sure that the text in them can be read. Some built-in themes set those separately, so a copy
+of one can look a little different there.
+
+### Write a theme in the config file
+
+Each theme is a `[custom_themes.NAME]` table. Every colour is written `"#rrggbb"`:
+
+```toml
+[theme]
+dark_name = "my-theme"
+
+[custom_themes.my-theme]
+foreground = "#d8dee9"
+background = "#1d2129"
+ansi = [
+  "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b",
+  "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+  "#4c566a", "#d06f79", "#b1d196", "#f0d399",
+  "#8cafd2", "#c895bf", "#93ccdc", "#eceff4",
+]
+```
+
+| Key            | What it colours                                 | When left out                  |
+| -------------- | ----------------------------------------------- | ------------------------------ |
+| `foreground`   | Text                                            | Required                       |
+| `background`   | The background                                  | Required                       |
+| `ansi`         | The 16 ANSI colours, normal ones then bright    | Required                       |
+| `cursor`       | The cursor                                      | The text colour                |
+| `cursor_text`  | The text under the cursor                       | The background, if readable    |
+| `selection_bg` | The background of selected text                 | Worked out from the other two  |
+| `selection_fg` | Selected text                                   | A colour that can be read      |
+
+The order in `ansi` is black, red, green, yellow, blue, magenta, cyan and white, then the bright form of
+each. Name the theme elsewhere exactly as you wrote it in its table, capitals included. After you edit the
+file, [reload it](#reload-the-file-after-editing-it) to see the new colours in open terminals.
+
+A theme with the config name of a built-in one, such as `dracula`, is used in its place, and the log says
+so when the file is read. The Settings window does not let you give a theme such a name.
+
+As with presets, when several [config files](#how-settings-are-layered) have custom themes, the last one
+read replaces the whole set. With home-manager, set them under `programs.freminal.settings.custom_themes`.
 
 ## Presets
 
