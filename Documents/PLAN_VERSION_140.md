@@ -3822,8 +3822,7 @@ A `reviewer` over the whole branch, every finding fixed or scheduled, then `carg
 `cargo xtask changelog check` and `cargo xtask check-windows`.
 
 **Done.** The review found nothing blocking and eight smaller faults; all are fixed (`259.C10`, `259.C11`, and
-corrections to the documents). _Not covered by a test:_ that a stopped recording is taken from the panes before its last
-layout is written, which matters only while a pane floods the queue at that moment.
+corrections to the documents).
 
 ### Task 259 cleanup entries
 
@@ -3880,6 +3879,15 @@ layout is written, which matters only while a pane floods the queue at that mome
   predates this task. _Impact:_ `stop_recording` joins the writer thread on the GUI thread with no time limit.
   Quitting has one, of 2 seconds. _Scheduled:_ `FUTURE_PLANS.md` B.130: the toast that says whether the file is
   complete needs the result of that wait, so the fix changes when it appears.
+- **`259.C13` — the tests of the frame hook passed without it.** _Surface:_ CodeRabbit on #765, for one test. _Impact:_
+  since `259.C10` a stop writes the last layout itself, so with `record_layouts` removed from `finish_recording_pass`
+  every test that an action is recorded still passed (run). The tests for a pass without a frame and for a new window
+  had the same shape (run). _Fix:_ the test helper that stops a recording removes the recorder first, so a stop can write
+  nothing for any test that uses it. Each action is also followed by a second change in its own frame, and the file
+  must hold all three layouts in order. The order inside a stop, the panes losing the recording before the last layout
+  is written, now has a test too. _Verification:_ each of the four `record_layouts` calls that a test reaches was
+  removed, and the order in a stop reversed; each failed at least one test. The call to `finish_recording_pass` in
+  `App::update` is still covered only by the hands-on steps. _Fixed_ in 259.8.
 
 ### Task 259 hands-on steps
 

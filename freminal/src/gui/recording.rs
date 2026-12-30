@@ -1051,9 +1051,11 @@ mod layout_pass_tests {
             path
         }
 
-        /// Stop without ending a pass, so that nothing is written that the
-        /// code under test did not write, and read the file.
+        /// Stop and read the file, with nothing in it that the code under test
+        /// did not write: no pass is ended, and with no recorder left the stop
+        /// cannot write a last layout that a pass should have written.
         fn stop(&mut self, path: &Path) -> Vec<EventPayload> {
+            self.gui.layout_recorder = None;
             self.gui.toggle_recording();
             events(path)
         }
@@ -1263,8 +1265,9 @@ mod layout_pass_tests {
         let _ = close_dead_panes_and_record_visibility(win, &mut gui.restored_session);
     }
 
-    /// Run `act` as a frame of a recorded window and require the last layout
-    /// in the file to be what the window then shows.
+    /// Run `act` as a frame of a recorded window, then a split as another, and
+    /// require the file to hold what the window showed at the start and after
+    /// each frame, in that order and nothing else.
     fn assert_recorded(
         name: &str,
         prepare: impl FnOnce(&mut PerWindowState),
@@ -1279,9 +1282,20 @@ mod layout_pass_tests {
 
             let after = seen_live(&fixture.win().tabs);
             assert_ne!(before, after, "{name}: the action changed nothing");
+            fixture.frame(|_, win| {
+                let target = win.tabs.active_tab().active_pane;
+                let pane = pane_with_input_rx(pane_id(900), TerminalSnapshot::empty()).0;
+                win.tabs
+                    .active_tab_mut()
+                    .pane_tree
+                    .split_with_id(target, SplitDirection::Horizontal, pane)
+                    .unwrap();
+            });
+            let later = seen_live(&fixture.win().tabs);
+
             let events = fixture.stop(&path);
-            let last = *layouts(&events).last().unwrap();
-            assert_eq!(seen_recorded(last), after, "{name}");
+            let recorded: Vec<Seen> = layouts(&events).into_iter().map(seen_recorded).collect();
+            assert_eq!(recorded, vec![before, after, later], "{name}");
         });
     }
 
@@ -1826,6 +1840,31 @@ mod layout_pass_tests {
                 for (window_id, live) in live {
                     assert_eq!(last_layout(&events, window_id), live);
                 }
+            });
+        }
+
+        /// The stop cannot get past its last layout until the writer is let go,
+        /// and the writer is let go once the panes have no recording. The limit
+        /// is reached only if they still have it by then.
+        #[test]
+        fn stopping_takes_the_recording_from_the_panes_before_the_last_layout() {
+            with_fixture(&[2, 1], |fixture| {
+                let HeldWriter { release, reader } = drop_every_layout(fixture);
+                let swap = Arc::clone(&fixture.gui.recording_swap);
+                let panes = std::thread::spawn(move || {
+                    let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    while swap.load().is_some() && std::time::Instant::now() < limit {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    let taken = swap.load().is_none();
+                    drop(release);
+                    taken
+                });
+
+                fixture.gui.stop_recording();
+
+                assert!(panes.join().unwrap(), "the panes could still record");
+                let _ = reader.join().unwrap();
             });
         }
 
