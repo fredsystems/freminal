@@ -369,7 +369,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 158 | Hidden-Tab Sizing (first-switch flash)      | See `DESIGN_DECISIONS.md`                     | Complete    | Task 154 (shared files)       |
 | 159 | GUI Anchors Through Reflow                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 158 (same lane)          |
 | 258 | Remove the Legacy OSC 133 Marker            | `PLAN_VERSION_140.md` (Task 258)              | Complete    | None (was B.79)               |
-| 259 | GUI-Originated Changes in Recordings        | `PLAN_VERSION_140.md` (Task 259)              | In progress | Task 210 (was B.36)           |
+| 259 | GUI-Originated Changes in Recordings        | `PLAN_VERSION_140.md` (Task 259)              | Pending merge| Task 210 (was B.36)           |
 | 260 | v0.14.0 UI and Action Foundation            | `PLAN_VERSION_140.md` (Task 260)              | Complete    | None                          |
 | 261 | Chrome Painter Idiom and Chrome Font        | `PLAN_VERSION_140.md` (Task 261)              | Complete    | None (absorbs B.13)           |
 | 262 | Modern-Look Retrofit                        | `PLAN_VERSION_140.md` (Task 262)              | Planned     | Tasks 261, 79, 83             |
@@ -1105,7 +1105,7 @@ Update this section as tasks complete:
 | 78   | 2026-12-28 | 2026-12-29 | 78.1-78.11, C1-C14 (C15/C16 B.108/B.109), R78.1-R78.42; merged via PR #756 (`f8b0f42b`)                   |
 | 264  | 2026-12-28 | 2026-12-29 | 264.1-264.10, C1, R264.1-R264.23; B.113, B.117, B.118; merged via PR #757 (`280ae43a`)                    |
 | 83   | 2026-12-29 | 2026-12-29 | 83.1-83.6, R83.1-R83.29; B.126/B.127, Tasks 266/267; merged via PR #759 (`53977fac`)                      |
-| 259  | 2026-12-30 |            | R259.1-R259.5; decomposed 259.1-259.8; FREC stays at v3                                                   |
+| 259  | 2026-12-30 |            | 259.1-259.8, C1-C12 (C9 B.129, C12 B.130), R259.1-R259.5; R259.6 open; PR pending                         |
 
 ---
 
