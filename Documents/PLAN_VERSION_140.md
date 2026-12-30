@@ -2317,19 +2317,39 @@ this task, because both take actions out of the same two "does nothing yet" test
 | 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Planned |
 | 80.4    | Toggle Ligatures works on the focused pane                                 | Planned |
 | 80.5    | Docs, changelog, branch review                                             | Planned |
-| 80.C1   | `clig` follows the setting                                                 | Planned |
+| 80.C1   | `clig` follows the setting                                                 | Done    |
 
 **80.2's contract missed the Switch Preset note** (`SWITCH_NOTE`, "Theme and bell change now"). The
 implementer caught it and reported it, and it was fixed in 80.2. Later contracts for this task list the
 notes a window shows as well as its rows.
 
-- **`80.C1` — "ligatures off" leaves contextual ligatures (`clig`) on.** Surface point:
-  `ligature_shaping.rs`, whose feature list sets `liga` and `calt` only, while the option's
-  descriptions name `liga` and `clig`. Impact: a font with `clig` ligatures still draws them with the
-  setting off. Found by reading (harfrust enables `clig` by default); **no test has shown it yet.**
-  Scope and approach: set `clig` with the other two and correct the descriptions. Verification: the
-  feature-list test, and the golden shaping tests unedited. **If a golden output changes, that is the
-  proof of the bug: stop and report, do not adjust it.** Scheduled: this task, before 80.5.
+**Cross-platform checks.** `check-msrv`, `check-macos` and `check-windows` ran once, on the tree after
+80.2. 80.1 had no run of its own.
+
+- **`80.C1` — "ligatures off" left contextual ligatures (`clig`) on. Done 2026-12-30.** Surface point:
+  `ligature_shaping.rs`, whose feature list set `liga` and `calt` only, while the option's descriptions
+  named `liga` and `clig`. harfrust enables `clig` by default. Found by reading. The list now sets `clig`
+  too, and the descriptions name all three features.
+  **How narrow it is:** 60 of the 4,731 font files installed on the development machine have a `clig`
+  feature, 46 of them for Khmer, and none of the repository's 13 fonts does. The changelog says
+  the fonts are uncommon and gives no counts (`R80.9`).
+  **Coverage gap:** with no such font in the repository, no existing test could have caught this, and no
+  golden output changed or was edited. The new test renames IBM Plex Sans's `liga` feature to `clig` in
+  memory. It failed before the fix (one ligature glyph where two letters were expected). It proves that
+  freminal sets the feature from the setting, not that any real font's rendering changes.
+  **Khmer** spelling needs `clig`. harfrust 0.15.0 applies the caller's features and then the script's
+  overrides (`planner.rs:155-167`), Khmer's override enables `clig` (`khmer.rs:269-276`), and
+  the later value wins (`map.rs:505-507`). A test pins this by behaviour, so an upgrade cannot undo it
+  unnoticed.
+- **`R80.10` (orchestrator, 2026-12-30) — other scripts need no exemption.** Fonts for Lepcha, Arabic, Lao
+  and Burmese also use `clig`, and harfrust protects none of them. OpenType registers `rlig` for ligatures
+  "required for correct display of a script" and calls `clig` a "discretionary feature" open to user
+  control. freminal never sets `rlig`, and harfrust enables it for every script. So a font that marks its
+  required ligatures as the specification says keeps them, including fonts nobody here has seen. Khmer is
+  the known exception, because its own script specification uses `clig`; a font for another script that
+  puts a required form in `clig` would lose it. `liga` was already off for these scripts under this
+  setting, so the fix extends an existing effect to one more feature. This argument settled the question,
+  not inspection of rendered text in those scripts.
 
 ---
 
