@@ -1924,6 +1924,12 @@ if a test needs loosening, or if a paired preview and revert action appears.
   `nix/home-manager-module.nix`, `xtask/src/site_data/config.rs`. The Nix theme options are fixed lists
   today and must accept custom names. _Tests:_ `cargo xtask site-data`, the Nix linters, and a real
   evaluation of the module. _Stop:_ the bundle's schema version must change.
+  **Done 2026-12-29.** The module's theme names are strings now, but a name that is neither a built-in slug
+  nor in the module's own `custom_themes` still fails the build, in presets and in the old `name` too. So a
+  theme defined only in another configuration file cannot be named from Nix. One slug list replaces three,
+  and a test keeps it equal to `ALL_THEMES`. The module's own test (`nix/tests/home-manager-module.nix`)
+  gained these cases, and blank and empty presets, which it did not cover. The generated file was loaded
+  with freminal's own loader once. The link from the reference to the documentation comes with 79.9.
 - **79.7 — Editor logic.** _Files:_ new `theme_editor.rs`; one `mod` line. Hex parsing, a colour
   conversion that keeps the hue of a grey, duplicate, rename, delete, and refusing to save invalid text
   (`R78.16`), and `79.C11`. No drawing. It shares a commit with 79.8 if the lints refuse uncalled code. _Tests:_ each

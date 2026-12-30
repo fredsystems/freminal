@@ -67,6 +67,9 @@ mode = "dark"
 
 # Theme to use when mode = "dark", or as the dark variant when mode = "auto".
 #
+# Name a built-in theme by its slug, below, or a custom theme by the name of
+# its [custom_themes.NAME] table (see CUSTOM THEMES).
+#
 # Available theme slugs:
 #   catppuccin-mocha      catppuccin-macchiato   catppuccin-frappe
 #   catppuccin-latte      dracula                nord
@@ -86,6 +89,54 @@ light_name = "catppuccin-latte"
 # continues to work and is treated as the dark theme name.
 # Prefer `dark_name` going forward.
 # name = "catppuccin-mocha"
+
+## ##############################################################################
+# CUSTOM THEMES
+## ##############################################################################
+# A colour theme of your own is a [custom_themes.NAME] table. There are none by
+# default. Every colour is written "#rrggbb", with digits of either case.
+#
+# Required:
+#
+#   foreground - the text colour
+#   background - the background colour
+#   ansi       - exactly 16 colours: black, red, green, yellow, blue, magenta,
+#                cyan and white, then the bright form of each in the same order
+#
+# Optional:
+#
+#   cursor       - the cursor (default: the text colour)
+#   cursor_text  - the text under the cursor (default: the background colour, or
+#                  a readable one where that cannot be read on the cursor)
+#   selection_bg - the background of selected text (default: derived from the
+#                  text and background colours)
+#   selection_fg - selected text (default: a colour that can be read on the
+#                  selection background)
+#
+# A theme is used wherever a built-in one can be ([theme] dark_name and
+# light_name, and a preset's dark_theme and light_theme) by exactly the name of
+# its table. A name must not be blank. One that is a built-in theme's slug, such
+# as "dracula", replaces that built-in theme. One that only looks like a
+# built-in theme's name ("Dracula") does not: both can then be chosen. freminal
+# logs a warning for either.
+#
+# When more than one config file has [custom_themes], the last one read replaces
+# the others whole, so adding one theme of your own hides any the system file
+# provides.
+#
+# [custom_themes.my-theme]
+# foreground = "#d8dee9"
+# background = "#1d2129"
+# ansi = [
+#     "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b",
+#     "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+#     "#4c566a", "#d06f79", "#b1d196", "#f0d399",
+#     "#8cafd2", "#c895bf", "#93ccdc", "#eceff4",
+# ]
+# cursor = "#d8dee9"
+# cursor_text = "#1d2129"
+# selection_bg = "#434c5e"
+# selection_fg = "#eceff4"
 
 ## ##############################################################################
 # SHELL SETTINGS
@@ -991,6 +1042,7 @@ limit = 10000
 #
 #   dark_theme  - theme used when the dark theme applies, as for [theme] dark_name
 #   light_theme - theme used when the light theme applies, as for [theme] light_name
+#                 (both take a built-in theme's slug or a custom theme's name)
 #   bell        - "visual", "none", "audio" or "both", as for [bell] mode
 #   shell       - path of the shell program to start
 #   command     - command typed into the shell once it has started

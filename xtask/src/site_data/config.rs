@@ -1061,6 +1061,51 @@ mod tests {
     }
 
     #[test]
+    fn custom_themes_name_their_home_manager_option_and_theme_names_are_open() {
+        let file = real();
+
+        let section = file
+            .sections
+            .iter()
+            .find(|section| section.key == "custom_themes")
+            .unwrap();
+        assert_eq!(section.options.len(), 0);
+        assert_eq!(
+            section.home_manager.as_deref(),
+            Some("programs.freminal.settings.custom_themes")
+        );
+        // A custom theme can be named too, so no list of values is published.
+        for path in ["theme.dark_name", "theme.light_name"] {
+            let option = option_of(&file, path);
+            assert_eq!(option.kind, "string", "{path}");
+            assert!(option.values.is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_home_manager_module_lists_exactly_the_built_in_themes() {
+        let module = include_str!("../../../nix/home-manager-module.nix").replace("\r\n", "\n");
+        let list = module
+            .split_once("themeSlugs = [\n")
+            .and_then(|(_, rest)| rest.split_once("];"))
+            .expect("the module has a themeSlugs list")
+            .0;
+        let listed: Vec<&str> = list
+            .lines()
+            .map(|line| line.trim().trim_matches('"'))
+            .filter(|slug| !slug.is_empty())
+            .collect();
+
+        let mut built_in: Vec<&str> = freminal_common::themes::all_themes()
+            .iter()
+            .map(|theme| theme.slug.as_ref())
+            .collect();
+        built_in.sort_unstable();
+
+        assert_eq!(listed, built_in);
+    }
+
+    #[test]
     fn the_presets_pointer_names_exactly_the_keys_a_preset_has() {
         let schema = schemars::schema_for!(freminal_common::preset::Preset).to_value();
         let keys: BTreeSet<&str> = object(&schema, "properties")

@@ -7274,6 +7274,35 @@ path = "/tmp/my.frag"
     }
 
     #[test]
+    fn the_custom_theme_in_config_example_loads_and_can_be_named() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config_example.toml");
+        let contents = fs::read_to_string(&path).expect("read config_example.toml");
+        let block: String = contents
+            .lines()
+            .skip_while(|line| *line != "# [custom_themes.my-theme]")
+            .take_while(|line| line.starts_with('#'))
+            .flat_map(|line| [line.trim_start_matches("# "), "\n"])
+            .collect();
+
+        let cfg = Config::from_toml_str(&format!("{block}[theme]\ndark_name = \"my-theme\"\n"))
+            .expect("the example loads");
+
+        let theme = cfg.custom_themes.get("my-theme").expect("my-theme");
+        assert!(
+            theme.cursor.is_some()
+                && theme.cursor_text.is_some()
+                && theme.selection_bg.is_some()
+                && theme.selection_fg.is_some(),
+            "the example shows every key"
+        );
+        let shown = cfg
+            .custom_themes
+            .resolve(cfg.theme.effective_dark_name())
+            .expect("the theme resolves");
+        assert_eq!(shown.background, (0x1d, 0x21, 0x29));
+    }
+
+    #[test]
     fn load_config_with_warnings_reports_deprecated_routing_info() {
         use std::io::Write as _;
 
