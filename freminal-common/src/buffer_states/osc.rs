@@ -18,7 +18,7 @@ use crate::buffer_states::{
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
     text_sizing::{TextSizing, TextSizingText},
-    url::{MAX_DECLARED_URL_BYTES, MAX_DECLARED_URL_ID_BYTES, Url},
+    url::{MAX_DECLARED_URL_ID_BYTES, MAX_DETECTED_URL_BYTES, Url},
     window_manipulation::{Osc52Payload, Osc52Selection},
 };
 use crate::colors::DynamicColorSlot;
@@ -258,7 +258,7 @@ impl UrlResponse {
     ///   remainder and may itself contain `;`.
     /// - `params` is a `:`-separated list; only the first `id=` item with a
     ///   non-empty, UTF-8 value is used, as the link id.
-    /// - A URI longer than [`MAX_DECLARED_URL_BYTES`] makes no link: it ends
+    /// - A URI longer than [`MAX_DETECTED_URL_BYTES`] makes no link: it ends
     ///   the current one, so the text after it does not join the link before.
     ///   This is decided first, whatever the bytes are. (A sequence too long for
     ///   the parser never gets here: it is dropped whole, like any other.)
@@ -274,7 +274,7 @@ impl UrlResponse {
         if uri.is_empty() {
             return Some(Self::End);
         }
-        if uri.len() > MAX_DECLARED_URL_BYTES {
+        if uri.len() > MAX_DETECTED_URL_BYTES {
             return Some(Self::End);
         }
         let url = std::str::from_utf8(uri).ok()?.to_owned();
@@ -757,7 +757,7 @@ mod tests {
 
     #[test]
     fn osc8_body_uri_over_the_limit_ends_the_link() {
-        let longest = "u".repeat(MAX_DECLARED_URL_BYTES);
+        let longest = "u".repeat(MAX_DETECTED_URL_BYTES);
         assert_eq!(
             UrlResponse::from_osc8_body(format!(";{longest}").as_bytes()),
             Some(url_of(None, &longest))

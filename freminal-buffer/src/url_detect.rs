@@ -27,16 +27,9 @@
 //! - OSC 8 precedence is enforced by the caller (flatten merge step), not
 //!   here.
 
+use freminal_common::buffer_states::url::MAX_DETECTED_URL_BYTES;
 use regex::bytes::Regex;
 use std::sync::LazyLock;
-
-/// The longest URL that becomes a link, in bytes.
-///
-/// RFC 9110 (section 4.1) recommends that senders and recipients support URIs
-/// of at least 8000 octets, and common web servers stop at about 8 KiB. A
-/// longer match gets no link. It is never shortened to fit: a shortened URL is
-/// a different address, which is worse to open than nothing.
-pub const MAX_DETECTED_URL_BYTES: usize = 8192;
 
 /// The most text of one row that is searched for URLs, in bytes.
 ///

@@ -11,13 +11,12 @@
 
 use freminal_common::buffer_states::{
     cell_width::WidthSource, modes::irm::Irm, tchar::TChar, text_sizing::TextSizing,
+    url::MAX_DETECTED_URL_BYTES,
 };
 
 use crate::buffer::{Buffer, MulticellBlock};
 use crate::row::RowJoin;
-use crate::url_detect::{
-    MAX_DETECTED_URL_BYTES, MAX_ROW_SCAN_BYTES, MAX_WRAPPED_LINE_SCAN_BYTES, find_urls_bytes,
-};
+use crate::url_detect::{MAX_ROW_SCAN_BYTES, MAX_WRAPPED_LINE_SCAN_BYTES, find_urls_bytes};
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(TChar::from).collect()

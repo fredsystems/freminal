@@ -9,18 +9,16 @@ use std::{
     sync::LazyLock,
 };
 
-/// The most bytes the URI of an OSC 8 hyperlink may have. A longer one makes
-/// no link at all: a truncated URI would open something the sender did not
-/// name.
+/// The longest URL that becomes a link, in bytes, whether it was detected in
+/// the text or declared with OSC 8. One limit, so that a link does not work or
+/// fail depending on how it reached the screen.
 ///
-/// RFC 9110 section 4.1 recommends supporting URIs of at least 8000 octets;
-/// this is the next power of two, and the usual request-line limit of web
-/// servers. The OSC 8 specification reports 2083 for VTE and iTerm2, which a
-/// signed login URL can exceed.
-///
-/// A limit on URLs found in plain text should be the same number, so that a
-/// link does not work or fail depending on how it reached the screen.
-pub const MAX_DECLARED_URL_BYTES: usize = 8192;
+/// RFC 9110 (section 4.1) recommends that senders and recipients support URIs
+/// of at least 8000 octets, and common web servers stop at about 8 KiB. The
+/// OSC 8 specification reports 2083 for VTE and iTerm2, which a signed login
+/// URL can exceed. A longer URL gets no link. It is never shortened to fit: a
+/// shortened URL is a different address, which is worse to open than nothing.
+pub const MAX_DETECTED_URL_BYTES: usize = 8192;
 
 /// The most bytes the `id=` value of an OSC 8 hyperlink may have, as in VTE
 /// (the OSC 8 specification, "Length limits"). A longer id is ignored and the
@@ -158,7 +156,7 @@ mod tests {
 
     #[test]
     fn hashing_a_link_does_not_depend_on_its_length() {
-        for len in [1, MAX_DECLARED_URL_BYTES, 1_000_000] {
+        for len in [1, MAX_DETECTED_URL_BYTES, 1_000_000] {
             let mut hasher = CountingHasher::default();
             link(None, &"a".repeat(len)).hash(&mut hasher);
             assert_eq!(hasher.0, 8, "a {len}-byte link");
@@ -167,7 +165,7 @@ mod tests {
 
     #[test]
     fn different_links_are_told_apart_without_reading_their_text() {
-        let prefix = "a".repeat(MAX_DECLARED_URL_BYTES - 1);
+        let prefix = "a".repeat(MAX_DETECTED_URL_BYTES - 1);
         let x = link(None, &format!("{prefix}x"));
         let y = link(None, &format!("{prefix}y"));
         let _ = text_comparisons::take();
