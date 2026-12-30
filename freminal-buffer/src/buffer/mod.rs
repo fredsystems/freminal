@@ -106,6 +106,8 @@ mod insert_run_tests;
 mod lifecycle;
 mod lines;
 #[cfg(test)]
+mod margin_scroll_move_tests;
+#[cfg(test)]
 mod margin_scroll_wide_tests;
 mod multicell;
 #[cfg(test)]

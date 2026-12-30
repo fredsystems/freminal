@@ -8,16 +8,18 @@
 //! Covers DECSTBM scroll region setup (`set_scroll_region`,
 //! `reset_scroll_region_to_full`), region-relative scrolling
 //! (`scroll_region_up_n`, `scroll_region_down_n`, `scroll_region_up_for_wrap`),
-//! low-level row/column shift primitives (`scroll_slice_up`,
-//! `scroll_slice_down`, `scroll_slice_up_columns`, `scroll_slice_down_columns`),
+//! low-level row/column shift primitives (`scroll_slice_up` and
+//! `scroll_slice_down`, which move whole rows; `scroll_slice_up_columns` and
+//! `scroll_slice_down_columns`, which exchange the cells between the left and
+//! right margins of rows that stay where they are),
 //! user-facing scrollback navigation (`scroll_back`, `scroll_forward`,
 //! `scroll_to_bottom`, `scroll_up`), and visible-window helpers
 //! (`visible_rows`, `visible_line_widths`, `visible_window_start`,
 //! `any_visible_dirty`, `max_scroll_offset`, `erase_scrollback`).
 
-use freminal_common::buffer_states::{
-    buffer_type::BufferType, format_tag::FormatTag, modes::declrmm::Declrmm,
-};
+use std::ops::Range;
+
+use freminal_common::buffer_states::{buffer_type::BufferType, modes::declrmm::Declrmm};
 
 use crate::{
     cell::Cell,
@@ -847,10 +849,12 @@ impl Buffer {
     /// that horizontal range. Used by SU, IL/DL and the margin-confined line
     /// feed paths when the margins are narrower than the screen.
     ///
-    /// Every cell moves once: row `r` takes the margin columns of row `r + n`,
-    /// and the rows that have no row `n` below them are blank, as `n` repeated
-    /// one-line shifts leave them. Only the raised block marks differ in how
-    /// they are reached (see [`Buffer::raised_block_marks`]).
+    /// The cells are moved, not copied, so none is cloned. Each row `r`
+    /// exchanges its margin columns with row `r + n`, from the top down, which
+    /// leaves it holding what `r + n` held. The `n` rows with no row `n` below
+    /// them end up with unwanted cells and are blanked. The result is what `n`
+    /// repeated one-line shifts leave. Only the raised block marks differ in
+    /// how they are reached (see [`Buffer::raised_block_marks`]).
     pub(in crate::buffer) fn scroll_slice_up_columns(
         &mut self,
         (first, last): (usize, usize),
@@ -875,21 +879,29 @@ impl Buffer {
         let tag = self.erase_tag();
         let marks =
             self.raised_block_marks((first, last), (left_col, right_col), n, IndexDirection::Up);
-        // Rows that still have a row `n` below them take its cells. Each reads
-        // a row below it that has not been written yet.
-        for row_idx in first..last.saturating_sub(n - 1).max(first) {
+        // The rows before this one take the cells of the row `n` below them;
+        // this one and those after it are left blank.
+        let blank_from = last + 1 - n;
+        // Every wrap record moves before any cell does: a record is taken
+        // from the source row's cells as they are now.
+        for row_idx in first..blank_from {
             self.move_wrap_record(row_idx, Some(row_idx + n), last, (left_col, right_col));
-            self.copy_margin_columns(row_idx, row_idx + n, (left_col, right_col));
         }
-        // The last row loses its margin columns; the rows above it that have
-        // no row `n` below them take that blank row.
-        self.rows[last].erase_cells_at(left_col, right_col - left_col + 1, &tag);
-        self.rows.cache_mut()[last] = None;
         self.move_wrap_record(last, None, last, (left_col, right_col));
-        for row_idx in last.saturating_sub(n - 1).max(first)..last {
+        for row_idx in blank_from..last {
             self.move_wrap_record(row_idx, None, last, (left_col, right_col));
-            self.copy_margin_columns(row_idx, last, (left_col, right_col));
         }
+        let cols = left_col..right_col + 1;
+        for row_idx in first..blank_from {
+            self.swap_row_columns(row_idx, row_idx + n, cols.clone());
+        }
+        // The edge row is erased as an erase of those cells does it, which
+        // also trims any default blanks left at its end.
+        self.rows[last].erase_cells_at(left_col, right_col - left_col + 1, &tag);
+        for row_idx in blank_from..last {
+            self.rows[row_idx].blank_columns(cols.clone(), &tag);
+        }
+        self.mark_region_changed(first, last);
         self.apply_block_marks(first, &marks);
     }
 
@@ -920,18 +932,43 @@ impl Buffer {
             n,
             IndexDirection::Down,
         );
-        for row_idx in ((first + n).min(last + 1)..=last).rev() {
+        // This row and those after it take the cells of the row `n` above
+        // them; the ones before it are left blank.
+        let moved_from = first + n;
+        for row_idx in (moved_from..=last).rev() {
             self.move_wrap_record(row_idx, Some(row_idx - n), last, (left_col, right_col));
-            self.copy_margin_columns(row_idx, row_idx - n, (left_col, right_col));
+        }
+        self.move_wrap_record(first, None, last, (left_col, right_col));
+        for row_idx in (first + 1..moved_from).rev() {
+            self.move_wrap_record(row_idx, None, last, (left_col, right_col));
+        }
+        let cols = left_col..right_col + 1;
+        for row_idx in (moved_from..=last).rev() {
+            self.swap_row_columns(row_idx - n, row_idx, cols.clone());
         }
         self.rows[first].erase_cells_at(left_col, right_col - left_col + 1, &tag);
-        self.rows.cache_mut()[first] = None;
-        self.move_wrap_record(first, None, last, (left_col, right_col));
-        for row_idx in (first + 1..(first + n).min(last + 1)).rev() {
-            self.move_wrap_record(row_idx, None, last, (left_col, right_col));
-            self.copy_margin_columns(row_idx, first, (left_col, right_col));
+        for row_idx in first + 1..moved_from {
+            self.rows[row_idx].blank_columns(cols.clone(), &tag);
         }
+        self.mark_region_changed(first, last);
         self.apply_block_marks(first, &marks);
+    }
+
+    /// Exchange the cells of columns `cols` between row `upper` and the row
+    /// `lower` below it (see [`Row::swap_columns`]).
+    fn swap_row_columns(&mut self, upper: usize, lower: usize, cols: Range<usize>) {
+        let (rows, _, _) = self.rows.split_mut();
+        let (above, below) = rows.split_at_mut(lower);
+        above[upper].swap_columns(&mut below[0], cols);
+    }
+
+    /// Mark the rows `[first, last]` dirty and drop their cached flat form.
+    fn mark_region_changed(&mut self, first: usize, last: usize) {
+        let (rows, cache, _) = self.rows.split_mut();
+        for (row, entry) in rows[first..=last].iter_mut().zip(&mut cache[first..=last]) {
+            row.mark_dirty();
+            *entry = None;
+        }
     }
 
     /// The record row `source` wrapped with, when a scroll of the columns
@@ -967,9 +1004,13 @@ impl Buffer {
     /// the scroll (`None`) or no wrapped text comes to it. A row whose own
     /// column is outside the scrolled ones keeps its record: that text stays.
     ///
-    /// Must run before `source` is written, which the order of the copy
-    /// guarantees. The wrap marks (`join`) do not move in such a scroll.
-    fn move_wrap_record(
+    /// Reads the record and line width of `dst` and of `source`, the stored
+    /// cell count of `source` and the join of the row below it. So it must run
+    /// before any cell of the scroll moves, and before the record of `source`
+    /// is itself replaced, which taking the rows in the direction the cells
+    /// come from guarantees. The wrap marks (`join`) do not move in such a
+    /// scroll.
+    pub(super) fn move_wrap_record(
         &mut self,
         dst: usize,
         source: Option<usize>,
@@ -990,7 +1031,7 @@ impl Buffer {
     /// Blank, whole and with the erase tag, every wide glyph that straddles a
     /// margin on the rows `[first, last]`: one whose continuation is on
     /// `left_col` (its head just outside) or whose head is on `right_col` (its
-    /// continuation just outside). A line move copies only the margin columns,
+    /// continuation just outside). A line move moves only the margin columns,
     /// so it would otherwise leave the outside half without its partner or
     /// carry one half away from the other.
     ///
@@ -998,7 +1039,7 @@ impl Buffer {
     /// deleted too, one cell at a time: the move changes only that cell there,
     /// so a placement beside it on any other row is left alone. A row with no
     /// straddler costs two cell lookups.
-    fn blank_margin_straddlers(
+    pub(super) fn blank_margin_straddlers(
         &mut self,
         (first, last): (usize, usize),
         (left_col, right_col): (usize, usize),
@@ -1028,45 +1069,18 @@ impl Buffer {
         }
     }
 
-    /// Copy the cells of columns `[left_col, right_col]` of row `src` into row
-    /// `dst`, as one step of a column-confined scroll: columns past the cells
-    /// a row stores are implicit blanks, the destination row is grown to hold
-    /// the margin columns, and the row is marked dirty.
-    fn copy_margin_columns(
-        &mut self,
-        dst: usize,
-        src: usize,
-        (left_col, right_col): (usize, usize),
-    ) {
-        let src_cells: Vec<_> = (left_col..=right_col)
-            .map(|col| self.rows[src].resolve_cell(col))
-            .collect();
-        let row = &mut self.rows[dst];
-        if row.cells().len() < right_col + 1 {
-            let width = row.width();
-            while row.cells().len() < (right_col + 1).min(width) {
-                row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
-            }
-        }
-        for (offset, cell) in src_cells.into_iter().enumerate() {
-            let col = left_col + offset;
-            if col <= right_col {
-                row.put_cell(col, cell);
-            }
-        }
-        row.mark_dirty();
-        self.rows.cache_mut()[dst] = None;
-    }
-
     /// The block mark each row of `rows` ends up with after a column-confined
     /// scroll of `n` lines, indexed from `rows.0`.
     ///
     /// A one-line shift raises the mark of every row it writes to what the
-    /// copied cells need, and a mark is never lowered. Repeated `n` times, a
-    /// row has been written with the margin columns of each of the `n` rows
+    /// cells it receives need, and a mark is never lowered. Repeated `n` times,
+    /// a row has been written with the margin columns of each of the `n` rows
     /// behind it (in the direction the cells travel from), so its mark is the
     /// highest of theirs. Moving the cells once must reach the same marks, or a
     /// row could carry a block cell its mark says it has not.
+    ///
+    /// Empty when no row of the region holds a block, as there is then no mark
+    /// to raise.
     fn raised_block_marks(
         &self,
         (first, last): (usize, usize),
@@ -1074,6 +1088,9 @@ impl Buffer {
         n: usize,
         direction: IndexDirection,
     ) -> Vec<RowBlocks> {
+        if (first..=last).all(|row_idx| self.rows[row_idx].blocks() == RowBlocks::Absent) {
+            return Vec::new();
+        }
         let needs: Vec<RowBlocks> = (first..=last)
             .map(|row_idx| {
                 let row = &self.rows[row_idx];
