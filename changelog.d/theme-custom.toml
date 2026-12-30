@@ -1,6 +1,7 @@
 kind = "added"
 area = "themes"
 summary = "Make colour themes of your own, in the Settings window or in `config.toml`, and use them wherever a built-in theme can be used."
+prs = [764]
 details = """
 On the Theme tab of Settings, copy any theme and change its 22 colours by hex value or by hue,
 saturation and value. Open terminals that use the theme show each change as you make it.

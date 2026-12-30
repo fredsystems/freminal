@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "ui"
 summary = "Pressing Apply in Settings from the keyboard leaves the focus on Apply."
+prs = [764]
 details = """
 Before, the first press moved the focus off the button.
 """

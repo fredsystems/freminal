@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "themes"
 summary = "In `auto` mode, each window previews the theme chosen in Settings for its own light or dark preference."
+prs = [764]
 details = """
 Before, a theme chosen for the other preference did not show in the windows that would use it until
 Apply, and a window whose system preference changed during a preview kept the old preview.

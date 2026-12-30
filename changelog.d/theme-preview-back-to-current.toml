@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "themes"
 summary = "Previewing a theme and going back to the current one gives each window its own theme again in `auto` mode."
+prs = [764]
 details = """
 With `[theme] mode = "auto"`, a window that follows a different light or dark preference than the
 Settings window could be left with the Settings window's theme instead of its own.
