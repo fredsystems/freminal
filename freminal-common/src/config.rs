@@ -590,6 +590,21 @@ pub enum TabBarPosition {
     Bottom,
 }
 
+/// Which panes have a title bar.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneTitleBar {
+    /// No pane has a title bar.
+    Never,
+    /// Each pane of a tab that shows more than one pane has a title bar, one
+    /// terminal row high, showing the pane's title, or the name of its folder
+    /// when it has no title. A lone pane and a zoomed pane have none.
+    /// Default.
+    #[default]
+    Split,
+}
+
 /// Configuration for tab behaviour and appearance.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -611,6 +626,11 @@ pub struct TabsConfig {
     /// clicking (the legacy behavior). Tab switching is always click-to-focus
     /// regardless of this setting.
     pub focus_follows_mouse: bool,
+    /// Which panes have a title bar, which shows the pane's title, or the
+    /// name of its folder when it has no title. The bar takes one row from
+    /// each pane that has one. Accepted values: `"never"` or `"split"`
+    /// (only while a tab shows more than one pane). Default: `"split"`.
+    pub pane_title_bar: PaneTitleBar,
 }
 
 impl Default for TabsConfig {
@@ -620,6 +640,7 @@ impl Default for TabsConfig {
             position: TabBarPosition::Top,
             confirm_broadcast: false,
             focus_follows_mouse: true,
+            pane_title_bar: PaneTitleBar::Split,
         }
     }
 }
@@ -4632,6 +4653,47 @@ copy = "Ctrl+Shift+C"
             cfg.tabs.focus_follows_mouse,
             "focus_follows_mouse should default to true"
         );
+        assert_eq!(cfg.tabs.pane_title_bar, PaneTitleBar::Split);
+    }
+
+    #[test]
+    fn pane_title_bar_values_parse_and_serialize_as_documented() {
+        for (value, expected) in [
+            ("never", PaneTitleBar::Never),
+            ("split", PaneTitleBar::Split),
+        ] {
+            let line = format!("pane_title_bar = \"{value}\"");
+            let cfg = Config::from_toml_str(&format!("[tabs]\n{line}\n"))
+                .expect("a documented value should load");
+            assert_eq!(cfg.tabs.pane_title_bar, expected, "{value}");
+
+            let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+            assert!(toml_str.contains(&line), "{toml_str}");
+        }
+    }
+
+    #[test]
+    fn pane_title_bar_rejects_unknown_value() {
+        let result = Config::from_toml_str("[tabs]\npane_title_bar = \"always\"\n");
+        assert!(
+            matches!(result, Err(ConfigError::ParseStr { .. })),
+            "an unknown pane_title_bar value must be rejected, got {result:?}"
+        );
+    }
+
+    /// A non-default value is carried from a layer onto the defaults, and
+    /// survives being saved and loaded again.
+    #[test]
+    fn pane_title_bar_survives_the_load_path_and_a_round_trip() {
+        let partial: ConfigPartial =
+            toml::from_str("[tabs]\npane_title_bar = \"never\"\n").expect("valid TOML");
+        let mut cfg = Config::default();
+        cfg.apply_partial(partial);
+        assert_eq!(cfg.tabs.pane_title_bar, PaneTitleBar::Never);
+
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        let loaded = Config::from_toml_str(&toml_str).expect("saved TOML should load");
+        assert_eq!(loaded.tabs.pane_title_bar, PaneTitleBar::Never);
     }
 
     #[test]

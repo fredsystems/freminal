@@ -273,6 +273,14 @@ limit = 10000
 # Default: true
 # focus_follows_mouse = true
 
+# Which panes have a title bar, showing the pane's title, or the name of its
+# folder when it has no title. The bar takes one row from each pane that has one.
+#   "never" - no pane has a title bar
+#   "split" - each pane of a tab that shows more than one pane has one; a lone
+#             pane and a zoomed pane have none
+# Default: "split"
+# pane_title_bar = "split"
+
 ## ##############################################################################
 # TAB TITLE SETTINGS
 ## ##############################################################################

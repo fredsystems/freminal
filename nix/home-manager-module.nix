@@ -137,6 +137,7 @@ let
           position
           confirm_broadcast
           focus_follows_mouse
+          pane_title_bar
           ;
       };
 
@@ -744,6 +745,23 @@ in
             When true, mousing into a pane focuses it without a click; when
             false, panes are focused only by clicking. Tab switching is
             always click-to-focus. Null uses the default (true).
+          '';
+        };
+
+        pane_title_bar = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "never"
+              "split"
+            ]
+          );
+          default = null;
+          description = ''
+            Which panes have a title bar, showing the pane's title, or the
+            name of its folder when it has no title. The bar takes one row
+            from each pane that has one. "never": no pane has one; "split":
+            each pane of a tab that shows more than one pane has one, and a
+            lone or zoomed pane has none. Null uses the default ("split").
           '';
         };
       };

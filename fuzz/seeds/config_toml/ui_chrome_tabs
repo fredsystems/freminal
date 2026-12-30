@@ -12,3 +12,4 @@ show_single_tab = false
 position = "top"
 confirm_broadcast = false
 focus_follows_mouse = true
+pane_title_bar = "never"

@@ -3544,6 +3544,14 @@ All by the orchestrator, 2026-12-30.
 - **`R96.8`** — one shared zoom function, without the `forget_sent_size` step.
 - **`R96.9`** — a pane that cannot hold the bar and one row has no bar. Its test states a value computed by
   hand.
+- **`R96.10`** — the resize overlay takes its columns and rows from the shared grid function instead of its
+  own copy of the arithmetic, and the comment above it, wrong since 96.2, is corrected. (Issued as a second
+  `R96.9`; renumbered here.)
+- **`R96.11`** — before every commit the whole diff is read against its contract **and for a leftover
+  deliberate break**. A break check interrupted between "break" and "restore" leaves the tree wrong and
+  nothing reports it. It happened in 96.3: a restart left the default as `never`. That would have
+  shipped the feature turned off, noticed only by a test that asserts the default.
+  Break checks therefore run in a copy of the tree, never in the worktree.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -3577,11 +3585,12 @@ Each new test is shown to fail with the code it covers broken.
 2. **96.2 — Zoom.** Reproduce `260.C4`, both ways, then guard; one zoom function for the menu and the key.
    **Done.** `Tab::toggle_zoom` and `Tab::end_zoom_that_hides_nothing`.
 3. **96.3 — Config.** The option, its `ConfigPartial` wiring, the example file, the Nix modules and the
-   Settings control.
+   Settings control. **Done:** `pane_title_bar` in `[tabs]`, previewed live. No test draws the control.
 4. **96.4 — Geometry (gate).** One function gives a pane's bar and content rectangles, and every caller
    uses it, the split estimate included. Bar and content tile the pane. Row counts are checked against
    values computed by hand for shown, hidden, zoomed-font and too-short panes. The first switch to a hidden
-   tab sends no resize. Includes `96.C1`.
+   tab sends no resize. The resize overlay reports the shared function's rows, checked against a value
+   computed by hand (`R96.10`). Includes `96.C1`.
 5. **96.5 — Damage (gate).** `PaneBarSample`. An inactive title change gives `Partial` with that bar's
    rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`.
 6. **96.6 — Painting.** The bar, its text cut before layout, a click that focuses, and the broadcast label
