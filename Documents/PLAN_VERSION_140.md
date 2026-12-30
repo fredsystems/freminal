@@ -6189,7 +6189,8 @@ sender chooses both the number of runs and the length of the link (up to the 1 M
   branches does not compile although git reports no conflict. Predicted from the code, then tried in a scratch
   copy. At `e93788b2` one more place needs `Url::new`, the URL detection in `flatten.rs`; with both changed,
   clippy and the workspace tests pass, and none of that commit's five renames is used here. The
-  change is made when `main` is merged, not before.
+  change is made when `main` is merged, not before. Done after the merge: git's own merge already had
+  `Url::new` in `flatten.rs`, so only the test file needed it.
 - **`R270.7` — `270.C2` is backlog (`B.137`),** because no production code writes either field.
 - **`R270.8` — `268.C2` / `270.C1`** belongs to whichever task merges second.
 - **`R270.9` — the orchestrator merges `main` into this branch.**
