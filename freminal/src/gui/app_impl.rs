@@ -4068,7 +4068,7 @@ impl FreminalGui {
                     bar_rect,
                     pane_id,
                     terminal_hold,
-                    split_border_hover,
+                    win.published.chrome_border_rects(),
                 );
                 // A dialog, or another pane's search bar or list hanging over
                 // this pane, takes the pointer: neither a click nor a hover

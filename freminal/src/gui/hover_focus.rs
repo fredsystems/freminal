@@ -10,7 +10,6 @@
 use super::chrome_damage::ChromeTabSnapshot;
 use super::panes::{HoverFocus, PaneId, TabBarPointer};
 use super::tabs::TabId;
-use super::terminal::SplitBorderHover;
 use super::window::PerWindowState;
 use super::window_overlay::{PointerReach, TerminalHold, pointer_reach, primary_press_position};
 
@@ -80,25 +79,39 @@ pub(super) enum TitleBarPress {
     Absent,
 }
 
+/// Whether one of the divider sensors at `dividers` would be given a press at
+/// `at`: egui gives a widget the pointer within its interaction radius of it,
+/// and a sensor's reach lies over the edges of the bars beside it.
+///
+/// egui itself judges by where the pointer is as the frame ends, so its answer
+/// is not the one for a press made somewhere else earlier in the frame.
+fn divider_has(ctx: &egui::Context, dividers: &[egui::Rect], at: egui::Pos2) -> bool {
+    let reach = ctx.global_style().interaction.interact_radius;
+    dividers
+        .iter()
+        .any(|sensor| sensor.distance_sq_to_pos(at) <= reach * reach)
+}
+
 /// Whether this frame presses the title bar of `pane` at `bar`.
 ///
 /// The press counts where it was made, not where the pointer is by now. It
-/// does not count while an overlay holds the terminals back, while a divider
-/// between panes has the pointer (its sensor reaches over the bar's edge, and
-/// is the whole of a border drag), or when a dialog or another pane's search
-/// bar or list covers the position.
+/// does not count while an overlay holds the terminals back, when a divider
+/// between panes has the position (see [`divider_has`]), or when a dialog or
+/// another pane's search bar or list covers it. `dividers` are this frame's
+/// divider sensors. A border drag is the caller's to hold back.
 pub(super) fn title_bar_press(
     ctx: &egui::Context,
     bar: Option<egui::Rect>,
     pane: PaneId,
     terminals: TerminalHold,
-    divider: SplitBorderHover,
+    dividers: &[egui::Rect],
 ) -> TitleBarPress {
     let counts = bar.is_some_and(|bar| {
         terminals == TerminalHold::Free
-            && divider == SplitBorderHover::Clear
             && primary_press_position(ctx).is_some_and(|at| {
-                bar.contains(at) && pointer_reach(ctx, Some(at), pane) == PointerReach::Reaches
+                bar.contains(at)
+                    && !divider_has(ctx, dividers, at)
+                    && pointer_reach(ctx, Some(at), pane) == PointerReach::Reaches
             })
     });
     if counts {
@@ -164,7 +177,6 @@ mod title_bar_tests {
 
     use super::{TitleBarPress, pointer_over_pane, title_bar_press};
     use crate::gui::panes::{HoverFocus, PaneId, PaneIdGenerator, should_focus_inactive_pane};
-    use crate::gui::terminal::SplitBorderHover;
     use crate::gui::window_overlay::{PaneSurface, TerminalHold};
 
     /// A bar across the top of a pane, and the content below it.
@@ -208,7 +220,7 @@ mod title_bar_tests {
         bar: Option<egui::Rect>,
         pane: PaneId,
         terminals: TerminalHold,
-        divider: SplitBorderHover,
+        dividers: &[egui::Rect],
         cover: Option<egui::Id>,
     ) -> TitleBarPress {
         let ctx = egui::Context::default();
@@ -232,7 +244,7 @@ mod title_bar_tests {
                             ui.allocate_exact_size(BAR.size(), egui::Sense::click());
                         });
                 }
-                decided = title_bar_press(ui.ctx(), bar, pane, terminals, divider);
+                decided = title_bar_press(ui.ctx(), bar, pane, terminals, dividers);
             })
             .drop_without_applying_deltas();
         }
@@ -240,14 +252,7 @@ mod title_bar_tests {
     }
 
     fn free(events: Vec<egui::Event>) -> TitleBarPress {
-        decide(
-            events,
-            Some(BAR),
-            ids().0,
-            TerminalHold::Free,
-            SplitBorderHover::Clear,
-            None,
-        )
+        decide(events, Some(BAR), ids().0, TerminalHold::Free, &[], None)
     }
 
     #[test]
@@ -305,28 +310,14 @@ mod title_bar_tests {
 
     #[test]
     fn a_pane_without_a_bar_has_nothing_to_press() {
-        let decided = decide(
-            press(ON_BAR),
-            None,
-            ids().0,
-            TerminalHold::Free,
-            SplitBorderHover::Clear,
-            None,
-        );
+        let decided = decide(press(ON_BAR), None, ids().0, TerminalHold::Free, &[], None);
         assert_eq!(decided, TitleBarPress::Absent);
     }
 
     #[test]
     fn a_press_while_the_terminals_are_held_does_not_count() {
         for hold in [TerminalHold::Held, TerminalHold::HeldForThisFrame] {
-            let decided = decide(
-                press(ON_BAR),
-                Some(BAR),
-                ids().0,
-                hold,
-                SplitBorderHover::Clear,
-                None,
-            );
+            let decided = decide(press(ON_BAR), Some(BAR), ids().0, hold, &[], None);
             assert_eq!(decided, TitleBarPress::Absent, "{hold:?}");
         }
     }
@@ -338,7 +329,7 @@ mod title_bar_tests {
             Some(BAR),
             ids().0,
             TerminalHold::Free,
-            SplitBorderHover::Over,
+            &[egui::Rect::from_center_size(ON_BAR, egui::vec2(6.0, 100.0))],
             None,
         );
         assert_eq!(decided, TitleBarPress::Absent);
@@ -353,7 +344,7 @@ mod title_bar_tests {
                 Some(BAR),
                 pane,
                 TerminalHold::Free,
-                SplitBorderHover::Clear,
+                &[],
                 Some(id),
             )
         };
@@ -390,6 +381,140 @@ mod title_bar_tests {
             HoverFocus::PanesChanged,
         ] {
             assert!(!focuses(held), "{held:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod title_bar_divider_tests {
+    //! A title bar press beside a divider, against the divider's own drag
+    //! sensor in a real `egui::Context`.
+
+    use super::{TitleBarPress, title_bar_press};
+    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::window_overlay::TerminalHold;
+
+    /// A bar that ends just short of a divider's centre, the content below it,
+    /// and the divider's sensor, 3 points either side of x = 300.
+    const BAR: egui::Rect = egui::Rect {
+        min: egui::pos2(100.0, 40.0),
+        max: egui::pos2(299.5, 60.0),
+    };
+    const CONTENT: egui::Rect = egui::Rect {
+        min: egui::pos2(100.0, 60.0),
+        max: egui::pos2(299.5, 400.0),
+    };
+    const SENSOR: egui::Rect = egui::Rect {
+        min: egui::pos2(297.0, 0.0),
+        max: egui::pos2(303.0, 400.0),
+    };
+    const ON_BAR: egui::Pos2 = egui::pos2(200.0, 50.0);
+    const ON_DIVIDER: egui::Pos2 = egui::pos2(298.0, 50.0);
+
+    /// What the last of `frames` decides about the bar, and whether egui gave
+    /// the sensor at `sensor` the pointer's button.
+    fn run(sensor: egui::Rect, frames: Vec<Vec<egui::Event>>) -> (TitleBarPress, bool) {
+        let ctx = egui::Context::default();
+        let pane = PaneIdGenerator::new(0).next_id();
+        let mut decided = (TitleBarPress::Absent, false);
+        for events in frames {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                let response = ui.interact(
+                    sensor,
+                    egui::Id::unique("sensor"),
+                    egui::Sense::click_and_drag(),
+                );
+                ui.interact(
+                    CONTENT,
+                    egui::Id::unique("content"),
+                    egui::Sense::click_and_drag(),
+                );
+                let press =
+                    title_bar_press(ui.ctx(), Some(BAR), pane, TerminalHold::Free, &[sensor]);
+                decided = (press, response.is_pointer_button_down_on());
+            })
+            .drop_without_applying_deltas();
+        }
+        decided
+    }
+
+    fn moved(pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerMoved(pos)
+    }
+
+    fn pressed(pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// The pointer rests at `from`, then `events` arrive in one frame.
+    fn from_rest(from: egui::Pos2, events: Vec<egui::Event>) -> TitleBarPress {
+        run(SENSOR, vec![vec![], vec![moved(from)], vec![], events]).0
+    }
+
+    #[test]
+    fn a_press_on_the_bar_counts_though_the_pointer_then_reaches_a_divider() {
+        let events = vec![pressed(ON_BAR), moved(egui::pos2(300.0, 50.0))];
+        assert_eq!(from_rest(ON_BAR, events), TitleBarPress::Pressed);
+    }
+
+    #[test]
+    fn a_press_on_a_divider_does_not_count_though_the_pointer_then_reaches_the_bar() {
+        let events = vec![pressed(ON_DIVIDER), moved(ON_BAR)];
+        assert_eq!(from_rest(ON_DIVIDER, events), TitleBarPress::Absent);
+    }
+
+    /// egui gives a sensor the presses within its interaction radius, 5
+    /// points, of it: over the bar that is from x = 292.
+    #[test]
+    fn a_divider_has_a_press_as_far_from_its_sensor_as_egui_reaches() {
+        for (x, expected) in [
+            (291.9, TitleBarPress::Pressed),
+            (292.0, TitleBarPress::Absent),
+            (297.0, TitleBarPress::Absent),
+            (299.0, TitleBarPress::Absent),
+        ] {
+            let at = egui::pos2(x, 50.0);
+            let (press, sensor) = run(
+                SENSOR,
+                vec![vec![], vec![moved(at)], vec![], vec![pressed(at)]],
+            );
+            assert_eq!(press, expected, "at {x}");
+            assert_eq!(sensor, expected == TitleBarPress::Absent, "egui at {x}");
+        }
+    }
+
+    /// The reach is a distance, so it rounds the sensor's corners: a point 3.5
+    /// across and 4 up from one is 5.3 away.
+    #[test]
+    fn the_reach_is_round_at_a_sensors_corner() {
+        let sensor = egui::Rect::from_min_max(egui::pos2(297.0, 54.0), SENSOR.max);
+        for (at, expected) in [
+            (egui::pos2(293.5, 50.0), TitleBarPress::Pressed),
+            (egui::pos2(294.5, 51.0), TitleBarPress::Absent),
+        ] {
+            let (press, on_sensor) = run(
+                sensor,
+                vec![vec![], vec![moved(at)], vec![], vec![pressed(at)]],
+            );
+            assert_eq!(press, expected, "at {at:?}");
+            assert_eq!(
+                on_sensor,
+                expected == TitleBarPress::Absent,
+                "egui at {at:?}"
+            );
         }
     }
 }
