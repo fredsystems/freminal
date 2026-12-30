@@ -6036,16 +6036,19 @@ sender chooses both the number of runs and the length of the link (up to the 1 M
 - **`R270.7` — `270.C2` is backlog (`B.137`),** because no production code writes either field.
 - **`R270.8` — `268.C2` / `270.C1`** belongs to whichever task merges second.
 - **`R270.9` — the orchestrator merges `main` into this branch.**
-- **`R270.10` (maintainer: "I accept the cost.") — the cost of links that differ on every name.** The `ls` store
-  cost is over this plan's +5% line, so it was escalated, not absorbed. He had both of these figures:
+- **`R270.10` (maintainer: "I accept the cost.") — the cost of links that differ on every name.** The store
+  and resize costs are over this plan's +5% line, so they were escalated, not absorbed. The parse cost is under it
+  (over +2%, which needs an explanation) and was put to him as well, because it is on the read path. He had the
+  store and parse figures in front of him for this ruling, and accepted the resize figure separately (`R270.12`):
   - **+14.1% to store**: 555,162 instructions for 251 rows, paid each time a row is stored, off the read and draw
     paths; at most about 0.14 s, or 0.7 s on a weak machine, for a minute of paced output (derived).
   - **+2.4% to parse, on the read path**: about 3,300 instructions a row, or about 1.4 s of a minute of parsing
     without a break.
-  - The +11.0% to resize the same rows is over the line too. It was reported (1,189,323 instructions for 301
-    rows), but the ruling does not name it.
+  - **+11.0% to resize** (`R270.12`): 1,189,323 instructions for 301 rows; about 4 ms, or 20 ms on a weak machine,
+    for 10,000 rows (derived).
 - **`R270.11` — `R270.6` covers more than the test file:** also the construction in `flatten.rs`, and any other
   direct one the compiler finds when `main` is merged.
+- **`R270.12` (maintainer) — the +11.0% resize cost is accepted.** Recorded with the others under `R270.10`.
 
 ### Task 270: links in scrollback
 
@@ -6197,6 +6200,18 @@ Two rounds, no blocking defect. All findings are fixed or answered here:
 - **Second round (S1–S7).** S1, the new `terminal_state` seed never reached packing: rewritten and confirmed with a
   probe. S2 to S4, untested `id` of a packed link, memory accounting and second packing: tests added. S5 to S7,
   wording here, in the code and in `B.137`: fixed.
+
+### Task 270 disclosure
+
+**The hashing fault was largely public before its advisory was published, through ordinary planning text.** The
+roadmap on `main` named the area (OSC 8 hashing and comparison, unbounded work on untrusted output) and said that
+advisories existed. Task 268's plan section, public with its pull request, gave the cause, the effect and that
+declared links reach it. For the memory fault only the area was public. This was noticed only when this branch was
+ready to be opened.
+
+For the next security task: roadmap rows, plan sections, changelog fragments, commit messages and pull request
+text are all publication. Decide when to disclose before the first of them is pushed, and search what is already
+public before opening a pull request.
 
 ### Task 270 cleanup entries
 
