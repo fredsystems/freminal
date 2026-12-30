@@ -1,0 +1,184 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Tests: placing detected URLs costs work in step with what is on screen.
+//!
+//! Terminal output chooses how many URLs a row holds and how many tags it is
+//! cut into, and the placing runs on the thread that owns the emulator. These
+//! tests count steps, not time, and check the one-pass splice against the
+//! simple one that walks every tag for every URL.
+
+use std::sync::Arc;
+
+use freminal_common::buffer_states::{
+    cell_width::WidthSource, format_tag::FormatTag, modes::irm::Irm, tchar::TChar,
+    text_sizing::TextSizing, url::Url,
+};
+
+use crate::buffer::flatten::{AutoUrlRange, URL_WORK, UrlWork, splice_auto_urls};
+use crate::buffer::{Buffer, MulticellBlock};
+
+fn link(name: &str) -> Arc<Url> {
+    Arc::new(Url {
+        id: None,
+        url: name.to_string(),
+    })
+}
+
+/// The splice by its definition: every tag is walked again for every range.
+fn splice_one_range_at_a_time(tags: &[FormatTag], ranges: &[AutoUrlRange]) -> Vec<FormatTag> {
+    let mut current = tags.to_vec();
+    for range in ranges {
+        let mut next = Vec::new();
+        for tag in &current {
+            if tag.end <= range.char_start || tag.start >= range.char_end || tag.url.is_some() {
+                next.push(tag.clone());
+                continue;
+            }
+            let from = range.char_start.max(tag.start);
+            let to = range.char_end.min(tag.end);
+            let piece = |start, end, url| FormatTag {
+                start,
+                end,
+                url,
+                ..tag.clone()
+            };
+            if tag.start < from {
+                next.push(piece(tag.start, from, None));
+            }
+            next.push(piece(from, to, Some(Arc::clone(&range.url))));
+            if to < tag.end {
+                next.push(piece(to, tag.end, None));
+            }
+        }
+        current = next;
+    }
+    current
+}
+
+/// Every row of up to `most` touching tags over `0..=width`, empty ones
+/// included, each either plain or an OSC 8 link.
+fn every_tag_list(width: usize, most: usize) -> Vec<Vec<FormatTag>> {
+    let osc8 = link("osc8");
+    let mut all = vec![Vec::new()];
+    let mut longest: Vec<Vec<FormatTag>> = vec![Vec::new()];
+    for _ in 0..most {
+        let mut longer = Vec::new();
+        for tags in &longest {
+            let start = tags.last().map_or(0, |tag| tag.end);
+            for end in start..=width {
+                for url in [None, Some(Arc::clone(&osc8))] {
+                    let mut tags = tags.clone();
+                    tags.push(FormatTag {
+                        start,
+                        end,
+                        url,
+                        ..FormatTag::default()
+                    });
+                    longer.push(tags);
+                }
+            }
+        }
+        all.extend(longer.iter().cloned());
+        longest = longer;
+    }
+    all
+}
+
+/// Every list of up to `most` ranges over `0..=width` that ascends by start
+/// and by end, ranges that share characters included.
+fn every_range_list(width: usize, most: usize) -> Vec<Vec<AutoUrlRange>> {
+    let mut all = vec![Vec::new()];
+    let mut longest: Vec<Vec<AutoUrlRange>> = vec![Vec::new()];
+    for nth in 0..most {
+        let url = link(&format!("auto{nth}"));
+        let mut longer = Vec::new();
+        for ranges in &longest {
+            let (min_start, min_end) = ranges
+                .last()
+                .map_or((0, 1), |range| (range.char_start, range.char_end));
+            for char_start in min_start..width {
+                for char_end in min_end.max(char_start + 1)..=width {
+                    let mut ranges = ranges.clone();
+                    ranges.push(AutoUrlRange {
+                        char_start,
+                        char_end,
+                        url: Arc::clone(&url),
+                        touches_row_end: false,
+                    });
+                    longer.push(ranges);
+                }
+            }
+        }
+        all.extend(longer.iter().cloned());
+        longest = longer;
+    }
+    all
+}
+
+#[test]
+fn the_one_pass_splice_matches_the_simple_one_for_every_small_row() {
+    let range_lists = every_range_list(4, 3);
+    for tags in every_tag_list(4, 3) {
+        for ranges in &range_lists {
+            assert_eq!(
+                splice_auto_urls(&tags, ranges),
+                splice_one_range_at_a_time(&tags, ranges),
+                "tags {tags:?}, ranges {ranges:?}"
+            );
+        }
+    }
+}
+
+/// The work of flattening `buf`'s visible window.
+fn flatten_work(buf: &mut Buffer) -> UrlWork {
+    URL_WORK.set(UrlWork::default());
+    let _ = buf.visible_as_tchars_and_tags(0);
+    URL_WORK.get()
+}
+
+/// `mailto:a ` repeated to about `len` bytes: the most URLs a text can hold.
+fn dense_urls(len: usize) -> String {
+    "mailto:a ".repeat(len / 9)
+}
+
+#[test]
+fn splicing_many_urls_into_many_tags_steps_over_each_once() {
+    // A row of 200 blocks, 450 URLs in each. A walk of the tags for each URL
+    // takes at least ninety thousand times a hundred steps.
+    const BLOCKS: usize = 200;
+    const URLS_IN_BLOCK: usize = 450;
+    let mut buf = Buffer::new(BLOCKS, 2);
+    let text = TChar::from_multicell_text(&dense_urls(URLS_IN_BLOCK * 9), buf.clusters_mut())
+        .expect("the text fits in a block");
+    let block = MulticellBlock {
+        text,
+        width: 1,
+        source: WidthSource::Explicit,
+    };
+    buf.insert_multicells(TextSizing::default(), &[block; BLOCKS], Irm::Replace);
+
+    let work = flatten_work(&mut buf);
+    let urls = BLOCKS * URLS_IN_BLOCK;
+    assert!(work.splice_steps >= urls / 2, "setup: {work:?}");
+    assert!(work.splice_steps <= urls + 2 * BLOCKS, "{work:?}");
+}
+
+#[test]
+fn placing_the_urls_of_a_wrapped_line_does_not_try_every_row_for_each() {
+    const WIDTH: usize = 80;
+    const ROWS: usize = 200;
+    let mut buf = Buffer::new(WIDTH, ROWS);
+    let text: Vec<TChar> = dense_urls(WIDTH * ROWS).chars().map(TChar::from).collect();
+    let urls = text.len() / 9;
+    buf.insert_text(&text);
+
+    let work = flatten_work(&mut buf);
+    assert!(work.group_row_visits >= urls, "setup: {work:?}");
+    assert!(
+        work.group_row_visits <= 2 * (urls + ROWS),
+        "{urls} URLs over {ROWS} rows: {work:?}"
+    );
+}

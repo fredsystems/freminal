@@ -3354,6 +3354,30 @@ fn build_auto_urls(bytes: &[u8], byte_to_char: &[u32]) -> Vec<AutoUrlRange> {
     out
 }
 
+/// What placing the detected URLs on their rows cost, for the tests that bound
+/// it by the number of URLs, tags and rows.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::buffer) struct UrlWork {
+    /// Tags and URL ranges [`splice_auto_urls`] stepped over.
+    pub splice_steps: usize,
+    /// Rows [`redetect_urls_for_group`] looked at to place its matches.
+    pub group_row_visits: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::buffer) static URL_WORK: std::cell::Cell<UrlWork> =
+        const { std::cell::Cell::new(UrlWork { splice_steps: 0, group_row_visits: 0 }) };
+}
+
+#[cfg(test)]
+fn record_url_work(record: impl FnOnce(&mut UrlWork)) {
+    let mut work = URL_WORK.get();
+    record(&mut work);
+    URL_WORK.set(work);
+}
+
 /// Re-detect auto URLs across a run of rows joined by
 /// `RowJoin::ContinueLogicalLine` (`rows[group_start..group_end)`).
 ///
@@ -3402,7 +3426,25 @@ fn redetect_urls_for_group(
         return;
     }
 
+    // The first row that can hold the next match. Matches ascend, so the rows
+    // before it are done with: trying every row for every match would multiply
+    // two numbers terminal output chooses.
+    let row_count = group_end - group_start;
+    let row_end = |offset_idx: usize| {
+        row_byte_start
+            .get(offset_idx + 1)
+            .copied()
+            .unwrap_or(group_total_len)
+    };
+    let mut first_row = 0;
+
     for m in matches {
+        while first_row < row_count && row_end(first_row) <= m.byte_start {
+            #[cfg(test)]
+            record_url_work(|work| work.group_row_visits += 1);
+            first_row += 1;
+        }
+
         let Ok(url_str) = std::str::from_utf8(&group_bytes[m.byte_start..m.byte_end]) else {
             continue;
         };
@@ -3411,17 +3453,16 @@ fn redetect_urls_for_group(
             url: url_str.to_string(),
         });
 
-        for offset_idx in 0..(group_end - group_start) {
+        for offset_idx in first_row..row_count {
+            #[cfg(test)]
+            record_url_work(|work| work.group_row_visits += 1);
+
             let row_idx = group_start + offset_idx;
             let row_byte_lo = row_byte_start[offset_idx];
-            let row_byte_hi = row_byte_start
-                .get(offset_idx + 1)
-                .copied()
-                .unwrap_or(group_total_len);
+            let row_byte_hi = row_end(offset_idx);
 
-            // No overlap between the match and this row's byte span.
-            if m.byte_end <= row_byte_lo || m.byte_start >= row_byte_hi {
-                continue;
+            if row_byte_lo >= m.byte_end {
+                break;
             }
 
             let Some(entry) = cache[row_idx].as_ref() else {
@@ -3467,72 +3508,85 @@ fn redetect_urls_for_group(
 /// check happens per-tag, so a range that starts inside an OSC 8 link and
 /// extends past it is still partially spliced into the non-OSC 8 segments.
 ///
+/// `ranges` ascends by both its starts and its ends, as detection finds it.
+/// Two ranges can share a character, because a text sizing block is one
+/// character whatever text it holds; the first range then wins it.
+///
 /// The returned vec is sorted by `start` and has no overlapping tags, the
 /// same invariants the merge step downstream expects.
-fn splice_auto_urls(tags: &[FormatTag], ranges: &[AutoUrlRange]) -> Vec<FormatTag> {
+///
+/// Terminal output chooses how many URLs and how many tags a row has, so this
+/// walks the two lists side by side, once. Walking the tags again for each URL
+/// lets a row of short URLs block the thread that owns the emulator.
+pub(in crate::buffer) fn splice_auto_urls(
+    tags: &[FormatTag],
+    ranges: &[AutoUrlRange],
+) -> Vec<FormatTag> {
     if ranges.is_empty() {
         return tags.to_vec();
     }
 
-    // Accumulator for output tags. We splice one range at a time against the
-    // current accumulator, which keeps invariants simple.
-    let mut current: Vec<FormatTag> = tags.to_vec();
+    let mut spliced: Vec<FormatTag> = Vec::with_capacity(tags.len() + ranges.len());
+    let mut ranges = ranges.iter().peekable();
 
-    for range in ranges {
-        let mut next: Vec<FormatTag> = Vec::with_capacity(current.len() + 2);
-        for tag in &current {
-            // No overlap → keep as-is.
-            if tag.end <= range.char_start || tag.start >= range.char_end {
-                next.push(tag.clone());
+    for tag in tags {
+        #[cfg(test)]
+        record_url_work(|work| work.splice_steps += 1);
+
+        if tag.url.is_some() {
+            spliced.push(tag.clone());
+            continue;
+        }
+
+        // The part of the tag before `done` is in `spliced`.
+        let mut done = tag.start;
+        let mut linked = false;
+        while let Some(range) = ranges.peek() {
+            if range.char_end <= done {
+                // Wholly before what is left of this tag, so before every
+                // later tag too.
+                #[cfg(test)]
+                record_url_work(|work| work.splice_steps += 1);
+                ranges.next();
                 continue;
             }
-
-            // OSC 8 precedence: tag already has a URL → keep entire tag
-            // unchanged within the range's span.
-            if tag.url.is_some() {
-                next.push(tag.clone());
-                continue;
+            if range.char_start >= tag.end {
+                break;
             }
 
-            // Compute split points, clamped into `tag`'s own bounds.
-            let mid_start = range.char_start.max(tag.start);
-            let mid_end = range.char_end.min(tag.end);
-
-            // Pre-overlap segment (if any).
-            if tag.start < mid_start {
-                next.push(FormatTag {
-                    start: tag.start,
-                    end: mid_start,
-                    colors: tag.colors,
-                    attributes: tag.attributes,
-                    url: tag.url.clone(),
+            let link_start = range.char_start.max(done);
+            let link_end = range.char_end.min(tag.end);
+            if done < link_start {
+                spliced.push(FormatTag {
+                    start: done,
+                    end: link_start,
+                    ..tag.clone()
                 });
             }
-
-            // Overlap segment with the auto-URL attached.
-            next.push(FormatTag {
-                start: mid_start,
-                end: mid_end,
-                colors: tag.colors,
-                attributes: tag.attributes,
-                url: Some(range.url.clone()),
+            spliced.push(FormatTag {
+                start: link_start,
+                end: link_end,
+                url: Some(Arc::clone(&range.url)),
+                ..tag.clone()
             });
-
-            // Post-overlap segment (if any).
-            if mid_end < tag.end {
-                next.push(FormatTag {
-                    start: mid_end,
-                    end: tag.end,
-                    colors: tag.colors,
-                    attributes: tag.attributes,
-                    url: tag.url.clone(),
-                });
+            linked = true;
+            done = link_end;
+            if done >= tag.end {
+                // The range may go on into the next tag, so it stays.
+                break;
             }
         }
-        current = next;
+
+        if done < tag.end || !linked {
+            spliced.push(FormatTag {
+                start: done,
+                end: tag.end,
+                ..tag.clone()
+            });
+        }
     }
 
-    current
+    spliced
 }
 
 #[cfg(test)]

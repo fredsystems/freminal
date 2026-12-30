@@ -163,6 +163,8 @@ mod test_support;
 #[cfg(test)]
 mod unscroll_tests;
 #[cfg(test)]
+mod url_work_tests;
+#[cfg(test)]
 mod wrap_progress_tests;
 #[cfg(test)]
 mod wrap_state_tests;
