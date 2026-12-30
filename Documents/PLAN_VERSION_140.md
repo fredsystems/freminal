@@ -2302,6 +2302,10 @@ Rulings (orchestrator, 2026-12-30):
 - **`R80.6`** One switch, not one per OpenType feature. `dlig` stays off. A new preset follows the
   global setting.
 - **`R80.7`** No default key. The action is bindable, and the command palette reaches it by keyboard.
+- **`R80.8`** Wording that still says "theme and bell" is fixed by the subtask that owns the file, never
+  by a sweep of its own: `panes/mod.rs` and `pane_preset.rs` in 80.3, `keybindings.rs` and
+  `config_example.toml` in 80.4, `docs/`, `LAYOUT_FORMAT.md` and `changelog.d/presets.toml` in 80.5. A
+  mention in a file no subtask owns is reported, not added to the nearest one.
 
 Subtasks, in order. 80.3 onward waits for Task 96, which edits the same render loop; Task 82 waits for
 this task, because both take actions out of the same two "does nothing yet" tests.
@@ -2309,11 +2313,15 @@ this task, because both take actions out of the same two "does nothing yet" test
 | Subtask | Scope                                                                      | Status  |
 | ------- | -------------------------------------------------------------------------- | ------- |
 | 80.1    | The `ligatures` preset key: config, example, Nix, site data, fuzz seeds    | Done    |
-| 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Planned |
+| 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Done    |
 | 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Planned |
 | 80.4    | Toggle Ligatures works on the focused pane                                 | Planned |
 | 80.5    | Docs, changelog, branch review                                             | Planned |
 | 80.C1   | `clig` follows the setting                                                 | Planned |
+
+**80.2's contract missed the Switch Preset note** (`SWITCH_NOTE`, "Theme and bell change now"). The
+implementer caught it and reported it, and it was fixed in 80.2. Later contracts for this task list the
+notes a window shows as well as its rows.
 
 - **`80.C1` — "ligatures off" leaves contextual ligatures (`clig`) on.** Surface point:
   `ligature_shaping.rs`, whose feature list sets `liga` and `calt` only, while the option's
