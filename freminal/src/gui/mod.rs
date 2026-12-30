@@ -280,7 +280,7 @@ struct FreminalGui {
     /// state).
     /// Set whenever an edit in Settings previews a changed theme, cleared on
     /// Apply and when Settings closes without applying.
-    preview_theme: Option<&'static freminal_common::themes::ThemePalette>,
+    preview_theme: Option<freminal_common::themes::SharedTheme>,
 
     /// The [`visual_preview::VisualPreview`] most recently applied to the
     /// running app, whether via `SettingsAction::Preview` or a full config

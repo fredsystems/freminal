@@ -2061,7 +2061,7 @@ pub(in crate::gui) fn apply_consent_answer(
 pub struct PtyTabInitialState {
     /// Active color theme (`InputEvent::ThemeChange` is the live-apply
     /// equivalent).
-    pub theme: &'static freminal_common::themes::ThemePalette,
+    pub theme: freminal_common::themes::SharedTheme,
     /// Auto-detect plain URLs in terminal output
     /// (`InputEvent::AutoDetectUrls` is the live-apply equivalent).
     pub auto_detect_urls: bool,
@@ -3570,7 +3570,7 @@ mod tests {
 
         let mut handler = TerminalHandler::new(80, 24);
         assert_eq!(
-            handler.theme(),
+            &**handler.theme(),
             &CATPPUCCIN_MOCHA,
             "sanity: TerminalHandler::new defaults to Catppuccin Mocha"
         );
@@ -3601,7 +3601,7 @@ mod tests {
         apply_initial_state(
             &mut handler,
             PtyTabInitialState {
-                theme: &DRACULA,
+                theme: (&DRACULA).into(),
                 auto_detect_urls: seeded_auto_detect_urls,
                 cursor_style: CursorVisualStyle::VerticalLineCursorBlink,
                 host_capabilities: seeded_host_capabilities,
@@ -3629,7 +3629,7 @@ mod tests {
             Some("seed-pw"),
             "the spawn seed reaches the handler"
         );
-        assert_eq!(handler.theme(), &DRACULA);
+        assert_eq!(&**handler.theme(), &DRACULA);
         assert!(Arc::ptr_eq(
             handler.buffer_mut().word_characters(),
             &seeded_word_characters
@@ -3721,7 +3721,7 @@ mod tests {
             extra_rows: 0,
         }));
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
-            &DRACULA
+            (&DRACULA).into()
         )));
         // The configured transparent colours feed the resolved list the
         // snapshot carries.
@@ -3780,7 +3780,7 @@ mod tests {
                 target: ScrollTarget::LiveBottom,
                 extra_rows: 0,
             },
-            InputEvent::ThemeChange(&DRACULA),
+            InputEvent::ThemeChange((&DRACULA).into()),
             InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
             InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
             InputEvent::FileTransferBypassChange(None),
@@ -8253,7 +8253,7 @@ mod tests {
             InputEvent::BackgroundTransparencyChange(Box::default()),
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
-            InputEvent::ThemeChange(&DRACULA),
+            InputEvent::ThemeChange((&DRACULA).into()),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::AutoDetectUrls(true),
             InputEvent::WordCharactersChange(Arc::default()),
@@ -8839,7 +8839,7 @@ mod tests {
             &args,
             100,
             PtyTabInitialState {
-                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                theme: (&freminal_common::themes::CATPPUCCIN_MOCHA).into(),
                 auto_detect_urls: false,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
@@ -8920,7 +8920,7 @@ mod tests {
             &args,
             100,
             PtyTabInitialState {
-                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                theme: (&freminal_common::themes::CATPPUCCIN_MOCHA).into(),
                 auto_detect_urls: false,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
@@ -9514,7 +9514,7 @@ mod tests {
             &args,
             10_000,
             PtyTabInitialState {
-                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                theme: (&freminal_common::themes::CATPPUCCIN_MOCHA).into(),
                 auto_detect_urls: false,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),

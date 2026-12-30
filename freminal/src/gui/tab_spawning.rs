@@ -125,7 +125,7 @@ impl FreminalGui {
     pub(super) fn shown_theme(&self, os_preference: ColorScheme) -> EffectiveTheme {
         previewing(
             EffectiveTheme::resolve(&self.config.theme, os_preference),
-            self.preview_theme,
+            self.preview_theme.as_ref(),
         )
     }
 
@@ -512,7 +512,7 @@ impl FreminalGui {
         let channels = match pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            self.pane_initial_state(preset.theme(spawn.theme)),
+            self.pane_initial_state(preset.theme(spawn.theme.clone())),
             spawn.repaint_handle,
             spawn.initial_size.clone(),
             pty::PtyTabConfig {
@@ -795,7 +795,7 @@ mod spawn_site_tests {
                 repaint_handle: &repaint_handle,
                 window_post: &window_post,
                 initial_size: &size,
-                theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
                 opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::LayoutPane,
@@ -1018,7 +1018,7 @@ mod spawn_site_tests {
                     repaint_handle: &repaint_handle,
                     window_post: &window_post,
                     initial_size: &size,
-                    theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                    theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
                     opening: LayoutOpening::Requested,
                 },
                 site,
@@ -1062,7 +1062,7 @@ mod spawn_site_tests {
                 repaint_handle: &repaint_handle,
                 window_post: &window_post,
                 initial_size: &size,
-                theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
                 opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::LayoutPane,
@@ -1105,7 +1105,7 @@ mod spawn_site_tests {
                 repaint_handle: &repaint_handle,
                 window_post: &window_post,
                 initial_size: &size,
-                theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                theme: &EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
                 opening: LayoutOpening::Requested,
             },
             PaneSpawnSite::StartupLayoutFirstPane,
@@ -1178,7 +1178,7 @@ mod spawn_site_tests {
 
         // The window's OS preference is light, and so is the seed palette.
         let expected = EffectiveTheme::resolve(&gui.config.theme, win.os_color_scheme);
-        let expected = pane.preset.palette(expected).name;
+        let expected = pane.preset.palette(expected).name.clone();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             let snap = pane.arc_swap.load();
@@ -1256,9 +1256,44 @@ mod spawn_site_tests {
     }
 
     #[test]
+    fn a_theme_built_at_run_time_reaches_a_pane_and_is_freed_when_replaced() {
+        let (gui, mut win) = gui_with_one_window();
+        gui.spawn_new_tab(&mut win);
+        let pane = split_of(&win);
+        let mut palette = DRACULA;
+        palette.ansi[1] = (1, 2, 3);
+        let palette = std::sync::Arc::new(palette);
+        let held = std::sync::Arc::downgrade(&palette);
+
+        pane.input_tx
+            .send(freminal_terminal_emulator::io::InputEvent::ThemeChange(
+                palette.into(),
+            ))
+            .expect("the pane is running");
+        wait_for_theme(pane, &DRACULA);
+        assert_eq!(pane.arc_swap.load().resolved_colors.palette[1], (1, 2, 3));
+        assert!(held.upgrade().is_some(), "the pane holds the theme");
+
+        pane.input_tx
+            .send(freminal_terminal_emulator::io::InputEvent::ThemeChange(
+                (&NORD).into(),
+            ))
+            .expect("the pane is running");
+        wait_for_theme(pane, &NORD);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while held.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a replaced theme is still held"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn a_tab_opened_during_a_preview_starts_in_it_and_cancel_takes_it_back() {
         let (mut gui, mut win) = gui_with_one_window();
-        gui.preview_theme = Some(&NORD);
+        gui.preview_theme = Some((&NORD).into());
 
         gui.spawn_new_tab(&mut win);
 
@@ -1270,7 +1305,7 @@ mod spawn_site_tests {
     #[test]
     fn a_split_made_during_a_preview_starts_in_it_and_cancel_takes_it_back() {
         let (mut gui, mut win) = gui_with_one_window();
-        gui.preview_theme = Some(&NORD);
+        gui.preview_theme = Some((&NORD).into());
 
         gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
 
@@ -1294,7 +1329,7 @@ mod spawn_site_tests {
                 },
             )],
         );
-        gui.preview_theme = Some(&NORD);
+        gui.preview_theme = Some((&NORD).into());
 
         gui.open_preset_tab(&mut win, "work");
 
@@ -1325,7 +1360,7 @@ mod spawn_site_tests {
         // The pane is asked a question, so it must not run `$SHELL`, whose
         // startup files can take any time and discard what was typed early.
         gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
-        gui.preview_theme = Some(&NORD);
+        gui.preview_theme = Some((&NORD).into());
         let window_id = WindowId::for_test(1);
         let _ = gui.apply_layout_to_window(
             &one_leaf_window(),
@@ -1360,7 +1395,7 @@ mod spawn_site_tests {
         // It must not run `$SHELL`, whose startup files are the host's and can
         // take any time.
         gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
-        gui.preview_theme = Some(&NORD);
+        gui.preview_theme = Some((&NORD).into());
         gui.pending_layout_windows
             .push_back(PendingLayoutWindow::new(
                 one_leaf_window(),

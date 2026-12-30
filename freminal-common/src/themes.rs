@@ -3,6 +3,10 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use std::borrow::Cow;
+use std::ops::Deref;
+use std::sync::Arc;
+
 use conv2::ConvUtil;
 
 use crate::buffer_states::command_block::CommandStatus;
@@ -16,14 +20,15 @@ use crate::tab_group::TabGroupColor;
 /// (foreground, background, cursor, selection), and metadata.
 ///
 /// Each embedded theme is a `const` instance of this struct with `'static`
-/// lifetime -- zero-cost references, no heap allocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// lifetime -- zero-cost references, no heap allocation. A palette built at
+/// run time owns its name and slug, and is carried as a [`SharedTheme`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemePalette {
     /// Human-readable display name for the theme (e.g. "Catppuccin Mocha").
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
 
     /// Machine-readable slug for TOML config (e.g. "catppuccin-mocha").
-    pub slug: &'static str,
+    pub slug: Cow<'static, str>,
 
     /// Default foreground color (text).
     pub foreground: (u8, u8, u8),
@@ -110,6 +115,51 @@ pub struct ThemePalette {
     /// dark base or white).
     pub chrome_on_accent: Option<(u8, u8, u8)>,
 }
+
+/// A palette that is passed between owners: a built-in theme, or one built at
+/// run time and freed when its last holder drops it.
+///
+/// Two are equal when they are the same palette or hold the same values.
+#[derive(Debug, Clone)]
+pub enum SharedTheme {
+    /// An embedded theme.
+    BuiltIn(&'static ThemePalette),
+    /// A palette built at run time.
+    Owned(Arc<ThemePalette>),
+}
+
+impl Deref for SharedTheme {
+    type Target = ThemePalette;
+
+    fn deref(&self) -> &ThemePalette {
+        match self {
+            Self::BuiltIn(palette) => palette,
+            Self::Owned(palette) => palette,
+        }
+    }
+}
+
+impl From<&'static ThemePalette> for SharedTheme {
+    fn from(palette: &'static ThemePalette) -> Self {
+        Self::BuiltIn(palette)
+    }
+}
+
+impl From<Arc<ThemePalette>> for SharedTheme {
+    fn from(palette: Arc<ThemePalette>) -> Self {
+        Self::Owned(palette)
+    }
+}
+
+impl PartialEq for SharedTheme {
+    fn eq(&self, other: &Self) -> bool {
+        // The address first: per-frame change checks compare a theme with
+        // itself, and must not pay for a field-by-field comparison.
+        std::ptr::eq::<ThemePalette>(&raw const **self, &raw const **other) || **self == **other
+    }
+}
+
+impl Eq for SharedTheme {}
 
 /// A named chrome (UI) color role resolved from a [`ThemePalette`].
 ///
@@ -685,8 +735,8 @@ fn ensure_separation(
 /// Source: <https://github.com/catppuccin/catppuccin>
 /// License: MIT
 pub const CATPPUCCIN_MOCHA: ThemePalette = ThemePalette {
-    name: "Catppuccin Mocha",
-    slug: "catppuccin-mocha",
+    name: Cow::Borrowed("Catppuccin Mocha"),
+    slug: Cow::Borrowed("catppuccin-mocha"),
     foreground: (0xcd, 0xd6, 0xf4),  // Text
     background: (0x1e, 0x1e, 0x2e),  // Base
     cursor: (0xf5, 0xe0, 0xdc),      // Rosewater
@@ -737,8 +787,8 @@ pub const CATPPUCCIN_MOCHA: ThemePalette = ThemePalette {
 /// Source: <https://github.com/catppuccin/catppuccin>
 /// License: MIT
 pub const CATPPUCCIN_MACCHIATO: ThemePalette = ThemePalette {
-    name: "Catppuccin Macchiato",
-    slug: "catppuccin-macchiato",
+    name: Cow::Borrowed("Catppuccin Macchiato"),
+    slug: Cow::Borrowed("catppuccin-macchiato"),
     foreground: (0xca, 0xd3, 0xf5),
     background: (0x24, 0x27, 0x3a),
     cursor: (0xf4, 0xdb, 0xd6),
@@ -789,8 +839,8 @@ pub const CATPPUCCIN_MACCHIATO: ThemePalette = ThemePalette {
 /// Source: <https://github.com/catppuccin/catppuccin>
 /// License: MIT
 pub const CATPPUCCIN_FRAPPE: ThemePalette = ThemePalette {
-    name: "Catppuccin Frappe",
-    slug: "catppuccin-frappe",
+    name: Cow::Borrowed("Catppuccin Frappe"),
+    slug: Cow::Borrowed("catppuccin-frappe"),
     foreground: (0xc6, 0xd0, 0xf5),
     background: (0x30, 0x34, 0x46),
     cursor: (0xf2, 0xd5, 0xcf),
@@ -841,8 +891,8 @@ pub const CATPPUCCIN_FRAPPE: ThemePalette = ThemePalette {
 /// Source: <https://github.com/catppuccin/catppuccin>
 /// License: MIT
 pub const CATPPUCCIN_LATTE: ThemePalette = ThemePalette {
-    name: "Catppuccin Latte",
-    slug: "catppuccin-latte",
+    name: Cow::Borrowed("Catppuccin Latte"),
+    slug: Cow::Borrowed("catppuccin-latte"),
     foreground: (0x4c, 0x4f, 0x69),
     background: (0xef, 0xf1, 0xf5),
     cursor: (0xdc, 0x8a, 0x78),
@@ -893,8 +943,8 @@ pub const CATPPUCCIN_LATTE: ThemePalette = ThemePalette {
 /// Source: <https://github.com/dracula/dracula-theme>
 /// License: MIT
 pub const DRACULA: ThemePalette = ThemePalette {
-    name: "Dracula",
-    slug: "dracula",
+    name: Cow::Borrowed("Dracula"),
+    slug: Cow::Borrowed("dracula"),
     foreground: (0xf8, 0xf8, 0xf2),
     background: (0x28, 0x2a, 0x36),
     cursor: (0xf8, 0xf8, 0xf2),
@@ -945,8 +995,8 @@ pub const DRACULA: ThemePalette = ThemePalette {
 /// Source: <https://github.com/nordtheme/nord>
 /// License: MIT
 pub const NORD: ThemePalette = ThemePalette {
-    name: "Nord",
-    slug: "nord",
+    name: Cow::Borrowed("Nord"),
+    slug: Cow::Borrowed("nord"),
     foreground: (0xd8, 0xde, 0xe9),
     background: (0x2e, 0x34, 0x40),
     cursor: (0xd8, 0xde, 0xe9),
@@ -997,8 +1047,8 @@ pub const NORD: ThemePalette = ThemePalette {
 /// Source: <https://github.com/altercation/solarized>
 /// License: MIT
 pub const SOLARIZED_DARK: ThemePalette = ThemePalette {
-    name: "Solarized Dark",
-    slug: "solarized-dark",
+    name: Cow::Borrowed("Solarized Dark"),
+    slug: Cow::Borrowed("solarized-dark"),
     foreground: (0x83, 0x94, 0x96),
     background: (0x00, 0x2b, 0x36),
     cursor: (0x83, 0x94, 0x96),
@@ -1051,8 +1101,8 @@ pub const SOLARIZED_DARK: ThemePalette = ThemePalette {
 /// Source: <https://github.com/altercation/solarized>
 /// License: MIT
 pub const SOLARIZED_LIGHT: ThemePalette = ThemePalette {
-    name: "Solarized Light",
-    slug: "solarized-light",
+    name: Cow::Borrowed("Solarized Light"),
+    slug: Cow::Borrowed("solarized-light"),
     foreground: (0x65, 0x7b, 0x83),
     background: (0xfd, 0xf6, 0xe3),
     cursor: (0x65, 0x7b, 0x83),
@@ -1104,8 +1154,8 @@ pub const SOLARIZED_LIGHT: ThemePalette = ThemePalette {
 /// Source: <https://github.com/morhetz/gruvbox>
 /// License: MIT
 pub const GRUVBOX_DARK: ThemePalette = ThemePalette {
-    name: "Gruvbox Dark",
-    slug: "gruvbox-dark",
+    name: Cow::Borrowed("Gruvbox Dark"),
+    slug: Cow::Borrowed("gruvbox-dark"),
     foreground: (0xeb, 0xdb, 0xb2),
     background: (0x28, 0x28, 0x28),
     cursor: (0xeb, 0xdb, 0xb2),
@@ -1153,8 +1203,8 @@ pub const GRUVBOX_DARK: ThemePalette = ThemePalette {
 /// Source: <https://github.com/morhetz/gruvbox>
 /// License: MIT
 pub const GRUVBOX_LIGHT: ThemePalette = ThemePalette {
-    name: "Gruvbox Light",
-    slug: "gruvbox-light",
+    name: Cow::Borrowed("Gruvbox Light"),
+    slug: Cow::Borrowed("gruvbox-light"),
     foreground: (0x3c, 0x38, 0x36),
     background: (0xfb, 0xf1, 0xc7),
     cursor: (0x3c, 0x38, 0x36),
@@ -1202,8 +1252,8 @@ pub const GRUVBOX_LIGHT: ThemePalette = ThemePalette {
 /// Source: <https://github.com/atom/atom/tree/master/packages/one-dark-ui>
 /// License: MIT
 pub const ONE_DARK: ThemePalette = ThemePalette {
-    name: "One Dark",
-    slug: "one-dark",
+    name: Cow::Borrowed("One Dark"),
+    slug: Cow::Borrowed("one-dark"),
     foreground: (0xab, 0xb2, 0xbf),
     background: (0x28, 0x2c, 0x34),
     cursor: (0x52, 0x8b, 0xff),
@@ -1251,8 +1301,8 @@ pub const ONE_DARK: ThemePalette = ThemePalette {
 /// Source: <https://github.com/atom/atom/tree/master/packages/one-light-ui>
 /// License: MIT
 pub const ONE_LIGHT: ThemePalette = ThemePalette {
-    name: "One Light",
-    slug: "one-light",
+    name: Cow::Borrowed("One Light"),
+    slug: Cow::Borrowed("one-light"),
     foreground: (0x38, 0x3a, 0x42),
     background: (0xfa, 0xfa, 0xfa),
     cursor: (0x52, 0x6f, 0xff),
@@ -1300,8 +1350,8 @@ pub const ONE_LIGHT: ThemePalette = ThemePalette {
 /// Source: <https://github.com/enkia/tokyo-night-vscode-theme>
 /// License: MIT
 pub const TOKYO_NIGHT: ThemePalette = ThemePalette {
-    name: "Tokyo Night",
-    slug: "tokyo-night",
+    name: Cow::Borrowed("Tokyo Night"),
+    slug: Cow::Borrowed("tokyo-night"),
     foreground: (0xa9, 0xb1, 0xd6),
     background: (0x1a, 0x1b, 0x26),
     cursor: (0xc0, 0xca, 0xf5),
@@ -1353,8 +1403,8 @@ pub const TOKYO_NIGHT: ThemePalette = ThemePalette {
 /// Source: <https://github.com/enkia/tokyo-night-vscode-theme>
 /// License: MIT
 pub const TOKYO_NIGHT_STORM: ThemePalette = ThemePalette {
-    name: "Tokyo Night Storm",
-    slug: "tokyo-night-storm",
+    name: Cow::Borrowed("Tokyo Night Storm"),
+    slug: Cow::Borrowed("tokyo-night-storm"),
     foreground: (0xa9, 0xb1, 0xd6),
     background: (0x24, 0x28, 0x3b),
     cursor: (0xc0, 0xca, 0xf5),
@@ -1405,8 +1455,8 @@ pub const TOKYO_NIGHT_STORM: ThemePalette = ThemePalette {
 /// Source: <https://github.com/rebelot/kanagawa.nvim>
 /// License: MIT
 pub const KANAGAWA: ThemePalette = ThemePalette {
-    name: "Kanagawa",
-    slug: "kanagawa",
+    name: Cow::Borrowed("Kanagawa"),
+    slug: Cow::Borrowed("kanagawa"),
     foreground: (0xdc, 0xd7, 0xba),
     background: (0x1f, 0x1f, 0x28),
     cursor: (0xc8, 0xc0, 0x93),
@@ -1454,8 +1504,8 @@ pub const KANAGAWA: ThemePalette = ThemePalette {
 /// Source: <https://github.com/rose-pine/rose-pine-theme>
 /// License: MIT
 pub const ROSE_PINE: ThemePalette = ThemePalette {
-    name: "Rose Pine",
-    slug: "rose-pine",
+    name: Cow::Borrowed("Rose Pine"),
+    slug: Cow::Borrowed("rose-pine"),
     foreground: (0xe0, 0xde, 0xf4),
     background: (0x19, 0x17, 0x24),
     cursor: (0x55, 0x51, 0x69),
@@ -1503,8 +1553,8 @@ pub const ROSE_PINE: ThemePalette = ThemePalette {
 /// Source: <https://github.com/rose-pine/rose-pine-theme>
 /// License: MIT
 pub const ROSE_PINE_MOON: ThemePalette = ThemePalette {
-    name: "Rose Pine Moon",
-    slug: "rose-pine-moon",
+    name: Cow::Borrowed("Rose Pine Moon"),
+    slug: Cow::Borrowed("rose-pine-moon"),
     foreground: (0xe0, 0xde, 0xf4),
     background: (0x23, 0x21, 0x36),
     cursor: (0x56, 0x52, 0x6e),
@@ -1552,8 +1602,8 @@ pub const ROSE_PINE_MOON: ThemePalette = ThemePalette {
 /// Source: <https://github.com/rose-pine/rose-pine-theme>
 /// License: MIT
 pub const ROSE_PINE_DAWN: ThemePalette = ThemePalette {
-    name: "Rose Pine Dawn",
-    slug: "rose-pine-dawn",
+    name: Cow::Borrowed("Rose Pine Dawn"),
+    slug: Cow::Borrowed("rose-pine-dawn"),
     foreground: (0x57, 0x52, 0x79),
     background: (0xfa, 0xf4, 0xed),
     cursor: (0x98, 0x93, 0xa5),
@@ -1601,8 +1651,8 @@ pub const ROSE_PINE_DAWN: ThemePalette = ThemePalette {
 /// Source: <https://monokai.pro>
 /// License: Proprietary (color values widely published for terminal use)
 pub const MONOKAI_PRO: ThemePalette = ThemePalette {
-    name: "Monokai Pro",
-    slug: "monokai-pro",
+    name: Cow::Borrowed("Monokai Pro"),
+    slug: Cow::Borrowed("monokai-pro"),
     foreground: (0xfc, 0xfc, 0xfa),
     background: (0x2d, 0x2a, 0x2e),
     cursor: (0xfc, 0xfc, 0xfa),
@@ -1650,8 +1700,8 @@ pub const MONOKAI_PRO: ThemePalette = ThemePalette {
 /// Source: <https://github.com/ayu-theme/ayu-colors>
 /// License: MIT
 pub const AYU_DARK: ThemePalette = ThemePalette {
-    name: "Ayu Dark",
-    slug: "ayu-dark",
+    name: Cow::Borrowed("Ayu Dark"),
+    slug: Cow::Borrowed("ayu-dark"),
     foreground: (0xbf, 0xbd, 0xb6),
     background: (0x0d, 0x10, 0x17),
     cursor: (0xe6, 0xb4, 0x50),
@@ -1699,8 +1749,8 @@ pub const AYU_DARK: ThemePalette = ThemePalette {
 /// Source: <https://github.com/ayu-theme/ayu-colors>
 /// License: MIT
 pub const AYU_LIGHT: ThemePalette = ThemePalette {
-    name: "Ayu Light",
-    slug: "ayu-light",
+    name: Cow::Borrowed("Ayu Light"),
+    slug: Cow::Borrowed("ayu-light"),
     foreground: (0x5c, 0x61, 0x66),
     background: (0xfa, 0xfa, 0xfa),
     cursor: (0xff, 0x6a, 0x00),
@@ -1748,8 +1798,8 @@ pub const AYU_LIGHT: ThemePalette = ThemePalette {
 /// Source: <https://github.com/sainnhe/everforest>
 /// License: MIT
 pub const EVERFOREST_DARK: ThemePalette = ThemePalette {
-    name: "Everforest Dark",
-    slug: "everforest-dark",
+    name: Cow::Borrowed("Everforest Dark"),
+    slug: Cow::Borrowed("everforest-dark"),
     foreground: (0xd3, 0xc6, 0xaa),
     background: (0x2d, 0x35, 0x3b),
     cursor: (0xd3, 0xc6, 0xaa),
@@ -1797,8 +1847,8 @@ pub const EVERFOREST_DARK: ThemePalette = ThemePalette {
 /// Source: <https://github.com/sainnhe/everforest>
 /// License: MIT
 pub const EVERFOREST_LIGHT: ThemePalette = ThemePalette {
-    name: "Everforest Light",
-    slug: "everforest-light",
+    name: Cow::Borrowed("Everforest Light"),
+    slug: Cow::Borrowed("everforest-light"),
     foreground: (0x5c, 0x6a, 0x72),
     background: (0xfd, 0xf6, 0xe3),
     cursor: (0x5c, 0x6a, 0x72),
@@ -1846,8 +1896,8 @@ pub const EVERFOREST_LIGHT: ThemePalette = ThemePalette {
 /// Source: <https://github.com/equinusocio/material-theme>
 /// License: MIT
 pub const MATERIAL_DARK: ThemePalette = ThemePalette {
-    name: "Material Dark",
-    slug: "material-dark",
+    name: Cow::Borrowed("Material Dark"),
+    slug: Cow::Borrowed("material-dark"),
     foreground: (0xee, 0xff, 0xff),
     background: (0x21, 0x21, 0x21),
     cursor: (0xff, 0xcc, 0x00),
@@ -1895,8 +1945,8 @@ pub const MATERIAL_DARK: ThemePalette = ThemePalette {
 /// Source: <https://invisible-island.net/xterm/>
 /// License: MIT
 pub const XTERM_DEFAULT: ThemePalette = ThemePalette {
-    name: "XTerm Default",
-    slug: "xterm-default",
+    name: Cow::Borrowed("XTerm Default"),
+    slug: Cow::Borrowed("xterm-default"),
     foreground: (0xd0, 0xd0, 0xd0),
     background: (0x00, 0x00, 0x00),
     cursor: (0xd0, 0xd0, 0xd0),
@@ -1943,8 +1993,8 @@ pub const XTERM_DEFAULT: ThemePalette = ThemePalette {
 ///
 /// Source: <https://github.com/wez/wezterm> (term/src/color.rs)
 pub const WEZTERM_DEFAULT: ThemePalette = ThemePalette {
-    name: "WezTerm Default",
-    slug: "wezterm-default",
+    name: Cow::Borrowed("WezTerm Default"),
+    slug: Cow::Borrowed("wezterm-default"),
     foreground: (0xb2, 0xb2, 0xb2),
     background: (0x00, 0x00, 0x00),
     cursor: (0x52, 0xad, 0x70),
@@ -1991,8 +2041,8 @@ pub const WEZTERM_DEFAULT: ThemePalette = ThemePalette {
 ///
 /// Source: <https://github.com/ghostty-org/ghostty> (src/terminal/color.zig)
 pub const GHOSTTY_DEFAULT: ThemePalette = ThemePalette {
-    name: "Ghostty Default",
-    slug: "ghostty-default",
+    name: Cow::Borrowed("Ghostty Default"),
+    slug: Cow::Borrowed("ghostty-default"),
     foreground: (0xff, 0xff, 0xff),
     background: (0x28, 0x2c, 0x34),
     cursor: (0xff, 0xff, 0xff),
@@ -2095,6 +2145,42 @@ pub fn by_slug(slug: &str) -> Option<&'static ThemePalette> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_themes_are_equal_by_palette_or_by_value() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SharedTheme>();
+
+        let built_in = SharedTheme::from(by_slug("dracula").unwrap());
+        let same_static = SharedTheme::from(by_slug("dracula").unwrap());
+        let other_static = SharedTheme::from(by_slug("nord").unwrap());
+        let owned = SharedTheme::from(Arc::new(DRACULA));
+        let same_arc = owned.clone();
+        let equal_arc = SharedTheme::from(Arc::new(DRACULA));
+        let mut recoloured = DRACULA;
+        recoloured.ansi[1] = (1, 2, 3);
+        let recoloured = SharedTheme::from(Arc::new(recoloured));
+
+        assert_eq!(built_in, same_static);
+        assert_ne!(built_in, other_static);
+        assert_eq!(owned, same_arc);
+        assert_eq!(owned, equal_arc);
+        assert_eq!(owned, built_in);
+        assert_eq!(built_in, owned);
+        assert_eq!(recoloured.slug, built_in.slug);
+        assert_ne!(recoloured, built_in);
+        assert_ne!(recoloured, owned);
+    }
+
+    #[test]
+    fn a_shared_theme_reads_the_palette_it_carries() {
+        let mut palette = DRACULA;
+        palette.name = Cow::Owned("Mine".to_owned());
+        let owned = SharedTheme::from(Arc::new(palette));
+        assert_eq!(owned.name, "Mine");
+        assert_eq!(owned.foreground, DRACULA.foreground);
+        assert_eq!(SharedTheme::from(DEFAULT_THEME).slug, DEFAULT_THEME.slug);
+    }
 
     #[test]
     fn catppuccin_mocha_foreground_matches_gui_colors() {
@@ -2215,7 +2301,7 @@ mod tests {
     #[test]
     fn all_themes_by_slug_roundtrip() {
         for theme in all_themes() {
-            let found = by_slug(theme.slug).unwrap();
+            let found = by_slug(&theme.slug).unwrap();
             assert_eq!(found.slug, theme.slug);
             assert_eq!(found.name, theme.name);
         }

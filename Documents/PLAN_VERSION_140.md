@@ -1890,6 +1890,13 @@ if a test needs loosening, or if a paired preview and revert action appears.
   benches. A theme is a built-in `&'static` or an `Arc`, equal by pointer and then by value. The type
   changes and nothing else. _Tests:_ existing assertions unchanged; Callgrind on the snapshot and
   frame-decision benches within +2% and +5%. _Stop:_ a limit is passed, or overlay code needs editing.
+  **Done 2026-12-29.** Nothing changes on screen, so it adds no hands-on step. Instructions for one
+  unchanged snapshot went from 2,609 to 2,619 (+0.4%; 2,391 to 2,401 with 10,000 rows of scrollback), and
+  for one unchanged frame decision from 1,449 to 1,482 (+2.3%). The palette's name and slug became `Cow`,
+  so the compiler forced borrows in files not listed: `custom_theme.rs`, `interface.rs`,
+  `settings_theme.rs`, `settings_presets.rs`, `group_editor.rs`, `tab_spawning.rs`, `preset_picker.rs`,
+  `layout_ops.rs`, the site export and the chrome gallery. A theme is compared by address before value,
+  so 79.5 has to share one `Arc` per custom theme and not build one per frame.
 - **79.4 — The `[custom_themes]` section.** _Files:_ new `freminal-common/src/custom_theme.rs`;
   `config.rs`; `lib.rs`. The types, `ConfigPartial`, the merge arm and the section's own checks.
   Nothing uses it yet. _Tests:_ the guard test extended; a save and reload; two layers; a bad colour, a

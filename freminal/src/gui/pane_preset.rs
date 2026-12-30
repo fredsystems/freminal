@@ -18,7 +18,7 @@ use freminal_common::config::BellMode;
 use freminal_common::layout::ResolvedLeaf;
 use freminal_common::preset::{HiddenValue, Preset, PresetsConfig};
 use freminal_common::term_name::{TermName, TermPlatform};
-use freminal_common::themes::{self, ThemePalette};
+use freminal_common::themes::{self, SharedTheme};
 
 use super::effective_theme::EffectiveTheme;
 use super::restored_session::LayoutOpening;
@@ -28,16 +28,16 @@ use super::restored_session::LayoutOpening;
 /// scheme stays the committed one. A pane's preset still has the last word.
 pub(super) fn previewing(
     committed: EffectiveTheme,
-    preview: Option<&'static ThemePalette>,
+    preview: Option<&SharedTheme>,
 ) -> EffectiveTheme {
     EffectiveTheme {
-        palette: preview.unwrap_or(committed.palette),
+        palette: preview.cloned().unwrap_or(committed.palette),
         ..committed
     }
 }
 
 /// The theme a push gives the panes of a window.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) enum ThemePush {
     /// The theme the window shows, committed or [`previewing`]. A pane whose
     /// preset sets the theme for that scheme shows the preset's instead.
@@ -46,7 +46,7 @@ pub(super) enum ThemePush {
     /// pane whose preset sets the theme for `scheme`, the window's committed
     /// colour scheme, is left as it is.
     Preview {
-        palette: &'static ThemePalette,
+        palette: SharedTheme,
         scheme: ColorScheme,
     },
 }
@@ -55,8 +55,8 @@ pub(super) enum ThemePush {
 #[derive(Debug, Clone, Default)]
 pub struct PanePreset {
     name: Option<String>,
-    dark_theme: Option<&'static ThemePalette>,
-    light_theme: Option<&'static ThemePalette>,
+    dark_theme: Option<SharedTheme>,
+    light_theme: Option<SharedTheme>,
     bell: Option<BellMode>,
 }
 
@@ -81,23 +81,27 @@ impl PanePreset {
     /// Resolve the same name again, against `presets`.
     pub(super) fn refresh(&mut self, presets: &PresetsConfig) {
         let preset = self.name.as_deref().and_then(|name| presets.get(name));
-        let theme = |slug: Option<&String>| slug.and_then(|slug| themes::by_slug(slug));
+        let theme = |slug: Option<&String>| {
+            slug.and_then(|slug| themes::by_slug(slug))
+                .map(SharedTheme::from)
+        };
         self.dark_theme = theme(preset.and_then(|p| p.dark_theme.as_ref()));
         self.light_theme = theme(preset.and_then(|p| p.light_theme.as_ref()));
         self.bell = preset.and_then(|p| p.bell);
     }
 
     /// The palette the preset sets for `scheme`, if it sets one.
-    pub(super) const fn theme_for(&self, scheme: ColorScheme) -> Option<&'static ThemePalette> {
+    pub(super) const fn theme_for(&self, scheme: ColorScheme) -> Option<&SharedTheme> {
         match scheme {
-            ColorScheme::Dark => self.dark_theme,
-            ColorScheme::Light => self.light_theme,
+            ColorScheme::Dark => self.dark_theme.as_ref(),
+            ColorScheme::Light => self.light_theme.as_ref(),
         }
     }
 
     /// The palette the pane shows where the window shows `global`.
-    pub(super) fn palette(&self, global: EffectiveTheme) -> &'static ThemePalette {
+    pub(super) fn palette(&self, global: EffectiveTheme) -> SharedTheme {
         self.theme_for(global.color_scheme)
+            .cloned()
             .unwrap_or(global.palette)
     }
 
@@ -105,18 +109,22 @@ impl PanePreset {
     /// is the window's whatever the preset.
     pub(super) fn theme(&self, global: EffectiveTheme) -> EffectiveTheme {
         EffectiveTheme {
-            palette: self.palette(global),
             color_scheme: global.color_scheme,
+            palette: self.palette(global),
         }
     }
 
     /// The palette `push` gives this pane, or `None` when the pane keeps the
     /// one it has.
-    pub(super) fn pushed_palette(&self, push: ThemePush) -> Option<&'static ThemePalette> {
+    pub(super) fn pushed_palette(&self, push: &ThemePush) -> Option<SharedTheme> {
         match push {
-            ThemePush::Effective(global) => Some(self.palette(global)),
+            ThemePush::Effective(global) => Some(
+                self.theme_for(global.color_scheme)
+                    .unwrap_or(&global.palette)
+                    .clone(),
+            ),
             ThemePush::Preview { palette, scheme } => {
-                self.theme_for(scheme).is_none().then_some(palette)
+                self.theme_for(*scheme).is_none().then(|| palette.clone())
             }
         }
     }
@@ -546,10 +554,10 @@ mod tests {
         let dark = EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark);
         let light = EffectiveTheme {
             color_scheme: ColorScheme::Light,
-            ..dark
+            ..dark.clone()
         };
 
-        assert_eq!(preset.palette(dark).name, DRACULA.name);
+        assert_eq!(preset.palette(dark.clone()).name, DRACULA.name);
         assert_eq!(preset.palette(light).name, CATPPUCCIN_MOCHA.name);
         assert_eq!(preset.bell_mode(BellMode::Both), BellMode::None);
         assert_eq!(
@@ -562,16 +570,16 @@ mod tests {
         );
         assert!(
             preset
-                .pushed_palette(ThemePush::Preview {
-                    palette: &CATPPUCCIN_MOCHA,
+                .pushed_palette(&ThemePush::Preview {
+                    palette: (&CATPPUCCIN_MOCHA).into(),
                     scheme: ColorScheme::Dark,
                 })
                 .is_none()
         );
         assert!(
             preset
-                .pushed_palette(ThemePush::Preview {
-                    palette: &CATPPUCCIN_MOCHA,
+                .pushed_palette(&ThemePush::Preview {
+                    palette: (&CATPPUCCIN_MOCHA).into(),
                     scheme: ColorScheme::Light,
                 })
                 .is_some()

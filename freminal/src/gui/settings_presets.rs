@@ -715,7 +715,7 @@ fn show_notes(ui: &mut Ui) {
 }
 
 fn theme_name(slug: &str) -> &str {
-    themes::by_slug(slug).map_or(slug, |theme| theme.name)
+    themes::by_slug(slug).map_or(slug, |theme| &theme.name)
 }
 
 const fn bell_name(mode: BellMode) -> &'static str {
@@ -731,7 +731,7 @@ fn show_themes_and_bell(ui: &mut Ui, preset: &mut Preset, id: u64) {
     let themes = || {
         themes::all_themes()
             .iter()
-            .map(|theme| (theme.slug.to_owned(), theme.name))
+            .map(|theme| (theme.slug.to_string(), &*theme.name))
     };
     for (label, salt, current) in [
         ("Dark theme:", "preset_dark_theme", &mut preset.dark_theme),

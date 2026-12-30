@@ -11,7 +11,7 @@ use freminal_common::colors::BackgroundTransparency;
 use freminal_common::config::{ThemeConfig, ThemeMode};
 use freminal_common::preset::PresetsConfig;
 use freminal_common::send_or_log;
-use freminal_common::themes::ThemePalette;
+use freminal_common::themes::SharedTheme;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
@@ -311,16 +311,12 @@ pub(super) struct PerWindowState {
 
     /// Cached egui style inputs — prevents redundant `global_style_mut` calls.
     ///
-    /// Key tuple: `(&'static ThemePalette, background_opacity, GuiTheme)`.  A
+    /// Key tuple: `(SharedTheme, background_opacity, GuiTheme)`.  A
     /// change in any element invalidates the cache and forces a full
     /// `build_visuals` rebuild.  `GuiTheme` is compared by value (it is
     /// `PartialEq` but not `Eq` because of its `f32` fields), so the comparison
     /// is done manually in `app_impl::update`.
-    pub(super) style_cache: Option<(
-        &'static freminal_common::themes::ThemePalette,
-        f32,
-        freminal_common::gui_theme::GuiTheme,
-    )>,
+    pub(super) style_cache: Option<(SharedTheme, f32, freminal_common::gui_theme::GuiTheme)>,
 
     /// Set to `true` by the `ClosePane` key action dispatch; consumed at the
     /// end of the frame.
@@ -832,7 +828,7 @@ pub(super) struct PerWindowState {
 ///
 /// Every theme sent to a running pane is built by this one helper, so the
 /// preset rules are applied in one place. A new sender must call it too.
-fn theme_event(pane: &Pane, push: ThemePush) -> Option<InputEvent> {
+fn theme_event(pane: &Pane, push: &ThemePush) -> Option<InputEvent> {
     pane.preset
         .pushed_palette(push)
         .map(InputEvent::ThemeChange)
@@ -903,7 +899,7 @@ impl PerWindowState {
 
     /// Give every pane the palette `push` means for it, so a pane's preset is
     /// honoured. See [`theme_event`] for the rule every sender follows.
-    pub(super) fn send_theme(&self, push: ThemePush) {
+    pub(super) fn send_theme(&self, push: &ThemePush) {
         self.send_to_every_pane(|pane| theme_event(pane, push));
     }
 
@@ -916,7 +912,7 @@ impl PerWindowState {
         pane_id: super::panes::PaneId,
         preset: PanePreset,
         theme: EffectiveTheme,
-        preview: Option<&'static ThemePalette>,
+        preview: Option<&SharedTheme>,
     ) {
         let Some(pane) = self
             .tabs
@@ -927,7 +923,7 @@ impl PerWindowState {
         };
         pane.preset = preset;
         let push = ThemePush::Effective(previewing(theme, preview));
-        if let Some(event) = theme_event(pane, push) {
+        if let Some(event) = theme_event(pane, &push) {
             send_or_log!(pane.input_tx, event, "Failed to send to pane");
         }
         pane.render_cache.invalidate_theme_cache();
@@ -937,14 +933,11 @@ impl PerWindowState {
     /// palette (the OS preference decides in `auto` mode) or `preview`, then
     /// the colour scheme, so an application told of a scheme change already
     /// reads the new colours.
-    pub(super) fn send_effective_theme(
-        &self,
-        theme: &ThemeConfig,
-        preview: Option<&'static ThemePalette>,
-    ) {
+    pub(super) fn send_effective_theme(&self, theme: &ThemeConfig, preview: Option<&SharedTheme>) {
         let effective = self.effective_theme(theme);
-        self.send_theme(ThemePush::Effective(previewing(effective, preview)));
-        self.send_to_every_pane(|_| Some(InputEvent::ColorSchemeUpdate(effective.color_scheme)));
+        let scheme = effective.color_scheme;
+        self.send_theme(&ThemePush::Effective(previewing(effective, preview)));
+        self.send_to_every_pane(|_| Some(InputEvent::ColorSchemeUpdate(scheme)));
     }
 
     /// Make every pane rebuild its vertex data with the new palette.
@@ -968,12 +961,12 @@ impl PerWindowState {
         &mut self,
         scheme: ColorScheme,
         theme: &ThemeConfig,
-        preview: Option<&'static ThemePalette>,
+        preview: Option<&SharedTheme>,
     ) {
         self.os_color_scheme = scheme;
         if theme.mode == ThemeMode::Auto {
             let shown = previewing(self.effective_theme(theme), preview);
-            self.send_theme(ThemePush::Effective(shown));
+            self.send_theme(&ThemePush::Effective(shown));
             self.invalidate_theme_caches();
             self.follow_up.request();
         }

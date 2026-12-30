@@ -197,6 +197,7 @@ impl FreminalGui {
         };
         let palette = self
             .preview_theme
+            .clone()
             .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette);
 
         let mut action = TabBarAction::None;
@@ -207,7 +208,7 @@ impl FreminalGui {
             .constrain(true)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    Self::show_editor_content(ui, &mut editor, &facts, palette, &mut action)
+                    Self::show_editor_content(ui, &mut editor, &facts, &palette, &mut action)
                 })
             });
         let mut exit = area.inner.inner;

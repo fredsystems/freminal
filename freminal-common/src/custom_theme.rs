@@ -222,7 +222,7 @@ impl CustomThemesConfig {
             // Spaces around a name do not show in a list of themes.
             let shown = name.trim();
             let built_in = themes::all_themes().iter().any(|theme| {
-                shown.eq_ignore_ascii_case(theme.slug) || shown.eq_ignore_ascii_case(theme.name)
+                shown.eq_ignore_ascii_case(&theme.slug) || shown.eq_ignore_ascii_case(&theme.name)
             });
             if built_in {
                 return Err(CustomThemeError::BuiltInName { name: name.clone() });

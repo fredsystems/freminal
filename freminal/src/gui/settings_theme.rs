@@ -146,10 +146,10 @@ impl ThemePointing {
         if lists.iter().any(|list| list.keyed.is_some()) {
             self.follows = Follows::Keyboard;
         }
-        let focused = focused.map(|(_, theme)| theme.slug);
+        let focused = focused.map(|(_, theme)| &*theme.slug);
         let target = match self.follows {
             Follows::Neither => None,
-            Follows::Pointer => hovered.map(|theme| theme.slug).or(focused),
+            Follows::Pointer => hovered.map(|theme| &*theme.slug).or(focused),
             Follows::Keyboard => focused,
         };
         self.preview_target(ui, target, chosen);
@@ -227,10 +227,10 @@ pub(super) fn show(
     let sample = dark.filter(|_| theme.mode != ThemeMode::Light);
     let dark_list = show_list(ui, shape, ThemeList::Dark, dark_keys, dark, sample);
     if let Some(picked) = dark_list.picked() {
-        chosen = Chosen::Theme(picked.slug);
+        chosen = Chosen::Theme(&picked.slug);
         // Choosing the theme in use changes nothing, however it is named.
         if dark.is_none_or(|dark| dark.slug != picked.slug) {
-            picked.slug.clone_into(&mut theme.dark_name);
+            str::clone_into(&picked.slug, &mut theme.dark_name);
             // Left set, `name` would override a choice of the default theme.
             theme.name = None;
         }
@@ -241,9 +241,9 @@ pub(super) fn show(
     let sample = light.filter(|_| theme.mode == ThemeMode::Light);
     let light_list = show_list(ui, shape, ThemeList::Light, light_keys, light, sample);
     if let Some(picked) = light_list.picked() {
-        chosen = Chosen::Theme(picked.slug);
+        chosen = Chosen::Theme(&picked.slug);
         if light.is_none_or(|light| light.slug != picked.slug) {
-            picked.slug.clone_into(&mut theme.light_name);
+            str::clone_into(&picked.slug, &mut theme.light_name);
         }
     }
 
@@ -298,7 +298,7 @@ fn show_list(
             } else {
                 RowState::Idle
             };
-            let label = RowLabel::named(theme.name, list.row_name(theme.name));
+            let label = RowLabel::named(&*theme.name, list.row_name(&theme.name));
             item_row_with_stop(ui, shape, state, stop, label, |_| {})
         })
     })
@@ -879,7 +879,7 @@ mod tests {
         fn rows(&self, list: usize) -> Vec<NodeId> {
             themes::all_themes()
                 .iter()
-                .map(|theme| self.row(list, theme.name))
+                .map(|theme| self.row(list, &theme.name))
                 .collect()
         }
 
@@ -1045,9 +1045,9 @@ mod tests {
         window.key(Key::Tab);
         assert_eq!(window.previewed(), Some(pointed(DEFAULT)));
         window.key(Key::Home);
-        assert_eq!(window.previewed(), Some(pointed(themes[0].slug)));
+        assert_eq!(window.previewed(), Some(pointed(&themes[0].slug)));
         window.key(Key::ArrowDown);
-        assert_eq!(window.previewed(), Some(pointed(themes[1].slug)));
+        assert_eq!(window.previewed(), Some(pointed(&themes[1].slug)));
         window.key(Key::Tab);
         assert_eq!(window.previewed(), Some(pointed("catppuccin-latte")));
         assert!(!window.modal.has_unsaved_changes());
@@ -1067,12 +1067,12 @@ mod tests {
         assert_eq!(window.previewed(), Some(pointed("nord")));
         // The pointer rests on its row.
         window.key(Key::ArrowDown);
-        assert_eq!(window.previewed(), Some(pointed(themes[2].slug)));
+        assert_eq!(window.previewed(), Some(pointed(&themes[2].slug)));
         window.hover_row(DARK, "Dracula");
         assert_eq!(window.previewed(), Some(pointed("dracula")));
         // Off the lists, the row with the keyboard focus is previewed.
         window.leave();
-        assert_eq!(window.previewed(), Some(pointed(themes[2].slug)));
+        assert_eq!(window.previewed(), Some(pointed(&themes[2].slug)));
     }
 
     #[test]
@@ -1086,7 +1086,7 @@ mod tests {
         window.hover(resting);
         assert_eq!(
             window.previewed(),
-            Some(pointed(themes::all_themes()[2].slug))
+            Some(pointed(&themes::all_themes()[2].slug))
         );
 
         window.key(Key::End);
@@ -1096,7 +1096,7 @@ mod tests {
             .position(|row| window.bounds(*row).contains(resting));
         assert!(under.is_some_and(|at| at > 2), "setup: {under:?}");
         let last = themes::all_themes().last().expect("there are themes");
-        assert_eq!(window.previewed(), Some(pointed(last.slug)));
+        assert_eq!(window.previewed(), Some(pointed(&last.slug)));
     }
 
     #[test]
@@ -1108,7 +1108,7 @@ mod tests {
         window.enter_dark_list_at_the_top(rows[0]);
         window.hover(window.bounds(rows[2]).center());
         window.key(Key::ArrowDown);
-        let keyboard = themes::all_themes()[1].slug;
+        let keyboard = &*themes::all_themes()[1].slug;
         assert_eq!(window.previewed(), Some(pointed(keyboard)));
 
         window.frame(vec![Event::MouseWheel {
@@ -1232,7 +1232,7 @@ mod tests {
     }
 
     fn moved(window: &Window, list: usize, at: usize) -> Vec<Event> {
-        let row = window.row(list, themes::all_themes()[at].name);
+        let row = window.row(list, &themes::all_themes()[at].name);
         vec![Event::PointerMoved(window.bounds(row).center())]
     }
 
@@ -1257,7 +1257,7 @@ mod tests {
             }
             assert_eq!(window.actions, [], "while it moves");
             window.settle();
-            assert_eq!(pointed_previews(&window), [themes::all_themes()[9].slug]);
+            assert_eq!(pointed_previews(&window), [&*themes::all_themes()[9].slug]);
             assert_eq!(window.actions.len(), 1);
         }
     }
@@ -1277,7 +1277,7 @@ mod tests {
         assert_eq!(window.actions, [], "while it is held");
 
         window.settle();
-        assert_eq!(pointed_previews(&window), [themes::all_themes()[10].slug]);
+        assert_eq!(pointed_previews(&window), [&*themes::all_themes()[10].slug]);
         assert_eq!(window.actions.len(), 1);
     }
 
@@ -1301,19 +1301,22 @@ mod tests {
         window.frame_after(0.05, Vec::new());
         assert_eq!(window.actions, [], "under 200 ms");
         window.frame_after(0.025, Vec::new());
-        assert_eq!(pointed_previews(&window), [themes[4].slug]);
+        assert_eq!(pointed_previews(&window), [&*themes[4].slug]);
 
         window.settle();
         assert_eq!(window.actions.len(), 1);
         assert_eq!(window.repaint, Duration::MAX, "nothing waits");
 
         // Moving within one row sends nothing more.
-        window.hover_row(DARK, themes[6].name);
-        let row = window.row(DARK, themes[6].name);
+        window.hover_row(DARK, &themes[6].name);
+        let row = window.row(DARK, &themes[6].name);
         let within = window.bounds(row).center() + egui::vec2(20.0, 1.0);
         window.frame_after(0.3, vec![Event::PointerMoved(within)]);
         window.settle();
-        assert_eq!(pointed_previews(&window), [themes[4].slug, themes[6].slug]);
+        assert_eq!(
+            pointed_previews(&window),
+            [&*themes[4].slug, &*themes[6].slug]
+        );
     }
 
     #[test]
@@ -1342,7 +1345,7 @@ mod tests {
         window.frame(pressed(Key::Enter, false));
         assert_eq!(
             window.previewed(),
-            Some(pointed(themes::all_themes()[1].slug))
+            Some(pointed(&themes::all_themes()[1].slug))
         );
 
         // By a click, in the frame it is released.
@@ -1434,7 +1437,7 @@ mod tests {
                     DARK => &window.theme().dark_name,
                     _ => &window.theme().light_name,
                 };
-                assert_eq!(slug, themes[chosen].slug, "list {list} {keys:?}");
+                assert_eq!(*slug, themes[chosen].slug, "list {list} {keys:?}");
                 assert_eq!(focused_at(&window, &rows), Some(focused), "{keys:?}");
             }
         }
@@ -1563,7 +1566,7 @@ mod tests {
                     _ => &window.theme().light_name,
                 };
                 let default = [DEFAULT, "catppuccin-latte"][list];
-                let expected = chosen.map_or(default, |at| themes::all_themes()[at].slug);
+                let expected = chosen.map_or(default, |at| &*themes::all_themes()[at].slug);
                 assert_eq!(slug, expected, "{case}");
             }
         }
@@ -1713,11 +1716,11 @@ mod tests {
         window.settle();
         assert_eq!(window.actions, []);
 
-        let row = window.row(DARK, themes::all_themes()[3].name);
+        let row = window.row(DARK, &themes::all_themes()[3].name);
         let nudged = window.bounds(row).center() + egui::vec2(1.0, 0.0);
         window.frame(vec![Event::PointerMoved(nudged)]);
         window.settle();
-        assert_eq!(pointed_previews(&window), [themes::all_themes()[3].slug]);
+        assert_eq!(pointed_previews(&window), [&*themes::all_themes()[3].slug]);
 
         // The pointer was used last, so its return needs no movement.
         window.frame(vec![Event::PointerGone]);
@@ -1727,7 +1730,7 @@ mod tests {
         window.settle();
         assert_eq!(
             window.previewed(),
-            Some(pointed(themes::all_themes()[5].slug))
+            Some(pointed(&themes::all_themes()[5].slug))
         );
     }
 
@@ -1782,7 +1785,7 @@ mod tests {
     }
 
     fn last_theme() -> &'static str {
-        themes::all_themes().last().expect("there are themes").name
+        &themes::all_themes().last().expect("there are themes").name
     }
 
     #[test]
@@ -1977,7 +1980,7 @@ mod tests {
         let first = themes::all_themes()[0];
         let toml = format!("[theme]\ndark_name = \"{}\"\n", first.slug);
         let mut window = Window::open(&toml);
-        let row = window.row(DARK, first.name);
+        let row = window.row(DARK, &first.name);
         window.tab_to(window.control("Auto (follow OS)"));
 
         window.press(&[(Key::Tab, Modifiers::NONE)]);
@@ -2158,7 +2161,7 @@ mod tests {
             let top = |text, nth| window.painted(text, nth).place.top();
             let sample = top("ANSI Colors:", 0);
             assert!(top(label, 0) < sample, "{mode}");
-            assert!(sample < top(themes::all_themes()[0].name, list), "{mode}");
+            assert!(sample < top(&themes::all_themes()[0].name, list), "{mode}");
             let samples = window.painted.iter().filter(|p| p.text == "ANSI Colors:");
             assert_eq!(samples.count(), 1, "{mode}");
         }

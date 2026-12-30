@@ -1303,7 +1303,7 @@ impl freminal_windowing::App for FreminalGui {
             let theme = self.shown_theme(os_scheme);
             rendering::set_egui_options(
                 ctx,
-                theme.palette,
+                &theme.palette,
                 self.config.ui.background_opacity,
                 &self.gui_theme,
             );
@@ -1698,7 +1698,7 @@ impl freminal_windowing::App for FreminalGui {
             // theme being previewed in Settings, not just the committed config.
             let theme = self.windows.get(&window_id).map_or_else(
                 || {
-                    self.preview_theme.unwrap_or_else(|| {
+                    self.preview_theme.clone().unwrap_or_else(|| {
                         EffectiveTheme::resolve(&self.config.theme, ColorScheme::Light).palette
                     })
                 },
@@ -4229,7 +4229,7 @@ impl freminal_windowing::App for FreminalGui {
             };
             if has_multiple_panes && zoomed_pane.is_none() {
                 let painter = ui.painter();
-                let ink = PaneBorderInk::of(self.chrome_palette(&win), keyboard_audience);
+                let ink = PaneBorderInk::of(&self.chrome_palette(&win), keyboard_audience);
 
                 // Rect of the currently focused pane; used to decide which
                 // divider segments border it. Converted once here (rather
@@ -5306,7 +5306,7 @@ impl FreminalGui {
 
     /// Follow an operating-system light/dark change that `win`'s frame saw.
     pub(super) fn follow_os_scheme_in_frame(&self, win: &mut PerWindowState, scheme: ColorScheme) {
-        win.follow_os_color_scheme(scheme, &self.config.theme, self.preview_theme);
+        win.follow_os_color_scheme(scheme, &self.config.theme, self.preview_theme.as_ref());
     }
 
     /// Bring the egui style of `win` up to the theme its chrome is drawn in.
@@ -5331,16 +5331,16 @@ impl FreminalGui {
             color: chrome_theme.background,
             opacity: bg_opacity,
         };
-        let changed = match win.style_cache {
+        let changed = match &win.style_cache {
             Some((prev_theme, prev_opacity, prev_gui_theme)) => {
-                !std::ptr::eq(prev_theme, chrome_theme)
+                *prev_theme != chrome_theme
                     || prev_opacity.to_bits() != bg_opacity.to_bits()
-                    || prev_gui_theme != gui_theme
+                    || *prev_gui_theme != gui_theme
             }
             None => true,
         };
         let restyle = if changed {
-            rendering::update_egui_theme(ctx, chrome_theme, bg_opacity, &gui_theme);
+            rendering::update_egui_theme(ctx, &chrome_theme, bg_opacity, &gui_theme);
             win.style_cache = Some((chrome_theme, bg_opacity, gui_theme));
             ChromeRestyle::Restyled
         } else {
@@ -5775,7 +5775,7 @@ impl FreminalGui {
         let theme = EffectiveTheme::resolve(&self.config.theme, os_color_scheme);
         rendering::set_egui_options(
             ctx,
-            theme.palette,
+            &theme.palette,
             self.config.ui.background_opacity,
             &self.gui_theme,
         );
@@ -10200,12 +10200,12 @@ mod window_theme_tests {
         let (mut gui, windows) = gui_with_windows(&config, &[1]);
         let pane = pane_mut(&mut gui, WindowId::for_test(1), windows[0][0].0);
         let mut snap = TerminalSnapshot::empty();
-        snap.theme = &DRACULA;
+        snap.theme = (&DRACULA).into();
         pane.arc_swap.store(Arc::new(snap));
         gui
     }
 
-    fn chrome_theme(gui: &FreminalGui) -> &'static ThemePalette {
+    fn chrome_theme(gui: &FreminalGui) -> freminal_common::themes::SharedTheme {
         gui.chrome_palette(&gui.windows[&WindowId::for_test(1)])
     }
 
@@ -10229,10 +10229,37 @@ mod window_theme_tests {
     #[test]
     fn a_previewed_theme_recolours_the_window() {
         let mut gui = gui_with_a_themed_focused_pane();
-        gui.preview_theme = Some(&NORD);
+        gui.preview_theme = Some((&NORD).into());
 
         assert_eq!(chrome_theme(&gui).slug, NORD.slug);
         assert!(cleared_to(&gui, &NORD));
+    }
+
+    #[test]
+    fn the_chrome_is_restyled_for_new_colours_and_not_for_an_equal_copy() {
+        let mut gui = gui_with_a_themed_focused_pane();
+        let ctx = egui::Context::default();
+        let window_id = WindowId::for_test(1);
+        let mut win = gui.windows.remove(&window_id).expect("the window");
+        let first = gui.style_window_chrome(&ctx, &mut win);
+        assert_eq!(first.restyle, crate::gui::app_impl::ChromeRestyle::Restyled);
+
+        gui.preview_theme = Some(Arc::new(CATPPUCCIN_MOCHA).into());
+        let copied = gui.style_window_chrome(&ctx, &mut win);
+        assert_eq!(
+            copied.restyle,
+            crate::gui::app_impl::ChromeRestyle::Unchanged
+        );
+
+        let mut palette = CATPPUCCIN_MOCHA;
+        palette.background = (1, 2, 3);
+        gui.preview_theme = Some(Arc::new(palette).into());
+        let recoloured = gui.style_window_chrome(&ctx, &mut win);
+        assert_eq!(
+            recoloured.restyle,
+            crate::gui::app_impl::ChromeRestyle::Restyled
+        );
+        assert_eq!(recoloured.window_fill.color, (1, 2, 3));
     }
 }
 

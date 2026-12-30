@@ -8,16 +8,16 @@
 
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::ThemeConfig;
-use freminal_common::themes::{self, ThemePalette};
+use freminal_common::themes::{self, SharedTheme};
 
 /// The palette and colour scheme a window shows.
 ///
 /// With `[theme] mode = "dark"` or `"light"` that mode decides both; with
 /// `"auto"` the operating system's preference does.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct EffectiveTheme {
     /// The active palette (`dark_name` or `light_name`).
-    pub(super) palette: &'static ThemePalette,
+    pub(super) palette: SharedTheme,
     /// The effective colour scheme (`CSI ? 996 n`, `?2031`).
     pub(super) color_scheme: ColorScheme,
 }
@@ -27,7 +27,8 @@ impl EffectiveTheme {
     pub(super) fn resolve(theme: &ThemeConfig, os_preference: ColorScheme) -> Self {
         Self {
             palette: themes::by_slug(theme.active_slug(os_preference))
-                .unwrap_or(&themes::CATPPUCCIN_MOCHA),
+                .unwrap_or(&themes::CATPPUCCIN_MOCHA)
+                .into(),
             color_scheme: theme.mode.color_scheme(os_preference),
         }
     }

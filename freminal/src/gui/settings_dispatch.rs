@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
-use freminal_common::themes::ThemePalette;
+use freminal_common::themes::SharedTheme;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::WindowId;
 use tracing::{error, warn};
@@ -259,7 +259,7 @@ impl FreminalGui {
                 || win.color_scheme(new_cfg.theme.mode) != win.color_scheme(self.config.theme.mode);
             if global_changed || presets_changed || preview_showing.is_some() {
                 let effective = win.effective_theme(&new_cfg.theme);
-                win.send_theme(ThemePush::Effective(effective));
+                win.send_theme(&ThemePush::Effective(effective));
                 win.invalidate_theme_caches();
             }
         }
@@ -757,7 +757,8 @@ impl FreminalGui {
                 let Some(slug) = &diff.theme_slug else {
                     return ThemePanes::Untouched;
                 };
-                let Some(theme) = freminal_common::themes::by_slug(slug) else {
+                let Some(theme) = freminal_common::themes::by_slug(slug).map(SharedTheme::from)
+                else {
                     error!(
                         "Settings preview: unknown theme slug '{slug}'; leaving chrome unchanged"
                     );
@@ -766,15 +767,15 @@ impl FreminalGui {
                 // Drive chrome styling from this preview theme immediately
                 // and deterministically (the per-frame style hook reads
                 // `self.preview_theme`), independent of the PTY round-trip.
-                self.preview_theme = Some(theme);
-                self.push_theme_preview(theme, current.as_deref());
+                self.preview_theme = Some(theme.clone());
+                self.push_theme_preview(&theme, current.as_deref());
             }
             PreviewTrigger::Revert => {
                 if self.preview_theme.take().is_none() {
                     return ThemePanes::Untouched;
                 }
                 for win in with_current(self.windows.values_mut(), current) {
-                    win.send_theme(ThemePush::Effective(
+                    win.send_theme(&ThemePush::Effective(
                         win.effective_theme(&self.config.theme),
                     ));
                     win.invalidate_theme_caches();
@@ -788,10 +789,10 @@ impl FreminalGui {
     /// *buffer* re-themes too (its renderer reads the snapshot's theme, set on
     /// the PTY side). A pane whose preset sets the theme for its window's
     /// committed colour scheme keeps it.
-    fn push_theme_preview(&self, palette: &'static ThemePalette, current: Option<&PerWindowState>) {
+    fn push_theme_preview(&self, palette: &SharedTheme, current: Option<&PerWindowState>) {
         for win in with_current(self.windows.values(), current) {
-            win.send_theme(ThemePush::Preview {
-                palette,
+            win.send_theme(&ThemePush::Preview {
+                palette: palette.clone(),
                 scheme: win.color_scheme(self.config.theme.mode),
             });
         }
@@ -2147,7 +2148,7 @@ mod tests {
         let nord = themes::by_slug("nord").expect("a built-in theme");
 
         let committed = gui.applied_preview.clone();
-        let _ = preview(&mut gui, nord.slug);
+        let _ = preview(&mut gui, &nord.slug);
         assert_eq!(
             seen(&panes),
             [vec![], vec!["theme Nord".to_owned()], vec![]]
@@ -2227,10 +2228,11 @@ mod tests {
     }
 
     /// The theme each window draws its chrome with.
-    fn chrome(gui: &crate::gui::FreminalGui) -> [&'static str; 2] {
+    fn chrome(gui: &crate::gui::FreminalGui) -> [std::borrow::Cow<'static, str>; 2] {
         [1, 2].map(|n| {
             gui.chrome_palette(&gui.windows[&WindowId::for_test(n)])
                 .name
+                .clone()
         })
     }
 
@@ -2449,7 +2451,7 @@ mod tests {
         let (gui, panes) = three_looks(ThemeMode::Light);
         let nord = themes::by_slug("nord").expect("a built-in theme");
 
-        gui.push_theme_preview(nord, None);
+        gui.push_theme_preview(&nord.into(), None);
 
         assert_eq!(
             seen(&panes),
@@ -2469,7 +2471,7 @@ mod tests {
             win.os_color_scheme = ColorScheme::Dark;
         }
 
-        gui.push_theme_preview(nord, None);
+        gui.push_theme_preview(&nord.into(), None);
 
         assert_eq!(
             seen(&panes),
@@ -2481,8 +2483,8 @@ mod tests {
     fn applying_after_a_preview_corrects_every_pane_even_one_whose_palette_is_unchanged() {
         let (mut gui, panes) = three_looks(ThemeMode::Dark);
         let nord = themes::by_slug("nord").expect("a built-in theme");
-        gui.preview_theme = Some(nord);
-        gui.push_theme_preview(nord, None);
+        gui.preview_theme = Some(nord.into());
+        gui.push_theme_preview(&nord.into(), None);
         drop(seen(&panes));
 
         // The applied theme is the one that was committed all along.
