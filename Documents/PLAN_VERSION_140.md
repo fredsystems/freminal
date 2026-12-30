@@ -64,8 +64,8 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | --- | ------------------------------------ | ------ | ------------- | --------------------- |
 | 260 | v0.14.0 UI and Action Foundation     | Medium | Complete      | None                  |
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
-| 78  | Profiles + Quick Profile Switching   | Large  | In progress   | Task 260              |
-| 79  | Theme Preview + Colour Picker        | Medium | Planned       | Tasks 260, 261        |
+| 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
+| 79  | Theme Preview + Colour Picker        | Medium | In progress   | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
@@ -76,7 +76,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
-| 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
+| 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
