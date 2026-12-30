@@ -80,7 +80,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
-| 271 | Line Feed With Left/Right Margins    | Small  | In progress   | Tasks 213, 195, 207   |
+| 271 | Line Feed With Left/Right Margins    | Small  | In progress   | 142, 195, 207, 213    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -6276,6 +6276,9 @@ while it ran. The probe is not committed. One run each.
 - **The audit's 0.5 to 0.6 ms for each line feed was right** for wide margins.
 - **Half the screen is now the worst case**, because the cost follows whichever is fewer, the cells inside the margins
   or those outside. See `271.C1` for the seconds that remain.
+- **Text sizing blocks (OSC 66) add to it.** With one block on each row, outside the margins, a line feed takes 31.5 µs
+  at half width and 23.2 µs at 11 to 290 (timed by the reviewer over 4,000 line feeds), because `raised_block_marks`
+  reads every margin cell of a marked row. A full batch at half width would then take about 8.4 s (derived).
 - **The stall stays in one pane (`R271.1` stands).** A second consumer thread answered queries throughout. Before the
   fix its median reply took 0.03 ms (wide) and 0.01 ms (half) while the first was busy, no worse than idle. The slowest
   was 52 ms, on a machine busy with other work; after the fix, on a quiet one, 0.07 ms. The probe has no window. That
@@ -6293,13 +6296,27 @@ is redrawn. Five minutes on the new code (123,618 inputs) found nothing. No new 
 ### Task 271 cleanup entries
 
 - **`271.C1` — a batch of output has no time limit.** _Found:_ 271.2. _Impact:_ a flood of line feeds with margins at
-  half of a 300x120 screen still holds Ctrl-C and that pane's updates for up to 5.7 s for each batch. Any other control
+  half of a 300x120 screen still holds Ctrl-C and that pane's updates for 5.7 s for each batch, and about 8.4 s
+  (derived) with a text sizing block on each row. Any other control
   that is slow for its size does the same. _Scope:_ `drain_pty_reads` and the consumer loop in `freminal/src/gui/pty.rs`.
   _Approach:_ stop taking reads once a batch has run for a set time, then publish and read keys. The time is checked
   between reads, so a batch can overrun by one read (4,096 line feeds, 88 ms here). _Verification:_ the
   probe above as a test that counts reads for each batch with a clock the test controls, and the flood benchmarks
   unchanged. _Status:_ outside this task's scope. Proposed to the orchestrator as its own v0.14.0 task; it needs a
   number from them.
+
+### Task 271 final review
+
+Nothing blocking. The reviewer also ran the old and new emulator side by side for 60,000 random sessions with no
+difference. Each finding and what was done:
+
+- **R1** — "at most" was wrong once rows hold text sizing blocks: the changelog, the measurements and `271.C1` corrected.
+- **R2** — `Row::put_cell` had only test callers left, and a comment beside it was out of date: both fixed.
+- **R3** — the comparison test left out placements and row width: added.
+- **R4** and **R5** — two of its counters were swapped for a scroll down, and two did not say what they show: fixed.
+- **R6** — `Row::swap_columns` did not say that both rows have the same width: stated, and checked in debug builds.
+- **R7** — Task 142 was missing from the dependencies: added.
+- **R8** — two helpers used a different spelling of the same visibility: made the same.
 
 ---
 

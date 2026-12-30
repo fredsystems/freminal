@@ -3,6 +3,6 @@ area = "terminal"
 summary = "Scrolling between left and right margins, as a side-by-side split in tmux can do, takes far less time."
 details = """
 A program that set left and right margins and then printed very many line feeds could stop its pane from updating or
-answering keys, Ctrl-C included, for over two minutes on a large window. The same output now takes about six seconds at
-most on the same machine. Other panes were not affected.
+answering keys, Ctrl-C included, for over two minutes on a large window. In the same test the longest wait is now
+about six seconds. Other panes were not affected.
 """

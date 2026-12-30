@@ -388,7 +388,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | In progress | None (from the 83a audit)     |
 | 269 | Fuzz Coverage of Buffer Consumers           | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
 | 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | In progress | None (from Task 269)          |
-| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | In progress | Tasks 213, 195, 207; from 269 |
+| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | In progress | 142, 195, 207, 213; from 269  |
 | 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | In progress | Lands in Task 270 (R270.5)    |
 
 ---
