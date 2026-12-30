@@ -774,6 +774,7 @@ mod tests {
             dark_theme: Some("dracula".to_owned()),
             light_theme: Some("catppuccin-latte".to_owned()),
             bell: Some(BellMode::Audio),
+            ligatures: None,
             shell: Some("/bin/zsh".to_owned()),
             command: Some("ssh build-host".to_owned()),
             env: PresetEnv::new(BTreeMap::from([

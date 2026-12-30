@@ -1044,12 +1044,15 @@ limit = 10000
 #   light_theme - theme used when the light theme applies, as for [theme] light_name
 #                 (both take a built-in theme's slug or a custom theme's name)
 #   bell        - "visual", "none", "audio" or "both", as for [bell] mode
+#   ligatures   - true or false, whether font ligatures such as -> and != are
+#                 drawn, as for [font] ligatures
 #   shell       - path of the shell program to start
 #   command     - command typed into the shell once it has started
 #   env         - extra environment variables for the pane, names to strings
 #
-# A theme, bell or shell key that is left out keeps the global setting. Without
-# command nothing is typed, and without env no variables are added.
+# A theme, bell, ligatures or shell key that is left out keeps the global
+# setting. Without command nothing is typed, and without env no variables are
+# added.
 #
 # When more than one config file has [presets], the last one read replaces the
 # others whole, so adding one preset of your own hides any the system file
@@ -1065,6 +1068,7 @@ limit = 10000
 # command = "ssh build-host"
 # env = { AWS_PROFILE = "work" }
 # bell = "none"
+# ligatures = false
 # dark_theme = "dracula"
 # light_theme = "catppuccin-latte"
 

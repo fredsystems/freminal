@@ -31,6 +31,9 @@ pub struct Preset {
     /// What happens when a program rings the terminal bell: `"visual"`, `"none"`, `"audio"` or `"both"`. When left out, the global setting applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bell: Option<BellMode>,
+    /// Whether font ligatures are drawn (multi-character symbols such as `->` and `!=`): `true` or `false`, as for `[font] ligatures`. When left out, the global setting applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ligatures: Option<bool>,
     /// The path of the shell program to start. When left out, the global setting applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
@@ -83,6 +86,7 @@ impl fmt::Debug for Preset {
             dark_theme,
             light_theme,
             bell,
+            ligatures,
             shell,
             command,
             env,
@@ -91,6 +95,7 @@ impl fmt::Debug for Preset {
             .field("dark_theme", dark_theme)
             .field("light_theme", light_theme)
             .field("bell", bell)
+            .field("ligatures", ligatures)
             .field("shell", shell)
             .field("command", &HiddenValue(command.as_deref()))
             .field("env", env)
@@ -511,6 +516,7 @@ mod tests {
             dark_theme: Some("dracula".to_owned()),
             light_theme: Some("catppuccin-latte".to_owned()),
             bell: Some(BellMode::None),
+            ligatures: Some(false),
             shell: Some("/bin/zsh".to_owned()),
             command: Some("ssh build-host".to_owned()),
             env: PresetEnv::new(BTreeMap::from([(
@@ -539,6 +545,7 @@ mod tests {
             "command = \"ssh build-host\"\n",
             "env = { AWS_PROFILE = \"work\" }\n",
             "bell = \"none\"\n",
+            "ligatures = false\n",
             "dark_theme = \"dracula\"\n",
             "light_theme = \"catppuccin-latte\"\n",
         ));
@@ -570,6 +577,58 @@ mod tests {
         let (loaded, _warnings) = load_config_layers(&[path]).expect("load");
 
         assert_eq!(loaded.presets, cfg.presets);
+    }
+
+    #[test]
+    fn on_off_and_unset_ligatures_stay_distinct_through_a_save_and_reload() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let cases = [("on", Some(true)), ("off", Some(false)), ("unset", None)];
+        let mut cfg = Config::default();
+        for (name, ligatures) in cases {
+            cfg.presets.by_name.insert(
+                name.to_owned(),
+                Preset {
+                    ligatures,
+                    ..Preset::default()
+                },
+            );
+        }
+
+        save_config(&cfg, Some(&path)).expect("save");
+        let saved: toml::Table =
+            toml::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        let (loaded, _warnings) = load_config_layers(&[path]).expect("load");
+
+        for (name, ligatures) in cases {
+            assert_eq!(
+                loaded.presets.get(name).expect(name).ligatures,
+                ligatures,
+                "{name}"
+            );
+            // `[font]` has a key of the same name, so look under the preset only.
+            assert_eq!(
+                saved["presets"][name]
+                    .get("ligatures")
+                    .and_then(toml::Value::as_bool),
+                ligatures,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn ligatures_of_the_wrong_type_are_rejected_without_quoting_them() {
+        let error = Config::from_toml_str("[presets.work]\nligatures = \"SECRET\"\n")
+            .expect_err("a string is not a toggle");
+
+        let shown = error.to_string();
+        assert!(
+            shown.contains("presets.work.ligatures: invalid type: string, expected a boolean"),
+            "{shown}"
+        );
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(!format!("{error:?}").contains("SECRET"));
     }
 
     #[test]

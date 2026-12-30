@@ -5140,6 +5140,7 @@ mode = "none"
             dark_theme: Some("dracula".to_owned()),
             light_theme: Some("catppuccin-latte".to_owned()),
             bell: Some(BellMode::Both),
+            ligatures: Some(false),
             shell: Some("/bin/zsh".to_owned()),
             command: Some("ssh build-host".to_owned()),
             env: PresetEnv::new(std::collections::BTreeMap::from([(

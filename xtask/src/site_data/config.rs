@@ -219,7 +219,7 @@ const SECTION_POINTERS: [(&str, &str); 3] = [
     // A map from preset names to presets.
     (
         "presets",
-        " Each preset may set `dark_theme`, `light_theme`, `bell`, `shell`, `command` and `env`. See [Presets](/docs/configuration/#presets).",
+        " Each preset may set `dark_theme`, `light_theme`, `bell`, `ligatures`, `shell`, `command` and `env`. See [Presets](/docs/configuration/#presets).",
     ),
     // A map from theme names to themes. Its doc comment names the keys.
     (
