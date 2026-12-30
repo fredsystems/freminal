@@ -41,11 +41,23 @@
 //! no keys, ignores clicks, and does not take the lack of focus for the user
 //! leaving it.
 //!
-//! One key also serves one dialog. What acts on `Enter` or `Escape` takes the
-//! press out of the frame's events, so that nothing drawn later acts on it,
-//! and acts on a first press only, so that a key still held as one dialog
-//! closes does nothing to the next. The terminal is unaffected: it reads the
+//! One key also serves one dialog among those three, the menus of the menu and
+//! tab bars, and a tab drag. Each takes the `Enter` or `Escape` that is its own
+//! out of the frame's events, so that nothing drawn later acts on it too: an
+//! open menu takes both, and what ranks above the menus is kept from them while
+//! they draw. The three dialogs also act on a first press only, so that a key
+//! still held as one closes does nothing to the next; a menu and a tab drag do
+//! not tell a repeat from a press. The terminal is unaffected: it reads the
 //! frame's raw events.
+//!
+//! The other overlays do not all follow that. A consent prompt reads its keys
+//! and leaves them in the events. Every prompt but the protocol one counts a
+//! repeated `Escape`, and the close and paste prompts a repeated `Enter` too.
+//! The filterable lists and the command-history list take their keys out, but
+//! act on a repeated `Escape`; so does the search bar, which leaves it in.
+//!
+//! Letters typed while a menu is open over the Save Layout prompt go into the
+//! name, since the menu uses none.
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
@@ -451,21 +463,43 @@ pub(super) fn take_typed_text(input: &mut egui::InputState) {
     input.events.retain(|event| !is_typed_text(event));
 }
 
+/// Drop the space that a press of `Space` types, where that press chose a menu
+/// entry which opens an editor: it is not input for the editor. The rest of the
+/// frame's events are left as they are.
+pub(super) fn drop_space_of_press(input: &mut egui::InputState) {
+    let Some(press) = input
+        .events
+        .iter()
+        .position(|event| is_press_of(event, egui::Key::Space))
+    else {
+        return;
+    };
+    let typed = input
+        .events
+        .iter()
+        .skip(press)
+        .position(|event| matches!(event, egui::Event::Text(text) if text == " "));
+    if let Some(after) = typed {
+        input.events.remove(press + after);
+    }
+}
+
 /// Key presses kept out of a frame's events while a menu draws, each with the
 /// place it was in.
 #[must_use = "they are to be put back with `restore_keys`"]
 pub(super) struct WithheldKeys(Vec<(usize, egui::Event)>);
 
 /// Keep the presses of the keys that belong to something ranking above the
-/// menus out of this frame's events, so that no menu acts on them: a prompt has
-/// `Enter` and `Escape`, a tab drag has `Escape`. [`restore_keys`] puts them
-/// back.
+/// menus out of this frame's events, so that no menu or bar button acts on
+/// them: a prompt has `Enter`, `Escape` and `Space` (which presses a focused
+/// button as `Enter` does), a tab drag has `Escape`. [`restore_keys`] puts them
+/// back. The text a `Space` types is left where it is.
 pub(super) fn withhold_from_menus(
     input: &mut egui::InputState,
     win: &PerWindowState,
 ) -> WithheldKeys {
     let above: &[egui::Key] = if win.consent.is_open() {
-        &[egui::Key::Enter, egui::Key::Escape]
+        &[egui::Key::Enter, egui::Key::Escape, egui::Key::Space]
     } else if win.dragging_tab.is_some() {
         &[egui::Key::Escape]
     } else {

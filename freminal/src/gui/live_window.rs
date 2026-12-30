@@ -2834,7 +2834,7 @@ mod tests {
         use super::*;
         use crate::gui::close_guard::CloseScope;
         use crate::gui::consent::ConsentQueue;
-        use crate::gui::consent::{BroadcastPrompt, ClosePrompt, PastePrompt};
+        use crate::gui::consent::{BroadcastPrompt, ClosePrompt, ConsentRequest, PastePrompt};
         use crate::gui::group_editor::editor_layer;
         use crate::gui::icons::ChromeIcon;
         use crate::gui::menu::{ABOUT_TITLE, SAVE_LAYOUT_TITLE};
@@ -3656,7 +3656,12 @@ mod tests {
         /// Press `Tab` until the menu entry `label` has the focus.
         fn focus_entry(live: &mut Live, label: &str) {
             let at = live.settle().at(label);
-            for _ in 0..40 {
+            focus_at(live, at, label);
+        }
+
+        /// Press `Tab` until what is at `at`, named `what`, has the focus.
+        fn focus_at(live: &mut Live, at: Pos2, what: &str) {
+            for _ in 0..120 {
                 let focused = live.ctx.memory(egui::Memory::focused);
                 let on_it = focused
                     .and_then(|id| egui::Context::read_response(&live.ctx, id))
@@ -3666,7 +3671,7 @@ mod tests {
                 }
                 live.frame(tap_released(Key::Tab, Modifiers::NONE));
             }
-            panic!("{label} never had the focus");
+            panic!("{what} never had the focus");
         }
 
         // The press opens the editor and its repeats arrive in it.
@@ -3733,8 +3738,8 @@ mod tests {
                     under.open(dialog);
                     for _ in 0..5 {
                         under.live.frame(vec![press(key, Modifiers::NONE, true)]);
-                        // Typed while the key is still down.
                     }
+                    // Typed while the key is still down.
                     under
                         .live
                         .frame(vec![text("de"), press(key, Modifiers::NONE, true)]);
@@ -4166,6 +4171,388 @@ mod tests {
         enum ListDrawn {
             NotYet,
             Before,
+        }
+
+        const SPACE_AND_ENTER: [(Key, Modifiers); 3] = [
+            (Key::Enter, Modifiers::NONE),
+            (Key::Enter, CTRL),
+            (Key::Space, Modifiers::NONE),
+        ];
+
+        /// What a tab bar or menu entry could change.
+        fn tabs_and_editors(live: &Live) -> (usize, usize, bool, bool, bool) {
+            (
+                live.win.tabs.tab_count(),
+                live.win.tabs.active_index(),
+                live.win.renaming_tab.is_some(),
+                live.win.group_editor.is_some(),
+                menu_is_open(live),
+            )
+        }
+
+        /// A window with `menu` open over the terminal, and an entry of it.
+        fn with_menu(menu: Menu) -> (Live, &'static str) {
+            let mut live = Live::new(2);
+            if matches!(menu, Menu::Overflow) {
+                for _ in 0..30 {
+                    open_unsettled(&mut live, KeyAction::NewTab);
+                }
+                live.settle();
+            }
+            live.keys_sent();
+            let shown = live.settle();
+            let entry = match menu {
+                Menu::Bar => {
+                    live.click(shown.at("Tab"));
+                    "New Tab"
+                }
+                Menu::Tab => {
+                    let at = shown.at("tab-a");
+                    live.frame(vec![Event::PointerMoved(at)]);
+                    live.frame(vec![secondary(at, true), secondary(at, false)]);
+                    "Rename Tab\u{2026}"
+                }
+                Menu::Overflow => {
+                    live.click(shown.at(ChromeIcon::ChevronDown.rich_text().text()));
+                    "tab-b"
+                }
+            };
+            live.settle();
+            assert!(menu_is_open(&live), "setup: {menu:?}");
+            (live, entry)
+        }
+
+        #[test]
+        fn a_key_on_a_focused_menu_entry_under_a_prompt_leaves_it_alone() {
+            let mut failures = Vec::new();
+            for menu in [Menu::Bar, Menu::Tab, Menu::Overflow] {
+                for (key, modifiers) in SPACE_AND_ENTER {
+                    let context = format!("{menu:?}: {key:?} {modifiers:?}");
+                    let (mut live, entry) = with_menu(menu);
+                    focus_entry(&mut live, entry);
+                    open_prompt(&mut live, Cover::Broadcast);
+                    live.settle();
+                    let before = tabs_and_editors(&live);
+                    assert!(before.4, "setup: {context}");
+                    live.frame(key_events(key, modifiers));
+                    live.settle();
+                    let after = tabs_and_editors(&live);
+                    if after != before {
+                        failures.push(format!("{context}: {before:?} to {after:?}"));
+                        continue;
+                    }
+                    // `Enter` answers this prompt, and `Space` does not.
+                    assert_eq!(live.win.consent.is_open(), key == Key::Space, "{context}");
+                    assert_eq!(per_pane(&live), nothing(), "{context}");
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// A button of the menu bar or the tab bar that is not an entry of an
+        /// open menu.
+        #[derive(Debug, Clone, Copy)]
+        enum BarButton {
+            Menu,
+            Close,
+            NewTab,
+            Tab,
+        }
+
+        /// Where `button` is in a window of two tabs.
+        fn bar_button_at(live: &mut Live, button: BarButton) -> Pos2 {
+            let shown = live.settle();
+            match button {
+                BarButton::Menu => shown.at("Edit"),
+                // It paints no text: the right end of the active tab.
+                BarButton::Close => egui::pos2(233.0, shown.at("tab-a").y),
+                BarButton::NewTab => shown.at("+"),
+                BarButton::Tab => shown.at("tab-b"),
+            }
+        }
+
+        #[test]
+        fn a_key_on_a_focused_bar_button_under_a_prompt_leaves_it_alone() {
+            let mut failures = Vec::new();
+            for button in [
+                BarButton::Menu,
+                BarButton::Close,
+                BarButton::NewTab,
+                BarButton::Tab,
+            ] {
+                for (key, modifiers) in SPACE_AND_ENTER {
+                    let context = format!("{button:?}: {key:?} {modifiers:?}");
+                    // The terminal keeps `Tab` for itself, unless something
+                    // holds it: "About" does, and reads none of these keys.
+                    let held = || {
+                        let mut live = Live::new(2);
+                        live.gui.about_window_open = true;
+                        live
+                    };
+                    let mut live = held();
+                    let at = bar_button_at(&mut live, button);
+                    focus_at(&mut live, at, &context);
+                    // With no prompt the key works the button.
+                    let before = tabs_and_editors(&live);
+                    live.frame(key_events(key, modifiers));
+                    live.settle();
+                    let worked = tabs_and_editors(&live) != before || live.win.consent.is_open();
+                    assert!(worked, "setup: {context}");
+
+                    let mut live = held();
+                    focus_at(&mut live, at, &context);
+                    live.keys_sent();
+                    open_prompt(&mut live, Cover::Broadcast);
+                    live.settle();
+                    let before = tabs_and_editors(&live);
+                    live.frame(key_events(key, modifiers));
+                    live.settle();
+                    let after = tabs_and_editors(&live);
+                    if after != before {
+                        let prompt = live.win.consent.is_open();
+                        failures.push(format!(
+                            "{context}: {before:?} to {after:?}, prompt open {prompt}"
+                        ));
+                    }
+                    assert_eq!(per_pane(&live), nothing(), "{context}");
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        // The key is kept from the menus only: the prompt's own button has it.
+        #[test]
+        fn space_on_a_prompts_button_works_with_a_menu_open_under_it() {
+            for menu in [Menu::Bar, Menu::Tab, Menu::Overflow] {
+                let (mut live, _) = with_menu(menu);
+                open_prompt(&mut live, Cover::Broadcast);
+                focus_entry(&mut live, "Enable Broadcast");
+                live.frame(key_events(Key::Space, Modifiers::NONE));
+                live.settle();
+                assert!(!live.win.consent.is_open(), "{menu:?}");
+            }
+        }
+
+        #[test]
+        fn a_prompts_text_field_gets_its_space_with_a_menu_open_under_it() {
+            for menu in [Menu::Bar, Menu::Tab, Menu::Overflow] {
+                let (mut live, _) = with_menu(menu);
+                open_prompt(&mut live, Cover::Paste);
+                focus_entry(&mut live, "Edit and Paste");
+                live.frame(key_events(Key::Space, Modifiers::NONE));
+                live.settle();
+                live.frame(key_events(Key::Space, Modifiers::NONE));
+                live.settle();
+                let ran = live.frame(tap_released(Key::Enter, CTRL));
+                let ConsentOutcome::Confirmed(ConsentRequest::Paste(paste)) = ran.consent else {
+                    panic!("{menu:?}: {:?}", ran.consent);
+                };
+                let pasted = paste.confirmed_payload();
+                assert_eq!(pasted.len(), "sudo ls ".len(), "{menu:?}: {pasted:?}");
+                assert_eq!(pasted.replacen(' ', "", 2), "sudols", "{menu:?}");
+            }
+        }
+
+        /// A menu entry that opens an editor.
+        #[derive(Debug, Clone, Copy)]
+        enum Opener {
+            GroupFromBar,
+            GroupFromTab,
+            RenameFromTab,
+            SaveFromLayouts,
+        }
+
+        const OPENERS: [Opener; 4] = [
+            Opener::GroupFromBar,
+            Opener::GroupFromTab,
+            Opener::RenameFromTab,
+            Opener::SaveFromLayouts,
+        ];
+
+        /// A window with `opener`'s entry focused in its open menu.
+        fn on_opener(opener: Opener) -> Live {
+            let mut live = Live::new(2);
+            live.keys_sent();
+            let shown = live.settle();
+            match opener {
+                Opener::GroupFromBar => {
+                    live.click(shown.at("Tab"));
+                    focus_entry(&mut live, "Add Tab to New Group");
+                }
+                Opener::GroupFromTab | Opener::RenameFromTab => {
+                    let at = shown.at("tab-a");
+                    live.frame(vec![Event::PointerMoved(at)]);
+                    live.frame(vec![secondary(at, true), secondary(at, false)]);
+                    let entry = if matches!(opener, Opener::GroupFromTab) {
+                        "Add Tab to New Group"
+                    } else {
+                        "Rename Tab\u{2026}"
+                    };
+                    focus_entry(&mut live, entry);
+                }
+                Opener::SaveFromLayouts => {
+                    live.click(shown.at("Layouts"));
+                    focus_entry(&mut live, "Save Layout");
+                }
+            }
+            live
+        }
+
+        /// The name in the editor `opener` opens, while it is open.
+        fn opened_name(live: &Live, opener: Opener) -> Option<String> {
+            match opener {
+                Opener::GroupFromBar | Opener::GroupFromTab => live
+                    .win
+                    .group_editor
+                    .as_ref()
+                    .map(|editor| editor.name.clone()),
+                Opener::RenameFromTab => live
+                    .win
+                    .renaming_tab
+                    .map(|_| live.win.rename_buffer.clone()),
+                Opener::SaveFromLayouts => live.gui.pending_save_layout.clone(),
+            }
+        }
+
+        /// The press of `key` with `typed` after it, in one frame.
+        fn opening_press(key: Key, typed: &[&str]) -> Vec<Event> {
+            let mut events = key_events(key, Modifiers::NONE);
+            let at = events.len() - 1;
+            for (offset, &more) in typed.iter().enumerate() {
+                events.insert(at + offset, text(more));
+            }
+            events
+        }
+
+        /// Whether `opener`'s editor is drawn in the frame its entry is chosen
+        /// in, and so reads that frame's text.
+        const fn draws_at_once(opener: Opener) -> bool {
+            matches!(opener, Opener::GroupFromBar | Opener::SaveFromLayouts)
+        }
+
+        #[test]
+        fn the_press_that_opens_an_editor_is_not_typed_into_it() {
+            let mut failures = Vec::new();
+            for opener in OPENERS {
+                let mut cases = vec![
+                    ("Enter", opening_press(Key::Enter, &[]), ""),
+                    ("Space", opening_press(Key::Space, &[]), ""),
+                ];
+                if draws_at_once(opener) {
+                    cases.extend([
+                        ("Space, ab", opening_press(Key::Space, &["ab"]), "ab"),
+                        // A second space is the user's, and so is one typed
+                        // with another key.
+                        ("Space, a space", opening_press(Key::Space, &[" "]), " "),
+                        ("Enter, a space", opening_press(Key::Enter, &[" "]), " "),
+                    ]);
+                }
+                for (what, events, typed) in cases {
+                    let context = format!("{opener:?}: {what}");
+                    let mut live = on_opener(opener);
+                    live.frame(events);
+                    live.settle();
+                    let name = opened_name(&live, opener);
+                    if name.as_deref() != Some(typed) {
+                        failures.push(format!("{context}: {name:?}, not {typed:?}"));
+                        continue;
+                    }
+                    live.frame(vec![text("z")]);
+                    live.settle();
+                    let name = opened_name(&live, opener);
+                    assert_eq!(name, Some(format!("{typed}z")), "{context}");
+                    assert_eq!(per_pane(&live), nothing(), "{context}");
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        // A click chooses the entry, so there is no press to leave out.
+        #[test]
+        fn text_typed_in_the_frame_a_click_opens_an_editor_reaches_it() {
+            let mut failures = Vec::new();
+            for opener in OPENERS.into_iter().filter(|&opener| draws_at_once(opener)) {
+                let mut live = on_opener(opener);
+                let entry = match opener {
+                    Opener::GroupFromBar | Opener::GroupFromTab => "Add Tab to New Group",
+                    Opener::RenameFromTab => "Rename Tab\u{2026}",
+                    Opener::SaveFromLayouts => "Save Layout",
+                };
+                let at = live.settle().at(entry);
+                live.frame(vec![Event::PointerMoved(at)]);
+                live.frame(vec![button(at, true)]);
+                live.frame(vec![button(at, false), text("ab")]);
+                live.settle();
+                let name = opened_name(&live, opener);
+                if name.as_deref() != Some("ab") {
+                    failures.push(format!("{opener:?}: {name:?}"));
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// What takes the focus from a rename after a prompt has been over it.
+        #[derive(Debug, Clone, Copy)]
+        enum Leaving {
+            AnotherField,
+            Click,
+            Tab,
+        }
+
+        #[test]
+        fn a_rename_that_was_covered_is_still_cancelled_by_leaving_it() {
+            for leaving in [Leaving::AnotherField, Leaving::Click, Leaving::Tab] {
+                let mut under = Under::typed(Dialog::Rename);
+                under.cover(Cover::Broadcast);
+                under.dismiss();
+                under.live.settle();
+                assert_eq!(under.seen(), seen_open("dev"), "setup: {leaving:?}");
+                match leaving {
+                    Leaving::AnotherField => {
+                        let other = egui::Id::unique("another field");
+                        under
+                            .live
+                            .ctx
+                            .memory_mut(|memory| memory.request_focus(other));
+                        under.live.frame(Vec::new());
+                    }
+                    Leaving::Click => {
+                        under.live.click(egui::pos2(900.0, 700.0));
+                    }
+                    Leaving::Tab => {
+                        under.live.frame(tap_released(Key::Tab, Modifiers::NONE));
+                    }
+                }
+                under.live.settle();
+                assert_eq!(under.seen(), seen_cancelled(), "{leaving:?}");
+            }
+        }
+
+        // The pane was held by the list and not drawn while another tab was
+        // shown, so nothing of that hold is left when it is drawn again.
+        #[test]
+        fn a_shell_left_under_a_list_takes_the_first_thing_typed_back_in_it() {
+            for list in [KeyAction::NewTabWithPreset, KeyAction::LoadLayout] {
+                let mut live = Live::new(2);
+                live.keys_sent();
+                let shell = live.focused();
+                open_unsettled(&mut live, list);
+                let shown = live.settle();
+                live.click(shown.at("tab-b"));
+                live.settle();
+                assert_eq!(live.win.tabs.active_index(), 1, "setup: {list:?}");
+                assert!(live.gui.modal_open(&live.win), "setup: {list:?} stays");
+                live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                live.settle();
+                assert!(!live.gui.modal_open(&live.win), "setup: {list:?} closed");
+                let at = live.settle().at("tab-a");
+                live.frame(vec![Event::PointerMoved(at)]);
+                live.frame(vec![button(at, true)]);
+                live.frame(vec![button(at, false), text("abc")]);
+                live.settle();
+                assert_eq!(live.win.tabs.active_index(), 0, "setup: {list:?}");
+                assert_eq!(per_pane(&live), only(shell, "abc"), "{list:?}");
+            }
         }
     }
 }

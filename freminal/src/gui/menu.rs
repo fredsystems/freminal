@@ -5,8 +5,9 @@
 
 use super::window_overlay::window_layer;
 use super::window_overlay::{
-    HeldEscape, OverlayCover, WindowOverlay, WithheldKeys, is_typed_text, restore_keys,
-    take_held_repeats, take_presses, take_presses_and_text_before, withhold_from_menus,
+    HeldEscape, OverlayCover, WindowOverlay, WithheldKeys, drop_space_of_press, is_typed_text,
+    restore_keys, take_held_repeats, take_presses, take_presses_and_text_before,
+    withhold_from_menus,
 };
 use egui;
 use freminal_common::config::TabTitlePolicy;
@@ -657,6 +658,7 @@ impl super::FreminalGui {
             .add(self.menu_button_for("Save Layout", KeyAction::SaveLayout))
             .clicked()
         {
+            ui.input_mut(drop_space_of_press);
             self.open_save_layout_prompt();
             ui.close();
         }
@@ -982,6 +984,7 @@ impl super::FreminalGui {
             .add(self.menu_button_for("Add Tab to New Group", KeyAction::AddTabToNewGroup))
             .clicked()
         {
+            ui.input_mut(drop_space_of_press);
             ui.close();
             return TabBarAction::AddToNewGroup(active);
         }

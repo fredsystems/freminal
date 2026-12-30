@@ -3894,8 +3894,7 @@ at the end.
 - **Fixed since by Task 266,** with its own steps below: a held key going on into the shell, typing in the shortcut's
   frame, a keypad key in a closing frame, a release with no press, and the tab group editor's first letter.
 - **Fixed since by Task 267,** also with its own steps: a dialog under a prompt answering the prompt's keys.
-- **A tab left with a list open loses the first letter** typed on returning to it (`FUTURE_PLANS.md` B.127). Also before,
-  with the layout list.
+- **Also fixed by Task 266:** a tab left with a list open losing the first letter typed on returning to it (was B.127).
 - **An action that is not grey may still do nothing**, such as Zoom Reset at the normal size (`FUTURE_PLANS.md` B.121).
 - **Save Layout, About and Welcome belong to the application**, so with two windows Save Layout opens in both
   (`FUTURE_PLANS.md` B.120). Also before: from reading.
@@ -6111,9 +6110,10 @@ press (`266.C3`), which tests cover. A held Paste key (`B.133`) and the missing 
   implementer; read, not run. **Home:** `FUTURE_PLANS.md` `B.133`, because the fix is in `freminal-windowing`,
   which this task does not touch, and because the record of withheld keys cannot see it.
 
-- **`266.C5` — opening an editor with Space types the space into its name.** _Found:_ whole-branch review, by probe: the
-  group is named with a single space. _Cause, from reading:_ the early focus of `R266.13`. _Fix:_ the press that opens an
-  editor is not text for it. **Scheduled here,** before the final report.
+- **`266.C5` — opening an editor with Space typed the space into its name.** _Found:_ whole-branch review, by probe: the group
+  was named with a single space. Save Layout, opened from its menu, did the same. _Fix:_ the space that the opening press
+  types is dropped. The tab's right-click menu needs nothing, because its editors first draw in the next frame.
+  **Fixed,** in its small form: see `R267.3`.
 
 ---
 
@@ -6180,13 +6180,24 @@ a fault in the code. A reviewer runs cargo in a copy of the worktree with a targ
 - **`R267.2` — every prompt needs its own key press.** A repeat must not answer a question about running pasted text that
   the user has not read, which is what the paste guard is for. It stays in the backlog as `B.135`.
 
+- **`R267.3` — `266.C5` is reduced to dropping the space.** The first version also held whatever was typed in the opening
+  frame and handed it to the editor. It was correct, and its tests showed that the text reached neither a wrong editor nor a
+  later one. It was not worth its place in a shared module: it helps only when the opening press and the next letter share a
+  frame, which a person reaches only in a stalled window, and the cost there is one letter in a name field.
+  _What is given up:_ in such a frame, letters typed after choosing Rename Tab or Add Tab to New Group from a tab's
+  right-click menu are lost, as before.
+- **`R267.4` — that lost letter gets no backlog number,** because one would declare an intent to fix it. A user reporting it
+  is the reason to look again.
+
 ### Task 267 Cleanup
 
 From the whole-branch review. All but the test in `C4` are also on `main`, by reading.
 
-- **`267.C1` — Space still works a menu under a prompt.** _Found:_ by probe: with a tab-bar menu entry focused, Space runs
-  it while the prompt stays up. _Cause:_ egui clicks a focused widget on Space as well as Enter, and only Enter and Escape
-  are kept from the menus. _Fix:_ keep Space from them too. **Scheduled here,** before the final report.
+- **`267.C1` — with a prompt open, Space reached past it and could close a tab.** _Found:_ whole-branch review, for menu
+  entries; by test it was every focused button of the menu bar and tab bar too: close a tab, open one, switch tabs, open a
+  menu. That is a destructive action taken while the user believes they are answering a question. _Cause:_ egui clicks a
+  focused widget on Space as well as Enter, and only Enter and Escape were kept from the bars. _Fix:_ Space is kept from
+  them as well. The prompt's own buttons and text field still get it. **Fixed.**
 - **`267.C2` — one Enter answers a prompt and also runs an entry of the terminal's right-click menu.** _Found:_ by probe,
   with Select All; its entries include Paste. _Cause:_ `render_context_menu` in `terminal/widget.rs` knows nothing of the
   prompt. _Fix:_ the menu is drawn disabled while anything holds the terminal, a menu or a tab drag included. A click ran
@@ -6194,8 +6205,8 @@ From the whole-branch review. All but the test in `C4` are also on `main`, by re
   it follows from the same value and is not tested. **Fixed.**
 - **`267.C3` — a held Ctrl+Enter confirms one prompt and then the next one queued.** _Found:_ by probe, with a close prompt
   and then a paste prompt. **Home:** `FUTURE_PLANS.md` `B.135`. **`R267.2`:** every prompt is to need a press of its own.
-- **`267.C4` — nothing tests that the rename editor forgets it was covered.** _Found:_ removing that line broke no test,
-  though another field taking the focus then no longer cancels a rename. **Scheduled here,** before the final report.
+- **`267.C4` — nothing tested that the rename editor forgets it was covered.** _Found:_ removing that line broke no test,
+  though another field taking the focus then no longer cancels a rename. **Fixed:** tested for another field, a click and Tab.
 
 **Left as it is:** letters typed while a menu is open over Save Layout go into the name. The menu uses Enter, Escape and
 Space, not letters, and the prompt is not covered by it.
@@ -6229,7 +6240,12 @@ sleep 5; printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'
    menu, the second the prompt. _Before:_ **fails:** one Escape does both. Measured by test.
 6. **An empty Enter.** _Do:_ in an empty Save Layout press Enter and at once type `dev`. _Expect:_ `dev`. _Before:_ fails only
    if the `d` comes in the same frame as the Enter.
-7. **How it looks.** _Do:_ look at a greyed dialog under a prompt, in a light and a dark theme. _Expect:_ it is readable and
+7. **Space past a prompt.** _Do:_ have two tabs and About open. Press Tab until the active tab's close button is focused,
+   raise the prompt, and press Space. _Expect:_ no tab closes. Then Tab to one of the prompt's own buttons: Space works it.
+   _Before:_ **fails:** the tab closes. Measured by test.
+8. **The right-click menu under a prompt.** _Do:_ open the terminal's right-click menu, raise the prompt, and click Paste
+   beside it. _Expect:_ the menu is grey and nothing is pasted. _Before:_ **fails.** Measured by test.
+9. **How it looks.** _Do:_ look at a greyed dialog under a prompt, in a light and a dark theme. _Expect:_ it is readable and
    plainly inactive. **This is a visible change;** no test judges it.
 
 ---
