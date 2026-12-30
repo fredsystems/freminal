@@ -6168,7 +6168,8 @@ reads no keys until its batch of output is finished, so a flood of line feeds st
 
 **The cost.** It is linear in the number of line feeds, but **O(H × W) for each one**, for a region of H rows and W
 columns between the margins. An ordinary line feed pushes one row, and a full-width scroll of a region swaps whole
-rows. The audit's 0.5 to 0.6 ms for each line feed at 300x120 was an estimate; see "Task 271 measurements".
+rows. Measured before the fix at 300x120: 0.57 ms for each line feed with margins 11 to 290; see
+"Task 271 measurements".
 
 ### Task 271 activation pass
 
@@ -6204,6 +6205,7 @@ Strictly in order, one commit each.
 
 #### 271.1 — Benchmark a line feed between partial margins
 
+- _Done:_ `814feeb5`.
 - _Scope:_ `freminal-buffer/benches/buffer_row_bench.rs`.
 - _What:_ in `bench_region_scroll_declrmm`, four IDs that each time `REGION_OPS` line feeds at the bottom margin of the
   300x120 fixture: `lf_wide` (margins 11 to 290), `lf_half` (margins 1 to 150), and `alt_lf_wide` and `alt_lf_half`,
@@ -6214,6 +6216,7 @@ Strictly in order, one commit each.
 
 #### 271.2 — Measure before the fix
 
+- _Done:_ see "Task 271 measurements".
 - _Scope:_ this section. No probe is committed.
 - _What:_ the four new IDs and the six existing ones, a flood of line feeds through the real consumer thread, and
   whether a second pane still answers while the first is busy.
@@ -6222,6 +6225,7 @@ Strictly in order, one commit each.
 
 #### 271.3 — Move the cells between the margins instead of copying them
 
+- _Done:_ `89360fbb`.
 - _Scope:_ `freminal-buffer/src/buffer/scroll.rs`, a new test file `margin_scroll_move_tests.rs` beside it, its `mod`
   line in `buffer/mod.rs`, and two new methods in `freminal-buffer/src/row.rs`.
 - _What:_ `Row::swap_columns(&mut self, other: &mut Self, cols: Range<usize>)` exchanges the stored cells of `cols`
@@ -6239,10 +6243,63 @@ Strictly in order, one commit each.
 
 #### 271.4 — Measure after, changelog, fuzz decision
 
+- _Done:_ see "Task 271 measurements".
 - _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
 - _What:_ the same measurements, Callgrind on the benchmarks that share the changed code, the changelog fragment, and
   which fuzz target reaches the change.
 - _Verification:_ `cargo xtask changelog check` and the suite.
+
+### Task 271 measurements
+
+On an AMD Ryzen 9 9950X (32 threads), Linux 7.4.0, 300x120, 2026-12-30.
+
+**The benchmark**, `bench_region_scroll_declrmm`, middle estimates of three alternating passes. The `lf` rows are 100
+line feeds; the others are one control sequence.
+
+| ID                       | Before          | After           | Times less |
+| ------------------------ | --------------- | --------------- | ---------- |
+| `lf_wide`, `alt_lf_wide` | 46.3 to 47.2 ms | 0.51 to 0.52 ms | 89 to 92   |
+| `lf_half`, `alt_lf_half` | 25.0 to 25.5 ms | 2.16 to 2.20 ms | 11 to 12   |
+| `su_n1`, `sd_n1`         | 467 to 482 µs   | 6.0 to 7.0 µs   | 68 to 78   |
+| `su_n10`, `sd_n10`       | 461 to 473 µs   | 8.6 to 9.7 µs   | 48 to 55   |
+| `su_n120`, `sd_n120`     | 385 to 479 µs   | 39 to 40 µs     | 10 to 12   |
+
+**One full batch through the real consumer thread** (65 reads of 4,096 line feeds, 266,240 in all), with Ctrl-C sent
+while it ran. The probe is not committed. One run each.
+
+| Margins   | Ctrl-C waited, before | After  | For each line feed, before | After   |
+| --------- | --------------------- | ------ | -------------------------- | ------- |
+| 11 to 290 | 151 s                 | 1.4 s  | 567 µs                     | 5.1 µs  |
+| 1 to 150  | 66.6 s                | 5.7 s  | 250 µs                     | 21.5 µs |
+| None      | 5 ms                  | 5 ms   | 19 ns                      | 19 ns   |
+
+- **The audit's 0.5 to 0.6 ms for each line feed was right** for wide margins.
+- **Half the screen is now the worst case**, because the cost follows whichever is fewer, the cells inside the margins
+  or those outside. See `271.C1` for the seconds that remain.
+- **The stall stays in one pane (`R271.1` stands).** A second consumer thread answered queries throughout. Before the
+  fix its median reply took 0.03 ms (wide) and 0.01 ms (half) while the first was busy, no worse than idle. The slowest
+  was 52 ms, on a machine busy with other work; after the fix, on a quiet one, 0.07 ms. The probe has no window. That
+  the GUI does not wait on a pane's thread was read in the code, not measured.
+
+**Callgrind on the code around it**, start-up subtracted: `bench_wide_line_edits` -3.7%; the full-width region scrolls,
+line feeds, soft wrap, inserts, flatten, erase, eviction and compaction all within 0.1%. `flood_pipeline` read 143.7 to
+145.1 million instructions before and 143.3 to 148.2 million after, over three runs each: +1.3% on the averages, but
+the ranges overlap, so no change is shown. `Cell` and `Row` keep their sizes.
+
+**Fuzzing.** `multicell_ops` already reaches the change: it sets left and right margins, sends line feeds and line moves
+on both screens, and checks that wide glyphs and blocks stay whole, that marks cover their cells and that a changed row
+is redrawn. Five minutes on the new code (123,618 inputs) found nothing. No new target or seed.
+
+### Task 271 cleanup entries
+
+- **`271.C1` — a batch of output has no time limit.** _Found:_ 271.2. _Impact:_ a flood of line feeds with margins at
+  half of a 300x120 screen still holds Ctrl-C and that pane's updates for up to 5.7 s for each batch. Any other control
+  that is slow for its size does the same. _Scope:_ `drain_pty_reads` and the consumer loop in `freminal/src/gui/pty.rs`.
+  _Approach:_ stop taking reads once a batch has run for a set time, then publish and read keys. The time is checked
+  between reads, so a batch can overrun by one read (4,096 line feeds, 88 ms here). _Verification:_ the
+  probe above as a test that counts reads for each batch with a clock the test controls, and the flood benchmarks
+  unchanged. _Status:_ outside this task's scope. Proposed to the orchestrator as its own v0.14.0 task; it needs a
+  number from them.
 
 ---
 
