@@ -2061,6 +2061,19 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.129 — The Dev Shells Load `msgpack` for a Different Python
+
+**Severity: Low** | **Reference: Task 259 (cleanup entry 259.C9)**
+
+`flake.nix` takes `msgpack` from `python313Packages`, and `python3` in both the default and the `ci` shell is 3.14.
+The compiled part of the package does not load there, so `sequence_decoder.py` uses its slower Python code. The
+output is the same. `fonttools`, in the default shell, is taken from the same set.
+
+**Approach:** name the Python version once in `flake.nix`, take `python3` and both packages from it, and check that
+`msgpack` loads its compiled part. **Trigger:** the next change to `flake.nix`. **Scope:** Small.
+
+---
+
 ### B.128 — A Recording Does Not Say What the Screen Looked Like
 
 **Severity: Low** | **Reference: Task 259 (`R259.3`)**
@@ -2074,8 +2087,12 @@ cannot: a reader does not know which theme or cursor was in use, at the start or
 `ClipboardPaste`, `BellEvent` and `WindowMove`. Task 259 removed the unwritten types that a layout replaces; nothing
 replaces these six.
 
+The names a user gives to tabs, and tab groups, are missing in the same way: a `WindowLayout` holds the tabs by number
+only.
+
 **Approach:** record the appearance when a recording starts and when it changes, as one event holding the
-resulting settings. Then write or remove each of the six types. **Trigger:** a bug report that needs a recording's
+resulting settings, and add tab names and groups to `TabSnapshot`, whose readers ignore fields they do not know.
+Then write or remove each of the six types. **Trigger:** a bug report that needs a recording's
 colours or cursor, or the next change to the recording format. **Scope:** Small.
 
 ---

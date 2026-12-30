@@ -3768,13 +3768,13 @@ _Scope:_ measurement; a benchmark if none covers it. Callgrind counts per frame 
 
 **Done.** Instructions per call (callgrind, two runs each), one window of 4 tabs with 4 panes in the active one:
 
-| Call                                | Instructions    | Against the base |
-| ----------------------------------- | --------------- | ---------------- |
-| End of a frame, not recording       | 30              | +0.50%           |
-| End of a frame, recording, no change | 814            | +13.7%           |
-| End of a frame, recording, changed  | 13,817–14,114   | +233% to +237%   |
-| A 16-byte read, before and after    | 13,291 / 13,294 | +0.02%           |
-| A 4 KiB read, before and after      | 1,041,9xx both  | under 0.001%     |
+| Call                                 | Instructions    | Against the base |
+| ------------------------------------ | --------------- | ---------------- |
+| End of a frame, not recording        | 30              | +0.50%           |
+| End of a frame, recording, no change | 814             | +13.7%           |
+| End of a frame, recording, changed   | 13,817–14,114   | +233% to +237%   |
+| A 16-byte read, before and after     | 13,291 / 13,294 | +0.02%           |
+| A 4 KiB read, before and after       | 1,041,9xx both  | under 0.001%     |
 
 The base is chrome staging plus an empty window-command drain, 5,941 instructions. It is a small part of a
 frame: it has no egui layout, shaping, drawing or GL, so the percentages overstate the share of a whole frame,
@@ -3788,10 +3788,16 @@ _Scope:_ `sequence_decoder.py`, its new tests, and whatever runs them in CI.
 - Tests, among them output for a pane no layout has named yet. The `freminal-frec-decoder` skill makes this
   tool mandatory and it had no tests; the pull request says so.
 
+**Done.** Includes `259.C2` and `259.C8`. `cargo xtask test-decoder` runs the tests, in `cargo xtask ci`, before a
+commit and in CI.
+
 #### 259.7 — Documents
 
 _Scope:_ `Documents/FREC_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `docs/recording.md`, `changelog.d/`, and the
 hands-on checklist in this section.
+
+**Done.** Includes `259.C4`. `DESIGN_DECISIONS.md` also said that mouse moves are debounced, which was never built; it
+is corrected.
 
 #### 259.8 — Final review and full verification
 
@@ -3811,7 +3817,7 @@ A `reviewer` over the whole branch, every finding fixed or scheduled, then `carg
   seed `v3_nan_float_event`; it did the same before the seed was rebuilt. _Impact:_ a traceback in place of a
   message. Freminal always writes the header with field names, so no recording it made is affected. _Fix:_ say
   that the header is not in the named form and exit 1. _Verification:_ a decoder test over that seed.
-  _Scheduled:_ 259.6.
+  _Fixed_ in 259.6.
 - **`259.C3` — a program's last output can be missing from its recording.** _Surface:_ 259.2, by reading.
   _Impact:_ output still queued when the child's exit is noticed goes to the screen (`drain_after_child_exit`)
   and not to the recording. _Fix:_ one helper records and applies a chunk, on both paths. _Verification:_ a test
@@ -3819,7 +3825,7 @@ A `reviewer` over the whole branch, every finding fixed or scheduled, then `carg
 - **`259.C4` — the notice in a held pane is not in the recording.** _Surface:_ 259.2, by reading. _Impact:_ the
   screen shows how the child ended, and no event explains that text. It is Freminal's own and not the
   program's, so recording it as output would mislead. _Fix:_ `FREC_FORMAT.md` says so. _Verification:_ reading.
-  _Scheduled:_ 259.7.
+  _Fixed_ in 259.7.
 - **`259.C5` — a recording started from the GUI lacks the window it was started in.** _Surface:_ 259.4, by
   reading. The recon above says such a recording stores the whole tree; that is wrong for this window.
   _Impact:_ `update()` takes the window being drawn out of the map, and the header is built from the map in the
@@ -3834,6 +3840,58 @@ A `reviewer` over the whole branch, every finding fixed or scheduled, then `carg
   file is named after the second it was started in and an existing file is truncated, so stopping and starting
   again within one second loses the first recording. _Fix:_ the name is reserved, with a number added when it
   is taken. _Verification:_ a test with two recordings in the same second. _Fixed_ in 259.4.
+- **`259.C8` — `sequence_decoder.py --summary` crashes on a header whose layout has the wrong shape.** _Surface:_
+  259.6, by reading. It predates this task. _Impact:_ a traceback in place of the summary, for a file Freminal
+  did not write. _Fix:_ show the value and carry on. _Verification:_ decoder tests. _Fixed_ in 259.6.
+- **`259.C9` — the dev shells load `msgpack` built for another Python.** _Surface:_ 259.6. _Impact:_ `python3` is
+  3.14 and the package is the 3.13 one, so its compiled part is not used and decoding is slower. The results
+  are right. _Scheduled:_ `FUTURE_PLANS.md` B.129, because it changes `flake.nix`, after which every open shell
+  has to be entered again.
+
+### Task 259 hands-on steps
+
+For the maintainer's validation run of v0.14.0, on a build of `main`. **No one has done any of this in a real window
+yet** (2026-12-30). No test calls `App::update`: removing its call to `finish_recording_pass` failed no test, and then
+steps 1, 2 and 4 record no layout and the recording key does nothing.
+
+"Before" says whether the step would also fail without Task 259, that is on `11dad194` or v0.13.4.
+
+**Setup.** Run the steps from a checkout, in its dev shell, which has what the decoder needs. "Decode it" means
+`python3 sequence_decoder.py --recording-path=FILE --events-only`, with the path from the toast or the command line. The
+decoder prints `|` for panes side by side, `/` for one above the other, `*` for the focused pane.
+
+1. **A recording started with a key follows the layout.** _Do:_ start Freminal with one window and press `Ctrl+Shift+R`.
+   Split to the right, split down, drag a divider, zoom and unzoom a pane, move a pane, and focus another. Open a second
+   tab, switch back, drag it to another place, and close it. Close a pane with its key. Press `Ctrl+Shift+R` and decode
+   the file. _Expect:_ a `WindowLayout` line for each step, matching what was on screen, and a `PaneClose` after the one
+   where a pane or tab went. The last layout is the window as you left it. _Before:_ **fails:** no such lines.
+   From reading.
+2. **The same with `--recording-path`.** _Do:_ `freminal --recording-path ~/zz-259.frec`, split once, open a tab, quit.
+   Decode it. _Expect:_ one `WindowCreate`, then a layout with one pane, then one for the split and one for the tab, and
+   no warning about truncation. _Before:_ **fails:** no layouts. From reading.
+3. **The starting layout has the window in it.** _Do:_ `--summary` on the file from step 1. _Expect:_ the window with its
+   tab and pane, and its last layout below. _Before:_ **fails:** no window at all. A test shows it.
+4. **A startup layout with two windows is announced once each.** _Do:_ save a layout with two windows, start with
+   `--layout` and `--recording-path`, quit, decode it. The same with a restored session. _Expect:_ exactly two
+   `WindowCreate` lines, with different numbers, and a layout for each window. _Before:_ **may fail:** the first window
+   twice. From reading.
+5. **Reset and clear.** _Do:_ while recording run `seq 200`, use Clear Scrollback, run `seq 3`, use Reset Terminal, type
+   `echo hi`. Decode without `--events-only`. _Expect:_ `ScrollbackClear` between the outputs of the two `seq`, and
+   `TerminalReset` before `echo hi`. _Before:_ **fails:** neither line. From reading.
+6. **A reset in a pane that is held open.** _Do:_ start with `--hold` and `--recording-path` and a program that ends at
+   once, such as `true`. Use Reset Terminal, then quit and decode. _Expect:_ the message that nothing was reset, and no
+   `TerminalReset` line. _Before:_ no line either. This checks that the recording does not claim a reset.
+7. **Two recordings in one second.** _Do:_ press `Ctrl+Shift+R` three times quickly. _Expect:_ two files if the first and
+   last press fell in the same second, the second ending in `-1.frec`, and both decode. _Before:_ **fails:** one file.
+   A test shows it.
+8. **Two windows.** _Do:_ while recording, open a second window, split in it, close it, then split in the first.
+   _Expect:_ each layout names its own window, `WindowClose` for the second, and no `PaneClose` for the panes that went
+   with it. _Before:_ **fails:** no layouts. From reading.
+9. **Nothing changes when not recording.** _Do:_ use Freminal without recording, and leave one window idle while another
+   records. _Expect:_ no difference in feel, and the idle window causes no processor use. _Before:_ the same.
+
+**Known gaps. Not faults if you meet them:** a theme change, a tab's custom name and tab groups are not in the file
+(`B.128`), and a new pane's first output may come just before the layout that names it.
 
 ---
 
