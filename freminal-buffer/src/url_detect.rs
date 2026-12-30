@@ -36,7 +36,7 @@ use std::sync::LazyLock;
 /// of at least 8000 octets, and common web servers stop at about 8 KiB. A
 /// longer match gets no link. It is never shortened: a shortened URL is a
 /// different address, which is worse to open than nothing.
-pub const MAX_URL_BYTES: usize = 8192;
+pub const MAX_DETECTED_URL_BYTES: usize = 8192;
 
 /// The most text of one row that is searched for URLs, in bytes.
 ///
@@ -172,7 +172,7 @@ pub fn row_tail_could_be_wrapped_scheme(bytes: &[u8]) -> bool {
 /// `(see https://example.com)` yields `https://example.com` (without the
 /// closing paren).
 ///
-/// A URL longer than [`MAX_URL_BYTES`] is left out.
+/// A URL longer than [`MAX_DETECTED_URL_BYTES`] is left out.
 #[must_use]
 pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
     let mut out = Vec::new();
@@ -180,7 +180,7 @@ pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
         let start = m.start();
         let raw_end = m.end();
         let end = trim_trailing(bytes, start, raw_end);
-        if end > start && end - start <= MAX_URL_BYTES {
+        if end > start && end - start <= MAX_DETECTED_URL_BYTES {
             out.push(UrlMatch {
                 byte_start: start,
                 byte_end: end,
