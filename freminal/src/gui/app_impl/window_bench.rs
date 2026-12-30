@@ -3,10 +3,11 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! A narrow, hidden seam that exists only so benchmarks can time two
+//! A narrow, hidden seam that exists only so benchmarks can time
 //! per-window decisions `update()` and the pointer path run: staging the
-//! chrome-damage snapshot on a frame that changed nothing, and the
-//! pointer-motion repaint gate for one `CursorMoved`. A second fixture,
+//! chrome-damage snapshot on a frame that changed nothing, one frame's pane
+//! geometry and damage decisions, and the pointer-motion repaint gate for one
+//! `CursorMoved`. A second fixture,
 //! [`HiddenSizingFixture`], does the same for the hidden-pane sizing every
 //! frame runs. [`detached_pane`] is the one constructor for a PTY-less
 //! `Pane`, shared with the benches and the GUI unit tests.
@@ -26,6 +27,17 @@
 //!   diff and commit the new one, recycling the retired one), and publish the
 //!   staged signals. It does not draw the tab bar, the panes or the menu bar,
 //!   and it does not decide `FrameDamage`.
+//! * [`WindowFixture::decide_pane_frame`] is one frame's pane geometry and
+//!   damage decisions, calling the real functions in the order `update()`
+//!   does: `tab_pane_layout` for the active tab, `pane_content_rect` and
+//!   `pane_grid` for each pane, the chrome staging above, then
+//!   `decide_frame_damage` and `decide_chrome_damage` composed by
+//!   `compose_with_chrome_damage`. It draws nothing, and its pane damage is the
+//!   fixture's idle entries.
+//! * [`WindowFixture::swap_inactive_pane_title`] is not timed by itself: it
+//!   changes the title of a pane that is not active, so that the next
+//!   `decide_pane_frame` follows a real change. No damage signal currently sees
+//!   that change, because nothing draws an inactive pane's title.
 //! * [`WindowFixture::pointer_needs_repaint`] is the whole decision for one
 //!   motion as `App::pointer_motion_needs_repaint` composes it: the chrome
 //!   hit test, the overlay and animation terms, the selecting-pane scan, one
@@ -141,7 +153,7 @@ use freminal_windowing::WindowId;
 use super::{ChromeSignalInputs, classify_selecting_panes, resolve_pointer_observations};
 use crate::gui::FreminalGui;
 use crate::gui::chrome_damage::{self, ChromeSignals};
-use crate::gui::frame_damage::PaneDamageInput;
+use crate::gui::frame_damage::{self, PaneDamageInput};
 use crate::gui::frame_drain::{
     CellPixels, ViewportMemory, WindowFocus, drain_frame_window_commands,
 };
@@ -170,6 +182,11 @@ use crate::gui::toast::ToastStack;
 use crate::gui::view_state::ViewState;
 use crate::gui::viewport_effects::{PendingViewportEffects, ViewportFacts};
 use crate::gui::window::PerWindowState;
+
+/// The title [`WindowFixture::swap_inactive_pane_title`] first swaps in: the
+/// same length as the `pane-<id>` title of a pane with a single-digit id, and
+/// never equal to one.
+const SPARE_PANE_TITLE: &str = "shell-prompt";
 
 /// Height of the tab bar strip at the top of the window, in logical points.
 /// The central area, where the panes live, is everything below it.
@@ -271,6 +288,8 @@ pub struct WindowFixture {
     /// program-status watch's cost and is measured by the watch benchmarks, not
     /// by [`Self::stage_chrome_frame`].
     status_look: ProgramStatusLook,
+    /// The title the inactive pane is not currently showing.
+    spare_title: String,
 }
 
 impl WindowFixture {
@@ -380,6 +399,7 @@ impl WindowFixture {
             pane_layout,
             per_pane_damage,
             status_look,
+            spare_title: SPARE_PANE_TITLE.to_owned(),
         };
         fixture.stage_signals();
         fixture.stage_signals();
@@ -421,6 +441,50 @@ impl WindowFixture {
             ChromeVerdict::Quiet
         } else {
             ChromeVerdict::Fired
+        }
+    }
+
+    /// Run one frame's pane geometry and damage decisions and return the
+    /// composed frame damage.
+    pub fn decide_pane_frame(&mut self) -> freminal_windowing::FrameDamage {
+        let central = geometry_interop::rect_from_egui(self.central_rect);
+        let layout = tab_pane_layout(self.win.tabs.active_tab(), central);
+        let metrics = PaneGridMetrics {
+            logical_char_w: CELL_WIDTH,
+            logical_char_h: CELL_HEIGHT,
+            gutter_inset_logical: 0.0,
+        };
+        for (_, pane_rect) in &layout.panes {
+            let content = pane_content_rect(
+                *pane_rect,
+                central,
+                layout.multiplicity,
+                layout.border_width,
+            );
+            std::hint::black_box(pane_grid(content, &metrics));
+        }
+
+        let signals = self.stage_signals();
+        frame_damage::compose_with_chrome_damage(
+            frame_damage::decide_frame_damage(false, false, &self.per_pane_damage),
+            chrome_damage::decide_chrome_damage(&signals, false, false),
+        )
+    }
+
+    /// Change the title of the last pane in the active tab's layout, by
+    /// swapping it with the fixture's spare, so a second call restores it.
+    /// Nothing is allocated. Does nothing if that pane is the active one, which
+    /// is so when it is the only pane.
+    pub fn swap_inactive_pane_title(&mut self) {
+        let Some(&(last, _)) = self.pane_layout.last() else {
+            return;
+        };
+        let tab = self.win.tabs.active_tab_mut();
+        if last == tab.active_pane {
+            return;
+        }
+        if let Some(pane) = tab.pane_tree.find_mut(last) {
+            std::mem::swap(&mut pane.title, &mut self.spare_title);
         }
     }
 
@@ -1996,6 +2060,72 @@ mod tests {
         assert_eq!(fixture.tabs.tab_count(), 2);
         assert_eq!(fixture.tabs.active_index(), 0);
         assert_eq!(fixture.panes.len(), 4);
+    }
+
+    /// The titles of the active tab's panes, in layout order.
+    fn active_tab_titles(fixture: &WindowFixture) -> Vec<String> {
+        fixture
+            .pane_layout
+            .iter()
+            .map(|(id, _)| {
+                fixture
+                    .win
+                    .tabs
+                    .active_tab()
+                    .pane_tree
+                    .find(*id)
+                    .expect("the pane exists")
+                    .title
+                    .clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unchanged_window_decides_no_frame_damage() {
+        let mut fixture = fixture();
+
+        for _ in 0..3 {
+            let damage = fixture.decide_pane_frame();
+            assert!(
+                matches!(damage, freminal_windowing::FrameDamage::None),
+                "{damage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn swapping_the_inactive_title_changes_only_the_last_pane_and_swaps_back() {
+        let mut fixture = fixture();
+        let before = active_tab_titles(&fixture);
+        let last = before.len() - 1;
+        assert_ne!(
+            fixture.pane_layout[last].0,
+            fixture.win.tabs.active_tab().active_pane
+        );
+
+        fixture.swap_inactive_pane_title();
+        let swapped = active_tab_titles(&fixture);
+        assert_eq!(swapped[..last], before[..last]);
+        assert_ne!(swapped[last], before[last]);
+        assert_eq!(swapped[last].len(), before[last].len());
+
+        fixture.swap_inactive_pane_title();
+        assert_eq!(active_tab_titles(&fixture), before);
+    }
+
+    #[test]
+    fn swapping_the_inactive_title_leaves_a_one_pane_window_alone() {
+        let mut fixture = WindowFixture::new(WindowShape {
+            panes_in_active_tab: 1,
+            ..SHAPE
+        })
+        .expect("the bundled font loads");
+        let before = active_tab_titles(&fixture);
+
+        fixture.swap_inactive_pane_title();
+
+        assert_eq!(active_tab_titles(&fixture), before);
     }
 
     #[test]

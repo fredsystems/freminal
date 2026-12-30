@@ -33,12 +33,27 @@
 //!   number of frames the settle phase takes depends on the machine.
 //! * `active_grid/4`: the active tab's grid computation for four panes,
 //!   which the shared grid functions put in every frame's active pane loop.
+//!
+//! A second group, `pane_frame`, is built on
+//! `freminal::gui::window_bench::WindowFixture`: one tab of four panes in a
+//! 1200x800 window. IDs are `<case>/<pane count>`. Both cases currently decide
+//! that nothing needs presenting, which the bench asserts before timing.
+//!
+//! * `steady/4`: one frame's pane geometry and damage decisions (layout, each
+//!   pane's content rectangle and grid, chrome staging, frame damage) with
+//!   nothing changed.
+//! * `inactive_title_change/4`: the same after the title of a pane that is not
+//!   active changed. No damage signal currently sees it, because nothing draws
+//!   an inactive pane's title.
 
 use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use freminal::gui::window_bench::{HiddenSizingFixture, HiddenSizingShape};
+use freminal::gui::window_bench::{
+    HiddenSizingFixture, HiddenSizingShape, WindowFixture, WindowShape,
+};
+use freminal_windowing::FrameDamage;
 
 fn configure() -> Criterion {
     Criterion::default()
@@ -103,9 +118,38 @@ fn bench_hidden_sizing(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_pane_frame(c: &mut Criterion) {
+    let mut group = c.benchmark_group("pane_frame");
+
+    let Some(mut window) = WindowFixture::new(WindowShape {
+        tabs: 1,
+        panes_in_active_tab: 4,
+        width: 1200.0,
+        height: 800.0,
+    }) else {
+        panic!("the four-pane window must build");
+    };
+
+    assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
+    group.bench_function("steady/4", |b| {
+        b.iter(|| black_box(window.decide_pane_frame()));
+    });
+
+    window.swap_inactive_pane_title();
+    assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
+    group.bench_function("inactive_title_change/4", |b| {
+        b.iter(|| {
+            window.swap_inactive_pane_title();
+            black_box(window.decide_pane_frame())
+        });
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     name = benches;
     config = configure();
-    targets = bench_hidden_sizing,
+    targets = bench_hidden_sizing, bench_pane_frame,
 );
 criterion_main!(benches);

@@ -285,6 +285,15 @@ work of one drag (spread over the drag and the following settle, not a
 per-frame cost). Neither is comparable across machines with a different core
 count without noting the batch size.
 
+The same file holds a second group, `pane_frame`, on the seam's `WindowFixture`
+(one tab of four panes, 1200x800). Run it for any change to what a frame decides
+per pane:
+
+| Group ID     | ID                        | What it isolates                                                                                                                                                                                                                                    |
+| ------------ | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pane_frame` | `steady/4`                | One frame's pane geometry and damage decisions for one four-pane tab with nothing changed: `tab_pane_layout`, `pane_content_rect` and `pane_grid` per pane, the chrome staging, `decide_frame_damage`, `decide_chrome_damage` and their composition |
+| `pane_frame` | `inactive_title_change/4` | The same after an inactive pane's title changed. No damage signal currently sees it, because nothing draws an inactive pane's title; anything that does is timed here                                                                               |
+
 ## freminal/benches/tab_bar_bench.rs
 
 Run this for any change to the tab bar: `show_tab_bar`, `tab_strip_layout`, `tab_drag`, the
