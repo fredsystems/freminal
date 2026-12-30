@@ -3554,7 +3554,22 @@ Each new test is shown to fail with the code it covers broken.
 1. **96.1 — Baseline.** Benchmarks for one frame's decisions over four panes, in which nothing changes and
    in which an inactive pane's title changes. Callgrind counts before any production change, with
    `hidden_sizing` and `damage_decision`. _Scope:_ `window_bench.rs`, `hidden_sizing_bench.rs`, the
-   benchmark catalog skill.
+   benchmark catalog skill. **Done.** Instructions for one timed iteration, benchmark setup subtracted, on
+   the code before the bar:
+
+   | Benchmark                               | Instructions |
+   | --------------------------------------- | ------------ |
+   | `pane_frame/steady/4`                   | 2,379        |
+   | `pane_frame/inactive_title_change/4`    | 2,379        |
+   | `hidden_sizing` `steady/16x4`, both IDs | 17,329       |
+   | `hidden_sizing/active_grid/4`           | 1,251        |
+   | `hidden_sizing/drag/16x4`               | 6,105,520    |
+   | `stage_chrome_steady_frame`             | 1,518        |
+   | `damage_decision/unchanged_frame`       | 231          |
+   | `damage_decision/aggregate_mixed_panes` | 971 to 1,106 |
+   | `damage_decision/bounded_*`, both IDs   | 5,979        |
+   | `damage_decision/cursor_only_*`         | 297          |
+
 2. **96.2 — Zoom.** Reproduce `260.C4`, both ways, then guard; one zoom function for the menu and the key.
 3. **96.3 — Config.** The option, its `ConfigPartial` wiring, the example file, the Nix modules and the
    Settings control.
