@@ -80,6 +80,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
+| 271 | Line Feed With Left/Right Margins    | Small  | In progress   | Tasks 213, 195, 207   |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -6156,6 +6157,92 @@ change under the pointer, so a lazy design must keep its result out of the forma
 **Note for Task 270's merge.** `url_work_tests.rs` builds `Url { id: None, url: … }` directly, in `link`. Task 270
 makes a field of `Url` private, so that line must become `Url::new(None, name.to_string())`. Whichever task merges
 second makes the change. `flatten.rs` also builds a `Url` for each detected link.
+
+---
+
+## Task 271 — Line Feed With Left/Right Margins
+
+**New, 2026-12-30, found by Task 269's read-only audit.** With left/right margins (DECLRMM) set, a line feed at the
+bottom of the scroll region copies every cell between the margins. The copy runs on the pane's own PTY thread, which
+reads no keys until its batch of output is finished, so a flood of line feeds stops that pane, Ctrl-C included.
+
+**The cost.** It is linear in the number of line feeds, but **O(H × W) for each one**, for a region of H rows and W
+columns between the margins. An ordinary line feed pushes one row, and a full-width scroll of a region swaps whole
+rows. The audit's 0.5 to 0.6 ms for each line feed at 300x120 was an estimate; see "Task 271 measurements".
+
+### Task 271 activation pass
+
+- **The path.** `Buffer::handle_lf` (`lines.rs`) reaches `scroll_slice_up_columns` (`scroll.rs`) on both screens. SU,
+  SD, RI, IL, DL and an autowrap at the bottom margin share that code, so they gain from the same fix.
+- **The work.** `copy_margin_columns` clones each cell (64 bytes, and a reference count when it has a link) into a new
+  `Vec` for each row, then stores the cells one by one and works out the block mark for each.
+- **The other steps are cheap without images, blocks or wraps.** `delete_overwritten_placements` returns at once when
+  the screen holds no sixel or iTerm2 image, and `scroll_placements` when it holds no image.
+  `erase_blocks_torn_by_scroll` reads one mark a row, and `last_wrap_column` takes constant time.
+  `raised_block_marks` always allocates two `Vec`s.
+- **The batch.** Up to 65 reads of 4,096 bytes are applied before anything is published or a key is read
+  (`drain_pty_reads` in `freminal/src/gui/pty.rs`). Nothing limits how long a batch may take.
+- **Dependencies.** Task 213 added the gate: 213.3 (`038e98f0`) and 213.4 (`6a8d0a61`), with 142.4 (`341b816a`), which
+  excludes partial margins from `region_adjoins_scrollback`. The expensive copy came from 195.C10 (`d029713b`) and
+  207.8 (`2956e487`). The roadmap's "Task 213" is right but incomplete.
+
+### Task 271 rulings
+
+All from the orchestrator, 2026-12-30.
+
+- **`R271.1`** — not a security advisory, because the fault stays in one pane and each batch is bounded. Evidence that
+  it reaches another pane or window reopens this.
+- **`R271.2`** — the audit's "linear, not quadratic" is replaced by the wording above.
+- **`R271.3`** — the benchmark comes first, and the fix is judged on it.
+- **`R271.4`** — this section is written by the task's lead.
+- **`R271.5`** — the dependency is restated as above.
+- **`R271.6`** — no correctness is given up for speed. Every existing test stays as it is.
+
+### Task 271 subtasks
+
+Strictly in order, one commit each.
+
+#### 271.1 — Benchmark a line feed between partial margins
+
+- _Scope:_ `freminal-buffer/benches/buffer_row_bench.rs`.
+- _What:_ in `bench_region_scroll_declrmm`, four IDs that each time `REGION_OPS` line feeds at the bottom margin of the
+  300x120 fixture: `lf_wide` (margins 11 to 290), `lf_half` (margins 1 to 150), and `alt_lf_wide` and `alt_lf_half`,
+  the same on the alternate screen. Half the screen is what a side-by-side split uses.
+- _Deliverable:_ the four IDs. The existing IDs keep their names and what they measure.
+- _Verification:_ the group runs; `cargo xtask test`; clippy.
+- _Prohibitions:_ no change outside the benchmark.
+
+#### 271.2 — Measure before the fix
+
+- _Scope:_ this section. No probe is committed.
+- _What:_ the four new IDs and the six existing ones, a flood of line feeds through the real consumer thread, and
+  whether a second pane still answers while the first is busy.
+- _Deliverable:_ "Task 271 measurements", with the machine named.
+- _Stop:_ a second pane that is held up goes to the orchestrator at once (`R271.1`).
+
+#### 271.3 — Move the cells between the margins instead of copying them
+
+- _Scope:_ `freminal-buffer/src/buffer/scroll.rs`, a new test file `margin_scroll_move_tests.rs` beside it, its `mod`
+  line in `buffer/mod.rs`, and two new methods in `freminal-buffer/src/row.rs`.
+- _What:_ `Row::swap_columns(&mut self, other: &mut Self, cols: Range<usize>)` exchanges the stored cells of `cols`
+  between two rows and nothing else of either row. Both rows are first padded with default blanks to the end of `cols`,
+  as `copy_margin_columns` pads. It exchanges whichever is fewer: the cells inside `cols`, or the two whole cell vectors
+  followed by the cells outside `cols`. `Row::blank_columns(&mut self, cols: Range<usize>, tag: &FormatTag)` pads the
+  same way and stores blanks. `scroll_slice_up_columns` and `scroll_slice_down_columns` move all wrap records first, in
+  today's order, then swap each row with the row `n` away, then blank the `n` rows left over. The edge row still goes
+  through `erase_cells_at`. `raised_block_marks` returns early when no row of the region holds a block.
+  `copy_margin_columns` goes away.
+- _Deliverable:_ the change, and a test that runs random scrolls beside a plain copy of the old cell-by-cell method and
+  compares every field of every row.
+- _Verification:_ `cargo xtask test`, clippy, `cargo machete`; each new test shown to fail when the code is broken.
+- _Prohibitions:_ no change to `Cell`, to the fields of `Row`, or to an existing test.
+
+#### 271.4 — Measure after, changelog, fuzz decision
+
+- _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
+- _What:_ the same measurements, Callgrind on the benchmarks that share the changed code, the changelog fragment, and
+  which fuzz target reaches the change.
+- _Verification:_ `cargo xtask changelog check` and the suite.
 
 ---
 

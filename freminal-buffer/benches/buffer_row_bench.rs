@@ -2478,6 +2478,61 @@ fn declrmm_scroll_buffer() -> Buffer {
     buf
 }
 
+/// Columns of text on each row of the partial-margin line-feed screen.
+const LF_MARGIN_TEXT_COLS: usize = 299;
+
+/// A 300x120 screen with text on every row and the 1-based left/right
+/// `margins` set, with the cursor inside them on the bottom row. Each row
+/// starts at a different letter of the alphabet from its neighbours, so a
+/// shifted cell can be told from the one it replaced. Built untimed.
+fn declrmm_lf_buffer(screen: RegionScreen, margins: (usize, usize)) -> Buffer {
+    let mut buf = Buffer::new(300, 120);
+    if matches!(screen, RegionScreen::Alternate) {
+        buf.switch_to_alternate_cleared();
+    }
+    let text = gen_ascii_tchars(LF_MARGIN_TEXT_COLS + 26);
+    buf.set_cursor_pos(Some(0), Some(0));
+    for row in 0..120 {
+        // No line feed after the last row: it would scroll a blank row in.
+        if row > 0 {
+            buf.handle_cr();
+            buf.handle_lf();
+        }
+        buf.insert_text(&text[row % 26..][..LF_MARGIN_TEXT_COLS]);
+    }
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(margins.0, margins.1);
+    buf.set_cursor_pos(Some(20), Some(119));
+    buf
+}
+
+/// Panics unless one line feed on the fixture scrolls the cells between the
+/// margins and leaves the others alone. A line feed with the cursor outside
+/// the margins does not scroll, and the benchmark would then time nothing.
+fn assert_lf_scrolls_between_margins(screen: RegionScreen, margins: (usize, usize)) {
+    let mut buf = declrmm_lf_buffer(screen, margins);
+    let before: Vec<_> = buf
+        .visible_rows(0)
+        .iter()
+        .map(|row| row.characters().clone())
+        .collect();
+    assert_eq!(before.len(), 120);
+    assert!(before.iter().all(|row| row.len() == LF_MARGIN_TEXT_COLS));
+
+    buf.handle_lf();
+
+    let after = buf.visible_rows(0);
+    assert_eq!(after.len(), 120);
+    let (left, right) = (margins.0 - 1, margins.1 - 1);
+    for (row, pair) in before.windows(2).enumerate() {
+        let cells = after[row].characters();
+        for col in 0..LF_MARGIN_TEXT_COLS {
+            let source = usize::from((left..=right).contains(&col));
+            assert_eq!(cells[col], pair[source][col], "row {row}, column {col}");
+        }
+    }
+}
+
 fn bench_region_scroll_declrmm(c: &mut Criterion) {
     // SU and SD with DECLRMM on shift cells inside the margin columns, not
     // whole rows, so their cost grows with the line count. One operation per
@@ -2501,6 +2556,32 @@ fn bench_region_scroll_declrmm(c: &mut Criterion) {
                 declrmm_scroll_buffer,
                 |mut buf| {
                     buf.scroll_region_down_n(lines);
+                    buf
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
+
+    // A line feed at the bottom margin between partial margins is a one-line
+    // scroll of the same cell-shifting kind, and programs issue it once per
+    // line of output. `wide` margins leave 280 of 300 columns to shift and
+    // `half` margins 150, on each screen.
+    group.throughput(Throughput::Elements(REGION_OPS as u64));
+    for (id, screen, margins) in [
+        ("lf_wide", RegionScreen::Primary, (11, 290)),
+        ("lf_half", RegionScreen::Primary, (1, 150)),
+        ("alt_lf_wide", RegionScreen::Alternate, (11, 290)),
+        ("alt_lf_half", RegionScreen::Alternate, (1, 150)),
+    ] {
+        group.bench_function(id, |b| {
+            assert_lf_scrolls_between_margins(screen, margins);
+            b.iter_batched(
+                || declrmm_lf_buffer(screen, margins),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.handle_lf();
+                    }
                     buf
                 },
                 BatchSize::LargeInput,
