@@ -4044,6 +4044,10 @@ All by the orchestrator, 2026-12-30.
   the whole-branch review and the final checks, so that all of them run on the code that ships.
 - **`R96.25`** — `96.C4` does not come back into this task because the file came free. Only copies that already
   disagree would reopen it, and they agree.
+- **`R96.26`** — over a title bar a divider keeps its own sensor and none of egui's extra reach: the top 2.5
+  points of a lower bar, as it already has over the command gutter. This replaces the first target of
+  `96.C8`, "no further than over terminal text", which was already met and would have fixed nothing.
+- **`R96.27`** — the gutter acting on a press a divider also takes is not from this task: `FUTURE_PLANS.md` B.138.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4271,7 +4275,9 @@ Nobody has seen any of this on screen. Completed in 96.7.
   new typeface, normally the frame that sets the fonts. _Verify:_ reproduce first: change the
   family with the focus unchanged and expect a full present. **Fixed in 96.7**
   (`R96.20`, `R96.22`): a change of the loaded user font counts as a style change. A changed family with the
-  focus unchanged failed to present the window before the fix.
+  focus unchanged failed to present the window before the fix. Six of seven breaks were caught. The seventh
+  looks up a bundled face instead of the user's; from reading egui, that entry is replaced at exactly the same
+  moments, so no test can tell the two apart.
 - **`96.C7` — A press on a bar can be lost if the pointer reaches a divider in the same frame**
   (`title_bar_press`, `hover_focus.rs`). Found reviewing 96.6; from reading. The press is judged where it was
   made, but whether a divider has it is judged by where the pointer is now. _Impact:_ one click that does not
@@ -4280,6 +4286,14 @@ Nobody has seen any of this on screen. Completed in 96.7.
   own reach of its sensor. Both directions failed before the fix. **Accepted:** egui itself judges by where the
   pointer ends the frame, so a press on a bar that reaches the divider in the same frame focuses the pane and
   also starts a resize.
+- **`96.C8` — A divider takes the upper part of the bar below it** (`title_bar_press`, `hover_focus.rs`; the bar
+  painting in `app_impl.rs`). **A fault of 96.6, not one it inherited**, found reviewing 96.7 and measured with
+  egui. A divider's sensor reaches 3 points from its centre, and egui adds 5 where nothing else senses a press;
+  the bar senses nothing. _Impact:_ a press on the top 7.5 points of a lower pane's bar, close to half of a
+  small one, resizes and does not focus. _Superseded target:_ "no further than over terminal text". Terminal
+  text senses nothing either, so a divider takes the same 7.5 points of it. _Target (`R96.26`):_ the sensor
+  alone, 2.5 points. Rejected: nothing at all, because a divider could then be grabbed from one side only.
+  _Verify:_ presses at literal distances from both kinds of divider, in a real egui context. **Home: 96.7.**
 
 ---
 

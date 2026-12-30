@@ -2153,6 +2153,31 @@ later, a pane title bar's redraw would land at the wrong height.
 
 ---
 
+### B.138 — One Press Both Resizes a Pane and Acts on the Command Gutter
+
+**Severity: Low** | **Reference: Task 96, `R96.27`. Older than Task 96. Measured in a real egui context**
+
+A press in a pane's command gutter within 3 points of a divider's centre goes to both: the divider starts a
+resize, and the gutter acts on the press too. The gutter reads the raw press by position
+(`freminal/src/gui/terminal/widget.rs`) and does not ask whether a divider has it. It happens beside a vertical
+divider and below a horizontal one.
+
+**The family:** a divider and another interactive element overlap, and each decides on its own who has the
+press. There are two known cases, and they differ in how they go wrong:
+
+- **The gutter:** both act, within the divider's own sensor. egui's extra reach plays no part, because the
+  gutter senses clicks.
+- **A pane title bar, before `96.C8`:** the divider alone acted, over 7.5 points of the bar, because egui widens
+  a sensor by 5 points where nothing else senses a press.
+
+A new element beside a divider should be checked for both.
+
+**Approach:** the gutter ignores a press inside a divider's sensor. Verify with presses at literal distances
+from both kinds of divider. **Trigger:** the next change to the gutter's press handling, or a report.
+**Scope:** Small.
+
+---
+
 ### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
 
 **Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
